@@ -3367,80 +3367,206 @@ mod tests {
         }
     }
 
-    /// #10141 — source ratchet: production code outside
-    /// `src/storage/row_attest/sqlite.rs` MUST NOT invoke unwrapped arming
-    /// functions (`arm_with_key`, `arm_for_recovery_in_tx`, `row_attest::sqlite::arm`,
-    /// `row_attest::sqlite::register`, or `create_scalar_function(ATTEST_FN`).
-    /// Every production key-transition arming call must go through `TxnArmed`.
-    #[test]
-    fn source_ratchet_no_unwrapped_arming_calls_10141() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let src_root = manifest_dir.join("src");
-        let allow_file = src_root.join("storage/row_attest/sqlite.rs");
+    /// #10141 / PR #10207 F3 — allowlist source ratchet over EVERY tracked
+    /// `.rs` file in the repository (excluding only explicitly documented
+    /// third-party vendor paths). Any production call to a row-attestation
+    /// arming entry point, `create_scalar_function` with `ATTEST_FN` or its
+    /// literal `"ra10040_attest"`, alias/`use ... as` rename of arming symbols,
+    /// or `ActiveArmed`/`TxnArmed {` struct literal MUST reside in the explicit
+    /// allowlist below. Tracks `#[cfg(test)]` block brace depth per item and
+    /// resets per file so production code placed after a `#[cfg(test)] mod`
+    /// block is never skipped.
+    const RATCHET_LEFT_OUT_PATHS: &[(&str, &str)] = &[(
+        "vendor/",
+        "third-party vendored crate (paste proc-macro); no rusqlite or row_attest dependency",
+    )];
 
-        let forbidden = [
-            "arm_with_key(",
-            "arm_for_recovery_in_tx(",
-            "row_attest::sqlite::arm(",
-            "row_attest::sqlite::register(",
-            "create_scalar_function(ATTEST_FN",
-        ];
+    const RATCHET_ALLOWED_ARMING_FILES: &[&str] = &[
+        "src/storage/row_attest/sqlite.rs",
+        "src/storage/connection.rs",
+        "src/identity/session_signer.rs",
+        "src/cli/identity.rs",
+        "src/storage/recovery_rebind.rs",
+    ];
 
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("read_dir src") {
-                let path = entry.expect("dir entry").path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    out.push(path);
-                }
-            }
-        }
-
-        let mut files = Vec::new();
-        walk(&src_root, &mut files);
-        files.sort();
-
+    fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
         let mut violations = Vec::new();
-        for path in files {
-            if path == allow_file {
+        for (rel_path, content) in files {
+            if RATCHET_LEFT_OUT_PATHS
+                .iter()
+                .any(|(prefix, _reason)| rel_path.starts_with(prefix))
+            {
                 continue;
             }
-            let content = std::fs::read_to_string(&path).expect("read src file");
+            let is_sqlite_impl = rel_path == "src/storage/row_attest/sqlite.rs";
+            let is_test_only_file = rel_path.starts_with("tests/")
+                || rel_path.ends_with("_tests.rs")
+                || rel_path.ends_with("/tests.rs");
+            let allowed_in_prod = RATCHET_ALLOWED_ARMING_FILES.contains(&rel_path.as_str());
+
             let lines: Vec<&str> = content.lines().collect();
-            let mut in_cfg_test_mod = false;
-            for (idx, line) in lines.iter().enumerate() {
-                let trimmed = line.trim();
-                if trimmed == "#[cfg(test)]"
-                    && lines
-                        .get(idx + 1)
-                        .is_some_and(|next| next.trim().starts_with("mod "))
-                {
-                    in_cfg_test_mod = true;
+            let mut pending_cfg_test = false;
+            let mut cfg_test_brace_depth: usize = 0;
+
+            for (idx, raw_line) in lines.iter().enumerate() {
+                let code = raw_line.split("//").next().unwrap_or("").trim();
+                let in_cfg_test = cfg_test_brace_depth > 0;
+
+                if !in_cfg_test && code.contains("#[cfg(test)]") {
+                    pending_cfg_test = true;
                 }
-                if in_cfg_test_mod {
+
+                let opens = code.chars().filter(|&c| c == '{').count();
+                let closes = code.chars().filter(|&c| c == '}').count();
+                if pending_cfg_test {
+                    if opens > 0 {
+                        cfg_test_brace_depth = cfg_test_brace_depth
+                            .saturating_add(opens)
+                            .saturating_sub(closes);
+                        pending_cfg_test = false;
+                    } else if code.ends_with(';') && !code.starts_with("#[") {
+                        // Single-statement `#[cfg(test)] mod tests;` or `#[cfg(test)] use ...;`
+                        pending_cfg_test = false;
+                    }
                     continue;
                 }
-                if trimmed.starts_with("//") {
+                if in_cfg_test {
+                    cfg_test_brace_depth = cfg_test_brace_depth
+                        .saturating_add(opens)
+                        .saturating_sub(closes);
                     continue;
                 }
-                for pat in forbidden {
-                    if trimmed.contains(pat) {
-                        violations.push(format!(
-                            "{}:{}: forbidden unwrapped arming call `{pat}`: {trimmed}",
-                            path.strip_prefix(manifest_dir).unwrap_or(&path).display(),
-                            idx + 1,
-                        ));
+                if code.is_empty() {
+                    continue;
+                }
+
+                // 1. Direct `create_scalar_function` for ATTEST_FN (constant OR literal)
+                //    and `ActiveArmed` / `TxnArmed {` struct construction are allowed
+                //    ONLY inside `src/storage/row_attest/sqlite.rs`.
+                if !is_sqlite_impl {
+                    for (form, hit) in [
+                        (
+                            "create_scalar_function(ATTEST_FN)",
+                            code.contains("create_scalar_function") && code.contains("ATTEST_FN"),
+                        ),
+                        (
+                            "create_scalar_function(\"ra10040_attest\")",
+                            code.contains("create_scalar_function")
+                                && code.contains("ra10040_attest"),
+                        ),
+                        (
+                            "ActiveArmed/TxnArmed literal",
+                            code.contains("ActiveArmed") || code.contains("TxnArmed {"),
+                        ),
+                        (
+                            "unproved arm_in_tx / legacy unwrapped arming",
+                            code.contains("arm_in_tx(")
+                                || code.contains("arm_with_key(")
+                                || code.contains("arm_for_recovery_in_tx(")
+                                || code.contains("row_attest::sqlite::arm(")
+                                || code.contains("row_attest::sqlite::register("),
+                        ),
+                        (
+                            "aliased row_attest::sqlite import",
+                            code.contains("row_attest::sqlite") && code.contains(" as "),
+                        ),
+                    ] {
+                        if hit {
+                            violations.push(format!("{rel_path}:{}: {form}: {code}", idx + 1));
+                        }
+                    }
+                }
+
+                // 2. Any call to a production arming funnel entry point outside
+                //    the explicit allowlist (including files outside `src/`!).
+                if !allowed_in_prod && !is_test_only_file {
+                    for sym in [
+                        "arm_for_succession(",
+                        "arm_for_recovery(",
+                        "arm_with_bound_proof(",
+                        "row_attest::sqlite::install(",
+                        "refuse_attested_writes(",
+                    ] {
+                        if code.contains(sym) {
+                            violations.push(format!(
+                                "{rel_path}:{}: non-allowlisted arming call `{sym}`: {code}",
+                                idx + 1
+                            ));
+                        }
                     }
                 }
             }
         }
+        violations
+    }
 
+    #[test]
+    fn source_ratchet_no_unwrapped_arming_calls_10141() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "*.rs"])
+            .current_dir(manifest_dir)
+            .output()
+            .expect("git ls-files *.rs");
+        assert!(out.status.success(), "git ls-files *.rs failed");
+        let stdout = String::from_utf8(out.stdout).expect("utf8");
+
+        let mut files = Vec::new();
+        for rel in stdout.lines().filter(|l| !l.is_empty()) {
+            let full = manifest_dir.join(rel);
+            if full.is_file() {
+                let content = std::fs::read_to_string(&full).expect("read tracked rs file");
+                files.push((rel.to_string(), content));
+            }
+        }
+        assert!(
+            files.iter().any(|(p, _)| p.starts_with("tests/"))
+                && files.iter().any(|(p, _)| p.starts_with("examples/")),
+            "ratchet must scan tracked files outside src/ too"
+        );
+
+        let violations = check_arming_allowlist_10141(&files);
         assert!(
             violations.is_empty(),
-            "production code contains unwrapped row-attestation arming calls outside TxnArmed:\n{}",
+            "source ratchet violations outside TxnArmed allowlist:\n{}",
             violations.join("\n")
         );
+
+        // Per-form red-mutant pins proving each syntactic form is caught:
+        let mutant_cases: &[(&str, &str, &str)] = &[
+            (
+                "literal form",
+                "src/handlers/sneaky.rs",
+                "fn f(c: &Connection) { let _ = c.create_scalar_function(\"ra10040_attest\", -1, flags, |_| Ok(0)); }",
+            ),
+            (
+                "constant form",
+                "src/handlers/sneaky.rs",
+                "fn f(c: &Connection) { let _ = c.create_scalar_function(ATTEST_FN, -1, flags, |_| Ok(0)); }",
+            ),
+            (
+                "alias use-as form",
+                "src/handlers/sneaky.rs",
+                "use crate::storage::row_attest::sqlite::install as sneaky_install;",
+            ),
+            (
+                "code after #[cfg(test)] mod block",
+                "src/handlers/sneaky.rs",
+                "#[cfg(test)]\nmod tests {\n    fn ok() {}\n}\nfn prod_after_test(c: &Connection) { let _ = row_attest::sqlite::install(c); }",
+            ),
+            (
+                "file outside src/",
+                "examples/sneaky_arm.rs",
+                "fn main() { let _ = TxnArmed::arm_for_succession(txn, &checked); }",
+            ),
+        ];
+        for (label, path, src) in mutant_cases {
+            let hits = check_arming_allowlist_10141(&[(path.to_string(), src.to_string())]);
+            assert!(
+                !hits.is_empty(),
+                "source ratchet mutant ({label}) MUST be caught"
+            );
+        }
     }
 
     /// #10141 — deterministic two-connection race on the `identity succeed`
@@ -3643,13 +3769,19 @@ mod tests {
         );
 
         // (c) Refusal inside `append_succession_in_tx` (bad successor / bad recovery key)
-        // after `TxnArmed::arm_for_succession` armed `conn`.
-        for (succ, rec, label) in [
-            ("not-valid-base64!!!", None, "invalid successor"),
+        // after `TxnArmed::arm_for_succession` armed `conn` — assert exact refusal text.
+        for (succ, rec, label, expected_reason) in [
+            (
+                "not-valid-base64!!!",
+                None,
+                "invalid successor",
+                "decoding successor pubkey",
+            ),
             (
                 &k0.public_base64(),
                 Some("not-valid-rec!!!"),
                 "invalid recovery",
+                "decoding recovery pubkey",
             ),
         ] {
             let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
@@ -3657,8 +3789,13 @@ mod tests {
             let armed =
                 crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession(txn, &checked)
                     .unwrap();
-            let res = crate::db::append_succession_in_tx(armed.txn(), checked, succ, rec);
-            assert!(res.is_err(), "(c) {label} must refuse");
+            let err = crate::db::append_succession_in_tx(armed.txn(), checked, succ, rec)
+                .expect_err(&format!("(c) {label} must refuse"));
+            let err_msg = format!("{err:#}");
+            assert!(
+                err_msg.contains(expected_reason),
+                "(c) {label} must contain exact refusal `{expected_reason}`, got: {err_msg}"
+            );
             drop(armed);
             assert_eq!(
                 count_ra10040_temp_triggers(&conn),
@@ -3759,6 +3896,114 @@ mod tests {
             format!("{post_rollback_err:#}")
                 .contains(crate::storage::row_attest::sqlite::REFUSE_NO_SIGNER),
             "(b) Fixed(K_old) leaked across rollback! got: {post_rollback_err:#}"
+        );
+    }
+
+    /// #10141 / PR #10207 item 5: when another connection holds `BEGIN IMMEDIATE`
+    /// and `WriteTxn::begin` times out with `SQLITE_BUSY`/`SQLITE_LOCKED`,
+    /// `succeed_on_conn` MUST return the named typed refusal
+    /// (`store write lock is busy`), leave the connection unarmed, and keep
+    /// the on-disk keypair untouched.
+    #[test]
+    fn succeed_busy_begin_returns_typed_refusal_10141() {
+        let (env, dir_a) = fresh_env();
+        let dir_a_path = dir_a.path().to_path_buf();
+        let db_path = env.db_path.clone();
+        let agent = "succeed-busy-10141";
+
+        let _env_lock = crate::test_support::env_lock();
+        let _key_dir_guard = crate::test_support::EnvGuard::capture("AI_MEMORY_KEY_DIR");
+        _key_dir_guard.set(dir_a_path.to_str().unwrap());
+
+        let k0 = keypair::generate(agent).unwrap();
+        keypair::save(&k0, &dir_a_path).unwrap();
+        let cold = keypair::generate("cold-busy-10141").unwrap();
+        let conn_a = crate::db::open(&db_path).unwrap();
+        crate::db::register_agent(&conn_a, agent, "ai:test", &[]).unwrap();
+        crate::db::enroll_lineage(&conn_a, agent, &k0, Some(&cold.public_base64())).unwrap();
+
+        let conn_b = crate::db::open(&db_path).unwrap();
+        conn_b
+            .busy_timeout(std::time::Duration::ZERO)
+            .expect("zero busy_timeout");
+        conn_a.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let err = succeed_on_conn(&conn_b, &dir_a_path, agent)
+            .expect_err("busy begin must fail with typed refusal");
+        conn_a.execute_batch("ROLLBACK").unwrap();
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("store write lock is busy"),
+            "#10141 item 5: busy begin must return named refusal constant, got: {msg}"
+        );
+        assert_eq!(count_ra10040_temp_triggers(&conn_b), 0);
+        assert!(!attest_fn_is_registered(&conn_b));
+        assert_eq!(
+            keypair::load(agent, &dir_a_path).unwrap().public.to_bytes(),
+            k0.public.to_bytes()
+        );
+    }
+
+    /// #10141 / PR #10207 F2: when `TxnArmed::commit` commits the DB lineage
+    /// succession durably but post-commit seal advance fails,
+    /// `succeed_on_conn_with_hook` MUST still let `rotate_with_succession`
+    /// rotate the on-disk keypair to K_new (preventing DB/disk divergence) and
+    /// still return `Err` surfacing the post-commit failure.
+    #[test]
+    fn succeed_post_commit_seal_failure_still_rotates_disk_key_10141() {
+        let (env, dir_a) = fresh_env();
+        let dir_a_path = dir_a.path().to_path_buf();
+        let db_path = env.db_path.clone();
+        let agent = "succeed-postcommit-10141";
+
+        let _env_lock = crate::test_support::env_lock();
+        let _key_dir_guard = crate::test_support::EnvGuard::capture("AI_MEMORY_KEY_DIR");
+        let mut anchor_builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            anchor_builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let anchor_dir = anchor_builder.tempdir().unwrap();
+        _key_dir_guard.set(anchor_dir.path().to_str().unwrap());
+
+        let k0 = keypair::generate(agent).unwrap();
+        keypair::save(&k0, &dir_a_path).unwrap();
+        keypair::save(&k0, anchor_dir.path()).unwrap();
+        let cold = keypair::generate("cold-pc-10141").unwrap();
+        let conn = crate::db::open(&db_path).unwrap();
+        crate::db::register_agent(&conn, agent, "ai:test", &[]).unwrap();
+        crate::db::enroll_lineage(&conn, agent, &k0, Some(&cold.public_base64())).unwrap();
+
+        let anchor_path = anchor_dir.path().to_path_buf();
+        let err = succeed_on_conn_with_hook(&conn, &dir_a_path, agent, move |tx_conn| {
+            // After arming read `SealState::NotSealed`, occupy the seal path
+            // with a directory so post-commit `seal::advance` fails AFTER COMMIT.
+            let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(&anchor_path);
+            let seal_path = crate::storage::row_attest::seal::path_for(
+                &anchor,
+                crate::storage::row_attest::seal::db_of(tx_conn).as_deref(),
+            )
+            .expect("seal path");
+            std::fs::create_dir_all(&seal_path).expect("block seal path with directory");
+            Ok(())
+        })
+        .expect_err("post-commit seal failure must still surface Err to operator");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("row attestation seal"),
+            "post-commit error must surface seal failure: {msg}"
+        );
+        // DB lineage committed at epoch 1 -> K1.
+        let (head_epoch, head_pk) = head_summary(&db_path, agent).expect("lineage head");
+        assert_eq!(head_epoch, 1, "DB commit landed epoch 1");
+        // Disk keypair MUST have been rotated to match DB head K1 (no divergence!).
+        let on_disk = keypair::load(agent, &dir_a_path).unwrap();
+        assert_eq!(
+            on_disk.public_base64(),
+            head_pk,
+            "#10141 F2: on-disk keypair MUST match committed DB head K1 (must not remain K0)"
         );
     }
 }

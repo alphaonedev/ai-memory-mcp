@@ -830,10 +830,20 @@ fn require_identity_lineage_fail_closes_when_missing() {
 #[test]
 fn rotate_with_succession_end_to_end() {
     let (_dir, conn) = fresh_db();
-    let key_dir = tempfile::Builder::new()
-        .prefix("lineage-keys-")
-        .tempdir()
-        .expect("key dir");
+    let mut key_dir_builder = tempfile::Builder::new();
+    key_dir_builder.prefix("lineage-keys-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        key_dir_builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let key_dir = key_dir_builder.tempdir().expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(key_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700 key_dir");
+    }
     db::register_agent(&conn, "rot-agent", "ai:test", &[]).expect("register");
     let k0 = kp("rot-agent");
     keypair::save(&k0, key_dir.path()).expect("save K0");
@@ -1376,8 +1386,9 @@ fn sqlite_append_lineage_record_two_conn_race_refuses_chain_mismatch_not_pk_1014
         .expect_err("conn_b append_lineage_record must lose race");
     let msg = format!("{err_b:#}");
     assert!(
-        msg.contains("does not succeed the head epoch"),
-        "append_lineage_record loser must receive chain-consistency refusal (not raw PK error), got: {msg}"
+        msg.contains("does not succeed the head epoch")
+            && msg.contains(db::SUCCESSION_ERR_NOT_HEAD),
+        "append_lineage_record loser must receive chain-consistency + SUCCESSION_ERR_NOT_HEAD refusal (not raw PK error), got: {msg}"
     );
     assert!(
         !msg.contains("UNIQUE constraint failed"),
@@ -3400,8 +3411,9 @@ mod postgres_parity {
         match err_b {
             ai_memory::store::StoreError::InvalidInput { detail } => {
                 assert!(
-                    detail.contains("does not chain onto the current head"),
-                    "expected chain-mismatch InvalidInput, got: {detail}"
+                    detail.contains("does not chain onto the current head")
+                        && detail.contains(db::SUCCESSION_ERR_NOT_HEAD),
+                    "expected chain-mismatch + SUCCESSION_ERR_NOT_HEAD InvalidInput, got: {detail}"
                 );
             }
             other => panic!(

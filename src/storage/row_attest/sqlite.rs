@@ -1554,3 +1554,7 @@ pub fn seal_restored(target: &std::path::Path, rec: &SealRecord) -> Result<()> {
         None => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "sqlite_tests.rs"]
+mod tests;
