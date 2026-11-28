@@ -2058,6 +2058,17 @@ enum StaticFinding {
         name: String,
         ty: String,
     },
+    /// #10352: a `mod` item whose attribute may name another file (a
+    /// `path` inside a `cfg_attr` whose predicate names the build, or a
+    /// `path` key in any other attribute): the census cannot tell which file
+    /// the compiler reads, so the module is unread. `attr` is the token
+    /// texts of the attribute, from `#` to `]`, joined.
+    ModulePathUndecided {
+        file: String,
+        module: String,
+        line: usize,
+        attr: String,
+    },
 }
 
 /// #10275, #10283: why a type is not proven to hold no lock. The order is
@@ -10891,6 +10902,218 @@ fn exception_digest_walks_every_reached_node_10347() {
             if &got != want {
                 miss.push(format!("{holder}/{form}: got {got:?}, want {want:?}"));
             }
+        }
+    }
+    assert_eq!(miss, Vec::<String>::new());
+}
+
+/// #10352: the default file of `mod px;` in `src/b.rs`, holding a lock. The
+/// census reads it only when the compiler does.
+const PX_DEFAULT_10352: &str = "pub struct Bus(std::sync::Mutex<u8>);\n";
+
+/// #10352: what the census reports for `static FORM: px::Bus` in
+/// `src/b.rs`, by how `mod px;` is resolved.
+#[derive(Debug, Clone, Copy)]
+enum PxRead10352 {
+    /// A `path` applies: `px` is an unread module, and the default file
+    /// `src/b/px.rs` (walked as a file) makes `px` ambiguous.
+    Moved,
+    /// No `path` applies: the default file is read and its lock is seen.
+    Default,
+    /// The census cannot decide whether a `path` applies: a finding names
+    /// the module and the attribute (its token texts), and the module is
+    /// unread as for `Moved`.
+    Undecided(&'static str),
+}
+
+/// #10352: `(id, the attribute line above `mod px;`, the census answer)`.
+/// Every expected value is written out by hand.
+const PX_ATTRS_10352: [(&str, &str, PxRead10352); 17] = [
+    ("plain-path", "#[path = \"real.rs\"]", PxRead10352::Moved),
+    (
+        "cfg-attr-all",
+        "#[cfg_attr(all(), path = \"real.rs\")]",
+        PxRead10352::Moved,
+    ),
+    (
+        "cfg-attr-true-literal",
+        "#[cfg_attr(true, path = \"real.rs\")]",
+        PxRead10352::Moved,
+    ),
+    (
+        "cfg-attr-any-with-a-true-member",
+        "#[cfg_attr(any(unix, all()), path = \"real.rs\")]",
+        PxRead10352::Moved,
+    ),
+    (
+        "cfg-attr-several-attributes",
+        "#[cfg_attr(all(), allow(dead_code), path = \"real.rs\")]",
+        PxRead10352::Moved,
+    ),
+    (
+        "cfg-attr-nested-true",
+        "#[cfg_attr(all(), cfg_attr(not(any()), path = \"real.rs\"))]",
+        PxRead10352::Moved,
+    ),
+    (
+        "cfg-attr-any-empty",
+        "#[cfg_attr(any(), path = \"real.rs\")]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-not-all",
+        "#[cfg_attr(not(all()), path = \"real.rs\")]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-false-literal",
+        "#[cfg_attr(false, path = \"real.rs\")]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-all-with-a-false-member",
+        "#[cfg_attr(all(unix, any()), path = \"real.rs\")]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-nested-false",
+        "#[cfg_attr(all(), cfg_attr(any(), path = \"real.rs\"))]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-without-path",
+        "#[cfg_attr(unix, allow(dead_code))]",
+        PxRead10352::Default,
+    ),
+    (
+        "cfg-attr-undecided-name",
+        "#[cfg_attr(unix, path = \"real.rs\")]",
+        PxRead10352::Undecided("#[cfg_attr(unix,path=\"real.rs\")]"),
+    ),
+    (
+        "cfg-attr-undecided-key-value",
+        "#[cfg_attr(feature = \"x\", path = \"real.rs\")]",
+        PxRead10352::Undecided("#[cfg_attr(feature=\"x\",path=\"real.rs\")]"),
+    ),
+    (
+        "cfg-attr-undecided-nested",
+        "#[cfg_attr(all(), cfg_attr(test, path = \"real.rs\"))]",
+        PxRead10352::Undecided("#[cfg_attr(all(),cfg_attr(test,path=\"real.rs\"))]"),
+    ),
+    (
+        "cfg-attr-undecided-not",
+        "#[cfg_attr(not(unix), path = \"real.rs\")]",
+        PxRead10352::Undecided("#[cfg_attr(not(unix),path=\"real.rs\")]"),
+    ),
+    (
+        "path-key-in-another-attribute",
+        "#[foo(path = \"real.rs\")]",
+        PxRead10352::Undecided("#[foo(path=\"real.rs\")]"),
+    ),
+];
+
+/// #10352: a module's file is the one the compiler reads. A `path`
+/// attribute, plain or inside `cfg_attr` (any nesting, among other
+/// attributes), whose predicate holds makes the module unread; one whose
+/// predicate fails leaves the default file; one the census cannot decide
+/// (a predicate that names the build) is a `ModulePathUndecided` finding
+/// naming the module and the attribute, and the module stays unread. The
+/// default file is never read silently in place of a `path`.
+#[test]
+fn module_path_attribute_forms_are_resolved_or_reported_10352() {
+    let (b, px) = ("src/b.rs", "src/b/px.rs");
+    let table = format!("{b}{FORM_ROW}");
+    let mut miss = Vec::new();
+    for (id, attr, read) in PX_ATTRS_10352 {
+        let b_text = format!("{attr}\nmod px;\nstatic FORM: px::Bus = X;\n");
+        let files = vec![
+            (b.to_string(), b_text),
+            (px.to_string(), PX_DEFAULT_10352.to_string()),
+        ];
+        let tables = Tables {
+            statics: &table,
+            exceptions: &[],
+            includes: &[],
+        };
+        let (got, _) = token_census_with(&files, &tables);
+        let moved = r3_unres(b, 3, Why::Ambiguous("px".into()));
+        let want = match read {
+            PxRead10352::Moved => vec![moved],
+            PxRead10352::Default => vec![StaticFinding::LockNotLabelled {
+                file: b.into(),
+                name: "FORM".into(),
+                line: 3,
+            }],
+            PxRead10352::Undecided(text) => vec![
+                StaticFinding::ModulePathUndecided {
+                    file: b.into(),
+                    module: "px".into(),
+                    line: 1,
+                    attr: text.into(),
+                },
+                moved,
+            ],
+        };
+        if got != want {
+            miss.push(format!("{id}: got {got:?}, want {want:?}"));
+        }
+    }
+    assert_eq!(miss, Vec::<String>::new());
+}
+
+/// #10352 (sibling): a `path` attribute on an inline module moves the files
+/// of the modules declared in it, so a `mod inner;` inside it is not taken
+/// from its default file: it is unread, and the default file (walked as a
+/// file) makes `inner` ambiguous. Without the attribute the default file is
+/// read and its lock is seen.
+#[test]
+fn inline_module_path_attribute_moves_its_children_10352() {
+    let (b, inner) = ("src/b.rs", "src/b/px/inner.rs");
+    let table = format!("{b}{FORM_ROW}");
+    let body = "mod px {\n    mod inner;\n}\nstatic FORM: px::inner::Bus = X;\n";
+    let cases: [(&str, String, Vec<StaticFinding>); 3] = [
+        (
+            "plain-path",
+            format!("#[path = \"p\"]\n{body}"),
+            vec![r3_unres(b, 5, Why::Ambiguous("inner".into()))],
+        ),
+        (
+            "cfg-attr-undecided",
+            format!("#[cfg_attr(unix, path = \"p\")]\n{body}"),
+            vec![
+                StaticFinding::ModulePathUndecided {
+                    file: b.into(),
+                    module: "px".into(),
+                    line: 1,
+                    attr: "#[cfg_attr(unix,path=\"p\")]".into(),
+                },
+                r3_unres(b, 5, Why::Ambiguous("inner".into())),
+            ],
+        ),
+        (
+            "no-path",
+            format!("#[allow(dead_code)]\n{body}"),
+            vec![StaticFinding::LockNotLabelled {
+                file: b.into(),
+                name: "FORM".into(),
+                line: 5,
+            }],
+        ),
+    ];
+    let mut miss = Vec::new();
+    for (id, b_text, want) in cases {
+        let files = vec![
+            (b.to_string(), b_text),
+            (inner.to_string(), PX_DEFAULT_10352.to_string()),
+        ];
+        let tables = Tables {
+            statics: &table,
+            exceptions: &[],
+            includes: &[],
+        };
+        let (got, _) = token_census_with(&files, &tables);
+        if got != want {
+            miss.push(format!("{id}: got {got:?}, want {want:?}"));
         }
     }
     assert_eq!(miss, Vec::<String>::new());
