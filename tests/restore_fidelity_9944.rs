@@ -153,11 +153,10 @@ const A2A_NOT_IMPORTED: &str =
 /// leaves it `None` for the federation wire, so `export --full` never emits
 /// it and the import lands NULL. Defect #9948.
 const LINK_ATTEST_LEVEL_DROPPED: &str = "export_link_from_row leaves attest_level None, so export --full never carries it (defect #9948)";
-/// The main `export --full` cell seeds no identity lineage: `import` strips
-/// the `_agents` key binding before its lineage gate and then refuses every
-/// enrolled lineage as forged (#10027). The dedicated red cell
-/// `export_full_keeps_an_enrolled_identity_lineage_10027` seeds one.
-const LINEAGE_IMPORT_REFUSED: &str = "import strips the agent_pubkey binding before its lineage gate and refuses every enrolled lineage as forged (#10027)";
+/// `agent_lineage.created_at` is a local stamp outside the signed record, and
+/// the v2 bundle does not carry it; the import anchors it to the record's own
+/// `not_before` so a restore is deterministic.
+const LINEAGE_CREATED_AT_ANCHORED: &str = "by design: agent_lineage.created_at is a local stamp outside the signed record and the bundle; import anchors it to not_before";
 /// The main convenience cell seeds no sealed live row: the convenience
 /// export/import writes it back as plaintext with no envelope (#10028). The
 /// dedicated red cell `convenience_export_keeps_a_sealed_row_sealed_10028`
@@ -345,12 +344,17 @@ impl RestorePath {
     fn seed_shape(self) -> SeedShape {
         match self {
             Self::BackupRestore => SeedShape::FULL,
-            // ExportFullImport: #10027 (import refuses an enrolled lineage as
-            // forged) and #10032 (the full pair unseals a sealed row).
+            // ExportFullImport: #10032 (the full pair unseals a sealed row).
+            // Its enrolled lineage restores since #10027: the `_agents` key
+            // binding is rebound from the verified agent_lineage chain.
+            Self::ExportFullImport => SeedShape {
+                lineage: Lineage::Enrolled,
+                sealed: Sealed::Absent,
+            },
             // ExportImport: #10028 (the convenience pair unseals a sealed
             // row); the convenience format carries no lineage, and an
             // imported `_agents` key binding is stripped by design (#3464).
-            Self::ExportFullImport | Self::ExportImport => SeedShape {
+            Self::ExportImport => SeedShape {
                 lineage: Lineage::Absent,
                 sealed: Sealed::Absent,
             },
@@ -538,8 +542,13 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("memories", "kind_provenance", FULL_ATOM_COLUMNS_DROPPED),
         ("memories", "mentioned_entity_id", FULL_ATOM_COLUMNS_DROPPED),
     ],
-    rederived: &[],
-    sparse: &[("agent_lineage", LINEAGE_IMPORT_REFUSED)],
+    rederived: &[Rederived {
+        table: "agent_lineage",
+        column: "created_at",
+        reason: LINEAGE_CREATED_AT_ANCHORED,
+        expect: Expect::Restamped,
+    }],
+    sparse: &[],
     null_columns: &[
         ("memories", "encrypted_envelope", FULL_SEALED_ROW_UNSEALED),
         (
@@ -1441,12 +1450,11 @@ fn export_full_keeps_every_link_attestation_9944() {
     );
 }
 
-/// Defect #10027, red until it lands: `export --full` then `import` of a store
-/// with an enrolled identity lineage (enrol, succession, guardian recovery)
-/// must land every lineage row. Today `import` strips the `_agents` key
-/// binding before its lineage gate, the gate reads the stripped head as a
-/// forgery, and the import exits non-zero. The fix removes the
-/// `LINEAGE_IMPORT_REFUSED` sparse entry above in the same commit.
+/// Defect #10027: `export --full` then `import` of a store with an enrolled
+/// identity lineage (enrol, succession, guardian recovery) lands every lineage
+/// row. `import` strips the bundle's `_agents` key binding (#3464) and then
+/// rebinds it from the verified agent_lineage chain only, through the bind
+/// family, so the `_agents` row and the key ledger end exactly as the source's.
 #[test]
 fn export_full_keeps_an_enrolled_identity_lineage_10027() {
     let run = run_raw(RestorePath::ExportFullImport, SeedShape::FULL);
@@ -1455,10 +1463,31 @@ fn export_full_keeps_an_enrolled_identity_lineage_10027() {
         src.rows.len() >= MIN_LINEAGE_ROWS,
         "the corpus enrols a lineage"
     );
+    // Every signed column lands byte for byte. `created_at` is the one local
+    // stamp outside the signed record and the bundle: the import anchors it to
+    // the record's own `not_before` (LINEAGE_CREATED_AT_ANCHORED).
+    let signed = |rows: &[Row]| -> Vec<Row> {
+        rows.iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.remove("created_at");
+                r
+            })
+            .collect()
+    };
+    let restored_lineage = &run.restored.tables["agent_lineage"].rows;
     assert_eq!(
-        run.restored.tables["agent_lineage"].rows, src.rows,
+        signed(restored_lineage),
+        signed(&src.rows),
         "export --full lost the identity lineage (defect #10027)"
     );
+    for row in restored_lineage {
+        assert_eq!(
+            row.get("created_at"),
+            row.get("not_before"),
+            "the import anchors agent_lineage.created_at to not_before: {row:?}"
+        );
+    }
     // V-4 (3-agent vote 71472661): the `_agents` row lands whole and exact
     // (key binding, bound-at stamp, attestation level, content mirror), and
     // the destination ledger holds exactly the verified head key.

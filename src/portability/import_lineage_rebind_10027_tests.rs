@@ -87,15 +87,23 @@ fn enrolled_source(tag: &str, agent: &str) -> (Connection, AgentKeypair, AgentKe
     (src, k0, k1)
 }
 
-/// Every `agent_lineage` row, all columns, as text, in epoch order.
+/// Every `agent_lineage` row, as text, in epoch order: every column but
+/// `created_at`, the one local stamp outside the signed record and the bundle
+/// (the import anchors it to `not_before`; [`assert_created_at_anchored`]).
 fn lineage_rows(conn: &Connection) -> Vec<Vec<String>> {
     let mut stmt = conn
         .prepare("SELECT * FROM agent_lineage ORDER BY agent_id, epoch")
         .expect("prepare");
-    let width = stmt.column_count();
+    let keep: Vec<usize> = (0..stmt.column_count())
+        .filter(|&i| stmt.column_name(i).expect("column name") != "created_at")
+        .collect();
+    assert!(
+        keep.len() + 1 == stmt.column_count(),
+        "agent_lineage has created_at"
+    );
     stmt.query_map([], |row| {
-        (0..width)
-            .map(|i| {
+        keep.iter()
+            .map(|&i| {
                 let v: rusqlite::types::Value = row.get(i)?;
                 Ok(format!("{v:?}"))
             })
@@ -104,6 +112,21 @@ fn lineage_rows(conn: &Connection) -> Vec<Vec<String>> {
     .expect("query")
     .collect::<rusqlite::Result<Vec<_>>>()
     .expect("rows")
+}
+
+/// Every restored `agent_lineage` row carries `created_at == not_before`.
+fn assert_created_at_anchored(conn: &Connection) {
+    let off: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM agent_lineage WHERE created_at IS NOT not_before",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(
+        off, 0,
+        "import anchors agent_lineage.created_at to not_before"
+    );
 }
 
 /// The `_agents` registration row for `agent`, every column, as text.
@@ -261,6 +284,7 @@ fn export_full_of_enrolled_lineage_restores_the_verified_binding_10027() {
             .unwrap_or_else(|e| panic!("trust={trust}: a verified lineage must import: {e:#}"));
         assert!(report.committed);
         assert_eq!(lineage_rows(&dst), lineage_rows(&src), "trust={trust}");
+        assert_created_at_anchored(&dst);
         assert_eq!(
             binding_fields(&dst, AGENT),
             binding_fields(&src, AGENT),
@@ -463,6 +487,7 @@ fn destination_chain_that_is_a_strict_prefix_advances_to_the_verified_head_10027
         import_full_envelope(&dst, &advanced, &opts(trust))
             .unwrap_or_else(|e| panic!("trust={trust}: prefix advance: {e:#}"));
         assert_eq!(lineage_rows(&dst), lineage_rows(&src));
+        assert_created_at_anchored(&dst);
         assert_eq!(
             crate::storage::agent_pubkey(&dst, AGENT).expect("read"),
             Some(k1.public_base64())
