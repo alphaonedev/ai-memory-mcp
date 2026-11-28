@@ -1085,5 +1085,87 @@ class ParentWalk10345(unittest.TestCase):
         self.outside_untouched()
 
 
+MACRO_TABLE = ROOT / "tests/common/census_macro_parity_10313.json"
+MACRO_TABLE_ROWS = 13
+# FORMS of tests/common/census_macros_10287.rs, written out by hand.
+MACRO_FORMS = ("$(..)::", "$m!", "$t::", "$t{", "<$t", "allow-redefined", "allow-renamed", "decl-macro",
+               "hot-arg", "proc-macro")
+MAC_REL = "src/mac.rs"
+MAC_A = "macro_rules! mk {\n    ($t:ident) => {\n        $t { a: 1 }\n    };\n}\n"
+MAC_B = MAC_A.replace("$t { a: 1 }", "$t { fork: true }")
+# The pin encoding of the M span of each text, by hand: the statement `$ t {`
+# with the brace group it opens, through its `}`.
+MAC_A_SPAN = "P1:$I1:tP1:{I1:aP1::N1:1P1:}"
+MAC_B_SPAN = "P1:$I1:tP1:{I4:forkP1::I4:trueP1:}"
+
+
+def m_pin(span: str) -> str:
+    """An M pin from hashlib over a hand-written span, never from the scanner."""
+    return hashlib.sha256(("M" + span).encode()).hexdigest()[:DIGEST_HEX]
+
+
+def hot_seed(m) -> set[str]:
+    """The hot names of a text that binds no alias: the seeds themselves (the
+    proptest runner family is a subset of the watched seed)."""
+    return set(m.WATCHED_SEED | m.ENV_MOD_SEED | m.ENV_FN_SEED | m.FORK_NAMES)
+
+
+class MacroPin10313(unittest.TestCase):
+    """#10313: every macro-form site has an M pin over its statement and the
+    brace group the statement opens, on both scanners."""
+
+    def setUp(self) -> None:
+        self.m = scanner_module()
+        CensusRows10286.setUp(self)
+
+    def tearDown(self) -> None:
+        CensusRows10286.tearDown(self)
+
+    def test_the_python_forms_are_the_rust_forms_10313(self) -> None:
+        self.assertEqual(tuple(sorted(self.m.MACRO_FORMS)), MACRO_FORMS)
+
+    def test_macro_forms_match_the_parity_table_10313(self) -> None:
+        rows = json.loads(MACRO_TABLE.read_text(encoding="utf-8"))
+        self.assertEqual(len(rows), MACRO_TABLE_ROWS)
+        seen = set()
+        for text, want in rows:
+            t = self.m.lex(text)
+            have = [[form, t[k].line] for form, k in self.m.macro_forms(t, self.m.brackets(t), hot_seed(self.m))]
+            self.assertEqual(have, want, text)
+            seen.update(f for f, _line in want)
+        self.assertEqual(tuple(sorted(seen)), MACRO_FORMS, "the table holds every form")
+
+    def test_every_macro_form_has_an_m_pin_10313(self) -> None:
+        for text, want in json.loads(MACRO_TABLE.read_text(encoding="utf-8")):
+            t = self.m.lex(text)
+            have = [[label.removeprefix("M pin: "), line]
+                    for _d, label, line in self.m.site_pins(t, set(self.m.WATCHED_SEED),
+                                                            set(self.m.ENV_MOD_SEED | self.m.ENV_FN_SEED),
+                                                            set(self.m.ENV_FN_SEED))
+                    if label.startswith("M pin: ")]
+            self.assertEqual(have, want, text)
+
+    def test_a_swapped_macro_form_site_changes_a_pin_10313(self) -> None:
+        a, b = m_pin(MAC_A_SPAN), m_pin(MAC_B_SPAN)
+        self.assertNotEqual(a, b)
+        self.assertEqual(pins(self.m, MAC_A), [a])
+        self.assertEqual(pins(self.m, MAC_B), [b])
+        src = self.root / MAC_REL
+        src.write_text(MAC_A, encoding="utf-8")
+        w = run("--write", "--root", str(self.root))
+        self.assertEqual(w.returncode, EXIT_OK, w.stderr)
+        committed = (self.root / SITES).read_text(encoding="utf-8").splitlines()
+        old = f'        "{a}", // M pin: $t{{'
+        self.assertIn(old, committed)
+        line = committed.index(old) + 1
+        self.assertEqual(self.check().returncode, EXIT_OK)
+        src.write_text(MAC_B, encoding="utf-8")
+        r = self.check()
+        new = f'        "{b}", // M pin: $t{{'
+        want = (f"census_rows_10286: {SITES} differs from a fresh scan at line {line}: "
+                f"committed {old.strip()!r}, scan {new.strip()!r}" + REWRITE)
+        self.assertEqual((r.returncode, r.stderr.strip(), r.stdout), (EXIT_DIFF, want, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

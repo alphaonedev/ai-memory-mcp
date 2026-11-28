@@ -86,6 +86,8 @@ mod census_env_name;
 mod census_include;
 #[path = "common/census_macros_10287.rs"]
 mod census_macros;
+#[path = "common/census_mpin_10313.rs"]
+mod census_mpin;
 #[path = "common/census_pins_10286.rs"]
 mod census_pins;
 #[path = "common/census_r4_red_10286.rs"]
