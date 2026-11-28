@@ -181,3 +181,52 @@ fn closed_stderr_never_changes_the_outcome_10343() {
         assert_eq!(stdout, "", "json={json}");
     }
 }
+
+/// The text `context_on` heads a later error with (written out here, not
+/// taken from the code under test).
+const WRITTEN_BEFORE_10342: &str = "files written before this error are kept on disk";
+
+/// #10342 — the owner key pair is written but not confirmed durable (the
+/// first directory fsync fails), then writing the root secret fails (a
+/// directory already holds its name). The error keeps the report of the key
+/// written before it, as text context over the site's own error: never the
+/// typed report, never the bare write error.
+#[test]
+fn root_secret_failure_after_not_durable_key_keeps_report_10342() {
+    let _reset = SeamReset;
+    let env = TestEnv::fresh();
+    let dir = key_dir_10309(&env);
+    std::fs::create_dir(&dir).expect("key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("key dir mode");
+    }
+    let caproot = dir.join("owner.caproot");
+    std::fs::create_dir(&caproot).expect("a directory in the root secret's place");
+    seam::reset();
+    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    let res = init_owner(&dir);
+    seam::reset();
+    let Err(err) = res else {
+        panic!("a failed root secret write fails init_owner (#10342)");
+    };
+    let report = expected_report_10309(&dir, OWNER_PRIV_10309);
+    assert_eq!(
+        format!("{err:#}"),
+        format!(
+            "{WRITTEN_BEFORE_10342}: {report}: writing owner root secret: creating root secret \
+             {} (already exists? rotation = delete then keygen): File exists (os error 17)",
+            caproot.display()
+        ),
+        "the site error keeps the report of the files written before it"
+    );
+    assert!(
+        err.downcast_ref::<NotDurableReport>().is_none(),
+        "the combined error is not the typed report: {err:#}"
+    );
+    for f in [OWNER_PRIV_10309, "owner.pub"] {
+        assert!(dir.join(f).is_file(), "{f} is kept on disk");
+    }
+}
