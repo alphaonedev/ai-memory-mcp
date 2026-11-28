@@ -481,13 +481,21 @@ fn record_use_leaf(path: &[String], alias: Option<&str>, out: &mut Aliases) {
         return;
     }
     let prev_is_fs = prev.is_some_and(|p| p == "fs" || out.fs_mods.contains(p));
-    if last == "fs" {
+    let prev_is_local = matches!(prev, None | Some("self" | "super" | "crate")) || prev_is_fs;
+    if last == "fs" || (prev_is_local && out.fs_mods.contains(last)) {
         out.fs_mods.insert(bound.to_string());
-    } else if last == "File" && (prev.is_none() || prev_is_fs) {
+    }
+    if (last == "File" && (prev.is_none() || prev_is_fs))
+        || (prev_is_local && out.file_types.contains(last))
+    {
         out.file_types.insert(bound.to_string());
-    } else if last == "OpenOptions" && (prev.is_none() || prev_is_fs) {
+    }
+    if (last == "OpenOptions" && (prev.is_none() || prev_is_fs))
+        || (prev_is_local && out.open_options_types.contains(last))
+    {
         out.open_options_types.insert(bound.to_string());
-    } else if last == "write" && prev_is_fs {
+    }
+    if (last == "write" && prev_is_fs) || (prev_is_local && out.write_fns.contains(last)) {
         out.write_fns.insert(bound.to_string());
     }
 }
@@ -498,8 +506,9 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
     out.file_types.insert("File".to_string());
     out.open_options_types.insert("OpenOptions".to_string());
 
-    // Fixed-point loop so `type` aliases declared before `use` statements and
-    // chained `type H = G; type G = F;` / `use f::*;` resolve regardless of order.
+    // Fixed-point loop so `type` aliases declared before `use` statements,
+    // chained `type H = G; type G = F;`, `use f::*;`, and chained `use`
+    // re-aliases (`use self::w1 as w2;`) resolve regardless of order.
     loop {
         let before = out.total_len();
         let mut i = 0;
@@ -516,27 +525,42 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
                     }
                 }
                 Tok::Ident(kw) if kw == "type" => {
-                    // `type Alias = ...::File;` or `type Alias = ...::OpenOptions;`
-                    if let Some((Tok::Ident(alias), _)) = toks.get(i + 1)
-                        && toks.get(i + 2).is_some_and(|(t, _)| *t == Tok::Eq)
-                    {
-                        let mut j = i + 3;
-                        let mut last_ident: Option<&str> = None;
-                        while j < toks.len() && toks[j].0 != Tok::Semi {
-                            if let Tok::Ident(id) = &toks[j].0 {
-                                last_ident = Some(id.as_str());
-                            }
-                            j += 1;
-                        }
-                        if let Some(id) = last_ident {
-                            if out.file_types.contains(id) {
-                                out.file_types.insert(alias.clone());
-                            }
-                            if out.open_options_types.contains(id) {
-                                out.open_options_types.insert(alias.clone());
+                    // `type Alias[<...>] = ...::File;` or `type Alias[<...>] = ...::OpenOptions;`
+                    if let Some((Tok::Ident(alias), _)) = toks.get(i + 1) {
+                        let mut k = i + 2;
+                        if toks.get(k).is_some_and(|(t, _)| *t == Tok::LAngle) {
+                            let mut angle_depth = 1usize;
+                            k += 1;
+                            while k < toks.len() && angle_depth > 0 {
+                                match toks[k].0 {
+                                    Tok::LAngle => angle_depth += 1,
+                                    Tok::RAngle => angle_depth -= 1,
+                                    _ => {}
+                                }
+                                k += 1;
                             }
                         }
-                        i = j + usize::from(j < toks.len());
+                        if toks.get(k).is_some_and(|(t, _)| *t == Tok::Eq) {
+                            let mut j = k + 1;
+                            let mut last_ident: Option<&str> = None;
+                            while j < toks.len() && toks[j].0 != Tok::Semi {
+                                if let Tok::Ident(id) = &toks[j].0 {
+                                    last_ident = Some(id.as_str());
+                                }
+                                j += 1;
+                            }
+                            if let Some(id) = last_ident {
+                                if out.file_types.contains(id) {
+                                    out.file_types.insert(alias.clone());
+                                }
+                                if out.open_options_types.contains(id) {
+                                    out.open_options_types.insert(alias.clone());
+                                }
+                            }
+                            i = j + usize::from(j < toks.len());
+                        } else {
+                            i += 1;
+                        }
                     } else {
                         i += 1;
                     }
@@ -645,25 +669,46 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
             continue;
         }
 
-        // Pattern A: `<fs_alias>::write`, `<File_alias>::create`, or `<OpenOptions_alias>::truncate`
+        // Pattern A: `<fs_alias>::write`, `<File_alias>[::<...>]::create`,
+        // or `<OpenOptions_alias>[::<...>]::truncate`
         if let Tok::Ident(qual) = &toks[i].0
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
-            && let Some((Tok::Ident(member), line)) = toks.get(i + 2)
         {
-            if member == "write" && aliases.fs_mods.contains(qual) {
-                hits.push(*line);
-                i += 3;
-                continue;
+            let mut next_idx = i + 2;
+            if toks.get(next_idx).is_some_and(|(t, _)| *t == Tok::LAngle) {
+                let mut angle_depth = 1usize;
+                next_idx += 1;
+                while next_idx < toks.len() && angle_depth > 0 {
+                    match toks[next_idx].0 {
+                        Tok::LAngle => angle_depth += 1,
+                        Tok::RAngle => angle_depth -= 1,
+                        _ => {}
+                    }
+                    next_idx += 1;
+                }
+                if toks
+                    .get(next_idx)
+                    .is_some_and(|(t, _)| *t == Tok::ColonColon)
+                {
+                    next_idx += 1;
+                }
             }
-            if member == "create" && aliases.file_types.contains(qual) {
-                hits.push(*line);
-                i += 3;
-                continue;
-            }
-            if member == "truncate" && aliases.open_options_types.contains(qual) {
-                hits.push(*line);
-                i += 3;
-                continue;
+            if let Some((Tok::Ident(member), line)) = toks.get(next_idx) {
+                if member == "write" && aliases.fs_mods.contains(qual) {
+                    hits.push(*line);
+                    i = next_idx + 1;
+                    continue;
+                }
+                if member == "create" && aliases.file_types.contains(qual) {
+                    hits.push(*line);
+                    i = next_idx + 1;
+                    continue;
+                }
+                if member == "truncate" && aliases.open_options_types.contains(qual) {
+                    hits.push(*line);
+                    i = next_idx + 1;
+                    continue;
+                }
             }
         }
 
@@ -728,7 +773,10 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
             {
                 hits.push(hit_line);
             }
-            i = j;
+            // Advance past `.truncate(` only so any expression nested inside the
+            // argument list (e.g. `v.truncate({ std::fs::write(...); 0 })`) is
+            // still scanned by Patterns A-E.
+            i += 3;
             continue;
         }
 
