@@ -1132,6 +1132,31 @@ fn ratchet_catches_every_truncating_write_spelling_and_container_10257() {
             "#[test]\nfn unit_test_fn() { let _ = std::fs::write(\"x\", b\"test-only\"); } pub fn prod(p: &std::path::Path) { let _ = std::fs::write(p, b\"prod-leak\"); }",
         ),
         (
+            "nested std::fs::write inside Vec::truncate argument",
+            "src/cli/governance_migrate.rs",
+            "pub fn g(p: &std::path::Path, v: &mut Vec<u8>) { v.truncate({ let _ = std::fs::write(p, b\"x\"); 0 }); }",
+        ),
+        (
+            "chained use re-aliasing self::w1 as w2",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::write as w1;\nuse self::w1 as w2;\npub fn g(p: &std::path::Path) { let _ = w2(p, b\"x\"); }",
+        ),
+        (
+            "chained use re-aliasing fs module self::f1 as f2",
+            "src/cli/governance_migrate.rs",
+            "use std::fs as f1;\nuse self::f1 as f2;\npub fn g(p: &std::path::Path) { let _ = f2::write(p, b\"x\"); }",
+        ),
+        (
+            "parameterized type alias <MyFile>::create",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<T = ()> = std::fs::File;\npub fn g(p: &std::path::Path) { let _ = <MyFile>::create(p); }",
+        ),
+        (
+            "parameterized type alias MyFile::<()>::create turbofish",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<T = ()> = std::fs::File;\npub fn g(p: &std::path::Path) { let _ = MyFile::<()>::create(p); }",
+        ),
+        (
             "site in another directory outside src/cli/",
             "src/storage/other_dir/writer.rs",
             "pub fn g(p: &std::path::Path) { let _ = std::fs::write(p, b\"x\"); }",
