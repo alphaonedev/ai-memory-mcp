@@ -662,6 +662,33 @@ class IncludeSites10300(unittest.TestCase):
         rows, _sites, _totals = self.m.scan(self.root)
         self.assertNotIn("src/d.txt", rows)
 
+    def test_an_aliased_include_is_followed_10326(self) -> None:
+        self.tree({"src/a.rs": "use std::include as inc;\ninc!(\"gen.txt\");\n", "src/gen.txt": INCLUDE_START})
+        self.seed_row("src/gen.txt")
+        rows, _sites, _totals = self.m.scan(self.root)
+        self.assertIn('("src/gen.txt", 2, R_TOK_NAME),', rows)
+
+    def test_an_unclassifiable_use_of_include_is_refused_10326(self) -> None:
+        self.tree({"src/a.rs": "macro_rules! m { ($n:ident) => { use std::include as $n; }; }\n"})
+        self.refused("src/a.rs:1: `use` names include in a form the census cannot classify; "
+                     "an alias of include! would not be seen (#10326)")
+
+    def test_use_findings_match_the_use_table_10326(self) -> None:
+        table = json.loads(INCLUDE_USE_TABLE.read_text(encoding="utf-8"))
+        self.assertEqual(len(table), INCLUDE_USE_ROWS)
+        bad = []
+        for i, (text, lines) in enumerate(table):
+            want = [f"src/a.rs:{n}: {USE_FINDING_TAIL}" for n in lines]
+            self.tree({"src/a.rs": text})
+            try:
+                self.m.scan(self.root)
+                got: list[str] = []
+            except ValueError as e:
+                got = [ln for ln in str(e).splitlines() if ln.endswith("(#10326)")]
+            if got != want:
+                bad.append(f"row {i}: {text!r} gave {got!r}")
+        self.assertEqual(bad, [], "#10326 use table")
+
     def test_sites_match_the_parity_table(self) -> None:
         table = json.loads(INCLUDE_TABLE.read_text(encoding="utf-8"))
         self.assertEqual(len(table), INCLUDE_ROWS)
@@ -677,7 +704,11 @@ class IncludeSites10300(unittest.TestCase):
         flat = "include!(\"a.rs\");\n" * (INCLUDE_BOUND_BYTES // 18 + 1)
         depth = INCLUDE_BOUND_BYTES // 12
         nested = "#[" + "cfg_attr(a, " * depth + "path = \"p.rs\"" + ")" * depth + "]\nmod m;\n"
-        for text, want in ((flat, INCLUDE_BOUND_BYTES // 18 + 1), (nested, 1)):
+        # #10326: an aliased call per line, and a flood of `use` items with no `;` before one alias.
+        aliased = "use std::include as inc;\ninc!(\"a.rs\");\n" * (INCLUDE_BOUND_BYTES // 39 + 1)
+        open_uses = "use x::{\n" * (INCLUDE_BOUND_BYTES // 9 + 1) + "include as inc};\ninc!(\"a.rs\");\n"
+        for text, want in ((flat, INCLUDE_BOUND_BYTES // 18 + 1), (nested, 1),
+                           (aliased, INCLUDE_BOUND_BYTES // 39 + 1), (open_uses, 1)):
             self.assertGreaterEqual(len(text), INCLUDE_BOUND_BYTES)
             t0 = time.monotonic()
             t = self.m.lex(text)
@@ -687,8 +718,13 @@ class IncludeSites10300(unittest.TestCase):
 
 
 INCLUDE_TABLE = ROOT / "tests/common/census_include_parity_10300.json"
-INCLUDE_ROWS = 22
+INCLUDE_ROWS = 30
 INCLUDE_BOUND_BYTES = 100_000
+INCLUDE_USE_TABLE = ROOT / "tests/common/census_include_use_10326.json"
+INCLUDE_USE_ROWS = 13
+# The text of a `use` finding after its `file:line: `, written out (the Rust test has the same text).
+USE_FINDING_TAIL = ("`use` names include in a form the census cannot classify; "
+                    "an alias of include! would not be seen (#10326)")
 
 
 ASSERT_CMD_TABLE = ROOT / "tests/common/census_assert_cmd_10314.json"

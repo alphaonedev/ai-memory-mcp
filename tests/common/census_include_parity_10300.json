@@ -20,5 +20,13 @@
   ["#[cfg_attr(a, allow(x), path = \"p.rs\")]\nmod m;\n", [[1, "#[path]", "p.rs"]]],
   ["#[cfg_attr(path, allow(x))]\nmod m;\n", []],
   ["#[path = X]\nmod m;\n", [[1, "#[path]", null]]],
-  ["#[path = \"a.rs\"]\nmod a;\ninclude!(\"b.rs\");\n", [[1, "#[path]", "a.rs"], [3, "include!", "b.rs"]]]
+  ["#[path = \"a.rs\"]\nmod a;\ninclude!(\"b.rs\");\n", [[1, "#[path]", "a.rs"], [3, "include!", "b.rs"]]],
+  ["use std::include as inc;\ninc!(\"a.rs\");\n", [[2, "include!", "a.rs"]]],
+  ["use core::include as i;\ni!(X);\n", [[2, "include!", null]]],
+  ["use std::{include as inc};\ninc!(\"a.rs\");\n", [[2, "include!", "a.rs"]]],
+  ["use std::*;\ninclude!(\"a.rs\");\ninc!(\"b.rs\");\n", [[2, "include!", "a.rs"]]],
+  ["use std::{fmt, {vec, include as inc}};\ninc!(\"b.rs\");\n", [[2, "include!", "b.rs"]]],
+  ["macro_rules! inc { ($p:expr) => {}; }\ninc!(\"a.rs\");\n", []],
+  ["pub use ::std::include as inc;\nfn f() { crate::inc!(\"c.rs\"); }\n", [[2, "include!", "c.rs"]]],
+  ["use std::include as _;\n_!(\"a.rs\");\n", []]
 ]

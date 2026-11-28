@@ -468,12 +468,75 @@ fn an_include_of_a_link_is_red_10300() {
     );
 }
 
+#[test]
+fn an_aliased_include_is_followed_10326() {
+    let got = include_case(
+        "alias_follow",
+        &[
+            ("src/a.rs", "use std::include as inc;\ninc!(\"gen.txt\");\n"),
+            ("src/gen.txt", START),
+        ],
+        &[],
+    );
+    has(
+        &got,
+        "src/gen.txt:1: process start with no #[expect(clippy::disallowed_methods)] on its item or statement; layer 1 does not see code under a cfg the clippy jobs do not compile (#10176)",
+    );
+}
+
+#[test]
+fn an_unclassifiable_use_of_include_is_red_10326() {
+    let got = include_case(
+        "use_unclassified",
+        &[(
+            "src/a.rs",
+            "macro_rules! m { ($n:ident) => { use std::include as $n; }; }\n",
+        )],
+        &[],
+    );
+    has(
+        &got,
+        "src/a.rs:1: `use` names include in a form the census cannot classify; an alias of include! would not be seen (#10326)",
+    );
+}
+
+/// The `use` table both scanners read (`scripts/ci/tests/test_census_rows_10286.py`
+/// `IncludeSites10300`): (source of `src/a.rs`, the lines of its findings),
+/// written by hand.
+const INCLUDE_USE_10326: &str = include_str!("census_include_use_10326.json");
+/// The number of rows of [`INCLUDE_USE_10326`].
+const INCLUDE_USE_ROWS: usize = 13;
+/// The text of a `use` finding after its `file:line: `, written out.
+const USE_FINDING_TAIL: &str = "`use` names include in a form the census cannot classify; an alias of include! would not be seen (#10326)";
+
+#[test]
+fn use_findings_match_the_use_table_10326() {
+    let rows: Vec<(String, Vec<usize>)> =
+        serde_json::from_str(INCLUDE_USE_10326).expect("the #10326 use table is a JSON list");
+    assert_eq!(rows.len(), INCLUDE_USE_ROWS, "#10326 use rows");
+    let mut bad = Vec::new();
+    for (i, (text, lines)) in rows.iter().enumerate() {
+        let want: Vec<String> = lines
+            .iter()
+            .map(|l| format!("src/a.rs:{l}: {USE_FINDING_TAIL}"))
+            .collect();
+        let got: Vec<String> = include_case(&format!("use_row_{i}"), &[("src/a.rs", text)], &[])
+            .into_iter()
+            .filter(|l| l.ends_with("(#10326)"))
+            .collect();
+        if got != want {
+            bad.push(format!("row {i}: {text:?} gave {got:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "#10326 use table:\n{}", bad.join("\n"));
+}
+
 /// The site table both scanners read (`scripts/ci/tests/test_census_rows_10286.py`
 /// `IncludeSites10300`): (source, [(line, form, literal or null)]), written by
 /// hand.
 const INCLUDE_PARITY_10300: &str = include_str!("census_include_parity_10300.json");
 /// The number of rows of [`INCLUDE_PARITY_10300`].
-const INCLUDE_PARITY_ROWS: usize = 22;
+const INCLUDE_PARITY_ROWS: usize = 30;
 /// The size of the generated inputs of the bound tests, in bytes.
 const INCLUDE_BOUND_BYTES: usize = 100_000;
 /// The wall-clock ceiling of one bound test.
@@ -508,7 +571,20 @@ fn include_sites_are_linear_on_large_inputs_10300() {
         "cfg_attr(a, ".repeat(depth),
         ")".repeat(depth)
     );
-    for (text, want) in [(&flat, INCLUDE_BOUND_BYTES / 18 + 1), (&nested, 1)] {
+    // #10326: an aliased call per line, and a flood of `use` items with no
+    // `;` before one alias.
+    let aliased =
+        "use std::include as inc;\ninc!(\"a.rs\");\n".repeat(INCLUDE_BOUND_BYTES / 39 + 1);
+    let open_uses = format!(
+        "{}include as inc}};\ninc!(\"a.rs\");\n",
+        "use x::{\n".repeat(INCLUDE_BOUND_BYTES / 9 + 1)
+    );
+    for (text, want) in [
+        (&flat, INCLUDE_BOUND_BYTES / 18 + 1),
+        (&nested, 1),
+        (&aliased, INCLUDE_BOUND_BYTES / 39 + 1),
+        (&open_uses, 1),
+    ] {
         assert!(text.len() >= INCLUDE_BOUND_BYTES, "#10300 bound input size");
         let t0 = Instant::now();
         let got = include_sites(&lex(text));
