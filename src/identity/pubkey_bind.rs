@@ -969,6 +969,55 @@ mod tests {
     }
 
     #[test]
+    fn guardian_recovery_same_key_flat_only_and_open_history_10368() {
+        let sk = SigningKey::from_bytes(&[12u8; 32]);
+        let pk = URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes());
+        let other_sk = SigningKey::from_bytes(&[13u8; 32]);
+        let other_pk = URL_SAFE_NO_PAD.encode(other_sk.verifying_key().to_bytes());
+
+        let same_recovery = PossessionProof::from_verified_guardian_recovery("ai:alice", &pk, &pk)
+            .expect("same-key recovery proof");
+        assert!(
+            matches!(
+                same_recovery.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
+                Ok(BindAuthorization::BackfillHistoryOnly(_))
+            ),
+            "#10368: same-key GuardianRecovery on flat-only agent must backfill history only"
+        );
+        assert_eq!(
+            same_recovery.authorize_storage_state("ai:alice", &pk, Some(&pk), Some((&pk, true))),
+            Ok(BindAuthorization::AlreadyBound),
+            "#10368: same-key GuardianRecovery on open-history agent must be AlreadyBound"
+        );
+        // Closed/revoked head with same key must NOT be treated as AlreadyBound;
+        // it routes to WriteRequired where history-reuse check refuses key reactivation.
+        assert!(
+            matches!(
+                same_recovery.authorize_storage_state("ai:alice", &pk, None, Some((&pk, false))),
+                Ok(BindAuthorization::WriteRequired(_))
+            ),
+            "#10368: closed-head same-key GuardianRecovery must remain gated by key-reuse check"
+        );
+
+        let rotate_recovery =
+            PossessionProof::from_verified_guardian_recovery("ai:alice", &pk, &other_pk)
+                .expect("rotate recovery proof");
+        assert!(matches!(
+            rotate_recovery.authorize_storage_state("ai:alice", &other_pk, Some(&pk), None),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+        assert!(matches!(
+            rotate_recovery.authorize_storage_state(
+                "ai:alice",
+                &other_pk,
+                Some(&pk),
+                Some((&pk, false))
+            ),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+    }
+
+    #[test]
     fn storage_auth_refusal_slugs_round_trip_and_reject_unknown_10227() {
         for variant in StorageAuthRefusal::ALL {
             assert_eq!(

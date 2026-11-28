@@ -2661,10 +2661,12 @@ async fn postgres_bind_pubkey_route_refusal_causes_and_audit_child_10229() {
 /// #10231 (SQLite): on a flat-only legacy agent (canonical flat `agent_pubkey`
 /// present in `_agents`, zero rows in `agent_pubkey_history`), both same-key
 /// `PossessionProof` bind and same-key `LineageSuccession` genesis must backfill
-/// exactly one open history row (0 -> 1) WITHOUT rewriting `_agents` (keeping
-/// `write_signature`, `attest_level`, `updated_at`, `pubkey_bound_at`,
-/// `metadata`, and `content` byte-equal) or writing `memory_revisions` /
-/// `row_attestations`.
+/// exactly one open history row (0 -> 1) preserving exact `bound_at` WITHOUT
+/// rewriting `_agents` (keeping `write_signature`, `attest_level`, `updated_at`,
+/// `pubkey_bound_at`, `metadata`, and `content` byte-equal) or writing
+/// `memory_revisions` / `row_attestations`. Also pins second-call idempotence,
+/// subsequent generic `_agents` update under the v102 projection guard, and
+/// negative cells (non-canonical flat key, different key on flat-only agent).
 #[tokio::test]
 async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     let _dir = fresh_dir();
@@ -2694,6 +2696,15 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     )
     .expect("stamp sentinel write_signature");
 
+    let recorded_bound_at: String = conn
+        .query_row(
+            "SELECT json_extract(metadata, '$.pubkey_bound_at')
+             FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| r.get(0),
+        )
+        .expect("recorded pubkey_bound_at");
+
     let snap = |c: &rusqlite::Connection| {
         let agent_row: (String, String, String) = c
             .query_row(
@@ -2715,18 +2726,20 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
             .expect("query hist")
             .collect::<Result<Vec<_>, _>>()
             .expect("collect hist");
-        let counts: (i64, i64, i64) = (
+        let counts: (i64, i64, i64, i64) = (
             c.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
                 .expect("memories"),
             c.query_row("SELECT COUNT(*) FROM memory_revisions", [], |r| r.get(0))
                 .expect("revisions"),
             c.query_row("SELECT COUNT(*) FROM row_attestations", [], |r| r.get(0))
                 .expect("attestations"),
+            c.query_row("SELECT COUNT(*) FROM signed_events", [], |r| r.get(0))
+                .expect("signed_events"),
         );
         (agent_row, hist, counts)
     };
 
-    // Part A: flat-only same-key HTTP PossessionProof bind.
+    // Part A: flat-only same-key HTTP PossessionProof bind + second-call no-op.
     conn.execute(
         "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
         [TARGET_AGENT],
@@ -2756,9 +2769,9 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     );
     assert_eq!(
         after_bind.2, before_bind.2,
-        "#10231: SQLite flat-only same-key bind must leave memories/revisions/attestations unchanged"
+        "#10231: SQLite flat-only same-key bind must leave memories/revisions/attestations/signed_events unchanged"
     );
-    let [(v_bind, pk_bind, auth_bind, _, sup_bind)] = after_bind.1.as_slice() else {
+    let [(v_bind, pk_bind, auth_bind, bound_at_bind, sup_bind)] = after_bind.1.as_slice() else {
         panic!(
             "#10231: SQLite flat-only bind must backfill exactly 1 history row, got {:?}",
             after_bind.1
@@ -2767,9 +2780,52 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     assert_eq!(*v_bind, 1);
     assert_eq!(pk_bind, &kp.public_base64());
     assert_eq!(auth_bind, "possession_proof");
+    assert_eq!(
+        bound_at_bind, &recorded_bound_at,
+        "#10231: SQLite flat-only bind must preserve exact recorded pubkey_bound_at"
+    );
     assert!(sup_bind.is_none());
 
-    // Part B: flat-only same-key LineageSuccession genesis.
+    // Second PossessionProof bind after backfill must be a pure AlreadyBound no-op.
+    let second_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &second_body))
+            .await
+            .expect("second bind after backfill")
+            .status(),
+        StatusCode::OK
+    );
+    let after_second_bind = snap(&conn);
+    assert_eq!(
+        after_second_bind, after_bind,
+        "#10231: SQLite second PossessionProof call after backfill must be a pure no-op"
+    );
+
+    // Subsequent generic `_agents` update must pass the v102 projection guard
+    // with `write_signature` and `attest_level` surviving.
+    conn.execute(
+        "UPDATE memories
+         SET metadata = json_set(metadata, '$.last_seen_at', '2026-06-01T00:00:00Z'),
+             content  = json_set(content,  '$.last_seen_at', '2026-06-01T00:00:00Z')
+         WHERE namespace = '_agents' AND title = ?1",
+        [&agent_title],
+    )
+    .expect("#10231: generic _agents update after backfill must satisfy SQLite v102 guard");
+    let (sig_after_upd, attest_after_upd): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT json_extract(metadata, '$.write_signature'),
+                    json_extract(metadata, '$.attest_level')
+             FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("check surviving signature");
+    assert_eq!(sig_after_upd.as_deref(), Some("sentinel-flat-10231"));
+    assert_eq!(attest_after_upd.as_deref(), Some("agent_attested"));
+
+    // Part B: flat-only same-key LineageSuccession genesis + second-call no-op.
     conn.execute(
         "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
         [TARGET_AGENT],
@@ -2795,10 +2851,16 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
         "#10231: SQLite flat-only same-key genesis must leave _agents byte-equal (write_signature & attest_level preserved)"
     );
     assert_eq!(
-        after_gen.2, before_gen.2,
+        (after_gen.2.0, after_gen.2.1, after_gen.2.2),
+        (before_gen.2.0, before_gen.2.1, before_gen.2.2),
         "#10231: SQLite flat-only same-key genesis must leave memories/revisions/attestations unchanged"
     );
-    let [(v_gen, pk_gen, auth_gen, _, sup_gen)] = after_gen.1.as_slice() else {
+    assert_eq!(
+        after_gen.2.3,
+        before_gen.2.3 + 1,
+        "#10231: SQLite flat-only same-key genesis must emit exactly 1 signed_events witness"
+    );
+    let [(v_gen, pk_gen, auth_gen, bound_at_gen, sup_gen)] = after_gen.1.as_slice() else {
         panic!(
             "#10231: SQLite flat-only genesis must backfill exactly 1 history row, got {:?}",
             after_gen.1
@@ -2807,7 +2869,32 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     assert_eq!(*v_gen, 1);
     assert_eq!(pk_gen, &kp.public_base64());
     assert_eq!(auth_gen, "lineage_succession");
+    assert_eq!(
+        bound_at_gen, &recorded_bound_at,
+        "#10231: SQLite flat-only genesis must preserve exact recorded pubkey_bound_at"
+    );
     assert!(sup_gen.is_none());
+
+    // Second call (same-key PossessionProof bind after genesis backfill) must be a pure no-op.
+    let after_gen_bind_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(
+                TARGET_AGENT,
+                ADMIN_CALLER,
+                &after_gen_bind_body
+            ))
+            .await
+            .expect("second call after genesis backfill")
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        snap(&conn),
+        after_gen,
+        "#10231: SQLite second call after genesis backfill must be a pure AlreadyBound no-op"
+    );
 
     let mut w_stmt = conn
         .prepare(
@@ -2834,14 +2921,100 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
         )],
         "#10231: SQLite flat-only genesis must emit exact witness row"
     );
+
+    // Negative cells on flat-only state:
+    // (1) Different key PossessionProof -> exact opaque 403 BIND_PROOF_REFUSED + 0 history rows.
+    conn.execute(
+        "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+        [TARGET_AGENT],
+    )
+    .expect("reset flat-only for negative cells");
+    let other_kp = valid_keypair();
+    let diff_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &other_kp).await;
+    let diff_resp = router
+        .clone()
+        .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &diff_body))
+        .await
+        .expect("different key on flat-only");
+    assert_eq!(diff_resp.status(), StatusCode::FORBIDDEN);
+    let diff_bytes = axum::body::to_bytes(diff_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .expect("diff bytes");
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_bytes).expect("diff json");
+    assert_eq!(
+        diff_json,
+        serde_json::json!({ "error": ai_memory::errors::msg::BIND_PROOF_REFUSED })
+    );
+    assert!(
+        snap(&conn).1.is_empty(),
+        "#10231: different-key refusal on flat-only must write 0 history rows"
+    );
+
+    // (2) Non-canonical flat key -> exact opaque 403 BIND_PROOF_REFUSED + 0 history rows.
+    let guard_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'trigger' AND name = 'agent_pubkey_history_projection_guard_update'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read v102 guard sql");
+    let non_canonical_point = {
+        use base64::Engine as _;
+        (0_u8..=255)
+            .map(|b| {
+                let mut raw = [0u8; 32];
+                raw[0] = b;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+            })
+            .find(|cand| ai_memory::identity::keypair::canonical_public_base64(cand).is_err())
+            .expect("must find non-curve 32-byte base64url string")
+    };
+    conn.execute(
+        "DROP TRIGGER agent_pubkey_history_projection_guard_update",
+        [],
+    )
+    .expect("drop guard for legacy fixture");
+    conn.execute(
+        "UPDATE memories
+         SET metadata = json_set(metadata, '$.agent_pubkey', ?2),
+             content  = json_set(content,  '$.agent_pubkey', ?2)
+         WHERE namespace = '_agents' AND title = ?1",
+        rusqlite::params![&agent_title, &non_canonical_point],
+    )
+    .expect("stage non-canonical flat key");
+    conn.execute(&guard_sql, []).expect("restore v102 guard");
+
+    let noncanon_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    let noncanon_resp = router
+        .clone()
+        .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &noncanon_body))
+        .await
+        .expect("non-canonical flat key bind");
+    assert_eq!(noncanon_resp.status(), StatusCode::FORBIDDEN);
+    let noncanon_bytes =
+        axum::body::to_bytes(noncanon_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+            .await
+            .expect("noncanon bytes");
+    let noncanon_json: serde_json::Value =
+        serde_json::from_slice(&noncanon_bytes).expect("noncanon json");
+    assert_eq!(
+        noncanon_json,
+        serde_json::json!({ "error": ai_memory::errors::msg::BIND_PROOF_REFUSED })
+    );
+    assert!(
+        snap(&conn).1.is_empty(),
+        "#10231: non-canonical flat key refusal must write 0 history rows"
+    );
 }
 
 /// #10231 (PostgreSQL): flat-only legacy agent parity twin. Both same-key
 /// `PossessionProof` bind and same-key `LineageSuccession` genesis must backfill
-/// exactly one open history row (0 -> 1) WITHOUT rewriting `_agents` (keeping
-/// `write_signature`, `attest_level`, `updated_at`, `pubkey_bound_at`,
-/// `metadata`, and `content` byte-equal) or writing `memory_revisions` /
-/// `row_attestations`.
+/// exactly one open history row (0 -> 1) preserving exact `bound_at` WITHOUT
+/// rewriting `_agents` (keeping `write_signature`, `attest_level`, `updated_at`,
+/// `pubkey_bound_at`, `metadata`, and `content` byte-equal) or writing
+/// `memory_revisions` / `row_attestations`. Also pins second-call idempotence,
+/// subsequent generic `_agents` update under the v97 trigger, and negative cells.
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
@@ -2908,7 +3081,55 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     .await
     .expect("stamp PG sentinel sig");
 
-    // Part A: flat-only same-key HTTP PossessionProof bind.
+    let (recorded_bound_at,): (String,) = sqlx::query_as(
+        "SELECT metadata->>'pubkey_bound_at' FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("PG recorded pubkey_bound_at");
+
+    let pg_counts = |pool: &sqlx::PgPool, title: &str, agent_id: &str| {
+        let pool = pool.clone();
+        let title = title.to_string();
+        let agent_id = agent_id.to_string();
+        async move {
+            let (mems,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2",
+            )
+            .bind(&title)
+            .bind(&agent_id)
+            .fetch_one(&pool)
+            .await
+            .expect("pg mems");
+            let (revs,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
+                    SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
+                 )",
+            )
+            .bind(&title)
+            .bind(&agent_id)
+            .fetch_one(&pool)
+            .await
+            .expect("pg revs");
+            let (atts,): (i64,) =
+                sqlx::query_as("SELECT COUNT(*) FROM row_attestations WHERE agent_id = $1")
+                    .bind(&agent_id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("pg atts");
+            let (evts,): (i64,) =
+                sqlx::query_as("SELECT COUNT(*) FROM signed_events WHERE agent_id = $1")
+                    .bind(&agent_id)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("pg evts");
+            (mems, revs, atts, evts)
+        }
+    };
+
+    // Part A: flat-only same-key HTTP PossessionProof bind + second-call no-op.
     sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
         .bind(&agent)
         .execute(&pool)
@@ -2922,16 +3143,7 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     .fetch_one(&pool)
     .await
     .expect("before bind row");
-    let before_bind_rev: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
-            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
-         )",
-    )
-    .bind(&agent_title)
-    .bind(&agent)
-    .fetch_one(&pool)
-    .await
-    .expect("before bind rev");
+    let before_bind_counts = pg_counts(&pool, &agent_title, &agent).await;
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let same_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
@@ -2961,23 +3173,14 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     .fetch_all(&pool)
     .await
     .expect("after bind hist");
-    let after_bind_rev: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
-            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
-         )",
-    )
-    .bind(&agent_title)
-    .bind(&agent)
-    .fetch_one(&pool)
-    .await
-    .expect("after bind rev");
+    let after_bind_counts = pg_counts(&pool, &agent_title, &agent).await;
 
     assert_eq!(
         after_bind_row, before_bind_row,
         "#10231: PostgreSQL flat-only same-key PossessionProof bind must leave _agents byte-equal"
     );
-    assert_eq!(after_bind_rev, before_bind_rev);
-    let [(v_bind, pk_bind, auth_bind, _, sup_bind)] = after_bind_hist.as_slice() else {
+    assert_eq!(after_bind_counts, before_bind_counts);
+    let [(v_bind, pk_bind, auth_bind, bound_at_bind, sup_bind)] = after_bind_hist.as_slice() else {
         panic!(
             "#10231: PG flat-only bind must backfill exactly 1 history row, got {after_bind_hist:?}"
         );
@@ -2985,16 +3188,86 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     assert_eq!(*v_bind, 1);
     assert_eq!(pk_bind, &kp.public_base64());
     assert_eq!(auth_bind, "possession_proof");
+    assert_eq!(
+        bound_at_bind, &recorded_bound_at,
+        "#10231: PG flat-only bind must preserve exact recorded pubkey_bound_at"
+    );
     assert!(sup_bind.is_none());
 
-    // Part B: flat-only same-key LineageSuccession genesis.
+    // Second PossessionProof bind after backfill must be a pure AlreadyBound no-op.
+    let second_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &second_body))
+            .await
+            .expect("PG second bind after backfill")
+            .status(),
+        StatusCode::OK
+    );
+    let after_second_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after second row");
+    let after_second_hist: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("after second hist");
+    assert_eq!(after_second_row, after_bind_row);
+    assert_eq!(after_second_hist, after_bind_hist);
+    assert_eq!(
+        pg_counts(&pool, &agent_title, &agent).await,
+        after_bind_counts
+    );
+
+    // Subsequent generic `_agents` update must satisfy the PG v97 trigger
+    // with `write_signature` and `attest_level` surviving.
+    sqlx::query(
+        "UPDATE memories
+         SET metadata = jsonb_set(metadata, '{last_seen_at}', '\"2026-06-01T00:00:00Z\"'::jsonb, true),
+             content  = (jsonb_set(content::jsonb, '{last_seen_at}', '\"2026-06-01T00:00:00Z\"'::jsonb, true))::text
+         WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .execute(&pool)
+    .await
+    .expect("#10231: generic _agents update after backfill must satisfy PG v97 trigger");
+    let (sig_after_upd, attest_after_upd): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT metadata->>'write_signature', metadata->>'attest_level'
+         FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("PG surviving signature");
+    assert_eq!(sig_after_upd.as_deref(), Some("sentinel-pg-flat-10231"));
+    assert_eq!(attest_after_upd.as_deref(), Some("agent_attested"));
+
+    // Part B: flat-only same-key LineageSuccession genesis + second-call no-op.
     sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
         .bind(&agent)
         .execute(&pool)
         .await
         .expect("reset PG to flat-only state");
-    let before_gen_row = after_bind_row;
-    let before_gen_rev = after_bind_rev;
+    let before_gen_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("before gen row");
+    let before_gen_counts = pg_counts(&pool, &agent_title, &agent).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
     let genesis = ai_memory::identity::lineage::LineageRecord::genesis(
@@ -3029,16 +3302,7 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     .fetch_all(&pool)
     .await
     .expect("after gen hist");
-    let after_gen_rev: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
-            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
-         )",
-    )
-    .bind(&agent_title)
-    .bind(&agent)
-    .fetch_one(&pool)
-    .await
-    .expect("after gen rev");
+    let after_gen_counts = pg_counts(&pool, &agent_title, &agent).await;
     let after_gen_witnesses: Vec<(String, Vec<u8>)> = sqlx::query_as(
         "SELECT event_type, payload_hash FROM signed_events
          WHERE agent_id = $1 AND event_type = $2 ORDER BY id",
@@ -3053,8 +3317,16 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
         after_gen_row, before_gen_row,
         "#10231: PostgreSQL flat-only same-key genesis must leave _agents byte-equal (write_signature & attest_level preserved)"
     );
-    assert_eq!(after_gen_rev, before_gen_rev);
-    let [(v_gen, pk_gen, auth_gen, _, sup_gen)] = after_gen_hist.as_slice() else {
+    assert_eq!(
+        (after_gen_counts.0, after_gen_counts.1, after_gen_counts.2),
+        (
+            before_gen_counts.0,
+            before_gen_counts.1,
+            before_gen_counts.2
+        ),
+    );
+    assert_eq!(after_gen_counts.3, before_gen_counts.3 + 1);
+    let [(v_gen, pk_gen, auth_gen, bound_at_gen, sup_gen)] = after_gen_hist.as_slice() else {
         panic!(
             "#10231: PG flat-only genesis must backfill exactly 1 history row, got {after_gen_hist:?}"
         );
@@ -3062,6 +3334,10 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
     assert_eq!(*v_gen, 1);
     assert_eq!(pk_gen, &kp.public_base64());
     assert_eq!(auth_gen, "lineage_succession");
+    assert_eq!(
+        bound_at_gen, &recorded_bound_at,
+        "#10231: PG flat-only genesis must preserve exact recorded pubkey_bound_at"
+    );
     assert!(sup_gen.is_none());
     assert_eq!(
         after_gen_witnesses,
@@ -3070,5 +3346,1145 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
             genesis.witness_payload_hash().expect("witness hash"),
         )],
         "#10231: PG flat-only genesis must emit exact witness row"
+    );
+
+    // Second call (same-key PossessionProof bind after genesis backfill) -> pure no-op.
+    let after_gen_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &after_gen_body))
+            .await
+            .expect("PG second call after genesis backfill")
+            .status(),
+        StatusCode::OK
+    );
+    let after_gen_second_hist: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("after gen second hist");
+    assert_eq!(after_gen_second_hist, after_gen_hist);
+    assert_eq!(
+        pg_counts(&pool, &agent_title, &agent).await,
+        after_gen_counts
+    );
+
+    // Negative cells on PG flat-only state:
+    // (1) Different key PossessionProof -> exact opaque 403 BIND_PROOF_REFUSED + 0 history rows.
+    sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+        .bind(&agent)
+        .execute(&pool)
+        .await
+        .expect("reset PG flat-only for negative cells");
+    let other_kp = valid_keypair();
+    let diff_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &other_kp).await;
+    let diff_resp = router
+        .clone()
+        .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &diff_body))
+        .await
+        .expect("PG different key on flat-only");
+    assert_eq!(diff_resp.status(), StatusCode::FORBIDDEN);
+    let diff_bytes = axum::body::to_bytes(diff_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .expect("diff bytes");
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_bytes).expect("diff json");
+    assert_eq!(
+        diff_json,
+        serde_json::json!({ "error": ai_memory::errors::msg::BIND_PROOF_REFUSED })
+    );
+    let (hist_cnt,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM agent_pubkey_history WHERE agent_id = $1")
+            .bind(&agent)
+            .fetch_one(&pool)
+            .await
+            .expect("hist cnt");
+    assert_eq!(hist_cnt, 0);
+
+    // (2) Non-canonical flat key -> exact opaque 403 BIND_PROOF_REFUSED + 0 history rows.
+    let non_canonical_point = {
+        use base64::Engine as _;
+        (0_u8..=255)
+            .map(|b| {
+                let mut raw = [0u8; 32];
+                raw[0] = b;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+            })
+            .find(|cand| ai_memory::identity::keypair::canonical_public_base64(cand).is_err())
+            .expect("must find non-curve 32-byte base64url string")
+    };
+    {
+        let mut tx = pool.begin().await.expect("begin noncanon fixture tx");
+        sqlx::query("ALTER TABLE memories DISABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&mut *tx)
+            .await
+            .expect("disable v97 trigger in tx");
+        sqlx::query(
+            "UPDATE memories
+             SET metadata = jsonb_set(metadata, '{agent_pubkey}', to_jsonb($3::text), true),
+                 content  = (jsonb_set(content::jsonb, '{agent_pubkey}', to_jsonb($3::text), true))::text
+             WHERE namespace = $1 AND title = $2",
+        )
+        .bind(ai_memory::models::AGENTS_NAMESPACE)
+        .bind(&agent_title)
+        .bind(&non_canonical_point)
+        .execute(&mut *tx)
+        .await
+        .expect("stage PG non-canonical flat key");
+        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&mut *tx)
+            .await
+            .expect("enable v97 trigger in tx");
+        tx.commit().await.expect("commit noncanon fixture tx");
+    }
+    let noncanon_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    let noncanon_resp = router
+        .clone()
+        .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &noncanon_body))
+        .await
+        .expect("PG non-canonical flat key bind");
+    assert_eq!(noncanon_resp.status(), StatusCode::FORBIDDEN);
+    let noncanon_bytes =
+        axum::body::to_bytes(noncanon_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+            .await
+            .expect("noncanon bytes");
+    let noncanon_json: serde_json::Value =
+        serde_json::from_slice(&noncanon_bytes).expect("noncanon json");
+    assert_eq!(
+        noncanon_json,
+        serde_json::json!({ "error": ai_memory::errors::msg::BIND_PROOF_REFUSED })
+    );
+    let (hist_cnt_after,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM agent_pubkey_history WHERE agent_id = $1")
+            .bind(&agent)
+            .fetch_one(&pool)
+            .await
+            .expect("hist cnt after");
+    assert_eq!(hist_cnt_after, 0);
+}
+
+static GUARDIAN_ENV_LOCK_10368: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct GuardianEnvGuard10368 {
+    prev_pubkeys: Option<std::ffi::OsString>,
+    prev_threshold: Option<std::ffi::OsString>,
+}
+
+impl GuardianEnvGuard10368 {
+    fn set(guardians: &[ai_memory::identity::keypair::AgentKeypair], threshold: usize) -> Self {
+        let prev_pubkeys =
+            std::env::var_os(ai_memory::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV);
+        let prev_threshold = std::env::var_os(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV);
+        let joined = guardians
+            .iter()
+            .map(ai_memory::identity::keypair::AgentKeypair::public_base64)
+            .collect::<Vec<_>>()
+            .join(",");
+        // SAFETY: serialized by `GUARDIAN_ENV_LOCK_10368` across all tests in
+        // this binary that touch the recovery-guardian env vars.
+        unsafe {
+            std::env::set_var(
+                ai_memory::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+                joined,
+            );
+            std::env::set_var(
+                ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV,
+                threshold.to_string(),
+            );
+        }
+        Self {
+            prev_pubkeys,
+            prev_threshold,
+        }
+    }
+}
+
+impl Drop for GuardianEnvGuard10368 {
+    fn drop(&mut self) {
+        // SAFETY: serialized by `GUARDIAN_ENV_LOCK_10368`.
+        unsafe {
+            match &self.prev_pubkeys {
+                Some(v) => std::env::set_var(
+                    ai_memory::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+                    v,
+                ),
+                None => std::env::remove_var(
+                    ai_memory::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+                ),
+            }
+            match &self.prev_threshold {
+                Some(v) => {
+                    std::env::set_var(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV, v)
+                }
+                None => {
+                    std::env::remove_var(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV);
+                }
+            }
+        }
+    }
+}
+
+fn sign_recovery_quorum_10368(
+    record: &ai_memory::identity::lineage::LineageRecord,
+    guardians: &[ai_memory::identity::keypair::AgentKeypair],
+) -> Vec<u8> {
+    use ed25519_dalek::Signer as _;
+    let input = record.signing_input().expect("recovery signing input");
+    let quorum: Vec<ai_memory::identity::lineage::RecoveryAttestation> = guardians
+        .iter()
+        .map(|g| {
+            let sig = g.private.as_ref().expect("guardian private").sign(&input);
+            ai_memory::identity::lineage::RecoveryAttestation {
+                guardian_pubkey_b64: g.public_base64(),
+                signature: sig.to_bytes().to_vec(),
+            }
+        })
+        .collect();
+    ai_memory::identity::lineage::encode_recovery_quorum(&quorum).expect("encode quorum")
+}
+
+/// #10368 (SQLite): same-key `GuardianRecovery` on a flat-only legacy agent
+/// must backfill exactly 1 open history row (`0 -> 1`, `guardian_recovery`,
+/// preserving `bound_at`) WITHOUT rewriting `_agents` or stripping
+/// `write_signature` / `attest_level`; a subsequent same-key recovery must be a
+/// pure `AlreadyBound` no-op on history and `_agents`.
+#[tokio::test]
+async fn sqlite_flat_only_same_key_guardian_recovery_preserves_agent_row_10368() {
+    let _env_lock = GUARDIAN_ENV_LOCK_10368.lock().await;
+    let _dir = fresh_dir();
+    let (router, file) = build_router_fixture();
+    register_target_agent(&router).await;
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(TARGET_AGENT);
+    let conn = ai_memory::db::open(file.path()).expect("open db");
+    let cold_recovery_kp =
+        ai_memory::identity::keypair::generate("cold-rec-10368").expect("cold recovery kp");
+    let genesis = ai_memory::db::enroll_lineage(
+        &conn,
+        TARGET_AGENT,
+        &kp,
+        Some(&cold_recovery_kp.public_base64()),
+    )
+    .expect("enroll epoch 0 genesis");
+    conn.execute(
+        "UPDATE memories
+         SET metadata = json_set(metadata, '$.write_signature', 'sentinel-rec-10368', '$.attest_level', 'agent_attested'),
+             content  = json_set(content,  '$.write_signature', 'sentinel-rec-10368', '$.attest_level', 'agent_attested')
+         WHERE namespace = '_agents' AND title = ?1",
+        [&agent_title],
+    )
+    .expect("stamp sentinel write_signature");
+    let recorded_bound_at: String = conn
+        .query_row(
+            "SELECT json_extract(metadata, '$.pubkey_bound_at')
+             FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| r.get(0),
+        )
+        .expect("recorded pubkey_bound_at");
+
+    // Clear history to flat-only state while lineage head is epoch 0 (k0).
+    conn.execute(
+        "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+        [TARGET_AGENT],
+    )
+    .expect("create flat-only state");
+
+    let before_row: (String, String, String) = conn
+        .query_row(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("before row");
+    let before_counts: (i64, i64, i64, i64) = (
+        conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .expect("memories"),
+        conn.query_row("SELECT COUNT(*) FROM memory_revisions", [], |r| r.get(0))
+            .expect("revisions"),
+        conn.query_row("SELECT COUNT(*) FROM row_attestations", [], |r| r.get(0))
+            .expect("attestations"),
+        conn.query_row("SELECT COUNT(*) FROM signed_events", [], |r| r.get(0))
+            .expect("signed_events"),
+    );
+
+    let guardians: Vec<ai_memory::identity::keypair::AgentKeypair> = (0..3)
+        .map(|i| ai_memory::identity::keypair::generate(&format!("g-10368-{i}")).expect("guardian"))
+        .collect();
+    let gid = ai_memory::identity::lineage::guardian_set_id_digest(
+        &guardians.iter().map(|g| g.public).collect::<Vec<_>>(),
+    );
+    let _env_guard = GuardianEnvGuard10368::set(&guardians, 2);
+
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let recovery_e1 = ai_memory::identity::lineage::LineageRecord::recovery(
+        &genesis,
+        &kp.public_base64(),
+        None,
+        None,
+        gid.clone(),
+        2,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .expect("same-key recovery epoch 1");
+    let quorum_e1 = sign_recovery_quorum_10368(&recovery_e1, &guardians[..2]);
+    ai_memory::db::append_lineage_record(&conn, TARGET_AGENT, &recovery_e1, &quorum_e1)
+        .expect("#10368: SQLite flat-only same-key GuardianRecovery must succeed");
+
+    let after_row: (String, String, String) = conn
+        .query_row(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("after row");
+    assert_eq!(
+        after_row, before_row,
+        "#10368: SQLite flat-only same-key GuardianRecovery must leave _agents byte-equal (write_signature preserved)"
+    );
+    let after_counts: (i64, i64, i64, i64) = (
+        conn.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+            .expect("memories"),
+        conn.query_row("SELECT COUNT(*) FROM memory_revisions", [], |r| r.get(0))
+            .expect("revisions"),
+        conn.query_row("SELECT COUNT(*) FROM row_attestations", [], |r| r.get(0))
+            .expect("attestations"),
+        conn.query_row("SELECT COUNT(*) FROM signed_events", [], |r| r.get(0))
+            .expect("signed_events"),
+    );
+    assert_eq!(
+        (after_counts.0, after_counts.1, after_counts.2),
+        (before_counts.0, before_counts.1, before_counts.2),
+    );
+    assert_eq!(after_counts.3, before_counts.3 + 1);
+
+    let mut hist_stmt = conn
+        .prepare(
+            "SELECT version, pubkey_b64, bind_authority, bound_at, superseded_at
+             FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version",
+        )
+        .expect("prepare hist");
+    let hist: Vec<HistRow> = hist_stmt
+        .query_map([TARGET_AGENT], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .expect("query hist")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect hist");
+    let [(v, pk, auth, bound_at, sup)] = hist.as_slice() else {
+        panic!("#10368: expected 1 backfilled history row, got {hist:?}");
+    };
+    assert_eq!(*v, 1);
+    assert_eq!(pk, &kp.public_base64());
+    assert_eq!(auth, "guardian_recovery");
+    assert_eq!(bound_at, &recorded_bound_at);
+    assert!(sup.is_none());
+
+    // Second same-key GuardianRecovery (epoch 2) after history is open must be AlreadyBound no-op.
+    let recovery_e2 = ai_memory::identity::lineage::LineageRecord::recovery(
+        &recovery_e1,
+        &kp.public_base64(),
+        None,
+        None,
+        gid,
+        2,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .expect("same-key recovery epoch 2");
+    let quorum_e2 = sign_recovery_quorum_10368(&recovery_e2, &guardians[..2]);
+    ai_memory::db::append_lineage_record(&conn, TARGET_AGENT, &recovery_e2, &quorum_e2)
+        .expect("#10368: SQLite second same-key GuardianRecovery must succeed as AlreadyBound");
+    let after_row_2: (String, String, String) = conn
+        .query_row(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("after row 2");
+    assert_eq!(after_row_2, before_row);
+    let hist_2: Vec<HistRow> = hist_stmt
+        .query_map([TARGET_AGENT], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .expect("query hist 2")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect hist 2");
+    assert_eq!(hist_2, hist);
+}
+
+/// #10368 (PostgreSQL): parity twin for flat-only same-key `GuardianRecovery`.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn postgres_flat_only_same_key_guardian_recovery_preserves_agent_row_10368() {
+    use ai_memory::store::{CallerContext, MemoryStore as _};
+
+    let _env_lock = GUARDIAN_ENV_LOCK_10368.lock().await;
+    let (mut state, _file) = build_app_fixture();
+    let url =
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
+    let pg_store = ai_memory::store::postgres::PostgresStore::connect(&url)
+        .await
+        .expect("own PG database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("inspect PG pool");
+    let store_arc = Arc::new(pg_store);
+    state.store = Arc::clone(&store_arc) as Arc<dyn ai_memory::store::MemoryStore>;
+    state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
+    let router = router_for_state(state);
+
+    let agent = format!("ai:pg-rec-10368-{}", uuid::Uuid::new_v4());
+    let reg_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agents")
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER)
+        .header("x-api-key", ADMIN_TOKEN)
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "agent_id": agent,
+                "agent_type": "ai:test",
+            }))
+            .expect("json"),
+        ))
+        .expect("reg req");
+    assert_eq!(
+        router.clone().oneshot(reg_req).await.expect("reg").status(),
+        StatusCode::CREATED
+    );
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let ctx = CallerContext::for_admin(ADMIN_CALLER);
+    let cold_recovery_kp =
+        ai_memory::identity::keypair::generate("pg-cold-rec-10368").expect("cold recovery kp");
+    let genesis = ai_memory::identity::lineage::LineageRecord::genesis(
+        &agent,
+        &kp.public_base64(),
+        Some(cold_recovery_kp.public_base64()),
+        &chrono::Utc::now().to_rfc3339(),
+    );
+    let sig_input = genesis.signing_input().expect("signing input");
+    let sig = ed25519_dalek::Signer::sign(kp.private.as_ref().expect("private"), &sig_input)
+        .to_bytes()
+        .to_vec();
+    store_arc
+        .append_lineage_record(&ctx, &agent, &genesis, &sig)
+        .await
+        .expect("PG genesis epoch 0");
+
+    let agent_title = ai_memory::models::agent_registration_title(&agent);
+    sqlx::query(
+        "UPDATE memories
+         SET metadata = jsonb_set(jsonb_set(metadata, '{write_signature}', '\"sentinel-pg-rec-10368\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true),
+             content  = (jsonb_set(jsonb_set(content::jsonb, '{write_signature}', '\"sentinel-pg-rec-10368\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true))::text
+         WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .execute(&pool)
+    .await
+    .expect("stamp PG sentinel sig");
+    let (recorded_bound_at,): (String,) = sqlx::query_as(
+        "SELECT metadata->>'pubkey_bound_at' FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("recorded pubkey_bound_at");
+
+    sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+        .bind(&agent)
+        .execute(&pool)
+        .await
+        .expect("create PG flat-only state");
+    let before_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("before row");
+
+    let guardians: Vec<ai_memory::identity::keypair::AgentKeypair> = (0..3)
+        .map(|i| {
+            ai_memory::identity::keypair::generate(&format!("pg-g-10368-{i}")).expect("guardian")
+        })
+        .collect();
+    let gid = ai_memory::identity::lineage::guardian_set_id_digest(
+        &guardians.iter().map(|g| g.public).collect::<Vec<_>>(),
+    );
+    let _env_guard = GuardianEnvGuard10368::set(&guardians, 2);
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let recovery_e1 = ai_memory::identity::lineage::LineageRecord::recovery(
+        &genesis,
+        &kp.public_base64(),
+        None,
+        None,
+        gid.clone(),
+        2,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .expect("PG same-key recovery epoch 1");
+    let quorum_e1 = sign_recovery_quorum_10368(&recovery_e1, &guardians[..2]);
+    store_arc
+        .append_lineage_record(&ctx, &agent, &recovery_e1, &quorum_e1)
+        .await
+        .expect("#10368: PG flat-only same-key GuardianRecovery must succeed");
+
+    let after_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after row");
+    assert_eq!(
+        after_row, before_row,
+        "#10368: PG flat-only same-key GuardianRecovery must leave _agents byte-equal (write_signature preserved)"
+    );
+    let hist: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("PG hist");
+    let [(v, pk, auth, bound_at, sup)] = hist.as_slice() else {
+        panic!("#10368: PG expected 1 backfilled history row, got {hist:?}");
+    };
+    assert_eq!(*v, 1);
+    assert_eq!(pk, &kp.public_base64());
+    assert_eq!(auth, "guardian_recovery");
+    assert_eq!(bound_at, &recorded_bound_at);
+    assert!(sup.is_none());
+
+    // Second same-key GuardianRecovery (epoch 2) -> pure AlreadyBound no-op.
+    let recovery_e2 = ai_memory::identity::lineage::LineageRecord::recovery(
+        &recovery_e1,
+        &kp.public_base64(),
+        None,
+        None,
+        gid,
+        2,
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .expect("PG same-key recovery epoch 2");
+    let quorum_e2 = sign_recovery_quorum_10368(&recovery_e2, &guardians[..2]);
+    store_arc
+        .append_lineage_record(&ctx, &agent, &recovery_e2, &quorum_e2)
+        .await
+        .expect("#10368: PG second same-key GuardianRecovery must succeed as AlreadyBound");
+    let after_row_2: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after row 2");
+    assert_eq!(after_row_2, before_row);
+    let hist_2: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("PG hist 2");
+    assert_eq!(hist_2, hist);
+}
+
+/// #10369 (SQLite): malformed, non-string JSON, non-canonical, and future
+/// `pubkey_bound_at` metadata on a flat-only legacy agent MUST fail closed with
+/// `StoreError::IntegrityFailed` (HTTP 500) and write 0 history rows.
+#[tokio::test]
+async fn sqlite_flat_only_backfill_rejects_invalid_bound_at_10369() {
+    use ai_memory::store::{CallerContext, StoreError};
+
+    let _dir = fresh_dir();
+    let (state, file) = build_app_fixture();
+    let store = Arc::clone(&state.store);
+    let router = router_for_state(state);
+    register_target_agent(&router).await;
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(TARGET_AGENT);
+    let conn = ai_memory::db::open(file.path()).expect("open db");
+    let guard_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'trigger' AND name = 'agent_pubkey_history_projection_guard_update'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read v102 guard sql");
+
+    let stage_sqlite_flat_only = |sql_update: &str| {
+        conn.execute(
+            "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+            [TARGET_AGENT],
+        )
+        .expect("clear history");
+        conn.execute(
+            "DROP TRIGGER agent_pubkey_history_projection_guard_update",
+            [],
+        )
+        .expect("drop guard for legacy fixture");
+        conn.execute(sql_update, [&agent_title])
+            .expect("stage legacy row");
+        conn.execute(&guard_sql, []).expect("restore v102 guard");
+    };
+
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "malformed_string",
+            "UPDATE memories
+             SET metadata = json_set(metadata, '$.pubkey_bound_at', 'not-a-timestamp'),
+                 content  = json_set(content,  '$.pubkey_bound_at', 'not-a-timestamp')
+             WHERE namespace = '_agents' AND title = ?1",
+        ),
+        (
+            "non_string_integer",
+            "UPDATE memories
+             SET metadata = json_set(metadata, '$.pubkey_bound_at', 12345),
+                 content  = json_set(content,  '$.pubkey_bound_at', 12345)
+             WHERE namespace = '_agents' AND title = ?1",
+        ),
+        (
+            "non_canonical_space_separator",
+            "UPDATE memories
+             SET metadata = json_set(metadata, '$.pubkey_bound_at', '2026-01-01 00:00:00Z'),
+                 content  = json_set(content,  '$.pubkey_bound_at', '2026-01-01 00:00:00Z')
+             WHERE namespace = '_agents' AND title = ?1",
+        ),
+        (
+            "future_timestamp",
+            "UPDATE memories
+             SET metadata = json_set(metadata, '$.pubkey_bound_at', '2099-01-01T00:00:00Z'),
+                 content  = json_set(content,  '$.pubkey_bound_at', '2099-01-01T00:00:00Z')
+             WHERE namespace = '_agents' AND title = ?1",
+        ),
+    ];
+
+    let ctx = CallerContext::for_admin(ADMIN_CALLER);
+    for (label, update_sql) in bad_cases {
+        stage_sqlite_flat_only(update_sql);
+        let body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+        let resp = router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &body))
+            .await
+            .expect("route call");
+        assert_eq!(
+            resp.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "#10369 (SQLite {label}): route must fail closed with 500"
+        );
+        let proof = ai_memory::store::prove_possession_via_store(
+            store.as_ref(),
+            &ctx,
+            TARGET_AGENT,
+            kp.private.as_ref().expect("private"),
+        )
+        .await
+        .expect("possession");
+        let sal_err = store
+            .bind_agent_pubkey(&ctx, TARGET_AGENT, &kp.public_base64(), proof)
+            .await
+            .expect_err("SAL bind must fail closed");
+        assert!(
+            matches!(sal_err, StoreError::IntegrityFailed { .. }),
+            "#10369 (SQLite {label}): expected StoreError::IntegrityFailed, got {sal_err:?}"
+        );
+        let hist_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_pubkey_history WHERE agent_id = ?1",
+                [TARGET_AGENT],
+                |r| r.get(0),
+            )
+            .expect("hist cnt");
+        assert_eq!(
+            hist_cnt, 0,
+            "#10369 (SQLite {label}): must leave 0 history rows"
+        );
+    }
+}
+
+/// #10370 (SQLite): missing `pubkey_bound_at` MUST fall back to
+/// `_agents.created_at` (NOT `now`), preserve `_agents` byte-equal, keep
+/// pre-backfill attestations verifiable via `agent_pubkey_for_attestation_at`,
+/// and trigger the exact v102 `agent_projection_guard` refusal on an
+/// unprojected raw `_agents` write.
+#[tokio::test]
+async fn sqlite_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
+    let _dir = fresh_dir();
+    let (router, file) = build_router_fixture();
+    register_target_agent(&router).await;
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(TARGET_AGENT);
+    let conn = ai_memory::db::open(file.path()).expect("open db");
+    let guard_sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'trigger' AND name = 'agent_pubkey_history_projection_guard_update'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read v102 guard sql");
+
+    let legacy_created_at = "2025-06-01T00:00:00+00:00";
+    conn.execute(
+        "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+        [TARGET_AGENT],
+    )
+    .expect("clear history");
+    conn.execute(
+        "DROP TRIGGER agent_pubkey_history_projection_guard_update",
+        [],
+    )
+    .expect("drop guard for legacy fixture");
+    conn.execute(
+        "UPDATE memories
+         SET created_at = '2025-06-01T00:00:00+00:00',
+             metadata = json_set(json_remove(metadata, '$.pubkey_bound_at'), '$.write_signature', 'sentinel-missing-10370', '$.attest_level', 'agent_attested'),
+             content  = json_set(json_remove(content,  '$.pubkey_bound_at'), '$.write_signature', 'sentinel-missing-10370', '$.attest_level', 'agent_attested')
+         WHERE namespace = '_agents' AND title = ?1",
+        [&agent_title],
+    )
+    .expect("stage legacy row");
+    conn.execute(&guard_sql, []).expect("restore v102 guard");
+
+    let before_row: (String, String, String) = conn
+        .query_row(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("before row");
+
+    let body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &body))
+            .await
+            .expect("missing bound_at backfill")
+            .status(),
+        StatusCode::OK
+    );
+    let after_row: (String, String, String) = conn
+        .query_row(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("after row");
+    assert_eq!(
+        after_row, before_row,
+        "#10370 (SQLite): missing pubkey_bound_at backfill must leave _agents byte-equal"
+    );
+    let backfilled_bound_at: String = conn
+        .query_row(
+            "SELECT bound_at FROM agent_pubkey_history WHERE agent_id = ?1 AND version = 1",
+            [TARGET_AGENT],
+            |r| r.get(0),
+        )
+        .expect("backfilled bound_at");
+    assert_eq!(
+        backfilled_bound_at, legacy_created_at,
+        "#10370 (SQLite): missing pubkey_bound_at must fall back to _agents.created_at, NOT now"
+    );
+
+    let pre_backfill_att = ai_memory::db::agent_pubkey_for_attestation_at(
+        &conn,
+        TARGET_AGENT,
+        "2025-06-02T00:00:00+00:00",
+    )
+    .expect("attestation lookup");
+    assert!(pre_backfill_att.history_exists);
+    assert_eq!(
+        pre_backfill_att.candidate_pubkeys_b64,
+        vec![kp.public_base64()],
+        "#10370 (SQLite): pre-backfill signed memory must remain verifiable under created_at bound_at"
+    );
+
+    let raw_update_err = conn
+        .execute(
+            "UPDATE memories
+             SET metadata = json_set(metadata, '$.note', 'unprojected')
+             WHERE namespace = '_agents' AND title = ?1",
+            [&agent_title],
+        )
+        .expect_err("unprojected raw update must be refused by v102 guard");
+    assert!(
+        raw_update_err
+            .to_string()
+            .contains("agent_projection_guard"),
+        "#10370 (SQLite): expected v102 agent_projection_guard refusal, got {raw_update_err}"
+    );
+}
+
+/// #10369 (PostgreSQL): parity twin rejecting malformed, non-string JSON,
+/// non-canonical, and future `pubkey_bound_at` with `StoreError::IntegrityFailed`
+/// (HTTP 500) and 0 history rows.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
+    use ai_memory::store::{CallerContext, MemoryStore as _, StoreError};
+
+    let (mut state, _file) = build_app_fixture();
+    let url =
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
+    let pg_store = ai_memory::store::postgres::PostgresStore::connect(&url)
+        .await
+        .expect("own PG database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("inspect PG pool");
+    let store_arc = Arc::new(pg_store);
+    state.store = Arc::clone(&store_arc) as Arc<dyn ai_memory::store::MemoryStore>;
+    state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
+    let router = router_for_state(state);
+
+    let agent = format!("ai:pg-boundat-10369-{}", uuid::Uuid::new_v4());
+    let reg_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agents")
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER)
+        .header("x-api-key", ADMIN_TOKEN)
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "agent_id": agent,
+                "agent_type": "ai:test",
+            }))
+            .expect("json"),
+        ))
+        .expect("reg req");
+    assert_eq!(
+        router.clone().oneshot(reg_req).await.expect("reg").status(),
+        StatusCode::CREATED
+    );
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(&agent);
+    let stage_pg_flat_only =
+        |pool: &sqlx::PgPool, agent_id: &str, title: &str, sql_update: &str| {
+            let pool = pool.clone();
+            let agent_id = agent_id.to_string();
+            let title = title.to_string();
+            let sql_update = sql_update.to_string();
+            async move {
+                let mut tx = pool.begin().await.expect("begin stage tx");
+                sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+                    .bind(&agent_id)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("clear PG history");
+                sqlx::query(
+                    "ALTER TABLE memories DISABLE TRIGGER agent_pubkey_history_authoritative_v97",
+                )
+                .execute(&mut *tx)
+                .await
+                .expect("disable v97 trigger in tx");
+                sqlx::query(&sql_update)
+                    .bind(ai_memory::models::AGENTS_NAMESPACE)
+                    .bind(&title)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("stage PG legacy row");
+                sqlx::query(
+                    "ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97",
+                )
+                .execute(&mut *tx)
+                .await
+                .expect("enable v97 trigger in tx");
+                tx.commit().await.expect("commit stage tx");
+            }
+        };
+
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "malformed_string",
+            "UPDATE memories
+             SET metadata = jsonb_set(metadata, '{pubkey_bound_at}', '\"not-a-timestamp\"'::jsonb, true),
+                 content  = (jsonb_set(content::jsonb, '{pubkey_bound_at}', '\"not-a-timestamp\"'::jsonb, true))::text
+             WHERE namespace = $1 AND title = $2",
+        ),
+        (
+            "non_string_integer",
+            "UPDATE memories
+             SET metadata = jsonb_set(metadata, '{pubkey_bound_at}', '12345'::jsonb, true),
+                 content  = (jsonb_set(content::jsonb, '{pubkey_bound_at}', '12345'::jsonb, true))::text
+             WHERE namespace = $1 AND title = $2",
+        ),
+        (
+            "non_canonical_space_separator",
+            "UPDATE memories
+             SET metadata = jsonb_set(metadata, '{pubkey_bound_at}', '\"2026-01-01 00:00:00Z\"'::jsonb, true),
+                 content  = (jsonb_set(content::jsonb, '{pubkey_bound_at}', '\"2026-01-01 00:00:00Z\"'::jsonb, true))::text
+             WHERE namespace = $1 AND title = $2",
+        ),
+        (
+            "future_timestamp",
+            "UPDATE memories
+             SET metadata = jsonb_set(metadata, '{pubkey_bound_at}', '\"2099-01-01T00:00:00Z\"'::jsonb, true),
+                 content  = (jsonb_set(content::jsonb, '{pubkey_bound_at}', '\"2099-01-01T00:00:00Z\"'::jsonb, true))::text
+             WHERE namespace = $1 AND title = $2",
+        ),
+    ];
+
+    let ctx = CallerContext::for_admin(ADMIN_CALLER);
+    for (label, update_sql) in bad_cases {
+        stage_pg_flat_only(&pool, &agent, &agent_title, update_sql).await;
+        let body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+        let resp = router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &body))
+            .await
+            .expect("PG route call");
+        assert_eq!(
+            resp.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "#10369 (PG {label}): route must fail closed with 500"
+        );
+        let proof = ai_memory::store::prove_possession_via_store(
+            store_arc.as_ref(),
+            &ctx,
+            &agent,
+            kp.private.as_ref().expect("private"),
+        )
+        .await
+        .expect("possession");
+        let sal_err = store_arc
+            .bind_agent_pubkey(&ctx, &agent, &kp.public_base64(), proof)
+            .await
+            .expect_err("PG SAL bind must fail closed");
+        assert!(
+            matches!(sal_err, StoreError::IntegrityFailed { .. }),
+            "#10369 (PG {label}): expected StoreError::IntegrityFailed, got {sal_err:?}"
+        );
+        let (hist_cnt,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM agent_pubkey_history WHERE agent_id = $1")
+                .bind(&agent)
+                .fetch_one(&pool)
+                .await
+                .expect("PG hist cnt");
+        assert_eq!(
+            hist_cnt, 0,
+            "#10369 (PG {label}): must leave 0 history rows"
+        );
+    }
+}
+
+/// #10370 (PostgreSQL): parity twin verifying missing `pubkey_bound_at` falls
+/// back to `_agents.created_at` (NOT `now`), leaves `_agents` byte-equal, and
+/// keeps pre-backfill signed memories verifiable via `agent_pubkey_for_attestation_at`.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn postgres_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
+    use ai_memory::store::MemoryStore as _;
+
+    let (mut state, _file) = build_app_fixture();
+    let url =
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
+    let pg_store = ai_memory::store::postgres::PostgresStore::connect(&url)
+        .await
+        .expect("own PG database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("inspect PG pool");
+    let store_arc = Arc::new(pg_store);
+    state.store = Arc::clone(&store_arc) as Arc<dyn ai_memory::store::MemoryStore>;
+    state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
+    let router = router_for_state(state);
+
+    let agent = format!("ai:pg-missing-10370-{}", uuid::Uuid::new_v4());
+    let reg_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agents")
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER)
+        .header("x-api-key", ADMIN_TOKEN)
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "agent_id": agent,
+                "agent_type": "ai:test",
+            }))
+            .expect("json"),
+        ))
+        .expect("reg req");
+    assert_eq!(
+        router.clone().oneshot(reg_req).await.expect("reg").status(),
+        StatusCode::CREATED
+    );
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(&agent);
+    let legacy_created_at = "2025-06-01T00:00:00+00:00";
+    {
+        let mut tx = pool.begin().await.expect("begin stage tx");
+        sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+            .bind(&agent)
+            .execute(&mut *tx)
+            .await
+            .expect("clear PG history");
+        sqlx::query("ALTER TABLE memories DISABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&mut *tx)
+            .await
+            .expect("disable v97 trigger in tx");
+        sqlx::query(
+            "UPDATE memories
+             SET created_at = '2025-06-01T00:00:00+00:00'::timestamptz,
+                 metadata = jsonb_set(jsonb_set(metadata - 'pubkey_bound_at', '{write_signature}', '\"sentinel-pg-missing-10370\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true),
+                 content  = (jsonb_set(jsonb_set(content::jsonb - 'pubkey_bound_at', '{write_signature}', '\"sentinel-pg-missing-10370\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true))::text
+             WHERE namespace = $1 AND title = $2",
+        )
+        .bind(ai_memory::models::AGENTS_NAMESPACE)
+        .bind(&agent_title)
+        .execute(&mut *tx)
+        .await
+        .expect("stage PG legacy row");
+        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&mut *tx)
+            .await
+            .expect("enable v97 trigger in tx");
+        tx.commit().await.expect("commit stage tx");
+    }
+
+    let before_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("before row");
+
+    let body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &body))
+            .await
+            .expect("PG missing bound_at backfill")
+            .status(),
+        StatusCode::OK
+    );
+    let after_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after row");
+    assert_eq!(
+        after_row, before_row,
+        "#10370 (PG): missing pubkey_bound_at backfill must leave _agents byte-equal"
+    );
+    let (backfilled_bound_at,): (String,) = sqlx::query_as(
+        "SELECT bound_at FROM agent_pubkey_history WHERE agent_id = $1 AND version = 1",
+    )
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .expect("PG backfilled bound_at");
+    assert_eq!(
+        backfilled_bound_at, legacy_created_at,
+        "#10370 (PG): missing pubkey_bound_at must fall back to _agents.created_at, NOT now"
+    );
+
+    let pre_backfill_att = store_arc
+        .agent_pubkey_for_attestation_at(&agent, "2025-06-02T00:00:00+00:00")
+        .await
+        .expect("PG attestation lookup");
+    assert!(pre_backfill_att.history_exists);
+    assert_eq!(
+        pre_backfill_att.candidate_pubkeys_b64,
+        vec![kp.public_base64()],
+        "#10370 (PG): pre-backfill signed memory must remain verifiable under created_at bound_at"
     );
 }
