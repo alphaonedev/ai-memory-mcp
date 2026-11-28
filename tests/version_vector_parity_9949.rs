@@ -24,6 +24,13 @@
 //!   when a federation apply mints a local entry).
 //! * `Unsupported` — the backend refuses the funnel with the exact
 //!   `UnsupportedCapability` it documents.
+//!
+//! Every cell runs once per `CLOCK_CASES` row (a microsecond, a nanosecond,
+//! a sub-microsecond-only, a non-UTC offset and a pre-2000 nanosecond
+//! `updated_at`), each with the stored `updated_at` written out by hand per
+//! backend, and the stamped rows then go through a backup and restore
+//! (`export_memories_page`, then `store()` into a fresh store): the restored
+//! `version_vector` must equal the source one exactly.
 
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
@@ -34,6 +41,7 @@ use ai_memory::models::{CaptureTurnWrite, EditSource, Memory, RecoverTurnWrite, 
 use ai_memory::signed_events::SignedEvent;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 mod common;
 
@@ -52,6 +60,63 @@ const TRANSCRIPT_PATH: &str = "vv-parity-9949.jsonl";
 const SHA_LEN: usize = 32;
 const CAP_STORE_WITH_EMBEDDING: &str = "STORE_WITH_EMBEDDING";
 const SUPERSEDED_BODY: &str = "superseded body 9949";
+/// A nanosecond `updated_at`: SQLite keeps the string, the PostgreSQL
+/// `timestamptz` column keeps microseconds.
+const UPDATED_AT_NANOS: &str = "2031-04-02T11:30:00.123456789+00:00";
+const UPDATED_AT_NANOS_PG: &str = "2031-04-02T11:30:00.123456+00:00";
+/// Sub-microsecond digits only: PostgreSQL keeps a whole second.
+const UPDATED_AT_SUBMICRO: &str = "2031-04-02T11:30:00.000000500+00:00";
+const UPDATED_AT_SUBMICRO_PG: &str = "2031-04-02T11:30:00+00:00";
+/// A non-UTC offset: PostgreSQL stores and renders the instant in UTC.
+const UPDATED_AT_OFFSET: &str = "2031-04-02T17:00:00.123456+05:30";
+const UPDATED_AT_OFFSET_PG: &str = "2031-04-02T11:30:00.123456+00:00";
+/// A nanosecond `updated_at` before the PostgreSQL epoch (2000-01-01): the
+/// stored microsecond is the floor of the instant, the same instant the
+/// stamp names.
+const UPDATED_AT_PRE_EPOCH_NANOS: &str = "1999-12-31T23:59:59.123456789+00:00";
+const UPDATED_AT_PRE_EPOCH_NANOS_PG: &str = "1999-12-31T23:59:59.123456+00:00";
+/// Rows per export page in the backup-then-restore pass: more than one
+/// clock case writes, so the whole corpus is one page.
+const EXPORT_PAGE_LIMIT: usize = 1000;
+
+/// One caller-supplied `updated_at` form and the `updated_at` each backend
+/// stores for it, written out by hand. The local version-vector entry must
+/// equal the STORED `updated_at` on both backends (#9949 Q1).
+#[derive(Clone, Copy, Debug)]
+struct ClockCase {
+    input: &'static str,
+    sqlite_stored: &'static str,
+    #[cfg_attr(not(feature = "sal-postgres"), allow(dead_code))]
+    pg_stored: &'static str,
+}
+
+const CLOCK_CASES: [ClockCase; 5] = [
+    ClockCase {
+        input: UPDATED_AT,
+        sqlite_stored: UPDATED_AT,
+        pg_stored: UPDATED_AT,
+    },
+    ClockCase {
+        input: UPDATED_AT_NANOS,
+        sqlite_stored: UPDATED_AT_NANOS,
+        pg_stored: UPDATED_AT_NANOS_PG,
+    },
+    ClockCase {
+        input: UPDATED_AT_SUBMICRO,
+        sqlite_stored: UPDATED_AT_SUBMICRO,
+        pg_stored: UPDATED_AT_SUBMICRO_PG,
+    },
+    ClockCase {
+        input: UPDATED_AT_OFFSET,
+        sqlite_stored: UPDATED_AT_OFFSET,
+        pg_stored: UPDATED_AT_OFFSET_PG,
+    },
+    ClockCase {
+        input: UPDATED_AT_PRE_EPOCH_NANOS,
+        sqlite_stored: UPDATED_AT_PRE_EPOCH_NANOS,
+        pg_stored: UPDATED_AT_PRE_EPOCH_NANOS_PG,
+    },
+];
 
 /// One write funnel that lands a row of `memories`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,8 +145,9 @@ impl Funnel {
         Self::Supersede,
     ];
 
-    fn title(self) -> String {
-        format!("vv-parity-9949 {self:?}")
+    /// Unique per clock case: `(title, namespace)` is the upsert key.
+    fn title(self, case: usize) -> String {
+        format!("vv-parity-9949 {self:?} case {case}")
     }
 }
 
@@ -151,19 +217,19 @@ fn stamped_clock(at: &str) -> Value {
     json!({ ENTRIES: { SOURCE_PEER: SOURCE_AT, node: at } })
 }
 
-fn memory(funnel: Funnel) -> Memory {
+fn memory(funnel: Funnel, case: usize, updated_at: &str) -> Memory {
     Memory {
         id: uuid::Uuid::new_v4().to_string(),
         tier: Tier::Long,
         namespace: NAMESPACE.to_string(),
-        title: funnel.title(),
-        content: format!("content of {funnel:?}"),
+        title: funnel.title(case),
+        content: format!("content of {funnel:?} case {case}"),
         tags: vec!["vv-9949".to_string()],
         priority: 5,
         confidence: 0.75,
         source: "import".to_string(),
         created_at: CREATED_AT.to_string(),
-        updated_at: UPDATED_AT.to_string(),
+        updated_at: updated_at.to_string(),
         metadata: source_metadata(),
         ..Memory::default()
     }
@@ -172,12 +238,58 @@ fn memory(funnel: Funnel) -> Memory {
 /// The row a supersede replaces. Its clock instant is in the past, so the
 /// supersede's own stamp (at the new row's `updated_at`, the wall clock)
 /// must win the per-node max: a missing stamp leaves `SEED_AT` behind.
-fn seed_memory() -> Memory {
+fn seed_memory(case: usize) -> Memory {
     Memory {
         created_at: SEED_AT.to_string(),
-        updated_at: SEED_AT.to_string(),
-        ..memory(Funnel::Supersede)
+        ..memory(Funnel::Supersede, case, SEED_AT)
     }
+}
+
+/// Backup then restore through the export / import funnel both backends
+/// ship (`export_memories_page`, then `store()` per row, as the admin
+/// import does), and the clock each restored row carries, by id.
+async fn export_then_import<S, D>(src: &S, dst: &D) -> BTreeMap<String, Option<Value>>
+where
+    S: MemoryStore + ?Sized,
+    D: MemoryStore + ?Sized,
+{
+    let ctx = ctx();
+    let page = src
+        .export_memories_page(None, EXPORT_PAGE_LIMIT, chrono::Utc::now(), Some(NAMESPACE))
+        .await
+        .expect("export page");
+    assert!(
+        page.next_cursor.is_none(),
+        "the corpus fits one export page"
+    );
+    let mut restored = BTreeMap::new();
+    for mem in &page.memories {
+        let id = dst.store(&ctx, mem).await.expect("import row");
+        let row = dst.get(&ctx, &id).await.expect("read restored row");
+        restored.insert(mem.id.clone(), stored_clock(&row).cloned());
+    }
+    restored
+}
+
+/// The restored clock of every locally stamped row must equal its source
+/// clock exactly (#9949 Q1: a stamp that round-trips).
+fn assert_round_trip(
+    backend: &str,
+    source: &[(Funnel, usize, Memory)],
+    restored: &BTreeMap<String, Option<Value>>,
+) -> Vec<String> {
+    source
+        .iter()
+        .filter_map(|(funnel, case, row)| {
+            let want = stored_clock(row);
+            let got = restored.get(&row.id).and_then(Option::as_ref);
+            (got != want).then(|| {
+                format!(
+                    "{backend} {funnel:?} case {case}: restored version_vector {got:?}, source {want:?}"
+                )
+            })
+        })
+        .collect()
 }
 
 fn sha(seed: &str) -> Vec<u8> {
@@ -225,9 +337,11 @@ fn recover_write(mem: Memory) -> RecoverTurnWrite {
 async fn write_via_trait<S: MemoryStore + ?Sized>(
     store: &S,
     funnel: Funnel,
+    case: usize,
+    updated_at: &str,
 ) -> Result<String, StoreError> {
     let ctx = ctx();
-    let mem = memory(funnel);
+    let mem = memory(funnel, case, updated_at);
     match funnel {
         Funnel::Store => store.store(&ctx, &mem).await,
         Funnel::StoreWithEmbedding => store.store_with_embedding(&ctx, &mem, None, None).await,
@@ -270,15 +384,19 @@ fn supersede_patch() -> UpdatePatch {
 }
 
 /// Assert one cell. `outcome` is the funnel's result, `row` the stored row
-/// read back by id when the funnel wrote one.
+/// read back by id when the funnel wrote one, `stored_at` the `updated_at`
+/// the backend must store for the case's input (written out by hand).
+/// A locally stamped row's clock entry must equal BOTH `stored_at` and the
+/// `updated_at` read back: a stamp that names any other instant does not
+/// round-trip through a backup and restore.
 fn assert_cell(
     backend: &str,
-    funnel: Funnel,
+    (funnel, case, stored_at): (Funnel, usize, &str),
     expect: Expect,
     outcome: &Result<String, StoreError>,
     row: Option<&Memory>,
 ) -> Option<String> {
-    let label = format!("{backend} {funnel:?}");
+    let label = format!("{backend} {funnel:?} case {case}");
     match expect {
         Expect::Unsupported => match outcome {
             Err(StoreError::UnsupportedCapability { capability })
@@ -297,12 +415,19 @@ fn assert_cell(
             let Some(row) = row else {
                 return Some(format!("{label}: no stored row read back"));
             };
+            if expect == Expect::LocalStamp
+                && funnel != Funnel::Supersede
+                && row.updated_at != stored_at
+            {
+                return Some(format!(
+                    "{label}: stored updated_at {}, expected {stored_at}",
+                    row.updated_at
+                ));
+            }
             let want = if expect == Expect::SourceKept {
                 source_clock()
-            } else if funnel == Funnel::Supersede {
-                stamped_clock(&row.updated_at)
             } else {
-                stamped_clock(UPDATED_AT)
+                stamped_clock(&row.updated_at)
             };
             let got = stored_clock(row);
             (got != Some(&want))
@@ -327,10 +452,14 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
     let store = ai_memory::store::sqlite::SqliteStore::open(tmp.path()).expect("open SqliteStore");
     let ctx = ctx();
     let mut failures = Vec::new();
-    for (funnel, expect) in SQLITE_EXPECTED {
+    let mut stamped = Vec::new();
+    for ((funnel, expect), (case, clock)) in SQLITE_EXPECTED
+        .into_iter()
+        .flat_map(|cell| CLOCK_CASES.into_iter().enumerate().map(move |c| (cell, c)))
+    {
         let outcome = if funnel == Funnel::Supersede {
             let seed_id = store
-                .store(&ctx, &seed_memory())
+                .store(&ctx, &seed_memory(case))
                 .await
                 .expect("seed supersede");
             let conn = ai_memory::db::open(tmp.path()).expect("open sqlite connection");
@@ -356,7 +485,7 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
                 detail: e.to_string(),
             })
         } else {
-            write_via_trait(&store, funnel).await
+            write_via_trait(&store, funnel, case, clock.input).await
         };
         let row = match &outcome {
             Ok(id) => Some(store.get(&ctx, id).await.expect("read back stored row")),
@@ -364,12 +493,20 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
         };
         failures.extend(assert_cell(
             "sqlite",
-            funnel,
+            (funnel, case, clock.sqlite_stored),
             expect,
             &outcome,
             row.as_ref(),
         ));
+        if let (Expect::LocalStamp, Some(row)) = (expect, row) {
+            stamped.push((funnel, case, row));
+        }
     }
+    let restore_tmp = tempfile::NamedTempFile::new().expect("restore tempfile");
+    let restored_store = ai_memory::store::sqlite::SqliteStore::open(restore_tmp.path())
+        .expect("open restore SqliteStore");
+    let restored = export_then_import(&store, &restored_store).await;
+    failures.extend(assert_round_trip("sqlite", &stamped, &restored));
     report("sqlite", &failures);
 }
 
@@ -388,8 +525,8 @@ fn the_parity_tables_cover_every_funnel_9949() {
 #[cfg(feature = "sal-postgres")]
 mod pg {
     use super::{
-        Funnel, PG_EXPECTED, assert_cell, ctx, report, seed_memory, supersede_patch,
-        write_via_trait,
+        CLOCK_CASES, Expect, Funnel, PG_EXPECTED, assert_cell, assert_round_trip, ctx,
+        export_then_import, report, seed_memory, supersede_patch, write_via_trait,
     };
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::models::EditSource;
@@ -445,10 +582,14 @@ mod pg {
         let (_db, store) = scratch_store(&admin).await;
         let ctx = ctx();
         let mut failures = Vec::new();
-        for (funnel, expect) in PG_EXPECTED {
+        let mut stamped = Vec::new();
+        for ((funnel, expect), (case, clock)) in PG_EXPECTED
+            .into_iter()
+            .flat_map(|cell| CLOCK_CASES.into_iter().enumerate().map(move |c| (cell, c)))
+        {
             let outcome = if funnel == Funnel::Supersede {
                 let seed_id = store
-                    .store(&ctx, &seed_memory())
+                    .store(&ctx, &seed_memory(case))
                     .await
                     .expect("seed supersede");
                 store
@@ -461,7 +602,7 @@ mod pg {
                     .await
                     .map(|(_old, new)| new)
             } else {
-                write_via_trait(&store, funnel).await
+                write_via_trait(&store, funnel, case, clock.input).await
             };
             let row = match &outcome {
                 Ok(id) => Some(store.get(&ctx, id).await.expect("read back stored row")),
@@ -469,12 +610,18 @@ mod pg {
             };
             failures.extend(assert_cell(
                 "postgres",
-                funnel,
+                (funnel, case, clock.pg_stored),
                 expect,
                 &outcome,
                 row.as_ref(),
             ));
+            if let (Expect::LocalStamp, Some(row)) = (expect, row) {
+                stamped.push((funnel, case, row));
+            }
         }
+        let (_restore_db, restored_store) = scratch_store(&admin).await;
+        let restored = export_then_import(&store, &restored_store).await;
+        failures.extend(assert_round_trip("postgres", &stamped, &restored));
         report("postgres", &failures);
     }
 }
