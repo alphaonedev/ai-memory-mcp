@@ -193,6 +193,32 @@ pub(super) fn bind_agent_pubkey_no_tx(
                 KeyUnchangedSource::AuthorizedAlreadyBound,
             ));
         }
+        BindAuthorization::BackfillHistoryOnly(backfill_cap) => {
+            // #10231: flat-only legacy agent already holds this exact canonical
+            // key in `_agents`. Insert the version-1 history row preserving the
+            // recorded `pubkey_bound_at` (when present) and return
+            // `KeyUnchanged(FlatOnlyBackfill)` without touching `_agents` or
+            // `memory_revisions`.
+            let flat_bound_at: Option<String> = conn
+                .query_row(
+                    "SELECT json_extract(metadata, '$.pubkey_bound_at')
+                     FROM memories WHERE namespace = ?1 AND title = ?2",
+                    params![AGENTS_NAMESPACE, &title],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten()
+                .filter(|s: &String| !s.is_empty());
+            let bound_at = flat_bound_at.as_deref().unwrap_or(&now);
+            return backfill_flat_only_pubkey_version(
+                conn,
+                agent_id,
+                pubkey_b64,
+                proof,
+                backfill_cap,
+                bound_at,
+            );
+        }
         BindAuthorization::WriteRequired(cap) => cap,
     };
     let sync = append_agent_pubkey_version(
@@ -538,6 +564,38 @@ const SQL_SELECT_AGENT_PUBKEY_HISTORY: &str =
 /// The single mutation is stamping `superseded_at` on the one row whose window
 /// is open, and it is guarded by `superseded_at IS NULL` so a concurrent
 /// rotation cannot close the same window twice.
+/// #10231 — insert the single version-1 backfill row into `agent_pubkey_history`
+/// for a flat-only legacy agent whose canonical `_agents` key already matches
+/// `pubkey_b64`. Consumes [`crate::identity::pubkey_bind::HistoryBackfillCap`]
+/// and returns [`crate::identity::pubkey_bind::LineageKeySync::KeyUnchanged`]
+/// (`FlatOnlyBackfill`) so callers never rewrite `_agents` or strip `write_signature`.
+fn backfill_flat_only_pubkey_version(
+    conn: &Connection,
+    agent_id: &str,
+    pubkey_b64: &str,
+    proof: &crate::identity::pubkey_bind::PossessionProof,
+    _backfill_cap: crate::identity::pubkey_bind::HistoryBackfillCap,
+    bound_at: &str,
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
+    use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync};
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    conn.execute(
+        "INSERT INTO agent_pubkey_history
+            (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
+         VALUES (?1, 1, ?2, ?3, ?4, ?5, NULL)",
+        params![
+            agent_id,
+            pubkey_b64,
+            proof.authority().as_str(),
+            proof.nonce_b64(),
+            bound_at,
+        ],
+    )?;
+    Ok(LineageKeySync::KeyUnchanged(
+        KeyUnchangedSource::FlatOnlyBackfill,
+    ))
+}
+
 fn append_agent_pubkey_version(
     conn: &Connection,
     agent_id: &str,

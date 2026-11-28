@@ -237,35 +237,55 @@ pub struct PossessionProof {
 
 /// Single-use private write-capability token issued by
 /// [`PossessionProof::authorize_storage_state`] only when storage state must
-/// change (first bind, legacy backfill, lineage succession, or guardian
-/// recovery, #10109). Deliberately neither `Copy` nor `Clone`.
+/// change (first bind, lineage succession rotation, or guardian recovery,
+/// #10109). Deliberately neither `Copy` nor `Clone`.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BindWriteCap(());
 
-/// Outcome of checking a [`PossessionProof`] against locked storage state (#10109).
+/// Single-use private capability token issued only when an agent has a
+/// canonical flat `_agents.metadata.agent_pubkey` matching the presented key
+/// but zero rows in `agent_pubkey_history` (#10231). Authorizes inserting the
+/// backfill history row while making any `_agents` rewrite unrepresentable.
+/// Deliberately neither `Copy` nor `Clone`.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HistoryBackfillCap(());
+
+/// Outcome of checking a [`PossessionProof`] against locked storage state (#10109, #10231).
 ///
 /// `AlreadyBound` carries no write capability so both SQLite and PostgreSQL
 /// short-circuit before touching `memories`, `agent_pubkey_history`,
-/// `memory_revisions`, or `row_attestations`.
+/// `memory_revisions`, or `row_attestations`. `BackfillHistoryOnly` carries
+/// only [`HistoryBackfillCap`], authorizing a single history backfill row while
+/// keeping `_agents` (`write_signature`, `attest_level`, `updated_at`,
+/// `pubkey_bound_at`) byte-identical.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BindAuthorization {
     /// The exact candidate key is already the live open history binding and
     /// flat `_agents` binding; perform zero writes.
     AlreadyBound,
+    /// Flat-only legacy state: canonical flat `_agents` key already equals the
+    /// presented key, but `agent_pubkey_history` is empty (#10231). Backfill
+    /// one open history row without touching `_agents` or `memory_revisions`.
+    BackfillHistoryOnly(HistoryBackfillCap),
     /// Storage state must change; carries the single-use private write capability.
     WriteRequired(BindWriteCap),
 }
 
 /// Which guard layer proved the agent's key is already bound and unchanged
-/// (#10109 r1 item 3). Lets tests assert that the primary authorization gate
-/// decided upfront while keeping the inner history-reuse check as defence in depth.
+/// (#10109 r1 item 3, #10231). Lets tests assert that the primary authorization
+/// gate decided upfront while keeping the inner history-reuse check as defence
+/// in depth.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyUnchangedSource {
     /// Decided upfront by [`PossessionProof::authorize_storage_state`].
     AuthorizedAlreadyBound,
+    /// Flat-only legacy agent backfilled into `agent_pubkey_history` (`0 -> 1`)
+    /// without mutating `_agents` (#10231).
+    FlatOnlyBackfill,
     /// Caught by the inner history-reuse defence-in-depth check.
     HistoryReuseDefenseInDepth,
 }
@@ -612,7 +632,13 @@ impl PossessionProof {
 
         match self.authority {
             BindAuthority::PossessionProof => match latest_history {
-                None if flat_pubkey_b64.is_none() || flat_pubkey_b64 == Some(pubkey_b64) => {
+                // #10231: flat-only legacy agent whose canonical flat key already
+                // matches the presented key — backfill history only; keep `_agents`
+                // (`write_signature`, `attest_level`, `updated_at`) byte-equal.
+                None if flat_pubkey_b64 == Some(pubkey_b64) => Ok(
+                    BindAuthorization::BackfillHistoryOnly(HistoryBackfillCap(())),
+                ),
+                None if flat_pubkey_b64.is_none() => {
                     Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
                 }
                 Some((latest, true))
@@ -650,6 +676,14 @@ impl PossessionProof {
                     }
                     Some((latest, true)) if latest == predecessor => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
+                    }
+                    // #10231: same-key genesis/self-succession on a flat-only
+                    // legacy agent backfills history (`0 -> 1`) without
+                    // rewriting `_agents` or stripping `write_signature`.
+                    None if flat_pubkey_b64 == Some(predecessor) && predecessor == pubkey_b64 => {
+                        Ok(BindAuthorization::BackfillHistoryOnly(HistoryBackfillCap(
+                            (),
+                        )))
                     }
                     None if flat_pubkey_b64 == Some(predecessor) => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
@@ -864,10 +898,11 @@ mod tests {
             proof.authorize_storage_state("ai:alice", &pk, None, None),
             Ok(BindAuthorization::WriteRequired(_))
         ));
-        // Legacy flat key with no history -> WriteRequired (must backfill history).
+        // Legacy flat-only key with no history -> BackfillHistoryOnly (#10231:
+        // backfill history 0 -> 1 without touching `_agents` or `write_signature`).
         assert!(matches!(
             proof.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
-            Ok(BindAuthorization::WriteRequired(_))
+            Ok(BindAuthorization::BackfillHistoryOnly(_))
         ));
         // Same still-open key in both history and flat projection -> AlreadyBound (zero writes).
         assert_eq!(
@@ -915,11 +950,20 @@ mod tests {
             genesis.authorize_storage_state("ai:alice", &pk, Some(&pk), Some((&pk, true))),
             Ok(BindAuthorization::AlreadyBound)
         );
-        // Distinct-key LineageSuccession rotation -> WriteRequired.
+        // Same-key LineageSuccession on flat-only legacy agent -> BackfillHistoryOnly (#10231).
+        assert!(matches!(
+            genesis.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
+            Ok(BindAuthorization::BackfillHistoryOnly(_))
+        ));
+        // Distinct-key LineageSuccession rotation -> WriteRequired (open history and flat-only).
         let rotate = PossessionProof::from_verified_lineage_succession("ai:alice", &pk, &other_pk)
             .expect("lineage rotate");
         assert!(matches!(
             rotate.authorize_storage_state("ai:alice", &other_pk, Some(&pk), Some((&pk, true))),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+        assert!(matches!(
+            rotate.authorize_storage_state("ai:alice", &other_pk, Some(&pk), None),
             Ok(BindAuthorization::WriteRequired(_))
         ));
     }

@@ -14,14 +14,18 @@ impl PostgresStore {
     }
 
     /// Append the next key version in `tx`. Same-open-key returns
-    /// `LineageKeySync::KeyUnchanged` without writing; every distinct
+    /// `LineageKeySync::KeyUnchanged` without writing; flat-only same-key
+    /// backfills one history row and returns `KeyUnchanged(FlatOnlyBackfill)`
+    /// without authorizing an `_agents` rewrite (#10231); every distinct
     /// transition closes the open row and appends a dense version.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn append_pubkey_version_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         agent_id: &str,
         pubkey_b64: &str,
         flat_pubkey_b64: Option<&str>,
+        flat_bound_at: Option<&str>,
         proof: &crate::identity::pubkey_bind::PossessionProof,
         now: &str,
     ) -> StoreResult<crate::identity::pubkey_bind::LineageKeySync> {
@@ -52,6 +56,29 @@ impl PostgresStore {
             BindAuthorization::AlreadyBound => {
                 return Ok(LineageKeySync::KeyUnchanged(
                     KeyUnchangedSource::AuthorizedAlreadyBound,
+                ));
+            }
+            BindAuthorization::BackfillHistoryOnly(_backfill_cap) => {
+                // #10231: flat-only legacy agent — insert the single version-1
+                // history row preserving recorded `pubkey_bound_at` (when
+                // present) and return `KeyUnchanged(FlatOnlyBackfill)` so
+                // callers leave `_agents` and `memory_revisions` untouched.
+                let bound_at = flat_bound_at.filter(|s| !s.is_empty()).unwrap_or(now);
+                sqlx::query(
+                    "INSERT INTO agent_pubkey_history
+                        (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
+                     VALUES ($1, 1, $2, $3, $4, $5, NULL)",
+                )
+                .bind(agent_id)
+                .bind(pubkey_b64)
+                .bind(proof.authority().as_str())
+                .bind(proof.nonce_b64())
+                .bind(bound_at)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| to_store_err("backfill flat-only agent pubkey version", e))?;
+                return Ok(LineageKeySync::KeyUnchanged(
+                    KeyUnchangedSource::FlatOnlyBackfill,
                 ));
             }
             BindAuthorization::WriteRequired(cap) => cap,
@@ -197,7 +224,7 @@ mod tests {
         let public = key.public_base64();
         let auth = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            store.append_pubkey_version_tx(&mut tx, &agent, &public, None, &proof, &stamp),
+            store.append_pubkey_version_tx(&mut tx, &agent, &public, None, None, &proof, &stamp),
         )
         .await
         .expect("history write must not check out another pool connection")
@@ -210,7 +237,15 @@ mod tests {
             .record_stop
             .engage(&agent, crate::store::record_stop::SCOPE_RECORD_PLANE);
         let refused = store
-            .append_pubkey_version_tx(&mut tx, &agent, &public, Some(&public), &proof, &stamp)
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                None,
+                &proof,
+                &stamp,
+            )
             .await;
         assert!(
             matches!(refused, Err(crate::store::StoreError::Stopped { .. })),
@@ -266,14 +301,22 @@ mod tests {
         let mut tx = store.pool.begin().await.expect("begin tx");
         // First bind writes history (KeyWritten).
         let first = store
-            .append_pubkey_version_tx(&mut tx, &agent, &public, None, &proof, &stamp)
+            .append_pubkey_version_tx(&mut tx, &agent, &public, None, None, &proof, &stamp)
             .await
             .expect("first bind");
         assert!(matches!(first, LineageKeySync::KeyWritten(_)));
 
         // Same-key PossessionProof rebind must be decided by the primary authorize layer.
         let same_rebind = store
-            .append_pubkey_version_tx(&mut tx, &agent, &public, Some(&public), &proof, &stamp)
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                Some(&stamp),
+                &proof,
+                &stamp,
+            )
             .await
             .expect("same-key rebind");
         assert_eq!(
@@ -292,6 +335,7 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
+                Some(&stamp),
                 &genesis_proof,
                 &stamp,
             )
@@ -304,5 +348,102 @@ mod tests {
         );
 
         tx.rollback().await.expect("rollback probe tx");
+    }
+
+    /// #10231: prove on live PostgreSQL that flat-only same-key PossessionProof
+    /// and LineageSuccession backfill one history row and return
+    /// `KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)` without authorizing
+    /// an `_agents` rewrite.
+    #[tokio::test]
+    async fn append_pubkey_version_tx_flat_only_same_key_returns_backfill_unchanged_10231() {
+        use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync, PossessionProof};
+
+        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+            return;
+        };
+        let store = PostgresStore::connect(&url).await.expect("store");
+        let agent = format!("ai:pg-flat-backfill-10231-{}", uuid::Uuid::new_v4());
+        let ctx = CallerContext::for_admin(&agent);
+        let registered_at = chrono::Utc::now().to_rfc3339();
+        store
+            .register_agent(
+                &ctx,
+                &crate::models::AgentRegistration {
+                    agent_id: agent.clone(),
+                    agent_type: "ai:generic".to_string(),
+                    capabilities: Vec::new(),
+                    registered_at: registered_at.clone(),
+                    last_seen_at: registered_at,
+                },
+            )
+            .await
+            .expect("register");
+        let key = crate::identity::keypair::generate(&agent).expect("key");
+        let proof = crate::store::prove_possession_via_store(
+            &store,
+            &ctx,
+            &agent,
+            key.private.as_ref().expect("private"),
+        )
+        .await
+        .expect("possession");
+        let public = key.public_base64();
+        let legacy_bound_at = "2026-01-01T00:00:00Z";
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // PossessionProof flat-only -> KeyUnchanged(FlatOnlyBackfill), preserves bound_at.
+        let mut tx = store.pool.begin().await.expect("begin tx");
+        let res = store
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                Some(legacy_bound_at),
+                &proof,
+                &now,
+            )
+            .await
+            .expect("flat-only PossessionProof backfill");
+        assert_eq!(
+            res,
+            LineageKeySync::KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)
+        );
+        let (v, pk, bound_at): (i64, String, String) = sqlx::query_as(
+            "SELECT version, pubkey_b64, bound_at FROM agent_pubkey_history WHERE agent_id = $1",
+        )
+        .bind(&agent)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("backfilled row");
+        assert_eq!(
+            (v, pk, bound_at),
+            (1, public.clone(), legacy_bound_at.to_string())
+        );
+        tx.rollback().await.expect("rollback possession tx");
+
+        // LineageSuccession flat-only -> KeyUnchanged(FlatOnlyBackfill), preserves bound_at.
+        let mut tx = store.pool.begin().await.expect("begin tx 2");
+        let genesis_proof =
+            PossessionProof::from_verified_lineage_succession(&agent, &public, &public)
+                .expect("lineage proof");
+        let res = store
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                Some(legacy_bound_at),
+                &genesis_proof,
+                &now,
+            )
+            .await
+            .expect("flat-only LineageSuccession backfill");
+        assert_eq!(
+            res,
+            LineageKeySync::KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)
+        );
+        tx.rollback().await.expect("rollback lineage tx");
     }
 }

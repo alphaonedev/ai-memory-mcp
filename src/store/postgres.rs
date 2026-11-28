@@ -27064,16 +27064,21 @@ impl MemoryStore for PostgresStore {
             .get(field_names::AGENT_PUBKEY)
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
+        let flat_bound_at = meta
+            .get(META_PUBKEY_BOUND_AT)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
 
         // Append/check history BEFORE changing the flat row. The helper
         // rechecks the exact witness tuple against locked storage state;
-        // `KeyUnchanged` short-circuits before any UPDATE memories (#10109).
+        // `KeyUnchanged` short-circuits before any UPDATE memories (#10109, #10231).
         let crate::identity::pubkey_bind::LineageKeySync::KeyWritten(_write_cap) = self
             .append_pubkey_version_tx(
                 &mut tx,
                 agent_id,
                 &pubkey_b64,
                 flat_pubkey.as_deref(),
+                flat_bound_at.as_deref(),
                 &proof,
                 &now,
             )
@@ -27772,12 +27777,17 @@ impl MemoryStore for PostgresStore {
         let successor_pubkey =
             crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)
                 .map_err(|e| invalid(format!("canonicalize lineage successor: {e:#}")))?;
+        let flat_bound_at = meta
+            .get(META_PUBKEY_BOUND_AT)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
         let key_sync = self
             .append_pubkey_version_tx(
                 &mut tx,
                 agent_id,
                 &successor_pubkey,
                 flat_pubkey.as_deref(),
+                flat_bound_at.as_deref(),
                 &proof,
                 &now_rfc,
             )
