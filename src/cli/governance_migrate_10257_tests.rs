@@ -23,8 +23,39 @@ const BACKUP_WHAT: &str = "config backup";
 const ORIGINAL_CFG: &str = "# original operator config\ntier = \"semantic\"\n\n[governance]\n\n[[governance.policy]]\nscope = \"team/eng/*\"\naction = \"write\"\nrole = \"engineer\"\ndecision = \"allow\"\n";
 const PREEXISTING_OUT: &str =
     "# pre-existing standalone output\n[permissions]\nmode = \"enforce\"\n";
-const EXPECTED_MERGED_SUBSTR: &str = "# --- migrated from [governance] (v0.7.0 K11) ---\n";
-const EXPECTED_RULE_SUBSTR: &str = "namespace_pattern = \"team/eng/*\"\n";
+const MIGRATION_SEPARATOR: &str = "\n# --- migrated from [governance] (v0.7.0 K11) ---\n";
+const EXPECTED_RENDERED: &str = "\
+# v0.7.0 K11: translated from legacy [[governance.policy]] entries.\n\
+# Mapping: scope→namespace_pattern, action→op,\n\
+#          role|agent_id→agent_pattern, decision→decision.\n\
+\n\
+[[permissions.rules]]\n\
+namespace_pattern = \"team/eng/*\"\n\
+op = \"write\"\n\
+agent_pattern = \"engineer\"\n\
+decision = \"allow\"\n";
+const EXPECTED_MERGED: &str = "\
+# original operator config\n\
+tier = \"semantic\"\n\
+\n\
+[governance]\n\
+\n\
+[[governance.policy]]\n\
+scope = \"team/eng/*\"\n\
+action = \"write\"\n\
+role = \"engineer\"\n\
+decision = \"allow\"\n\
+\n\
+# --- migrated from [governance] (v0.7.0 K11) ---\n\
+# v0.7.0 K11: translated from legacy [[governance.policy]] entries.\n\
+# Mapping: scope→namespace_pattern, action→op,\n\
+#          role|agent_id→agent_pattern, decision→decision.\n\
+\n\
+[[permissions.rules]]\n\
+namespace_pattern = \"team/eng/*\"\n\
+op = \"write\"\n\
+agent_pattern = \"engineer\"\n\
+decision = \"allow\"\n";
 const ONE_MIB: usize = 1024 * 1024;
 const LARGE_CONFIG_MERGE_CEILING_SECS: u64 = 10;
 
@@ -97,6 +128,21 @@ fn dir_sync_refusal(what: &str, dir: &Path, dest: &Path) -> String {
     )
 }
 
+/// Assert `stamp` matches `<UTC %Y%m%d-%H%M%S>` (8 digits, '-', 6 digits).
+fn assert_backup_stamp_format(stamp: &str) {
+    assert_eq!(
+        stamp.len(),
+        15,
+        "backup timestamp must match %Y%m%d-%H%M%S, got {stamp:?}"
+    );
+    let bytes = stamp.as_bytes();
+    assert_eq!(bytes[8], b'-', "expected '-' separator in {stamp:?}");
+    assert!(
+        bytes[..8].iter().all(u8::is_ascii_digit) && bytes[9..].iter().all(u8::is_ascii_digit),
+        "expected digits around '-' in {stamp:?}"
+    );
+}
+
 /// Find the single `<base>.bak.<YYYYMMDD-HHMMSS>` backup in `dir` and assert
 /// its filename grammar matches `<file>.bak.<UTC %Y%m%d-%H%M%S>`.
 fn find_single_backup(dir: &Path, base_name: &str) -> PathBuf {
@@ -112,18 +158,7 @@ fn find_single_backup(dir: &Path, base_name: &str) -> PathBuf {
         dir.display()
     );
     let stamp = &matches[0][prefix.len()..];
-    // UTC %Y%m%d-%H%M%S -> 8 digits, '-', 6 digits (15 chars total).
-    assert_eq!(
-        stamp.len(),
-        15,
-        "backup timestamp must match %Y%m%d-%H%M%S, got {stamp:?}"
-    );
-    let bytes = stamp.as_bytes();
-    assert_eq!(bytes[8], b'-', "expected '-' separator in {stamp:?}");
-    assert!(
-        bytes[..8].iter().all(u8::is_ascii_digit) && bytes[9..].iter().all(u8::is_ascii_digit),
-        "expected digits around '-' in {stamp:?}"
-    );
+    assert_backup_stamp_format(stamp);
     dir.join(&matches[0])
 }
 
@@ -248,17 +283,9 @@ fn governance_migrate_dirsync_failure_keeps_new_file_and_reports_not_durable_102
             "{ep:?}: Display must be exact NotDurable text"
         );
         let after = std::fs::read_to_string(&cfg).expect("new file stays in place");
-        assert!(
-            after.starts_with(ORIGINAL_CFG),
-            "{ep:?}: merged file must keep original prefix"
-        );
-        assert!(
-            after.contains(EXPECTED_MERGED_SUBSTR),
-            "{ep:?}: merged file must hold migration separator"
-        );
-        assert!(
-            after.contains(EXPECTED_RULE_SUBSTR),
-            "{ep:?}: merged file must hold migrated rule"
+        assert_eq!(
+            after, EXPECTED_MERGED,
+            "{ep:?}: merged file on DirSync failure must equal exact EXPECTED_MERGED bytes"
         );
         let backup = find_single_backup(dir.path(), "config.toml");
         assert_eq!(
@@ -321,11 +348,22 @@ fn governance_migrate_backup_taken_before_replace_10257() {
         let mut stderr = Vec::new();
         let err = invoke(ep, &cfg, &cfg, &mut stdout, &mut stderr)
             .expect_err("backup FileSync failure must fail");
-        let full = format!("{err:#}");
+        let top = err.to_string();
         let expected_prefix = format!("could not write backup {}.bak.", cfg.display());
-        assert!(
-            full.starts_with(&expected_prefix) && full.contains(": fsync the staged config backup"),
-            "{ep:?}: expected `{expected_prefix}<ts>: <err>`, got {full:?}"
+        let stamp = top
+            .strip_prefix(&expected_prefix)
+            .unwrap_or_else(|| panic!("{ep:?}: expected `{expected_prefix}<ts>`, got {top:?}"));
+        assert_backup_stamp_format(stamp);
+        let cause = err
+            .source()
+            .expect("backup error must carry underlying FileSync source");
+        assert_eq!(
+            cause.to_string(),
+            format!(
+                "fsync the staged {BACKUP_WHAT} for {}.bak.{stamp} (#10214)",
+                cfg.display()
+            ),
+            "{ep:?}"
         );
         assert_eq!(root_errno(&err), Some(INJECTED_ERRNO), "{ep:?}");
         assert_eq!(
@@ -452,14 +490,107 @@ fn governance_migrate_config_out_existing_file_survives_failure_10257() {
             err.to_string(),
             dir_sync_refusal(CONFIG_WHAT, dir.path(), &out_path)
         );
+        assert!(
+            err.downcast_ref::<NotDurable>().is_some(),
+            "{ep:?}: error must carry typed NotDurable, got {err:#}"
+        );
         let after = std::fs::read_to_string(&out_path).expect("new file stays");
-        assert!(after.contains(EXPECTED_RULE_SUBSTR));
+        assert_eq!(
+            after, EXPECTED_RENDERED,
+            "{ep:?}: replaced --config-out on DirSync failure must equal exact EXPECTED_RENDERED"
+        );
         let backup = find_single_backup(dir.path(), "out.toml");
         assert_eq!(
             std::fs::read(&backup).expect("backup"),
             PREEXISTING_OUT.as_bytes()
         );
         assert_no_success_line(&stdout, &format!("existing-out-dirsync/{ep:?}"));
+    }
+
+    // Backup FileSync failure (nth=1) on existing --config-out fails with backup context,
+    // leaves pre-existing --config-out untouched, and leaves no backup or staging entry.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("out.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+        std::fs::write(&out_path, PREEXISTING_OUT).expect("seed existing out");
+
+        seam::inject_step_errno_at(seam::Step::FileSync, INJECTED_ERRNO, 1);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr).expect_err(&format!(
+            "{ep:?}: --config-out backup FileSync failure must fail"
+        ));
+        let top = err.to_string();
+        let expected_prefix = format!("could not write backup {}.bak.", out_path.display());
+        let stamp = top
+            .strip_prefix(&expected_prefix)
+            .unwrap_or_else(|| panic!("{ep:?}: expected `{expected_prefix}<ts>`, got {top:?}"));
+        assert_backup_stamp_format(stamp);
+        let cause = err
+            .source()
+            .expect("backup error must carry underlying FileSync source");
+        assert_eq!(
+            cause.to_string(),
+            format!(
+                "fsync the staged {BACKUP_WHAT} for {}.bak.{stamp} (#10214)",
+                out_path.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(root_errno(&err), Some(INJECTED_ERRNO), "{ep:?}");
+        assert_eq!(
+            std::fs::read(&out_path).expect("existing out intact"),
+            PREEXISTING_OUT.as_bytes(),
+            "{ep:?}: pre-existing --config-out untouched on backup FileSync failure"
+        );
+        assert_eq!(
+            sorted_entries(dir.path()),
+            vec!["in.toml".to_string(), "out.toml".to_string()],
+            "{ep:?}: no backup or stage entry left on backup FileSync failure"
+        );
+        assert_no_success_line(&stdout, &format!("existing-out-backup-err/{ep:?}"));
+    }
+
+    // Backup DirSync NotDurable (nth=1) on existing --config-out refuses replace,
+    // preserves pre-existing --config-out, and keeps the backup whole.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("out.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+        std::fs::write(&out_path, PREEXISTING_OUT).expect("seed existing out");
+
+        seam::inject_step_errno_at(seam::Step::DirSync, INJECTED_ERRNO, 1);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr).expect_err(&format!(
+            "{ep:?}: --config-out backup NotDurable must refuse replace"
+        ));
+        let backup = find_single_backup(dir.path(), "out.toml");
+        assert!(
+            err.downcast_ref::<NotDurable>().is_some(),
+            "{ep:?}: error must carry typed NotDurable, got {err:#}"
+        );
+        assert_eq!(
+            err.to_string(),
+            dir_sync_refusal(BACKUP_WHAT, dir.path(), &backup),
+            "{ep:?}"
+        );
+        assert!(err.to_string().contains(NOT_DURABLE_FRAGMENT));
+        assert_eq!(
+            std::fs::read(&out_path).expect("existing out intact"),
+            PREEXISTING_OUT.as_bytes(),
+            "{ep:?}: pre-existing --config-out untouched on backup NotDurable"
+        );
+        assert_eq!(
+            std::fs::read(&backup).expect("backup intact"),
+            PREEXISTING_OUT.as_bytes()
+        );
+        assert_no_success_line(&stdout, &format!("existing-out-backup-not-durable/{ep:?}"));
     }
 }
 
@@ -492,9 +623,14 @@ fn governance_migrate_config_out_absent_stays_absent_10257() {
             seam::Step::DirSync => unreachable!(),
         };
         assert_eq!(err.to_string(), expected, "{step:?}/{ep:?}");
-        assert!(
-            std::fs::symlink_metadata(&out_path).is_err(),
-            "{step:?}/{ep:?}: absent --config-out must stay absent"
+        assert_eq!(
+            std::fs::symlink_metadata(&out_path)
+                .expect_err(&format!(
+                    "{step:?}/{ep:?}: absent --config-out must stay absent"
+                ))
+                .kind(),
+            std::io::ErrorKind::NotFound,
+            "{step:?}/{ep:?}: absent --config-out must return ErrorKind::NotFound"
         );
         assert_eq!(
             sorted_entries(dir.path()),
@@ -502,6 +638,43 @@ fn governance_migrate_config_out_absent_stays_absent_10257() {
             "{step:?}/{ep:?}: no backup or stage entry may remain"
         );
         assert_no_success_line(&stdout, &format!("absent-out/{step:?}/{ep:?}"));
+    }
+
+    // DirSync failure (nth=1) on absent --config-out keeps exact new rendered bytes,
+    // reports typed NotDurable, creates no backup, and prints no success line.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("absent-out.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+
+        seam::inject_step_errno_at(seam::Step::DirSync, INJECTED_ERRNO, 1);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr).expect_err(&format!(
+            "{ep:?}: absent --config-out DirSync failure must fail"
+        ));
+        assert!(
+            err.downcast_ref::<NotDurable>().is_some(),
+            "{ep:?}: error must carry typed NotDurable, got {err:#}"
+        );
+        assert_eq!(
+            err.to_string(),
+            dir_sync_refusal(CONFIG_WHAT, dir.path(), &out_path),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out_path).expect("new file stays"),
+            EXPECTED_RENDERED,
+            "{ep:?}: absent --config-out on DirSync failure must hold exact EXPECTED_RENDERED"
+        );
+        assert_eq!(
+            sorted_entries(dir.path()),
+            vec!["absent-out.toml".to_string(), "in.toml".to_string()],
+            "{ep:?}: no backup or stage entry on absent --config-out DirSync failure"
+        );
+        assert_no_success_line(&stdout, &format!("absent-out-dirsync/{ep:?}"));
     }
 
     // Parent creation failure leaves no file and preserves the blocking entry.
@@ -524,9 +697,10 @@ fn governance_migrate_config_out_absent_stays_absent_10257() {
             &mut stderr,
         )
         .expect_err("create_dir_all under regular file must fail");
-        assert!(
-            err.to_string().contains("create parent of"),
-            "expected parent-creation context, got {err:#}"
+        assert_eq!(
+            err.to_string(),
+            format!("create parent of {}", nested.display()),
+            "expected exact parent-creation context, got {err:#}"
         );
         assert_eq!(
             std::fs::read(&blocker).expect("blocker intact"),
@@ -560,7 +734,7 @@ fn governance_migrate_config_out_absent_stays_absent_10257() {
         .expect("nested parent creation must succeed");
         assert_eq!(seam::take_dir_syncs(), vec![nested_parent]);
         let written = std::fs::read_to_string(&nested_out).expect("read nested out");
-        assert!(written.contains(EXPECTED_RULE_SUBSTR));
+        assert_eq!(written, EXPECTED_RENDERED);
     }
 }
 
@@ -733,9 +907,11 @@ fn governance_migrate_one_mib_config_merges_under_ceiling_10257() {
         big.len()
     );
     let after = std::fs::read_to_string(&cfg).expect("read merged 1 MiB config");
-    assert!(after.starts_with(&big));
-    assert!(after.contains(EXPECTED_MERGED_SUBSTR));
-    assert!(after.contains(EXPECTED_RULE_SUBSTR));
+    let expected_big = format!("{big}{MIGRATION_SEPARATOR}{EXPECTED_RENDERED}");
+    assert_eq!(
+        after, expected_big,
+        "1 MiB merged config must match exact original + separator + EXPECTED_RENDERED"
+    );
 }
 
 #[cfg(unix)]
