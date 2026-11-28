@@ -375,6 +375,7 @@ struct Aliases {
     file_types: BTreeSet<String>,
     open_options_types: BTreeSet<String>,
     write_fns: BTreeSet<String>,
+    o_trunc_consts: BTreeSet<String>,
 }
 
 impl Aliases {
@@ -383,6 +384,7 @@ impl Aliases {
             + self.file_types.len()
             + self.open_options_types.len()
             + self.write_fns.len()
+            + self.o_trunc_consts.len()
     }
 }
 
@@ -498,6 +500,9 @@ fn record_use_leaf(path: &[String], alias: Option<&str>, out: &mut Aliases) {
     if (last == "write" && prev_is_fs) || (prev_is_local && out.write_fns.contains(last)) {
         out.write_fns.insert(bound.to_string());
     }
+    if last == "O_TRUNC" || (prev_is_local && out.o_trunc_consts.contains(last)) {
+        out.o_trunc_consts.insert(bound.to_string());
+    }
 }
 
 fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
@@ -505,6 +510,7 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
     out.fs_mods.insert("fs".to_string());
     out.file_types.insert("File".to_string());
     out.open_options_types.insert("OpenOptions".to_string());
+    out.o_trunc_consts.insert("O_TRUNC".to_string());
 
     // Fixed-point loop so `type` aliases declared before `use` statements,
     // chained `type H = G; type G = F;`, `use f::*;`, and chained `use`
@@ -525,7 +531,7 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
                     }
                 }
                 Tok::Ident(kw) if kw == "type" => {
-                    // `type Alias[<...>] = ...::File;` or `type Alias[<...>] = ...::OpenOptions;`
+                    // `type Alias[<...>] = ...::File[<...>][ where ...];`
                     if let Some((Tok::Ident(alias), _)) = toks.get(i + 1) {
                         let mut k = i + 2;
                         if toks.get(k).is_some_and(|(t, _)| *t == Tok::LAngle) {
@@ -542,10 +548,24 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
                         }
                         if toks.get(k).is_some_and(|(t, _)| *t == Tok::Eq) {
                             let mut j = k + 1;
+                            let mut rhs_angle_depth = 0usize;
                             let mut last_ident: Option<&str> = None;
                             while j < toks.len() && toks[j].0 != Tok::Semi {
-                                if let Tok::Ident(id) = &toks[j].0 {
-                                    last_ident = Some(id.as_str());
+                                match &toks[j].0 {
+                                    Tok::LAngle => rhs_angle_depth += 1,
+                                    Tok::RAngle => {
+                                        rhs_angle_depth = rhs_angle_depth.saturating_sub(1);
+                                    }
+                                    Tok::Ident(kw) if rhs_angle_depth == 0 && kw == "where" => {
+                                        while j < toks.len() && toks[j].0 != Tok::Semi {
+                                            j += 1;
+                                        }
+                                        break;
+                                    }
+                                    Tok::Ident(id) if rhs_angle_depth == 0 => {
+                                        last_ident = Some(id.as_str());
+                                    }
+                                    _ => {}
                                 }
                                 j += 1;
                             }
@@ -611,9 +631,70 @@ fn unwrap_single_arg(mut slice: &[(Tok, usize)]) -> &[(Tok, usize)] {
     }
 }
 
+/// If `toks[idx]` begins a `<...>::` turbofish after an initial `::`, advance
+/// past the balanced generic argument list and its trailing `::`.
+fn skip_turbofish(toks: &[(Tok, usize)], idx: usize) -> usize {
+    if !toks.get(idx).is_some_and(|(t, _)| *t == Tok::LAngle) {
+        return idx;
+    }
+    let mut depth = 1usize;
+    let mut k = idx + 1;
+    while k < toks.len() && depth > 0 {
+        match toks[k].0 {
+            Tok::LAngle => depth += 1,
+            Tok::RAngle => depth -= 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    if depth == 0 && toks.get(k).is_some_and(|(t, _)| *t == Tok::ColonColon) {
+        k + 1
+    } else {
+        idx
+    }
+}
+
+/// Given `rangle_idx` pointing to the closing `>` of a UFCS path `<...>::member`,
+/// return the type identifier immediately before any optional generic arguments
+/// (e.g. `<std::fs::File>::create`, `<MyFile<'a>>::create`, `<MyFile<0>>::options`).
+fn qual_before_ufcs_close(toks: &[(Tok, usize)], rangle_idx: usize) -> Option<&str> {
+    let mut k = rangle_idx.checked_sub(1)?;
+    while toks[k].0 == Tok::RAngle {
+        let mut depth = 1usize;
+        while depth > 0 {
+            k = k.checked_sub(1)?;
+            match toks[k].0 {
+                Tok::RAngle => depth += 1,
+                Tok::LAngle => depth -= 1,
+                _ => {}
+            }
+        }
+        k = k.checked_sub(1)?;
+    }
+    match &toks[k].0 {
+        Tok::Ident(qual) => Some(qual.as_str()),
+        _ => None,
+    }
+}
+
+/// True when `toks[i]` is either an unqualified identifier or a local-module
+/// qualified path (`self::x`, `super::x`, `crate::x`), and is neither a `.`
+/// method/field access nor a `fn` declaration name.
+fn is_unqualified_or_local_ident(toks: &[(Tok, usize)], i: usize) -> bool {
+    let prev = i.checked_sub(1).and_then(|p| toks.get(p)).map(|(t, _)| t);
+    match prev {
+        Some(Tok::Dot) => false,
+        Some(Tok::Ident(kw)) if kw == "fn" => false,
+        Some(Tok::ColonColon) => i.checked_sub(2).and_then(|p| toks.get(p)).is_some_and(
+            |(t, _)| matches!(t, Tok::Ident(m) if matches!(m.as_str(), "self" | "super" | "crate")),
+        ),
+        _ => true,
+    }
+}
+
 /// Return true if `toks` references `OpenOptions` (directly or by alias) or
-/// `<File_or_alias>::options`, in which case any non-`false` 1-arg `.truncate(...)`
-/// fails closed.
+/// `<File_or_alias>[::<...>]::options` / `<File_or_alias[<...>]>::options`,
+/// in which case any non-`false` 1-arg `.truncate(...)` fails closed.
 fn file_references_open_options(toks: &[(Tok, usize)], aliases: &Aliases) -> bool {
     for (i, (tok, _)) in toks.iter().enumerate() {
         if let Tok::Ident(id) = tok {
@@ -622,14 +703,15 @@ fn file_references_open_options(toks: &[(Tok, usize)], aliases: &Aliases) -> boo
             }
             if aliases.file_types.contains(id)
                 && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
-                && matches!(toks.get(i + 2), Some((Tok::Ident(m), _)) if m == "options")
             {
-                return true;
+                let next_idx = skip_turbofish(toks, i + 2);
+                if matches!(toks.get(next_idx), Some((Tok::Ident(m), _)) if m == "options") {
+                    return true;
+                }
             }
         }
         if *tok == Tok::RAngle
-            && i > 0
-            && matches!(&toks[i - 1].0, Tok::Ident(id) if aliases.file_types.contains(id))
+            && qual_before_ufcs_close(toks, i).is_some_and(|q| aliases.file_types.contains(q))
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
             && matches!(toks.get(i + 2), Some((Tok::Ident(m), _)) if m == "options")
         {
@@ -674,25 +756,7 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
         if let Tok::Ident(qual) = &toks[i].0
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
         {
-            let mut next_idx = i + 2;
-            if toks.get(next_idx).is_some_and(|(t, _)| *t == Tok::LAngle) {
-                let mut angle_depth = 1usize;
-                next_idx += 1;
-                while next_idx < toks.len() && angle_depth > 0 {
-                    match toks[next_idx].0 {
-                        Tok::LAngle => angle_depth += 1,
-                        Tok::RAngle => angle_depth -= 1,
-                        _ => {}
-                    }
-                    next_idx += 1;
-                }
-                if toks
-                    .get(next_idx)
-                    .is_some_and(|(t, _)| *t == Tok::ColonColon)
-                {
-                    next_idx += 1;
-                }
-            }
+            let next_idx = skip_turbofish(&toks, i + 2);
             if let Some((Tok::Ident(member), line)) = toks.get(next_idx) {
                 if member == "write" && aliases.fs_mods.contains(qual) {
                     hits.push(*line);
@@ -713,10 +777,9 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
         }
 
         // Pattern B: UFCS `<File>::create`, `<std::fs::File>::create`,
-        // `<OpenOptions>::truncate`, or `<std::fs::OpenOptions>::truncate`
+        // `<MyFile<'a>>::create`, `<MyFile<0>>::create`, or `<OpenOptions>::truncate`
         if toks[i].0 == Tok::RAngle
-            && i > 0
-            && let Tok::Ident(qual) = &toks[i - 1].0
+            && let Some(qual) = qual_before_ufcs_close(&toks, i)
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
             && let Some((Tok::Ident(member), line)) = toks.get(i + 2)
             && ((member == "create" && aliases.file_types.contains(qual))
@@ -780,26 +843,26 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
             continue;
         }
 
-        // Pattern D: `O_TRUNC` flag (e.g. `OpenOptionsExt::custom_flags(libc::O_TRUNC)`)
-        if matches!(&toks[i].0, Tok::Ident(id) if id == "O_TRUNC") {
+        // Pattern D: `O_TRUNC` flag or `use`-aliased `O_TRUNC` constant
+        // (e.g. `libc::O_TRUNC`, `use libc::O_TRUNC as T; custom_flags(T)`).
+        if let Tok::Ident(id) = &toks[i].0
+            && aliases.o_trunc_consts.contains(id)
+            && (id == "O_TRUNC" || is_unqualified_or_local_ident(&toks, i))
+        {
             hits.push(toks[i].1);
             i += 1;
             continue;
         }
 
-        // Pattern E: bare imported `write` (or alias of `std::fs::write`),
-        // not preceded by `.` or `::` and not a `fn write` declaration.
+        // Pattern E: bare or local-module-qualified imported `write` (or alias
+        // of `std::fs::write`), e.g. `write(...)`, `self::write(...)`, `super::w1(...)`.
         if let Tok::Ident(name) = &toks[i].0
             && aliases.write_fns.contains(name)
+            && is_unqualified_or_local_ident(&toks, i)
         {
-            let prev = i.checked_sub(1).and_then(|p| toks.get(p)).map(|(t, _)| t);
-            let is_member_or_decl = matches!(prev, Some(Tok::Dot | Tok::ColonColon))
-                || matches!(prev, Some(Tok::Ident(kw)) if kw == "fn");
-            if !is_member_or_decl {
-                hits.push(toks[i].1);
-                i += 1;
-                continue;
-            }
+            hits.push(toks[i].1);
+            i += 1;
+            continue;
         }
 
         i += 1;
