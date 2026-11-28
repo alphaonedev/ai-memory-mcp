@@ -5738,11 +5738,73 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #9946 — Paged full-row read of `archived_memories` for cross-backend
+    /// migration.
+    ///
+    /// Returns up to `limit` rows skipping `offset`, ordered deterministically
+    /// by `(archived_at ASC, id ASC)` so OFFSET paging over a static source is
+    /// skip- and duplicate-free (unlike display-only [`Self::list_archived`],
+    /// which returns clamped JSON and omits durable columns). When `namespace`
+    /// is `Some(ns)`, only rows whose `namespace = ns` are returned.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Backend` or `IntegrityFailed` on storage / decryption errors.
+    async fn export_archived_page(
+        &self,
+        _ctx: &CallerContext,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "EXPORT_ARCHIVED_PAGE".to_string(),
+        })
+    }
+
+    /// #9946 — Idempotent full-row write of `archived_memories` rows for
+    /// cross-backend migration.
+    ///
+    /// Inserts each row verbatim into `archived_memories` (never into live
+    /// `memories`) using primary-key conflict-ignore (`ON CONFLICT (id) DO
+    /// NOTHING`) so re-runs are idempotent: an existing id is counted in
+    /// `skipped` and is never overwritten or duplicated. On `Ok`,
+    /// `written + skipped == rows.len()`.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput`, `IntegrityFailed`, or `Backend` on validation,
+    /// encryption-seal, or storage failure.
+    async fn import_archived(
+        &self,
+        _ctx: &CallerContext,
+        _rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_ARCHIVED".to_string(),
+        })
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_STATS".to_string(),
         })
     }
+}
+
+/// #9946 — Per-batch outcome returned by [`MemoryStore::import_archived`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveImportOutcome {
+    /// Rows newly inserted into `archived_memories`.
+    pub written: usize,
+    /// Rows skipped because an archived row with the same `id` already existed.
+    pub skipped: usize,
 }
 
 /// v0.7.0 Wave-3 Continuation 3 (Phase 20) — action class threaded

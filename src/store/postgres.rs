@@ -132,6 +132,8 @@ mod lifecycle_tx_3152;
 mod forensic_outage_4199;
 // v1.0.0 #4209/#4210 — one ascending-id lock order for multi-row `memories` locks.
 mod lock_order_4209;
+// #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
+mod archive_migrate_9946;
 
 use crate::models::field_names;
 use std::time::Duration;
@@ -142,9 +144,9 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
 use super::{
-    CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter, KgBackend,
-    KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry, StoreError,
-    StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
+    ArchiveImportOutcome, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
+    KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry,
+    StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 
@@ -34256,6 +34258,24 @@ impl MemoryStore for PostgresStore {
         offset: usize,
     ) -> StoreResult<Vec<serde_json::Value>> {
         self.list_archived_pg(namespace, limit, offset).await
+    }
+
+    async fn export_archived_page(
+        &self,
+        _ctx: &CallerContext,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        archive_migrate_9946::export_archived_page_pg(self, namespace, limit, offset).await
+    }
+
+    async fn import_archived(
+        &self,
+        _ctx: &CallerContext,
+        rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {

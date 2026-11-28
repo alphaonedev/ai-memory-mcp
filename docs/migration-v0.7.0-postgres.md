@@ -131,6 +131,13 @@ nothing written to the destination:
   enumerated from the source.
 - `links_read` / `links_written` / `links_skipped` — `memory_links`
   rows (F6 Gap 2: links migrate alongside memories).
+- `archived_read` / `archived_written` / `archived_skipped` (#9946) —
+  `archived_memories` rows copied verbatim (all durable fields including
+  `content`, `metadata`, `embedding`, `embedding_space`, `archive_reason`,
+  `archived_at`, original timestamps, and provenance/attestation metadata).
+  Duplicate ids on re-run are skipped (`ON CONFLICT (id) DO NOTHING`, never
+  overwritten) and archived rows never enter the live `memories` table.
+  On success `archived_read == archived_written + archived_skipped`.
 - `embeddings_copied` — stored embedding VECTORS copied VERBATIM with their
   `embedding_space` fingerprint (#3060). Never re-embedded, never re-stamped.
 - `embeddings_unattributed` (#3085) — source vectors whose `embedding_space`
@@ -175,8 +182,14 @@ What it does (see `src/migrate.rs`):
    v0.7-alpha; v0.7.0 closes that gap). Duplicate
    `(source_id, target_id, relation)` triples count as
    `links_skipped`.
-4. Emits the `MigrationReport` (memories/links read + written +
-   skipped, batches, errors) — human-readable, or JSON with `--json`.
+4. Walks the source's `archived_memories` rows in deterministic pages
+   ordered by `(archived_at ASC, id ASC)` (subject to `--namespace` when
+   set) and imports each batch idempotently into the destination's
+   `archived_memories` table (#9946). Existing archive ids count as
+   `archived_skipped` and are never overwritten.
+5. Emits the `MigrationReport` (memories, embeddings, links, and
+   `archived_memories` read + written + skipped, batches, errors) —
+   human-readable, or JSON with `--json`.
 
 Idempotent on rerun: each write uses the source memory's id verbatim,
 so the adapter's upsert-on-id semantics make a re-run a no-op when the

@@ -9,9 +9,9 @@
 //! - After `migrate` returns with `errors` empty, every source row of
 //!   `archived_memories` passing the namespace filter exists on the destination
 //!   with the same `id` and byte-equal durable fields (`content`, `metadata`
-//!   including `write_signature`/`attest_level`, `embedding` + `embedding_dim`
-//!   + `embedding_space`, `archive_reason`, `archived_at`, original timestamps,
-//!   provenance and lifecycle fields).
+//!   including `write_signature`/`attest_level`, `embedding`, `embedding_dim`,
+//!   `embedding_space`, `archive_reason`, `archived_at`, original timestamps,
+//!   provenance, and lifecycle fields).
 //! - `archived_read == archived_written + archived_skipped`; any other outcome
 //!   surfaces an error in `report.errors`.
 //! - A dry run counts archive rows (`archived_read`) and writes none.
@@ -107,7 +107,8 @@ struct ArchiveFixture {
 fn deterministic_vec(seed: usize) -> Vec<f32> {
     (0..TEST_EMBED_DIM)
         .map(|j| {
-            let v = ((seed * 31 + j * 17) % 1000) as f32;
+            let v =
+                f32::from(u16::try_from((seed * 31 + j * 17) % 1000).expect("mod 1000 fits u16"));
             (v / 1000.0) - 0.5
         })
         .collect()
@@ -145,16 +146,25 @@ fn make_fixture(namespace: &str, idx: usize, rich: bool) -> ArchiveFixture {
             "attest_level": "self_signed",
             "custom": { "ordinal": idx, "tag": ns_tag }
         });
-        let citations_json = serde_json::json!([
-            { "source": format!("doc://{ns_tag}/{idx}"), "quote": "verified-quote" }
-        ])
-        .to_string();
-        let source_span_json = serde_json::json!({ "start": 10, "end": 42 }).to_string();
-        let confidence_signals_json = serde_json::json!({
-            "retrieval_count": 3,
-            "corroborations": 2
-        })
-        .to_string();
+        let citations_json = serde_json::to_string(&vec![ai_memory::models::Citation {
+            uri: format!("doc://{ns_tag}/{idx}"),
+            accessed_at: created_at.to_rfc3339(),
+            hash: Some(format!("sha256:cite-{ns_tag}-{idx:04}")),
+            span: Some(ai_memory::models::SourceSpan { start: 0, end: 16 }),
+        }])
+        .expect("serialize citations");
+        let source_span_json =
+            serde_json::to_string(&ai_memory::models::SourceSpan { start: 10, end: 42 })
+                .expect("serialize source_span");
+        let confidence_signals_json =
+            serde_json::to_string(&ai_memory::models::ConfidenceSignals {
+                source_age_days: 2.5,
+                atom_derivation: true,
+                prior_corroboration_count: 3,
+                freshness_factor: 0.9,
+                baseline_per_source: 0.75,
+            })
+            .expect("serialize confidence_signals");
         let (embedding, embedding_space) = match idx % 3 {
             0 => (
                 Some(deterministic_vec(idx)),
@@ -901,7 +911,7 @@ async fn run_backend_pair_matrix(pair: BackendPair) {
     let dst_sqlite_path = scratch.path().join("dst.db");
 
     #[cfg(feature = "sal-postgres")]
-    let mut _pg_envs = Vec::new();
+    let mut pg_envs = Vec::new();
     #[cfg(feature = "sal-postgres")]
     let mut dst_pg_url: Option<String> = None;
 
@@ -932,7 +942,7 @@ async fn run_backend_pair_matrix(pair: BackendPair) {
                 .await
                 .expect("connect src pg");
             seed_pg_archived(&url, &rows).await;
-            _pg_envs.push(env);
+            pg_envs.push(env);
             Box::new(store)
         }
     };
@@ -960,7 +970,7 @@ async fn run_backend_pair_matrix(pair: BackendPair) {
                 .await
                 .expect("connect dst pg");
             dst_pg_url = Some(url);
-            _pg_envs.push(env);
+            pg_envs.push(env);
             Box::new(store)
         }
     };
@@ -1182,6 +1192,8 @@ async fn run_backend_pair_matrix(pair: BackendPair) {
             );
         }
     }
+    #[cfg(feature = "sal-postgres")]
+    drop(pg_envs);
 }
 
 #[tokio::test]
@@ -1261,4 +1273,59 @@ async fn migrate_copies_100k_archived_memories_within_bound_9946() {
         .query_row("SELECT COUNT(*) FROM archived_memories", [], |r| r.get(0))
         .expect("count dst 100k");
     assert_eq!(usize::try_from(dst_count).unwrap(), N);
+}
+
+/// #9946 — Table-coverage ratchet over a live PostgreSQL schema: every base
+/// table in the connected schema must appear in `MIGRATE_COPIED_TABLES` or
+/// `MIGRATE_OMITTED_TABLES_ALLOWLIST` with a non-empty reason.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn migrate_table_coverage_ratchet_postgres_9946() {
+    use std::collections::BTreeMap;
+
+    let Some(env) = common::postgres_env::PostgresTestEnv::new("mig9946_ratchet").await else {
+        assert!(
+            std::env::var("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_err(),
+            "AI_MEMORY_TEST_POSTGRES_REQUIRE set but AI_MEMORY_TEST_POSTGRES_URL missing"
+        );
+        eprintln!("skip pg ratchet: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let url = env.url().to_string();
+    let _pg = ai_memory::store::postgres::PostgresStore::connect(&url)
+        .await
+        .expect("connect pg for ratchet");
+
+    let copied: BTreeSet<&str> = migrate::MIGRATE_COPIED_TABLES.iter().copied().collect();
+    let omitted: BTreeMap<&str, &str> = migrate::MIGRATE_OMITTED_TABLES_ALLOWLIST
+        .iter()
+        .copied()
+        .collect();
+
+    let pool = sqlx::PgPool::connect(&url).await.expect("connect pg pool");
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT table_name \
+         FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' \
+         ORDER BY table_name ASC",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("list pg tables");
+    pool.close().await;
+
+    assert!(
+        !rows.is_empty(),
+        "#9946 PG ratchet: initialized schema must contain base tables"
+    );
+    let missing: Vec<&str> = rows
+        .iter()
+        .map(|(t,)| t.as_str())
+        .filter(|t| !copied.contains(t) && !omitted.contains_key(t))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "#9946 PG ratchet: Postgres table(s) neither copied by migrate nor on \
+         MIGRATE_OMITTED_TABLES_ALLOWLIST with a reason: {missing:?}"
+    );
 }

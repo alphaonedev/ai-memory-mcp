@@ -8824,49 +8824,13 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let from_display = crate::url_display::store_url_display(&args.from);
     let to_display = crate::url_display::store_url_display(&args.to);
     if args.json {
-        let value = serde_json::json!({
-            "from_url": from_display,
-            "to_url": to_display,
-            "memories_read": report.memories_read,
-            "memories_written": report.memories_written,
-            "embeddings_copied": report.embeddings_copied,
-            // v1.0.0 #3085 — vectors whose source `embedding_space` was
-            // unattributed (SQL NULL / empty) and were therefore NOT copied;
-            // the destination re-derives them from the durable text on its
-            // own backfill sweep.
-            "embeddings_unattributed": report.embeddings_unattributed,
-            // #3435 — the `memory_links` tallies (F6 Gap 2) were on the
-            // `MigrationReport` and in `docs/migration-v0.7.0-postgres.md`
-            // but never on the wire; an operator sizing a lineage-heavy
-            // migrate needs them.
-            "links_read": report.links_read,
-            "links_written": report.links_written,
-            "links_skipped": report.links_skipped,
-            "batches": report.batches,
-            "errors": report.errors,
-            "dry_run": report.dry_run,
-        });
+        let value = migrate::render_report_json(&report, &from_display, &to_display);
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        println!("migration report");
-        println!("  from:              {from_display}");
-        println!("  to:                {to_display}");
-        println!("  memories_read:     {}", report.memories_read);
-        println!("  memories_written:  {}", report.memories_written);
-        println!("  embeddings_copied: {}", report.embeddings_copied);
-        println!(
-            "  embeddings_unattributed: {}",
-            report.embeddings_unattributed
+        print!(
+            "{}",
+            migrate::render_report_text(&report, &from_display, &to_display)
         );
-        println!("  links_read:        {}", report.links_read);
-        println!("  links_written:     {}", report.links_written);
-        println!("  links_skipped:     {}", report.links_skipped);
-        println!("  batches:           {}", report.batches);
-        println!("  dry_run:           {}", report.dry_run);
-        println!("  errors:            {}", report.errors.len());
-        for e in &report.errors {
-            println!("    - {e}");
-        }
     }
     if !report.errors.is_empty() {
         anyhow::bail!("migration completed with {} error(s)", report.errors.len());

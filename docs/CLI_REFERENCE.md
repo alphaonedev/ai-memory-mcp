@@ -1395,7 +1395,7 @@ One-shot bidirectional migration between SAL backends.
 |------|------|---------|-------|
 | `--from <URL>` | string | required | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). |
 | `--to <URL>` | string | required | Same shapes. |
-| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
+| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page size (clamped to `1..=LIST_MAX_LIMIT`) for streaming `memories`, embeddings, and `archived_memories` (#9946; capped at `MAX_ROWS` = 1,000,000 per table). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |

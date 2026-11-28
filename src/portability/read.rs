@@ -279,8 +279,11 @@ pub fn read_archived_memory(conn: &Connection, id: &str) -> Result<Option<Archiv
 }
 
 /// The shared `archived_memories` row mapper (one SSOT for the read-all
-/// export path and the #3151 single-row divergence probe).
-fn row_to_archived_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedMemoryRow> {
+/// export path, the #3151 single-row divergence probe, and the #9946 SAL
+/// paged archive export).
+pub(crate) fn row_to_archived_memory(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ArchivedMemoryRow> {
     let memory = crate::storage::row_to_memory(row)?;
     let original_tier = row
         .get::<_, Option<String>>("original_tier")
