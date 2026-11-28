@@ -2004,6 +2004,10 @@ fn verify_staged_revision_chain(conn: &Connection) -> Result<Option<String>> {
 }
 
 #[cfg(test)]
+#[path = "import_lineage_rebind_10027_tests.rs"]
+mod lineage_rebind_10027_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::portability::emit::build_full_envelope;

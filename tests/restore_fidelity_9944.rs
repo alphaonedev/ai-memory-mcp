@@ -1459,6 +1459,61 @@ fn export_full_keeps_an_enrolled_identity_lineage_10027() {
         run.restored.tables["agent_lineage"].rows, src.rows,
         "export --full lost the identity lineage (defect #10027)"
     );
+    // V-4 (3-agent vote 71472661): the `_agents` row lands whole and exact
+    // (key binding, bound-at stamp, attestation level, content mirror), and
+    // the destination ledger holds exactly the verified head key.
+    let agents_row = |snap: &StoreSnapshot| {
+        let title = SqlValue::text(&ai_memory::models::agent_registration_title(LINEAGE_AGENT));
+        let ns = SqlValue::text(ai_memory::models::AGENTS_NAMESPACE);
+        let rows: Vec<_> = snap.tables["memories"]
+            .rows
+            .iter()
+            .filter(|r| r.get("namespace") == Some(&ns) && r.get("title") == Some(&title))
+            .cloned()
+            .collect();
+        assert_eq!(rows.len(), 1, "one _agents row for the lineage agent");
+        rows.into_iter().next().expect("one row")
+    };
+    let source_agents = agents_row(&run.before);
+    assert_eq!(
+        agents_row(&run.restored),
+        source_agents,
+        "export --full did not restore the _agents row exactly (defect #10027)"
+    );
+    let source_meta: serde_json::Value = match source_agents.get("metadata") {
+        Some(SqlValue::Text(t)) => serde_json::from_slice(t).expect("metadata json"),
+        other => panic!("_agents metadata is not text: {other:?}"),
+    };
+    let head = source_meta["agent_pubkey"].as_str().expect("source bound");
+    let bound_at = source_meta["pubkey_bound_at"].as_str().expect("bound at");
+    let agent = SqlValue::text(LINEAGE_AGENT);
+    let ledger_of = |snap: &StoreSnapshot| -> Vec<_> {
+        snap.tables["agent_pubkey_history"]
+            .rows
+            .iter()
+            .filter(|r| r.get("agent_id") == Some(&agent))
+            .cloned()
+            .collect()
+    };
+    let (source_ledger, restored_ledger) = (ledger_of(&run.before), ledger_of(&run.restored));
+    // The ledger is replayed through the bind family, one version per key
+    // the verified chain hands off to, so the version count is the source's.
+    assert_eq!(
+        restored_ledger.len(),
+        source_ledger.len(),
+        "the destination ledger does not replay the verified chain: {restored_ledger:?}"
+    );
+    let open: Vec<_> = restored_ledger
+        .iter()
+        .filter(|r| r.get("superseded_at") == Some(&SqlValue::Null))
+        .collect();
+    assert_eq!(
+        open.len(),
+        1,
+        "exactly one open ledger row: {restored_ledger:?}"
+    );
+    assert_eq!(open[0].get("pubkey_b64"), Some(&SqlValue::text(head)));
+    assert_eq!(open[0].get("bound_at"), Some(&SqlValue::text(bound_at)));
 }
 
 /// Defect #10028, red until it lands: the convenience export then import must
