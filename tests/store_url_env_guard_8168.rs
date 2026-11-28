@@ -6203,9 +6203,20 @@ fn mutant_guard_file_path_reinclusion_is_red_10204() {
 #[test]
 fn mutant_guard_file_cfg_attr_path_is_red_10204() {
     let (got, f) = run(&M_CFG_ATTR_PATH);
+    // #10352: `test` names the build, so the lock census cannot decide
+    // which file `env_guard_dup` is: a finding of its own, beside the
+    // inclusion census's.
     assert_eq!(
         got,
-        vec![path_attr(f[0], "store_url/env_guard.rs")],
+        vec![
+            Finding::Static(StaticFinding::ModulePathUndecided {
+                file: SUPPORT.into(),
+                module: "env_guard_dup".into(),
+                line: f[0],
+                attr: "#[cfg_attr(test,path=\"store_url/env_guard.rs\")]".into(),
+            }),
+            path_attr(f[0], "store_url/env_guard.rs"),
+        ],
         "{}",
         M_CFG_ATTR_PATH.id
     );
