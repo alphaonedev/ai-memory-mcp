@@ -9494,7 +9494,12 @@ impl PostgresStore {
         // it and fire the hook BEFORE the archive step destroys the
         // OLD live row. A refusal returns `PermissionDenied` and the
         // tx ROLLBACK in the caller leaves the substrate clean.
-        let now_dt = Utc::now();
+        // #9949 — ONE clock read for the new row: truncated to the
+        // `timestamptz` precision and bound for `created_at` / `updated_at`
+        // below, so the stored row, `candidate` and the version-vector stamp
+        // all name the same instant (the sqlite twin stores the string it
+        // stamps).
+        let now_dt = chrono::SubsecRound::trunc_subsecs(Utc::now(), PG_TIMESTAMP_SUBSEC_DIGITS);
         let now_rfc = now_dt.to_rfc3339();
         // #3420 — the SUPERSEDING row is a FRESH row with a FRESH `created_at`,
         // which is inside the signed `SignableWrite` envelope, so a carried
@@ -9539,6 +9544,11 @@ impl PostgresStore {
                 new_metadata = reconciled;
             }
         }
+        // #9949 — the superseding row is a LOCAL write: stamp this node's
+        // version-vector component at the new row's `updated_at` (the sqlite
+        // twin stamps the same row in `storage::insert_inner`). Applied
+        // before `candidate` so the hooks and the INSERT see one blob.
+        let new_metadata = local_stamped_metadata(&new_metadata, &now_rfc);
         let candidate = Memory {
             id: new_id.clone(),
             tier: new_tier.clone(),
@@ -9747,7 +9757,7 @@ impl PostgresStore {
                  confidence_source, confidence_signals, confidence_decayed_at,
                  mentioned_entity_id, version, cid, cid_genesis, encrypted_envelope,
                  kind_provenance)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, NOW(), NOW(), NULL,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $27, $27, NULL,
                      $10, $11, $12, $13,
                      $14, $15, $16, $17, $18,
                      $19, $20, $21,
@@ -9793,6 +9803,9 @@ impl PostgresStore {
         // closed for `store_batch`. `candidate.metadata` inherits the old row's
         // metadata (or the patch's), so the carrier survives the supersede.
         .bind(crate::storage::extract_kind_provenance(&candidate))
+        // #9949 — `created_at` / `updated_at` ($27): the instant `candidate`
+        // carries and the version-vector stamp names.
+        .bind(now_dt)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("insert new on supersede", e))?;
@@ -17719,6 +17732,26 @@ fn serialize_err(field: &str, e: impl std::fmt::Display) -> String {
     format!("serialize {field}: {e}")
 }
 
+/// #9949 — fractional-second digits a postgres `timestamptz` keeps
+/// (microseconds).
+const PG_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
+
+/// #1757 / #9949 — the ONE local-authorship version-vector stamp for every
+/// postgres write funnel that lands a row of `memories` (postgres twin of
+/// the sqlite `storage::insert_inner` stamp): advance THIS node's own
+/// component of `metadata.version_vector` to `updated_at` (monotonic
+/// per-node max). The federation RECEIVE path (`apply_remote_memory`)
+/// never calls it, so a remote-applied row keeps its source clock.
+fn local_stamped_metadata(metadata: &serde_json::Value, updated_at: &str) -> serde_json::Value {
+    let mut stamped = metadata.clone();
+    crate::models::stamp_version_vector(
+        &mut stamped,
+        crate::federation::identity::resolver::local_node_identity(),
+        updated_at,
+    );
+    stamped
+}
+
 /// #2288 — shared constructor for the at-rest content-seal failure
 /// `StoreError`. One home for the message string so the three seal sites
 /// (`store`, `store_batch`, and the supersede/update path) reference it by
@@ -21790,15 +21823,7 @@ impl MemoryStore for PostgresStore {
         // / `merge_inbound`, so a remote-applied row never bumps this node.
         // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
         // preserved), so a re-store persists the advanced clock too.
-        let store_stamped_metadata = {
-            let mut m = memory.metadata.clone();
-            crate::models::stamp_version_vector(
-                &mut m,
-                crate::federation::identity::resolver::local_node_identity(),
-                &memory.updated_at,
-            );
-            m
-        };
+        let store_stamped_metadata = local_stamped_metadata(&memory.metadata, &memory.updated_at);
 
         // v0.7.0.1 G1 — INSERT memories + record quota usage in a single
         // transaction so the postgres path matches the SQLite parity laid
@@ -22475,7 +22500,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(updated_at)
                 .push_bind(last_accessed_at)
                 .push_bind(expires_at)
-                .push_bind(memory.metadata.clone())
+                .push_bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
                 .push_bind(memory.reflection_depth)
                 .push_bind(memory.memory_kind.as_str().to_string())
                 .push_bind(citations_json)
@@ -23115,7 +23140,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -23508,7 +23533,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -34863,7 +34888,7 @@ impl PostgresStore {
             .bind(updated_at)
             .bind(last_accessed_at)
             .bind(expires_at)
-            .bind(&memory.metadata)
+            .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
             .bind(memory.reflection_depth)
             .bind(memory.memory_kind.as_str())
             .bind(&citations_json)

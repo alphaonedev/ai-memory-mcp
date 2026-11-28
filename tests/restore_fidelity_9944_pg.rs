@@ -774,9 +774,9 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     }
 }
 
-/// Red until defect #9949 lands: `store_with_embedding` writes no local
-/// `metadata.version_vector`, the import's `store()` does, so every vector
-/// row comes back with a clock its source never had. No column entry hides it.
+/// #9949: `store_with_embedding` and the import's `store()` stamp the local
+/// `metadata.version_vector` by the same rule, so every vector row comes
+/// back with exactly the clock its source had. No column entry hides it.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
