@@ -46,6 +46,9 @@ use common::pg_barrier;
 
 #[path = "common/restore_snapshot.rs"]
 mod restore_snapshot;
+// #10382: a self-test for every check of the comparison (no server needed).
+#[path = "common/restore_harness_selftest.rs"]
+mod restore_harness_selftest;
 
 use restore_snapshot::{
     Carry, Classification, ColumnEntry, Expect, MIN_SOURCE_ROWS, Rederived, Row, SchemaBaseline,

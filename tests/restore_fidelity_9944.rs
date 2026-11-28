@@ -58,6 +58,11 @@ mod key_dir_sandbox;
 mod restore_seed;
 #[path = "common/restore_snapshot.rs"]
 mod restore_snapshot;
+// #10382: a self-test for every check of the seed and the comparison.
+#[path = "common/restore_harness_selftest.rs"]
+mod restore_harness_selftest;
+#[path = "common/restore_seed_selftest.rs"]
+mod restore_seed_selftest;
 
 use restore_snapshot::{
     Carry, Classification, Expect, Rederived, Row, SchemaBaseline, SchemaObject, SourceStore,
