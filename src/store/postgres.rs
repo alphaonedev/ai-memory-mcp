@@ -27849,7 +27849,8 @@ impl MemoryStore for PostgresStore {
                 {
                     return Err(invalid(format!(
                         "lineage record does not chain onto the current head for '{agent_id}' \
-                         (epoch/predecessor/prev_record_hash mismatch)"
+                         (epoch/predecessor/prev_record_hash mismatch) — {}",
+                        crate::storage::SUCCESSION_ERR_NOT_HEAD
                     )));
                 }
             }

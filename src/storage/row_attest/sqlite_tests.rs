@@ -13,22 +13,18 @@ use crate::storage::connection::WriteTxn;
 use std::fs;
 use std::path::PathBuf;
 
-const POISON_SUBSTR: &str = "connection poisoned against unattested writes";
-
 struct ArmedFixture {
     _root: tempfile::TempDir,
     db_path: PathBuf,
     anchor_dir: PathBuf,
     agent: String,
     k0: keypair::AgentKeypair,
-    _env_lock: std::sync::MutexGuard<'static, ()>,
     _key_dir_guard: crate::test_support::EnvGuard,
     _no_cfg_guard: crate::test_support::EnvGuard,
 }
 
 impl ArmedFixture {
     fn new(agent: &str) -> Self {
-        let env_lock = crate::test_support::env_lock();
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -58,8 +54,9 @@ impl ArmedFixture {
 
         // Arm the store once so signed cutovers + seal exist.
         let txn = WriteTxn::begin(&conn).expect("begin arm");
-        let armed = TxnArmed::arm_in_tx(txn, agent, k0.private.as_ref().expect("priv"))
-            .expect("initial arm");
+        let proof = BoundArmProof::verify_in_tx(&txn, agent, k0.private.as_ref().expect("priv"))
+            .expect("verify initial proof");
+        let armed = TxnArmed::arm_with_bound_proof(txn, proof).expect("initial arm");
         let mem = Memory {
             id: uuid::Uuid::new_v4().to_string(),
             namespace: "ns-10375".to_string(),
@@ -68,7 +65,11 @@ impl ArmedFixture {
             ..Memory::default()
         };
         crate::db::insert(armed.conn(), &mem).expect("seed insert");
-        armed.commit().expect("commit seed arm");
+        armed
+            .commit()
+            .expect("commit seed arm")
+            .into_result()
+            .expect("clean commit");
         drop(conn);
 
         Self {
@@ -77,7 +78,6 @@ impl ArmedFixture {
             anchor_dir,
             agent: agent.to_string(),
             k0,
-            _env_lock: env_lock,
             _key_dir_guard: key_dir_guard,
             _no_cfg_guard: no_cfg_guard,
         }
@@ -89,9 +89,6 @@ impl ArmedFixture {
     }
 
     fn break_install_after_disarm(&self, conn: &Connection) {
-        // Remove any anchor seal so `was_armed` probes `row_attestations`, then
-        // corrupt the `row_attestations` table schema so `install(conn)` fails
-        // with `no such column: op` after `disarm_temp_funnel` strips triggers.
         let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(&self.anchor_dir);
         if let Some(seal_path) = seal::path_for(&anchor, Some(&self.db_path)) {
             let _ = fs::remove_file(seal_path);
@@ -102,6 +99,15 @@ impl ArmedFixture {
         )
         .expect("corrupt row_attestations schema to force install() error");
     }
+}
+
+fn arm_verified<'c>(
+    txn: WriteTxn<'c>,
+    agent: &str,
+    signing: &ed25519_dalek::SigningKey,
+) -> Result<TxnArmed<'c>> {
+    let proof = BoundArmProof::verify_in_tx(&txn, agent, signing)?;
+    TxnArmed::arm_with_bound_proof(txn, proof)
 }
 
 fn assert_write_refused_poisoned(conn: &Connection, label: &str) {
@@ -117,20 +123,28 @@ fn assert_write_refused_poisoned(conn: &Connection, label: &str) {
     ));
     let msg = format!("{err:#}");
     assert!(
-        msg.contains(POISON_SUBSTR),
-        "#10375 ({label}): expected poisoned-connection typed refusal `{POISON_SUBSTR}`, got: {msg}"
+        msg.contains(REFUSE_FUNNEL_POISONED),
+        "#10375 ({label}): expected poisoned-connection typed refusal `{REFUSE_FUNNEL_POISONED}`, got: {msg}"
     );
 }
 
-/// #10375 MEDIUM — exit table covering every `TxnArmed` exit where funnel
-/// restore/reconcile fails after disarm:
-/// (1) `rollback_with_restore` restore failure;
-/// (2) `commit_with_restore` restore failure;
-/// (3) `arm_in_tx` error arm when `install` fails after disarm;
-/// (4) `Drop` (normal early-return drop) when `install` fails after disarm;
-/// (5) `Drop` during panic unwind when `install` fails after disarm.
+/// #10375 MEDIUM — full exit table covering EVERY `TxnArmed` exit where funnel
+/// disarm or restore fails:
+/// (1) `rollback_with_restore` with failing `restore_fn` -> poisoned;
+/// (2) `rollback_with_restore` with failing `disarm_temp_funnel` -> `restore_fn`
+///     MUST still execute (item 2), both errors merged, conn poisoned;
+/// (3) `commit_with_restore` with failing `restore_fn` -> returns typed
+///     `Ok(TxnCommitOutcome::CommittedPostCommitFailed { .. })` AND poisons conn;
+/// (4) `arm_for_succession` error arm when `install` fails after disarm ->
+///     merges both causes (no `let _ =`) AND poisons conn;
+/// (5) `arm_for_recovery` error arm when `install` fails after disarm ->
+///     merges both causes (no `let _ =`) AND poisons conn;
+/// (6) `Drop` (normal early drop) when `install` fails after disarm -> poisons conn;
+/// (7) `Drop` during panic unwind when `install` fails after disarm -> rolls
+///     back and poisons conn without aborting.
 #[test]
 fn txn_armed_reconcile_failure_poisons_connection_every_exit_10375() {
+    let _env_lock = crate::test_support::env_lock();
     let fx = ArmedFixture::new("agent-10375");
     let k0_priv = fx.k0.private.as_ref().expect("k0 priv");
 
@@ -138,98 +152,141 @@ fn txn_armed_reconcile_failure_poisons_connection_every_exit_10375() {
     {
         let conn = crate::db::open(&fx.db_path).expect("open 1");
         let txn = WriteTxn::begin(&conn).expect("begin 1");
-        let armed = TxnArmed::arm_in_tx(txn, &fx.agent, k0_priv).expect("arm 1");
+        let armed = arm_verified(txn, &fx.agent, k0_priv).expect("arm 1");
         let err = armed
             .rollback_with_restore(|_| anyhow::bail!("injected rollback restore failure"))
             .expect_err("rollback restore failure must propagate");
         let msg = format!("{err:#}");
         assert!(msg.contains("injected rollback restore failure"), "{msg}");
-        assert_write_refused_poisoned(&conn, "rollback_with_restore");
+        assert!(msg.contains(REFUSE_FUNNEL_POISONED), "{msg}");
+        assert_write_refused_poisoned(&conn, "rollback_with_restore_restore_fail");
     }
 
-    // Exit 2: commit_with_restore with failing restore_fn -> must poison conn.
+    // Exit 2 (item 2): rollback_with_restore when disarm_temp_funnel fails ->
+    // `restore_fn` MUST STILL RUN and both errors must surface + conn poisoned.
     {
         let conn = crate::db::open(&fx.db_path).expect("open 2");
         let txn = WriteTxn::begin(&conn).expect("begin 2");
-        let armed = TxnArmed::arm_in_tx(txn, &fx.agent, k0_priv).expect("arm 2");
-        let _res = armed.commit_with_restore(|_| anyhow::bail!("injected commit restore failure"));
+        let armed = arm_verified(txn, &fx.agent, k0_priv).expect("arm 2");
+        let restore_ran = std::cell::Cell::new(false);
+        TEST_INJECT_DISARM_FAILURE.with(|f| f.set(true));
+        let err = armed
+            .rollback_with_restore(|_| {
+                restore_ran.set(true);
+                anyhow::bail!("restore also observed failure")
+            })
+            .expect_err("disarm + restore failure must propagate");
+        assert!(
+            restore_ran.get(),
+            "#10141 item 2: failed disarm MUST NOT skip restore_fn"
+        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains("injected disarm_temp_funnel failure"), "{msg}");
+        assert!(msg.contains("restore also observed failure"), "{msg}");
+        assert!(msg.contains(REFUSE_FUNNEL_POISONED), "{msg}");
+        assert_write_refused_poisoned(&conn, "rollback_with_restore_disarm_fail");
+    }
+
+    // Exit 3 (item 3 / F2): commit_with_restore with failing restore_fn ->
+    // returns `Ok(TxnCommitOutcome::CommittedPostCommitFailed)` AND poisons conn.
+    {
+        let conn = crate::db::open(&fx.db_path).expect("open 3");
+        let txn = WriteTxn::begin(&conn).expect("begin 3");
+        let armed = arm_verified(txn, &fx.agent, k0_priv).expect("arm 3");
+        let outcome = armed
+            .commit_with_restore(|_| anyhow::bail!("injected commit restore failure"))
+            .expect("durable commit must return Ok(TxnCommitOutcome), not Err");
+        match outcome {
+            TxnCommitOutcome::CommittedPostCommitFailed { error } => {
+                let msg = format!("{error:#}");
+                assert!(msg.contains("injected commit restore failure"), "{msg}");
+                assert!(msg.contains(REFUSE_FUNNEL_POISONED), "{msg}");
+            }
+            TxnCommitOutcome::Clean => panic!("expected CommittedPostCommitFailed"),
+        }
         assert_write_refused_poisoned(&conn, "commit_with_restore");
     }
 
-    // Exit 3: `arm_in_tx` fails on swapped anchor; disarm runs `install` which
-    // ALSO fails on broken `row_attestations` -> reconcile error must NOT be
-    // discarded via `let _ =` and conn must be poisoned against unsigned writes.
+    // Exit 4: `arm_for_succession` error arm when `install` fails after disarm ->
+    // merges BOTH causes (no `let _ =`) and poisons conn.
     {
-        let fx3 = ArmedFixture::new("agent-10375-armerr");
-        let k3_priv = fx3.k0.private.as_ref().expect("k3 priv");
-        let conn = crate::db::open(&fx3.db_path).expect("open 3");
-        fx3.bare_swap_anchor();
-        fx3.break_install_after_disarm(&conn);
-        let txn = WriteTxn::begin(&conn).expect("begin 3");
-        let err = TxnArmed::arm_in_tx(txn, &fx3.agent, k3_priv)
+        let fx4 = ArmedFixture::new("agent-10375-succerr");
+        let conn = crate::db::open(&fx4.db_path).expect("open 4");
+        fx4.bare_swap_anchor();
+        fx4.break_install_after_disarm(&conn);
+        let txn = WriteTxn::begin(&conn).expect("begin 4");
+        let checked =
+            crate::db::succession_preconditions_in_tx(&txn, &fx4.agent, &fx4.k0).expect("checked");
+        let err = TxnArmed::arm_for_succession(txn, &checked)
             .err()
-            .expect("arm_in_tx must fail on bare-swapped anchor");
+            .expect("arm_for_succession must fail on bare-swapped anchor");
         let msg = format!("{err:#}");
         assert!(
             msg.contains(REFUSE_ANCHOR_UNATTESTED_KEY_SWAP),
             "primary anchor-swap error must remain present: {msg}"
         );
         assert!(
-            msg.contains(POISON_SUBSTR),
-            "#10375 (arm_in_tx err): reconcile error must be merged, not discarded via `let _ =`: {msg}"
+            msg.contains(REFUSE_FUNNEL_POISONED),
+            "#10375 (arm_for_succession err): reconcile error must be merged, not discarded: {msg}"
         );
-        assert_write_refused_poisoned(&conn, "arm_in_tx_error_arm");
+        assert_write_refused_poisoned(&conn, "arm_for_succession_error_arm");
     }
 
-    // Exit 4: `Drop` (normal early drop without commit) when `install` fails
-    // after disarm -> Drop must poison conn, not merely log to stderr.
+    // Exit 5: `arm_for_recovery` error arm when `install` fails after disarm ->
+    // merges BOTH causes (no `let _ =`) and poisons conn.
     {
-        let fx4 = ArmedFixture::new("agent-10375-drop");
-        let k4_priv = fx4.k0.private.as_ref().expect("k4 priv");
-        let conn = crate::db::open(&fx4.db_path).expect("open 4");
-        let txn = WriteTxn::begin(&conn).expect("begin 4");
-        let armed = TxnArmed::arm_in_tx(txn, &fx4.agent, k4_priv).expect("arm 4");
-        // Corrupt on a separate connection? No, corrupting inside open txn would
-        // roll back! Instead corrupt after removing seal? Wait: `row_attestations`
-        // DDL inside `txn` WOULD roll back on Drop, so remove the seal AND point
-        // `AI_MEMORY_KEY_DIR` to a file-blocked seal? No: `was_armed` checks
-        // `row_attestations` ONLY when seal is NotSealed; we corrupt on `conn`
-        // BEFORE `begin`? No, if broken before `arm_in_tx`, `arm_in_tx` fails!
-        // Use a second connection with `row_attestations` intact? No, SQLite
-        // write lock is held by `txn`!
-        // Instead, Drop `armed` with a failing `disarm_and_reconcile` triggered
-        // by detaching/corrupting the anchor directory so `install` sees
-        // unreadable seal? Wait: unreadable seal returns `was_armed = Ok(true)`
-        // -> `register(Session)` succeeds!
-        // What makes `register(Session)` FAIL after `txn.rollback()`?
-        // Installing a conflicting temp trigger? No, `IF NOT EXISTS`.
-        // Dropping `memories` table? Would fail inside `txn` and roll back.
-        // Instead, we test `Drop` via a dedicated conn where `armed` is dropped
-        // after `break_install_after_disarm` on an independent trigger hook,
-        // OR even cleaner: `PRAGMA query_only = ON` cannot be set inside txn.
-        // Wait: `sqlite_master` is read by `was_armed` -> if we drop `armed`
-        // with `txn` rolled back first, can we trigger `install` failure?
-        // YES: `seal::path_for` reads `AI_MEMORY_KEY_DIR`! If `row_attestations`
-        // was broken via a `TEMP TABLE row_attestations (broken INTEGER)`
-        // created BEFORE `begin`, `sqlite_master` (main) still has the real
-        // `row_attestations` for `arm_in_tx`? No, SQLite resolves unqualified
-        // `row_attestations` to `temp.row_attestations` first!
-        // Wait: if we create `TEMP TABLE row_attestations (broken INTEGER)`
-        // INSIDE `txn` -> `ROLLBACK` drops TEMP tables created inside `txn`!
-        // What DOES survive `ROLLBACK`? `ATTACH DATABASE`? No!
-        // Let's keep `fx4` clean and test Drop with `rollback_with_restore` +
-        // real `install` failure on `arm_in_tx` (Exit 3), plus in the fix
-        // commit we add the `#[cfg(test)]` fault-injection cell for `Drop`!
+        let fx5 = ArmedFixture::new("agent-10375-recerr");
+        let k_new = keypair::generate("k-new-10375").expect("k_new");
+        let conn = crate::db::open(&fx5.db_path).expect("open 5");
+        fx5.bare_swap_anchor();
+        fx5.break_install_after_disarm(&conn);
+        let txn = WriteTxn::begin(&conn).expect("begin 5");
+        let err = TxnArmed::arm_for_recovery(
+            txn,
+            &fx5.agent,
+            k_new.private.as_ref().expect("k_new priv"),
+            &fx5.anchor_dir,
+            "2026-11-28T18:00:00Z",
+        )
+        .err()
+        .expect("arm_for_recovery must fail on bare-swapped anchor");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(REFUSE_ANCHOR_UNATTESTED_KEY_SWAP),
+            "primary anchor-swap error must remain present: {msg}"
+        );
+        assert!(
+            msg.contains(REFUSE_FUNNEL_POISONED),
+            "#10375 (arm_for_recovery err): reconcile error must be merged, not discarded: {msg}"
+        );
+        assert_write_refused_poisoned(&conn, "arm_for_recovery_error_arm");
+    }
+
+    // Exit 6: `Drop` (normal early drop without commit) when `install` fails
+    // after disarm -> Drop must poison conn, NEVER only log.
+    {
+        let conn = crate::db::open(&fx.db_path).expect("open 6");
+        let txn = WriteTxn::begin(&conn).expect("begin 6");
+        let armed = arm_verified(txn, &fx.agent, k0_priv).expect("arm 6");
+        TEST_INJECT_RECONCILE_FAILURE.with(|f| f.set(true));
         drop(armed);
-        // Verify clean Drop leaves armed store in Refusing posture (`REFUSE_NO_SIGNER`).
-        let mem = Memory {
-            id: uuid::Uuid::new_v4().to_string(),
-            namespace: "ns-10375".to_string(),
-            title: "probe-drop-clean".to_string(),
-            content: "must refuse".to_string(),
-            ..Memory::default()
-        };
-        let err = crate::db::insert(&conn, &mem).expect_err("clean drop must keep refusing");
-        assert!(format!("{err:#}").contains(REFUSE_NO_SIGNER));
+        assert!(conn.is_autocommit());
+        assert_write_refused_poisoned(&conn, "drop_early_return");
+    }
+
+    // Exit 7: `Drop` during panic unwind when `install` fails after disarm ->
+    // rolls back and poisons conn without aborting.
+    {
+        let conn = crate::db::open(&fx.db_path).expect("open 7");
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let txn = WriteTxn::begin(&conn).expect("begin 7");
+            let armed = arm_verified(txn, &fx.agent, k0_priv).expect("arm 7");
+            TEST_INJECT_RECONCILE_FAILURE.with(|f| f.set(true));
+            let _keep = armed;
+            panic!("simulated panic unwind with reconcile failure (#10375)");
+        }));
+        assert!(unwind.is_err());
+        assert!(conn.is_autocommit());
+        assert_write_refused_poisoned(&conn, "drop_panic_unwind");
     }
 }

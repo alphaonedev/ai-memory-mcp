@@ -15474,14 +15474,14 @@ pub fn append_lineage_record_in_tx(
         (Some((head_rec, _)), _) => {
             if record.epoch != head_rec.epoch + 1 {
                 anyhow::bail!(
-                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}'",
+                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}",
                     record.epoch,
                     head_rec.epoch
                 );
             }
             if record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64 {
                 anyhow::bail!(
-                    "lineage record predecessor is not the current head key for '{agent_id}'"
+                    "lineage record predecessor is not the current head key for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}"
                 );
             }
             if record.prev_record_hash != head_rec.record_hash()? {

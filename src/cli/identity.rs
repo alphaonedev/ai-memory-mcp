@@ -839,6 +839,7 @@ fn succeed_on_conn_with_hook(
     let _prechecked = crate::db::succession_preconditions(conn, id, &preloaded)?;
     let recorded: std::cell::RefCell<Option<crate::identity::lineage::LineageRecord>> =
         std::cell::RefCell::new(None);
+    let post_commit_err: std::cell::RefCell<Option<anyhow::Error>> = std::cell::RefCell::new(None);
     let mut hook_slot = Some(after_arm_hook);
     // Sign-then-rotate seam: the succession is checked, armed, signed by K_old,
     // and durably persisted in ONE IMMEDIATE transaction BEFORE `save`
@@ -847,9 +848,14 @@ fn succeed_on_conn_with_hook(
         // #10141: open the IMMEDIATE WriteTxn FIRST, then validate
         // preconditions, arm via `TxnArmed`, and append — ALL inside one
         // atomic unit. Any refusal, error, or panic drops `TxnArmed`, rolling
-        // back cutovers + writes and disarming `conn`.
-        let txn = crate::storage::connection::WriteTxn::begin(conn)
-            .context("succession: begin write transaction (#10141)")?;
+        // back cutovers + writes and disarming/poisoning `conn`.
+        let txn = crate::storage::connection::WriteTxn::begin(conn).map_err(|err| {
+            if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+                anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+            } else {
+                anyhow::Error::new(err).context("succession: begin write transaction (#10141)")
+            }
+        })?;
         let checked = crate::db::succession_preconditions_in_tx(&txn, id, k_old)?;
         let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession(txn, &checked)
             .context("succession: row attestation could not be armed with K_old (#10089)")?;
@@ -858,12 +864,28 @@ fn succeed_on_conn_with_hook(
         }
         let record =
             crate::db::append_succession_in_tx(armed.txn(), checked, &k_new.public_base64(), None)?;
-        armed
+        match armed
             .commit()
-            .context("succession: commit transaction (#10141)")?;
+            .context("succession: commit transaction (#10141)")?
+        {
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::Clean => {}
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::CommittedPostCommitFailed {
+                error,
+            } => {
+                // #10141 / PR #10207 F2: DB commit is ALREADY DURABLE; let
+                // `rotate_with_succession` finish rotating on-disk keys to
+                // K_new (preventing DB/disk divergence), then surface `error`.
+                post_commit_err.replace(Some(error));
+            }
+        }
         recorded.replace(Some(record));
         Ok(())
     })?;
+    if let Some(err) = post_commit_err.into_inner() {
+        return Err(err.context(
+            "succession committed and on-disk key rotated, but post-commit seal/funnel reconcile failed (#10141)",
+        ));
+    }
     let record = recorded
         .into_inner()
         .context("succession closure did not run")?;
@@ -885,8 +907,14 @@ fn register_recovery_key(
     // Self-succession: the head key re-signs itself carrying the new
     // recovery commitment — the head does not change, the epoch does.
     // #10118 / #10141: validate and append inside ONE IMMEDIATE WriteTxn.
-    let txn = crate::storage::connection::WriteTxn::begin(&conn)
-        .context("register_recovery_key: begin write transaction (#10141)")?;
+    let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(|err| {
+        if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+            anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+        } else {
+            anyhow::Error::new(err)
+                .context("register_recovery_key: begin write transaction (#10141)")
+        }
+    })?;
     let checked = crate::db::succession_preconditions_in_tx(&txn, &id, &kp)?;
     let record = crate::db::append_succession_in_tx(
         &txn,
@@ -2265,13 +2293,19 @@ mod tests {
         let pre_mem_id = {
             let conn = crate::db::open(&db_path).unwrap();
             let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
-            let armed = TxnArmed::arm_in_tx(txn, agent, k_old.private.as_ref().unwrap()).unwrap();
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
+                agent,
+                k_old.private.as_ref().unwrap(),
+            )
+            .unwrap();
+            let armed = TxnArmed::arm_with_bound_proof(txn, proof).unwrap();
             let mut mem = crate::models::Memory::default();
             mem.namespace = "recovery-10112".to_string();
             mem.title = "pre-recovery-row".to_string();
             mem.content = "signed under K_old before loss".to_string();
             crate::db::insert(armed.conn(), &mem).unwrap();
-            armed.commit().unwrap();
+            armed.commit().unwrap().into_result().unwrap();
             let anchor = TrustAnchor::load_dir(&dir_path);
             let pre_report = verify_sqlite_with(&conn, &anchor).unwrap();
             assert!(
@@ -3088,15 +3122,22 @@ mod tests {
         {
             let conn = crate::db::open(&db_path).unwrap();
             let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
-            let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_in_tx(
-                txn,
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
                 "alice",
                 k0.private.as_ref().unwrap(),
             )
-            .expect("arm connection with K0");
+            .expect("verify K0 bound proof");
+            let armed =
+                crate::storage::row_attest::sqlite::TxnArmed::arm_with_bound_proof(txn, proof)
+                    .expect("arm connection with K0");
             crate::db::register_agent(armed.conn(), "alice-signed-row-10110", "ai:test", &[])
                 .expect("write attested row under K0");
-            armed.commit().expect("commit armed K0 write");
+            armed
+                .commit()
+                .expect("commit armed K0 write")
+                .into_result()
+                .expect("clean commit");
             let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(&dir_path);
             let report =
                 crate::storage::row_attest::sqlite::verify_sqlite_with(&conn, &anchor).unwrap();
@@ -3845,13 +3886,16 @@ mod tests {
         // signed by K_old).
         {
             let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
-            let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_in_tx(
-                txn,
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
                 agent,
                 k0.private.as_ref().unwrap(),
             )
             .unwrap();
-            armed.commit().unwrap();
+            let armed =
+                crate::storage::row_attest::sqlite::TxnArmed::arm_with_bound_proof(txn, proof)
+                    .unwrap();
+            armed.commit().unwrap().into_result().unwrap();
         }
         let signed_armed = signed_attestation_count(&db_path);
         assert!(
@@ -3934,7 +3978,12 @@ mod tests {
 
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("store write lock is busy"),
+            err.downcast_ref::<crate::storage::connection::StoreBusyRefusal>()
+                .is_some(),
+            "#10141 item 5: busy begin must return typed StoreBusyRefusal, got: {msg}"
+        );
+        assert!(
+            msg.contains(crate::storage::connection::SUCCESSION_ERR_STORE_BUSY),
             "#10141 item 5: busy begin must return named refusal constant, got: {msg}"
         );
         assert_eq!(count_ra10040_temp_triggers(&conn_b), 0);

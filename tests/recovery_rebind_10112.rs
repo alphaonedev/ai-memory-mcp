@@ -35,11 +35,21 @@ use ai_memory::storage::recovery_rebind::{
 use ai_memory::storage::row_attest::anchor::{AnchorLoad, KeyRefusal, TrustAnchor};
 use ai_memory::storage::row_attest::seal::{self, SealState};
 use ai_memory::storage::row_attest::sqlite::{
-    REFUSE_ANCHOR_UNATTESTED_KEY_SWAP, REFUSE_DIRECT_RECOVERY_ON_ARMED_STORE, REFUSE_KEY_MISMATCH,
-    REFUSE_RECOVERY_KEY_MISMATCH, REFUSE_RECOVERY_MISSING_PRIV, REFUSE_RECOVERY_QUORUM_DRIFT,
-    REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY, SnapshotVerdict, TxnArmed, check_snapshot,
-    read_attestations, seal_restored, verify_sqlite_with,
+    BoundArmProof, REFUSE_ANCHOR_UNATTESTED_KEY_SWAP, REFUSE_DIRECT_RECOVERY_ON_ARMED_STORE,
+    REFUSE_KEY_MISMATCH, REFUSE_RECOVERY_KEY_MISMATCH, REFUSE_RECOVERY_MISSING_PRIV,
+    REFUSE_RECOVERY_QUORUM_DRIFT, REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY,
+    SnapshotVerdict, TxnArmed, check_snapshot, read_attestations, seal_restored,
+    verify_sqlite_with,
 };
+
+fn arm_verified_for_test<'c>(
+    txn: WriteTxn<'c>,
+    agent: &str,
+    signing: &ed25519_dalek::SigningKey,
+) -> anyhow::Result<TxnArmed<'c>> {
+    let proof = BoundArmProof::verify_in_tx(&txn, agent, signing)?;
+    TxnArmed::arm_with_bound_proof(txn, proof)
+}
 use ai_memory::storage::row_attest::{
     DOMAIN_TAG, FORMAT_VERSION, Outcome, attestation_digest, key_id_of, preimage, spec_for,
 };
@@ -145,7 +155,7 @@ impl RecoveryFixture {
         let pre_mem_id = {
             let txn = WriteTxn::begin(&conn).expect("begin pre-loss arm tx");
             let armed =
-                TxnArmed::arm_in_tx(txn, agent, k_old.private.as_ref().expect("k_old priv"))
+                arm_verified_for_test(txn, agent, k_old.private.as_ref().expect("k_old priv"))
                     .expect("arm with k_old");
             let mem = Memory {
                 namespace: "recovery-10112".to_string(),
@@ -154,7 +164,11 @@ impl RecoveryFixture {
                 ..Memory::default()
             };
             db::insert(armed.conn(), &mem).expect("insert pre-recovery memory");
-            armed.commit().expect("commit pre-loss arm tx");
+            armed
+                .commit()
+                .expect("commit pre-loss arm tx")
+                .into_result()
+                .expect("clean commit");
             mem.id
         };
 
@@ -702,13 +716,13 @@ fn r7_bare_anchor_swap_without_quorum_verified_lineage_refused_10112() {
     );
 
     // Attempting to arm with K_attacker is also refused with REFUSE_KEY_MISMATCH.
-    let err_arm = TxnArmed::arm_in_tx(
+    let err_arm = arm_verified_for_test(
         WriteTxn::begin(&conn).expect("begin tx"),
         &fx.agent,
         k_attacker.private.as_ref().expect("priv"),
     )
     .err()
-    .expect("TxnArmed::arm_in_tx with swapped attacker key must refuse");
+    .expect("arming with swapped attacker key must refuse");
     assert!(
         format!("{err_arm:#}").contains(REFUSE_KEY_MISMATCH),
         "expected REFUSE_KEY_MISMATCH, got: {err_arm:#}"
@@ -953,9 +967,9 @@ fn r9_single_timestamp_window_k_old_refusal_and_replay_refused_10112() {
     );
 
     // 9b. K_old CANNOT attest at or after `ts`:
-    // - `TxnArmed::arm_in_tx(K_old)` refuses with REFUSE_KEY_MISMATCH
+    // - `BoundArmProof::verify_in_tx(K_old)` refuses with REFUSE_KEY_MISMATCH
     // - `TrustAnchor::key_for(K_old, ts + 1)` refuses with OutOfRange
-    let err_old_arm = TxnArmed::arm_in_tx(
+    let err_old_arm = arm_verified_for_test(
         WriteTxn::begin(&conn).expect("begin tx"),
         &fx.agent,
         fx.k_old.private.as_ref().expect("k_old priv in mem"),
@@ -1099,11 +1113,15 @@ fn r10_post_recovery_verify_rows_seal_advance_succeed_and_bind_10112() {
         let conn = db::open(&fx.db_path).expect("open for bind");
         let txn = WriteTxn::begin(&conn).expect("begin tx");
         let armed =
-            TxnArmed::arm_in_tx(txn, &fx.agent, k_new.private.as_ref().expect("k_new priv"))
+            arm_verified_for_test(txn, &fx.agent, k_new.private.as_ref().expect("k_new priv"))
                 .expect("arm with k_new");
         db::bind_agent_pubkey_with_keypair(armed.conn(), &fx.agent, &k_new)
             .expect("later bind_agent_pubkey must pass without REFUSE_ROW_DRIFT");
-        armed.commit().expect("commit reassertion");
+        armed
+            .commit()
+            .expect("commit reassertion")
+            .into_result()
+            .expect("clean commit");
     }
 
     // 10d. Later `identity succeed` passes without REFUSE_ROW_DRIFT and verifies Clean.
@@ -1249,14 +1267,16 @@ fn r12_backup_restore_pre_recovery_backup_portability_and_10110_import_10112() {
             .expect("bind K_new on dst");
         let imp = import_full_envelope(&dst_conn, &envelope, &ImportOptions::default())
             .expect("import_full_envelope");
-        TxnArmed::arm_in_tx(
+        arm_verified_for_test(
             WriteTxn::begin(&dst_conn).expect("begin arm tx"),
             &fx.agent,
             k_new.private.as_ref().expect("priv"),
         )
         .expect("arm imported store with K_new")
         .commit()
-        .expect("commit arm imported store");
+        .expect("commit arm imported store")
+        .into_result()
+        .expect("clean commit");
         assert!(
             imp.memories >= 1,
             "imported store must contain the pre-recovery memory: {imp:?}"
@@ -1922,14 +1942,14 @@ fn cf1_sf2_bare_anchor_swap_refused_by_production_verify_and_arm_10160() {
         String::from_utf8_lossy(&stdout)
     );
 
-    // Production `TxnArmed::arm_in_tx` even with K_old must refuse when anchor was swapped!
-    let err_arm = TxnArmed::arm_in_tx(
+    // Production `BoundArmProof::verify_in_tx` even with K_old must refuse when anchor was swapped!
+    let err_arm = arm_verified_for_test(
         WriteTxn::begin(&conn).expect("begin tx"),
         &fx.agent,
         fx.k_old.private.as_ref().expect("k_old priv"),
     )
     .err()
-    .expect("TxnArmed::arm_in_tx must refuse on bare-swapped anchor");
+    .expect("arming must refuse on bare-swapped anchor");
     assert!(
         format!("{err_arm:#}").contains(REFUSE_ANCHOR_UNATTESTED_KEY_SWAP),
         "expected REFUSE_ANCHOR_UNATTESTED_KEY_SWAP from arm_with_key, got: {err_arm:#}"
@@ -1989,14 +2009,16 @@ fn cf1_sf2_bare_anchor_swap_refused_by_production_verify_and_arm_10160() {
     let conn2 = db::open(&db2).expect("open db2");
     db::register_agent(&conn2, agent2, "ai:test", &[]).expect("register");
     db::bind_agent_pubkey_with_keypair(&conn2, agent2, &k0).expect("bind");
-    TxnArmed::arm_in_tx(
+    arm_verified_for_test(
         WriteTxn::begin(&conn2).expect("begin db2 arm tx"),
         agent2,
         k0.private.as_ref().expect("k0 priv"),
     )
     .expect("arm db2")
     .commit()
-    .expect("commit db2 arm");
+    .expect("commit db2 arm")
+    .into_result()
+    .expect("clean commit");
     let k_foreign = keypair::generate(agent2).expect("k_foreign");
     fs::write(
         keys2.join(format!("{agent2}.pub.{future_ts}")),

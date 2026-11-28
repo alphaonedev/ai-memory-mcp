@@ -22,7 +22,8 @@ use super::row_attest::anchor::{AnchorLoad, TrustAnchor};
 use super::row_attest::sqlite::{
     REFUSE_ANCHOR_UNATTESTED_KEY_SWAP, REFUSE_RECOVERY_KEY_MISMATCH, REFUSE_RECOVERY_MISSING_PRIV,
     REFUSE_RECOVERY_QUORUM_DRIFT, REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY, TxnArmed,
-    advance_seal_after_recovery, restore_post_recovery_funnel, seal_is_current, was_armed_with,
+    TxnCommitOutcome, advance_seal_after_recovery, restore_post_recovery_funnel, seal_is_current,
+    was_armed_with,
 };
 use super::row_attest::{Attestation, key_id_of};
 use super::{
@@ -718,6 +719,7 @@ fn execute_recovery_rebind_impl(
         mode,
     } = checked;
 
+    let mut post_commit_err: Option<anyhow::Error> = None;
     let (record, resumed_from_committed_db) = match mode {
         RecoveryMode::ResumeAnchor { record } => (record, true),
         RecoveryMode::Full {
@@ -733,12 +735,20 @@ fn execute_recovery_rebind_impl(
                 record: &record,
                 quorum_blob: &quorum_blob,
             };
-            commit_recovery_tx_with_restore(
+            match commit_recovery_tx_with_restore(
                 conn,
                 &tx_params,
                 || Ok(()),
                 restore_post_recovery_funnel,
-            )?;
+            )? {
+                TxnCommitOutcome::Clean => {}
+                TxnCommitOutcome::CommittedPostCommitFailed { error } => {
+                    // #10141 / PR #10207 F2: DB commit is ALREADY DURABLE;
+                    // complete the disk anchor swap so DB & anchor do not
+                    // diverge, then surface `error` to the operator.
+                    post_commit_err = Some(error);
+                }
+            }
             (record, false)
         }
     };
@@ -758,7 +768,16 @@ fn execute_recovery_rebind_impl(
         0o644,
     )?;
     cleanup_staged_and_temps(anchor_dir, agent_id, staged_key_label)?;
-    advance_seal_after_recovery(conn, anchor_dir)?;
+    let seal_res = advance_seal_after_recovery(conn, anchor_dir);
+    if let Some(err) = post_commit_err {
+        return Err(match seal_res {
+            Ok(()) => err,
+            Err(seal_err) => err.context(format!(
+                "additionally failed to advance post-recovery seal: {seal_err:#}"
+            )),
+        });
+    }
+    seal_res?;
 
     Ok(RecoveryOutcome {
         record,
@@ -775,7 +794,7 @@ fn commit_recovery_tx_with_restore(
     tx_params: &RecoveryTxParams<'_>,
     before_commit_hook: impl FnOnce() -> Result<()>,
     restore_fn: impl FnOnce(&Connection) -> Result<()>,
-) -> Result<()> {
+) -> Result<TxnCommitOutcome> {
     let RecoveryTxParams {
         agent_id,
         anchor_dir,
@@ -853,7 +872,7 @@ fn commit_recovery_tx_with_restore(
         Ok(()) => armed.commit_with_restore(restore_fn),
         Err(e) => {
             let restore_res = armed.rollback_with_restore(restore_fn);
-            merge_commit_and_restore(Err(e), restore_res)
+            merge_commit_and_restore(Err(e), restore_res).map(|()| TxnCommitOutcome::Clean)
         }
     }
 }
@@ -876,6 +895,7 @@ fn execute_recovery_rebind_with_fault(
         mode,
     } = checked;
 
+    let mut post_commit_err: Option<anyhow::Error> = None;
     let (record, resumed_from_committed_db) = match mode {
         RecoveryMode::ResumeAnchor { record } => (record, true),
         RecoveryMode::Full {
@@ -903,7 +923,12 @@ fn execute_recovery_rebind_with_fault(
                 }
                 restore_post_recovery_funnel(c)
             };
-            commit_recovery_tx_with_restore(conn, &tx_params, before_commit, restore)?;
+            match commit_recovery_tx_with_restore(conn, &tx_params, before_commit, restore)? {
+                TxnCommitOutcome::Clean => {}
+                TxnCommitOutcome::CommittedPostCommitFailed { error } => {
+                    post_commit_err = Some(error);
+                }
+            }
             (record, false)
         }
     };
@@ -943,7 +968,16 @@ fn execute_recovery_rebind_with_fault(
         bail!("injected fault: AfterPubInstallBeforeSealAdvance");
     }
 
-    advance_seal_after_recovery(conn, anchor_dir)?;
+    let seal_res = advance_seal_after_recovery(conn, anchor_dir);
+    if let Some(err) = post_commit_err {
+        return Err(match seal_res {
+            Ok(()) => err,
+            Err(seal_err) => err.context(format!(
+                "additionally failed to advance post-recovery seal: {seal_err:#}"
+            )),
+        });
+    }
+    seal_res?;
 
     Ok(RecoveryOutcome {
         record,
@@ -1310,8 +1344,13 @@ mod tests {
             db::register_agent(&conn, agent, "ai:test", &[]).expect("register");
             db::enroll_lineage(&conn, agent, &k_old, Some(&cold.public_base64())).expect("enroll");
             let txn = WriteTxn::begin(&conn).expect("begin arm tx");
-            let armed = TxnArmed::arm_in_tx(txn, agent, k_old.private.as_ref().expect("priv"))
-                .expect("arm");
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
+                agent,
+                k_old.private.as_ref().expect("priv"),
+            )
+            .expect("verify proof");
+            let armed = TxnArmed::arm_with_bound_proof(txn, proof).expect("arm");
             let mem = Memory {
                 namespace: "recovery-fault".to_string(),
                 title: "pre-loss".to_string(),
@@ -1319,7 +1358,11 @@ mod tests {
                 ..Memory::default()
             };
             db::insert(armed.conn(), &mem).expect("insert");
-            armed.commit().expect("commit arm tx");
+            armed
+                .commit()
+                .expect("commit arm tx")
+                .into_result()
+                .expect("clean commit");
             drop(conn);
             fs::remove_file(anchor_dir.join(format!("{agent}.priv"))).expect("lose k_old.priv");
             Self {
@@ -1568,7 +1611,29 @@ mod tests {
             RecoveryFaultPoint::RestoreFunnelFailure,
         )
         .expect_err("restore_post_recovery_funnel error must propagate");
-        assert_eq!(format!("{err:#}"), "injected fault: RestoreFunnelFailure");
+        let err_msg = format!("{err:#}");
+        assert!(
+            err_msg.contains("injected fault: RestoreFunnelFailure")
+                && err_msg.contains(crate::storage::row_attest::sqlite::REFUSE_FUNNEL_POISONED),
+            "expected RestoreFunnelFailure + REFUSE_FUNNEL_POISONED, got: {err_msg}"
+        );
+        // #10141 F2: DB commit was durable, so disk anchor swap MUST have completed
+        // (K_new installed on disk, no DB/disk divergence) AND conn must be poisoned.
+        let disk_key = keypair::load(&fx.agent, &fx.anchor_dir).expect("load active key");
+        assert_eq!(disk_key.public_base64(), k_new.public_base64());
+        let probe = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            namespace: "recovery-fault".to_string(),
+            title: "probe-poisoned-after-restore-fail".to_string(),
+            content: "must be refused".to_string(),
+            ..Memory::default()
+        };
+        let write_err = db::insert(&conn, &probe).expect_err("poisoned conn must refuse write");
+        assert!(
+            format!("{write_err:#}")
+                .contains(crate::storage::row_attest::sqlite::REFUSE_FUNNEL_POISONED),
+            "expected REFUSE_FUNNEL_POISONED, got: {write_err:#}"
+        );
 
         // Also pin `merge_commit_and_restore` when BOTH commit and restore fail.
         let both = merge_commit_and_restore(

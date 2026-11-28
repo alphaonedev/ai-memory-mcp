@@ -119,6 +119,12 @@ pub enum ArmState {
 /// tried to write an attested table.
 pub const REFUSE_UNARMED_HANDLE: &str = "this connection is not armed for attested writes";
 
+/// Refusal (#10375 / #10141): disarm/reconcile of the temporary arming funnel
+/// failed; the connection has been poisoned with refusal triggers so no
+/// unattested write can slip through.
+pub const REFUSE_FUNNEL_POISONED: &str =
+    "row attestation funnel reconcile failed; connection poisoned against unattested writes";
+
 /// #10091 — refuse every write to an attested table on `conn`, for a handle
 /// that is never armed (`open_unmigrated`). Each present table gets TEMP
 /// BEFORE triggers that abort with [`REFUSE_UNARMED_HANDLE`]; they name no
@@ -846,62 +852,120 @@ pub fn install(conn: &Connection) -> Result<ArmState> {
     }
 }
 
-/// #10141 — Transaction-bound row-attestation arming guard (consumed-state
-/// pattern, no boolean flag).
+/// #10141 / PR #10207 F2 — Typed commit outcome of [`TxnArmed`].
+///
+/// Distinguishes a durable DB `COMMIT` whose post-commit seal advance or
+/// funnel reconcile failed (`CommittedPostCommitFailed`) from a pre-commit
+/// failure (`Err`, where the transaction rolled back and nothing landed).
+/// Callers synchronizing external key material MUST NOT retry the DB write or
+/// abandon disk handoff when `CommittedPostCommitFailed` is returned.
+#[derive(Debug)]
+#[must_use = "inspect TxnCommitOutcome so post-commit failures are not treated as rollback"]
+pub enum TxnCommitOutcome {
+    /// DB transaction committed, optional seal advanced, and connection funnel
+    /// reconciled cleanly.
+    Clean,
+    /// DB transaction COMMITTED durably, but post-commit seal advance and/or
+    /// funnel reconcile failed (connection has been poisoned with
+    /// [`REFUSE_FUNNEL_POISONED`] if reconcile failed).
+    CommittedPostCommitFailed {
+        /// Combined post-commit failure error to surface to the operator.
+        error: anyhow::Error,
+    },
+}
+
+impl TxnCommitOutcome {
+    /// Convert to `Result<()>` for callers that have no separate disk handoff
+    /// step to finish after commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the post-commit `error` when [`Self::CommittedPostCommitFailed`].
+    pub fn into_result(self) -> Result<()> {
+        match self {
+            Self::Clean => Ok(()),
+            Self::CommittedPostCommitFailed { error } => Err(error),
+        }
+    }
+}
+
+/// #10141 / PR #10207 F4 — Unforgeable proof that `signing` matches the bound
+/// key for `agent_id` AND that the trust anchor verifies against the lineage
+/// chain inside an open [`crate::storage::connection::WriteTxn`].
+///
+/// Constructible ONLY by [`BoundArmProof::verify_in_tx`]; no caller outside
+/// this module can forge a proof or arm a `WriteTxn` without running the checks.
+pub struct BoundArmProof<'a> {
+    who: Signer,
+    _txn_lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> BoundArmProof<'a> {
+    /// Verify `signing` against the bound key for `agent_id` and validate any
+    /// anchored trust directory against the lineage chain inside an open
+    /// [`crate::storage::connection::WriteTxn`].
+    ///
+    /// # Errors
+    ///
+    /// `REFUSE_KEY_MISMATCH` if `signing` is not the bound key for `agent_id`,
+    /// or `REFUSE_ANCHOR_UNATTESTED_KEY_SWAP` if the trust anchor was bare-swapped.
+    pub fn verify_in_tx(
+        txn: &crate::storage::connection::WriteTxn<'a>,
+        agent_id: &str,
+        signing: &ed25519_dalek::SigningKey,
+    ) -> Result<Self> {
+        let conn = txn.conn();
+        let who = bound_identity(conn, agent_id, signing.clone()).map_err(anyhow::Error::msg)?;
+        let anchor = super::anchor::TrustAnchor::from_key_dir();
+        if let super::anchor::AnchorLoad::Anchored(ref anchored) = anchor {
+            crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
+                conn, anchored,
+            )?;
+        }
+        Ok(Self {
+            who,
+            _txn_lifetime: std::marker::PhantomData,
+        })
+    }
+}
+
+/// Zero-sized token consumed on commit/rollback so [`TxnArmed`] holds
+/// [`crate::storage::connection::WriteTxn`] directly (no `Option`, no
+/// `.expect()`, no boolean flag, no `unsafe`).
+struct ArmedCleanupToken;
+
+/// #10141 / #10375 — Transaction-bound row-attestation arming guard.
 ///
 /// The armed state for key-transition paths (`identity succeed`, guardian
 /// recovery rebind) is unrepresentable outside an open
-/// [`crate::storage::WriteTxn`]: callers obtain [`TxnArmed`] ONLY
-/// by handing an open `WriteTxn` to [`TxnArmed::arm_for_succession`],
-/// [`TxnArmed::arm_for_recovery`], or [`TxnArmed::arm_in_tx`].
+/// [`crate::storage::WriteTxn`]: callers obtain [`TxnArmed`] ONLY by handing an
+/// open `WriteTxn` plus a verified proof to [`TxnArmed::arm_for_succession`],
+/// [`TxnArmed::arm_for_recovery`], or [`TxnArmed::arm_with_bound_proof`].
 ///
-/// - [`TxnArmed::commit`] consumes `self`, commits the underlying `WriteTxn`,
-///   advances the anchored seal ONLY AFTER commit succeeds (when configured),
-///   and reconciles the connection funnel so no temporary `Fixed` / `FixedAt`
-///   trigger binding ever outlives the transaction.
-/// - Any early return, refusal, error, or panic unwind drops `TxnArmed`
-///   without committing: [`Drop`] rolls back the `WriteTxn` FIRST (undoing any
-///   cutover signatures and writes atomically) and then disarms/reconciles the
-///   connection (`DROP TRIGGER IF EXISTS temp.ra10040_*`,
-///   `remove_function(ATTEST_FN)`, and `install(conn)` so an unarmed store is
-///   left completely unarmed while an already-armed store returns to its
-///   `Session` / `Refusing` posture).
+/// Every exit (commit, rollback, refusal, error, or panic unwind) reconciles
+/// the funnel inside an IMMEDIATE [`crate::storage::connection::WriteTxn`]
+/// (#5084) and poisons the connection with [`REFUSE_FUNNEL_POISONED`] if
+/// reconciliation fails, so no exit ever leaves an armed store accepting
+/// unsigned writes or discards a reconcile error.
 #[must_use = "TxnArmed rolls back and disarms on drop unless committed"]
 pub struct TxnArmed<'c> {
-    active: Option<ActiveArmed<'c>>,
-}
-
-struct ActiveArmed<'c> {
     txn: crate::storage::connection::WriteTxn<'c>,
     seal_on_commit: Option<std::path::PathBuf>,
+    cleanup: Option<ArmedCleanupToken>,
 }
 
 impl<'c> TxnArmed<'c> {
     /// Borrow the SQLite connection guarded by this armed transaction.
-    ///
-    /// # Panics
-    ///
-    /// Never panics while `TxnArmed` is alive (the active slot is only emptied
-    /// by consuming methods `commit` / `rollback_with_restore` or `Drop`).
     #[must_use]
-    pub fn conn(&self) -> &'c Connection {
-        self.txn().conn()
+    pub const fn conn(&self) -> &'c Connection {
+        self.txn.conn()
     }
 
-    /// Borrow the open [`crate::storage::WriteTxn`] owned by this
-    /// armed guard so in-transaction storage helpers receive compile-time proof
-    /// of an open write transaction.
-    ///
-    /// # Panics
-    ///
-    /// Never panics while `TxnArmed` is alive.
+    /// Borrow the open [`crate::storage::WriteTxn`] owned by this armed guard
+    /// (panic-free by construction — no `Option` or `.expect()`).
     #[must_use]
-    pub fn txn(&self) -> &crate::storage::connection::WriteTxn<'c> {
-        &self
-            .active
-            .as_ref()
-            .expect("TxnArmed active state is always present while borrowed")
-            .txn
+    pub const fn txn(&self) -> &crate::storage::connection::WriteTxn<'c> {
+        &self.txn
     }
 
     /// #10141 / #10089 — arm `txn` for a lineage succession using the
@@ -909,40 +973,44 @@ impl<'c> TxnArmed<'c> {
     ///
     /// # Errors
     ///
-    /// Fails closed (rolling back `txn` and disarming `conn`) on bound-key
+    /// Fails closed (rolling back `txn` and disarming/reconciling `conn`,
+    /// poisoning `conn` and merging errors if reconcile fails) on bound-key
     /// mismatch, bare-swapped anchor, unreadable seal, stripped cutover, or
     /// trigger registration error.
     pub fn arm_for_succession(
         txn: crate::storage::connection::WriteTxn<'c>,
         checked: &crate::storage::SuccessionChecked<'_>,
     ) -> Result<Self> {
-        Self::arm_in_tx(txn, checked.agent_id(), checked.signing_key())
+        let proof =
+            match BoundArmProof::verify_in_tx(&txn, checked.agent_id(), checked.signing_key()) {
+                Ok(p) => p,
+                Err(err) => {
+                    let conn = txn.conn();
+                    txn.rollback();
+                    let restore_res = disarm_and_reconcile_funnel(conn);
+                    return Err(merge_err_and_restore(err, restore_res));
+                }
+            };
+        Self::arm_with_bound_proof(txn, proof)
     }
 
-    /// #10141 / #10089 — arm an open `WriteTxn` with `signing`, the key the
-    /// store binds to `agent_id` right now. Cutover signing runs inside `txn`,
-    /// the anchored seal advances ONLY after [`TxnArmed::commit`] succeeds, and
-    /// dropping without commit rolls back `txn` and disarms `conn`.
+    /// #10141 / PR #10207 F4 — arm an open `WriteTxn` using an unforgeable
+    /// [`BoundArmProof`] verified inside `txn`.
     ///
     /// # Errors
     ///
-    /// `REFUSE_KEY_MISMATCH` when `signing` is not the bound key,
-    /// `REFUSE_ANCHOR_UNATTESTED_KEY_SWAP` on bare-swapped anchor, and every
-    /// error of cutover signing or trigger registration. On error `txn` rolls
-    /// back and `conn` is disarmed/reconciled (fail closed).
-    pub fn arm_in_tx(
+    /// Propagates cutover-signing, store-id, or trigger-registration errors.
+    /// On error `txn` rolls back and `conn` is disarmed/reconciled (or
+    /// poisoned with [`REFUSE_FUNNEL_POISONED`] if reconciliation fails), with
+    /// both errors merged (never discarded).
+    pub fn arm_with_bound_proof(
         txn: crate::storage::connection::WriteTxn<'c>,
-        agent_id: &str,
-        signing: &ed25519_dalek::SigningKey,
+        proof: BoundArmProof<'_>,
     ) -> Result<Self> {
         let conn = txn.conn();
         let res = (|| -> Result<Option<std::path::PathBuf>> {
-            let who =
-                bound_identity(conn, agent_id, signing.clone()).map_err(anyhow::Error::msg)?;
             let anchor = super::anchor::TrustAnchor::from_key_dir();
             if let super::anchor::AnchorLoad::Anchored(ref anchored) = anchor {
-                // #10112 R-7 / #10160: refuse to arm against an anchor whose
-                // current key was bare-swapped outside a verified lineage chain.
                 crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
                     conn, anchored,
                 )?;
@@ -956,24 +1024,23 @@ impl<'c> TxnArmed<'c> {
                     .map_err(anyhow::Error::msg)
                     .map_err(|e| e.context("row attestation cutover signing (#10040)"))?;
             } else {
-                sign_cutovers(conn, &who, &sealed)
+                sign_cutovers(conn, &proof.who, &sealed)
                     .map_err(|e| e.context("row attestation cutover signing (#10040)"))?;
             }
-            register(conn, SignerSource::Fixed(who))?;
+            register(conn, SignerSource::Fixed(proof.who))?;
             Ok(seal_file)
         })();
 
         match res {
             Ok(seal_on_commit) => Ok(Self {
-                active: Some(ActiveArmed {
-                    txn,
-                    seal_on_commit,
-                }),
+                txn,
+                seal_on_commit,
+                cleanup: Some(ArmedCleanupToken),
             }),
             Err(err) => {
                 txn.rollback();
-                let _ = disarm_and_reconcile_funnel(conn);
-                Err(err)
+                let restore_res = disarm_and_reconcile_funnel(conn);
+                Err(merge_err_and_restore(err, restore_res))
             }
         }
     }
@@ -987,7 +1054,8 @@ impl<'c> TxnArmed<'c> {
     ///
     /// # Errors
     ///
-    /// Fails closed (rolling back `txn` and disarming `conn`) if the anchor is
+    /// Fails closed (rolling back `txn` and disarming/reconciling `conn`,
+    /// poisoning `conn` and merging errors if reconcile fails) if the anchor is
     /// unanchored/swapped, the store identity or seal is unreadable, or trigger
     /// registration fails.
     pub(crate) fn arm_for_recovery(
@@ -1008,8 +1076,6 @@ impl<'c> TxnArmed<'c> {
             let anchor = super::anchor::TrustAnchor::load_dir(anchor_dir);
             match &anchor {
                 super::anchor::AnchorLoad::Anchored(anchored) => {
-                    // #10112 R-7 / #10160: verify the pre-recovery anchor against
-                    // the verified pre-recovery lineage chain before arming.
                     crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
                         conn, anchored,
                     )?;
@@ -1042,17 +1108,14 @@ impl<'c> TxnArmed<'c> {
 
         match res {
             Ok(()) => Ok(Self {
-                active: Some(ActiveArmed {
-                    txn,
-                    // Recovery advances the seal explicitly via
-                    // `advance_seal_after_recovery` after the disk anchor swap.
-                    seal_on_commit: None,
-                }),
+                txn,
+                seal_on_commit: None,
+                cleanup: Some(ArmedCleanupToken),
             }),
             Err(err) => {
                 txn.rollback();
-                let _ = disarm_and_reconcile_funnel(conn);
-                Err(err)
+                let restore_res = disarm_and_reconcile_funnel(conn);
+                Err(merge_err_and_restore(err, restore_res))
             }
         }
     }
@@ -1063,26 +1126,32 @@ impl<'c> TxnArmed<'c> {
     ///
     /// # Errors
     ///
-    /// Propagates commit, seal-advance, or funnel-reconciliation errors. On
-    /// commit failure, the transaction is rolled back and `conn` is disarmed
-    /// with the seal left untouched.
-    pub fn commit(self) -> Result<()> {
-        self.commit_with_restore(disarm_and_reconcile_funnel)
+    /// Returns `Err` ONLY on pre-commit failure (the transaction rolled back
+    /// and `conn` was disarmed/reconciled or poisoned). Returns
+    /// `Ok(TxnCommitOutcome::CommittedPostCommitFailed { error })` when `COMMIT`
+    /// succeeded durably but post-commit seal advance or funnel reconciliation
+    /// failed.
+    pub fn commit(self) -> Result<TxnCommitOutcome> {
+        self.commit_with_restore(|c| install(c).map(|_| ()))
     }
 
     pub(crate) fn commit_with_restore(
         mut self,
         restore_fn: impl FnOnce(&Connection) -> Result<()>,
-    ) -> Result<()> {
-        let Some(active) = self.active.take() else {
-            return Ok(());
+    ) -> Result<TxnCommitOutcome> {
+        let Some(_token) = self.cleanup.take() else {
+            return Ok(TxnCommitOutcome::Clean);
         };
-        let conn = active.txn.conn();
-        if let Err(commit_err) = active.txn.commit() {
+        let conn = self.txn.conn();
+        if let Err(commit_err) = self.txn.commit_in_place() {
+            self.txn.rollback_in_place();
             let restore_res = disarm_and_reconcile_funnel(conn);
-            return merge_txn_and_restore(Err(anyhow::Error::from(commit_err)), restore_res);
+            return Err(merge_err_and_restore(
+                anyhow::Error::from(commit_err),
+                restore_res,
+            ));
         }
-        let seal_res = if let Some(path) = active.seal_on_commit.as_deref() {
+        let seal_res = if let Some(path) = self.seal_on_commit.as_deref() {
             read_attestations(conn).and_then(|atts| {
                 seal::advance(path, &SealRecord::of(&atts))
                     .map_err(|e| e.context("row attestation seal (#10087)"))
@@ -1090,37 +1159,52 @@ impl<'c> TxnArmed<'c> {
         } else {
             Ok(())
         };
-        let restore_res = disarm_temp_funnel(conn).and_then(|()| restore_fn(conn));
-        merge_txn_and_restore(seal_res, restore_res)
+        let restore_res = disarm_and_reconcile_with(conn, restore_fn);
+        match merge_txn_and_restore(seal_res, restore_res) {
+            Ok(()) => Ok(TxnCommitOutcome::Clean),
+            Err(error) => Ok(TxnCommitOutcome::CommittedPostCommitFailed { error }),
+        }
     }
 
     pub(crate) fn rollback_with_restore(
         mut self,
         restore_fn: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<()> {
-        let Some(active) = self.active.take() else {
+        let Some(_token) = self.cleanup.take() else {
             return Ok(());
         };
-        let conn = active.txn.conn();
-        active.txn.rollback();
-        disarm_temp_funnel(conn)?;
-        restore_fn(conn)
+        let conn = self.txn.conn();
+        self.txn.rollback_in_place();
+        disarm_and_reconcile_with(conn, restore_fn)
     }
 }
 
 impl Drop for TxnArmed<'_> {
     fn drop(&mut self) {
-        if let Some(active) = self.active.take() {
-            let conn = active.txn.conn();
-            active.txn.rollback();
+        if self.cleanup.take().is_some() {
+            let conn = self.txn.conn();
+            self.txn.rollback_in_place();
             if let Err(err) = disarm_and_reconcile_funnel(conn) {
-                // OWNERSHIP-25: never panic during Drop/unwind.
+                // #10375: `disarm_and_reconcile_funnel` has already poisoned
+                // `conn` with `REFUSE_FUNNEL_POISONED` triggers so no unsigned
+                // write can land. Emit diagnostic without panicking during unwind.
                 let _ = std::io::Write::write_fmt(
                     &mut std::io::stderr(),
-                    format_args!("ERROR #10141: TxnArmed drop disarm/restore failed: {err:#}\n"),
+                    format_args!(
+                        "ERROR #10141: TxnArmed drop disarm/restore failed (connection poisoned): {err:#}\n"
+                    ),
                 );
             }
         }
+    }
+}
+
+fn merge_err_and_restore(primary: anyhow::Error, restore: Result<()>) -> anyhow::Error {
+    match restore {
+        Ok(()) => primary,
+        Err(restore_err) => primary.context(format!(
+            "additionally failed to reconcile row-attestation funnel: {restore_err:#}"
+        )),
     }
 }
 
@@ -1128,15 +1212,19 @@ fn merge_txn_and_restore(primary: Result<()>, restore: Result<()>) -> Result<()>
     match (primary, restore) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-        (Err(primary_err), Err(restore_err)) => Err(primary_err.context(format!(
-            "additionally failed to reconcile row-attestation funnel: {restore_err:#}"
-        ))),
+        (Err(primary_err), Err(restore_err)) => {
+            Err(merge_err_and_restore(primary_err, Err(restore_err)))
+        }
     }
 }
 
 /// Remove every temporary `ra10040_*` trigger and unregister `ATTEST_FN` on
 /// `conn` (SQLite `ROLLBACK` does not undo C-API scalar-function registrations).
 fn disarm_temp_funnel(conn: &Connection) -> Result<()> {
+    #[cfg(test)]
+    if TEST_INJECT_DISARM_FAILURE.with(|c| c.replace(false)) {
+        anyhow::bail!("injected disarm_temp_funnel failure (#10375)");
+    }
     for spec in TABLES {
         let t = spec.table;
         let sql = format!(
@@ -1152,14 +1240,125 @@ fn disarm_temp_funnel(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Strip temporary `Fixed` / `FixedAt` bindings and restore `conn` to its
-/// canonical [`install`] posture (unarmed when the store is unarmed and no
-/// session signer exists; `Refusing` / `Armed` via `Session` otherwise).
-fn disarm_and_reconcile_funnel(conn: &Connection) -> Result<()> {
-    disarm_temp_funnel(conn)?;
-    match install(conn)? {
-        ArmState::Armed | ArmState::NoSigner | ArmState::Refusing => Ok(()),
+/// #10375 — Poison `conn` against every attested-table write after a failed
+/// funnel disarm/reconcile: drops any lingering `ra10040_*` triggers, removes
+/// `ATTEST_FN`, and installs TEMP BEFORE refusal triggers aborting with
+/// [`REFUSE_FUNNEL_POISONED`].
+fn poison_connection(conn: &Connection) -> Result<()> {
+    for spec in TABLES {
+        let t = spec.table;
+        let _ = conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS temp.ra10040_{t}_ins;\
+             DROP TRIGGER IF EXISTS temp.ra10040_{t}_upd;\
+             DROP TRIGGER IF EXISTS temp.ra10040_{t}_del;"
+        ));
     }
+    let _ = conn.remove_function(ATTEST_FN, -1);
+    let reason = refusal(REFUSE_FUNNEL_POISONED).replace('\'', "''");
+    for spec in TABLES {
+        let present: Option<String> = conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [spec.table],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if present.is_none() {
+            continue;
+        }
+        let t = spec.table;
+        let mut sql = String::new();
+        for (tag, op) in [("ins", "INSERT"), ("upd", "UPDATE"), ("del", "DELETE")] {
+            sql.push_str(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS ra10091_poison_{t}_{tag} BEFORE {op} ON main.\"{t}\" \
+                 BEGIN SELECT RAISE(ABORT, '{reason}'); END;"
+            ));
+        }
+        conn.execute_batch(&sql)
+            .with_context(|| format!("install poisoned-funnel refusal triggers on {t}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_INJECT_RECONCILE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_INJECT_DISARM_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// #10375 / #5084 — Disarm temporary `Fixed`/`FixedAt` bindings and run
+/// `restore_fn` inside an IMMEDIATE [`crate::storage::connection::WriteTxn`]
+/// when `conn` is in autocommit mode (no DEFERRED `SAVEPOINT`). A failed
+/// disarm NEVER skips `restore_fn` (both errors are merged). If opening the
+/// reconcile transaction, disarming, restoring, or committing fails, the
+/// reconcile transaction rolls back and `conn` is poisoned with
+/// [`REFUSE_FUNNEL_POISONED`] triggers so no unattested write can land.
+fn disarm_and_reconcile_with(
+    conn: &Connection,
+    restore_fn: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    let mut reconcile_txn = if conn.is_autocommit() {
+        match crate::storage::connection::WriteTxn::begin(conn)
+            .context("begin row-attestation reconcile immediate txn")
+        {
+            Ok(txn) => Some(txn),
+            Err(begin_err) => {
+                let poison_res = poison_connection(conn);
+                return Err(merge_err_and_restore(
+                    begin_err.context(REFUSE_FUNNEL_POISONED),
+                    poison_res,
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let disarm_res = disarm_temp_funnel(conn);
+    let restore_res = restore_fn(conn);
+    match merge_txn_and_restore(disarm_res, restore_res) {
+        Ok(()) => {
+            if let Some(ref mut txn) = reconcile_txn
+                && let Err(commit_err) = txn
+                    .commit_in_place()
+                    .context("commit row-attestation reconcile immediate txn")
+            {
+                txn.rollback_in_place();
+                drop(reconcile_txn);
+                let poison_res = poison_connection(conn);
+                return Err(merge_err_and_restore(
+                    commit_err.context(REFUSE_FUNNEL_POISONED),
+                    poison_res,
+                ));
+            }
+            Ok(())
+        }
+        Err(reconcile_err) => {
+            if let Some(ref mut txn) = reconcile_txn {
+                txn.rollback_in_place();
+            }
+            drop(reconcile_txn);
+            let poison_res = poison_connection(conn);
+            Err(merge_err_and_restore(
+                reconcile_err.context(REFUSE_FUNNEL_POISONED),
+                poison_res,
+            ))
+        }
+    }
+}
+
+/// Strip temporary `Fixed` / `FixedAt` bindings and restore `conn` to its
+/// canonical [`install`] posture inside one IMMEDIATE reconcile transaction,
+/// poisoning `conn` with [`REFUSE_FUNNEL_POISONED`] on failure (#10375).
+fn disarm_and_reconcile_funnel(conn: &Connection) -> Result<()> {
+    disarm_and_reconcile_with(conn, |c| {
+        #[cfg(test)]
+        if TEST_INJECT_RECONCILE_FAILURE.with(|flag| flag.replace(false)) {
+            anyhow::bail!("injected install failure after disarm (#10375)");
+        }
+        match install(c)? {
+            ArmState::Armed | ArmState::NoSigner | ArmState::Refusing => Ok(()),
+        }
+    })
 }
 
 fn arm(conn: &Connection, who: &Signer, source: SignerSource) -> Result<ArmState> {
