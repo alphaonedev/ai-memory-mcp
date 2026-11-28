@@ -25,6 +25,7 @@
 //! * `Unsupported` — the backend refuses the funnel with the exact
 //!   `UnsupportedCapability` it documents.
 
+#![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 use ai_memory::federation::identity::resolver::local_node_identity;
