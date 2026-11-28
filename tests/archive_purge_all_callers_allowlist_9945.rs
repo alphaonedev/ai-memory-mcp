@@ -1115,7 +1115,8 @@ fn enclosing_item(items: &[(usize, String)], offset: usize) -> &str {
 
 /// The 1-based line of `offset`.
 fn line_of(hay: &[u8], offset: usize) -> usize {
-    hay[..offset].iter().filter(|b| **b == b'\n').count() + 1
+    // One more segment than there are newlines before `offset`.
+    hay[..offset].split(|b| *b == b'\n').count()
 }
 
 /// `(path, symbol) -> lines` of every archive purge statement in the tree.
