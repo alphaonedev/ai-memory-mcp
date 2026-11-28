@@ -66,6 +66,9 @@ const PROVENANCE: &str = "declared";
 const PARENT_ID: &str = "a0000000-0000-4000-8000-000000000001";
 const CHILD_ID: &str = "a0000000-0000-4000-8000-000000000002";
 const ABSENT_ID: &str = "a0000000-0000-4000-8000-0000000000ff";
+/// A written row whose entry needs no other row: on the 409 it must stay
+/// NULL too, so a per-row apply (not one transaction) turns the cell red.
+const SIBLING_ID: &str = "a0000000-0000-4000-8000-000000000003";
 
 fn admin_url() -> Option<String> {
     let url = common::pg_isolate::isolated_url();
@@ -350,8 +353,10 @@ async fn pg_admin_import_refuses_an_out_of_range_atomised_into_10034() {
 }
 
 /// Ruling points 3 and 4: the parent the sidecar needs is refused by the
-/// per-row validator after the child is written. The answer is 409 with the
-/// exact reason, the written row keeps every atom column NULL, and a retry
+/// per-row validator after the sibling and the child are written. The answer
+/// is 409 with the exact reason, both written rows keep every atom column
+/// NULL (the sibling's entry needs no other row, so only one transaction for
+/// the whole sidecar keeps it NULL), and a retry
 /// after the cause is removed restores all four columns exactly.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
@@ -359,9 +364,18 @@ async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
     let (_db, dst) = scratch_store(&admin).await;
     enable_admin_header_trust();
     let router = router_for(dst.clone());
+    let mut entries = sidecar();
+    entries
+        .as_array_mut()
+        .expect("sidecar array")
+        .push(json!({ "id": SIBLING_ID, "atomised_into": 2 }));
     let refused = json!({
-        "memories": [row(CHILD_ID, "child", 5), row(PARENT_ID, "parent", REFUSED_PRIORITY)],
-        SIDECAR_KEY: sidecar(),
+        "memories": [
+            row(SIBLING_ID, "sibling", 5),
+            row(CHILD_ID, "child", 5),
+            row(PARENT_ID, "parent", REFUSED_PRIORITY),
+        ],
+        SIDECAR_KEY: entries.clone(),
     });
     let (status, resp) = import(&router, &refused).await;
     assert_eq!(status, StatusCode::CONFLICT, "{resp}");
@@ -369,23 +383,32 @@ async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
         resp["error"].as_str(),
         Some(
             "memory_atom_columns not applied: the row(s) a0000000-0000-4000-8000-000000000001 \
-             it needs were refused by this import; 1 row(s) were written without atomisation \
+             it needs were refused by this import; 2 row(s) were written without atomisation \
              columns; remove the cause and run the import again"
         ),
         "{resp}"
     );
     assert_eq!(resp["code"].as_str(), Some("CONFLICT"), "{resp}");
-    assert_eq!(resp["imported"].as_u64(), Some(1), "{resp}");
-    assert_eq!(memory_count(&dst).await, 1, "written-row count");
+    assert_eq!(resp["imported"].as_u64(), Some(2), "{resp}");
+    assert_eq!(memory_count(&dst).await, 2, "written-row count");
+    assert_eq!(atom_columns(&dst, SIBLING_ID).await, Some(ALL_NULL));
     assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(ALL_NULL));
     assert_eq!(atom_columns(&dst, PARENT_ID).await, None);
 
     let fixed = json!({
-        "memories": [row(CHILD_ID, "child", 5), row(PARENT_ID, "parent", 5)],
-        SIDECAR_KEY: sidecar(),
+        "memories": [
+            row(SIBLING_ID, "sibling", 5),
+            row(CHILD_ID, "child", 5),
+            row(PARENT_ID, "parent", 5),
+        ],
+        SIDECAR_KEY: entries,
     });
     let (status, resp) = import(&router, &fixed).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        atom_columns(&dst, SIBLING_ID).await,
+        Some((Some(2), None, None, None))
+    );
     assert_eq!(atom_columns(&dst, PARENT_ID).await, Some(want_parent()));
     assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_child()));
 }
