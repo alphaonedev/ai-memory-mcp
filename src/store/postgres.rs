@@ -17743,13 +17743,14 @@ const PG_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
 /// per-node max). The federation RECEIVE path (`apply_remote_memory`)
 /// never calls it, so a remote-applied row keeps its source clock.
 ///
-/// The stamp is the RFC 3339 rendering of the microsecond UTC instant,
-/// the exact text a postgres read gives back for the `timestamptz`
-/// column, so the stamp equals the stored `updated_at` for every caller
-/// clock form (nanoseconds, a non-UTC offset, a pre-2000 instant) and a
-/// backup and restore re-stamps the same value. Funnels bind the value
-/// [`local_write_clock`] returns, so the column and the stamp share one
-/// instant by construction.
+/// `updated_at` is the very instant the funnel binds to the `timestamptz`
+/// column: [`local_write_clock`] for a caller clock, or a
+/// `PG_TIMESTAMP_SUBSEC_DIGITS`-truncated `Utc::now()` (supersede). The
+/// stamp is its RFC 3339 UTC rendering, the exact text a postgres read
+/// gives back for that column, so the stamp equals the stored
+/// `updated_at` for every caller clock form (nanoseconds, a non-UTC
+/// offset, a pre-2000 instant) and a backup and restore re-stamps the
+/// same value.
 fn local_stamped_metadata(
     metadata: &serde_json::Value,
     updated_at: DateTime<Utc>,
@@ -17758,7 +17759,7 @@ fn local_stamped_metadata(
     crate::models::stamp_version_vector(
         &mut stamped,
         crate::federation::identity::resolver::local_node_identity(),
-        &truncate_to_microseconds(updated_at).to_rfc3339(),
+        &updated_at.to_rfc3339(),
     );
     stamped
 }
