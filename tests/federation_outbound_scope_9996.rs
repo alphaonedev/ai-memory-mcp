@@ -711,6 +711,87 @@ fn config_reuses_the_inbound_allowed_namespaces_shape_9996() {
     ));
 }
 
+/// #10385 (review #10026 F1), through the public `parse_entries` the pull
+/// index and boot share: each `peer_ids` refusal with its exact typed error,
+/// and the values at the bound kept. Limits written out from the contract.
+#[test]
+fn peer_ids_bound_and_duplicate_refusals_are_exact_10385() {
+    use outbound_scope::OutboundScopeConfigError::{BadPeerId, DuplicatePeerId};
+    const AT_COUNT: usize = 16;
+    const AT_BYTES: usize = 256;
+    let url_a = "https://peer-a.example:9077";
+    let url_b = "https://peer-b.example:9077";
+    let shown = ai_memory::url_display::url_origin_and_path;
+    let raw = |entries: &[(&str, Vec<String>)]| -> String {
+        let map: serde_json::Map<String, serde_json::Value> = entries
+            .iter()
+            .map(|(u, ids)| {
+                (
+                    (*u).to_string(),
+                    serde_json::json!({"allowed_namespaces": [NS_IN], "peer_ids": ids}),
+                )
+            })
+            .collect();
+        serde_json::Value::Object(map).to_string()
+    };
+    let n_ids = |n: usize| -> Vec<String> { (0..n).map(|i| format!("pull-{i}")).collect() };
+    let one = |s: String| vec![s];
+
+    let kept = [
+        n_ids(AT_COUNT),
+        one("p".repeat(AT_BYTES)),
+        one("\u{e9}".repeat(AT_BYTES / 2)),
+    ];
+    for ids in kept {
+        let map = outbound_scope::parse_entries(&raw(&[(url_a, ids.clone())])).expect("at bound");
+        assert_eq!(map.values().next().expect("one entry").peer_ids, ids);
+    }
+    let refused = [
+        (vec![(url_a, n_ids(AT_COUNT + 1))], BadPeerId(shown(url_a))),
+        (vec![(url_a, one(String::new()))], BadPeerId(shown(url_a))),
+        (
+            vec![(url_a, one("p".repeat(AT_BYTES + 1)))],
+            BadPeerId(shown(url_a)),
+        ),
+        (
+            vec![(url_a, one("p".repeat(100_000)))],
+            BadPeerId(shown(url_a)),
+        ),
+        (
+            vec![(url_a, one("pull\u{0}x".to_string()))],
+            BadPeerId(shown(url_a)),
+        ),
+        (
+            vec![(url_a, one("pull\u{85}".to_string()))],
+            BadPeerId(shown(url_a)),
+        ),
+        (
+            vec![(url_a, vec!["x".into(), "x".into()])],
+            DuplicatePeerId(shown(url_a)),
+        ),
+        (
+            vec![(url_a, vec!["x".into(), "y".into(), "x".into()])],
+            DuplicatePeerId(shown(url_a)),
+        ),
+        (
+            vec![
+                (url_a, one("x".into())),
+                (url_b, vec!["y".into(), "x".into()]),
+            ],
+            DuplicatePeerId(shown(url_b)),
+        ),
+    ];
+    for (entries, expected) in refused {
+        let raw = raw(&entries);
+        assert_eq!(
+            outbound_scope::parse_entries(&raw).unwrap_err(),
+            expected,
+            "{}",
+            raw.chars().take(120).collect::<String>()
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // I3: one case per sibling outbound path
 // ---------------------------------------------------------------------------
@@ -1111,47 +1192,104 @@ async fn per_peer_cap_exempts_deletions_and_counts_refusals_9996() {
         }
         tx.commit().expect("commit");
     }
-    let refusals_before = push_dlq_cap::cap_refusals_for(&peer_id);
-
-    let del_id = format!("m-cap-del-{}", uuid::Uuid::new_v4());
-    sink.enqueue_push_failure(
-        &del_id,
-        &peer_id,
-        &serde_json::json!({"memories": [], "deletions": [del_id], "dry_run": false}),
-        "seeded transient failure",
-    )
-    .await
-    .expect("a deletion is never refused by the per-peer cap");
-
-    let write = memory(&format!("m-cap-write-{}", uuid::Uuid::new_v4()), NS_IN);
-    let err = sink
-        .enqueue_push_failure(&write.id, &peer_id, &push_body(&write), "transient")
-        .await
-        .expect_err("a non-delete past the cap is refused");
-    assert_eq!(
-        err,
-        format!("{REASON_DLQ_PEER_CAP} ({MAX_PENDING_DLQ_ROWS_PER_PEER})")
-    );
-    assert_eq!(
-        push_dlq_cap::cap_refusals_for(&peer_id),
-        refusals_before + 1,
-        "the refused write is counted for its peer"
-    );
+    let outcomes = per_peer_cap_cell(&*sink, &peer_id).await;
 
     let conn =
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .expect("open sqlite read-only");
-    let count = |memory_id: &str| -> i64 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM federation_push_dlq \
-             WHERE memory_id = ?1 AND peer_id = ?2 AND replayed_at IS NULL",
-            rusqlite::params![memory_id, peer_id],
-            |r| r.get(0),
-        )
-        .expect("count")
-    };
-    assert_eq!(count(&del_id), 1, "the deletion row is queued");
-    assert_eq!(count(&write.id), 0, "the refused write queued nothing");
+    for (memory_id, exempt) in outcomes {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM federation_push_dlq \
+                 WHERE memory_id = ?1 AND peer_id = ?2 AND replayed_at IS NULL",
+                rusqlite::params![memory_id, peer_id],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(n, i64::from(exempt), "{memory_id}: queued iff exempt");
+    }
+}
+
+/// #10385 (review #10026 F2): the payloads enqueued for a peer already at
+/// the cap, and whether each is exempt (queued) or refused. Written out from
+/// the contract (a deletion is a non-empty `deletions` array), not computed
+/// by the predicate under test.
+fn cap_payload_rows(run: &str) -> Vec<(String, serde_json::Value, bool)> {
+    let del = format!("m-cap-del-{run}");
+    let del_two = format!("m-cap-del2-{run}");
+    let empty = format!("m-cap-empty-del-{run}");
+    let not_array = format!("m-cap-str-del-{run}");
+    let write = memory(&format!("m-cap-write-{run}"), NS_IN);
+    vec![
+        (
+            del.clone(),
+            serde_json::json!({"memories": [], "deletions": [del], "dry_run": false}),
+            true,
+        ),
+        (
+            del_two.clone(),
+            serde_json::json!({"memories": [], "deletions": [del_two, "m-other"], "dry_run": false}),
+            true,
+        ),
+        (
+            empty,
+            serde_json::json!({"memories": [], "deletions": [], "dry_run": false}),
+            false,
+        ),
+        (
+            not_array.clone(),
+            serde_json::json!({"memories": [], "deletions": not_array, "dry_run": false}),
+            false,
+        ),
+        (write.id.clone(), push_body(&write), false),
+        // A write for a pair already pending coalesces onto its row (the
+        // `OR EXISTS` arm): never refused, never counted. Both backends seed
+        // `CAP_SEEDED_PAIR`.
+        (
+            CAP_SEEDED_PAIR.to_owned(),
+            push_body(&memory(CAP_SEEDED_PAIR, NS_IN)),
+            true,
+        ),
+    ]
+}
+
+/// A memory id both backends' cap seeds hold (SQLite seeds `m-cap-0..`,
+/// PostgreSQL `m-cap-1..`).
+const CAP_SEEDED_PAIR: &str = "m-cap-1";
+
+/// Enqueue every [`cap_payload_rows`] payload for `peer_id` (already holding
+/// `MAX_PENDING_DLQ_ROWS_PER_PEER` pending rows): each refusal carries the
+/// exact cap reason and moves the peer's refusal counter by exactly one, an
+/// exempt deletion never moves it. Returns each memory id and whether it
+/// must be queued, for the backend's row count.
+async fn per_peer_cap_cell(sink: &dyn FederationDlqSink, peer_id: &str) -> Vec<(String, bool)> {
+    let run = uuid::Uuid::new_v4().to_string();
+    let before = push_dlq_cap::cap_refusals_for(peer_id);
+    let mut refused = 0u64;
+    let mut out = Vec::new();
+    for (memory_id, body, exempt) in cap_payload_rows(&run) {
+        let got = sink
+            .enqueue_push_failure(&memory_id, peer_id, &body, "seeded transient failure")
+            .await;
+        if exempt {
+            got.unwrap_or_else(|e| panic!("{memory_id}: this payload is exempt from the cap: {e}"));
+        } else {
+            assert_eq!(
+                got.expect_err("a non-delete past the cap is refused"),
+                format!("{REASON_DLQ_PEER_CAP} ({MAX_PENDING_DLQ_ROWS_PER_PEER})"),
+                "{memory_id}"
+            );
+            refused += 1;
+        }
+        assert_eq!(
+            push_dlq_cap::cap_refusals_for(peer_id),
+            before + refused,
+            "{memory_id}: each refusal, and only a refusal, is counted for its peer"
+        );
+        out.push((memory_id, exempt));
+    }
+    assert_eq!(refused, 3, "three of the six payloads are refused");
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1302,6 +1440,60 @@ async fn pg_sink() -> Option<(pg_barrier::ScratchDb, Arc<dyn FederationDlqSink>)
         .await
         .expect("the scratch database must connect");
     Some((scratch, Arc::new(PostgresDlqSink::new(Arc::new(store)))))
+}
+
+/// #10385 (review #10026 F2): the PostgreSQL arm of the per-peer cap, the
+/// delete exemption (`OR $6`) and the refusal counter, with the SQLite
+/// cell's exact assertions.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn per_peer_cap_exempts_deletions_and_counts_refusals_postgres_9996() {
+    use ai_memory::federation::push_dlq::PostgresDlqSink;
+    use ai_memory::store::postgres::PostgresStore;
+    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+        eprintln!("test skipped: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let scratch = pg_barrier::ScratchDb::create(&url, PG_SCRATCH_PREFIX)
+        .await
+        .expect("AI_MEMORY_TEST_POSTGRES_URL is set, so the scratch database must be created");
+    let store = Arc::new(
+        PostgresStore::connect(&scratch.url())
+            .await
+            .expect("the scratch database must connect"),
+    );
+    let sink = PostgresDlqSink::new(Arc::clone(&store));
+    let peer_id = format!("peer-capped-{}", uuid::Uuid::new_v4());
+    let seeded = sqlx::query(
+        "INSERT INTO federation_push_dlq \
+         (memory_id, peer_id, payload_json, attempt_count, last_error) \
+         SELECT 'm-cap-' || g, $1, '{}'::jsonb, 1, 'seeded' \
+         FROM generate_series(1, $2) AS g",
+    )
+    .bind(&peer_id)
+    .bind(MAX_PENDING_DLQ_ROWS_PER_PEER)
+    .execute(store.pool())
+    .await
+    .expect("seed the peer to the cap");
+    assert_eq!(
+        i64::try_from(seeded.rows_affected()).expect("row count fits i64"),
+        MAX_PENDING_DLQ_ROWS_PER_PEER
+    );
+
+    let outcomes = per_peer_cap_cell(&sink, &peer_id).await;
+
+    for (memory_id, exempt) in outcomes {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM federation_push_dlq \
+             WHERE memory_id = $1 AND peer_id = $2 AND replayed_at IS NULL",
+        )
+        .bind(&memory_id)
+        .bind(&peer_id)
+        .fetch_one(store.pool())
+        .await
+        .expect("count");
+        assert_eq!(n, i64::from(exempt), "{memory_id}: queued iff exempt");
+    }
 }
 
 #[cfg(feature = "sal-postgres")]
