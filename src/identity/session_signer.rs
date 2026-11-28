@@ -489,6 +489,10 @@ fn reseal_with(
 }
 
 #[cfg(test)]
+#[path = "session_signer_reseal_10379_tests.rs"]
+mod reseal_10379_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

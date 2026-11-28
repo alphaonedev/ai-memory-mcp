@@ -48,3 +48,7 @@ pub fn set_row_attestation(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "row_attestation_10379_tests.rs"]
+mod tests_10379;
