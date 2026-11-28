@@ -89,7 +89,7 @@ const ALLOWLIST: &[(&str, usize, &str)] = &[
     (
         "src/cli/logs.rs",
         1,
-        "operator CLI `logs compress` writing new .zst output archive beside rotated log (src/cli/logs.rs:1022; reported to conductor)",
+        "operator CLI `logs archive` writing new .zst output archive beside rotated log (src/cli/logs.rs:1022; reported to conductor)",
     ),
     (
         "src/cli/offload.rs",
