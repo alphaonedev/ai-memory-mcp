@@ -2657,3 +2657,418 @@ async fn postgres_bind_pubkey_route_refusal_causes_and_audit_child_10229() {
         "#10229: PG forensic audit sink must record exact per-cause refusal reasons"
     );
 }
+
+/// #10231 (SQLite): on a flat-only legacy agent (canonical flat `agent_pubkey`
+/// present in `_agents`, zero rows in `agent_pubkey_history`), both same-key
+/// `PossessionProof` bind and same-key `LineageSuccession` genesis must backfill
+/// exactly one open history row (0 -> 1) WITHOUT rewriting `_agents` (keeping
+/// `write_signature`, `attest_level`, `updated_at`, `pubkey_bound_at`,
+/// `metadata`, and `content` byte-equal) or writing `memory_revisions` /
+/// `row_attestations`.
+#[tokio::test]
+async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
+    let _dir = fresh_dir();
+    let (router, file) = build_router_fixture();
+    register_target_agent(&router).await;
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(TARGET_AGENT);
+    let conn = ai_memory::db::open(file.path()).expect("open db");
+    conn.execute(
+        "UPDATE memories
+         SET metadata = json_set(metadata, '$.write_signature', 'sentinel-flat-10231', '$.attest_level', 'agent_attested'),
+             content  = json_set(content,  '$.write_signature', 'sentinel-flat-10231', '$.attest_level', 'agent_attested')
+         WHERE namespace = '_agents' AND title = ?1",
+        [&agent_title],
+    )
+    .expect("stamp sentinel write_signature");
+
+    let snap = |c: &rusqlite::Connection| {
+        let agent_row: (String, String, String) = c
+            .query_row(
+                "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' AND title = ?1",
+                [&agent_title],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("agent row");
+        let mut hist_stmt = c
+            .prepare(
+                "SELECT version, pubkey_b64, bind_authority, bound_at, superseded_at
+                 FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version",
+            )
+            .expect("prepare hist");
+        let hist: Vec<HistRow> = hist_stmt
+            .query_map([TARGET_AGENT], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .expect("query hist")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect hist");
+        let counts: (i64, i64, i64) = (
+            c.query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))
+                .expect("memories"),
+            c.query_row("SELECT COUNT(*) FROM memory_revisions", [], |r| r.get(0))
+                .expect("revisions"),
+            c.query_row("SELECT COUNT(*) FROM row_attestations", [], |r| r.get(0))
+                .expect("attestations"),
+        );
+        (agent_row, hist, counts)
+    };
+
+    // Part A: flat-only same-key HTTP PossessionProof bind.
+    conn.execute(
+        "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+        [TARGET_AGENT],
+    )
+    .expect("create flat-only legacy state");
+    let before_bind = snap(&conn);
+    assert!(
+        before_bind.1.is_empty(),
+        "flat-only state has 0 history rows"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let same_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &same_body))
+            .await
+            .expect("flat-only same-key bind")
+            .status(),
+        StatusCode::OK
+    );
+    let after_bind = snap(&conn);
+    assert_eq!(
+        after_bind.0, before_bind.0,
+        "#10231: SQLite flat-only same-key PossessionProof bind must leave _agents byte-equal"
+    );
+    assert_eq!(
+        after_bind.2, before_bind.2,
+        "#10231: SQLite flat-only same-key bind must leave memories/revisions/attestations unchanged"
+    );
+    let [(v_bind, pk_bind, auth_bind, _, sup_bind)] = after_bind.1.as_slice() else {
+        panic!(
+            "#10231: SQLite flat-only bind must backfill exactly 1 history row, got {:?}",
+            after_bind.1
+        );
+    };
+    assert_eq!(*v_bind, 1);
+    assert_eq!(pk_bind, &kp.public_base64());
+    assert_eq!(auth_bind, "possession_proof");
+    assert!(sup_bind.is_none());
+
+    // Part B: flat-only same-key LineageSuccession genesis.
+    conn.execute(
+        "DELETE FROM agent_pubkey_history WHERE agent_id = ?1",
+        [TARGET_AGENT],
+    )
+    .expect("reset to flat-only state for genesis");
+    let before_gen = snap(&conn);
+    assert!(
+        before_gen.1.is_empty(),
+        "flat-only state has 0 history rows"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let recovery_kp =
+        ai_memory::identity::keypair::generate("recovery-10231").expect("recovery kp");
+    let record =
+        ai_memory::db::enroll_lineage(&conn, TARGET_AGENT, &kp, Some(&recovery_kp.public_base64()))
+            .expect("#10231: SQLite flat-only same-key genesis must succeed");
+    assert_eq!(record.epoch, 0);
+
+    let after_gen = snap(&conn);
+    assert_eq!(
+        after_gen.0, before_gen.0,
+        "#10231: SQLite flat-only same-key genesis must leave _agents byte-equal (write_signature & attest_level preserved)"
+    );
+    assert_eq!(
+        after_gen.2, before_gen.2,
+        "#10231: SQLite flat-only same-key genesis must leave memories/revisions/attestations unchanged"
+    );
+    let [(v_gen, pk_gen, auth_gen, _, sup_gen)] = after_gen.1.as_slice() else {
+        panic!(
+            "#10231: SQLite flat-only genesis must backfill exactly 1 history row, got {:?}",
+            after_gen.1
+        );
+    };
+    assert_eq!(*v_gen, 1);
+    assert_eq!(pk_gen, &kp.public_base64());
+    assert_eq!(auth_gen, "lineage_succession");
+    assert!(sup_gen.is_none());
+
+    let mut w_stmt = conn
+        .prepare(
+            "SELECT event_type, payload_hash FROM signed_events
+             WHERE agent_id = ?1 AND event_type = ?2 ORDER BY id",
+        )
+        .expect("witness stmt");
+    let witnesses: Vec<(String, Vec<u8>)> = w_stmt
+        .query_map(
+            rusqlite::params![
+                TARGET_AGENT,
+                ai_memory::signed_events::event_types::IDENTITY_LINEAGE_GENESIS
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("witness map")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("witness collect");
+    assert_eq!(
+        witnesses,
+        vec![(
+            ai_memory::signed_events::event_types::IDENTITY_LINEAGE_GENESIS.to_string(),
+            record.witness_payload_hash().expect("witness hash"),
+        )],
+        "#10231: SQLite flat-only genesis must emit exact witness row"
+    );
+}
+
+/// #10231 (PostgreSQL): flat-only legacy agent parity twin. Both same-key
+/// `PossessionProof` bind and same-key `LineageSuccession` genesis must backfill
+/// exactly one open history row (0 -> 1) WITHOUT rewriting `_agents` (keeping
+/// `write_signature`, `attest_level`, `updated_at`, `pubkey_bound_at`,
+/// `metadata`, and `content` byte-equal) or writing `memory_revisions` /
+/// `row_attestations`.
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
+    use ai_memory::store::{CallerContext, MemoryStore as _};
+
+    let (mut state, _file) = build_app_fixture();
+    let url =
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
+    let pg_store = ai_memory::store::postgres::PostgresStore::connect(&url)
+        .await
+        .expect("own PG database");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .expect("inspect PG pool");
+    let store_arc = Arc::new(pg_store);
+    state.store = Arc::clone(&store_arc) as Arc<dyn ai_memory::store::MemoryStore>;
+    state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
+    let router = router_for_state(state);
+
+    let agent = format!("ai:pg-flat-10231-{}", uuid::Uuid::new_v4());
+    let reg_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/agents")
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER)
+        .header("x-api-key", ADMIN_TOKEN)
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "agent_id": agent,
+                "agent_type": "ai:test",
+            }))
+            .expect("json"),
+        ))
+        .expect("reg req");
+    assert_eq!(
+        router.clone().oneshot(reg_req).await.expect("reg").status(),
+        StatusCode::CREATED
+    );
+
+    let kp = valid_keypair();
+    let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &first_body))
+            .await
+            .expect("initial bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let agent_title = ai_memory::models::agent_registration_title(&agent);
+    sqlx::query(
+        "UPDATE memories
+         SET metadata = jsonb_set(jsonb_set(metadata, '{write_signature}', '\"sentinel-pg-flat-10231\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true),
+             content  = (jsonb_set(jsonb_set(content::jsonb, '{write_signature}', '\"sentinel-pg-flat-10231\"'::jsonb, true), '{attest_level}', '\"agent_attested\"'::jsonb, true))::text
+         WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .execute(&pool)
+    .await
+    .expect("stamp PG sentinel sig");
+
+    // Part A: flat-only same-key HTTP PossessionProof bind.
+    sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+        .bind(&agent)
+        .execute(&pool)
+        .await
+        .expect("create PG flat-only state");
+    let before_bind_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("before bind row");
+    let before_bind_rev: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
+            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
+         )",
+    )
+    .bind(&agent_title)
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .expect("before bind rev");
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let same_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(&agent, ADMIN_CALLER, &same_body))
+            .await
+            .expect("PG flat-only same-key bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    let after_bind_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after bind row");
+    let after_bind_hist: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("after bind hist");
+    let after_bind_rev: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
+            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
+         )",
+    )
+    .bind(&agent_title)
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .expect("after bind rev");
+
+    assert_eq!(
+        after_bind_row, before_bind_row,
+        "#10231: PostgreSQL flat-only same-key PossessionProof bind must leave _agents byte-equal"
+    );
+    assert_eq!(after_bind_rev, before_bind_rev);
+    let [(v_bind, pk_bind, auth_bind, _, sup_bind)] = after_bind_hist.as_slice() else {
+        panic!(
+            "#10231: PG flat-only bind must backfill exactly 1 history row, got {after_bind_hist:?}"
+        );
+    };
+    assert_eq!(*v_bind, 1);
+    assert_eq!(pk_bind, &kp.public_base64());
+    assert_eq!(auth_bind, "possession_proof");
+    assert!(sup_bind.is_none());
+
+    // Part B: flat-only same-key LineageSuccession genesis.
+    sqlx::query("DELETE FROM agent_pubkey_history WHERE agent_id = $1")
+        .bind(&agent)
+        .execute(&pool)
+        .await
+        .expect("reset PG to flat-only state");
+    let before_gen_row = after_bind_row;
+    let before_gen_rev = after_bind_rev;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let genesis = ai_memory::identity::lineage::LineageRecord::genesis(
+        &agent,
+        &kp.public_base64(),
+        None,
+        &chrono::Utc::now().to_rfc3339(),
+    );
+    let sig_input = genesis.signing_input().expect("signing input");
+    let sig = ed25519_dalek::Signer::sign(kp.private.as_ref().expect("private key"), &sig_input)
+        .to_bytes()
+        .to_vec();
+    let ctx = CallerContext::for_admin(ADMIN_CALLER);
+    store_arc
+        .append_lineage_record(&ctx, &agent, &genesis, &sig)
+        .await
+        .expect("#10231: PostgreSQL flat-only same-key genesis must succeed");
+
+    let after_gen_row: (String, serde_json::Value, String) = sqlx::query_as(
+        "SELECT updated_at::text, metadata, content FROM memories WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ai_memory::models::AGENTS_NAMESPACE)
+    .bind(&agent_title)
+    .fetch_one(&pool)
+    .await
+    .expect("after gen row");
+    let after_gen_hist: Vec<HistRow> = sqlx::query_as(
+        "SELECT version, pubkey_b64, bind_authority, bound_at::text, superseded_at::text
+         FROM agent_pubkey_history WHERE agent_id = $1 ORDER BY version",
+    )
+    .bind(&agent)
+    .fetch_all(&pool)
+    .await
+    .expect("after gen hist");
+    let after_gen_rev: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (
+            SELECT id FROM memories WHERE title = $1 OR metadata->>'agent_id' = $2
+         )",
+    )
+    .bind(&agent_title)
+    .bind(&agent)
+    .fetch_one(&pool)
+    .await
+    .expect("after gen rev");
+    let after_gen_witnesses: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT event_type, payload_hash FROM signed_events
+         WHERE agent_id = $1 AND event_type = $2 ORDER BY id",
+    )
+    .bind(&agent)
+    .bind(ai_memory::signed_events::event_types::IDENTITY_LINEAGE_GENESIS)
+    .fetch_all(&pool)
+    .await
+    .expect("after gen witnesses");
+
+    assert_eq!(
+        after_gen_row, before_gen_row,
+        "#10231: PostgreSQL flat-only same-key genesis must leave _agents byte-equal (write_signature & attest_level preserved)"
+    );
+    assert_eq!(after_gen_rev, before_gen_rev);
+    let [(v_gen, pk_gen, auth_gen, _, sup_gen)] = after_gen_hist.as_slice() else {
+        panic!(
+            "#10231: PG flat-only genesis must backfill exactly 1 history row, got {after_gen_hist:?}"
+        );
+    };
+    assert_eq!(*v_gen, 1);
+    assert_eq!(pk_gen, &kp.public_base64());
+    assert_eq!(auth_gen, "lineage_succession");
+    assert!(sup_gen.is_none());
+    assert_eq!(
+        after_gen_witnesses,
+        vec![(
+            ai_memory::signed_events::event_types::IDENTITY_LINEAGE_GENESIS.to_string(),
+            genesis.witness_payload_hash().expect("witness hash"),
+        )],
+        "#10231: PG flat-only genesis must emit exact witness row"
+    );
+}
