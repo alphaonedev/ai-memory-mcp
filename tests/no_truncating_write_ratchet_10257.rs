@@ -710,6 +710,26 @@ fn check_sources(
     }
 }
 
+fn dir_contains_rs_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true; // fail closed on unreadable directory
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true; // fail closed on unreadable entry
+        };
+        let path = entry.path();
+        if path.is_dir() {
+            if dir_contains_rs_file(&path) {
+                return true;
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            return true;
+        }
+    }
+    false
+}
+
 #[test]
 fn no_truncating_write_outside_allowlist_10257() {
     assert!(
@@ -729,6 +749,30 @@ fn no_truncating_write_outside_allowlist_10257() {
         );
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let excluded_set: BTreeSet<&str> = EXCLUDED_NON_PRODUCTION_DIRS
+        .iter()
+        .map(|(dir, _)| *dir)
+        .collect();
+    let mut unlisted_rs_dirs = Vec::new();
+    for entry in std::fs::read_dir(root).expect("read crate root") {
+        let entry = entry.expect("root dir entry");
+        if !entry.file_type().expect("entry type").is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == "src" || excluded_set.contains(name_str.as_ref()) {
+            continue;
+        }
+        if dir_contains_rs_file(&entry.path()) {
+            unlisted_rs_dirs.push(name_str.into_owned());
+        }
+    }
+    assert!(
+        unlisted_rs_dirs.is_empty(),
+        "top-level directories containing .rs files must be scanned or listed in \
+         EXCLUDED_NON_PRODUCTION_DIRS with a reason: {unlisted_rs_dirs:?}"
+    );
     let sources = cfg_test_modules::production_sources(root);
     if let Err(violations) = check_sources(&sources, ALLOWLIST) {
         panic!(
@@ -780,14 +824,84 @@ fn ratchet_catches_every_truncating_write_spelling_and_container_10257() {
             "use std::fs::{self, write as w};\npub fn g(p: &std::path::Path) { let _ = w(p, b\"x\"); }",
         ),
         (
-            "File alias + type alias",
+            "File alias via use std::fs::File as F",
             "src/cli/governance_migrate.rs",
             "use std::fs::File as F;\npub fn g(p: &std::path::Path) { let _ = F::create(p); }",
         ),
         (
-            "const/array/match container form",
+            "reversed chained type alias before use",
             "src/cli/governance_migrate.rs",
-            "pub fn g(k: bool) {\n    let tbl = [std::fs::File::create];\n    let _ = match k { true => tbl[0], false => std::fs::File::create };\n}",
+            "type H = G;\ntype G = F;\npub fn g(p: &std::path::Path) { let _ = H::create(p); }\nuse std::fs::File as F;",
+        ),
+        (
+            "glob import use std::fs::*",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::*;\npub fn g(p: &std::path::Path) { let _ = write(p, b\"x\"); }",
+        ),
+        (
+            "UFCS OpenOptions::truncate",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\npub fn g(p: &std::path::Path) {\n    let mut o = OpenOptions::new();\n    let _ = OpenOptions::truncate(&mut o, true).write(true).open(p);\n}",
+        ),
+        (
+            "aliased OpenOptions::truncate via use + type",
+            "src/cli/governance_migrate.rs",
+            "type Opts = O;\npub fn g(p: &std::path::Path) {\n    let mut o = Opts::new();\n    let _ = Opts::truncate(&mut o, true).write(true).open(p);\n}\nuse std::fs::OpenOptions as O;",
+        ),
+        (
+            "OpenOptions .truncate(true,) with trailing comma",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\npub fn g(p: &std::path::Path) {\n    let _ = OpenOptions::new().write(true).truncate(true,).open(p);\n}",
+        ),
+        (
+            "OpenOptions .truncate((true)) parenthesized",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\npub fn g(p: &std::path::Path) {\n    let _ = OpenOptions::new().write(true).truncate((true)).open(p);\n}",
+        ),
+        (
+            "OpenOptions .truncate(CONST) via bool constant",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\nconst DO_TRUNCATE: bool = true;\npub fn g(p: &std::path::Path) {\n    let _ = OpenOptions::new().write(true).truncate(DO_TRUNCATE).open(p);\n}",
+        ),
+        (
+            "OpenOptions .truncate(flag) non-literal variable fail-closed",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\npub fn g(p: &std::path::Path, flag: bool) {\n    let _ = OpenOptions::new().write(true).truncate(flag).open(p);\n}",
+        ),
+        (
+            "File::options().truncate(flag) fail-closed",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::File;\npub fn g(p: &std::path::Path, flag: bool) {\n    let _ = File::options().write(true).truncate(flag).open(p);\n}",
+        ),
+        (
+            "OpenOptions custom_flags(libc::O_TRUNC)",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\nuse std::os::unix::fs::OpenOptionsExt;\npub fn g(p: &std::path::Path) {\n    let _ = OpenOptions::new().write(true).custom_flags(libc::O_TRUNC).open(p);\n}",
+        ),
+        (
+            "raw identifier std::fs::r#write",
+            "src/cli/governance_migrate.rs",
+            "pub fn g(p: &std::path::Path) { let _ = std::fs::r#write(p, b\"x\"); }",
+        ),
+        (
+            "raw identifier File::r#create",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::File;\npub fn g(p: &std::path::Path) { let _ = File::r#create(p); }",
+        ),
+        (
+            "raw identifier .r#truncate(true)",
+            "src/cli/governance_migrate.rs",
+            "use std::fs::OpenOptions;\npub fn g(p: &std::path::Path) {\n    let _ = OpenOptions::new().write(true).r#truncate(true).open(p);\n}",
+        ),
+        (
+            "const/static/slice/array/match container form",
+            "src/cli/governance_migrate.rs",
+            "const FNS: &[fn(&std::path::Path) -> std::io::Result<std::fs::File>] = &[std::fs::File::create];\nstatic TBL: [fn(&std::path::Path) -> std::io::Result<std::fs::File>; 1] = [std::fs::File::create];\npub fn g(k: bool) {\n    let _ = match k { true => FNS[0], false => TBL[0] };\n}",
+        ),
+        (
+            "trailing production code on closing brace line of #[test] fn",
+            "src/cli/governance_migrate.rs",
+            "#[test]\nfn unit_test_fn() { let _ = std::fs::write(\"x\", b\"test-only\"); } pub fn prod(p: &std::path::Path) { let _ = std::fs::write(p, b\"prod-leak\"); }",
         ),
         (
             "site in another directory outside src/cli/",
@@ -796,15 +910,21 @@ fn ratchet_catches_every_truncating_write_spelling_and_container_10257() {
         ),
     ];
 
+    let mut missed = Vec::new();
     for &(label, path, body) in mutants {
         let sources = vec![(path.to_string(), body.to_string())];
-        let err = check_sources(&sources, empty_allowlist)
-            .expect_err(&format!("mutant `{label}` must fail the ratchet"));
-        assert!(
-            err.iter().any(|msg| msg.starts_with(path)),
-            "mutant `{label}` must name `{path}`, got {err:?}"
-        );
+        match check_sources(&sources, empty_allowlist) {
+            Ok(()) => missed.push(label),
+            Err(err) => assert!(
+                err.iter().any(|msg| msg.starts_with(path)),
+                "mutant `{label}` must name `{path}`, got {err:?}"
+            ),
+        }
     }
+    assert!(
+        missed.is_empty(),
+        "mutants bypassed A11 ratchet: {missed:?}"
+    );
 
     // Non-truncating controls + #[test] / #[cfg(test)] items must report 0 sites,
     // while a production write directly after a #[test] fn must still be caught.
