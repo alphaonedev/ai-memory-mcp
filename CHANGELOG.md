@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tests (#10286 — process-start census: pinned sites, a reproducible Python scanner and its parity tests; tests and CI tooling only, no production change)
+
+- Census sites are pinned and indirection is refused (#10286, #10289). A site pin hashes its whole statement, and the census reads Cargo dependency renames and refuses macro and environment-variable indirection that could hide a process start.
+- `scripts/ci/census_rows_10286.py` reproduces the census rows from a Python scanner, and `--check` fails when the committed rows drift (#10290, #10176).
+- Every `include!` and `#[path]` site of a walked file is a census site and is followed (#10300). That holds for an aliased `include!` too (#10326).
+- The census reads every cargo config file, folds crate and environment names as ASCII only on both scanners, and refuses the forms that can hide a process start (#10301).
+- `--write` keeps each committed reason and never adds a row, and an extern row reason is checked against the source (#10311).
+- Every census path is opened by a walk from the root file descriptor, so a linked or swapped parent directory is refused (#10345).
+- The kind M pins bind every macro-form site on both scanners, so a macro-form swap that keeps the count no longer passes (#10313).
+
 ### Security (#8574, umbrella #8493 — header-trust opt-in is bootstrap-only on credential routes)
 
 - `AI_MEMORY_ADMIN_HEADER_TRUST=1` no longer admits a claimed admin on pubkey bind, bind challenge, api-key mint and api-key revoke once any per-agent api key is enrolled, in every identity mode (403 plus a deny row, reason `header_trust_refused_registry_enrolled`); it remains the bootstrap while the registry is empty (bootstrap, or after every key is revoked), confirmed by an authoritative store read; a store error refuses, with deny reason `header_trust_refused_registry_unreadable`.
