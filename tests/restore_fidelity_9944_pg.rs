@@ -761,13 +761,22 @@ fn assert_corpus_is_rich(s: &StoreSnapshot) {
 async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     let as_of = chrono::Utc::now();
     let mut cursor = None;
-    let (mut memories, mut links) = (Vec::new(), Vec::new());
+    let (mut memories, mut links, mut atoms) = (Vec::new(), Vec::new(), Vec::new());
+    let admin = CallerContext::for_admin(CORPUS_AGENT);
     for _ in 0..EXPORT_PAGE_CAP {
         let page = src
             .export_memories_page(cursor.as_ref(), EXPORT_PAGE_LIMIT, as_of, None)
             .await
             .expect("export page");
         assert_eq!(page.undecryptable, 0, "the corpus has no undecryptable row");
+        // #10034 — the page's atomisation columns, read exactly as the admin
+        // export handler reads them for the rows it carries.
+        let carried: Vec<String> = page.memories.iter().map(|m| m.id.clone()).collect();
+        atoms.extend(
+            src.read_atom_columns(&admin, &carried)
+                .await
+                .expect("read the page's atom columns"),
+        );
         let survivors: HashSet<String> = page.memories.iter().map(|m| m.id.clone()).collect();
         let page_links = src
             .export_links_page(&page.scope, &survivors)
@@ -788,6 +797,10 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     for mem in &memories {
         dst.store(&ctx, mem).await.expect("import row");
     }
+    // #10034 — after the live inserts, in one call, as the admin import does.
+    dst.apply_atom_columns(&admin, &atoms)
+        .await
+        .expect("apply the atom columns");
     for link in &links {
         dst.link(&ctx, link).await.expect("import link");
     }
