@@ -374,7 +374,17 @@ pub fn import_full_envelope(
     // acquires the reservation before any trust read or returns retriable busy
     // without applying any rows.
     let tx = begin_atomic_import(conn)?;
+    // #10031 — the `memory_atom_columns[]` sidecar is checked against the
+    // bundle before any write, and the rows it names that the destination
+    // already holds are noted so the apply touches only the rows THIS
+    // import writes.
+    let atom_present = check_atom_columns(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
+    // #10031 — after every live insert, inside the same transaction: any
+    // refusal here rolls the whole import back.
+    crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
+        !atom_present.contains(id)
+    })?;
 
     // ── FAIL-CLOSED spine gate ──
     // Re-verify the STAGED audit spine with the substrate's own authoritative
@@ -444,6 +454,19 @@ pub fn import_full_envelope(
         .context("portability import: transaction commit failed")?;
     report.committed = true;
     Ok(report)
+}
+
+/// #10031 — refuse a sidecar entry whose id is not a row of the bundle's
+/// `memories[]` (vote A-3), and return the sidecar ids the destination
+/// already holds (read inside the import transaction, before the inserts).
+fn check_atom_columns(
+    conn: &Connection,
+    env: &ExportEnvelope,
+) -> Result<std::collections::HashSet<String>> {
+    let bundle_ids: std::collections::HashSet<&str> =
+        env.memories.iter().map(|m| m.id.as_str()).collect();
+    crate::portability::atom_columns::check_bundle(&env.memory_atom_columns, &bundle_ids)?;
+    crate::portability::atom_columns::present_ids(conn, &env.memory_atom_columns)
 }
 
 fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {

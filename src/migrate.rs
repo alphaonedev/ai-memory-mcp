@@ -442,6 +442,35 @@ async fn run(
         ));
     }
 
+    // Phase 2b — the restore-only atomisation columns (#10031 / #10034).
+    // `Memory` does not carry `atomised_into` / `atom_of` /
+    // `mentioned_entity_id` / `kind_provenance`, so `store()` above landed
+    // every row with them NULL. Read them for the rows that landed and apply
+    // them on the destination in ONE destination transaction, after every
+    // row (an `atom_of` parent is a row). A refusal is a recorded error, so
+    // the migrate never reports success with the columns dropped.
+    //
+    // decision: a second trait read (`read_atom_columns`) over carrying the
+    // columns on the `list()` page, because `list()` returns `Memory`, and
+    // widening `Memory` is the option the 3-agent vote (71472661) rejected.
+    if let Some(to) = to
+        && !migrated_ids.is_empty()
+    {
+        match from.read_atom_columns(&ctx, &migrated_ids).await {
+            Ok(entries) if entries.is_empty() => {}
+            Ok(entries) => {
+                if let Err(e) = to.apply_atom_columns(&ctx, &entries).await {
+                    report
+                        .errors
+                        .push(format!("atomisation columns not applied: {e}"));
+                }
+            }
+            Err(e) => report
+                .errors
+                .push(format!("atomisation columns not read: {e}")),
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────
     // Phase 3 — embedding VECTORS (#3060 F4).
     //
@@ -1236,6 +1265,22 @@ mod tests {
 
     #[async_trait::async_trait]
     impl MemoryStore for FailingListStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<usize> {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+
         fn capabilities(&self) -> crate::store::Capabilities {
             self.inner.capabilities()
         }

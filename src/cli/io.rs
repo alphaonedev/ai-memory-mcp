@@ -291,20 +291,31 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
     // reads only `data["memories"]` / `data["links"]`, and there is no
     // `spec_version`, so the strict v2 envelope parse is never reached.
     // Pinned by `tests/export_import_false_success_2490.rs`.
-    writeln!(
-        out.stdout,
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "memories": memories, "links": links, "count": memories.len(),
-            // #8444 r2 sec LOW-2: content-free A2A task rows (additive key).
-            "a2a_tasks": crate::storage::a2a_tasks::a2a_task_export(&conn)?,
-            (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
-            (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
-            (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
-            (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
-            (field_names::WITHHELD): ledger.in_band_marker(),
-        }))?
-    )?;
+    let mut bundle = serde_json::json!({
+        "memories": memories, "links": links, "count": memories.len(),
+        // #8444 r2 sec LOW-2: content-free A2A task rows (additive key).
+        "a2a_tasks": crate::storage::a2a_tasks::a2a_task_export(&conn)?,
+        (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
+        (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
+        (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
+        (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
+        (field_names::WITHHELD): ledger.in_band_marker(),
+    });
+    // #10029 — the atomisation columns of the screened rows, as an additive
+    // key present only when at least one row carries one (vote A-2), so a
+    // bundle without such a row is byte-identical to the pre-#10029 shape. A
+    // binary older than this key ignores it: the named lossy boundary.
+    let carried_ids: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+    let atom_columns = crate::portability::atom_columns::read(&conn, &carried_ids)?;
+    if !atom_columns.is_empty()
+        && let Some(obj) = bundle.as_object_mut()
+    {
+        obj.insert(
+            crate::portability::atom_columns::SIDECAR_KEY.to_string(),
+            serde_json::to_value(&atom_columns)?,
+        );
+    }
+    writeln!(out.stdout, "{}", serde_json::to_string_pretty(&bundle)?)?;
     // Prominent WARN to STDERR only, so the stdout JSON stays pipeline-valid.
     writeln!(out.stderr, "{}", export_scope::export_scope_warn())?;
     let exported = memories.len();
@@ -545,11 +556,27 @@ pub(crate) fn import_from_str(
                 .collect()
         })
         .unwrap_or_default();
+    // #10029 — the atomisation sidecar, checked against the bundle BEFORE the
+    // destination is opened: an entry naming a row the bundle does not carry
+    // refuses the whole import with nothing written (vote A-3).
+    let atom_columns: Vec<crate::portability::dto::AtomColumnsDto> = match data
+        .get(crate::portability::atom_columns::SIDECAR_KEY)
+    {
+        Some(v) => serde_json::from_value(v.clone())?,
+        None => Vec::new(),
+    };
+    crate::portability::atom_columns::check_bundle(&atom_columns, &bundle_memory_ids)?;
 
     let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
     let conflict_mode: ConflictMode = args.on_conflict.into();
 
     let conn = db::open(db_path)?;
+    // #10029 — rows, links and the sidecar apply in ONE BEGIN IMMEDIATE
+    // transaction (the #5084 precedent below), so a sidecar refusal after
+    // the live inserts rolls every row back. `atom_written` names the rows
+    // THIS import wrote; only those take a sidecar entry.
+    let write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
+    let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut imported = 0usize;
     let mut restamped = 0usize;
     let mut pubkey_bindings_stripped = 0usize;
@@ -737,7 +764,8 @@ pub(crate) fn import_from_str(
         // the metadata-shape validation below still refuses it (#2264). ONE
         // predicate, shared with the v2 importer and receive.
         crate::identity::owner_stamp::ensure_stamped(&mut mem.metadata, &caller_id);
-        // #3464 — this CLI import is a non-transactional per-row apply. Resolve
+        // #3464 — this CLI import is a per-row apply (each row under its own
+        // savepoint inside the #10029 import transaction). Resolve
         // the authoritative historical key only after stripping transported
         // trust fields and immediately before verification; never freeze a key
         // that a later rotation makes invalid for this signed timestamp.
@@ -795,8 +823,15 @@ pub(crate) fn import_from_str(
         // of the legacy silent merge. A Version "no free suffix" error
         // or an Error-mode collision is reported per-row and the loop
         // continues; the whole import is never aborted on one row.
-        match db::insert_with_conflict(&conn, &mem, conflict_mode) {
-            Ok(_) => imported += 1,
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            db::insert_with_conflict(&conn, &mem, conflict_mode)
+        }) {
+            Ok(id) => {
+                if id == mem.id {
+                    atom_written.insert(id);
+                }
+                imported += 1;
+            }
             Err(e) => {
                 errors.push(format!("{}: {}", mem.id, e));
                 refused += 1;
@@ -883,12 +918,14 @@ pub(crate) fn import_from_str(
             }
             continue;
         }
-        match db::create_link(
-            &conn,
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        ) {
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            db::create_link(
+                &conn,
+                &link.source_id,
+                &link.target_id,
+                link.relation.as_str(),
+            )
+        }) {
             Ok(()) => links_imported += 1,
             Err(e) => {
                 errors.push(format!(
@@ -899,6 +936,12 @@ pub(crate) fn import_from_str(
             }
         }
     }
+    // #10029 — after every live insert and link, inside the same
+    // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
+    crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| {
+        atom_written.contains(id)
+    })?;
+    write_txn.commit()?;
     if json_out {
         writeln!(
             out.stdout,

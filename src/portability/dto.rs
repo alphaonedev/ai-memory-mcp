@@ -491,6 +491,44 @@ impl From<ArchivedMemoryDto> for ArchivedMemoryRow {
     }
 }
 
+// ── memory_atom_columns (#10029, #10031, #10034) ───────────────────────────
+
+/// `memory_atom_columns[]` DTO: the four restore-only atomisation columns of a
+/// LIVE `memories` row, keyed by the row id (issues #10029, #10031, #10034).
+///
+/// `Memory` does not carry these columns, so before this sidecar every export
+/// then import path dropped them. The field names, types and skip-when-none
+/// attributes are the ones [`ArchivedMemoryDto`] already uses for the same
+/// columns of an archived row. An exporter emits an entry only for a row it
+/// carries in `memories[]` and only when at least one column is set; an
+/// importer applies the entries after the live rows, in the same
+/// transaction, and refuses the whole import on an entry whose id (or whose
+/// `atom_of` target) is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomColumnsDto {
+    /// The live `memories.id` the columns belong to.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atomised_into: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atom_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentioned_entity_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_provenance: Option<String>,
+}
+
+impl AtomColumnsDto {
+    /// True when none of the four columns is set: such a row gets no entry.
+    #[must_use]
+    pub fn is_all_null(&self) -> bool {
+        self.atomised_into.is_none()
+            && self.atom_of.is_none()
+            && self.mentioned_entity_id.is_none()
+            && self.kind_provenance.is_none()
+    }
+}
+
 // ── namespace_meta (#2571, spec §6.1) ──────────────────────────────────────
 
 /// `namespace_meta[]` DTO — a namespace's governance binding (issue #2571,
@@ -867,6 +905,69 @@ mod tests {
                  landing the new Memory field."
             );
         }
+    }
+
+    /// #10029 / #10031 / #10034 (vote A-1) — pins the sidecar's wire field
+    /// set to EXACTLY the id plus the four atom columns, under the same names
+    /// [`ArchivedMemoryDto`] uses, and pins that an unset column is omitted.
+    #[test]
+    fn atom_columns_dto_field_set_is_pinned_10031() {
+        const ATOM_COLUMN_FIELD_NAMES: &[&str] = &[
+            "atom_of",
+            "atomised_into",
+            "id",
+            "kind_provenance",
+            "mentioned_entity_id",
+        ];
+        let full = AtomColumnsDto {
+            id: "m1".into(),
+            atomised_into: Some(3),
+            atom_of: Some("p1".into()),
+            mentioned_entity_id: Some("e1".into()),
+            kind_provenance: Some("declared".into()),
+        };
+        let value = serde_json::to_value(&full).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("AtomColumnsDto serializes as a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ATOM_COLUMN_FIELD_NAMES);
+        let archived = serde_json::to_value(ArchivedMemoryDto {
+            memory: Memory::default(),
+            archived_at: String::new(),
+            archive_reason: String::new(),
+            original_tier: None,
+            original_expires_at: None,
+            embedding: None,
+            embedding_dim: None,
+            embedding_space: None,
+            atomised_into: Some(3),
+            atom_of: Some("p1".into()),
+            mentioned_entity_id: Some("e1".into()),
+            kind_provenance: Some("declared".into()),
+        })
+        .unwrap();
+        for name in ATOM_COLUMN_FIELD_NAMES.iter().filter(|n| **n != "id") {
+            assert_eq!(
+                archived.get(*name),
+                value.get(*name),
+                "AtomColumnsDto.{name} must match ArchivedMemoryDto.{name} on the wire"
+            );
+        }
+        let only_id = AtomColumnsDto {
+            id: "m2".into(),
+            atomised_into: None,
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        };
+        assert!(only_id.is_all_null());
+        assert_eq!(serde_json::to_string(&only_id).unwrap(), r#"{"id":"m2"}"#);
+        let back: AtomColumnsDto = serde_json::from_value(value).unwrap();
+        assert_eq!(back, full);
     }
 
     #[test]
