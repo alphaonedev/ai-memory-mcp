@@ -11,8 +11,9 @@
 //! loop; #10009 was that nothing turned red when the loop called the purge-all
 //! primitive directly. The behaviour cells (`tests/archive_purge_unset_bound_9945.rs`)
 //! pin the two loop ticks; this ratchet pins every OTHER site in the tree, so a
-//! new caller anywhere (a second loop, a handler, a CLI verb, an example) fails
-//! here before it can run.
+//! new caller of that name anywhere (a second loop, a handler, a CLI verb, an
+//! example) fails here before it can run. The same statement under any other
+//! name is caught by the statement ratchet below (#10380).
 //!
 //! # The rule
 //!
@@ -448,8 +449,399 @@ const ITEM_KEYWORDS: &[&[u8]] = &[b"fn", b"const", b"static"];
 const NO_SYMBOL: &str = "-";
 
 /// Every permitted archive purge statement: (path, enclosing item, exact
-/// count, reason). Written out by hand from the tree at the #10380 head.
-const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[];
+/// count, reason). Written out by hand from the tree at the #10380 head. The
+/// count is the number of statements the scan finds under that key; one
+/// source line can hold two.
+const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
+    // --- The two permitted archive purges: the explicit operator order. ---
+    (
+        "src/storage/mod.rs",
+        "purge_archive_matching",
+        1,
+        "SQLite purge primitive; the all-rows predicate comes only from ArchivePurgeBound::AllRows (#9945)",
+    ),
+    (
+        "src/store/postgres/archive_purge_9945.rs",
+        "archive_purge_bounded",
+        1,
+        "PostgreSQL purge; the unpredicated arm is ArchivePurgeBound::AllRows, the explicit admin purge (#9945)",
+    ),
+    // --- Prose: a doc comment, a comment or a document, never executed. ---
+    (
+        "src/store/postgres/archive_purge_9945.rs",
+        NO_SYMBOL,
+        1,
+        "module doc describing the #9945 defect",
+    ),
+    (
+        "tests/archive_purge_unset_bound_9945.rs",
+        NO_SYMBOL,
+        1,
+        "module doc describing the #9945 defect",
+    ),
+    (
+        "docs/kg-backend-fallback.md",
+        NO_SYMBOL,
+        1,
+        "prose naming DROP SCHEMA as an orphan cause",
+    ),
+    (
+        "docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv",
+        NO_SYMBOL,
+        1,
+        "issue title text (#1785)",
+    ),
+    (
+        "docs/superpowers/handoff/2026-09-03-codex-conductor-handoff.md",
+        NO_SYMBOL,
+        1,
+        "prose on per-run scratch test databases",
+    ),
+    (
+        "docs/v0.7.0/test-campaign-2026-05-18-dogfood/a2a-non-corpus-round1.md",
+        NO_SYMBOL,
+        1,
+        "campaign notes on a scratch test database",
+    ),
+    (
+        "tests/common/pg_isolate.rs",
+        "RETRY_PAUSE",
+        1,
+        "doc comment on scratch database drop retries",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        NO_SYMBOL,
+        1,
+        "module doc on the per-test schema cleanup",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "my_test",
+        1,
+        "doc comment on the per-test schema cleanup",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "schema_name",
+        1,
+        "doc comment on the per-test schema cleanup",
+    ),
+    (
+        "tests/kg_age_orphan_graph_3883.rs",
+        "heal_the_graph",
+        1,
+        "comment on the AGE graph schema",
+    ),
+    (
+        "tests/pg_age_schema_placement_3055.rs",
+        "drop_extension_age_cascade_spares_public_app_data_3055",
+        1,
+        "comment on the ag_catalog data-loss vector",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "SCRATCH_PREFIX",
+        1,
+        "doc comment on the scratch database sweep",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "ladder_effect_derivation_is_not_vacuous",
+        1,
+        "doc comment on scratch database URLs",
+    ),
+    // --- CI and ops: scratch databases, or an operator reinit behind a confirmation. ---
+    (
+        ".github/workflows/cert-postgres-age.yml",
+        NO_SYMBOL,
+        3,
+        "two comments and the drop of the job's own scratch federation database",
+    ),
+    (
+        ".github/workflows/ci.yml",
+        NO_SYMBOL,
+        3,
+        "two comments and the drop of the job's own scratch federation database",
+    ),
+    (
+        ".github/workflows/postgres-ignored.yml",
+        NO_SYMBOL,
+        1,
+        "drop of the job's own scratch federation database",
+    ),
+    (
+        "infra/lan-parity-test/run-parity-tests.sh",
+        NO_SYMBOL,
+        7,
+        "parity harness: comments and drops of its own probe databases",
+    ),
+    (
+        "scripts/postgres-droplet-reinit.sh",
+        NO_SYMBOL,
+        6,
+        "operator reinit script; the drop needs interactive confirmation or --yes (#1785)",
+    ),
+    (
+        "scripts/ci/impact/build_index.py",
+        NO_SYMBOL,
+        1,
+        "rebuilds the tables of its own impact index database, never a memory store",
+    ),
+    (
+        "scripts/test/pg_isolated_binary.py",
+        NO_SYMBOL,
+        3,
+        "CI per-binary isolation: drops the scratch databases it minted",
+    ),
+    (
+        "scripts/ci/tests/test_pg_isolated_binary.py",
+        NO_SYMBOL,
+        16,
+        "tests of the isolation wrapper: recorded SQL assertions and fixture drops",
+    ),
+    (
+        "scripts/ci/tests/test_check_pg_isolate_invariants.py",
+        NO_SYMBOL,
+        1,
+        "fixture string fed to the invariant checker",
+    ),
+    // --- Tests: drops of a scratch database, schema or table the test made. ---
+    (
+        "src/cli/doctor.rs",
+        "storage_section_is_critical_when_a_core_relation_was_lost",
+        1,
+        "test drops a relation in its own temp database to prove doctor flags it",
+    ),
+    (
+        "src/store/postgres.rs",
+        "live_schema_stamp_zero_corroboration_probe_is_valid_sql_2564",
+        1,
+        "test drops its own scratch schema",
+    ),
+    (
+        "src/store/postgres/bootstrap_ddl.rs",
+        "a_schema_scoped_connect_creates_its_own_relations_3520",
+        1,
+        "test drops its own scratch schema",
+    ),
+    (
+        "src/store/postgres/pgvector_preflight_tests_3264.rs",
+        "database_name_is_escaped_before_it_reaches_an_operator",
+        1,
+        "hostile string fixture for an escaping test, never executed",
+    ),
+    (
+        "src/store/postgres/tx_retry.rs",
+        "drop_scratch",
+        1,
+        "cfg(test) cleanup of per-run uuid scratch tables",
+    ),
+    (
+        "src/store/postgres_inbox_tests.rs",
+        "create",
+        1,
+        "test fixture: replaces its own scratch database",
+    ),
+    (
+        "src/store/postgres_inbox_tests.rs",
+        "destroy",
+        1,
+        "test fixture: drops its own scratch database",
+    ),
+    (
+        "tests/common/pg_barrier.rs",
+        "drop_scratch_blocking",
+        1,
+        "test helper: drops its own scratch database",
+    ),
+    (
+        "tests/common/pg_barrier.rs",
+        "sweep_stale_scratch_dbs",
+        1,
+        "test helper: sweeps stale scratch databases by prefix",
+    ),
+    (
+        "tests/common/pg_isolate.rs",
+        "drop_database_blocking",
+        1,
+        "test helper: drops its own scratch database",
+    ),
+    (
+        "tests/common/pg_isolate.rs",
+        "sweep_run_stale",
+        1,
+        "test helper: sweeps stale scratch databases by run prefix",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "drop",
+        3,
+        "per-test schema cleanup guard: a comment, the drop and its error text",
+    ),
+    (
+        "tests/doctor_over_depth_4715.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch database",
+    ),
+    (
+        "tests/embedding_dim_migration.rs",
+        "reset_schema",
+        1,
+        "test resets its own scratch schema",
+    ),
+    (
+        "tests/erasure_cold_tier_2064.rs",
+        "row_probe_error_skips_bundle_instead_of_classifying_it_as_rowless",
+        1,
+        "test drops the table in its own temp database to force a probe error",
+    ),
+    (
+        "tests/identity_lineage_succession.rs",
+        "v97_cutover_scenario",
+        1,
+        "test drops its own scratch schema",
+    ),
+    (
+        "tests/issue_1213_atttypmod_age_schema_scope.rs",
+        "cleanup",
+        3,
+        "test cleanup of its own scratch schemas and tables",
+    ),
+    (
+        "tests/kg_age_fallback.rs",
+        "restore_age_extension",
+        1,
+        "test drops the AGE graph schema it orphaned",
+    ),
+    (
+        "tests/kg_age_orphan_graph_3883.rs",
+        "then",
+        1,
+        "test drops the AGE graph schema it orphaned",
+    ),
+    (
+        "tests/lineage_schema_masks_loss_3172.rs",
+        "postgres_connect_refuses_when_agent_lineage_regressed",
+        3,
+        "test empties a lineage table and drops its own scratch schema",
+    ),
+    (
+        "tests/migration_core_relation_empty_corpus_3113.rs",
+        "enforced_posture_never_bricks_an_empty_corpus",
+        2,
+        "test drops core relations in its own temp database",
+    ),
+    (
+        "tests/migration_core_relation_integrity_3113.rs",
+        "populated_db_missing",
+        1,
+        "test drops a core relation in its own temp database",
+    ),
+    (
+        "tests/migration_guard_trigger_rebuild_8341.rs",
+        "scanner_flags_every_guard_breaking_form_8341",
+        2,
+        "migration-scanner fixture strings, never executed",
+    ),
+    (
+        "tests/pg_age_schema_placement_3055.rs",
+        "after_connect_demotes_ag_catalog_so_creates_land_in_public_3055",
+        4,
+        "test drops its own probe tables",
+    ),
+    (
+        "tests/pg_age_schema_placement_3055.rs",
+        "creates_land_in_public_not_user_schema_3055",
+        3,
+        "test drops its own probe tables and role schema",
+    ),
+    (
+        "tests/pg_age_schema_placement_3055.rs",
+        "relocation_guard_moves_and_is_idempotent_3055",
+        4,
+        "test drops its own probe tables",
+    ),
+    (
+        "tests/pg_blocking_ddl_boot_brick_2614.rs",
+        "a_blocking_ddl_arm_refuses_bounded_under_contention_then_recovers_2614",
+        2,
+        "test drops its own scratch database",
+    ),
+    (
+        "tests/pg_bootstrap_lock_no_snapshot_pin_3519.rs",
+        "concurrent_boots_on_a_fresh_database_do_not_deadlock_the_ladder_3519",
+        2,
+        "test drops its own scratch database",
+    ),
+    (
+        "tests/pg_cold_connect_barrier_4336.rs",
+        "stale_scratch_database_is_swept_and_lookalikes_are_kept_4489",
+        1,
+        "test drops its own scratch database",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "create",
+        1,
+        "test fixture: replaces its own scratch database",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "destroy",
+        1,
+        "test fixture: drops its own scratch database",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "reap_stale_scratch_dbs",
+        1,
+        "test helper: sweeps stale scratch databases by prefix",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "rewind_to_version",
+        2,
+        "test rewinds its own scratch database: the drop and its error text",
+    ),
+    (
+        "tests/postgres_memory_kind_backfill.rs",
+        "migrate_v36_restores_memory_kind_column_and_backfills_legacy_rows",
+        1,
+        "test resets its own scratch schema",
+    ),
+    (
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "create",
+        1,
+        "test fixture: replaces its own scratch database",
+    ),
+    (
+        "tests/postgres_schema_downgrade_guard_2445.rs",
+        "destroy",
+        1,
+        "test fixture: drops its own scratch database",
+    ),
+    (
+        "tests/postgres_schema_version_poison_guard_2555.rs",
+        "create",
+        1,
+        "test fixture: replaces its own scratch database",
+    ),
+    (
+        "tests/postgres_schema_version_poison_guard_2555.rs",
+        "destroy",
+        1,
+        "test fixture: drops its own scratch database",
+    ),
+    (
+        "tests/quarantine_operator_surface_2402.rs",
+        "postgres_operator_quarantine_surface_parity_2402",
+        1,
+        "test drops its own scratch database",
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PurgeKind {
