@@ -11378,3 +11378,43 @@ fn deep_cfg_attr_nesting_is_bounded_and_undecided_10352() {
         ]
     );
 }
+
+/// #10352: an attribute that holds attributes, 100,000 deep, is read once,
+/// in linear time: no `path` key in it, so the default file is read and its
+/// lock is seen.
+#[test]
+fn nested_attribute_inside_attribute_is_read_once_10352() {
+    const DEEP: usize = 100_000;
+    const CEILING_SECS: u64 = 20;
+    let (b, px) = ("src/b.rs", "src/b/px.rs");
+    let table = format!("{b}{FORM_ROW}");
+    let tables = Tables {
+        statics: &table,
+        exceptions: &[],
+        includes: &[],
+    };
+    let b_text = format!(
+        "{}x{}\nmod px;\nstatic FORM: px::Bus = X;\n",
+        "#[a(".repeat(DEEP),
+        ")]".repeat(DEEP)
+    );
+    let files = vec![
+        (b.to_string(), b_text),
+        (px.to_string(), PX_DEFAULT_10352.to_string()),
+    ];
+    let start = std::time::Instant::now();
+    let (got, _) = token_census_with(&files, &tables);
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(CEILING_SECS),
+        "{took:?}"
+    );
+    assert_eq!(
+        got,
+        vec![StaticFinding::LockNotLabelled {
+            file: b.into(),
+            name: "FORM".into(),
+            line: 3,
+        }]
+    );
+}
