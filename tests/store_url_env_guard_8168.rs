@@ -10779,3 +10779,119 @@ fn settle_drops_glob_answers_memoised_before_10324() {
     assert_eq!(graph.glob_supplies(a, "Plain"), Supply::Glob);
     assert_eq!(graph.glob_supplies(c, "Plain"), Supply::No);
 }
+
+/// #10347: a pin that no live digest can hold, so a row the census takes
+/// is always an `ExceptionDigest` and never silence.
+const NO_PIN_10347: &str = "type=00000000";
+
+/// #10347: `src/c.rs`, the module `src/a.rs` reads through a glob: every
+/// `Gate` written in `src/a.rs` is `Glob("Gate")`, a reason the pin does not
+/// read.
+const GATE_10347: &str = "pub struct Gate(u8);\n";
+
+/// #10347: one holder of `Gate` per kind of node the digest walks (struct
+/// field, tuple field, enum variant, union field, type alias), and two hops
+/// deep through a struct and through an alias: `(id, src/a.rs text)`. The
+/// unread `Gate` is in the reached node's own atoms, never in the static's.
+const HOLDERS_10347: [(&str, &str); 7] = [
+    (
+        "struct-field",
+        "use crate::c::*;\npub struct Bus {\n    g: Gate,\n}\n",
+    ),
+    ("tuple-field", "use crate::c::*;\npub struct Bus(Gate);\n"),
+    (
+        "enum-variant",
+        "use crate::c::*;\npub enum Bus {\n    A(Gate),\n}\n",
+    ),
+    (
+        "union-field",
+        "use crate::c::*;\npub union Bus {\n    g: Gate,\n}\n",
+    ),
+    ("type-alias", "use crate::c::*;\npub type Bus = Gate;\n"),
+    (
+        "two-hops-through-a-struct",
+        "use crate::c::*;\npub struct Bus {\n    i: Inner,\n}\npub struct Inner {\n    g: Gate,\n}\n",
+    ),
+    (
+        "two-hops-through-an-alias",
+        "use crate::c::*;\npub type Bus = Inner;\npub struct Inner {\n    g: Gate,\n}\n",
+    ),
+];
+
+/// #10347: the expected census of one `src/b.rs` form over every holder:
+/// `(id, src/b.rs text, the row's why, findings)`.
+type DigestWalkForm10347 = (&'static str, String, &'static str, Vec<StaticFinding>);
+
+/// #10347: the exception digest walks the atoms of every node it reaches,
+/// not only the static's own: a name the pin does not read inside any
+/// reached definition, of any node kind and at any depth, keeps the row
+/// from being taken. Outside a macro the static is `Unresolvable` for its
+/// live reason (the glob, or a smaller reason that hides it) and the row is
+/// `ExceptionStale`; in a macro body it is `MacroBodyUnread` for the glob.
+/// Deleting the per-node atom walk, or skipping one kind of node, takes the
+/// row and reports an `ExceptionDigest` instead. Every expected value is
+/// written out.
+#[test]
+fn exception_digest_walks_every_reached_node_10347() {
+    let (a, b, c) = ("src/a.rs", "src/b.rs", "src/c.rs");
+    let glob = || Why::Glob("Gate".into());
+    let stale = || StaticFinding::ExceptionStale {
+        file: b.into(),
+        name: "FORM".into(),
+    };
+    let forms: [DigestWalkForm10347; 3] = [
+        (
+            "direct",
+            "static FORM: crate::a::Bus = X;\n".to_string(),
+            r#"Glob("Gate")"#,
+            vec![r3_unres(b, 1, glob()), stale()],
+        ),
+        (
+            "behind-a-smaller-why",
+            "static FORM: (Box<dyn Fn() + Sync>, crate::a::Bus) = X;\n".to_string(),
+            "TraitObject",
+            vec![r3_unres(b, 1, Why::TraitObject), stale()],
+        ),
+        (
+            "macro-body",
+            macro_static_10350("", ": crate::a::Bus"),
+            MACRO_BODY_WHY,
+            vec![
+                StaticFinding::MacroBodyUnread {
+                    file: b.into(),
+                    name: "FORM".into(),
+                    line: 3,
+                    why: glob(),
+                },
+                stale(),
+            ],
+        ),
+    ];
+    let table = format!("{b}{FORM_ROW}");
+    let mut miss = Vec::new();
+    for (holder, a_text) in HOLDERS_10347 {
+        for (form, b_text, why, want) in &forms {
+            let files = vec![
+                (a.to_string(), a_text.to_string()),
+                (b.to_string(), b_text.clone()),
+                (c.to_string(), GATE_10347.to_string()),
+            ];
+            let exceptions = vec![(b, "FORM", NO_PIN_10347, *why, FORM_WHY)];
+            let statics = if *form == "macro-body" {
+                ""
+            } else {
+                table.as_str()
+            };
+            let tables = Tables {
+                statics,
+                exceptions: &exceptions,
+                includes: &[],
+            };
+            let (got, _) = token_census_with(&files, &tables);
+            if &got != want {
+                miss.push(format!("{holder}/{form}: got {got:?}, want {want:?}"));
+            }
+        }
+    }
+    assert_eq!(miss, Vec::<String>::new());
+}
