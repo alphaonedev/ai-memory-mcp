@@ -1195,14 +1195,44 @@ fn ratchet_catches_every_truncating_write_spelling_and_container_10257() {
             "use std::fs as f1;\nuse self::f1 as f2;\npub fn g(p: &std::path::Path) { let _ = f2::write(p, b\"x\"); }",
         ),
         (
-            "parameterized type alias <MyFile>::create",
+            "module-qualified self::write for imported std::fs::write",
             "src/cli/governance_migrate.rs",
-            "type MyFile<T = ()> = std::fs::File;\npub fn g(p: &std::path::Path) { let _ = <MyFile>::create(p); }",
+            "use std::fs::write;\npub fn g(p: &std::path::Path) { let _ = self::write(p, b\"x\"); }",
         ),
         (
-            "parameterized type alias MyFile::<()>::create turbofish",
+            "module-qualified self::w1 and super::w1 for aliased write",
             "src/cli/governance_migrate.rs",
-            "type MyFile<T = ()> = std::fs::File;\npub fn g(p: &std::path::Path) { let _ = MyFile::<()>::create(p); }",
+            "use std::fs::write as w1;\nmod inner { pub fn g(p: &std::path::Path) { let _ = super::w1(p, b\"x\"); } }",
+        ),
+        (
+            "parameterized lifetime type alias <MyFile<'a>>::create",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<'a> = std::fs::File;\npub fn g<'a>(p: &'a std::path::Path) { let _ = <MyFile<'a>>::create(p); }",
+        ),
+        (
+            "parameterized const-generic type alias <MyFile<0>>::create and turbofish",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<const N: usize = 0> = std::fs::File;\npub fn g(p: &std::path::Path) { let _ = <MyFile<0>>::create(p); let _ = MyFile::<0>::create(p); }",
+        ),
+        (
+            "chained parameterized type alias type M2<'a> = MyFile<'a>",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<'a> = std::fs::File;\ntype M2<'a> = MyFile<'a>;\npub fn g<'a>(p: &'a std::path::Path) { let _ = M2::create(p); }",
+        ),
+        (
+            "parameterized File alias MyFile::<0>::options().truncate(flag)",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<const N: usize = 0> = std::fs::File;\npub fn g(p: &std::path::Path, flag: bool) { let _ = MyFile::<0>::options().write(true).truncate(flag).open(p); }",
+        ),
+        (
+            "parameterized File alias <MyFile<'a>>::options().truncate(flag)",
+            "src/cli/governance_migrate.rs",
+            "type MyFile<'a> = std::fs::File;\npub fn g<'a>(p: &'a std::path::Path, flag: bool) { let _ = <MyFile<'a>>::options().write(true).truncate(flag).open(p); }",
+        ),
+        (
+            "use-aliased libc::O_TRUNC as T and chained self::T as T2",
+            "src/cli/governance_migrate.rs",
+            "use libc::O_TRUNC as T1;\nuse self::T1 as T2;\nuse std::fs::OpenOptions;\nuse std::os::unix::fs::OpenOptionsExt;\npub fn g(p: &std::path::Path) { let _ = OpenOptions::new().write(true).custom_flags(self::T2).open(p); }",
         ),
         (
             "site in another directory outside src/cli/",
