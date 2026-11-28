@@ -33,7 +33,17 @@ const EXCLUDED_NON_PRODUCTION_DIRS: &[(&str, &str)] = &[
         "integration test binaries; seed/tamper sandbox fixtures, never shipped",
     ),
     ("benches", "criterion benchmark harnesses, never shipped"),
+    (
+        "benchmarks",
+        "offline reflection benchmark harnesses, never shipped",
+    ),
     ("examples", "standalone example binaries, never shipped"),
+    ("fuzz", "cargo-fuzz targets, never shipped"),
+    ("loadtest", "standalone load-generator crate, never shipped"),
+    (
+        "tools",
+        "internal offline developer and orchestration CLI crates, never shipped",
+    ),
     ("target", "cargo build output, generated, never tracked"),
     (".git", "git object store, not source"),
     (
@@ -311,6 +321,21 @@ fn tokenize(stripped: &str) -> Vec<(Tok, usize)> {
             i += 1;
             continue;
         }
+        if b == b'r'
+            && bytes.get(i + 1) == Some(&b'#')
+            && bytes
+                .get(i + 2)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_')
+        {
+            i += 2;
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            toks.push((Tok::Ident(stripped[start..i].to_string()), line));
+            continue;
+        }
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             i += 1;
@@ -348,11 +373,21 @@ fn tokenize(stripped: &str) -> Vec<(Tok, usize)> {
 struct Aliases {
     fs_mods: BTreeSet<String>,
     file_types: BTreeSet<String>,
+    open_options_types: BTreeSet<String>,
     write_fns: BTreeSet<String>,
 }
 
+impl Aliases {
+    fn total_len(&self) -> usize {
+        self.fs_mods.len()
+            + self.file_types.len()
+            + self.open_options_types.len()
+            + self.write_fns.len()
+    }
+}
+
 /// Recursively parse a `use` tree (after the `use` keyword up to `;`) to
-/// capture `fs`, `File`, and `fs::write` imports and aliases.
+/// capture `fs`, `File`, `OpenOptions`, `fs::write`, and `fs::*` glob imports.
 fn parse_use_tree(toks: &[(Tok, usize)], pos: &mut usize, prefix: &[String], out: &mut Aliases) {
     let mut segs: Vec<String> = prefix.to_vec();
     while *pos < toks.len() {
@@ -399,6 +434,18 @@ fn parse_use_tree(toks: &[(Tok, usize)], pos: &mut usize, prefix: &[String], out
                 record_use_leaf(&leaf, alias.as_deref(), out);
                 return;
             }
+            Tok::Other('*') => {
+                if segs
+                    .last()
+                    .is_some_and(|s| s == "fs" || out.fs_mods.contains(s))
+                {
+                    out.write_fns.insert("write".to_string());
+                    out.file_types.insert("File".to_string());
+                    out.open_options_types.insert("OpenOptions".to_string());
+                }
+                *pos += 1;
+                return;
+            }
             Tok::LBrace => {
                 *pos += 1;
                 while *pos < toks.len() && toks[*pos].0 != Tok::RBrace {
@@ -433,11 +480,14 @@ fn record_use_leaf(path: &[String], alias: Option<&str>, out: &mut Aliases) {
     if bound == "_" {
         return;
     }
+    let prev_is_fs = prev.is_some_and(|p| p == "fs" || out.fs_mods.contains(p));
     if last == "fs" {
         out.fs_mods.insert(bound.to_string());
-    } else if last == "File" && matches!(prev, Some("fs") | None) {
+    } else if last == "File" && (prev.is_none() || prev_is_fs) {
         out.file_types.insert(bound.to_string());
-    } else if last == "write" && prev == Some("fs") {
+    } else if last == "OpenOptions" && (prev.is_none() || prev_is_fs) {
+        out.open_options_types.insert(bound.to_string());
+    } else if last == "write" && prev_is_fs {
         out.write_fns.insert(bound.to_string());
     }
 }
@@ -446,57 +496,139 @@ fn collect_aliases(toks: &[(Tok, usize)]) -> Aliases {
     let mut out = Aliases::default();
     out.fs_mods.insert("fs".to_string());
     out.file_types.insert("File".to_string());
+    out.open_options_types.insert("OpenOptions".to_string());
 
-    let mut i = 0;
-    while i < toks.len() {
-        match &toks[i].0 {
-            Tok::Ident(kw) if kw == "use" => {
-                i += 1;
-                parse_use_tree(toks, &mut i, &[], &mut out);
-                while i < toks.len() && toks[i].0 != Tok::Semi {
+    // Fixed-point loop so `type` aliases declared before `use` statements and
+    // chained `type H = G; type G = F;` / `use f::*;` resolve regardless of order.
+    loop {
+        let before = out.total_len();
+        let mut i = 0;
+        while i < toks.len() {
+            match &toks[i].0 {
+                Tok::Ident(kw) if kw == "use" => {
                     i += 1;
+                    parse_use_tree(toks, &mut i, &[], &mut out);
+                    while i < toks.len() && toks[i].0 != Tok::Semi {
+                        i += 1;
+                    }
+                    if i < toks.len() {
+                        i += 1;
+                    }
                 }
-                if i < toks.len() {
-                    i += 1;
-                }
-            }
-            Tok::Ident(kw) if kw == "type" => {
-                // `type Alias = ...::File;`
-                if let Some((Tok::Ident(alias), _)) = toks.get(i + 1)
-                    && toks.get(i + 2).is_some_and(|(t, _)| *t == Tok::Eq)
-                {
-                    let mut j = i + 3;
-                    let mut last_ident: Option<&str> = None;
-                    while j < toks.len() && toks[j].0 != Tok::Semi {
-                        if let Tok::Ident(id) = &toks[j].0 {
-                            last_ident = Some(id.as_str());
+                Tok::Ident(kw) if kw == "type" => {
+                    // `type Alias = ...::File;` or `type Alias = ...::OpenOptions;`
+                    if let Some((Tok::Ident(alias), _)) = toks.get(i + 1)
+                        && toks.get(i + 2).is_some_and(|(t, _)| *t == Tok::Eq)
+                    {
+                        let mut j = i + 3;
+                        let mut last_ident: Option<&str> = None;
+                        while j < toks.len() && toks[j].0 != Tok::Semi {
+                            if let Tok::Ident(id) = &toks[j].0 {
+                                last_ident = Some(id.as_str());
+                            }
+                            j += 1;
                         }
-                        j += 1;
+                        if let Some(id) = last_ident {
+                            if out.file_types.contains(id) {
+                                out.file_types.insert(alias.clone());
+                            }
+                            if out.open_options_types.contains(id) {
+                                out.open_options_types.insert(alias.clone());
+                            }
+                        }
+                        i = j + usize::from(j < toks.len());
+                    } else {
+                        i += 1;
                     }
-                    if last_ident.is_some_and(|id| out.file_types.contains(id)) {
-                        out.file_types.insert(alias.clone());
-                    }
-                    i = j + usize::from(j < toks.len());
-                } else {
-                    i += 1;
                 }
+                _ => i += 1,
             }
-            _ => i += 1,
+        }
+        if out.total_len() == before {
+            break;
         }
     }
     out
 }
 
+/// Unwrap outer balanced parentheses and trailing commas around a `.truncate(...)`
+/// argument so `(true,)`, `((true))`, and `((false,))` normalize cleanly.
+fn unwrap_single_arg(mut slice: &[(Tok, usize)]) -> &[(Tok, usize)] {
+    loop {
+        while slice.last().is_some_and(|(t, _)| *t == Tok::Comma) {
+            slice = &slice[..slice.len() - 1];
+        }
+        if slice.len() >= 2
+            && slice.first().is_some_and(|(t, _)| *t == Tok::LParen)
+            && slice.last().is_some_and(|(t, _)| *t == Tok::RParen)
+        {
+            // Only unwrap if the opening `(` matches the final `)`.
+            let mut depth = 0usize;
+            let mut closes_at_end = true;
+            for (idx, (tok, _)) in slice.iter().enumerate() {
+                match tok {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && idx + 1 < slice.len() {
+                            closes_at_end = false;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if closes_at_end && depth == 0 {
+                slice = &slice[1..slice.len() - 1];
+                continue;
+            }
+        }
+        return slice;
+    }
+}
+
+/// Return true if `toks` references `OpenOptions` (directly or by alias) or
+/// `<File_or_alias>::options`, in which case any non-`false` 1-arg `.truncate(...)`
+/// fails closed.
+fn file_references_open_options(toks: &[(Tok, usize)], aliases: &Aliases) -> bool {
+    for (i, (tok, _)) in toks.iter().enumerate() {
+        if let Tok::Ident(id) = tok {
+            if aliases.open_options_types.contains(id) {
+                return true;
+            }
+            if aliases.file_types.contains(id)
+                && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
+                && matches!(toks.get(i + 2), Some((Tok::Ident(m), _)) if m == "options")
+            {
+                return true;
+            }
+        }
+        if *tok == Tok::RAngle
+            && i > 0
+            && matches!(&toks[i - 1].0, Tok::Ident(id) if aliases.file_types.contains(id))
+            && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
+            && matches!(toks.get(i + 2), Some((Tok::Ident(m), _)) if m == "options")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Return line numbers of every truncating file write in `src` (outside `use`
 /// declarations):
 /// - `<fs_or_alias>::write` (call, fn pointer, table entry, match arm)
-/// - directly imported `std::fs::write` (or alias)
+/// - directly imported or glob-imported `std::fs::write` (or alias)
 /// - `<File_or_alias>::create` or `<...::File>::create`
-/// - `.truncate(true)` (`OpenOptions` truncating open, single-line or multi-line)
+/// - `<OpenOptions_or_alias>::truncate` or `<...::OpenOptions>::truncate`
+/// - `.truncate(true)` (including trailing commas / parens) and any unclassifiable
+///   non-`false` 1-arg `.truncate(<expr>)` in a file referencing `OpenOptions` or `File::options`
+/// - `O_TRUNC` flag usage (e.g. `custom_flags(libc::O_TRUNC)`)
 fn find_truncating_write_lines(src: &str) -> Vec<usize> {
     let stripped = strip_comments_and_literals(src);
     let toks = tokenize(&stripped);
     let aliases = collect_aliases(&toks);
+    let uses_open_options = file_references_open_options(&toks, &aliases);
 
     let mut hits = Vec::new();
     let mut i = 0;
@@ -513,7 +645,7 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
             continue;
         }
 
-        // Pattern A: `<fs_alias>::write` or `<File_alias>::create`
+        // Pattern A: `<fs_alias>::write`, `<File_alias>::create`, or `<OpenOptions_alias>::truncate`
         if let Tok::Ident(qual) = &toks[i].0
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
             && let Some((Tok::Ident(member), line)) = toks.get(i + 2)
@@ -528,34 +660,86 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
                 i += 3;
                 continue;
             }
+            if member == "truncate" && aliases.open_options_types.contains(qual) {
+                hits.push(*line);
+                i += 3;
+                continue;
+            }
         }
 
-        // Pattern B: UFCS `<File>::create` or `<std::fs::File>::create`
+        // Pattern B: UFCS `<File>::create`, `<std::fs::File>::create`,
+        // `<OpenOptions>::truncate`, or `<std::fs::OpenOptions>::truncate`
         if toks[i].0 == Tok::RAngle
             && i > 0
             && let Tok::Ident(qual) = &toks[i - 1].0
-            && aliases.file_types.contains(qual)
             && toks.get(i + 1).is_some_and(|(t, _)| *t == Tok::ColonColon)
-            && matches!(toks.get(i + 2), Some((Tok::Ident(m), _)) if m == "create")
+            && let Some((Tok::Ident(member), line)) = toks.get(i + 2)
+            && ((member == "create" && aliases.file_types.contains(qual))
+                || (member == "truncate" && aliases.open_options_types.contains(qual)))
         {
-            hits.push(toks[i + 2].1);
+            hits.push(*line);
             i += 3;
             continue;
         }
 
-        // Pattern C: `.truncate(true)`
+        // Pattern C: `.truncate(...)`
         if toks[i].0 == Tok::Dot
             && matches!(toks.get(i + 1), Some((Tok::Ident(m), _)) if m == "truncate")
             && toks.get(i + 2).is_some_and(|(t, _)| *t == Tok::LParen)
-            && matches!(toks.get(i + 3), Some((Tok::Ident(v), _)) if v == "true")
-            && toks.get(i + 4).is_some_and(|(t, _)| *t == Tok::RParen)
         {
-            hits.push(toks[i + 1].1);
-            i += 5;
+            let hit_line = toks[i + 1].1;
+            let mut depth = 1usize;
+            let mut j = i + 3;
+            while j < toks.len() && depth > 0 {
+                match toks[j].0 {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth != 0 {
+                // Unbalanced parens: fail closed.
+                hits.push(hit_line);
+                i += 3;
+                continue;
+            }
+            let close_idx = j - 1;
+            let inner = unwrap_single_arg(&toks[i + 3..close_idx]);
+            let is_literal_true = matches!(inner, [(Tok::Ident(v), _)] if v == "true");
+            let is_literal_false = matches!(inner, [(Tok::Ident(v), _)] if v == "false");
+            // Rust has no implicit int-to-bool coercion, so a bare integer
+            // literal (e.g. `vec.truncate(10)`) cannot compile as
+            // `OpenOptions::truncate(bool)`. Any other non-`false` argument
+            // (identifier, constant, expression) in a file referencing
+            // `OpenOptions` or `File::options` fails closed.
+            let is_integer_literal = !inner.is_empty()
+                && matches!(inner[0].0, Tok::Other(c) if c.is_ascii_digit())
+                && inner.iter().all(|(t, _)| match t {
+                    Tok::Other(c) => c.is_ascii_digit() || *c == '_',
+                    Tok::Ident(s) => s == "usize",
+                    _ => false,
+                });
+            if is_literal_true
+                || (!inner.is_empty()
+                    && !is_literal_false
+                    && !is_integer_literal
+                    && uses_open_options)
+            {
+                hits.push(hit_line);
+            }
+            i = j;
             continue;
         }
 
-        // Pattern D: bare imported `write` (or alias of `std::fs::write`),
+        // Pattern D: `O_TRUNC` flag (e.g. `OpenOptionsExt::custom_flags(libc::O_TRUNC)`)
+        if matches!(&toks[i].0, Tok::Ident(id) if id == "O_TRUNC") {
+            hits.push(toks[i].1);
+            i += 1;
+            continue;
+        }
+
+        // Pattern E: bare imported `write` (or alias of `std::fs::write`),
         // not preceded by `.` or `::` and not a `fn write` declaration.
         if let Tok::Ident(name) = &toks[i].0
             && aliases.write_fns.contains(name)
@@ -579,29 +763,60 @@ fn find_truncating_write_lines(src: &str) -> Vec<usize> {
 /// functions/modules (e.g. `#[cfg(test)] fn recovery_test_barrier` or a
 /// top-level `#[test] fn`) that `cfg_test_modules::strip_cfg_test_inline_mods`
 /// leaves in place. Only `fn` and `mod` declarations are stripped (never struct
-/// fields or statements), using `cfg_test_modules::cfg_test_mod_close_offset`
-/// (fail-closed brace scan) so production code after the item is always scanned.
+/// fields or statements), blanking ONLY the exact character span of the test
+/// item up to its closing `}` (or `;`) while preserving newlines and any
+/// production code that follows on the closing line. Fails closed if braces are
+/// unbalanced.
 fn strip_test_only_items(src: &str) -> String {
     let masked = strip_comments_and_literals(src);
-    let orig_lines: Vec<&str> = src.lines().collect();
-    let masked_lines: Vec<&str> = masked.lines().collect();
-    let mut kept = vec![true; orig_lines.len()];
+    let orig_chars: Vec<char> = src.chars().collect();
+    let masked_chars: Vec<char> = masked.chars().collect();
+    assert_eq!(
+        orig_chars.len(),
+        masked_chars.len(),
+        "strip_comments_and_literals must preserve 1:1 char offsets"
+    );
+    let mut out_chars = orig_chars;
+
+    // Record (char_start, char_end) for each line (excluding trailing '\n').
+    let mut line_spans: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    for (idx, &ch) in masked_chars.iter().enumerate() {
+        if ch == '\n' {
+            line_spans.push((start, idx));
+            start = idx + 1;
+        }
+    }
+    if start < masked_chars.len() {
+        line_spans.push((start, masked_chars.len()));
+    }
+
+    let line_str = |li: usize| -> String {
+        let (a, b) = line_spans[li];
+        masked_chars[a..b].iter().collect()
+    };
+
     let mut i = 0;
-    while i < orig_lines.len() {
-        let trimmed = masked_lines[i].trim();
+    while i < line_spans.len() {
+        let line_text = line_str(i);
+        let trimmed = line_text.trim();
         let is_test_attr = cfg_test_modules::cfg_requires_test(trimmed)
             || trimmed == "#[test]"
             || trimmed == "#[tokio::test]"
             || trimmed.starts_with("#[tokio::test(");
         if is_test_attr {
             let mut d_at = i + 1;
-            while masked_lines.get(d_at).is_some_and(|l| {
-                let t = l.trim();
-                t.is_empty() || t.starts_with("#[")
-            }) {
-                d_at += 1;
+            while d_at < line_spans.len() {
+                let t = line_str(d_at);
+                let tr = t.trim();
+                if tr.is_empty() || tr.starts_with("#[") {
+                    d_at += 1;
+                } else {
+                    break;
+                }
             }
-            if let Some(decl_line) = masked_lines.get(d_at) {
+            if d_at < line_spans.len() {
+                let decl_line = line_str(d_at);
                 let mut rest = decl_line.trim();
                 if let Some(after_pub) = rest.strip_prefix("pub(") {
                     if let Some(close) = after_pub.find(')') {
@@ -616,44 +831,57 @@ fn strip_test_only_items(src: &str) -> String {
                     }
                 }
                 if rest.starts_with("fn ") || rest.starts_with("mod ") {
-                    let mut sig_end = d_at;
-                    while sig_end < masked_lines.len()
-                        && !masked_lines[sig_end].contains('{')
-                        && !masked_lines[sig_end].trim_end().ends_with(';')
+                    let item_start = line_spans[i].0;
+                    let decl_start = line_spans[d_at].0;
+                    // Scan forward from `decl_start` to the first `{` or `;`.
+                    let mut p = decl_start;
+                    while p < masked_chars.len() && masked_chars[p] != '{' && masked_chars[p] != ';'
                     {
-                        sig_end += 1;
+                        p += 1;
                     }
-                    if let Some(line) = masked_lines.get(sig_end) {
-                        if line.contains('{') {
-                            let end = sig_end
-                                + cfg_test_modules::cfg_test_mod_close_offset(
-                                    &orig_lines[sig_end..],
-                                    sig_end,
-                                )
-                                + 1;
-                            kept[i..end].fill(false);
-                            i = end;
-                            continue;
+                    let item_end = if masked_chars.get(p) == Some(&'{') {
+                        let mut depth = 0usize;
+                        let mut q = p;
+                        let mut found = None;
+                        while q < masked_chars.len() {
+                            match masked_chars[q] {
+                                '{' => depth += 1,
+                                '}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        found = Some(q);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            q += 1;
                         }
-                        if line.trim_end().ends_with(';') {
-                            kept[i..=sig_end].fill(false);
-                            i = sig_end + 1;
-                            continue;
+                        found
+                    } else if masked_chars.get(p) == Some(&';') {
+                        Some(p)
+                    } else {
+                        None
+                    };
+
+                    if let Some(end_char) = item_end {
+                        for ch in &mut out_chars[item_start..=end_char] {
+                            if *ch != '\n' {
+                                *ch = ' ';
+                            }
                         }
+                        // Advance to the line strictly after `end_char`.
+                        while i < line_spans.len() && line_spans[i].1 <= end_char {
+                            i += 1;
+                        }
+                        continue;
                     }
                 }
             }
         }
         i += 1;
     }
-    let mut out = String::with_capacity(src.len());
-    for (line, keep) in orig_lines.iter().zip(kept) {
-        if keep {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
+    out_chars.into_iter().collect()
 }
 
 fn check_sources(
@@ -945,6 +1173,7 @@ fn unit_test_fn() {
 pub fn safe(p: &std::path::Path, v: &mut Vec<u8>) {
     v.truncate(10);
     let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(p);
+    let _ = std::fs::OpenOptions::new().write(true).create(true).truncate((false,)).open(p);
 }
 "#
         .to_string(),
