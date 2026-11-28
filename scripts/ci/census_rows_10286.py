@@ -1316,16 +1316,50 @@ def _one_literal(t: list[Tok], lo: int, hi: int) -> str | None:
     return t[lo].text if hi == lo + 1 and t[lo].kind == STR else None
 
 
+def include_aliases(t: list[Tok]) -> tuple[set[str], list[int]]:
+    """The names the `use` items of this file bind to the include macro
+    (`include as <name>` in a path, a group or a nested group; `as _` binds none),
+    and the line of every `include` in a `use` the scanner cannot classify: a
+    rename to a name that is not one identifier, or a rename of another item to
+    `include` (#10326). A `use` binds a name in its own file only, so the set is
+    per file. One pass: a `use` runs to its `;`. The Rust census has the same rule."""
+    names: set[str] = set()
+    bad: list[int] = []
+    in_use = False
+    for k, x in enumerate(t):
+        if is_use(t, k):
+            in_use = True
+            continue
+        if is_p(t, k, ";"):
+            in_use = False
+            continue
+        if not in_use or x.kind != IDENT or x.text != INCLUDE_MACRO:
+            continue
+        renamed_to = ident_at(t, k - 1) == "as"
+        kept = (k + 1 < len(t) and t[k + 1].kind == SEP) or any(is_p(t, k + 1, c) for c in ",};")
+        nxt, name = ident_at(t, k + 1), ident_at(t, k + 2)
+        if not renamed_to and kept:
+            continue
+        if not renamed_to and nxt == "as" and name is not None:
+            if name != "_":
+                names.add(name)
+            continue
+        bad.append(x.line)
+    return names, bad
+
+
 def include_sites(t: list[Tok], close: list[int]) -> list[tuple[int, str, int, str | None]]:
     """(token index, form, line, the one string-literal argument or None) of every
-    `include!` call and every `path = ..` of a
+    `include!` call (by its name or a name a `use` of this file binds to it,
+    #10326) and every `path = ..` of a
     `#[path]` or `#[cfg_attr(.., path = ..)]` attribute, in token order. Each
     attribute is walked once with a worklist, so the cost is linear."""
     out = []
     done = 0
     n = len(t)
+    aliases, _bad = include_aliases(t)
     for k, x in enumerate(t):
-        if (x.kind == IDENT and x.text == INCLUDE_MACRO and is_p(t, k + 1, "!")
+        if (x.kind == IDENT and (x.text == INCLUDE_MACRO or x.text in aliases) and is_p(t, k + 1, "!")
                 and k + 2 < n and t[k + 2].kind == PUNCT and t[k + 2].text in OPENERS):
             o = k + 2
             out.append((k, INCLUDE_FORM, x.line, _one_literal(t, o + 1, close[o])))
@@ -1436,7 +1470,11 @@ def join_includes(root: pathlib.Path, lexed: list[tuple[str, list[Tok]]]) -> tup
     while i < len(lexed):
         rel, t = lexed[i]
         i += 1
-        for _k, form, line, arg in include_sites(t, brackets(t)):
+        found = include_sites(t, brackets(t))
+        for line in include_aliases(t)[1]:
+            errors.append(f"{rel}:{line}: `use` names include in a form the census cannot classify; "
+                          "an alias of include! would not be seen (#10326)")
+        for _k, form, line, arg in found:
             target, bad = include_target(root, rel, form, line, arg)
             if target is None:
                 errors.append(bad)

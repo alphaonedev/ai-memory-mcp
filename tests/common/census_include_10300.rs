@@ -105,15 +105,56 @@ fn one_literal(toks: &[Lexed], lo: usize, hi: usize) -> Option<String> {
     }
 }
 
-/// Every `include!` call and every `path = ..` of a `#[path]` or `#[cfg_attr(.., path = ..)]` attribute, in
+/// The names the `use` items of this file bind to the include macro
+/// (`include as <name>` in a path, a group or a nested group; `as _` binds
+/// none), and the line of every `include` in a `use` the scanner cannot
+/// classify: a rename to a name that is not one identifier, or a rename of
+/// another item to `include` (#10326). A `use` binds a name in its own file
+/// only, so the set is per file. One pass: a `use` runs to its `;`.
+pub(super) fn include_aliases(toks: &[Lexed]) -> (BTreeSet<String>, Vec<usize>) {
+    let mut names = BTreeSet::new();
+    let mut bad = Vec::new();
+    let mut in_use = false;
+    for k in 0..toks.len() {
+        if ident(toks, k) == Some("use") && !(k > 0 && is_sep(toks, k - 1)) {
+            in_use = true;
+            continue;
+        }
+        if is_p(toks, k, ';') {
+            in_use = false;
+            continue;
+        }
+        if !in_use || ident(toks, k) != Some(INCLUDE_MACRO) {
+            continue;
+        }
+        let renamed_to = k > 0 && ident(toks, k - 1) == Some("as");
+        let kept =
+            is_sep(toks, k + 1) || matches!(tok(toks, k + 1), Some(Tok::Punct(',' | '}' | ';')));
+        match (renamed_to, kept, ident(toks, k + 1), ident(toks, k + 2)) {
+            (false, true, _, _) | (false, false, Some("as"), Some("_")) => {}
+            (false, false, Some("as"), Some(name)) => {
+                names.insert(name.to_string());
+            }
+            _ => bad.push(toks[k].line),
+        }
+    }
+    (names, bad)
+}
+
+/// Every `include!` call (by its name or a name a `use` of this file binds
+/// to it, #10326) and every `path = ..` of a `#[path]` or `#[cfg_attr(.., path = ..)]` attribute, in
 /// token order. Each attribute is walked once with a worklist, so the cost is
 /// linear in the tokens.
 pub(super) fn include_sites(toks: &[Lexed]) -> Vec<IncludeSite> {
     let close = closers(toks);
+    let (aliases, _) = include_aliases(toks);
     let mut out = Vec::new();
     let mut done = 0usize;
     for k in 0..toks.len() {
-        if ident(toks, k) == Some(INCLUDE_MACRO) && is_p(toks, k + 1, '!') && is_open(toks, k + 2) {
+        if ident(toks, k).is_some_and(|n| n == INCLUDE_MACRO || aliases.contains(n))
+            && is_p(toks, k + 1, '!')
+            && is_open(toks, k + 2)
+        {
             out.push(IncludeSite {
                 idx: k,
                 form: INCLUDE_FORM,
@@ -328,6 +369,11 @@ pub(super) fn join_includes(
     while i < lexed.len() {
         let rel = lexed[i].0.clone();
         let sites = include_sites(&lexed[i].1);
+        for line in include_aliases(&lexed[i].1).1 {
+            errors.push(format!(
+                "{rel}:{line}: `use` names include in a form the census cannot classify; an alias of include! would not be seen (#10326)"
+            ));
+        }
         i += 1;
         for site in &sites {
             let (target, found) = match include_target(tree, &rel, site) {
