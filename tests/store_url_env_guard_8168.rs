@@ -3243,6 +3243,8 @@ impl TypeGraph {
         let mut stack: Vec<(usize, usize, bool)> = Vec::new();
         let mut opens: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
         let mut path_attr = PathAttr::default();
+        // #10352: the last token of the outer attribute being read.
+        let mut attr_end: Option<usize> = None;
         for k in 0..t.len() {
             while stack.last().is_some_and(|&(end, _, _)| k > end) {
                 stack.pop();
@@ -3255,10 +3257,13 @@ impl TypeGraph {
             if in_macro[k] {
                 continue;
             }
-            if is_p(t, k, "#") && is_p(t, k + 1, "[") {
+            if is_p(t, k, "#") && is_p(t, k + 1, "[") && attr_end.is_none_or(|e| k > e) {
                 // #10352: every outer attribute is read for a `path`, plain
-                // or inside `cfg_attr`; an unbalanced one is undecided.
+                // or inside `cfg_attr`; an unbalanced one is undecided. A
+                // `#[` inside an attribute is read only as part of it, so
+                // each token is read by one attribute (linear).
                 let end = close[k + 1];
+                attr_end = Some(end.unwrap_or(t.len()));
                 match end.and_then(|e| meta_path(t, close, k + 2, e, 0)) {
                     Some(true) => path_attr.moved = true,
                     Some(false) => {}
