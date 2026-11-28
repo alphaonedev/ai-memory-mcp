@@ -302,3 +302,86 @@ fn keys_closed_stderr_never_changes_the_outcome_10343() {
         assert_eq!(stdout, "", "json={json}");
     }
 }
+
+/// The text `context_on` heads a later error with (written out here, not
+/// taken from the code under test).
+const WRITTEN_BEFORE_10342: &str = "files written before this error are kept on disk";
+/// The 1-based directory fsync that follows the identity key (the first
+/// file `keys init` writes; the same index the #10343 test fails).
+const IDENTITY_NTH_10342: u32 = 1;
+/// The context `run_step` puts on a failed TLS step (written out, as above).
+const TLS_STEP_CONTEXT_10342: &str = "minting the local TLS certificate";
+
+/// #10342 — roles site (`run_step` inside `execute_reported`): the identity
+/// key is written but not confirmed durable (its directory fsync fails),
+/// then the later TLS step fails (a regular file holds the TLS directory's
+/// name, so the directory cannot be created; the posture read before the
+/// plan sees no leaf there, so the step is planned). The error keeps the
+/// report of the identity key as text context over the step's own error:
+/// never the typed report, never the bare step error.
+#[test]
+fn later_step_failure_after_not_durable_identity_keeps_report_10342() {
+    let _reset = SeamReset;
+    let agent = agent_10309("roles");
+    let mut env = TestEnv::fresh();
+    let dir = key_dir_10309(&env, "roles-10342");
+    let tls = dir.join(TLS_DIR_10309);
+    std::fs::write(&tls, b"a file in the TLS directory's place").expect("tls file");
+    seam::reset();
+    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, IDENTITY_NTH_10342);
+    let opts = crate::keys::roles::PlanOptions {
+        recovery_key_out: None,
+        host: Some("127.0.0.1".into()),
+    };
+    let res = {
+        let mut out = env.output();
+        run_init(
+            &dir,
+            opts,
+            false,
+            false,
+            Some(&agent),
+            &config_10309(),
+            &mut out,
+        )
+    };
+    seam::reset();
+    let Err(err) = res else {
+        panic!("a failed later step fails keys init (#10342)");
+    };
+    let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+    assert_eq!(
+        chain.first().map(String::as_str),
+        Some(
+            format!(
+                "{WRITTEN_BEFORE_10342}: {}",
+                expected_report_10309(Site::Identity, &agent, &dir)
+            )
+            .as_str()
+        ),
+        "the outermost context is the report of the files written before the error: {err:#}"
+    );
+    assert_eq!(
+        chain.get(1).map(String::as_str),
+        Some(TLS_STEP_CONTEXT_10342),
+        "the step's own error follows the report: {err:#}"
+    );
+    assert_eq!(
+        chain.get(2).map(String::as_str),
+        Some(format!("creating the local TLS directory {} (#3709)", tls.display()).as_str()),
+        "the step fails where the TLS directory is created: {err:#}"
+    );
+    assert!(
+        err.downcast_ref::<NotDurableReport>().is_none(),
+        "the combined error is not the typed report: {err:#}"
+    );
+    assert_eq!(
+        env.stdout_str(),
+        "",
+        "a failed keys init prints nothing on stdout"
+    );
+    assert!(
+        dir.join(format!("{agent}.priv")).is_file(),
+        "the identity key is kept on disk"
+    );
+}
