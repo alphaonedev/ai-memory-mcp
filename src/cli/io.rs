@@ -559,12 +559,11 @@ pub(crate) fn import_from_str(
     // #10029 — the atomisation sidecar, checked against the bundle BEFORE the
     // destination is opened: an entry naming a row the bundle does not carry
     // refuses the whole import with nothing written (vote A-3).
-    let atom_columns: Vec<crate::portability::dto::AtomColumnsDto> = match data
-        .get(crate::portability::atom_columns::SIDECAR_KEY)
-    {
-        Some(v) => serde_json::from_value(v.clone())?,
-        None => Vec::new(),
-    };
+    let atom_columns: Vec<crate::portability::dto::AtomColumnsDto> =
+        match data.get(crate::portability::atom_columns::SIDECAR_KEY) {
+            Some(v) => serde_json::from_value(v.clone())?,
+            None => Vec::new(),
+        };
     crate::portability::atom_columns::check_bundle(&atom_columns, &bundle_memory_ids)?;
 
     let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
@@ -938,9 +937,7 @@ pub(crate) fn import_from_str(
     }
     // #10029 — after every live insert and link, inside the same
     // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
-    crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| {
-        atom_written.contains(id)
-    })?;
+    crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| atom_written.contains(id))?;
     write_txn.commit()?;
     if json_out {
         writeln!(

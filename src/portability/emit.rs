@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Memory, MemoryLink};
 use crate::portability::dto::{
-    ArchivedMemoryDto, ArchivedMemoryLinkDto, AtomColumnsDto, ForgetTombstoneDto, GovernanceRuleDto, LineageDto,
-    ModelAttestationDto, NamespaceMetaDto, RevisionDto, SignedEventDto, TrustAnchorDto,
+    ArchivedMemoryDto, ArchivedMemoryLinkDto, AtomColumnsDto, ForgetTombstoneDto,
+    GovernanceRuleDto, LineageDto, ModelAttestationDto, NamespaceMetaDto, RevisionDto,
+    SignedEventDto, TrustAnchorDto,
 };
 use crate::portability::read;
 

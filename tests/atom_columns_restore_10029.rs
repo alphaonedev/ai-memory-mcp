@@ -301,7 +301,12 @@ fn router_for(db_path: &Path) -> axum::Router {
     ai_memory::build_router(api_key_state, app_state)
 }
 
-async fn send(router: &axum::Router, method: &str, uri: &str, body: Option<&Value>) -> (StatusCode, Value) {
+async fn send(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> (StatusCode, Value) {
     let builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -318,7 +323,10 @@ async fn send(router: &axum::Router, method: &str, uri: &str, body: Option<&Valu
     let bytes = axum::body::to_bytes(resp.into_body(), BODY_LIMIT)
         .await
         .expect("response body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// One admin export page holding every row (the corpus is four rows).
@@ -481,7 +489,10 @@ fn with_absent_target(mut bundle: Value) -> Value {
 fn assert_cli_refused(dir: &Path, name: &str, bundle: &Value, reason: &str) {
     let (dest, code, stderr) = import(dir, name, bundle);
     assert_ne!(code, Some(0), "a refused import exited 0: {stderr}");
-    assert!(stderr.contains(reason), "want {reason:?} in stderr: {stderr}");
+    assert!(
+        stderr.contains(reason),
+        "want {reason:?} in stderr: {stderr}"
+    );
     assert_eq!(memory_count(&dest), 0, "a refused import left a row");
 }
 

@@ -1813,8 +1813,11 @@ pub async fn import_memories(
                 stored_ids.iter().map(String::as_str).collect();
             let bundle: std::collections::HashSet<&str> =
                 atom_bundle_ids.iter().map(String::as_str).collect();
-            let refused =
-                crate::portability::atom_columns::unwritten_needed(&atom_entries, &bundle, &written);
+            let refused = crate::portability::atom_columns::unwritten_needed(
+                &atom_entries,
+                &bundle,
+                &written,
+            );
             let outcome = if refused.is_empty() {
                 match app.store.apply_atom_columns(&atom_ctx, &atom_entries).await {
                     Ok(_) => Ok(()),
@@ -1822,7 +1825,9 @@ pub async fn import_memories(
                         crate::portability::atom_columns::reason_apply_refused(&detail, imported),
                     ),
                     Err(err) => {
-                        tracing::warn!("import_memories(postgres): apply_atom_columns failed: {err}");
+                        tracing::warn!(
+                            "import_memories(postgres): apply_atom_columns failed: {err}"
+                        );
                         Err(crate::portability::atom_columns::reason_apply_refused(
                             "the backend refused the write",
                             imported,
@@ -2169,7 +2174,9 @@ async fn import_atoms_not_applied(
         .await
         .is_err()
     {
-        tracing::warn!("import_memories(postgres): fan-out of rows written without atom columns under-replicated");
+        tracing::warn!(
+            "import_memories(postgres): fan-out of rows written without atom columns under-replicated"
+        );
     }
     if let Some(obj) = receipt.as_object_mut() {
         obj.insert("error".to_string(), json!(reason));

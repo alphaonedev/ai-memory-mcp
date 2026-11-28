@@ -190,7 +190,10 @@ async fn import(router: &axum::Router, body: &Value) -> (StatusCode, Value) {
     let bytes = axum::body::to_bytes(resp.into_body(), BODY_LIMIT)
         .await
         .expect("response body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn row(id: &str, title: &str, priority: i32) -> Value {
@@ -417,7 +420,11 @@ async fn migrate_sqlite_to_postgres_keeps_every_atomisation_column_10031() {
         .expect("child columns");
     }
     let report = ai_memory::migrate::migrate(&src, &dst, 1, None, false).await;
-    assert!(report.errors.is_empty(), "migrate errors: {:?}", report.errors);
+    assert!(
+        report.errors.is_empty(),
+        "migrate errors: {:?}",
+        report.errors
+    );
     assert_eq!(report.memories_written, 2, "{report:?}");
     assert_eq!(atom_columns(&dst, PARENT_ID).await, Some(want_parent()));
     assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_child()));

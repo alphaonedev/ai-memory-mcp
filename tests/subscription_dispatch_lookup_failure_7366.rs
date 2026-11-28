@@ -411,7 +411,8 @@ mod postgres_funnel {
             &self,
             _ctx: &ai_memory::store::CallerContext,
             _ids: &[String],
-        ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>> {
+        ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>>
+        {
             Err(ai_memory::store::StoreError::UnsupportedCapability {
                 capability: "READ_ATOM_COLUMNS".to_string(),
             })

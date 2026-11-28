@@ -33,11 +33,7 @@ pub struct AtomColumnsRefused {
 
 impl std::fmt::Display for AtomColumnsRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "import REJECTED: {}; NO rows were applied",
-            self.reason
-        )
+        write!(f, "import REJECTED: {}; NO rows were applied", self.reason)
     }
 }
 
@@ -58,7 +54,9 @@ pub fn reason_duplicate_id(id: &str) -> String {
 /// Reason text: an entry's `atom_of` parent is absent at the destination.
 #[must_use]
 pub fn reason_atom_of_absent(id: &str, target: &str) -> String {
-    format!("{SIDECAR_KEY} entry {id} has atom_of {target}, which is not present at the destination")
+    format!(
+        "{SIDECAR_KEY} entry {id} has atom_of {target}, which is not present at the destination"
+    )
 }
 
 /// Reason text: the row an entry belongs to vanished before the apply.
