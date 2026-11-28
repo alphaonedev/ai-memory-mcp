@@ -297,7 +297,16 @@ fn models_governed_action(action: super::GovernedAction) -> crate::models::Gover
 /// callers receive the same typed 403 as PostgreSQL, never a backend-shaped
 /// 500. Every other storage failure retains the established mapping.
 fn pubkey_bind_err(error: anyhow::Error, agent_id: &str) -> StoreError {
-    use crate::identity::pubkey_bind::{BindProofError, StorageAuthRefusal};
+    use crate::identity::pubkey_bind::{BackfillBoundAtError, BindProofError, StorageAuthRefusal};
+    if let Some(bound_at_err) = error.downcast_ref::<BackfillBoundAtError>().or_else(|| {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<BackfillBoundAtError>())
+    }) {
+        return StoreError::IntegrityFailed {
+            detail: bound_at_err.to_string(),
+        };
+    }
     if error.downcast_ref::<BindProofError>().is_some()
         || error.downcast_ref::<StorageAuthRefusal>().is_some()
     {

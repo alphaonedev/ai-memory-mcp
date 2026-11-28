@@ -27047,27 +27047,25 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("bind_agent_pubkey begin tx", e))?;
-        let existing: Option<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT metadata FROM memories WHERE namespace = $1 AND title = $2 FOR UPDATE",
+        let existing: Option<(serde_json::Value, chrono::DateTime<Utc>)> = sqlx::query_as(
+            "SELECT metadata, created_at FROM memories WHERE namespace = $1 AND title = $2 FOR UPDATE",
         )
         .bind(AGENTS_NAMESPACE)
         .bind(&title)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("read agent metadata for pubkey bind", e))?;
-        let Some((mut meta,)) = existing else {
+        let Some((mut meta, created_at)) = existing else {
             return Err(agent_not_registered_for_bind(agent_id));
         };
         // Stamp after lock; the history helper also refuses clock regression.
         let now = Utc::now().to_rfc3339();
+        let created_at_rfc = created_at.to_rfc3339();
         let flat_pubkey = meta
             .get(field_names::AGENT_PUBKEY)
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
-        let flat_bound_at = meta
-            .get(META_PUBKEY_BOUND_AT)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
+        let flat_bound_at = meta.get(META_PUBKEY_BOUND_AT).cloned();
 
         // Append/check history BEFORE changing the flat row. The helper
         // rechecks the exact witness tuple against locked storage state;
@@ -27078,7 +27076,8 @@ impl MemoryStore for PostgresStore {
                 agent_id,
                 &pubkey_b64,
                 flat_pubkey.as_deref(),
-                flat_bound_at.as_deref(),
+                flat_bound_at.as_ref(),
+                Some(created_at_rfc.as_str()),
                 &proof,
                 &now,
             )
@@ -27742,20 +27741,21 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("append_lineage_record begin tx", e))?;
-        let existing: Option<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT metadata FROM memories WHERE namespace = $1 AND title = $2 FOR UPDATE",
+        let existing: Option<(serde_json::Value, chrono::DateTime<Utc>)> = sqlx::query_as(
+            "SELECT metadata, created_at FROM memories WHERE namespace = $1 AND title = $2 FOR UPDATE",
         )
         .bind(AGENTS_NAMESPACE)
         .bind(&title)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| to_store_err("read agent metadata for lineage append", e))?;
-        let Some((mut meta,)) = existing else {
+        let Some((mut meta, created_at)) = existing else {
             return Err(agent_not_registered_for_bind(agent_id));
         };
         // Stamp after serialization; history refuses backward/equal clocks.
         let now = Utc::now();
         let now_rfc = now.to_rfc3339();
+        let created_at_rfc = created_at.to_rfc3339();
         let flat_pubkey = meta
             .get(field_names::AGENT_PUBKEY)
             .and_then(serde_json::Value::as_str)
@@ -27777,17 +27777,15 @@ impl MemoryStore for PostgresStore {
         let successor_pubkey =
             crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)
                 .map_err(|e| invalid(format!("canonicalize lineage successor: {e:#}")))?;
-        let flat_bound_at = meta
-            .get(META_PUBKEY_BOUND_AT)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
+        let flat_bound_at = meta.get(META_PUBKEY_BOUND_AT).cloned();
         let key_sync = self
             .append_pubkey_version_tx(
                 &mut tx,
                 agent_id,
                 &successor_pubkey,
                 flat_pubkey.as_deref(),
-                flat_bound_at.as_deref(),
+                flat_bound_at.as_ref(),
+                Some(created_at_rfc.as_str()),
                 &proof,
                 &now_rfc,
             )

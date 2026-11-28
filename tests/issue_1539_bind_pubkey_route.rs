@@ -3517,7 +3517,7 @@ impl Drop for GuardianEnvGuard10368 {
             }
             match &self.prev_threshold {
                 Some(v) => {
-                    std::env::set_var(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV, v)
+                    std::env::set_var(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV, v);
                 }
                 None => {
                     std::env::remove_var(ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV);
@@ -3932,10 +3932,9 @@ async fn postgres_flat_only_same_key_guardian_recovery_preserves_agent_row_10368
 /// `StoreError::IntegrityFailed` (HTTP 500) and write 0 history rows.
 #[tokio::test]
 async fn sqlite_flat_only_backfill_rejects_invalid_bound_at_10369() {
-    use ai_memory::store::{CallerContext, StoreError};
-
     let _dir = fresh_dir();
     let (state, file) = build_app_fixture();
+    #[cfg(feature = "sal")]
     let store = Arc::clone(&state.store);
     let router = router_for_state(state);
     register_target_agent(&router).await;
@@ -4010,7 +4009,6 @@ async fn sqlite_flat_only_backfill_rejects_invalid_bound_at_10369() {
         ),
     ];
 
-    let ctx = CallerContext::for_admin(ADMIN_CALLER);
     for (label, update_sql) in bad_cases {
         stage_sqlite_flat_only(update_sql);
         let body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
@@ -4019,27 +4017,70 @@ async fn sqlite_flat_only_backfill_rejects_invalid_bound_at_10369() {
             .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &body))
             .await
             .expect("route call");
+        #[cfg(feature = "sal")]
+        let expected_status = StatusCode::SERVICE_UNAVAILABLE;
+        #[cfg(not(feature = "sal"))]
+        let expected_status = StatusCode::INTERNAL_SERVER_ERROR;
         assert_eq!(
             resp.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "#10369 (SQLite {label}): route must fail closed with 500"
+            expected_status,
+            "#10369 (SQLite {label}): route must fail closed with {expected_status}"
         );
-        let proof = ai_memory::store::prove_possession_via_store(
-            store.as_ref(),
-            &ctx,
-            TARGET_AGENT,
-            kp.private.as_ref().expect("private"),
-        )
-        .await
-        .expect("possession");
-        let sal_err = store
-            .bind_agent_pubkey(&ctx, TARGET_AGENT, &kp.public_base64(), proof)
+        #[cfg(feature = "sal")]
+        {
+            use ai_memory::store::{CallerContext, StoreError};
+            let ctx = CallerContext::for_admin(ADMIN_CALLER);
+            let proof = ai_memory::store::prove_possession_via_store(
+                store.as_ref(),
+                &ctx,
+                TARGET_AGENT,
+                kp.private.as_ref().expect("private"),
+            )
             .await
-            .expect_err("SAL bind must fail closed");
-        assert!(
-            matches!(sal_err, StoreError::IntegrityFailed { .. }),
-            "#10369 (SQLite {label}): expected StoreError::IntegrityFailed, got {sal_err:?}"
-        );
+            .expect("possession");
+            let sal_err = store
+                .bind_agent_pubkey(&ctx, TARGET_AGENT, &kp.public_base64(), proof)
+                .await
+                .expect_err("SAL bind must fail closed");
+            assert!(
+                matches!(sal_err, StoreError::IntegrityFailed { .. }),
+                "#10369 (SQLite {label}): expected StoreError::IntegrityFailed, got {sal_err:?}"
+            );
+        }
+        #[cfg(not(feature = "sal"))]
+        {
+            let ch = ai_memory::db::issue_pubkey_bind_challenge(
+                &conn,
+                TARGET_AGENT,
+                &kp.public_base64(),
+                "test-issuer-10369",
+            )
+            .expect("issue challenge");
+            let sig = ai_memory::identity::pubkey_bind::sign_bind_challenge(
+                kp.private.as_ref().expect("private"),
+                &ch,
+            );
+            let consumed =
+                ai_memory::db::consume_pubkey_bind_challenge(&conn, TARGET_AGENT, &ch.nonce_b64)
+                    .expect("consume")
+                    .expect("present");
+            let proof =
+                ai_memory::identity::pubkey_bind::PossessionProof::verify_challenge_response(
+                    consumed,
+                    TARGET_AGENT,
+                    &kp.public_base64(),
+                    &sig,
+                )
+                .expect("verify proof");
+            let err =
+                ai_memory::db::bind_agent_pubkey(&conn, TARGET_AGENT, &kp.public_base64(), proof)
+                    .expect_err("direct db bind must fail closed");
+            assert!(
+                err.downcast_ref::<ai_memory::identity::pubkey_bind::BackfillBoundAtError>()
+                    .is_some(),
+                "#10369 (SQLite {label}): expected BackfillBoundAtError, got {err:?}"
+            );
+        }
         let hist_cnt: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM agent_pubkey_history WHERE agent_id = ?1",
@@ -4314,8 +4355,8 @@ async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
             .expect("PG route call");
         assert_eq!(
             resp.status(),
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "#10369 (PG {label}): route must fail closed with 500"
+            StatusCode::SERVICE_UNAVAILABLE,
+            "#10369 (PG {label}): route must fail closed with 503 (StoreError::IntegrityFailed)"
         );
         let proof = ai_memory::store::prove_possession_via_store(
             store_arc.as_ref(),

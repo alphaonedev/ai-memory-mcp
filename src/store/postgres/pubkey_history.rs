@@ -13,6 +13,39 @@ impl PostgresStore {
         crate::store::record_stop::gate_flag(&self.record_stop)
     }
 
+    /// #10231 / #10369 — insert the single version-1 backfill row into
+    /// `agent_pubkey_history` for a flat-only legacy agent. Requires both
+    /// `HistoryBackfillCap` and a validated `BackfillBoundAt` timestamp so no
+    /// caller can insert an unvalidated metadata value or local wall-clock
+    /// fallback.
+    async fn backfill_flat_only_pubkey_version_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        agent_id: &str,
+        pubkey_b64: &str,
+        proof: &crate::identity::pubkey_bind::PossessionProof,
+        _backfill_cap: crate::identity::pubkey_bind::HistoryBackfillCap,
+        bound_at: &crate::identity::pubkey_bind::BackfillBoundAt,
+    ) -> StoreResult<crate::identity::pubkey_bind::LineageKeySync> {
+        use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync};
+        sqlx::query(
+            "INSERT INTO agent_pubkey_history
+                (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
+             VALUES ($1, 1, $2, $3, $4, $5, NULL)",
+        )
+        .bind(agent_id)
+        .bind(pubkey_b64)
+        .bind(proof.authority().as_str())
+        .bind(proof.nonce_b64())
+        .bind(bound_at.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("backfill flat-only agent pubkey version", e))?;
+        Ok(LineageKeySync::KeyUnchanged(
+            KeyUnchangedSource::FlatOnlyBackfill,
+        ))
+    }
+
     /// Append the next key version in `tx`. Same-open-key returns
     /// `LineageKeySync::KeyUnchanged` without writing; flat-only same-key
     /// backfills one history row and returns `KeyUnchanged(FlatOnlyBackfill)`
@@ -25,11 +58,14 @@ impl PostgresStore {
         agent_id: &str,
         pubkey_b64: &str,
         flat_pubkey_b64: Option<&str>,
-        flat_bound_at: Option<&str>,
+        flat_bound_at: Option<&serde_json::Value>,
+        agent_created_at: Option<&str>,
         proof: &crate::identity::pubkey_bind::PossessionProof,
         now: &str,
     ) -> StoreResult<crate::identity::pubkey_bind::LineageKeySync> {
-        use crate::identity::pubkey_bind::{BindAuthorization, KeyUnchangedSource, LineageKeySync};
+        use crate::identity::pubkey_bind::{
+            BackfillBoundAt, BindAuthorization, KeyUnchangedSource, LineageKeySync,
+        };
         self.gate_record_stop_in_transaction()?;
         let latest: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
             "SELECT version, pubkey_b64, bound_at, superseded_at FROM agent_pubkey_history
@@ -58,28 +94,25 @@ impl PostgresStore {
                     KeyUnchangedSource::AuthorizedAlreadyBound,
                 ));
             }
-            BindAuthorization::BackfillHistoryOnly(_backfill_cap) => {
-                // #10231: flat-only legacy agent — insert the single version-1
-                // history row preserving recorded `pubkey_bound_at` (when
-                // present) and return `KeyUnchanged(FlatOnlyBackfill)` so
-                // callers leave `_agents` and `memory_revisions` untouched.
-                let bound_at = flat_bound_at.filter(|s| !s.is_empty()).unwrap_or(now);
-                sqlx::query(
-                    "INSERT INTO agent_pubkey_history
-                        (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
-                     VALUES ($1, 1, $2, $3, $4, $5, NULL)",
-                )
-                .bind(agent_id)
-                .bind(pubkey_b64)
-                .bind(proof.authority().as_str())
-                .bind(proof.nonce_b64())
-                .bind(bound_at)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| to_store_err("backfill flat-only agent pubkey version", e))?;
-                return Ok(LineageKeySync::KeyUnchanged(
-                    KeyUnchangedSource::FlatOnlyBackfill,
-                ));
+            BindAuthorization::BackfillHistoryOnly(backfill_cap) => {
+                // #10231 / #10369 / #10370: validate `pubkey_bound_at` (or fall
+                // back to `_agents.created_at` when absent, matching v97) via
+                // the shared `BackfillBoundAt` type and backfill without
+                // touching `_agents` or `memory_revisions`.
+                let bound_at = BackfillBoundAt::resolve(flat_bound_at, agent_created_at, now)
+                    .map_err(|err| StoreError::IntegrityFailed {
+                        detail: err.to_string(),
+                    })?;
+                return self
+                    .backfill_flat_only_pubkey_version_tx(
+                        tx,
+                        agent_id,
+                        pubkey_b64,
+                        proof,
+                        backfill_cap,
+                        &bound_at,
+                    )
+                    .await;
             }
             BindAuthorization::WriteRequired(cap) => cap,
         };
@@ -224,7 +257,9 @@ mod tests {
         let public = key.public_base64();
         let auth = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            store.append_pubkey_version_tx(&mut tx, &agent, &public, None, None, &proof, &stamp),
+            store.append_pubkey_version_tx(
+                &mut tx, &agent, &public, None, None, None, &proof, &stamp,
+            ),
         )
         .await
         .expect("history write must not check out another pool connection")
@@ -242,6 +277,7 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
+                None,
                 None,
                 &proof,
                 &stamp,
@@ -298,10 +334,11 @@ mod tests {
         let public = key.public_base64();
         let stamp = chrono::Utc::now().to_rfc3339();
 
+        let stamp_val = serde_json::Value::String(stamp.clone());
         let mut tx = store.pool.begin().await.expect("begin tx");
         // First bind writes history (KeyWritten).
         let first = store
-            .append_pubkey_version_tx(&mut tx, &agent, &public, None, None, &proof, &stamp)
+            .append_pubkey_version_tx(&mut tx, &agent, &public, None, None, None, &proof, &stamp)
             .await
             .expect("first bind");
         assert!(matches!(first, LineageKeySync::KeyWritten(_)));
@@ -313,6 +350,7 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
+                Some(&stamp_val),
                 Some(&stamp),
                 &proof,
                 &stamp,
@@ -335,6 +373,7 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
+                Some(&stamp_val),
                 Some(&stamp),
                 &genesis_proof,
                 &stamp,
@@ -347,16 +386,41 @@ mod tests {
             "#10196/#10109: same-key genesis must be decided by authorize_storage_state"
         );
 
+        // Same-key GuardianRecovery on open history must ALSO be decided by authorize_storage_state (#10368).
+        let recovery_proof =
+            PossessionProof::from_verified_guardian_recovery(&agent, &public, &public)
+                .expect("recovery proof");
+        let same_recovery = store
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                Some(&stamp_val),
+                Some(&stamp),
+                &recovery_proof,
+                &stamp,
+            )
+            .await
+            .expect("same-key recovery");
+        assert_eq!(
+            same_recovery,
+            LineageKeySync::KeyUnchanged(KeyUnchangedSource::AuthorizedAlreadyBound),
+            "#10368: same-key GuardianRecovery on open history must be AuthorizedAlreadyBound"
+        );
+
         tx.rollback().await.expect("rollback probe tx");
     }
 
-    /// #10231: prove on live PostgreSQL that flat-only same-key PossessionProof
-    /// and LineageSuccession backfill one history row and return
-    /// `KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)` without authorizing
-    /// an `_agents` rewrite.
+    /// #10231 / #10368 / #10369 / #10370: prove on live PostgreSQL that flat-only
+    /// same-key PossessionProof, LineageSuccession, and GuardianRecovery backfill
+    /// one history row and return `KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)`
+    /// with validated `BackfillBoundAt` (canonical metadata or `_agents.created_at`
+    /// fallback, failing closed with `StoreError::IntegrityFailed` on bad metadata).
     #[tokio::test]
     async fn append_pubkey_version_tx_flat_only_same_key_returns_backfill_unchanged_10231() {
         use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync, PossessionProof};
+        use crate::store::StoreError;
 
         let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
@@ -390,6 +454,8 @@ mod tests {
         .expect("possession");
         let public = key.public_base64();
         let legacy_bound_at = "2026-01-01T00:00:00Z";
+        let legacy_bound_at_val = serde_json::json!(legacy_bound_at);
+        let legacy_created_at = "2025-06-01T00:00:00+00:00";
         let now = chrono::Utc::now().to_rfc3339();
 
         // PossessionProof flat-only -> KeyUnchanged(FlatOnlyBackfill), preserves bound_at.
@@ -400,7 +466,8 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
-                Some(legacy_bound_at),
+                Some(&legacy_bound_at_val),
+                Some(legacy_created_at),
                 &proof,
                 &now,
             )
@@ -423,7 +490,7 @@ mod tests {
         );
         tx.rollback().await.expect("rollback possession tx");
 
-        // LineageSuccession flat-only -> KeyUnchanged(FlatOnlyBackfill), preserves bound_at.
+        // LineageSuccession flat-only -> KeyUnchanged(FlatOnlyBackfill), falls back to created_at when meta absent (#10370).
         let mut tx = store.pool.begin().await.expect("begin tx 2");
         let genesis_proof =
             PossessionProof::from_verified_lineage_succession(&agent, &public, &public)
@@ -434,7 +501,8 @@ mod tests {
                 &agent,
                 &public,
                 Some(&public),
-                Some(legacy_bound_at),
+                None,
+                Some(legacy_created_at),
                 &genesis_proof,
                 &now,
             )
@@ -444,6 +512,65 @@ mod tests {
             res,
             LineageKeySync::KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)
         );
+        let (bound_at_gen,): (String,) =
+            sqlx::query_as("SELECT bound_at FROM agent_pubkey_history WHERE agent_id = $1")
+                .bind(&agent)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("backfilled genesis row");
+        assert_eq!(bound_at_gen, legacy_created_at);
         tx.rollback().await.expect("rollback lineage tx");
+
+        // GuardianRecovery flat-only -> KeyUnchanged(FlatOnlyBackfill) (#10368).
+        let mut tx = store.pool.begin().await.expect("begin tx 3");
+        let recovery_proof =
+            PossessionProof::from_verified_guardian_recovery(&agent, &public, &public)
+                .expect("recovery proof");
+        let res = store
+            .append_pubkey_version_tx(
+                &mut tx,
+                &agent,
+                &public,
+                Some(&public),
+                Some(&legacy_bound_at_val),
+                Some(legacy_created_at),
+                &recovery_proof,
+                &now,
+            )
+            .await
+            .expect("flat-only GuardianRecovery backfill");
+        assert_eq!(
+            res,
+            LineageKeySync::KeyUnchanged(KeyUnchangedSource::FlatOnlyBackfill)
+        );
+        tx.rollback().await.expect("rollback recovery tx");
+
+        // Invalid metadata (non-string, malformed, future) -> StoreError::IntegrityFailed (#10369).
+        for bad in [
+            serde_json::json!(12345),
+            serde_json::json!("not-a-timestamp"),
+            serde_json::json!("2026-01-01 00:00:00Z"),
+            serde_json::json!("2099-01-01T00:00:00Z"),
+        ] {
+            let mut tx = store.pool.begin().await.expect("begin bad tx");
+            let err = store
+                .append_pubkey_version_tx(
+                    &mut tx,
+                    &agent,
+                    &public,
+                    Some(&public),
+                    Some(&bad),
+                    Some(legacy_created_at),
+                    &proof,
+                    &now,
+                )
+                .await
+                .expect_err("invalid pubkey_bound_at must fail closed");
+            assert!(
+                matches!(err, StoreError::IntegrityFailed { .. }),
+                "#10369: expected StoreError::IntegrityFailed for {bad}, got {err:?}"
+            );
+            tx.rollback().await.expect("rollback bad tx");
+        }
     }
 }
