@@ -1068,4 +1068,122 @@ fn governance_migrate_concurrent_change_after_backup_refused_10257() {
         );
         assert_no_success_line(&stdout, &format!("concurrent-inplace/{ep:?}"));
     }
+
+    // 4. Same-bytes different-inode replacement on `--config-out` after backup
+    //    (proves `ExistingFileSnapshot::matches` enforces `(dev, ino)` identity).
+    #[cfg(unix)]
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("out.toml");
+        let replacement = dir.path().join("same-bytes-new-inode.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+        std::fs::write(&out_path, PREEXISTING_OUT).expect("seed out");
+
+        let swap_out = out_path.clone();
+        let swap_src = replacement.clone();
+        write_hook_seam::set_before_replace(move || {
+            std::fs::write(&swap_src, PREEXISTING_OUT).expect("write same-bytes new inode");
+            std::fs::rename(&swap_src, &swap_out).expect("rename new inode over out");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr).expect_err(&format!(
+            "{ep:?}: same-bytes inode swap after backup must refuse"
+        ));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file changed concurrently after backup",
+                out_path.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read(&out_path).expect("swapped inode bytes preserved"),
+            PREEXISTING_OUT.as_bytes()
+        );
+        assert_no_success_line(&stdout, &format!("concurrent-inode-swap/{ep:?}"));
+    }
+}
+
+#[test]
+fn governance_migrate_in_place_changed_before_backup_refused_10257() {
+    const CONCURRENT_BYTES: &[u8] = b"# concurrent edit before backup\nkeep = true\n";
+
+    // 1. In-place config modified concurrently between read_to_string and backup read.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, ORIGINAL_CFG).expect("seed cfg");
+
+        let mut_cfg = cfg.clone();
+        write_hook_seam::set_before_backup_read(move || {
+            std::fs::write(&mut_cfg, CONCURRENT_BYTES).expect("concurrent pre-backup edit");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &cfg, &cfg, &mut stdout, &mut stderr)
+            .expect_err(&format!("{ep:?}: pre-backup concurrent edit must refuse"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file changed concurrently before backup",
+                cfg.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read(&cfg).expect("concurrent bytes preserved"),
+            CONCURRENT_BYTES
+        );
+        assert_eq!(
+            sorted_entries(dir.path()),
+            vec!["config.toml".to_string()],
+            "{ep:?}: no backup or stage entry created on pre-backup refusal"
+        );
+        assert_no_success_line(&stdout, &format!("pre-backup-edit/{ep:?}"));
+    }
+
+    // 2. In-place config unlinked concurrently between read_to_string and backup read.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, ORIGINAL_CFG).expect("seed cfg");
+
+        let rm_cfg = cfg.clone();
+        write_hook_seam::set_before_backup_read(move || {
+            std::fs::remove_file(&rm_cfg).expect("concurrent unlink before backup");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &cfg, &cfg, &mut stdout, &mut stderr)
+            .expect_err(&format!("{ep:?}: pre-backup unlink must refuse"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file changed concurrently before backup",
+                cfg.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&cfg)
+                .expect_err("unlinked config must remain absent")
+                .kind(),
+            std::io::ErrorKind::NotFound,
+            "{ep:?}"
+        );
+        assert!(
+            sorted_entries(dir.path()).is_empty(),
+            "{ep:?}: no backup or stage entry created on pre-backup unlink refusal"
+        );
+        assert_no_success_line(&stdout, &format!("pre-backup-unlink/{ep:?}"));
+    }
 }
