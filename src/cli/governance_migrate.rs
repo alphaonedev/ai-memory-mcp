@@ -358,6 +358,13 @@ impl ExistingFileSnapshot {
     }
 }
 
+fn read_existing_err(path: &Path, err: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(err).context(format!(
+        "read existing output {} before backup",
+        path.display()
+    ))
+}
+
 /// Open `path` directly with `O_NOFOLLOW | O_CLOEXEC` (no separate check-then-use
 /// symlink window) and read its bytes + inode identity. Returns `Ok(None)` when
 /// `path` does not exist, and `Err(snapshot_file::symlink_refusal(path))` when a
@@ -377,12 +384,7 @@ fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
                 anyhow::bail!(crate::storage::snapshot_file::symlink_refusal(path));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                return Err(anyhow::Error::new(e).context(format!(
-                    "read existing output {} before backup",
-                    path.display()
-                )));
-            }
+            Err(e) => return Err(read_existing_err(path, e)),
         }
     };
 
@@ -392,12 +394,7 @@ fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
         match std::fs::File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => {
-                return Err(anyhow::Error::new(e).context(format!(
-                    "read existing output {} before backup",
-                    path.display()
-                )));
-            }
+            Err(e) => return Err(read_existing_err(path, e)),
         }
     };
 
@@ -412,7 +409,7 @@ fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
 
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
-        .with_context(|| format!("read existing output {} before backup", path.display()))?;
+        .map_err(|e| read_existing_err(path, e))?;
     Ok(Some(ExistingFileSnapshot {
         #[cfg(unix)]
         dev_ino,
