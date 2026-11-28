@@ -935,9 +935,12 @@ pub(crate) struct Site {
     pub(crate) digest: String,
 }
 
-/// The ordered sites of one file (by token index, then T, U, E). The pin of a
+/// The ordered sites of one file (by token index, then T, U, E, M). The pin of a
 /// site is the digest of its kind and the whole statement that holds it; each
-/// statement is written and hashed once per kind, so the cost is linear.
+/// statement is written and hashed once per kind, so the cost is linear. With
+/// `hot`, every macro form of [`crate::census_macros::macro_form_sites`] is an
+/// `M` site whose span is its statement extended to the matching close brace
+/// when the statement ends with `{` (#10313); `None` emits no `M` site.
 ///
 /// # Errors
 ///
@@ -949,8 +952,10 @@ pub(crate) fn sites_of(
     env_names: &BTreeSet<String>,
     env_fns: &BTreeSet<String>,
     consts: &BTreeSet<String>,
+    hot: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Site>, String> {
     let t = p.toks;
+    let n = t.len();
     let spans = statements(t);
     let mut of = vec![0usize; t.len()];
     for (si, &(lo, hi)) in spans.iter().enumerate() {
@@ -962,7 +967,11 @@ pub(crate) fn sites_of(
         if let Some(have) = memo.get(&(si, kind)) {
             return Ok(have.clone());
         }
-        let (lo, hi) = spans[si];
+        let (lo, mut hi) = spans[si];
+        // #10313: an M span takes the brace group its statement opens.
+        if kind == "M" && matches!(t[hi].tok, Tok::Punct('{')) {
+            hi = p.close.get(hi).copied().flatten().unwrap_or(n).min(n - 1);
+        }
         let len = hi - lo + 1;
         if len > STMT_CAP {
             return Err(format!(
@@ -974,22 +983,28 @@ pub(crate) fn sites_of(
         memo.insert((si, kind), pinned.clone());
         Ok(pinned)
     };
-    let mut found: Vec<(usize, u8, String)> = Vec::new();
-    for k in 0..t.len() {
+    let mut found: Vec<(usize, u8, String, &'static str)> = Vec::new();
+    for k in 0..n {
         if in_set(t, k, watched) {
-            found.push((k, 0, pin(k, "T")?));
+            found.push((k, 0, pin(k, "T")?, ""));
         }
     }
     for k in use_sites(p, env_names) {
-        found.push((k, 1, pin(k, "U")?));
+        found.push((k, 1, pin(k, "U")?, ""));
     }
     for k in env_calls(p, env_fns, consts) {
-        found.push((k, 2, pin(k, "E")?));
+        found.push((k, 2, pin(k, "E")?, ""));
     }
-    found.sort();
+    if let Some(hot) = hot {
+        for (form, k) in crate::census_macros::macro_form_sites(p, hot) {
+            found.push((k, 3, pin(k, "M")?, form));
+        }
+    }
+    // Stable on (token, kind): the forms at one token keep the detector's order.
+    found.sort_by_key(|f| (f.0, f.1));
     Ok(found
         .into_iter()
-        .map(|(k, kind, digest)| {
+        .map(|(k, kind, digest, form)| {
             let name = match &t[k].tok {
                 Tok::Ident(s) => s.clone(),
                 _ => String::new(),
@@ -997,7 +1012,8 @@ pub(crate) fn sites_of(
             let what = match kind {
                 0 => name,
                 1 => "a use of env".to_string(),
-                _ => format!("env reach {name}"),
+                2 => format!("env reach {name}"),
+                _ => format!("M pin of the macro form {form}"),
             };
             Site {
                 k,

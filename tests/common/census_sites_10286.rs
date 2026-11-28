@@ -1627,6 +1627,13 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "aa105495bd842cd7005ffa8e2093ed60",
         "aa105495bd842cd7005ffa8e2093ed60",
     ]),
+    ("tests/corrupt_governance_escape_4285.rs", &[
+        "367e64072650098b18dbf3349dd5e309", // M pin: $t{
+    ]),
+    ("tests/cov3_handlers_postgres.rs", &[
+        "7c74e12b443c996b7c4993d2ed3721ad", // M pin: hot-arg
+        "ecb7018ff36a6aa3237c24ab8ddaef2a", // M pin: hot-arg
+    ]),
     ("tests/cov_ga2_federation.rs", &[
         "24b87101ae7bd652d292bf88d1fa765a",
         "e69f6bc516d0396d187455bed9d66f92",
@@ -1634,6 +1641,11 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/cov_ga2_pg_federation.rs", &[
         "24b87101ae7bd652d292bf88d1fa765a",
         "e69f6bc516d0396d187455bed9d66f92",
+    ]),
+    ("tests/cov_ga2_pg_handlers_2.rs", &[
+        "760db112362e5b0f32e3dcebd39876e8", // M pin: hot-arg
+        "ebfe089bcf59e1301b6bb06bb4458ea3", // M pin: hot-arg
+        "418a908ae559161be1bc1b997aea314f", // M pin: hot-arg
     ]),
     ("tests/cov_ga2_r4_federation.rs", &[
         "24b87101ae7bd652d292bf88d1fa765a",
@@ -2058,6 +2070,7 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ("tests/issue_4357_reflect_approval_gate_parity.rs", &[
         "4efdf4af9313a9d85943ae625e76ece3",
         "66276e60c202545a343f4569d5d0747b",
+        "b096e395899c437afe9f406d4010bd23", // M pin: $t{
     ]),
     ("tests/key_dir_guard_not_in_binary_3516.rs", &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
@@ -2488,6 +2501,10 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "52dd20b734679fd14d48cf688cf12354",
         "52dd20b734679fd14d48cf688cf12354",
     ]),
+    ("tests/record_stop_r45_1955.rs", &[
+        "ae9ef7661b59961d7f56353f60c68b94", // M pin: $t{
+        "52b08fea9fc0ac7005b72a9bfe95df2b", // M pin: $t{
+    ]),
     ("tests/recursive_learning_task7_shipgate_functional.rs", &[
         "4b34eae04e5b75753855ede08ed40749",
         "4b34eae04e5b75753855ede08ed40749",
@@ -2916,23 +2933,83 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "03226bb38ddffcc8eda3eb9bbe0dc353",
         "3c7358a2b35f4a6464c737c5f6e48306",
     ]),
+    ("vendor/paste/src/attr.rs", &[
+        "85f4b0a430fbd9ac16ce674ca8284aee", // M pin: proc-macro
+    ]),
+    ("vendor/paste/src/error.rs", &[
+        "7762b932c72789bfd2bd9fbf9a1893e2", // M pin: proc-macro
+    ]),
+    ("vendor/paste/src/lib.rs", &[
+        "c4662a0f7b9aa33e5c0e2f794067ecae", // M pin: proc-macro
+        "5c5a31a6eb06a5ca8400f567f04505cb", // M pin: proc-macro
+        "ec10e3b60bbef8275ea3633734b4b056", // M pin: proc-macro
+        "118435ca6b55b294e3c99c9c35e5d2f0", // M pin: proc-macro
+        "5c047f7b539438e228db2749a1e3c1d3", // M pin: proc-macro
+        "9bc0a0683da560dfa9e9cedcbe381df1", // M pin: proc-macro
+    ]),
     ("vendor/paste/src/segment.rs", &[
+        "2ba38d16bfca4da69de38e04114a9663", // M pin: proc-macro
         "02612ca76ae4c202be5372d6a2695734",
         "5bb8a5c2c3939f49d127adb83ffe756d",
         "5bb8a5c2c3939f49d127adb83ffe756d",
         "8830233e50f78f7f07f3adae7e7989cd",
         "8830233e50f78f7f07f3adae7e7989cd",
     ]),
+    ("vendor/paste/tests/macros/lib.rs", &[
+        "a5d79d9c26f7f1686646dda6d8c5e9c8", // M pin: proc-macro
+        "cc887e09d098b25e914ac5c697d41da0", // M pin: proc-macro
+        "42d7436881e5b9cdf2e82552d95d68a5", // M pin: proc-macro
+    ]),
+    ("vendor/paste/tests/test_attr.rs", &[
+        "d906944846bb90020164617e28b84fce", // M pin: $t{
+    ]),
+    ("vendor/paste/tests/test_doc.rs", &[
+        "13e5c9ea883c1453cb35024b57d35c02", // M pin: $t{
+    ]),
+    ("vendor/paste/tests/test_expr.rs", &[
+        "5a7186b1ed16f3c007c8c9756d4ced67", // M pin: hot-arg
+        "91393ad163d9ad7410b9ffa684c3dbb4", // M pin: hot-arg
+        "df11e74ac35316e0bf92fe1653707f66", // M pin: hot-arg
+        "8265d1a58940bac7d5ff4610e0b518a1", // M pin: hot-arg
+        "08186e1b85313d8336dea87328087fb0", // M pin: hot-arg
+        "b37158ee5ba1b3ad527b2251afccf182", // M pin: hot-arg
+    ]),
+    ("vendor/paste/tests/test_item.rs", &[
+        "7144e9fa20e8944e537eaf1e983cc26c", // M pin: <$t
+        "6805badf6e350c9fb56fb4904b2f535e", // M pin: <$t
+        "6805badf6e350c9fb56fb4904b2f535e", // M pin: <$t
+        "37692c56779b2e8c4f530690dcbc8612", // M pin: <$t
+        "ae031b1537751168897de7eb18cb87fe", // M pin: <$t
+        "0704321a51db2acfe6c1121985dd2d59", // M pin: <$t
+        "24bc59a295a14567292883647211b36e", // M pin: <$t
+        "dc277f1db4be8d883b2db62cafaa5866", // M pin: <$t
+        "cacced8cd303505f284729f0cf813a97", // M pin: <$t
+        "554ae478736be3cc31f3db31eaa3a5e0", // M pin: <$t
+        "fd226111014fbb0efda1ce4777a0a956", // M pin: <$t
+        "dab702364cfff317207994fdb4b81cdc", // M pin: allow-redefined
+        "aa33ea2cd9f4d1b29c2278b1f872e11c", // M pin: $t{
+        "3d7ac80974f3998d54c1550fd2e1d4e0", // M pin: $t::
+    ]),
     ("vendor/paste/tests/ui/env-empty.rs", &[
+        "51143167e6d41ead7d0b8e925725df89", // M pin: hot-arg
         "99cd7c11c85a066b0519e0351fc27040",
     ]),
     ("vendor/paste/tests/ui/env-non-string.rs", &[
+        "e5e2daa9a73645f9d187d0a082fd6b24", // M pin: hot-arg
         "45d0f67a05719be06dbd9d18689a31fa",
     ]),
     ("vendor/paste/tests/ui/env-suffix.rs", &[
+        "cc81c209e2ba4dbe32fb944a392a97a8", // M pin: hot-arg
         "0a5bf32fce336a809bf41a8b59aa40a5",
     ]),
     ("vendor/paste/tests/ui/env-unexpected.rs", &[
+        "626e453a436770c166da86b4eab1f42a", // M pin: hot-arg
         "fae1c18b78499dcb93bdaddcac240871",
+    ]),
+    ("vendor/paste/tests/ui/missing-paren-on-env.rs", &[
+        "4e1b1e1505b495a92cda1a5781da3e5b", // M pin: hot-arg
+    ]),
+    ("vendor/paste/tests/ui/no-env-var.rs", &[
+        "5faeb67af1e4577462534e9fa7fd008a", // M pin: hot-arg
     ]),
 ];

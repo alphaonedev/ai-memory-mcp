@@ -896,12 +896,78 @@ def digest(kind: str, body: str) -> str:
     return hashlib.sha256((kind + body).encode()).hexdigest()[:DIGEST_HEX]
 
 
-def sites_of(t: list[Tok], watched: set[str], env_names: set[str], env_fns: set[str],
-             consts: frozenset[str] | None = None) -> list[str]:
-    """The pin of every site in token order: the digest of the site kind and the
-    whole statement that holds the site. Each statement is written and hashed
-    once per kind, so the cost is linear. A site in a statement over STMT_CAP
-    tokens raises ValueError (#10303)."""
+def is_sep(t: list[Tok], k: int) -> bool:
+    return 0 <= k < len(t) and t[k].kind == SEP
+
+
+# The macros whose arguments are expressions or format arguments only: ALLOWED
+# of tests/common/census_macros_10287.rs (#10313).
+ALLOWED = frozenset({
+    "anyhow", "assert", "assert_eq", "assert_matches", "assert_ne", "bail", "cfg", "column", "compile_error",
+    "concat", "dbg", "debug", "debug_assert", "debug_assert_eq", "debug_assert_ne", "ensure", "env", "eprint",
+    "eprintln", "error", "file", "format", "format_args", "include_bytes", "include_str", "info", "json", "line",
+    "macro_rules", "matches", "module_path", "option_env", "panic", "print", "println", "proptest", "stringify",
+    "thread_local", "todo", "trace", "unimplemented", "unreachable", "vec", "warn", "write", "writeln",
+})
+# The fork switches, hot in a macro argument as well (FORK_NAMES of the Rust census).
+FORK_NAMES = frozenset({"with_fork", "with_timeout"})
+# The macro forms of FORMS in tests/common/census_macros_10287.rs (#10313).
+MACRO_FORMS = ("$(..)::", "$m!", "$t::", "$t{", "<$t", "allow-redefined", "allow-renamed", "decl-macro",
+               "hot-arg", "proc-macro")
+PROC_MACRO_ATTRS = frozenset({"proc_macro", "proc_macro_derive", "proc_macro_attribute"})
+M_PIN_LABEL = "M pin: "
+
+
+def macro_forms(t: list[Tok], close: list[int], hot: set[str]) -> list[tuple[str, int]]:
+    """Every macro form of one text, `(form, token index)`, in token order; at one
+    token in the order of the checks below. A port of `macro_forms` of
+    tests/common/census_macros_10287.rs (#10313). One pass, linear."""
+    n = len(t)
+    hot_count = prefix(t, lambda x: x.kind == IDENT and x.text in hot)
+    out: list[tuple[str, int]] = []
+    for k in range(n):
+        v = ident_at(t, k)
+        nxt = ident_at(t, k + 1)
+        if is_p(t, k, "$") and nxt is not None and nxt != "crate":
+            if is_p(t, k + 2, "!") and not is_p(t, k + 3, "="):
+                out.append(("$m!", k))
+            if k > 0 and is_p(t, k - 1, "<"):
+                out.append(("<$t", k))
+            if is_sep(t, k + 2):
+                out.append(("$t::", k))
+            if is_p(t, k + 2, "{"):
+                out.append(("$t{", k))
+        if is_p(t, k, "$") and is_p(t, k + 1, "("):
+            if is_sep(t, close[k + 1] + 1):
+                out.append(("$(..)::", k))
+        if v in PROC_MACRO_ATTRS:
+            out.append(("proc-macro", k))
+        if v == "macro" and nxt is not None:
+            out.append(("decl-macro", k))
+        if (v is not None and is_p(t, k + 1, "!") and k + 2 < n and t[k + 2].kind == PUNCT
+                and t[k + 2].text in "([{" and v not in ALLOWED):
+            e = min(close[k + 2], n)
+            lo = min(k + 3, e)
+            if hot_count[e] > hot_count[lo]:
+                out.append(("hot-arg", k))
+        if ((v == "macro_rules" and is_p(t, k + 1, "!") and ident_at(t, k + 2) in ALLOWED)
+                or (v == "macro" and nxt in ALLOWED)):
+            out.append(("allow-redefined", k))
+        if v == "as" and nxt in ALLOWED:
+            out.append(("allow-renamed", k))
+    return out
+
+
+def site_pins(t: list[Tok], watched: set[str], env_names: set[str], env_fns: set[str],
+              consts: frozenset[str] | None = None, hot: set[str] | None = None) -> list[tuple[str, str, int]]:
+    """`(pin, label, line)` of every site in token order (T, U, E, then M at one
+    token): the digest of the site kind and the whole statement that holds the
+    site. An M site (a macro form, #10313) pins its statement extended to the
+    matching close brace when that statement ends with `{`, so a body swap that
+    keeps the form count changes the pin. Each span is written and hashed once
+    per kind, so the cost is linear. A span over STMT_CAP tokens raises
+    ValueError (#10303). `hot` defaults to watched | env_names | FORK_NAMES. The
+    label is `M pin: <form>` for an M site and empty for the others."""
     close = brackets(t)
     spans = statements(t)
     of = [0] * len(t)
@@ -914,6 +980,8 @@ def sites_of(t: list[Tok], watched: set[str], env_names: set[str], env_fns: set[
         i = of[k]
         if (i, kind) not in memo:
             a, b = spans[i]
+            if kind == "M" and is_p(t, b, "{"):
+                b = min(close[b], len(t) - 1)
             n = b - a + 1
             if n > STMT_CAP:
                 raise ValueError(f"line {t[a].line}: a watched statement of {n} tokens is over STMT_CAP "
@@ -921,18 +989,29 @@ def sites_of(t: list[Tok], watched: set[str], env_names: set[str], env_fns: set[
             memo[(i, kind)] = digest(kind, encode(t, a, b))
         return memo[(i, kind)]
 
-    found: list[tuple[int, int, str]] = []
+    found: list[tuple[int, int, str, str]] = []
     for k, x in enumerate(t):
         if x.kind == IDENT and x.text in watched:
-            found.append((k, 0, pin(k, "T")))
+            found.append((k, 0, pin(k, "T"), ""))
     for k in use_sites(t, env_names):
-        found.append((k, 1, pin(k, "U")))
+        found.append((k, 1, pin(k, "U"), ""))
     if consts is None:
         consts = const_names([t])
     for k in env_calls(t, env_fns, close, consts):
-        found.append((k, 2, pin(k, "E")))
-    found.sort()
-    return [d for _k, _o, d in found]
+        found.append((k, 2, pin(k, "E"), ""))
+    if hot is None:
+        hot = set(watched) | set(env_names) | FORK_NAMES
+    for form, k in macro_forms(t, close, hot):
+        found.append((k, 3, pin(k, "M"), M_PIN_LABEL + form))
+    # Stable on (token, kind): forms at one token keep the detector's order.
+    found.sort(key=lambda f: (f[0], f[1]))
+    return [(d, label, t[k].line) for k, _o, d, label in found]
+
+
+def sites_of(t: list[Tok], watched: set[str], env_names: set[str], env_fns: set[str],
+             consts: frozenset[str] | None = None, hot: set[str] | None = None) -> list[str]:
+    """The pin of every site of `site_pins`, in its order."""
+    return [d for d, _label, _line in site_pins(t, watched, env_names, env_fns, consts, hot)]
 
 
 # ---------------------------------------------------------------- tree
@@ -1569,7 +1648,8 @@ def scan(root: pathlib.Path) -> tuple[str, str, dict[str, int]]:
     env = env_counts(prepared, env_fns, consts)
     tok: dict[str, int] = {}
     shape: dict[str, int] = {}
-    sites: dict[str, list[str]] = {}
+    sites: dict[str, list[tuple[str, str, int]]] = {}
+    hot = set(watched) | set(env_names) | FORK_NAMES
     for rel, t in lexed:
         n_tok = sum(1 for x in t if x.kind == IDENT and x.text in watched)
         if n_tok:
@@ -1581,7 +1661,7 @@ def scan(root: pathlib.Path) -> tuple[str, str, dict[str, int]]:
         if s:
             shape[rel] = len(s)
         try:
-            pins = sites_of(t, watched, env_names, env_fns, consts)
+            pins = site_pins(t, watched, env_names, env_fns, consts, hot)
         except ValueError as e:
             raise ValueError(f"{rel}: {e}") from e
         if pins:
@@ -1604,7 +1684,8 @@ def scan(root: pathlib.Path) -> tuple[str, str, dict[str, int]]:
     site_lines = [SITES_HEADER.rstrip("\n")]
     for rel in sorted(sites):
         site_lines.append(f'    ("{rel}", &[')
-        site_lines.extend(f'        "{d}",' for d in sites[rel])
+        site_lines.extend(f'        "{d}", // {label}' if label else f'        "{d}",'
+                          for d, label, _line in sites[rel])
         site_lines.append("    ]),")
     site_lines.append("];")
     totals = {

@@ -1882,7 +1882,7 @@ fn census(tree: &Tree) -> Vec<String> {
             env_names.insert(rel.clone(), n);
         }
         let row = site_rows.get(rel.as_str()).copied();
-        match census_pins::sites_of(prep, &watched, &env_reach, &env_fns, &consts) {
+        match census_pins::sites_of(prep, &watched, &env_reach, &env_fns, &consts, Some(&hot)) {
             Ok(sites) if !sites.is_empty() => {
                 site_have.insert(rel.as_str());
                 out.extend(census_pins::site_findings(rel, &sites, row));

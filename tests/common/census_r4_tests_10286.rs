@@ -25,7 +25,14 @@ pub(super) fn sites(text: &str) -> Vec<census_pins::Site> {
     let env_fns = census_pins::closure(preps, census_pins::ENV_FN_SEED);
     let reach: BTreeSet<String> = env_mod.union(&env_fns).cloned().collect();
     let consts = crate::census_consts::const_names(preps);
-    census_pins::sites_of(&prep, &watched, &reach, &env_fns, &consts)
+    // #10313: the hot names of the text itself, as the census builds them.
+    let hot: BTreeSet<String> = watched
+        .iter()
+        .chain(&reach)
+        .cloned()
+        .chain(census_macros::FORK_NAMES.iter().map(|s| (*s).to_string()))
+        .collect();
+    census_pins::sites_of(&prep, &watched, &reach, &env_fns, &consts, Some(&hot))
         .expect("every test text is under STMT_CAP")
 }
 

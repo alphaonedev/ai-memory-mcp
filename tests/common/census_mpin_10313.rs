@@ -84,14 +84,22 @@ fn a_macro_form_swap_keeps_the_count_but_fails_the_pin_10313() {
         )]
     );
     let a_sites = census_r4_tests::sites(MAC_A);
-    assert!(census_pins::site_findings(rel, &a_sites, Some(&row)).is_empty());
+    assert_eq!(
+        census_pins::site_findings(rel, &a_sites, Some(&row)),
+        Vec::<String>::new(),
+        "the rowed form is clean"
+    );
 }
 
 #[test]
 fn macro_forms_match_the_parity_table_10313() {
     let rows: Vec<(String, Vec<(String, usize)>)> =
         serde_json::from_str(MACRO_PARITY_10313).expect("the #10313 table is a JSON list");
-    assert_eq!(rows.len(), MACRO_PARITY_ROWS_10313, "rows of the #10313 table");
+    assert_eq!(
+        rows.len(),
+        MACRO_PARITY_ROWS_10313,
+        "rows of the #10313 table"
+    );
     let mut seen = BTreeSet::new();
     for (text, want) in &rows {
         let (toks, hot) = hot_of(text);

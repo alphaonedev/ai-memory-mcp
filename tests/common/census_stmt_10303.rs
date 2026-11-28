@@ -132,6 +132,7 @@ fn cap_sites(text: &str) -> Result<Vec<census_pins::Site>, String> {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
+        None,
     )
 }
 

@@ -1121,6 +1121,9 @@ class MacroPin10313(unittest.TestCase):
     def tearDown(self) -> None:
         CensusRows10286.tearDown(self)
 
+    def check(self) -> subprocess.CompletedProcess[str]:
+        return CensusRows10286.check(self)
+
     def test_the_python_forms_are_the_rust_forms_10313(self) -> None:
         self.assertEqual(tuple(sorted(self.m.MACRO_FORMS)), MACRO_FORMS)
 

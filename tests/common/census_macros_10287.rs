@@ -269,11 +269,21 @@ fn is_sep(t: &[Lexed], k: usize) -> bool {
 }
 
 /// Every macro form of one file, `(form, line)`, in token order.
+pub(crate) fn macro_forms(p: &Prep<'_>, hot: &BTreeSet<String>) -> Vec<(&'static str, usize)> {
+    macro_form_sites(p, hot)
+        .into_iter()
+        .map(|(form, k)| (form, p.toks[k].line))
+        .collect()
+}
+
+/// Every macro form of one file, `(form, token index)`, in token order; at one
+/// token the forms come in the order of the checks below (#10313: the `M`
+/// sites of `census_pins::sites_of`).
 #[expect(
     clippy::many_single_char_names,
     reason = "token-walk indices (p, t, n, k, e) follow the lexer convention of every census scan"
 )]
-pub(crate) fn macro_forms(p: &Prep<'_>, hot: &BTreeSet<String>) -> Vec<(&'static str, usize)> {
+pub(crate) fn macro_form_sites(p: &Prep<'_>, hot: &BTreeSet<String>) -> Vec<(&'static str, usize)> {
     let t = p.toks;
     let n = t.len();
     let allowed = |s: Option<&str>| s.is_some_and(|s| ALLOWED.contains(&s));
@@ -283,8 +293,9 @@ pub(crate) fn macro_forms(p: &Prep<'_>, hot: &BTreeSet<String>) -> Vec<(&'static
             hot_count[k] + usize::from(matches!(&x.tok, Tok::Ident(s) if hot.contains(s)));
     }
     let mut out = Vec::new();
-    for (k, x) in t.iter().enumerate() {
-        let line = x.line;
+    for k in 0..n {
+        // Each form is pushed at its token index; `macro_forms` maps it to the line.
+        let line = k;
         let v = ident_at(t, k);
         let meta = is_p(t, k, '$') && ident_at(t, k + 1).is_some_and(|s| s != "crate");
         if meta {
