@@ -300,6 +300,45 @@ fn write_backup_before_replace(dest: &Path, original_bytes: &[u8]) -> Result<Pat
     Ok(written)
 }
 
+#[cfg(test)]
+mod write_hook_seam {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static BEFORE_BACKUP_READ: RefCell<Option<Hook>> = RefCell::new(None);
+        static BEFORE_REPLACE: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(super) fn set_before_backup_read(hook: impl FnOnce() + 'static) {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn set_before_replace(hook: impl FnOnce() + 'static) {
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn fire_before_backup_read() {
+        let hook = BEFORE_BACKUP_READ.with(|slot| slot.borrow_mut().take());
+        if let Some(f) = hook {
+            f();
+        }
+    }
+
+    pub(super) fn fire_before_replace() {
+        let hook = BEFORE_REPLACE.with(|slot| slot.borrow_mut().take());
+        if let Some(f) = hook {
+            f();
+        }
+    }
+
+    pub(super) fn reset() {
+        BEFORE_BACKUP_READ.with(|slot| *slot.borrow_mut() = None);
+        BEFORE_REPLACE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
 /// Replace or create `out_path` through `snapshot_file::write_replacing`
 /// (#10257, per ERRORS-02 / CBC-04 / CBC-05):
 ///
@@ -314,6 +353,8 @@ fn write_config_safely(
     in_place_original: Option<&[u8]>,
 ) -> Result<()> {
     crate::storage::snapshot_file::refuse_symlink(out_path)?;
+    #[cfg(test)]
+    write_hook_seam::fire_before_backup_read();
     if let Some(original) = in_place_original {
         let _backup_path = write_backup_before_replace(out_path, original)?;
     } else {
@@ -330,6 +371,8 @@ fn write_config_safely(
             }
         }
     }
+    #[cfg(test)]
+    write_hook_seam::fire_before_replace();
     let durability =
         crate::storage::snapshot_file::write_replacing(out_path, CONFIG_WRITE_WHAT, new_bytes)?;
     crate::storage::snapshot_file::require_durable(durability)

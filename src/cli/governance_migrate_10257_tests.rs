@@ -41,11 +41,13 @@ struct SeamReset;
 impl Drop for SeamReset {
     fn drop(&mut self) {
         seam::reset();
+        write_hook_seam::reset();
     }
 }
 
 fn armed() -> SeamReset {
     seam::reset();
+    write_hook_seam::reset();
     SeamReset
 }
 
@@ -734,4 +736,160 @@ fn governance_migrate_one_mib_config_merges_under_ceiling_10257() {
     assert!(after.starts_with(&big));
     assert!(after.contains(EXPECTED_MERGED_SUBSTR));
     assert!(after.contains(EXPECTED_RULE_SUBSTR));
+}
+
+#[cfg(unix)]
+#[test]
+fn governance_migrate_config_out_symlink_swap_before_backup_read_refused_10257() {
+    use std::os::unix::fs::symlink;
+
+    const SECRET_TARGET_BYTES: &[u8] = b"# sensitive target outside migration\nsecret = true\n";
+
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("out.toml");
+        let secret_target = dir.path().join("secret.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+        std::fs::write(&out_path, PREEXISTING_OUT).expect("seed out");
+        std::fs::write(&secret_target, SECRET_TARGET_BYTES).expect("seed secret target");
+
+        let swap_out = out_path.clone();
+        let swap_target = secret_target.clone();
+        write_hook_seam::set_before_backup_read(move || {
+            std::fs::remove_file(&swap_out).expect("remove original out");
+            symlink(&swap_target, &swap_out).expect("plant symlink at out");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr).expect_err(&format!(
+            "{ep:?}: symlink planted before backup read must refuse"
+        ));
+        assert_eq!(err.to_string(), symlink_refusal(&out_path), "{ep:?}");
+        assert!(err.to_string().ends_with(SYMLINK_REFUSAL_TAIL));
+        assert_eq!(
+            std::fs::read(&secret_target).expect("secret target intact"),
+            SECRET_TARGET_BYTES
+        );
+        // No backup may be created by following the swapped symlink.
+        assert_eq!(
+            sorted_entries(dir.path()),
+            vec![
+                "in.toml".to_string(),
+                "out.toml".to_string(),
+                "secret.toml".to_string(),
+            ],
+            "{ep:?}: symlink swap must not leak target bytes into a .bak.* file"
+        );
+        assert_no_success_line(&stdout, &format!("toctou-symlink/{ep:?}"));
+    }
+}
+
+#[test]
+fn governance_migrate_concurrent_change_after_backup_refused_10257() {
+    const CONCURRENT_BYTES: &[u8] = b"# concurrent operator write\nkeep = \"must-not-be-lost\"\n";
+
+    // 1. Existing `--config-out` modified concurrently after backup is taken.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("out.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+        std::fs::write(&out_path, PREEXISTING_OUT).expect("seed out");
+
+        let mut_out = out_path.clone();
+        write_hook_seam::set_before_replace(move || {
+            std::fs::write(&mut_out, CONCURRENT_BYTES).expect("concurrent edit");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr)
+            .expect_err(&format!("{ep:?}: concurrent edit after backup must refuse"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file changed concurrently after backup",
+                out_path.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read(&out_path).expect("concurrent bytes preserved"),
+            CONCURRENT_BYTES,
+            "{ep:?}: concurrent edit must not be clobbered"
+        );
+        let backup = find_single_backup(dir.path(), "out.toml");
+        assert_eq!(
+            std::fs::read(&backup).expect("backup has pre-edit bytes"),
+            PREEXISTING_OUT.as_bytes()
+        );
+        assert_no_success_line(&stdout, &format!("concurrent-out/{ep:?}"));
+    }
+
+    // 2. Absent `--config-out` created concurrently before write_replacing.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let in_path = dir.path().join("in.toml");
+        let out_path = dir.path().join("absent-out.toml");
+        std::fs::write(&in_path, ORIGINAL_CFG).expect("seed in");
+
+        let mut_out = out_path.clone();
+        write_hook_seam::set_before_replace(move || {
+            std::fs::write(&mut_out, CONCURRENT_BYTES).expect("concurrent create");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &in_path, &out_path, &mut stdout, &mut stderr)
+            .expect_err(&format!("{ep:?}: concurrent file creation must refuse"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file appeared concurrently before write",
+                out_path.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read(&out_path).expect("concurrent file preserved"),
+            CONCURRENT_BYTES
+        );
+        assert_no_success_line(&stdout, &format!("concurrent-create/{ep:?}"));
+    }
+
+    // 3. In-place config modified concurrently after backup is taken.
+    for ep in [Entrypoint::Run, Entrypoint::RunWithPaths] {
+        let _reset = armed();
+        let dir = scratch();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, ORIGINAL_CFG).expect("seed cfg");
+
+        let mut_cfg = cfg.clone();
+        write_hook_seam::set_before_replace(move || {
+            std::fs::write(&mut_cfg, CONCURRENT_BYTES).expect("concurrent edit");
+        });
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = invoke(ep, &cfg, &cfg, &mut stdout, &mut stderr)
+            .expect_err(&format!("{ep:?}: concurrent in-place edit must refuse"));
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "refusing to replace {}: file changed concurrently after backup",
+                cfg.display()
+            ),
+            "{ep:?}"
+        );
+        assert_eq!(
+            std::fs::read(&cfg).expect("concurrent bytes preserved"),
+            CONCURRENT_BYTES
+        );
+        assert_no_success_line(&stdout, &format!("concurrent-inplace/{ep:?}"));
+    }
 }
