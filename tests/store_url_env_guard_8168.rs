@@ -2981,6 +2981,146 @@ struct TypeGraph {
     /// #10324: the answer of [`TypeGraph::glob_supplies`] through a scope,
     /// per name, then per scope; cleared once the globs are settled.
     glob_memo: std::cell::RefCell<BTreeMap<String, BTreeMap<usize, Supply>>>,
+    /// #10352: every inline module whose `mod NAME;` children are not in
+    /// their default files (a `path` on it or on an inline parent).
+    path_moved: BTreeSet<usize>,
+    /// #10352: a [`StaticFinding::ModulePathUndecided`] per `mod` item whose
+    /// attribute the census cannot decide.
+    undecided: Vec<StaticFinding>,
+}
+
+/// #10352: what the outer attributes before an item say about a `path`.
+#[derive(Debug, Default)]
+struct PathAttr {
+    /// An attribute gives a `path` for every build.
+    moved: bool,
+    /// The first attribute the census cannot decide: its line and its token
+    /// texts from `#` to `]`, joined.
+    undecided: Option<(usize, String)>,
+}
+
+/// #10352: the deepest `cfg_attr` or predicate nesting the census reads; a
+/// deeper one is undecided, so a crafted file cannot exhaust the stack.
+const ATTR_DEPTH_MAX_10352: usize = 64;
+
+/// #10352: three-valued `and` (`None` = undecided).
+fn and3(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// #10352: three-valued `or` (`None` = undecided).
+fn or3(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+/// #10352: the comma-separated items of `t[from..end]` as `[start, end)`
+/// spans, splitting only outside nested brackets; empty items are dropped.
+fn list_items(t: &[Tok], close: &[Option<usize>], from: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut start, mut i) = (from, from);
+    while i < end {
+        if is_p(t, i, ",") {
+            if i > start {
+                out.push((start, i));
+            }
+            start = i + 1;
+            i += 1;
+        } else {
+            i = close
+                .get(i)
+                .copied()
+                .flatten()
+                .filter(|&c| c > i && c < end)
+                .map_or(i + 1, |c| c + 1);
+        }
+    }
+    if end > start {
+        out.push((start, end));
+    }
+    out
+}
+
+/// #10352: the value of the `cfg` predicate `t[from..end]` for every build:
+/// `all`, `any`, `not`, `true` and `false` are evaluated in three-valued
+/// logic; any other predicate names the build and is undecided (`None`).
+fn cfg_pred(
+    t: &[Tok],
+    close: &[Option<usize>],
+    from: usize,
+    end: usize,
+    depth: usize,
+) -> Option<bool> {
+    if depth > ATTR_DEPTH_MAX_10352 || from >= end {
+        return None;
+    }
+    if end == from + 1 && t[from].kind == TokKind::Ident {
+        return match t[from].text.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+    }
+    let word = t[from].text.as_str();
+    if t[from].kind != TokKind::Ident
+        || !is_p(t, from + 1, "(")
+        || close.get(from + 1).copied().flatten() != Some(end - 1)
+    {
+        return None;
+    }
+    let items = list_items(t, close, from + 2, end - 1);
+    let value = |&(s, e): &(usize, usize)| cfg_pred(t, close, s, e, depth + 1);
+    match word {
+        "all" => items.iter().map(value).fold(Some(true), and3),
+        "any" => items.iter().map(value).fold(Some(false), or3),
+        "not" if items.len() == 1 => value(&items[0]).map(|v| !v),
+        _ => None,
+    }
+}
+
+/// #10352: whether the attribute meta `t[from..end]` (between `#[` and `]`)
+/// gives a `path`: `Some(true)` for every build, `Some(false)` for none,
+/// `None` when the census cannot decide. `cfg_attr(pred, attrs..)` is
+/// `pred` and any of `attrs`, nested to any depth; a `path =` key inside
+/// any other attribute is undecided.
+fn meta_path(
+    t: &[Tok],
+    close: &[Option<usize>],
+    from: usize,
+    end: usize,
+    depth: usize,
+) -> Option<bool> {
+    if depth > ATTR_DEPTH_MAX_10352 {
+        return None;
+    }
+    if is_w(t, from, "path") && is_p(t, from + 1, "=") {
+        return Some(true);
+    }
+    if is_w(t, from, "cfg_attr") && is_p(t, from + 1, "(") {
+        let c = close.get(from + 1).copied().flatten()?;
+        if c + 1 != end {
+            return None;
+        }
+        let items = list_items(t, close, from + 2, c);
+        let ((ps, pe), attrs) = items.split_first()?;
+        let any = attrs
+            .iter()
+            .map(|&(s, e)| meta_path(t, close, s, e, depth + 1))
+            .fold(Some(false), or3);
+        return and3(cfg_pred(t, close, *ps, *pe, depth + 1), any);
+    }
+    if (from..end).any(|i| is_w(t, i, "path") && is_p(t, i + 1, "=")) {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 /// #10324: one scope of the glob walk of [`TypeGraph::glob_supplies`]: the
@@ -3102,7 +3242,7 @@ impl TypeGraph {
         // (index of the closing brace, scope inside, whether types bind).
         let mut stack: Vec<(usize, usize, bool)> = Vec::new();
         let mut opens: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
-        let mut path_attr = false;
+        let mut path_attr = PathAttr::default();
         for k in 0..t.len() {
             while stack.last().is_some_and(|&(end, _, _)| k > end) {
                 stack.pop();
@@ -3115,8 +3255,22 @@ impl TypeGraph {
             if in_macro[k] {
                 continue;
             }
-            if is_p(t, k, "#") && is_p(t, k + 1, "[") && is_w(t, k + 2, "path") {
-                path_attr = true;
+            if is_p(t, k, "#") && is_p(t, k + 1, "[") {
+                // #10352: every outer attribute is read for a `path`, plain
+                // or inside `cfg_attr`; an unbalanced one is undecided.
+                let end = close[k + 1];
+                match end.and_then(|e| meta_path(t, close, k + 2, e, 0)) {
+                    Some(true) => path_attr.moved = true,
+                    Some(false) => {}
+                    None => {
+                        if path_attr.undecided.is_none() {
+                            let last = end.unwrap_or(t.len() - 1);
+                            let text: String =
+                                t[k..=last].iter().map(|x| x.text.as_str()).collect();
+                            path_attr.undecided = Some((t[k].line, text));
+                        }
+                    }
+                }
                 continue;
             }
             if t[k].kind != TokKind::Ident {
@@ -3139,7 +3293,12 @@ impl TypeGraph {
     }
 
     /// One keyword of [`TypeGraph::file`].
-    fn item(&mut self, at: &At, opens: &mut BTreeMap<usize, (usize, bool)>, path_attr: &mut bool) {
+    fn item(
+        &mut self,
+        at: &At,
+        opens: &mut BTreeMap<usize, (usize, bool)>,
+        path_attr: &mut PathAttr,
+    ) {
         let At {
             t, close, k, scope, ..
         } = *at;
@@ -3153,11 +3312,28 @@ impl TypeGraph {
             "use" => self.use_tree(scope, t, close, k + 1),
             "mod" => {
                 if let Some(name) = ident(k + 1) {
+                    // #10352: a `path` that applies, one the census cannot
+                    // decide, or an inline parent whose files moved: the
+                    // default file is not the one the compiler reads.
+                    let off = path_attr.moved
+                        || path_attr.undecided.is_some()
+                        || self.path_moved.contains(&scope);
+                    if let Some((line, attr)) = path_attr.undecided.take() {
+                        self.undecided.push(StaticFinding::ModulePathUndecided {
+                            file: at.file.to_string(),
+                            module: name.clone(),
+                            line,
+                            attr,
+                        });
+                    }
                     if is_p(t, k + 2, "{") {
                         let m = self.child(scope, &name);
                         self.scopes[m].read = true;
                         opens.entry(k + 2).or_insert((m, true));
-                    } else if *path_attr {
+                        if off {
+                            self.path_moved.insert(m);
+                        }
+                    } else if off {
                         // #10293: a `#[path]` module is not followed; a
                         // path through it lands nowhere.
                         let key = format!("{}::{name}#path", self.scopes[scope].path);
@@ -3173,7 +3349,7 @@ impl TypeGraph {
                         });
                     }
                 }
-                *path_attr = false;
+                *path_attr = PathAttr::default();
             }
             "fn" => {
                 // The body follows the generics and the parameter list.
@@ -3192,20 +3368,20 @@ impl TypeGraph {
                     let b = self.new_scope(Some(scope), None, key);
                     opens.insert(open, (b, true));
                 }
-                *path_attr = false;
+                *path_attr = PathAttr::default();
             }
             "impl" | "trait" => {
                 let from = if word == "trait" { k + 2 } else { k + 1 };
                 if let Some((open, _)) = adt_body(t, close, from) {
                     opens.entry(open).or_insert((scope, false));
                 }
-                *path_attr = false;
+                *path_attr = PathAttr::default();
             }
             "type" | "struct" | "enum" | "union" => {
                 if at.binds {
                     self.definition(at);
                 }
-                *path_attr = false;
+                *path_attr = PathAttr::default();
             }
             _ => {}
         }
@@ -5045,6 +5221,8 @@ fn token_census_counted(
     }
     graph.link_modules();
     graph.settle_globs();
+    // #10352: a module whose `path` the census cannot decide.
+    statics.append(&mut graph.undecided);
     let resolved = graph.values();
     // Rows left per file, then per name: a static takes one row.
     let mut left: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
@@ -8872,7 +9050,14 @@ fn earlier_review_forms_stay_red_10293() {
                 b,
                 "#[cfg_attr(unix, path = \"elsewhere.rs\")]\nmod inner;\n",
             )],
-            vec![],
+            // #10352: `unix` names the build, so which file `inner` is
+            // cannot be decided: a finding, never the default file.
+            vec![StaticFinding::ModulePathUndecided {
+                file: b.into(),
+                module: "inner".into(),
+                line: 1,
+                attr: "#[cfg_attr(unix,path=\"elsewhere.rs\")]".into(),
+            }],
             with(vec![unwalked(1, "elsewhere.rs")], vec![]),
         ),
         (
@@ -10928,8 +11113,11 @@ enum PxRead10352 {
 
 /// #10352: `(id, the attribute line above `mod px;`, the census answer)`.
 /// Every expected value is written out by hand.
-const PX_ATTRS_10352: [(&str, &str, PxRead10352); 17] = [
+const PX_ATTRS_10352: [(&str, &str, PxRead10352); 18] = [
     ("plain-path", "#[path = \"real.rs\"]", PxRead10352::Moved),
+    // A cfg-gated `mod`: when it is compiled its file is the default one,
+    // so reading that file is never a file the compiler does not read.
+    ("cfg-gated-mod", "#[cfg(unix)]", PxRead10352::Default),
     (
         "cfg-attr-all",
         "#[cfg_attr(all(), path = \"real.rs\")]",
@@ -11117,4 +11305,65 @@ fn inline_module_path_attribute_moves_its_children_10352() {
         }
     }
     assert_eq!(miss, Vec::<String>::new());
+}
+
+/// #10352: the attribute reading is bounded. `cfg_attr` nested within
+/// [`ATTR_DEPTH_MAX_10352`] is decided (here: the path applies); nested
+/// 100,000 deep it is undecided, a finding that names the module, in
+/// linear time and without exhausting the stack.
+#[test]
+fn deep_cfg_attr_nesting_is_bounded_and_undecided_10352() {
+    const DEEP: usize = 100_000;
+    const CEILING_SECS: u64 = 20;
+    let (b, px) = ("src/b.rs", "src/b/px.rs");
+    let table = format!("{b}{FORM_ROW}");
+    let tables = Tables {
+        statics: &table,
+        exceptions: &[],
+        includes: &[],
+    };
+    let nest = |n: usize| {
+        format!(
+            "#[{}path = \"real.rs\"{}]\nmod px;\nstatic FORM: px::Bus = X;\n",
+            "cfg_attr(all(), ".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    let run = |n: usize| {
+        let files = vec![
+            (b.to_string(), nest(n)),
+            (px.to_string(), PX_DEFAULT_10352.to_string()),
+        ];
+        token_census_with(&files, &tables).0
+    };
+    let moved = r3_unres(b, 3, Why::Ambiguous("px".into()));
+    assert_eq!(run(ATTR_DEPTH_MAX_10352 / 2), vec![moved.clone()]);
+    let start = std::time::Instant::now();
+    let got = run(DEEP);
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(CEILING_SECS),
+        "{took:?}"
+    );
+    let heads: Vec<(String, String, usize, usize)> = got
+        .iter()
+        .map(|f| match f {
+            StaticFinding::ModulePathUndecided {
+                file,
+                module,
+                line,
+                attr,
+            } => (file.clone(), module.clone(), *line, attr.len()),
+            other => (format!("{other:?}"), String::new(), 0, 0),
+        })
+        .collect();
+    // `#[`, the nesting, `path="real.rs"`, the closing parens, `]`.
+    let attr_len = 3 + 14 + DEEP * 16;
+    assert_eq!(
+        heads,
+        vec![
+            (b.to_string(), "px".to_string(), 1, attr_len),
+            (format!("{moved:?}"), String::new(), 0, 0),
+        ]
+    );
 }
