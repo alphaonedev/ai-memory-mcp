@@ -39,7 +39,7 @@ use ai_memory::federation::identity::resolver::local_node_identity;
 use ai_memory::models::field_names::VERSION_VECTOR;
 use ai_memory::models::{CaptureTurnWrite, EditSource, Memory, RecoverTurnWrite, Tier};
 use ai_memory::signed_events::SignedEvent;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError, UpdatePatch};
+use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -374,12 +374,14 @@ fn stored_clock(row: &Memory) -> Option<&Value> {
 }
 
 /// The patch a supersede applies: the source metadata (so the stored clock
-/// starts from the source clock, not from the seed row's stamp).
-fn supersede_patch() -> UpdatePatch {
-    UpdatePatch {
+/// starts from the source clock, not from the seed row's stamp). Only the
+/// PostgreSQL cell supersedes through the trait, so it is gated with it.
+#[cfg(feature = "sal-postgres")]
+fn supersede_patch() -> ai_memory::store::UpdatePatch {
+    ai_memory::store::UpdatePatch {
         content: Some(SUPERSEDED_BODY.to_string()),
         metadata: Some(source_metadata()),
-        ..UpdatePatch::default()
+        ..ai_memory::store::UpdatePatch::default()
     }
 }
 
