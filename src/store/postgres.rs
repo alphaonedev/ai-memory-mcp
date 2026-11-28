@@ -9548,7 +9548,7 @@ impl PostgresStore {
         // version-vector component at the new row's `updated_at` (the sqlite
         // twin stamps the same row in `storage::insert_inner`). Applied
         // before `candidate` so the hooks and the INSERT see one blob.
-        let new_metadata = local_stamped_metadata(&new_metadata, &now_rfc);
+        let new_metadata = local_stamped_metadata(&new_metadata, now_dt);
         let candidate = Memory {
             id: new_id.clone(),
             tier: new_tier.clone(),
@@ -17742,14 +17742,36 @@ const PG_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
 /// component of `metadata.version_vector` to `updated_at` (monotonic
 /// per-node max). The federation RECEIVE path (`apply_remote_memory`)
 /// never calls it, so a remote-applied row keeps its source clock.
-fn local_stamped_metadata(metadata: &serde_json::Value, updated_at: &str) -> serde_json::Value {
+///
+/// The stamp is the RFC 3339 rendering of the microsecond UTC instant,
+/// the exact text a postgres read gives back for the `timestamptz`
+/// column, so the stamp equals the stored `updated_at` for every caller
+/// clock form (nanoseconds, a non-UTC offset, a pre-2000 instant) and a
+/// backup and restore re-stamps the same value. Funnels bind the value
+/// [`local_write_clock`] returns, so the column and the stamp share one
+/// instant by construction.
+fn local_stamped_metadata(
+    metadata: &serde_json::Value,
+    updated_at: DateTime<Utc>,
+) -> serde_json::Value {
     let mut stamped = metadata.clone();
     crate::models::stamp_version_vector(
         &mut stamped,
         crate::federation::identity::resolver::local_node_identity(),
-        updated_at,
+        &truncate_to_microseconds(updated_at).to_rfc3339(),
     );
     stamped
+}
+
+/// #9949 — the `updated_at` a LOCAL write funnel binds and stamps: the
+/// caller clock parsed (fail closed on a malformed timestamp, per
+/// ERRORS-02) and floored to the microsecond the `timestamptz` column
+/// keeps. Flooring here, rather than leaving it to the driver, keeps a
+/// pre-2000 sub-microsecond instant from being stored one microsecond
+/// later than the stamp (sqlx rounds the offset from the 2000 epoch
+/// toward zero, which is upward before 2000).
+fn local_write_clock(updated_at: &str) -> StoreResult<DateTime<Utc>> {
+    parse_rfc3339_required(updated_at).map(truncate_to_microseconds)
 }
 
 /// #2288 — shared constructor for the at-rest content-seal failure
@@ -21805,7 +21827,7 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let updated_at = local_write_clock(&memory.updated_at)?;
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -21823,7 +21845,7 @@ impl MemoryStore for PostgresStore {
         // / `merge_inbound`, so a remote-applied row never bumps this node.
         // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
         // preserved), so a re-store persists the advanced clock too.
-        let store_stamped_metadata = local_stamped_metadata(&memory.metadata, &memory.updated_at);
+        let store_stamped_metadata = local_stamped_metadata(&memory.metadata, updated_at);
 
         // v0.7.0.1 G1 — INSERT memories + record quota usage in a single
         // transaction so the postgres path matches the SQLite parity laid
@@ -22410,7 +22432,7 @@ impl MemoryStore for PostgresStore {
                     return;
                 }
             };
-            let updated_at = match parse_rfc3339_required(&memory.updated_at) {
+            let updated_at = match local_write_clock(&memory.updated_at) {
                 Ok(v) => v,
                 Err(e) => {
                     push_err.get_or_insert(e);
@@ -22500,7 +22522,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(updated_at)
                 .push_bind(last_accessed_at)
                 .push_bind(expires_at)
-                .push_bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
+                .push_bind(local_stamped_metadata(&memory.metadata, updated_at))
                 .push_bind(memory.reflection_depth)
                 .push_bind(memory.memory_kind.as_str().to_string())
                 .push_bind(citations_json)
@@ -22886,7 +22908,7 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let updated_at = local_write_clock(&memory.updated_at)?;
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -23140,7 +23162,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
+        .bind(local_stamped_metadata(&memory.metadata, updated_at))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -23323,7 +23345,7 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let updated_at = local_write_clock(&memory.updated_at)?;
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
         let tags_json =
@@ -23533,7 +23555,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
+        .bind(local_stamped_metadata(&memory.metadata, updated_at))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -34548,7 +34570,7 @@ impl PostgresStore {
         // without an embedding column the `recall_hybrid` cosine
         // search filters out every row (`WHERE embedding IS NOT NULL`).
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let updated_at = local_write_clock(&memory.updated_at)?;
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -34888,7 +34910,7 @@ impl PostgresStore {
             .bind(updated_at)
             .bind(last_accessed_at)
             .bind(expires_at)
-            .bind(local_stamped_metadata(&memory.metadata, &memory.updated_at))
+            .bind(local_stamped_metadata(&memory.metadata, updated_at))
             .bind(memory.reflection_depth)
             .bind(memory.memory_kind.as_str())
             .bind(&citations_json)
