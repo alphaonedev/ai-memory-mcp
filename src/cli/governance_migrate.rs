@@ -339,40 +339,142 @@ mod write_hook_seam {
     }
 }
 
+/// Snapshot of an existing destination file opened without following symlinks,
+/// tying the backed-up bytes to the exact inode inspected before `write_replacing`
+/// (#10257, per ERRORS-09 / CBC-03).
+struct ExistingFileSnapshot {
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+    bytes: Vec<u8>,
+}
+
+impl ExistingFileSnapshot {
+    fn matches(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        if self.dev_ino != other.dev_ino {
+            return false;
+        }
+        self.bytes == other.bytes
+    }
+}
+
+/// Open `path` directly with `O_NOFOLLOW | O_CLOEXEC` (no separate check-then-use
+/// symlink window) and read its bytes + inode identity. Returns `Ok(None)` when
+/// `path` does not exist, and `Err(snapshot_file::symlink_refusal(path))` when a
+/// symlink (dangling or live) sits at `path`.
+fn read_existing_nofollow(path: &Path) -> Result<Option<ExistingFileSnapshot>> {
+    use std::io::Read as _;
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        match opts.open(path) {
+            Ok(f) => f,
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                anyhow::bail!(crate::storage::snapshot_file::symlink_refusal(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "read existing output {} before backup",
+                    path.display()
+                )));
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let mut file = {
+        crate::storage::snapshot_file::refuse_symlink(path)?;
+        match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "read existing output {} before backup",
+                    path.display()
+                )));
+            }
+        }
+    };
+
+    #[cfg(unix)]
+    let dev_ino = {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = file
+            .metadata()
+            .with_context(|| format!("stat opened output {}", path.display()))?;
+        (meta.dev(), meta.ino())
+    };
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("read existing output {} before backup", path.display()))?;
+    Ok(Some(ExistingFileSnapshot {
+        #[cfg(unix)]
+        dev_ino,
+        bytes,
+    }))
+}
+
 /// Replace or create `out_path` through `snapshot_file::write_replacing`
-/// (#10257, per ERRORS-02 / CBC-04 / CBC-05):
+/// (#10257, per ERRORS-02 / ERRORS-09 / CBC-03 / CBC-04 / CBC-05):
 ///
-/// 1. Refuse a symlink at `out_path` before any backup or staging write (#8950).
-/// 2. Back up `out_path` before replacing when writing in place
+/// 1. Open `out_path` directly with `O_NOFOLLOW | O_CLOEXEC` to refuse symlinks
+///    without a check-then-use window and capture the exact bytes + inode to
+///    back up (#8950).
+/// 2. Back up those exact bytes before replacing when writing in place
 ///    (`in_place_original = Some(bytes)`) or when `--config-out` already exists.
-/// 3. Stage, fsync file, atomically rename, and fsync parent directory via
+/// 3. Re-verify via `O_NOFOLLOW` that `out_path` did not change or appear
+///    concurrently after the backup was taken, refusing rather than silently
+///    clobbering a concurrent edit.
+/// 4. Stage, fsync file, atomically rename, and fsync parent directory via
 ///    `snapshot_file::write_replacing` + `require_durable`.
 fn write_config_safely(
     out_path: &Path,
     new_bytes: &[u8],
     in_place_original: Option<&[u8]>,
 ) -> Result<()> {
-    crate::storage::snapshot_file::refuse_symlink(out_path)?;
     #[cfg(test)]
     write_hook_seam::fire_before_backup_read();
+    let before = read_existing_nofollow(out_path)?;
     if let Some(original) = in_place_original {
-        let _backup_path = write_backup_before_replace(out_path, original)?;
-    } else {
-        match std::fs::read(out_path) {
-            Ok(existing_bytes) => {
-                let _backup_path = write_backup_before_replace(out_path, &existing_bytes)?;
+        match &before {
+            Some(snap) if snap.bytes == original => {
+                let _backup_path = write_backup_before_replace(out_path, &snap.bytes)?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(anyhow::Error::new(e).context(format!(
-                    "read existing output {} before backup",
+            _ => {
+                anyhow::bail!(
+                    "refusing to replace {}: file changed concurrently before backup",
                     out_path.display()
-                )));
+                );
             }
         }
+    } else if let Some(snap) = &before {
+        let _backup_path = write_backup_before_replace(out_path, &snap.bytes)?;
     }
     #[cfg(test)]
     write_hook_seam::fire_before_replace();
+    let after_backup = read_existing_nofollow(out_path)?;
+    match (&before, &after_backup) {
+        (Some(orig), Some(cur)) if orig.matches(cur) => {}
+        (None, None) => {}
+        (None, Some(_)) => {
+            anyhow::bail!(
+                "refusing to replace {}: file appeared concurrently before write",
+                out_path.display()
+            );
+        }
+        (Some(_), _) => {
+            anyhow::bail!(
+                "refusing to replace {}: file changed concurrently after backup",
+                out_path.display()
+            );
+        }
+    }
     let durability =
         crate::storage::snapshot_file::write_replacing(out_path, CONFIG_WRITE_WHAT, new_bytes)?;
     crate::storage::snapshot_file::require_durable(durability)
