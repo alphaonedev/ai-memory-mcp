@@ -26,10 +26,14 @@
 //!   `UnsupportedCapability` it documents.
 //!
 //! Every cell runs once per `CLOCK_CASES` row (a microsecond, a nanosecond,
-//! a sub-microsecond-only, a non-UTC offset and a pre-2000 nanosecond
-//! `updated_at`), each with the stored `updated_at` written out by hand per
-//! backend, and the stamped rows then go through a backup and restore
-//! (`export_memories_page`, then `store()` into a fresh store): the restored
+//! a sub-microsecond-only, a non-UTC offset, a pre-2000 nanosecond, leap
+//! seconds with and without a fraction, in an offset, on 12-31, mid-day and
+//! with sub-microsecond digits, the first and last instants of years 0000 to
+//! 9999, and the clocks outside that range or refused by the parser), each
+//! with what the backend does written out by hand: the stored `updated_at`,
+//! or the exact `IntegrityFailed` reason and no row left. The stamped rows
+//! then go through a backup and restore (`export_memories_page`, then
+//! `store()` into a fresh store): every row must restore, and the restored
 //! `version_vector` must equal the source one exactly.
 
 #![cfg(feature = "sal")]
@@ -75,46 +79,161 @@ const UPDATED_AT_OFFSET_PG: &str = "2031-04-02T11:30:00.123456+00:00";
 /// stamp names.
 const UPDATED_AT_PRE_EPOCH_NANOS: &str = "1999-12-31T23:59:59.123456789+00:00";
 const UPDATED_AT_PRE_EPOCH_NANOS_PG: &str = "1999-12-31T23:59:59.123456+00:00";
+/// A leap second with a fraction: PostgreSQL stores the instant it names,
+/// the fraction past the next whole second.
+const UPDATED_AT_LEAP_FRACTION: &str = "2031-06-30T23:59:60.500+00:00";
+const UPDATED_AT_LEAP_FRACTION_PG: &str = "2031-07-01T00:00:00.500+00:00";
+/// A leap second without a fraction.
+const UPDATED_AT_LEAP: &str = "2031-06-30T23:59:60+00:00";
+const UPDATED_AT_LEAP_PG: &str = "2031-07-01T00:00:00+00:00";
+/// A leap second written in a non-UTC offset.
+const UPDATED_AT_LEAP_OFFSET: &str = "2031-07-01T01:59:60.250+02:00";
+const UPDATED_AT_LEAP_OFFSET_PG: &str = "2031-07-01T00:00:00.250+00:00";
+/// A leap second on 12-31: the stored instant is in the next year.
+const UPDATED_AT_YEAR_END_LEAP: &str = "2031-12-31T23:59:60+00:00";
+const UPDATED_AT_YEAR_END_LEAP_PG: &str = "2032-01-01T00:00:00+00:00";
+/// Second 60 of a minute that is not the last of the day (the parser takes
+/// `:60` in any minute).
+const UPDATED_AT_MID_DAY_LEAP: &str = "2031-06-30T12:34:60+00:00";
+const UPDATED_AT_MID_DAY_LEAP_PG: &str = "2031-06-30T12:35:00+00:00";
+/// A leap second with sub-microsecond digits: the fold, then the floor.
+const UPDATED_AT_LEAP_NANOS: &str = "2031-06-30T23:59:60.9999999+00:00";
+const UPDATED_AT_LEAP_NANOS_PG: &str = "2031-07-01T00:00:00.999999+00:00";
+/// The earliest instant the column takes and renders back as RFC 3339.
+const UPDATED_AT_MIN: &str = "0000-01-01T00:00:00+00:00";
+/// The latest instant the column takes and renders back as RFC 3339.
+const UPDATED_AT_MAX: &str = "9999-12-31T23:59:59.999999+00:00";
+/// Year 9999 in a negative offset is year 10000 in UTC: no RFC 3339 text
+/// names it, so a stored row could never be read back by a restore.
+const UPDATED_AT_PAST_MAX: &str = "9999-12-31T23:59:59-23:59";
+const UPDATED_AT_PAST_MAX_REFUSAL: &str = "updated_at 9999-12-31T23:59:59-23:59 is \
+     +10000-01-01T23:58:59+00:00 in UTC, outside the years 0000 to 9999 an RFC 3339 \
+     timestamp can name";
+/// Year 0000 in a positive offset is year -0001 in UTC.
+const UPDATED_AT_BEFORE_MIN: &str = "0000-01-01T00:00:00+01:00";
+const UPDATED_AT_BEFORE_MIN_REFUSAL: &str = "updated_at 0000-01-01T00:00:00+01:00 is \
+     -0001-12-31T23:00:00+00:00 in UTC, outside the years 0000 to 9999 an RFC 3339 \
+     timestamp can name";
+/// The last leap second the parser takes folds into year 10000.
+const UPDATED_AT_LEAP_PAST_MAX: &str = "9999-12-31T23:59:60+00:00";
+const UPDATED_AT_LEAP_PAST_MAX_REFUSAL: &str = "updated_at 9999-12-31T23:59:60+00:00 is \
+     +10000-01-01T00:00:00+00:00 in UTC, outside the years 0000 to 9999 an RFC 3339 \
+     timestamp can name";
+/// Hour 24: the RFC 3339 parser refuses it.
+const UPDATED_AT_HOUR_24: &str = "2031-06-30T24:00:00+00:00";
+const UPDATED_AT_HOUR_24_REFUSAL: &str =
+    "invalid rfc3339 timestamp 2031-06-30T24:00:00+00:00: input is out of range";
 /// Rows per export page in the backup-then-restore pass: more than one
 /// clock case writes, so the whole corpus is one page.
 const EXPORT_PAGE_LIMIT: usize = 1000;
 
-/// One caller-supplied `updated_at` form and the `updated_at` each backend
-/// stores for it, written out by hand. The local version-vector entry must
-/// equal the STORED `updated_at` on both backends (#9949 Q1).
+/// What a backend does with one caller-supplied `updated_at`, written out
+/// by hand.
+#[derive(Clone, Copy, Debug)]
+enum Stored {
+    /// The row lands with this `updated_at`, and a local write stamps it.
+    At(&'static str),
+    /// Every funnel that takes the caller clock refuses the write with this
+    /// exact `IntegrityFailed` detail, and no row lands.
+    Refused(&'static str),
+}
+
+/// One caller-supplied `updated_at` form and what each backend does with
+/// it. The local version-vector entry must equal the STORED `updated_at`
+/// on both backends (#9949 Q1).
 #[derive(Clone, Copy, Debug)]
 struct ClockCase {
     input: &'static str,
-    sqlite_stored: &'static str,
+    sqlite_stored: Stored,
     #[cfg_attr(not(feature = "sal-postgres"), allow(dead_code))]
-    pg_stored: &'static str,
+    pg_stored: Stored,
 }
 
-const CLOCK_CASES: [ClockCase; 5] = [
+const CLOCK_CASES: [ClockCase; 17] = [
     ClockCase {
         input: UPDATED_AT,
-        sqlite_stored: UPDATED_AT,
-        pg_stored: UPDATED_AT,
+        sqlite_stored: Stored::At(UPDATED_AT),
+        pg_stored: Stored::At(UPDATED_AT),
     },
     ClockCase {
         input: UPDATED_AT_NANOS,
-        sqlite_stored: UPDATED_AT_NANOS,
-        pg_stored: UPDATED_AT_NANOS_PG,
+        sqlite_stored: Stored::At(UPDATED_AT_NANOS),
+        pg_stored: Stored::At(UPDATED_AT_NANOS_PG),
     },
     ClockCase {
         input: UPDATED_AT_SUBMICRO,
-        sqlite_stored: UPDATED_AT_SUBMICRO,
-        pg_stored: UPDATED_AT_SUBMICRO_PG,
+        sqlite_stored: Stored::At(UPDATED_AT_SUBMICRO),
+        pg_stored: Stored::At(UPDATED_AT_SUBMICRO_PG),
     },
     ClockCase {
         input: UPDATED_AT_OFFSET,
-        sqlite_stored: UPDATED_AT_OFFSET,
-        pg_stored: UPDATED_AT_OFFSET_PG,
+        sqlite_stored: Stored::At(UPDATED_AT_OFFSET),
+        pg_stored: Stored::At(UPDATED_AT_OFFSET_PG),
     },
     ClockCase {
         input: UPDATED_AT_PRE_EPOCH_NANOS,
-        sqlite_stored: UPDATED_AT_PRE_EPOCH_NANOS,
-        pg_stored: UPDATED_AT_PRE_EPOCH_NANOS_PG,
+        sqlite_stored: Stored::At(UPDATED_AT_PRE_EPOCH_NANOS),
+        pg_stored: Stored::At(UPDATED_AT_PRE_EPOCH_NANOS_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_LEAP_FRACTION,
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_FRACTION),
+        pg_stored: Stored::At(UPDATED_AT_LEAP_FRACTION_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_LEAP,
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP),
+        pg_stored: Stored::At(UPDATED_AT_LEAP_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_LEAP_OFFSET,
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_OFFSET),
+        pg_stored: Stored::At(UPDATED_AT_LEAP_OFFSET_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_YEAR_END_LEAP,
+        sqlite_stored: Stored::At(UPDATED_AT_YEAR_END_LEAP),
+        pg_stored: Stored::At(UPDATED_AT_YEAR_END_LEAP_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_MID_DAY_LEAP,
+        sqlite_stored: Stored::At(UPDATED_AT_MID_DAY_LEAP),
+        pg_stored: Stored::At(UPDATED_AT_MID_DAY_LEAP_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_LEAP_NANOS,
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_NANOS),
+        pg_stored: Stored::At(UPDATED_AT_LEAP_NANOS_PG),
+    },
+    ClockCase {
+        input: UPDATED_AT_MIN,
+        sqlite_stored: Stored::At(UPDATED_AT_MIN),
+        pg_stored: Stored::At(UPDATED_AT_MIN),
+    },
+    ClockCase {
+        input: UPDATED_AT_MAX,
+        sqlite_stored: Stored::At(UPDATED_AT_MAX),
+        pg_stored: Stored::At(UPDATED_AT_MAX),
+    },
+    ClockCase {
+        input: UPDATED_AT_PAST_MAX,
+        sqlite_stored: Stored::At(UPDATED_AT_PAST_MAX),
+        pg_stored: Stored::Refused(UPDATED_AT_PAST_MAX_REFUSAL),
+    },
+    ClockCase {
+        input: UPDATED_AT_BEFORE_MIN,
+        sqlite_stored: Stored::At(UPDATED_AT_BEFORE_MIN),
+        pg_stored: Stored::Refused(UPDATED_AT_BEFORE_MIN_REFUSAL),
+    },
+    ClockCase {
+        input: UPDATED_AT_LEAP_PAST_MAX,
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_PAST_MAX),
+        pg_stored: Stored::Refused(UPDATED_AT_LEAP_PAST_MAX_REFUSAL),
+    },
+    ClockCase {
+        input: UPDATED_AT_HOUR_24,
+        sqlite_stored: Stored::At(UPDATED_AT_HOUR_24),
+        pg_stored: Stored::Refused(UPDATED_AT_HOUR_24_REFUSAL),
     },
 ];
 
@@ -248,12 +367,36 @@ fn seed_memory(case: usize) -> Memory {
 /// Backup then restore through the export / import funnel both backends
 /// ship (`export_memories_page`, then `store()` per row, as the admin
 /// import does), and the clock each restored row carries, by id.
-async fn export_then_import<S, D>(src: &S, dst: &D) -> BTreeMap<String, Option<Value>>
+async fn export_then_import<S, D>(
+    backend: &str,
+    src: &S,
+    dst: &D,
+) -> (BTreeMap<String, Option<Value>>, Vec<String>)
 where
     S: MemoryStore + ?Sized,
     D: MemoryStore + ?Sized,
 {
     let ctx = ctx();
+    let memories = export_all(src).await;
+    let mut restored = BTreeMap::new();
+    let mut failures = Vec::new();
+    for mem in &memories {
+        match dst.store(&ctx, mem).await {
+            Ok(id) => {
+                let row = dst.get(&ctx, &id).await.expect("read restored row");
+                restored.insert(mem.id.clone(), stored_clock(&row).cloned());
+            }
+            Err(e) => failures.push(format!(
+                "{backend} restore of {:?} (updated_at {}) failed: {e:?}",
+                mem.title, mem.updated_at
+            )),
+        }
+    }
+    (restored, failures)
+}
+
+/// Every row of the test namespace, as the backup reads it.
+async fn export_all<S: MemoryStore + ?Sized>(src: &S) -> Vec<Memory> {
     let page = src
         .export_memories_page(None, EXPORT_PAGE_LIMIT, chrono::Utc::now(), Some(NAMESPACE))
         .await
@@ -262,13 +405,38 @@ where
         page.next_cursor.is_none(),
         "the corpus fits one export page"
     );
-    let mut restored = BTreeMap::new();
-    for mem in &page.memories {
-        let id = dst.store(&ctx, mem).await.expect("import row");
-        let row = dst.get(&ctx, &id).await.expect("read restored row");
-        restored.insert(mem.id.clone(), stored_clock(&row).cloned());
-    }
-    restored
+    page.memories
+}
+
+/// A refused clock case leaves no row behind on any funnel that took the
+/// caller clock (the supersede takes the wall clock, so its row stays).
+async fn refused_rows_left<S: MemoryStore + ?Sized>(
+    backend: &str,
+    store: &S,
+    stored: fn(&ClockCase) -> Stored,
+) -> Vec<String> {
+    let refused: Vec<String> = CLOCK_CASES
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(stored(c), Stored::Refused(_)))
+        .flat_map(|(case, _)| {
+            Funnel::ALL
+                .into_iter()
+                .filter(|f| *f != Funnel::Supersede)
+                .map(move |f| f.title(case))
+        })
+        .collect();
+    export_all(store)
+        .await
+        .into_iter()
+        .filter(|m| refused.contains(&m.title))
+        .map(|m| {
+            format!(
+                "{backend}: refused clock left a row {:?} (updated_at {})",
+                m.title, m.updated_at
+            )
+        })
+        .collect()
 }
 
 /// The restored clock of every locally stamped row must equal its source
@@ -386,56 +554,70 @@ fn supersede_patch() -> ai_memory::store::UpdatePatch {
 }
 
 /// Assert one cell. `outcome` is the funnel's result, `row` the stored row
-/// read back by id when the funnel wrote one, `stored_at` the `updated_at`
-/// the backend must store for the case's input (written out by hand).
-/// A locally stamped row's clock entry must equal BOTH `stored_at` and the
+/// read back by id when the funnel wrote one, `stored` what the backend
+/// must do with the case's input (written out by hand). A locally stamped
+/// row's clock entry must equal BOTH the hand-written `updated_at` and the
 /// `updated_at` read back: a stamp that names any other instant does not
-/// round-trip through a backup and restore.
+/// round-trip through a backup and restore. A refused input must fail with
+/// the exact reason on every funnel that takes the caller clock (the
+/// supersede takes the wall clock, so the case's clock never reaches it).
 fn assert_cell(
     backend: &str,
-    (funnel, case, stored_at): (Funnel, usize, &str),
+    (funnel, case, stored): (Funnel, usize, Stored),
     expect: Expect,
     outcome: &Result<String, StoreError>,
     row: Option<&Memory>,
 ) -> Option<String> {
     let label = format!("{backend} {funnel:?} case {case}");
-    match expect {
-        Expect::Unsupported => match outcome {
-            Err(StoreError::UnsupportedCapability { capability })
-                if capability == CAP_STORE_WITH_EMBEDDING =>
-            {
-                None
-            }
-            other => Some(format!(
-                "{label}: expected UnsupportedCapability {CAP_STORE_WITH_EMBEDDING}, got {other:?}"
-            )),
-        },
-        Expect::LocalStamp | Expect::SourceKept => {
-            if let Err(e) = outcome {
-                return Some(format!("{label}: funnel failed: {e:?}"));
-            }
-            let Some(row) = row else {
-                return Some(format!("{label}: no stored row read back"));
+    let stored_at = match (expect, stored) {
+        (Expect::Unsupported, _) => {
+            return match outcome {
+                Err(StoreError::UnsupportedCapability { capability })
+                    if capability == CAP_STORE_WITH_EMBEDDING =>
+                {
+                    None
+                }
+                other => Some(format!(
+                    "{label}: expected UnsupportedCapability {CAP_STORE_WITH_EMBEDDING}, got {other:?}"
+                )),
             };
-            if expect == Expect::LocalStamp
-                && funnel != Funnel::Supersede
-                && row.updated_at != stored_at
-            {
-                return Some(format!(
-                    "{label}: stored updated_at {}, expected {stored_at}",
-                    row.updated_at
-                ));
-            }
-            let want = if expect == Expect::SourceKept {
-                source_clock()
-            } else {
-                stamped_clock(&row.updated_at)
-            };
-            let got = stored_clock(row);
-            (got != Some(&want))
-                .then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
         }
+        (Expect::LocalStamp | Expect::SourceKept, Stored::Refused(reason))
+            if funnel != Funnel::Supersede =>
+        {
+            return match outcome {
+                Err(StoreError::IntegrityFailed { detail }) if detail == reason => None,
+                other => Some(format!(
+                    "{label}: expected IntegrityFailed {reason:?}, got {other:?}"
+                )),
+            };
+        }
+        (Expect::LocalStamp | Expect::SourceKept, Stored::At(at)) => Some(at),
+        (Expect::LocalStamp | Expect::SourceKept, Stored::Refused(_)) => None,
+    };
+    if let Err(e) = outcome {
+        return Some(format!("{label}: funnel failed: {e:?}"));
     }
+    let Some(row) = row else {
+        return Some(format!("{label}: no stored row read back"));
+    };
+    if let Some(stored_at) = stored_at
+        && expect == Expect::LocalStamp
+        && funnel != Funnel::Supersede
+        && row.updated_at != stored_at
+    {
+        return Some(format!(
+            "{label}: stored updated_at {}, expected {stored_at}",
+            row.updated_at
+        ));
+    }
+    let want = if expect == Expect::SourceKept {
+        source_clock()
+    } else {
+        stamped_clock(&row.updated_at)
+    };
+    let got = stored_clock(row);
+    (got != Some(&want)).then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
 }
 
 fn report(backend: &str, failures: &[String]) {
@@ -507,7 +689,9 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
     let restore_tmp = tempfile::NamedTempFile::new().expect("restore tempfile");
     let restored_store = ai_memory::store::sqlite::SqliteStore::open(restore_tmp.path())
         .expect("open restore SqliteStore");
-    let restored = export_then_import(&store, &restored_store).await;
+    failures.extend(refused_rows_left("sqlite", &store, |c| c.sqlite_stored).await);
+    let (restored, restore_failures) = export_then_import("sqlite", &store, &restored_store).await;
+    failures.extend(restore_failures);
     failures.extend(assert_round_trip("sqlite", &stamped, &restored));
     report("sqlite", &failures);
 }
@@ -528,7 +712,8 @@ fn the_parity_tables_cover_every_funnel_9949() {
 mod pg {
     use super::{
         CLOCK_CASES, Expect, Funnel, PG_EXPECTED, assert_cell, assert_round_trip, ctx,
-        export_then_import, report, seed_memory, supersede_patch, write_via_trait,
+        export_then_import, refused_rows_left, report, seed_memory, supersede_patch,
+        write_via_trait,
     };
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::models::EditSource;
@@ -622,7 +807,10 @@ mod pg {
             }
         }
         let (_restore_db, restored_store) = scratch_store(&admin).await;
-        let restored = export_then_import(&store, &restored_store).await;
+        failures.extend(refused_rows_left("postgres", &store, |c| c.pg_stored).await);
+        let (restored, restore_failures) =
+            export_then_import("postgres", &store, &restored_store).await;
+        failures.extend(restore_failures);
         failures.extend(assert_round_trip("postgres", &stamped, &restored));
         report("postgres", &failures);
     }
