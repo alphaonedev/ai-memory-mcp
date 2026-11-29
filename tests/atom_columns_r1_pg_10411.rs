@@ -69,6 +69,10 @@ const REASON_ADMIN_MERGED: &str = "memory_atom_columns not applied: memory_atom_
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
      c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it; 2 row(s) \
      were written without atomisation columns; remove the cause and run the import again";
+const REASON_APPLY_PARENT_ABSENT: &str = "memory_atom_columns not applied: memory_atom_columns \
+     entry c0000000-0000-4000-8000-000000000002 has atom_of c0000000-0000-4000-8000-000000000001, \
+     which is not present at the destination; 2 row(s) were written without atomisation columns; \
+     remove the cause and run the import again";
 const REASON_MIGRATE_MERGED: &str = "atomisation columns not applied: memory_atom_columns entry \
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
      c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it";
@@ -620,4 +624,34 @@ async fn pg_own_backup_with_a_left_out_parent_is_refused_10411() {
         );
         assert_eq!(memory_count(&dst).await, 0, "{kind}");
     }
+}
+
+// ── apply is one transaction ───────────────────────────────────────────────
+
+/// The admin pre-check counts a parent the bundle carries as present, so a
+/// bundle parent row that arrives quarantined passes it, is written, and is
+/// refused only inside the apply. The apply is ONE transaction: the parent's own
+/// entry, applied before the child's refusal, rolls back with it, so no row
+/// keeps a partial sidecar.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_admin_import_apply_refusal_rolls_back_every_entry_10411() {
+    let Some(admin) = admin_url() else { return };
+    let (_db, dst) = scratch_store(&admin).await;
+    enable_admin_header_trust();
+    let mut bundle = body();
+    bundle["memories"][0]["lifecycle_state"] = json!("quarantined");
+    let (status, resp) = import(&dst, &bundle).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(
+        resp["error"].as_str(),
+        Some(REASON_APPLY_PARENT_ABSENT),
+        "{resp}"
+    );
+    assert_eq!(memory_count(&dst).await, 2, "both rows were written");
+    assert_eq!(
+        atom_columns(&dst, PARENT_ID).await,
+        Some(ALL_NULL),
+        "the parent's entry rolled back with the child's refusal"
+    );
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(ALL_NULL));
 }
