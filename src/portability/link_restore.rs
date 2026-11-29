@@ -979,6 +979,55 @@ pub fn restore_links_on_conn(
     (receipt, landed)
 }
 
+/// #10422 — the `ai-memory sync` link loop: each link through
+/// [`restore_live_link_gated`] with the federation-inbound gate set
+/// ([`LinkRestoreGates::Migration`]: no lineage wall-clock guard, the K9
+/// check on `observed_by`), counted in a [`LinkReceipt`]. The sync verifies
+/// each signature against the destination's keys like every other lane, so a
+/// forged link writes nothing and a differing stored row is kept and counted.
+///
+/// decision: a gate refusal or a store error fails the sync naming the edge
+/// over counting it as refused, because that is the sync's contract since
+/// #3435 (a write failure is never swallowed); a refused write (no
+/// `created_at`) and an invalid triple are counted with a warning.
+///
+/// # Errors
+///
+/// The first gate refusal or SQLite error, with the edge named.
+///
+/// `actor` is the caller the CLI resolved (the N-2 principal, passed as
+/// `cli/io.rs` passes it), so the audit names who ran the sync.
+pub fn restore_sync_links(
+    conn: &Connection,
+    links: &[MemoryLink],
+    actor: &str,
+) -> Result<LinkReceipt> {
+    let mut receipt = LinkReceipt::default();
+    for link in links {
+        if !receipt.admit_triple(link) {
+            continue;
+        }
+        let outcome = restore_live_link_gated(
+            conn,
+            link,
+            actor,
+            LinkRestoreGates::Migration,
+            &mut receipt.admission,
+            &mut receipt.warnings,
+        )
+        .with_context(|| {
+            format!(
+                "sync: import link {}->{}/{}",
+                link.source_id,
+                link.target_id,
+                link.relation.as_str()
+            )
+        })?;
+        receipt.settle(link, Ok(outcome));
+    }
+    Ok(receipt)
+}
+
 /// The Postgres (or any SAL store) admin import's link loop: each link
 /// through [`crate::store::MemoryStore::restore_link`], counted in a
 /// [`LinkReceipt`]. A store without `RESTORE_LINK` is ONE refusal naming how
