@@ -1897,3 +1897,129 @@ async fn pg_store_restore_link_ignores_the_claimed_level_10388() {
         "the claim never raises the level"
     );
 }
+
+/// #10414 N-1 on PostgreSQL: a restored link with no `created_at` is refused
+/// with the exact reason the SQLite write gives, and no row lands (the
+/// fresh-write path would have stamped it "now").
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_refuses_a_link_without_created_at_10414() {
+    use ai_memory::portability::link_restore::{
+        LINK_NO_CREATED_AT, LinkAdmission, LinkRestoreGates, LinkRestoreOutcome,
+    };
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let undated = MemoryLink {
+        created_at: String::new(),
+        ..edge(&corpus.live[2], &corpus.live[0])
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let outcome = store
+        .restore_link(
+            &ctx(),
+            &undated,
+            LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
+        .await
+        .expect("a refusal is an outcome, not an error");
+    assert_eq!(outcome, LinkRestoreOutcome::Refused(LINK_NO_CREATED_AT));
+    assert_eq!(
+        tally.accounted(),
+        0,
+        "a refusal counts nothing in the tally"
+    );
+    let snap = snapshot(&store).await;
+    let landed = restored_links(&snap)
+        .iter()
+        .filter(|r| {
+            row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str())
+                && row_text(r, "target_id").as_deref() == Some(corpus.live[0].as_str())
+        })
+        .count();
+    assert_eq!(landed, 0, "the undated link is never stored");
+}
+
+/// #10414 M-1 / V-1 / V-3 on PostgreSQL: re-importing the identical row is
+/// applied without a write; a row that differs from the stored one is counted
+/// `conflict_kept`, named in the warnings, and the stored row stays
+/// byte-identical (no UPDATE).
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_keeps_a_conflicting_row_untouched_10414() {
+    use ai_memory::portability::link_restore::{
+        LINK_CONFLICT_PHRASE, LinkAdmission, LinkRestoreGates, LinkRestoreOutcome,
+    };
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let first = MemoryLink {
+        valid_until: Some("2097-02-01T00:00:00+00:00".to_string()),
+        ..edge(&corpus.live[2], &corpus.live[0])
+    };
+    let differing = MemoryLink {
+        valid_until: Some("2098-03-01T00:00:00+00:00".to_string()),
+        ..first.clone()
+    };
+    let probe = |snap: &StoreSnapshot| -> Vec<Row> {
+        restored_links(snap)
+            .iter()
+            .filter(|r| {
+                row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str())
+                    && row_text(r, "target_id").as_deref() == Some(corpus.live[0].as_str())
+            })
+            .cloned()
+            .collect()
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let mut outcomes = Vec::new();
+    let mut before = Vec::new();
+    for (step, link) in [&first, &first, &differing].into_iter().enumerate() {
+        outcomes.push(
+            store
+                .restore_link(
+                    &ctx(),
+                    link,
+                    LinkRestoreGates::Import,
+                    &mut tally,
+                    &mut warnings,
+                )
+                .await
+                .expect("a restore outcome, not an error"),
+        );
+        if step == 0 {
+            before = probe(&snapshot(&store).await);
+        }
+    }
+    assert_eq!(before.len(), 1, "the first restore lands one row");
+    assert_eq!(
+        outcomes,
+        [
+            LinkRestoreOutcome::Written,
+            LinkRestoreOutcome::AlreadyPresent,
+            LinkRestoreOutcome::ConflictKept,
+        ],
+        "identical re-import applies without a write; a differing row is kept, never updated"
+    );
+    assert_eq!(
+        (tally.applied, tally.conflict_kept, tally.accounted()),
+        (2, 1, 3),
+        "identical counts applied, differing counts conflict_kept: {warnings:?}"
+    );
+    assert_eq!(
+        warnings.len(),
+        1,
+        "only the conflict is named: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains(LINK_CONFLICT_PHRASE),
+        "the warning names the kept conflict: {warnings:?}"
+    );
+    assert_eq!(
+        probe(&snapshot(&store).await),
+        before,
+        "the stored row is byte-identical after a conflicting import"
+    );
+}
