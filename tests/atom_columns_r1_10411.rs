@@ -621,6 +621,58 @@ async fn migrate_applies_the_shared_present_row_rule_10411() {
     }
 }
 
+// ── F4: the sidecar trait methods refuse a caller that is not admin ────────
+
+/// The exact `PermissionDenied` each sidecar method returns to a caller
+/// without `bypass_visibility` (`store::require_atom_columns_admin`).
+fn not_admin(action: &str) -> ai_memory::store::StoreError {
+    ai_memory::store::StoreError::PermissionDenied {
+        action: action.to_string(),
+        target: "memories atomisation columns".to_string(),
+        reason: "admin surface (export, import and migrate only)".to_string(),
+    }
+}
+
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn sidecar_methods_refuse_a_caller_that_is_not_admin_10411() {
+    use ai_memory::store::{CallerContext, MemoryStore as _};
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("own.db");
+    seed(&path);
+    let before = (
+        atom_columns(&path, PARENT_ID),
+        atom_columns(&path, CHILD_ID),
+    );
+    let store = ai_memory::store::sqlite::SqliteStore::open(&path).expect("open store");
+    let agent = CallerContext::for_agent(ADMIN);
+    let read = store
+        .read_atom_columns(&agent, &[PARENT_ID.to_string()])
+        .await
+        .expect_err("a caller that is not admin reads no sidecar");
+    assert_eq!(read.to_string(), not_admin("read_atom_columns").to_string());
+    let entries = [AtomColumnsDto {
+        id: PARENT_ID.to_string(),
+        atomised_into: Some(9),
+        atom_of: None,
+        mentioned_entity_id: None,
+        kind_provenance: None,
+    }];
+    let apply = store
+        .apply_atom_columns(&agent, &entries)
+        .await
+        .expect_err("a caller that is not admin writes no sidecar");
+    assert_eq!(
+        apply.to_string(),
+        not_admin("apply_atom_columns").to_string()
+    );
+    let after = (
+        atom_columns(&path, PARENT_ID),
+        atom_columns(&path, CHILD_ID),
+    );
+    assert_eq!(after, before, "a refused apply changes no row");
+}
+
 // ── F3b: a quarantined parent is absent ────────────────────────────────────
 
 #[test]
