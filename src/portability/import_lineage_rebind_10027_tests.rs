@@ -556,3 +556,538 @@ fn binding_without_lineage_stays_stripped_10027() {
         );
     }
 }
+
+// ── round 1 of PR 10401: F1-F4, F6 (issues #10404, #10405) ────────────────
+
+/// F1: the refusal for a prior-state source that cannot be read.
+fn unreadable_reason(table: &str) -> String {
+    format!(
+        "portability import REJECTED (fail-closed): the destination's prior identity state \
+         cannot be read (table '{table}' is missing) — a source that cannot be read is never \
+         treated as empty; NO rows were applied"
+    )
+}
+
+/// R-3: the refusal for a recovery or revocation record on a destination
+/// with no recovery policy.
+fn no_policy_reason(agent_id: &str, epoch: u64) -> String {
+    format!(
+        "portability import REJECTED (fail-closed): agent '{agent_id}' lineage holds a recovery \
+         or revocation record at epoch {epoch} but this destination has no recovery policy — set \
+         AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS and AI_MEMORY_RECOVERY_THRESHOLD before import; NO \
+         rows were applied"
+    )
+}
+
+/// R-5: the refusal for a recovery record below the destination's bar.
+fn quorum_reason(
+    agent_id: &str,
+    epoch: u64,
+    signers: usize,
+    need: usize,
+    committed: usize,
+    dest: usize,
+) -> String {
+    format!(
+        "portability import REJECTED (fail-closed): agent '{agent_id}' lineage record at epoch \
+         {epoch} carries {signers} distinct valid signer(s) but needs at least {need} (committed \
+         threshold {committed}, destination threshold {dest}) — NO rows were applied"
+    )
+}
+
+/// The recovery-policy environment, held under the `key_dir_env_lock` that
+/// every `AI_MEMORY_RECOVERY_*` test takes, and cleared on drop (also on a
+/// panic) before the lock is released.
+struct PolicyEnv {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PolicyEnv {
+    fn lock() -> Self {
+        let guard = keypair::key_dir_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let env = Self { _guard: guard };
+        env.set(None, None);
+        env
+    }
+
+    #[allow(clippy::unused_self)]
+    fn set(&self, guardians: Option<&[AgentKeypair]>, threshold: Option<usize>) {
+        use crate::identity::lineage::{RECOVERY_GUARDIAN_PUBKEYS_ENV, RECOVERY_THRESHOLD_ENV};
+        let keys = guardians.map(|g| {
+            g.iter()
+                .map(AgentKeypair::public_base64)
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        // SAFETY: test-only env mutation, serialised by the key_dir_env_lock
+        // this value holds.
+        unsafe {
+            match keys {
+                Some(k) => std::env::set_var(RECOVERY_GUARDIAN_PUBKEYS_ENV, k),
+                None => std::env::remove_var(RECOVERY_GUARDIAN_PUBKEYS_ENV),
+            }
+            match threshold {
+                Some(t) => std::env::set_var(RECOVERY_THRESHOLD_ENV, t.to_string()),
+                None => std::env::remove_var(RECOVERY_THRESHOLD_ENV),
+            }
+        }
+    }
+}
+
+impl Drop for PolicyEnv {
+    fn drop(&mut self) {
+        self.set(None, None);
+    }
+}
+
+fn guardians() -> Vec<AgentKeypair> {
+    (0..3)
+        .map(|_| keypair::generate("ai:guardian-10027").expect("guardian"))
+        .collect()
+}
+
+/// A source whose chain is a genesis on `k0` and a guardian recovery (epoch
+/// 1) to a fresh key, minted under the committed threshold `committed` and
+/// attested by the first `signers` guardians. Returns the store and the
+/// recovered head key. The caller holds `env`.
+fn recovered_source(
+    env: &PolicyEnv,
+    tag: &str,
+    guards: &[AgentKeypair],
+    committed: usize,
+    signers: usize,
+) -> (Connection, AgentKeypair) {
+    use crate::identity::lineage::RecoveryAttestation;
+    use ed25519_dalek::Signer as _;
+    let src = fresh_conn(tag);
+    crate::storage::register_agent(&src, AGENT, "ai:test", &[]).expect("register");
+    let k0 = keypair::generate(AGENT).expect("k0");
+    let cold = keypair::generate("ai:cold-10027").expect("recovery key");
+    crate::storage::enroll_lineage(&src, AGENT, &k0, Some(&cold.public_base64()))
+        .expect("enroll genesis");
+    env.set(Some(guards), Some(committed));
+    let k_new = keypair::generate(AGENT).expect("k_new");
+    let not_before = chrono::Utc::now().to_rfc3339();
+    let (_, challenge) = crate::storage::prepare_recovery_challenge(
+        &src,
+        AGENT,
+        &k_new.public_base64(),
+        None,
+        None,
+        &not_before,
+    )
+    .expect("challenge");
+    let quorum: Vec<RecoveryAttestation> = guards[..signers]
+        .iter()
+        .map(|g| RecoveryAttestation {
+            guardian_pubkey_b64: g.public_base64(),
+            signature: g
+                .private
+                .as_ref()
+                .expect("guardian private key")
+                .sign(&challenge)
+                .to_bytes()
+                .to_vec(),
+        })
+        .collect();
+    crate::storage::append_recovery(
+        &src,
+        AGENT,
+        &k_new.public_base64(),
+        &quorum,
+        None,
+        None,
+        &not_before,
+    )
+    .expect("append recovery");
+    (src, k_new)
+}
+
+/// A source whose chain is a genesis on `k0` and a revocation (epoch 1) to
+/// `k1`. Returns the store and `k1`.
+fn revoked_source(tag: &str) -> (Connection, AgentKeypair) {
+    let src = fresh_conn(tag);
+    crate::storage::register_agent(&src, AGENT, "ai:test", &[]).expect("register");
+    let k0 = keypair::generate(AGENT).expect("k0");
+    let cold = keypair::generate("ai:cold-10027").expect("recovery key");
+    crate::storage::enroll_lineage(&src, AGENT, &k0, Some(&cold.public_base64()))
+        .expect("enroll genesis");
+    let k1 = keypair::generate(AGENT).expect("k1");
+    crate::storage::append_revocation(&src, AGENT, &k0, &k1.public_base64(), 1, None)
+        .expect("revocation");
+    (src, k1)
+}
+
+fn rebind_lines(report: &ImportReport) -> usize {
+    report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("rebound from verified agent_lineage"))
+        .count()
+}
+
+/// The exact-restore assertions: lineage bytes, the binding (the whole
+/// `_agents` row under `--trust-source`), the open ledger head and one
+/// rebind line.
+fn assert_exact_restore(
+    src: &Connection,
+    dst: &Connection,
+    report: &ImportReport,
+    head: &str,
+    trust: bool,
+) {
+    assert!(report.committed, "trust={trust}");
+    assert_eq!(lineage_rows(dst), lineage_rows(src), "trust={trust}");
+    assert_created_at_anchored(dst);
+    assert_eq!(
+        binding_fields(dst, AGENT),
+        binding_fields(src, AGENT),
+        "trust={trust}"
+    );
+    if trust {
+        assert_eq!(agents_row(dst, AGENT), agents_row(src, AGENT));
+    }
+    assert_eq!(
+        crate::storage::agent_pubkey(dst, AGENT).expect("read"),
+        Some(head.to_owned()),
+        "trust={trust}"
+    );
+    let (src_key, src_bound, _) = ledger(src, AGENT).last().expect("source head").clone();
+    assert_eq!(
+        ledger(dst, AGENT).last().expect("dst head"),
+        &(src_key, src_bound, None),
+        "trust={trust}"
+    );
+    assert_eq!(rebind_lines(report), 1, "trust={trust}: {:?}", report.warnings);
+}
+
+/// F2 R-4 row 1 (#10405): a destination threshold of 2 refuses a recovery
+/// record committed at 1 with one signer — the destination bar only raises.
+#[test]
+fn destination_threshold_above_the_committed_one_refuses_a_recovery_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, _) = recovered_source(&env, "rq-d2r1-src-", &guards, 1, 1);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(Some(&guards), Some(2));
+        assert_eq!(
+            refuse(&fresh_conn("rq-d2r1-dst-"), &bundle, trust),
+            quorum_reason(AGENT, 1, 1, 2, 1, 2),
+            "trust={trust}"
+        );
+    }
+}
+
+/// F2 R-4 row 2 (#10405): a destination threshold of 1 never lowers the
+/// committed bar of 2 — a quorum cut to one attestation refuses.
+#[test]
+fn destination_threshold_below_the_committed_one_never_lowers_the_bar_10027() {
+    use crate::identity::lineage::{decode_recovery_quorum, encode_recovery_quorum};
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, _) = recovered_source(&env, "rq-d1r2-src-", &guards, 2, 2);
+        let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dto = bundle
+            .agent_lineage
+            .iter_mut()
+            .find(|d| d.reason == "recovery")
+            .expect("the recovery record");
+        let mut quorum = decode_recovery_quorum(&dto.signature.0).expect("quorum blob");
+        assert_eq!(quorum.len(), 2);
+        quorum.truncate(1);
+        dto.signature.0 = encode_recovery_quorum(&quorum).expect("encode");
+        env.set(Some(&guards), Some(1));
+        assert_eq!(
+            refuse(&fresh_conn("rq-d1r2-dst-"), &bundle, trust),
+            quorum_reason(AGENT, 1, 1, 2, 2, 1),
+            "trust={trust}"
+        );
+    }
+}
+
+/// F2 R-4 row 3: a destination policy equal to the source's restores the
+/// recovered chain exactly.
+#[test]
+fn destination_policy_equal_to_the_source_restores_a_recovery_exactly_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, k_new) = recovered_source(&env, "rq-eq-src-", &guards, 2, 2);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(Some(&guards), Some(2));
+        let dst = fresh_conn("rq-eq-dst-");
+        let report = import_full_envelope(&dst, &bundle, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: an equal policy must import: {e:#}"));
+        assert_exact_restore(&src, &dst, &report, &k_new.public_base64(), trust);
+    }
+}
+
+/// F2 R-3: no guardians, or guardians with no threshold, refuses a chain
+/// holding a recovery record; there is never a default threshold of 1.
+#[test]
+fn recovery_chain_on_a_destination_without_a_policy_is_refused_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, _) = recovered_source(&env, "rq-none-src-", &guards, 1, 1);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(None, None);
+        assert_eq!(
+            refuse(&fresh_conn("rq-none-dst-"), &bundle, trust),
+            no_policy_reason(AGENT, 1),
+            "trust={trust}: no guardians"
+        );
+        env.set(Some(&guards), None);
+        assert_eq!(
+            refuse(&fresh_conn("rq-unset-dst-"), &bundle, trust),
+            no_policy_reason(AGENT, 1),
+            "trust={trust}: threshold unset"
+        );
+    }
+}
+
+/// F2 R-3 and F4: a revocation chain refuses with no policy and imports
+/// under destination thresholds 1 and 2 (a revocation carries no committed
+/// threshold, only the policy gate applies).
+#[test]
+fn revocation_chain_takes_the_policy_gate_under_both_thresholds_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, k1) = revoked_source("rv-src-");
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(None, None);
+        assert_eq!(
+            refuse(&fresh_conn("rv-none-dst-"), &bundle, trust),
+            no_policy_reason(AGENT, 1),
+            "trust={trust}"
+        );
+        for dest in [1, 2] {
+            env.set(Some(&guards), Some(dest));
+            let dst = fresh_conn("rv-pol-dst-");
+            let report = import_full_envelope(&dst, &bundle, &opts(trust)).unwrap_or_else(|e| {
+                panic!("trust={trust} dest={dest}: a verified revocation imports: {e:#}")
+            });
+            assert_exact_restore(&src, &dst, &report, &k1.public_base64(), trust);
+        }
+    }
+}
+
+/// F4: a recovery chain with a quorum of 2 committed at 2 imports exactly
+/// under destination thresholds 1 and 2.
+#[test]
+fn recovery_chain_imports_under_both_destination_thresholds_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, k_new) = recovered_source(&env, "rq-both-src-", &guards, 2, 2);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        for dest in [1, 2] {
+            env.set(Some(&guards), Some(dest));
+            let dst = fresh_conn("rq-both-dst-");
+            let report = import_full_envelope(&dst, &bundle, &opts(trust))
+                .unwrap_or_else(|e| panic!("trust={trust} dest={dest}: {e:#}"));
+            assert_exact_restore(&src, &dst, &report, &k_new.public_base64(), trust);
+        }
+    }
+}
+
+/// F2 R-6: a chain with no recovery or revocation record imports on a
+/// destination with no recovery policy at all.
+#[test]
+fn plain_chain_is_unaffected_by_an_absent_policy_10027() {
+    let env = PolicyEnv::lock();
+    for trust in POSTURES {
+        let (src, _, k1) = enrolled_source("r6-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(None, None);
+        let dst = fresh_conn("r6-dst-");
+        let report = import_full_envelope(&dst, &bundle, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: {e:#}"));
+        assert_exact_restore(&src, &dst, &report, &k1.public_base64(), trust);
+    }
+}
+
+/// F1 (#10404): a destination whose only prior state for the id is an
+/// ARCHIVED registration refuses — archived state is prior state.
+#[test]
+fn archived_only_destination_registration_is_prior_state_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("f1-arch-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("f1-arch-dst-");
+        let id = crate::storage::register_agent(&dst, AGENT, "ai:test", &[]).expect("register");
+        assert!(
+            crate::storage::archive_memory(&dst, &id, Some("test-10027")).expect("archive"),
+            "the registration is archived"
+        );
+        assert_eq!(agents_row(&dst, AGENT), None, "no live registration");
+        assert_eq!(refuse(&dst, &bundle, trust), prior_state_reason(AGENT));
+    }
+}
+
+/// F1 (#10404): a destination whose prior state is only the signed-event
+/// witnesses of a lineage refuses.
+#[test]
+fn witness_only_destination_state_is_prior_state_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("f1-wit-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("f1-wit-dst-");
+        crate::storage::register_agent(&dst, AGENT, "ai:test", &[]).expect("register");
+        let k = keypair::generate(AGENT).expect("dst key");
+        crate::storage::enroll_lineage(&dst, AGENT, &k, None).expect("dst enroll");
+        dst.execute_batch(&format!(
+            "DELETE FROM agent_lineage; DELETE FROM agent_pubkey_history; \
+             DELETE FROM memories WHERE namespace = '{}';",
+            crate::models::AGENTS_NAMESPACE
+        ))
+        .expect("leave only the witnesses");
+        assert!(
+            !crate::storage::lineage_witness_hashes(&dst, AGENT)
+                .expect("witnesses")
+                .is_empty()
+        );
+        assert_eq!(refuse(&dst, &bundle, trust), prior_state_reason(AGENT));
+    }
+}
+
+/// F1 (#10404): a prior-state source that cannot be read is a refusal,
+/// never "empty".
+#[test]
+fn unreadable_prior_state_source_is_refused_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("f1-unread-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("f1-unread-dst-");
+        dst.execute_batch("DROP TABLE archived_memories;")
+            .expect("drop the archived source");
+        let err = import_full_envelope(&dst, &bundle, &opts(trust))
+            .expect_err("an unreadable source refuses");
+        assert_eq!(err.to_string(), unreadable_reason("archived_memories"));
+        assert_eq!(count(&dst, "SELECT COUNT(*) FROM agent_lineage"), 0);
+        assert_eq!(count(&dst, "SELECT COUNT(*) FROM agent_pubkey_history"), 0);
+        assert_eq!(count(&dst, "SELECT COUNT(*) FROM memories"), 0);
+    }
+}
+
+/// F4: a destination chain of the same length but different bytes (one
+/// signature changed after the first import) is not a prefix and refuses
+/// with the prior-state reason.
+#[test]
+fn same_length_different_destination_chain_is_prior_state_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("f4-diff-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("f4-diff-dst-");
+        import_full_envelope(&dst, &bundle, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: first import: {e:#}"));
+        let mut sig = bundle.agent_lineage[1].signature.0.clone();
+        sig[0] ^= 0x01;
+        dst.execute(
+            "UPDATE agent_lineage SET signature = ?1 WHERE agent_id = ?2 AND epoch = 1",
+            params![sig, AGENT],
+        )
+        .expect("change one destination signature");
+        assert_eq!(refuse(&dst, &bundle, trust), prior_state_reason(AGENT));
+    }
+}
+
+/// F3 (a): a claimed, unsigned source `_agents` row restores whole-row
+/// equal under `--trust-source`.
+#[test]
+fn claimed_unsigned_source_row_restores_whole_row_equal_10027() {
+    let (src, _, _) = enrolled_source("f3a-src-", AGENT);
+    let [_, _, level, signature, _] = binding_fields(&src, AGENT);
+    assert_eq!(level, "\"claimed\"", "the source row is claimed");
+    assert_eq!(signature, "<absent>", "the source row is unsigned");
+    let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+    let dst = fresh_conn("f3a-dst-");
+    import_full_envelope(&dst, &bundle, &opts(true)).expect("import");
+    assert_eq!(agents_row(&dst, AGENT), agents_row(&src, AGENT));
+}
+
+/// F3 (b): a forged `agent_attested` level and a `write_signature` in the
+/// bundle land as `claimed` with no `write_signature` — the whole row equals
+/// the honest source row.
+#[test]
+fn forged_attestation_in_the_bundle_lands_claimed_and_unsigned_10027() {
+    let (src, _, _) = enrolled_source("f3b-src-", AGENT);
+    let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+    let mem = claim_mut(&mut bundle, AGENT);
+    let obj = mem.metadata.as_object_mut().expect("metadata object");
+    obj.insert("attest_level".into(), "agent_attested".into());
+    obj.insert("write_signature".into(), "ab".repeat(64).into());
+    let dst = fresh_conn("f3b-dst-");
+    import_full_envelope(&dst, &bundle, &opts(true)).expect("import");
+    let [_, _, level, signature, _] = binding_fields(&dst, AGENT);
+    assert_eq!(level, "\"claimed\"");
+    assert_eq!(signature, "<absent>");
+    assert_eq!(agents_row(&dst, AGENT), agents_row(&src, AGENT));
+}
+
+/// F6: the rebind verdict table, written by hand. The helper's match has no
+/// wildcard, so a new `LineageCheck` variant fails to compile until it has a
+/// row here.
+#[test]
+fn rebind_kept_verdict_table_10027() {
+    fn row_exists(verdict: &LineageCheck) {
+        match verdict {
+            LineageCheck::Unknown
+            | LineageCheck::NotDetected
+            | LineageCheck::Forged { .. }
+            | LineageCheck::Revoked { .. }
+            | LineageCheck::Missing => {}
+        }
+    }
+    let rows = [
+        (LineageCheck::Unknown, false),
+        (LineageCheck::NotDetected, true),
+        (
+            LineageCheck::Forged {
+                detail: "x".into(),
+            },
+            false,
+        ),
+        (
+            LineageCheck::Revoked {
+                from_seq: 1,
+                detail: "x".into(),
+            },
+            true,
+        ),
+        (LineageCheck::Missing, false),
+    ];
+    for (verdict, keep) in &rows {
+        row_exists(verdict);
+        assert_eq!(rebind_kept(verdict), *keep, "{verdict:?}");
+    }
+}
+
+/// unbounded-cost: the prior-state read over a 100K-record bundle is linear
+/// (one index over the bundle, one probe per destination record).
+#[test]
+fn prior_state_over_a_100k_record_bundle_is_bounded_10027() {
+    const RECORDS: u64 = 100_000;
+    const CEILING: std::time::Duration = std::time::Duration::from_secs(10);
+    let (src, _, _) = enrolled_source("big-src-", AGENT);
+    let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+    let dst = fresh_conn("big-dst-");
+    import_full_envelope(&dst, &bundle, &opts(true)).expect("first import");
+    let template = bundle.agent_lineage[1].clone();
+    bundle.agent_lineage.extend((2..RECORDS).map(|epoch| {
+        let mut d = template.clone();
+        d.epoch = epoch;
+        d
+    }));
+    let started = std::time::Instant::now();
+    let prior = destination_prior_state(&dst, &bundle).expect("a prefix");
+    let took = started.elapsed();
+    assert!(took < CEILING, "prior-state read took {took:?}");
+    assert_eq!(prior.len(), 1);
+    assert_eq!(prior[0].prior_records, 2);
+}

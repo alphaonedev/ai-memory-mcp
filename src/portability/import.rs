@@ -477,6 +477,19 @@ fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {
         .context("portability import: could not open the atomic BEGIN IMMEDIATE transaction")
 }
 
+/// #10027 (F6) — red-first stub; the exhaustive verdict match lands with the fix.
+#[must_use]
+#[allow(dead_code)]
+fn rebind_kept(_verdict: &LineageCheck) -> bool {
+    false
+}
+
+/// #10027 (F1) — red-first stub; the single prior-state reader lands with the fix.
+#[cfg(test)]
+fn destination_prior_state(conn: &Connection, env: &ExportEnvelope) -> Result<Vec<PriorLineage>> {
+    snapshot_prior_lineage_state(conn, env)
+}
+
 /// #10027 — one agent the bundle carries an `agent_lineage` chain for, with
 /// the number of lineage records the destination already held for it.
 struct PriorLineage {
