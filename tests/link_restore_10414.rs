@@ -23,7 +23,7 @@
 #![allow(clippy::too_many_lines, clippy::doc_markdown)]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use ai_memory::identity::keypair::{self, AgentKeypair};
@@ -63,8 +63,6 @@ const CONFLICT_PHRASE: &str =
 const LEVEL_ONLY_PHRASE: &str = "only attest_level differs";
 /// `link_restore::LINK_NO_CREATED_AT`.
 const NO_CREATED_AT: &str = "the link carries no created_at";
-/// `link_restore::LINK_WARNINGS_CAP`.
-const WARNINGS_CAP: usize = 1_000;
 
 static DAG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -332,12 +330,13 @@ const fn relabeled(level: &'static str) -> Expect {
 fn expected(case: KeyCase, claim: Option<&str>) -> Expect {
     match (case, claim) {
         (_, None | Some(UNSIGNED)) => kept(UNSIGNED),
-        (KeyCase::NoSignature | KeyCase::NoKey, Some(_)) => LOWERED_ROW,
         (KeyCase::Own, Some(SELF_SIGNED)) => kept(SELF_SIGNED),
         (KeyCase::Own, Some(PEER_ATTESTED)) => relabeled(SELF_SIGNED),
         (KeyCase::Peer, Some(SELF_SIGNED)) => relabeled(PEER_ATTESTED),
         (KeyCase::Peer, Some(PEER_ATTESTED)) => kept(PEER_ATTESTED),
-        (KeyCase::Own | KeyCase::Peer, Some(_)) => LOWERED_ROW,
+        // No signature, no enrolled key, or a claim the key cannot back
+        // (daemon_signed, an unknown level): lowered to unsigned.
+        (_, Some(_)) => LOWERED_ROW,
     }
 }
 
@@ -621,6 +620,10 @@ fn a_link_without_created_at_is_refused_with_its_reason_10414() {
 #[cfg(feature = "sal")]
 mod migrate_cells {
     use super::*;
+    use std::path::Path;
+
+    /// `link_restore::LINK_WARNINGS_CAP`.
+    const WARNINGS_CAP: usize = 1_000;
 
     /// The three links of the F3 corpus in the source store: a genuinely signed
     /// one, a forged one and a hand-raised one (claim edited, no signature).
@@ -771,6 +774,60 @@ mod migrate_cells {
         let again = ai_memory::migrate::migrate(&src, &dst, 10, None, false).await;
         assert_migration_sum(&migration_value(&again), [0, 2, 0, 1], "re-run");
         assert_f3_levels(&conn, &corpus, "re-run");
+    }
+
+    /// Run `ai-memory sync --direction pull --json` from `remote` into `local`
+    /// and return its JSON receipt.
+    fn sync_pull(local: &Path, remote: &Path) -> serde_json::Value {
+        use ai_memory::cli::CliOutput;
+        use ai_memory::cli::sync::{SyncArgs, run};
+        let args = SyncArgs {
+            remote_db: remote.to_path_buf(),
+            direction: "pull".to_string(),
+            trust_source: false,
+            dry_run: false,
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
+        run(local, &args, true, Some(CALLER), &mut out).expect("sync pull");
+        let text = String::from_utf8(stdout).expect("utf-8 receipt");
+        serde_json::from_str(text.trim()).expect("one JSON receipt")
+    }
+
+    /// #10422 (the #10414 `siblings:` sweep): `ai-memory sync` brings links
+    /// in through the same rule and write. The signed link keeps the level
+    /// the destination proves, the forged one is never stored, the
+    /// hand-raised one lands unsigned, and a second sync changes no row and
+    /// counts the same.
+    #[test]
+    fn sync_routes_links_through_the_restore_rule_10422() {
+        let _dag = dag_off();
+        let remote = fresh_path("sync-remote");
+        let local = fresh_path("sync-local");
+        let corpus = seed_f3_source(&remote, 0x1042_2001);
+        let mut first_rows = None;
+        for leg in ["first sync", "second sync"] {
+            let value = sync_pull(&local, &remote);
+            // The stored rows first: they are the invariant, the keys report it.
+            let conn = ai_memory::db::open(&local).expect("open local");
+            assert_f3_levels(&conn, &corpus, leg);
+            assert_eq!(
+                [
+                    key(&value, "links_applied"),
+                    key(&value, LOWERED),
+                    key(&value, FORGED),
+                    key(&value, CONFLICT_KEPT),
+                    key(&value, "links_refused"),
+                ],
+                [1, 1, 1, 0, 0],
+                "{leg}: applied, lowered, forged, conflict-kept, refused: {value}"
+            );
+            let rows = [&corpus.signed, &corpus.raised].map(|(s, d)| stored_row(&conn, s, d));
+            match &first_rows {
+                None => first_rows = Some(rows),
+                Some(first) => assert_eq!(&rows, first, "{leg}: no stored row changed"),
+            }
+        }
     }
 
     /// LOW: the migrate link warnings are cut at the cap with one entry naming
