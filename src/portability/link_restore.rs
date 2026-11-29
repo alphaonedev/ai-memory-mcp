@@ -991,12 +991,15 @@ pub fn restore_links_on_conn(
 /// #3435 (a write failure is never swallowed); a refused write (no
 /// `created_at`) and an invalid triple are counted with a warning.
 ///
+/// `actor` is the caller the CLI resolved (the N-2 principal, passed as
+/// `cli/io.rs` passes it). Under the Migration gates it is not used: the
+/// governance check takes each link's `observed_by` (or the unattributed
+/// migration actor when the bundle names none), as every federation-inbound
+/// link does.
+///
 /// # Errors
 ///
 /// The first gate refusal or SQLite error, with the edge named.
-///
-/// `actor` is the caller the CLI resolved (the N-2 principal, passed as
-/// `cli/io.rs` passes it), so the audit names who ran the sync.
 pub fn restore_sync_links(
     conn: &Connection,
     links: &[MemoryLink],
