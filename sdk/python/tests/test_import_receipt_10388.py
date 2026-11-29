@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """#10388 / #10393 (3-agent vote (71472661) T-8): the SDK accepts the link keys.
 
-``POST /api/v1/import`` now reports five link keys on both backends. Both SDK
+``POST /api/v1/import`` now reports seven link keys on both backends
+(#10414 adds ``links_attest_relabeled`` and ``links_conflict_kept``). Both SDK
 clients hand the receipt back as a plain mapping, so every key reaches the
 caller unchanged and no key is refused. The Rust test
 ``import_receipt_consumers_accept_the_link_keys_10388`` pins that this file
@@ -27,6 +28,8 @@ RECEIPT = {
     "links_attest_lowered": 1,
     "links_attest_forged_skipped": 1,
     "links_refused": 1,
+    "links_attest_relabeled": 1,
+    "links_conflict_kept": 1,
     "link_warnings": ["link a -> b (related_to) not restored: invalid link"],
 }
 

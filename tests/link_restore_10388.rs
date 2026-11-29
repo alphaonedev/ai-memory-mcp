@@ -157,7 +157,10 @@ fn agent(agent_id: &str, enrol: bool) -> AgentKeypair {
     let dir = key_dir_sandbox::pin();
     let kp = keypair::generate(agent_id).expect("generate keypair");
     if enrol {
-        keypair::save_public_only(&kp, dir).expect("enrol public key");
+        // #10414 M-2: the level is derived from whose key verifies. These
+        // cells assert `self_signed`, so the destination holds the signer's
+        // own key; the peer case is the table in tests/link_restore_10414.rs.
+        keypair::save(&kp, dir).expect("save own keypair");
     }
     kp
 }
@@ -1095,11 +1098,23 @@ async fn sqlite_store_restore_link_ignores_the_claimed_level_10388() {
     let mut tally = LinkAdmission::default();
     let mut warnings = Vec::new();
     let first = store
-        .restore_link(&ctx, &forged, &mut tally, &mut warnings)
+        .restore_link(
+            &ctx,
+            &forged,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
         .await
         .expect("forged link is an outcome, not an error");
     let second = store
-        .restore_link(&ctx, &claimed, &mut tally, &mut warnings)
+        .restore_link(
+            &ctx,
+            &claimed,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
         .await
         .expect("claimed link is restored");
     assert_eq!(first, LinkRestoreOutcome::ForgedSkipped);
@@ -1294,14 +1309,18 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// T-4 (structural): the store's restore mode is reached only through the
 /// two admin-import loops in `link_restore.rs`, which only
 /// `handlers::admin::import_memories` calls, after its `require_admin` gate.
-/// Wrapper stores forward and the default-body unit test probes; nothing
-/// else calls `restore_link`.
+/// Wrapper stores forward and the default-body unit test probes. The one
+/// other caller is #10414 F3: `migrate::phase_links`, the operator's local
+/// cross-backend copy (it opens both stores itself; no route reaches it),
+/// and only under the `LinkRestoreGates::Migration` gate set. Nothing else
+/// calls `restore_link`.
 #[test]
 fn only_the_admin_import_reaches_restore_mode_10388() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_sources(&root.join("src"), &mut files);
     let mut loop_callers = Vec::new();
+    let mut migrate_calls = 0_usize;
     for file in &files {
         let text = std::fs::read_to_string(file).expect("read source");
         let rel = file
@@ -1310,11 +1329,29 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             .to_string_lossy()
             .replace('\\', "/");
         let test_start = text.find("#[cfg(test)]").unwrap_or(text.len());
+        let phase_links = text.find("async fn phase_links(").map(|start| {
+            let end = text[start + 1..]
+                .find("\nasync fn ")
+                .or_else(|| text[start + 1..].find("\nfn "))
+                .map_or(text.len(), |i| start + 1 + i);
+            (start, end)
+        });
         for (at, _) in text.match_indices(".restore_link(") {
             let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
             let line = text[line_start..].lines().next().unwrap_or_default().trim();
+            let call = &text[at..text.len().min(at + 200)];
+            let in_migrate_phase = rel == "src/migrate.rs"
+                && phase_links.is_some_and(|(start, end)| at > start && at < end)
+                && call
+                    .split_once(')')
+                    .is_some_and(|(args, _)| args.contains("LinkRestoreGates::Migration"));
+            if in_migrate_phase {
+                migrate_calls += 1;
+            }
+            let forwards = text[..at].trim_end().ends_with("self.inner");
             let allowed = rel == "src/portability/link_restore.rs"
-                || line.starts_with("self.inner.restore_link(")
+                || forwards
+                || in_migrate_phase
                 || (rel == "src/store/mod.rs" && at > test_start);
             assert!(
                 allowed,
@@ -1330,6 +1367,10 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             }
         }
     }
+    assert_eq!(
+        migrate_calls, 1,
+        "migrate::phase_links restores links through restore_link under the Migration gates"
+    );
     assert!(
         !loop_callers.is_empty(),
         "the admin import no longer calls the link loops"
