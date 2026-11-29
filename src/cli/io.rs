@@ -576,6 +576,11 @@ pub(crate) fn import_from_str(
     // THIS import wrote; only those take a sidecar entry.
     let write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
     let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let atom_entry_ids: std::collections::HashSet<&str> =
+        atom_columns.iter().map(|e| e.id.as_str()).collect();
+    // #10411 F2 — bundle id to the existing row a `--on-conflict merge` landed it on.
+    let mut atom_merged: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut imported = 0usize;
     let mut restamped = 0usize;
     let mut pubkey_bindings_stripped = 0usize;
@@ -662,14 +667,26 @@ pub(crate) fn import_from_str(
         // swallowed; to overwrite a diverged row the operator opts into
         // `--on-conflict merge`.
         if db::memory_exists(&conn, &mem.id)? {
-            if let Ok(Some(existing)) = db::get(&conn, &mem.id)
-                && db::imported_row_diverges(&existing, &mem)
+            let visible = db::get(&conn, &mem.id)?;
+            if let Some(existing) = &visible
+                && db::imported_row_diverges(existing, &mem)
             {
                 errors.push(format!(
                     "{}: already present — durable row kept; incoming content \
                      differs (use --on-conflict merge to overwrite)",
                     mem.id
                 ));
+            }
+            // #10411 F3a — the shared rule for a row already present.
+            if let Some(existing) = &visible
+                && atom_entry_ids.contains(mem.id.as_str())
+                && crate::portability::atom_columns::present_row_takes_entry(
+                    true,
+                    !db::imported_row_diverges(existing, &mem),
+                    crate::portability::atom_columns::columns_all_null(&conn, &mem.id)?,
+                )
+            {
+                atom_written.insert(mem.id.clone());
             }
             idempotent_skipped += 1;
             continue;
@@ -828,6 +845,8 @@ pub(crate) fn import_from_str(
             Ok(id) => {
                 if id == mem.id {
                     atom_written.insert(id);
+                } else {
+                    atom_merged.insert(mem.id.clone(), id);
                 }
                 imported += 1;
             }
@@ -937,6 +956,8 @@ pub(crate) fn import_from_str(
     }
     // #10029 — after every live insert and link, inside the same
     // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
+    // #10411 F2 — an entry whose row merged into another row refuses the import.
+    crate::portability::atom_columns::check_merged(&atom_columns, &atom_merged)?;
     crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| atom_written.contains(id))?;
     write_txn.commit()?;
     if json_out {

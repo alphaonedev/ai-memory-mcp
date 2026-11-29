@@ -1594,6 +1594,13 @@ pub async fn import_memories(
         }
         let mut imported = 0usize;
         let mut stored_ids: Vec<String> = Vec::new();
+        // #10411 F2/F3a — rows already present under their own id, and the
+        // bundle ids a merge landed on another row.
+        let atom_entry_ids: std::collections::HashSet<String> =
+            atom_entries.iter().map(|e| e.id.clone()).collect();
+        let mut atom_present: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut atom_merged: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         let mut linked: Vec<MemoryLink> = Vec::new();
         let mut pubkey_bindings_stripped = 0usize;
         let mut errors: Vec<String> = Vec::new();
@@ -1747,9 +1754,56 @@ pub async fn import_memories(
                 }
             }
 
+            // #10411 F3a — a row that carries a sidecar entry is probed before
+            // the write and re-read after it, under the shared
+            // `written_row_takes_entry` rule.
+            // decision: probe through `get` over a raw id lookup, because the
+            // trait has no existence method and the pre-check above reads the
+            // same lane; a row `get` cannot see is one no reader can see, the
+            // same read the sqlite branch uses.
+            let before = if atom_entry_ids.contains(mem.id.as_str()) {
+                match app.store.get(&atom_ctx, &mem.id).await {
+                    Ok(existing) => {
+                        let all_null = match app
+                            .store
+                            .read_atom_columns(&atom_ctx, std::slice::from_ref(&mem.id))
+                            .await
+                        {
+                            Ok(cols) => cols.is_empty(),
+                            Err(err) => return store_err_to_response(err),
+                        };
+                        Some((
+                            !crate::storage::imported_row_diverges(&existing, &mem),
+                            all_null,
+                        ))
+                    }
+                    Err(crate::store::StoreError::NotFound { .. }) => None,
+                    Err(err) => return store_err_to_response(err),
+                }
+            } else {
+                None
+            };
             match app.store.store(&ctx, &mem).await {
                 Ok(stored_id) => {
                     imported += 1;
+                    if stored_id != mem.id {
+                        atom_merged.insert(mem.id.clone(), stored_id.clone());
+                    } else if let Some((before_same, before_all_null)) = before {
+                        // The upsert may have replaced a diverged row with
+                        // the bundle's copy: decide on the row after it.
+                        let after_same = match app.store.get(&atom_ctx, &mem.id).await {
+                            Ok(after) => !crate::storage::imported_row_diverges(&after, &mem),
+                            Err(crate::store::StoreError::NotFound { .. }) => false,
+                            Err(err) => return store_err_to_response(err),
+                        };
+                        if !crate::portability::atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        ) {
+                            atom_present.insert(stored_id.clone());
+                        }
+                    }
                     stored_ids.push(stored_id);
                 }
                 Err(e) => {
@@ -1813,13 +1867,24 @@ pub async fn import_memories(
                 stored_ids.iter().map(String::as_str).collect();
             let bundle: std::collections::HashSet<&str> =
                 atom_bundle_ids.iter().map(String::as_str).collect();
-            let refused = crate::portability::atom_columns::unwritten_needed(
-                &atom_entries,
-                &bundle,
-                &written,
-            );
-            let outcome = if refused.is_empty() {
-                match app.store.apply_atom_columns(&atom_ctx, &atom_entries).await {
+            // #10411 F3a — an entry for a row that was already present is
+            // skipped, the module rule both backends share.
+            let to_apply: Vec<crate::portability::dto::AtomColumnsDto> = atom_entries
+                .iter()
+                .filter(|e| !atom_present.contains(&e.id))
+                .cloned()
+                .collect();
+            let refused =
+                crate::portability::atom_columns::unwritten_needed(&to_apply, &bundle, &written);
+            let merged = crate::portability::atom_columns::check_merged(&to_apply, &atom_merged);
+            let outcome = if let Err(m) = merged {
+                Err(crate::portability::atom_columns::reason_apply_refused(
+                    &m.reason, imported,
+                ))
+            } else if to_apply.is_empty() {
+                Ok(())
+            } else if refused.is_empty() {
+                match app.store.apply_atom_columns(&atom_ctx, &to_apply).await {
                     Ok(_) => Ok(()),
                     Err(crate::store::StoreError::InvalidInput { detail }) => Err(
                         crate::portability::atom_columns::reason_apply_refused(&detail, imported),
@@ -1864,6 +1929,11 @@ pub async fn import_memories(
     };
     let mut imported = 0usize;
     let mut stored_ids: Vec<String> = Vec::new();
+    // #10411 F2/F3a — the rows this import wrote under their own id (not
+    // already present), and the bundle ids a merge landed on another row.
+    let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut atom_merged: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut linked: Vec<MemoryLink> = Vec::new();
     let mut pubkey_bindings_stripped = 0usize;
     let mut errors = Vec::new();
@@ -2015,11 +2085,42 @@ pub async fn import_memories(
             }
         }
 
+        // #10411 F3a — whether the row takes its sidecar entry, read inside
+        // the same savepoint as the write so the two act on one state: a row
+        // no reader can see is one this import writes; a visible row takes
+        // the entry only under the shared `written_row_takes_entry` rule,
+        // from the rows before and after the write (the postgres branch
+        // decides from the same two `get` reads).
         match crate::portability::atom_columns::in_row_savepoint(&lock.0, || {
-            db::insert(&lock.0, &mem)
+            let before = match db::get(&lock.0, &mem.id)? {
+                None => None,
+                Some(existing) => Some((
+                    !db::imported_row_diverges(&existing, &mem),
+                    crate::portability::atom_columns::columns_all_null(&lock.0, &mem.id)?,
+                )),
+            };
+            let stored = db::insert(&lock.0, &mem)?;
+            let takes = match before {
+                None => true,
+                Some((before_same, before_all_null)) => {
+                    let after_same = db::get(&lock.0, &mem.id)?
+                        .is_some_and(|after| !db::imported_row_diverges(&after, &mem));
+                    crate::portability::atom_columns::written_row_takes_entry(
+                        before_same,
+                        before_all_null,
+                        after_same,
+                    )
+                }
+            };
+            Ok((takes, stored))
         }) {
-            Ok(stored_id) => {
+            Ok((takes, stored_id)) => {
                 imported += 1;
+                if stored_id != mem.id {
+                    atom_merged.insert(mem.id.clone(), stored_id.clone());
+                } else if takes {
+                    atom_written.insert(stored_id.clone());
+                }
                 stored_ids.push(stored_id);
             }
             Err(e) => {
@@ -2059,10 +2160,14 @@ pub async fn import_memories(
     // transaction: only rows this import wrote take an entry; an absent
     // parent or row rolls the whole import back.
     if !atom_entries.is_empty() {
-        let written: std::collections::HashSet<&str> =
-            stored_ids.iter().map(String::as_str).collect();
+        if let Err(refused) =
+            crate::portability::atom_columns::check_merged(&atom_entries, &atom_merged)
+        {
+            drop(import_txn);
+            return atom_columns_refused(refused.reason);
+        }
         if let Err(e) = crate::portability::atom_columns::apply(&lock.0, &atom_entries, &|id| {
-            written.contains(id)
+            atom_written.contains(id)
         }) {
             drop(import_txn);
             return match e.downcast::<crate::portability::atom_columns::AtomColumnsRefused>() {

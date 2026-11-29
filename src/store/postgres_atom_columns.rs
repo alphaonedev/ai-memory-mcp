@@ -15,7 +15,7 @@
 use sqlx::{PgPool, Row};
 
 use crate::portability::atom_columns::{
-    reason_atom_of_absent, reason_atomised_into_range, reason_row_absent,
+    parent_present_sql, reason_atom_of_absent, reason_atomised_into_range, reason_row_absent,
 };
 use crate::portability::dto::AtomColumnsDto;
 use crate::store::postgres::to_store_err;
@@ -85,7 +85,8 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
             })?),
         };
         if let Some(target) = e.atom_of.as_deref() {
-            let present = sqlx::query("SELECT 1 FROM memories WHERE id = $1")
+            // #10411 F3b — the shared rule: present only when visible.
+            let present = sqlx::query(&parent_present_sql("$1"))
                 .bind(target)
                 .fetch_optional(&mut *tx)
                 .await

@@ -466,7 +466,12 @@ fn check_atom_columns(
     let bundle_ids: std::collections::HashSet<&str> =
         env.memories.iter().map(|m| m.id.as_str()).collect();
     crate::portability::atom_columns::check_bundle(&env.memory_atom_columns, &bundle_ids)?;
-    crate::portability::atom_columns::present_ids(conn, &env.memory_atom_columns)
+    let bundle_rows: std::collections::HashMap<&str, (&str, &str)> = env
+        .memories
+        .iter()
+        .map(|m| (m.id.as_str(), (m.title.as_str(), m.content.as_str())))
+        .collect();
+    crate::portability::atom_columns::keeps_own_ids(conn, &env.memory_atom_columns, &bundle_rows)
 }
 
 fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {

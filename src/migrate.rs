@@ -310,6 +310,13 @@ async fn run(
     // #3060 F4 — ids that actually landed on the destination (or, under
     // `dry_run`, every unique source id). Phase 3 copies their embeddings.
     let mut migrated_ids: Vec<String> = Vec::new();
+    // #10411 F2 — source id to the existing destination row a title/namespace
+    // merge landed it on; its atomisation columns cannot follow it.
+    let mut merged_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    // #10411 F3a — destination rows already present under their own id that
+    // keep their own atomisation columns.
+    let mut kept_own_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     // ─────────────────────────────────────────────────────────────────
     // Phase 0 — the ORDER-INDEPENDENT lineage-DAG verdict (v1.0.0 #3435).
     //
@@ -405,9 +412,55 @@ async fn run(
                 migrated_ids.push(mem.id.clone());
                 continue;
             };
+            // #10411 F3a — a destination row already present under this id
+            // takes its atomisation entry only under the shared
+            // `written_row_takes_entry` rule (the admin import decides from
+            // the same `get` reads, before and after the upsert); otherwise
+            // it keeps its own columns.
+            let before = match to.get(&ctx, &mem.id).await {
+                Ok(existing) => match to
+                    .read_atom_columns(&ctx, std::slice::from_ref(&mem.id))
+                    .await
+                {
+                    Ok(cols) => Some((
+                        !crate::storage::imported_row_diverges(&existing, mem),
+                        cols.is_empty(),
+                    )),
+                    Err(e) => {
+                        report.errors.push(format!("probe {} failed: {e}", mem.id));
+                        continue;
+                    }
+                },
+                Err(crate::store::StoreError::NotFound { .. }) => None,
+                Err(e) => {
+                    report.errors.push(format!("probe {} failed: {e}", mem.id));
+                    continue;
+                }
+            };
             match to.store(&ctx, mem).await {
-                Ok(_) => {
+                Ok(stored_id) => {
                     report.memories_written += 1;
+                    if stored_id != mem.id {
+                        merged_ids.insert(mem.id.clone(), stored_id);
+                    } else if let Some((before_same, before_all_null)) = before {
+                        // A probe failure after the write keeps the row's own
+                        // columns and is reported, so the migrate refuses
+                        // success (`written < read` never hides it).
+                        let after_same = match to.get(&ctx, &mem.id).await {
+                            Ok(after) => !crate::storage::imported_row_diverges(&after, mem),
+                            Err(e) => {
+                                report.errors.push(format!("probe {} failed: {e}", mem.id));
+                                false
+                            }
+                        };
+                        if !crate::portability::atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        ) {
+                            kept_own_ids.insert(stored_id);
+                        }
+                    }
                     // Only a row that actually landed can receive its
                     // embedding in Phase 3 (a failed write leaves no
                     // destination row to stamp).
@@ -457,9 +510,21 @@ async fn run(
         && !migrated_ids.is_empty()
     {
         match from.read_atom_columns(&ctx, &migrated_ids).await {
-            Ok(entries) if entries.is_empty() => {}
-            Ok(entries) => {
-                if let Err(e) = to.apply_atom_columns(&ctx, &entries).await {
+            Ok(mut entries) => {
+                entries.retain(|e| !kept_own_ids.contains(&e.id));
+                // #10411 F2 — a merged row refuses the whole apply with the
+                // exact reason, and nothing is applied.
+                if entries.is_empty() {
+                    // Nothing to apply: no landed row carries a column, or
+                    // each one that does keeps its own (F3a).
+                } else if let Err(refused) =
+                    crate::portability::atom_columns::check_merged(&entries, &merged_ids)
+                {
+                    report.errors.push(format!(
+                        "atomisation columns not applied: {}",
+                        refused.reason
+                    ));
+                } else if let Err(e) = to.apply_atom_columns(&ctx, &entries).await {
                     report
                         .errors
                         .push(format!("atomisation columns not applied: {e}"));
