@@ -625,6 +625,7 @@ async fn migrate_applies_the_shared_present_row_rule_10411() {
 
 /// The exact `PermissionDenied` each sidecar method returns to a caller
 /// without `bypass_visibility` (`store::require_atom_columns_admin`).
+#[cfg(feature = "sal")]
 fn not_admin(action: &str) -> ai_memory::store::StoreError {
     ai_memory::store::StoreError::PermissionDenied {
         action: action.to_string(),
