@@ -49,7 +49,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# (relative file, enclosing fn) -> reason.  Read-only snapshots only.
+# (relative file, enclosing fn) -> reason.  Read-only snapshots, plus a nested
+# savepoint that refuses in autocommit (it can never open DEFERRED itself).
 ALLOWLIST = {
     ("src/governance/policy_version.rs", "with_read_snapshot"): (
         "read-only snapshot: two reads must share one view; it never writes, "
@@ -58,6 +59,12 @@ ALLOWLIST = {
     ("src/cli/keys.rs", "sqlite"): (
         "preview arm only: opens read-only (open_read_only) and issues plain "
         "BEGIN for a consistent read; the delete arm is BEGIN IMMEDIATE"
+    ),
+    ("src/portability/atom_columns.rs", "in_row_savepoint"): (
+        "nested savepoint only: it refuses in autocommit (is_autocommit check "
+        "before the SAVEPOINT), so it never opens a DEFERRED transaction; every "
+        "caller holds WriteTxn::begin (BEGIN IMMEDIATE) and the row writes run in "
+        "the caller's closure (#10029)"
     ),
 }
 

@@ -252,11 +252,19 @@ pub fn apply(
 /// row refused after its first statement would otherwise commit half-written
 /// with the rest of the import (#10029, vote A-3).
 ///
+/// A `SAVEPOINT` issued in autocommit opens a DEFERRED transaction (#5084),
+/// so this refuses unless the caller already holds one (every caller opens
+/// it with `WriteTxn::begin`, BEGIN IMMEDIATE).
+///
 /// # Errors
 ///
-/// `unit`'s own error after the savepoint is rolled back, or the
-/// `SAVEPOINT` / `RELEASE` / `ROLLBACK TO` failure itself.
+/// A refusal when no transaction is open, `unit`'s own error after the
+/// savepoint is rolled back, or the `SAVEPOINT` / `RELEASE` / `ROLLBACK TO`
+/// failure itself.
 pub fn in_row_savepoint<T>(conn: &Connection, unit: impl FnOnce() -> Result<T>) -> Result<T> {
+    if conn.is_autocommit() {
+        anyhow::bail!("row savepoint refused: no BEGIN IMMEDIATE transaction is open (#5084)");
+    }
     conn.execute_batch("SAVEPOINT import_row")?;
     match unit() {
         Ok(out) => {
@@ -298,5 +306,50 @@ mod tests {
             "memory_atom_columns carries more than one entry for a"
         );
         assert!(check_bundle(&[entry("a")], &ids).is_ok());
+    }
+
+    /// #5084: a row savepoint never opens a DEFERRED transaction of its own,
+    /// and inside BEGIN IMMEDIATE a refused row leaves none of its writes.
+    #[test]
+    fn row_savepoint_refuses_autocommit_and_rolls_back_a_refused_row_10029() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (v INTEGER)").unwrap();
+        let mut ran = false;
+        let refused = in_row_savepoint(&conn, || {
+            ran = true;
+            Ok(())
+        });
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("no BEGIN IMMEDIATE")
+        );
+        assert!(!ran, "the unit ran without an open transaction");
+        assert!(
+            conn.is_autocommit(),
+            "a refused savepoint opened a transaction"
+        );
+
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
+        let row = in_row_savepoint(&conn, || -> Result<()> {
+            conn.execute("INSERT INTO t (v) VALUES (1)", [])?;
+            anyhow::bail!("refused part-way")
+        });
+        assert!(row.is_err());
+        in_row_savepoint(&conn, || -> Result<()> {
+            conn.execute("INSERT INTO t (v) VALUES (2)", [])?;
+            Ok(())
+        })
+        .unwrap();
+        txn.commit().unwrap();
+        let kept: Vec<i64> = conn
+            .prepare("SELECT v FROM t")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept, vec![2]);
     }
 }

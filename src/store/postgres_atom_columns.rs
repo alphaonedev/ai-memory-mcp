@@ -99,7 +99,8 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
         }
         let changed = sqlx::query(
             "UPDATE memories SET atomised_into = $2, atom_of = $3, \
-             mentioned_entity_id = $4, kind_provenance = $5 WHERE id = $1",
+             mentioned_entity_id = $4, \
+             kind_provenance = $5 WHERE id = $1",
         )
         .bind(&e.id)
         .bind(atomised_into)
