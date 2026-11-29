@@ -377,7 +377,7 @@ pub fn import_full_envelope(
     // #10027 (V-3) — read the destination's prior identity state for every
     // agent the bundle carries a lineage for BEFORE any bundle row is staged,
     // and refuse a bundle that would overwrite it.
-    let prior_lineage = snapshot_prior_lineage_state(&tx, env)?;
+    let prior_lineage = destination_prior_state(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
     // #10027 (V-1/V-2) — the bundle's own key-binding claim was stripped by
     // both lanes above (#3464); rebind ONLY the key a verified walk of the
@@ -452,12 +452,7 @@ pub fn import_full_envelope(
     // or `Revoked`, which a revocation or recovery record's signed
     // compromise window raises over a chain that still verifies to its head),
     // never on `Unknown` or `Missing`.
-    if rebound > 0
-        && !matches!(
-            audit.lineage,
-            LineageCheck::NotDetected | LineageCheck::Revoked { .. }
-        )
-    {
+    if rebound > 0 && !rebind_kept(&audit.lineage) {
         anyhow::bail!(
             "portability import REJECTED (fail-closed): an agent_pubkey binding was rebound from \
              the bundle's agent_lineage but the staged lineage verdict is {:?}, not verified — \
@@ -477,17 +472,19 @@ fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {
         .context("portability import: could not open the atomic BEGIN IMMEDIATE transaction")
 }
 
-/// #10027 (F6) — red-first stub; the exhaustive verdict match lands with the fix.
+/// #10027 (F6, CBC-04) — a rebind is kept only on a VERIFIED lineage verdict:
+/// every enrolled chain walked genesis to head with no failure
+/// (`NotDetected`, or `Revoked`, which a revocation or recovery record's
+/// signed compromise window raises over a chain that still verifies to its
+/// head). `Unknown`, `Missing` and `Forged` never keep a rebind. The match
+/// names every variant with no wildcard, so a new verdict breaks the build
+/// here instead of silently keeping (or dropping) a binding.
 #[must_use]
-#[allow(dead_code)]
-fn rebind_kept(_verdict: &LineageCheck) -> bool {
-    false
-}
-
-/// #10027 (F1) — red-first stub; the single prior-state reader lands with the fix.
-#[cfg(test)]
-fn destination_prior_state(conn: &Connection, env: &ExportEnvelope) -> Result<Vec<PriorLineage>> {
-    snapshot_prior_lineage_state(conn, env)
+fn rebind_kept(verdict: &LineageCheck) -> bool {
+    match verdict {
+        LineageCheck::NotDetected | LineageCheck::Revoked { .. } => true,
+        LineageCheck::Unknown | LineageCheck::Forged { .. } | LineageCheck::Missing => false,
+    }
 }
 
 /// #10027 — one agent the bundle carries an `agent_lineage` chain for, with
@@ -497,23 +494,68 @@ struct PriorLineage {
     prior_records: usize,
 }
 
-/// #10027 (3-agent vote 71472661, V-3) — read the destination's identity
-/// state for every agent the bundle carries a lineage for, BEFORE any row is
-/// staged, and refuse a bundle that would overwrite it. A destination with
-/// no lineage for the id must also hold no registration and no ledger entry
-/// (a self-anchored genesis binds only onto empty state); a destination with
-/// lineage must hold its chain as a prefix of the bundle's (the staged walk
-/// proves the overlapping bytes equal) and its ledger and flat binding must
-/// sit on that chain's head.
-fn snapshot_prior_lineage_state(
-    conn: &Connection,
-    env: &ExportEnvelope,
-) -> Result<Vec<PriorLineage>> {
-    let ids: std::collections::BTreeSet<&str> = env
+/// #10027 (F1) — every destination table [`destination_prior_state`] reads,
+/// in probe order. A missing one is a refusal, never "empty".
+const PRIOR_STATE_TABLES: [&str; 5] = [
+    "memories",
+    "archived_memories",
+    "agent_pubkey_history",
+    "agent_lineage",
+    "signed_events",
+];
+
+/// #10027 (F1) — whether `table` exists. A failed probe propagates (an
+/// unreadable catalogue is never read as "absent", and never as "present").
+fn prior_state_table_present(conn: &Connection, table: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        params![table],
+        |r| r.get(0),
+    )
+    .with_context(|| format!("portability import: could not probe destination table '{table}'"))
+}
+
+/// #10027 (3-agent vote 71472661, F1/V-3) — THE single reader of the
+/// destination's prior identity state, and the rebind's only input. It runs
+/// inside the import transaction BEFORE any bundle row is staged, for every
+/// agent the bundle carries a lineage for, and reads every source a binding
+/// can come from: the live registration, the archived registration, the
+/// `agent_pubkey_history` ledger, the `agent_lineage` rows and their
+/// `signed_events` witnesses. The import proceeds for an agent only when
+/// that state is empty in every source, or is a byte-identical prefix of the
+/// bundle's chain (each held record and signature equal to the bundle's at
+/// the same epoch, epochs contiguous from genesis, one witness per held
+/// record with the record's own payload hash, no archived registration, and
+/// the open ledger entry and flat binding on the held head). Anything else
+/// refuses with the exact reason; a source that cannot be read refuses too.
+fn destination_prior_state(conn: &Connection, env: &ExportEnvelope) -> Result<Vec<PriorLineage>> {
+    use std::collections::{BTreeSet, HashMap};
+    let ids: BTreeSet<&str> = env
         .agent_lineage
         .iter()
         .map(|r| r.agent_id.as_str())
         .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    for table in PRIOR_STATE_TABLES {
+        if !prior_state_table_present(conn, table)? {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): the destination's prior identity \
+                 state cannot be read (table '{table}' is missing) — a source that cannot be \
+                 read is never treated as empty; NO rows were applied"
+            );
+        }
+    }
+    // Index the bundle chain once by (agent, epoch); only the destination-
+    // length prefix is ever converted (linear in the bundle, PERF-16).
+    let mut bundle: HashMap<(&str, u64), &crate::portability::dto::LineageDto> =
+        HashMap::with_capacity(env.agent_lineage.len());
+    let mut bundle_len: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+    for dto in &env.agent_lineage {
+        bundle.insert((dto.agent_id.as_str(), dto.epoch), dto);
+        *bundle_len.entry(dto.agent_id.as_str()).or_insert(0) += 1;
+    }
     let mut prior = Vec::with_capacity(ids.len());
     for id in ids {
         let refuse = || {
@@ -524,7 +566,17 @@ fn snapshot_prior_lineage_state(
                  binding; NO rows were applied"
             )
         };
-        let records = crate::storage::read_lineage(conn, id)?;
+        let title = crate::models::agent_registration_title(id);
+        let registered: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
+            params![crate::models::AGENTS_NAMESPACE, title],
+            |r| r.get(0),
+        )?;
+        let archived: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM archived_memories WHERE namespace = ?1 AND title = ?2",
+            params![crate::models::AGENTS_NAMESPACE, title],
+            |r| r.get(0),
+        )?;
         let ledger: Vec<(String, Option<String>)> = {
             let mut stmt = conn.prepare(
                 "SELECT pubkey_b64, superseded_at FROM agent_pubkey_history
@@ -533,29 +585,47 @@ fn snapshot_prior_lineage_state(
             stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
-        let registered: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
-            params![
-                crate::models::AGENTS_NAMESPACE,
-                crate::models::agent_registration_title(id)
-            ],
-            |r| r.get(0),
-        )?;
-        if let Some((head, _)) = records.last() {
-            let head_key =
-                crate::identity::keypair::canonical_public_base64(&head.successor_pubkey_b64)?;
-            let bundle_prefix = env
-                .agent_lineage
-                .iter()
-                .filter(|r| r.agent_id == id && r.epoch < head.epoch.saturating_add(1))
-                .count();
-            let open_on_head = matches!(ledger.last(), Some((k, None)) if *k == head_key);
-            let flat = crate::storage::agent_pubkey(conn, id)?;
-            if bundle_prefix != records.len() || !open_on_head || flat.as_deref() != Some(&head_key)
-            {
+        let records = crate::storage::read_lineage(conn, id)?;
+        let witnesses = crate::storage::lineage_witness_hashes(conn, id)?;
+        let Some((head, _)) = records.last() else {
+            if registered > 0 || archived > 0 || !ledger.is_empty() || !witnesses.is_empty() {
                 return Err(refuse());
             }
-        } else if registered > 0 || !ledger.is_empty() {
+            prior.push(PriorLineage {
+                agent_id: id.to_string(),
+                prior_records: 0,
+            });
+            continue;
+        };
+        if archived > 0
+            || records.len() > bundle_len.get(id).copied().unwrap_or(0)
+            || witnesses.len() != records.len()
+        {
+            return Err(refuse());
+        }
+        let mut held_hashes = Vec::with_capacity(records.len());
+        for (index, (record, signature)) in records.iter().enumerate() {
+            let in_place = u64::try_from(index).is_ok_and(|e| e == record.epoch);
+            let matches_bundle = bundle
+                .get(&(id, record.epoch))
+                .and_then(|dto| (*dto).clone().try_into_domain().ok())
+                .is_some_and(|export| export.record == *record && export.signature == *signature);
+            if !in_place || !matches_bundle {
+                return Err(refuse());
+            }
+            held_hashes.push(record.witness_payload_hash().map_err(|_| refuse())?);
+        }
+        let mut held_witnesses = witnesses;
+        held_witnesses.sort_unstable();
+        held_hashes.sort_unstable();
+        if held_witnesses != held_hashes {
+            return Err(refuse());
+        }
+        let head_key =
+            crate::identity::keypair::canonical_public_base64(&head.successor_pubkey_b64)?;
+        let open_on_head = matches!(ledger.last(), Some((k, None)) if *k == head_key);
+        let flat = crate::storage::agent_pubkey(conn, id)?;
+        if !open_on_head || flat.as_deref() != Some(&head_key) {
             return Err(refuse());
         }
         prior.push(PriorLineage {
@@ -564,6 +634,68 @@ fn snapshot_prior_lineage_state(
         });
     }
     Ok(prior)
+}
+
+/// #10027 (3-agent vote 71472661, F2 R-1..R-3) — the destination recovery
+/// bar, an additive gate that only RAISES the committed one. A recovery or
+/// revocation record on the staged chain needs a destination recovery policy
+/// with guardians AND a threshold (never a default of 1); a recovery record
+/// also needs at least `max(committed threshold, destination threshold)`
+/// distinct valid enrolled guardian signers. `verify_recovery_record` and the
+/// chain walk stay byte-unchanged; this gate only reads their signer count.
+/// A revocation is signed by its predecessor key alone and commits no
+/// threshold, so it takes the policy gate only.
+fn destination_recovery_gate(
+    id: &str,
+    records: &[(crate::identity::lineage::LineageRecord, Vec<u8>)],
+    policy: Option<&crate::identity::lineage::RecoveryPolicy>,
+) -> Result<()> {
+    use crate::identity::lineage::{LineageError, LineageReason};
+    for (record, quorum) in records {
+        let epoch = record.epoch;
+        let needs_policy = match record.reason {
+            LineageReason::Recovery | LineageReason::Revocation => true,
+            LineageReason::Genesis | LineageReason::Rotation => false,
+        };
+        if !needs_policy {
+            continue;
+        }
+        let (Some(policy), Some(dest)) = (policy, policy.and_then(|p| p.threshold)) else {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage holds a recovery \
+                 or revocation record at epoch {epoch} but this destination has no recovery \
+                 policy — set {} and {} before import; NO rows were applied",
+                crate::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+                crate::identity::lineage::RECOVERY_THRESHOLD_ENV
+            );
+        };
+        if record.reason != LineageReason::Recovery {
+            continue;
+        }
+        let signers = match crate::identity::lineage::verify_recovery_record(record, quorum, policy)
+        {
+            Ok(verified) => verified.distinct_signers,
+            Err(LineageError::RecoveryQuorumNotMet { distinct, .. }) => distinct,
+            Err(e) => anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage recovery record \
+                 at epoch {epoch} does not verify ({e}) — NO rows were applied"
+            ),
+        };
+        let committed = record
+            .recovery_threshold
+            .and_then(|t| usize::try_from(t).ok())
+            .unwrap_or(usize::MAX);
+        let need = committed.max(dest);
+        if signers < need {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage record at epoch \
+                 {epoch} carries {signers} distinct valid signer(s) but needs at least {need} \
+                 (committed threshold {committed}, destination threshold {dest}) — NO rows were \
+                 applied"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// #10027 (3-agent vote 71472661, V-1/V-2/V-4/V-6) — THE rebind: restore an
@@ -592,6 +724,8 @@ fn rebind_from_verified_lineage(
         prior_records,
     } in prior
     {
+        let records = crate::storage::read_lineage(conn, id)?;
+        destination_recovery_gate(id, &records, policy.as_ref())?;
         let title = crate::models::agent_registration_title(id);
         let Some(claim) = env
             .memories
@@ -613,7 +747,6 @@ fn rebind_from_verified_lineage(
         if chrono::DateTime::parse_from_rfc3339(bound_at).is_err() {
             continue;
         }
-        let records = crate::storage::read_lineage(conn, id)?;
         let witnesses = crate::storage::lineage_witness_hashes(conn, id)?;
         let Ok(verified) = crate::identity::lineage::verify_lineage_with_recovery(
             &records,

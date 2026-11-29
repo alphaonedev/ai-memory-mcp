@@ -760,7 +760,12 @@ fn assert_exact_restore(
         &(src_key, src_bound, None),
         "trust={trust}"
     );
-    assert_eq!(rebind_lines(report), 1, "trust={trust}: {:?}", report.warnings);
+    assert_eq!(
+        rebind_lines(report),
+        1,
+        "trust={trust}: {:?}",
+        report.warnings
+    );
 }
 
 /// F2 R-4 row 1 (#10405): a destination threshold of 2 refuses a recovery
@@ -940,7 +945,9 @@ fn witness_only_destination_state_is_prior_state_10027() {
         let dst = fresh_conn("f1-wit-dst-");
         crate::storage::register_agent(&dst, AGENT, "ai:test", &[]).expect("register");
         let k = keypair::generate(AGENT).expect("dst key");
-        crate::storage::enroll_lineage(&dst, AGENT, &k, None).expect("dst enroll");
+        let cold = keypair::generate("ai:cold-10027").expect("recovery key");
+        crate::storage::enroll_lineage(&dst, AGENT, &k, Some(&cold.public_base64()))
+            .expect("dst enroll");
         dst.execute_batch(&format!(
             "DELETE FROM agent_lineage; DELETE FROM agent_pubkey_history; \
              DELETE FROM memories WHERE namespace = '{}';",
@@ -1047,12 +1054,7 @@ fn rebind_kept_verdict_table_10027() {
     let rows = [
         (LineageCheck::Unknown, false),
         (LineageCheck::NotDetected, true),
-        (
-            LineageCheck::Forged {
-                detail: "x".into(),
-            },
-            false,
-        ),
+        (LineageCheck::Forged { detail: "x".into() }, false),
         (
             LineageCheck::Revoked {
                 from_seq: 1,
