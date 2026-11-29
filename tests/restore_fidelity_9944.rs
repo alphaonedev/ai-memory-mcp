@@ -60,8 +60,8 @@ mod restore_seed;
 mod restore_snapshot;
 
 use restore_snapshot::{
-    Carry, Classification, Row, SchemaBaseline, SchemaObject, SourceStore,
-    SqlValue, StoreSnapshot, TableSnapshot, assert_restored, source_store,
+    Carry, Classification, Row, SchemaBaseline, SchemaObject, SourceStore, SqlValue, StoreSnapshot,
+    TableSnapshot, assert_restored, source_store,
 };
 
 // ── corpus constants ────────────────────────────────────────────────────────

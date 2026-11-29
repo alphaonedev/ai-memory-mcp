@@ -50,9 +50,8 @@ mod key_dir_sandbox;
 mod restore_snapshot;
 
 use restore_snapshot::{
-    Carry, Classification, ColumnEntry, MIN_SOURCE_ROWS, Row, SchemaBaseline,
-    SchemaObject, SqlValue, StoreSnapshot, TableEntry, TableSnapshot, assert_restored,
-    source_store,
+    Carry, Classification, ColumnEntry, MIN_SOURCE_ROWS, Row, SchemaBaseline, SchemaObject,
+    SqlValue, StoreSnapshot, TableEntry, TableSnapshot, assert_restored, source_store,
 };
 
 // ── corpus constants (the same corpus as the SQLite cells) ─────────────────
@@ -741,7 +740,8 @@ fn assert_corpus_is_rich(s: &StoreSnapshot) {
 
 /// The SAL-adapter cell: page through the `PostgresStore` export methods the
 /// admin handler calls (`export_memories_page`, `export_links_page`), then
-/// land every row and edge through the adapter's `store()` / `link()`. It
+/// land every row through the adapter's `store()` and every edge through
+/// `restore_link()`, the one link write the admin import makes (#10388). It
 /// proves the postgres adapter pair; the shipped handlers themselves are
 /// proven by `pg_router_export_then_import_reproduces_memories_and_links_9944`
 /// (S3 / C3, #10016), which a handler mutant turns red.
@@ -775,9 +775,23 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     for mem in &memories {
         dst.store(&ctx, mem).await.expect("import row");
     }
+    let mut tally = ai_memory::portability::link_restore::LinkAdmission::default();
+    let mut warnings = Vec::new();
     for link in &links {
-        dst.link(&ctx, link).await.expect("import link");
+        let outcome = dst
+            .restore_link(&ctx, link, &mut tally, &mut warnings)
+            .await
+            .expect("import link");
+        assert_eq!(
+            outcome,
+            ai_memory::portability::link_restore::LinkRestoreOutcome::Written,
+            "every corpus link lands once: {warnings:?}"
+        );
     }
+    assert_eq!(
+        tally.forged_skipped, 0,
+        "no corpus link is forged: {warnings:?}"
+    );
 }
 
 /// Red until defect #9949 lands: `store_with_embedding` writes no local
@@ -1278,7 +1292,7 @@ async fn pg_router_export_keeps_every_link_column_10388() {
 }
 
 /// #10388 (L-3, L-4, L-5, L-7): a signed edge whose signer the destination
-/// does not enrol is stored "unsigned", keeps its signature and observed_by
+/// does not enrol is stored "unsigned", keeps its signature and `observed_by`
 /// bytes, and is counted and named in the receipt.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_router_import_lowers_an_unprovable_signed_link_10388() {
@@ -1332,7 +1346,7 @@ async fn pg_router_import_lowers_an_unprovable_signed_link_10388() {
 }
 
 /// #10388 (L-3): a hand-raised claim never lands above what the destination
-/// proves: an unsigned edge claiming self_signed, and a verified edge
+/// proves: an unsigned edge claiming `self_signed`, and a verified edge
 /// claiming a level no import can grant, both land "unsigned".
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_router_import_never_lands_a_raised_claim_10388() {
@@ -1658,5 +1672,210 @@ async fn pg_the_comparison_catches_every_mutation_class_9944() {
     assert!(
         diffs.iter().any(|d| d.starts_with("memory_links: ")),
         "dropped link: {diffs:?}"
+    );
+}
+
+// ── 3-agent vote (71472661) T-3 / T-5 / T-7 and the unsigned == absent pin ──
+
+/// The SQLite export shape of the same links: an `unsigned` level is omitted,
+/// where the Postgres export sends it (conductor ruling on L-1).
+fn strip_unsigned_levels(body: &mut Value) {
+    for l in body_links(body).iter_mut() {
+        if l.get("attest_level").and_then(Value::as_str) == Some(UNSIGNED_ATTEST_LEVEL) {
+            l.as_object_mut()
+                .expect("link object")
+                .remove("attest_level");
+        }
+    }
+}
+
+/// Conductor ruling on L-1: the attestation rule treats an explicit
+/// "unsigned" level and an absent one identically, so a Postgres-made bundle
+/// (levels sent) and a SQLite-made bundle (unsigned levels omitted) of the
+/// same links land equal rows on Postgres.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_import_treats_unsigned_and_absent_levels_alike_10388() {
+    let Some(admin) = admin_url() else { return };
+    let (_src_db, src) = scratch_store(&admin).await;
+    let (_pg_db, pg_made) = scratch_store(&admin).await;
+    let (_sq_db, sqlite_made) = scratch_store(&admin).await;
+    let _corpus = seed(&src, MAIN_CELL_SEALED).await;
+    let mut stripped = 0usize;
+    router_export_import(&src, &pg_made).await;
+    router_export_import_with(&src, &sqlite_made, |body| {
+        let before = body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
+        strip_unsigned_levels(body);
+        stripped = before - body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
+    })
+    .await;
+    assert!(stripped > 0, "the corpus carries no unsigned link to strip");
+    let (a, b) = (snapshot(&pg_made).await, snapshot(&sqlite_made).await);
+    assert!(!restored_links(&a).is_empty(), "no link landed");
+    assert_eq!(
+        restored_links(&a),
+        restored_links(&b),
+        "an absent level landed differently from an explicit unsigned one"
+    );
+}
+
+/// T-5 / T-7: the Postgres admin receipt counts every link the request
+/// carried exactly once, with stable types: a forged edge, an invalid
+/// self-link and the corpus links that land.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_admin_receipt_accounts_for_every_link_10393() {
+    let mut total = 0u64;
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        let links = body_links(body);
+        let mut self_link = links[0].clone();
+        self_link["target_id"] = self_link["source_id"].clone();
+        links.push(self_link);
+        for l in links.iter_mut().filter(|l| is_signed(l)) {
+            let first = l["signature"][0].as_u64().expect("signature byte");
+            l["signature"][0] = json!(first ^ 1);
+        }
+        total = u64::try_from(links.len()).expect("small");
+    })
+    .await
+    else {
+        return;
+    };
+    let receipt = &run.receipt;
+    let count = |key: &str| {
+        receipt_count(receipt, key).unwrap_or_else(|| panic!("{key} is a count in {receipt}"))
+    };
+    let warnings = receipt[RECEIPT_WARNINGS]
+        .as_array()
+        .unwrap_or_else(|| panic!("{RECEIPT_WARNINGS} is a list in {receipt}"));
+    assert!(warnings.iter().all(Value::is_string), "{receipt}");
+    let (applied, lowered, forged, refused) = (
+        count("links_applied"),
+        count(RECEIPT_LOWERED),
+        count(RECEIPT_FORGED),
+        count("links_refused"),
+    );
+    assert_eq!((forged, refused), (1, 1), "{receipt}");
+    assert_eq!(
+        applied + lowered + forged + refused,
+        total,
+        "every link counted once: {receipt}"
+    );
+    assert_eq!(
+        u64::try_from(restored_links(&run.restored).len()).ok(),
+        Some(applied + lowered),
+        "applied + lowered is what landed: {receipt}"
+    );
+}
+
+/// `memory_links` whole rows keyed by [`LINK_KEY`].
+fn whole_link_rows(s: &StoreSnapshot) -> BTreeMap<Vec<Option<SqlValue>>, Row> {
+    restored_links(s)
+        .iter()
+        .map(|r| {
+            (
+                LINK_KEY.iter().map(|c| r.get(*c).cloned()).collect(),
+                r.clone(),
+            )
+        })
+        .collect()
+}
+
+/// #10388 / #10393 (standard 4): the operator's restore path, the shipped
+/// `POST /api/v1/import` handler on a postgres store, over the main corpus
+/// with the signer enrolled, lands every `memory_links` row whole and equal
+/// to its source row, and its receipt counts every link as applied.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_restores_every_whole_link_row_10388() {
+    let mut sent = 0u64;
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        sent = u64::try_from(body_links(body).len()).expect("small");
+    })
+    .await
+    else {
+        return;
+    };
+    let receipt = &run.receipt;
+    let want = whole_link_rows(&run.before);
+    assert!(
+        want.values().any(|r| row_set(r, "signature")),
+        "the corpus carries a signed link, so the cell is not vacuous"
+    );
+    assert_eq!(
+        u64::try_from(want.len()).ok(),
+        Some(sent),
+        "the export sent every link"
+    );
+    assert_eq!(
+        whole_link_rows(&run.restored),
+        want,
+        "whole link rows: {receipt}"
+    );
+    let count = |key: &str| receipt_count(receipt, key);
+    assert_eq!(
+        (
+            count("links_applied"),
+            count(RECEIPT_LOWERED),
+            count(RECEIPT_FORGED),
+            count("links_refused"),
+        ),
+        (Some(sent), Some(0), Some(0), Some(0)),
+        "{receipt}"
+    );
+    assert_eq!(receipt[RECEIPT_WARNINGS], json!([]), "{receipt}");
+}
+
+/// T-3: `PostgresStore::restore_link` runs the attestation rule itself. A
+/// self-declared top level with a signature that does not verify against the
+/// enrolled key is skipped, and the same claim with no signature is stored
+/// lowered, never at the level the caller supplied.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_ignores_the_claimed_level_10388() {
+    use ai_memory::portability::link_restore::{LinkAdmission, LinkRestoreOutcome};
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let top = "peer_attested";
+    let claimed = |target: &str, signature: Option<Vec<u8>>| MemoryLink {
+        observed_by: Some(CORPUS_AGENT.to_string()),
+        signature,
+        attest_level: Some(top.to_string()),
+        ..edge(&corpus.live[2], target)
+    };
+    let forged = claimed(&corpus.live[0], Some(vec![3_u8; 64]));
+    let unsigned_claim = claimed(&corpus.live[1], None);
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let first = store
+        .restore_link(&ctx(), &forged, &mut tally, &mut warnings)
+        .await
+        .expect("forged link is an outcome, not an error");
+    let second = store
+        .restore_link(&ctx(), &unsigned_claim, &mut tally, &mut warnings)
+        .await
+        .expect("claimed link is restored");
+    assert_eq!(first, LinkRestoreOutcome::ForgedSkipped);
+    assert_eq!(second, LinkRestoreOutcome::Written);
+    assert_eq!(
+        (tally.lowered, tally.forged_skipped),
+        (1, 1),
+        "warnings {warnings:?}"
+    );
+    let snap = snapshot(&store).await;
+    let from_probe: Vec<&Row> = restored_links(&snap)
+        .iter()
+        .filter(|r| row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str()))
+        .collect();
+    assert_eq!(
+        from_probe.len(),
+        1,
+        "only the lowered link lands: {from_probe:?}"
+    );
+    assert_eq!(
+        row_text(from_probe[0], "target_id").as_deref(),
+        Some(corpus.live[1].as_str())
+    );
+    assert_eq!(
+        row_text(from_probe[0], "attest_level").as_deref(),
+        Some(UNSIGNED_ATTEST_LEVEL),
+        "the claim never raises the level"
     );
 }

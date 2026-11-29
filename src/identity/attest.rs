@@ -1208,6 +1208,186 @@ pub fn reconcile_imported_attestation(
 }
 
 // ---------------------------------------------------------------------------
+// #9948 / #10388 — the ONE attestation rule for an imported link
+// ---------------------------------------------------------------------------
+
+/// #10388 — why an imported link landed `unsigned` below the level its bundle
+/// claimed. Its signature and `observed_by` bytes are kept either way (3-agent
+/// vote (71472661) L-5); only the level is lowered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkLowerCause {
+    /// The claim is above `unsigned` but the link carries no signature.
+    NoSignature,
+    /// The link is signed but the destination holds no public key for its
+    /// `observed_by` (or the link names no observer).
+    NoEnrolledKey,
+    /// The claim is not a level an imported link can prove: an unknown
+    /// string, or a level the `memory_links` CHECK triggers refuse
+    /// (`signed_by_peer`, `daemon_signed`, `recorder_signed`,
+    /// `lineage_signed`). Fail closed: lowered and counted.
+    UnprovableLevel,
+}
+
+impl std::fmt::Display for LinkLowerCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoSignature => "the link claims a signed level but carries no signature",
+            Self::NoEnrolledKey => {
+                "the destination holds no enrolled public key for the link's observed_by"
+            }
+            Self::UnprovableLevel => "the claimed level is not one an imported link can prove",
+        })
+    }
+}
+
+/// #9948 / #10388 — what [`reconcile_imported_link_attestation`] decided for
+/// one imported link. The level a link lands at is the level the DESTINATION
+/// proves by verifying the signature again; a bundle claim never raises it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum LinkAttestDisposition {
+    /// The bundle claimed `unsigned` or nothing: the link lands `unsigned`.
+    Unsigned,
+    /// The signature verified against the destination-enrolled key for
+    /// `observed_by`: the claimed level is genuine and is kept.
+    Proven(crate::models::AttestLevel),
+    /// The claim could not be proven here: the link lands `unsigned` and the
+    /// caller counts and names it.
+    Lowered(LinkLowerCause),
+    /// The signature FAILED against the destination-enrolled key. The link is
+    /// never stored at a lower level (the #1464 invariant): the caller skips
+    /// it and counts it.
+    Forged,
+}
+
+impl LinkAttestDisposition {
+    /// The level to store, or `None` when the caller must skip the link.
+    #[must_use]
+    pub fn level(self) -> Option<crate::models::AttestLevel> {
+        match self {
+            Self::Unsigned | Self::Lowered(_) => Some(crate::models::AttestLevel::Unsigned),
+            Self::Proven(level) => Some(level),
+            Self::Forged => None,
+        }
+    }
+}
+
+/// #9948 / #10388 — the attestation CLAIM one imported link row makes: the
+/// level the bundle states, the signature bytes it carries and the exact
+/// pre-image those bytes sign. A live `memory_links` row and an
+/// `archived_memory_links` row both reduce to this view, so the ONE rule
+/// ([`reconcile_imported_link_claim_with`]) judges every lane alike.
+#[derive(Debug, Clone)]
+pub struct ImportedLinkClaim<'a> {
+    /// The `attest_level` the bundle states, verbatim.
+    pub attest_level: Option<&'a str>,
+    /// The signature bytes the bundle carries.
+    pub signature: Option<&'a [u8]>,
+    /// The canonical pre-image the signature must cover.
+    pub signable: crate::identity::sign::SignableLink<'a>,
+}
+
+impl<'a> ImportedLinkClaim<'a> {
+    /// The claim of a live [`crate::models::MemoryLink`]. `created_at` is part
+    /// of the pre-image (#3291), exactly as every link writer signs it.
+    #[must_use]
+    pub fn of_link(link: &'a crate::models::MemoryLink) -> Self {
+        Self {
+            attest_level: link.attest_level.as_deref(),
+            signature: link.signature.as_deref(),
+            signable: crate::identity::sign::SignableLink {
+                src_id: &link.source_id,
+                dst_id: &link.target_id,
+                relation: link.relation.as_str(),
+                observed_by: link.observed_by.as_deref(),
+                created_at: Some(link.created_at.as_str()),
+                valid_from: link.valid_from.as_deref(),
+                valid_until: link.valid_until.as_deref(),
+            },
+        }
+    }
+
+    /// The claim of an `archived_memory_links` bundle row. Its relation is
+    /// the free string the archive table holds and its signature is hex on
+    /// the wire; the pre-image is the same one the live row signed.
+    #[must_use]
+    pub fn of_archived(link: &'a crate::portability::dto::ArchivedMemoryLinkDto) -> Self {
+        Self {
+            attest_level: link.attest_level.as_deref(),
+            signature: link.signature.as_ref().map(|s| s.0.as_slice()),
+            signable: crate::identity::sign::SignableLink {
+                src_id: &link.source_id,
+                dst_id: &link.target_id,
+                relation: &link.relation,
+                observed_by: link.observed_by.as_deref(),
+                created_at: Some(link.created_at.as_str()),
+                valid_from: link.valid_from.as_deref(),
+                valid_until: link.valid_until.as_deref(),
+            },
+        }
+    }
+}
+
+/// #9948 / #10388 — the ONE attestation rule every link-import lane calls
+/// (3-agent vote (71472661) V2 / L-3), for a live link. Looks the observer's
+/// key up in the destination key directory
+/// ([`crate::identity::verify::lookup_peer_public_key`]).
+pub fn reconcile_imported_link_attestation(
+    link: &crate::models::MemoryLink,
+) -> LinkAttestDisposition {
+    reconcile_imported_link_claim_with(
+        &ImportedLinkClaim::of_link(link),
+        crate::identity::verify::lookup_peer_public_key,
+    )
+}
+
+/// The ONE attestation rule, over a claim view and with the key lookup
+/// injected, so the archived lane (string relation, hex signature) and a
+/// test naming its own key directory share it.
+///
+/// decision: accept a verified `self_signed` or `peer_attested` claim at its
+/// claimed level over capping to `self_signed` because both levels' destination
+/// proof is the same verify against the enrolled `observed_by` key
+/// ([`crate::models::AttestLevel::PeerAttested`]), and the stored level is
+/// never above the claim.
+///
+/// decision: the destination key directory is the link trust root over
+/// bundle-carried `_agents` bindings because #3464 strips unproven bindings
+/// on import, so a bundle can never enrol the key that proves its own link.
+pub fn reconcile_imported_link_claim_with(
+    link: &ImportedLinkClaim<'_>,
+    lookup: impl FnOnce(&str) -> Option<ed25519_dalek::VerifyingKey>,
+) -> LinkAttestDisposition {
+    use crate::models::AttestLevel;
+    let Some(claim) = link.attest_level else {
+        return LinkAttestDisposition::Unsigned;
+    };
+    let Some(level) = AttestLevel::from_str(claim) else {
+        return LinkAttestDisposition::Lowered(LinkLowerCause::UnprovableLevel);
+    };
+    match level {
+        AttestLevel::Unsigned => return LinkAttestDisposition::Unsigned,
+        AttestLevel::SelfSigned | AttestLevel::PeerAttested => {}
+        AttestLevel::SignedByPeer
+        | AttestLevel::DaemonSigned
+        | AttestLevel::RecorderSigned
+        | AttestLevel::LineageSigned => {
+            return LinkAttestDisposition::Lowered(LinkLowerCause::UnprovableLevel);
+        }
+    }
+    let Some(signature) = link.signature.filter(|s| !s.is_empty()) else {
+        return LinkAttestDisposition::Lowered(LinkLowerCause::NoSignature);
+    };
+    let Some(key) = link.signable.observed_by.and_then(lookup) else {
+        return LinkAttestDisposition::Lowered(LinkLowerCause::NoEnrolledKey);
+    };
+    match crate::identity::verify::verify(&key, &link.signable, signature) {
+        Ok(()) => LinkAttestDisposition::Proven(level),
+        Err(_) => LinkAttestDisposition::Forged,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // #3419 — admit-once replay guard for attested direct writes
 // ---------------------------------------------------------------------------
 

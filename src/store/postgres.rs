@@ -2627,6 +2627,15 @@ fn screen_storage_memory(memory: &Memory) -> Option<Memory> {
     crate::secret_screen::redact_memory_for_storage(memory)
 }
 
+/// What one Postgres link write does (rust-1-98 CBC-02).
+#[derive(Clone, Copy)]
+enum PgLinkWrite<'a> {
+    /// A fresh link: signed when the keypair can sign, else `unsigned`.
+    Sign(Option<&'a crate::identity::keypair::AgentKeypair>),
+    /// A restored link at the level the destination proved (#10388).
+    Restore(crate::models::AttestLevel),
+}
+
 impl PostgresStore {
     /// Connect using a Postgres URL (e.g. `postgres://user:pass@host:5432/db`).
     /// Runs the bootstrap schema on the first connection acquired.
@@ -13613,6 +13622,26 @@ impl PostgresStore {
         link: &MemoryLink,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<&'static str> {
+        self.link_write_pg(ctx, link, PgLinkWrite::Sign(keypair))
+            .await
+            .map(|(level, _)| level)
+    }
+
+    /// The ONE Postgres `memory_links` write: a fresh link signed (or not)
+    /// with the local keypair, or (#10388 / #10393) a restored link whose
+    /// level the destination already proved and whose signature,
+    /// `observed_by`, validity window and carried cids land verbatim.
+    /// Returns the stored level and whether a row was inserted.
+    async fn link_write_pg(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        write: PgLinkWrite<'_>,
+    ) -> StoreResult<(&'static str, bool)> {
+        let keypair = match write {
+            PgLinkWrite::Sign(keypair) => keypair,
+            PgLinkWrite::Restore(_) => None,
+        };
         self.gate_record_stop().await?;
         // #1568 (H1 residual) — run the same pre-link gates the sqlite
         // `db::create_link_signed` path runs (reflects_on cycle
@@ -13674,9 +13703,12 @@ impl PostgresStore {
         } else {
             parse_rfc3339_required(&link.created_at)?
         };
-        let valid_from_dt = match link.valid_from.as_deref() {
-            Some(s) if !s.is_empty() => parse_rfc3339_required(s)?,
-            _ => now_utc,
+        // #10388 — a restored link keeps an absent valid_from absent; a fresh
+        // link stamps now, as before.
+        let valid_from_dt = match (link.valid_from.as_deref(), write) {
+            (Some(s), _) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
+            (_, PgLinkWrite::Sign(_)) => Some(now_utc),
+            (_, PgLinkWrite::Restore(_)) => None,
         };
         let valid_until_dt = match link.valid_until.as_deref() {
             Some(s) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
@@ -13702,10 +13734,10 @@ impl PostgresStore {
         // it MUST be truncated before sign AND INSERT for the same
         // round-trip reason as `valid_from`.
         let created_at_dt = truncate_to_microseconds(created_at_dt);
-        let valid_from_dt = truncate_to_microseconds(valid_from_dt);
+        let valid_from_dt = valid_from_dt.map(truncate_to_microseconds);
         let valid_until_dt = valid_until_dt.map(truncate_to_microseconds);
         let created_at_str = created_at_dt.to_rfc3339();
-        let valid_from_str = valid_from_dt.to_rfc3339();
+        let valid_from_str = valid_from_dt.map(|t| t.to_rfc3339());
         let valid_until_str = valid_until_dt.map(|t| t.to_rfc3339());
 
         // Branch on the keypair: signed vs. unsigned. The signed path
@@ -13717,15 +13749,22 @@ impl PostgresStore {
             Option<Vec<u8>>,
             &'static str,
             Option<String>,
-        ) = match keypair {
-            Some(kp) if kp.can_sign() => {
+        ) = match (write, keypair) {
+            // #10388 — the restored bytes, at the level this destination
+            // proved (`reconcile_imported_link_attestation`), never re-signed.
+            (PgLinkWrite::Restore(level), _) => (
+                link.signature.clone(),
+                level.as_str(),
+                link.observed_by.clone(),
+            ),
+            (PgLinkWrite::Sign(_), Some(kp)) if kp.can_sign() => {
                 let signable = crate::identity::sign::SignableLink {
                     src_id: &link.source_id,
                     dst_id: &link.target_id,
                     relation: link.relation.as_str(),
                     observed_by: Some(kp.agent_id.as_str()),
                     created_at: Some(created_at_str.as_str()),
-                    valid_from: Some(valid_from_str.as_str()),
+                    valid_from: valid_from_str.as_deref(),
                     valid_until: valid_until_str.as_deref(),
                 };
                 let sig = crate::identity::sign::sign(kp, &signable).map_err(|e| {
@@ -13749,25 +13788,20 @@ impl PostgresStore {
         // NULL, byte-identical to the legacy row shape. The cids are NOT in
         // the Ed25519 `SignableLink` preimage (COND 2 — advisory columns,
         // not attested claims).
-        let (source_cid, target_cid): (Option<String>, Option<String>) =
-            if crate::config::lineage_dag_enabled() {
-                (
-                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                        .bind(&link.source_id)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(|e| to_store_err("read source cid", e))?
-                        .flatten(),
-                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                        .bind(&link.target_id)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(|e| to_store_err("read target cid", e))?
-                        .flatten(),
-                )
-            } else {
-                (None, None)
-            };
+        // #10386 — a restored link keeps the cid it carried, whatever the
+        // DAG flag says; only an absent one is derived (DAG on) or NULL.
+        let (carried_source_cid, carried_target_cid) = match write {
+            PgLinkWrite::Restore(_) => (link.source_cid.clone(), link.target_cid.clone()),
+            PgLinkWrite::Sign(_) => (None, None),
+        };
+        let source_cid = match carried_source_cid {
+            Some(cid) => Some(cid),
+            None => self.derive_link_cid_pg(&link.source_id, "source").await?,
+        };
+        let target_cid = match carried_target_cid {
+            Some(cid) => Some(cid),
+            None => self.derive_link_cid_pg(&link.target_id, "target").await?,
+        };
 
         // v0.7.0.1 G4 — wrap the SQL `INSERT INTO memory_links` write
         // and the AGE `memory_graph` projection MERGE in a single
@@ -13905,7 +13939,7 @@ impl PostgresStore {
                     &link.target_id,
                     link.relation.as_str(),
                     // #2377 (FIX #9) — the just-bound relational validity.
-                    Some(valid_from_str.as_str()),
+                    valid_from_str.as_deref(),
                     valid_until_str.as_deref(),
                 )
                 .await
@@ -13971,7 +14005,23 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("commit link tx", e))?;
 
-        Ok(attest_level)
+        Ok((attest_level, insert_res.rows_affected() > 0))
+    }
+
+    /// The lineage-DAG cid of one link endpoint, or `None` when the DAG is
+    /// off (the legacy row shape) or the endpoint carries none.
+    async fn derive_link_cid_pg(&self, id: &str, end: &str) -> StoreResult<Option<String>> {
+        if !crate::config::lineage_dag_enabled() {
+            return Ok(None);
+        }
+        Ok(
+            sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err(&format!("read {end} cid"), e))?
+                .flatten(),
+        )
     }
 
     /// #1735 (Pillar-4 4.C) — max AGE-projection drain attempts before a
@@ -25044,6 +25094,31 @@ impl MemoryStore for PostgresStore {
         Ok(attest)
     }
 
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        use crate::portability::link_restore::{LinkRestoreOutcome, LinkTable, RestoredLink};
+        // #10388 / #10393 — the ONE attestation rule, then the ONE PG link
+        // write (record stop, endpoint locks, K9 and lineage gates, FK
+        // pre-flight) with the restored bytes at the proven level.
+        let row = RestoredLink::of_link(link);
+        let Some(level) = tally.admit(&row, LinkTable::Live, warnings) else {
+            return Ok(LinkRestoreOutcome::ForgedSkipped);
+        };
+        let (_, inserted) = self
+            .link_write_pg(ctx, link, PgLinkWrite::Restore(level))
+            .await?;
+        Ok(if inserted {
+            LinkRestoreOutcome::Written
+        } else {
+            LinkRestoreOutcome::AlreadyPresent
+        })
+    }
+
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         // F6 Gap 2 (v0.7.0) — surface the full link table to the
         // migrate runner. The namespace filter matches the **source**
@@ -25062,7 +25137,7 @@ impl MemoryStore for PostgresStore {
         let rows = sqlx::query(
             "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
                     ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
-                    ml.attest_level
+                    ml.attest_level, ml.source_cid, ml.target_cid
              FROM memory_links ml
              WHERE ($1::text IS NULL
                     OR EXISTS (SELECT 1 FROM memories m

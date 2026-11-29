@@ -178,7 +178,13 @@ fn signed_bytes(kp: &AgentKeypair, src: &str, dst: &str, relation: &str) -> Vec<
     .expect("sign link")
 }
 
-fn live_link(src: &str, dst: &str, observed_by: &str, sig: Option<Vec<u8>>, claim: Option<&str>) -> MemoryLink {
+fn live_link(
+    src: &str,
+    dst: &str,
+    observed_by: &str,
+    sig: Option<Vec<u8>>,
+    claim: Option<&str>,
+) -> MemoryLink {
     MemoryLink {
         source_id: src.into(),
         target_id: dst.into(),
@@ -265,9 +271,21 @@ fn memory_cid(conn: &Connection, id: &str) -> Option<String> {
 
 fn assert_bytes_kept(row: &LinkRow, observed_by: &str, sig: &[u8]) {
     assert_eq!(row.signature.as_deref(), Some(sig), "signature bytes kept");
-    assert_eq!(row.observed_by.as_deref(), Some(observed_by), "observed_by kept");
-    assert_eq!(row.valid_from.as_deref(), Some(VALID_FROM), "valid_from kept");
-    assert_eq!(row.valid_until.as_deref(), Some(VALID_UNTIL), "valid_until kept");
+    assert_eq!(
+        row.observed_by.as_deref(),
+        Some(observed_by),
+        "observed_by kept"
+    );
+    assert_eq!(
+        row.valid_from.as_deref(),
+        Some(VALID_FROM),
+        "valid_from kept"
+    );
+    assert_eq!(
+        row.valid_until.as_deref(),
+        Some(VALID_UNTIL),
+        "valid_until kept"
+    );
 }
 
 // ── live lane ────────────────────────────────────────────────────────────
@@ -302,16 +320,28 @@ fn live_forged_link_is_skipped_and_counted_10388() {
     let (s, d) = (uuid(2, 1), uuid(2, 2));
     seed_endpoints(&conn, &[&s, &d]);
     let kp = agent("ai:link-signer-forged-10388", true);
-    let link = live_link(&s, &d, &kp.agent_id, Some(vec![7_u8; SIG_LEN]), Some(SELF_SIGNED));
+    let link = live_link(
+        &s,
+        &d,
+        &kp.agent_id,
+        Some(vec![7_u8; SIG_LEN]),
+        Some(SELF_SIGNED),
+    );
     let report = import_full_envelope(&conn, &envelope(vec![link], Vec::new()), &opts())
         .expect("import completes with the forged link skipped");
     assert_eq!(report.links, 0);
-    assert!(link_row(&conn, "memory_links", &s, &d).is_none(), "forged link never lands");
+    assert!(
+        link_row(&conn, "memory_links", &s, &d).is_none(),
+        "forged link never lands"
+    );
     assert_eq!(counter(&report, FORGED_COUNTER), 1);
     assert_eq!(counter(&report, LOWERED_COUNTER), 0);
     let name = format!("link {s}->{d}");
     assert!(
-        report.warnings.iter().any(|w| w.contains(&name) && w.contains("signature does not verify")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains(&name) && w.contains("signature does not verify")),
         "the forged link is named: {:?}",
         report.warnings
     );
@@ -337,7 +367,10 @@ fn live_fresh_destination_lowers_and_keeps_bytes_10388() {
     assert_eq!(counter(&report, LOWERED_COUNTER), 1);
     let name = format!("link {s}->{d}");
     assert!(
-        report.warnings.iter().any(|w| w.contains(&name) && w.contains("lowered to unsigned")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains(&name) && w.contains("lowered to unsigned")),
         "the lowered link is named: {:?}",
         report.warnings
     );
@@ -355,7 +388,13 @@ fn live_hand_raised_claims_land_unsigned_10388() {
     let kp = agent("ai:link-signer-raise-10388", true);
     let no_sig = live_link(&a, &b, &kp.agent_id, None, Some(SELF_SIGNED));
     let sig = signed_bytes(&kp, &a, &c, MemoryLinkRelation::RelatedTo.as_str());
-    let daemon = live_link(&a, &c, &kp.agent_id, Some(sig.clone()), Some("daemon_signed"));
+    let daemon = live_link(
+        &a,
+        &c,
+        &kp.agent_id,
+        Some(sig.clone()),
+        Some("daemon_signed"),
+    );
     let report = import_full_envelope(&conn, &envelope(vec![no_sig, daemon], Vec::new()), &opts())
         .expect("import lands");
     let r1 = link_row(&conn, "memory_links", &a, &b).expect("no-sig row landed");
@@ -379,7 +418,13 @@ fn live_reimport_after_enrolment_stays_lowered_10388() {
     let kp = agent("ai:link-signer-late-10388", false);
     let sig = signed_bytes(&kp, &s, &d, MemoryLinkRelation::RelatedTo.as_str());
     let env = envelope(
-        vec![live_link(&s, &d, &kp.agent_id, Some(sig.clone()), Some(SELF_SIGNED))],
+        vec![live_link(
+            &s,
+            &d,
+            &kp.agent_id,
+            Some(sig.clone()),
+            Some(SELF_SIGNED),
+        )],
         Vec::new(),
     );
     let first = import_full_envelope(&conn, &env, &opts()).expect("first import");
@@ -406,13 +451,37 @@ fn live_report_counts_and_names_in_bundle_order_10388() {
     let stranger = agent("ai:link-signer-order-stranger-10388", false);
     let rel = MemoryLinkRelation::RelatedTo.as_str();
     let links = vec![
-        live_link(&ids[0], &ids[1], &enrolled.agent_id, Some(vec![9_u8; SIG_LEN]), Some(SELF_SIGNED)),
-        live_link(&ids[0], &ids[2], &stranger.agent_id, Some(signed_bytes(&stranger, &ids[0], &ids[2], rel)), Some(SELF_SIGNED)),
-        live_link(&ids[0], &ids[3], &enrolled.agent_id, Some(signed_bytes(&enrolled, &ids[0], &ids[3], rel)), Some(SELF_SIGNED)),
-        live_link(&ids[0], &ids[4], &enrolled.agent_id, None, Some(SELF_SIGNED)),
+        live_link(
+            &ids[0],
+            &ids[1],
+            &enrolled.agent_id,
+            Some(vec![9_u8; SIG_LEN]),
+            Some(SELF_SIGNED),
+        ),
+        live_link(
+            &ids[0],
+            &ids[2],
+            &stranger.agent_id,
+            Some(signed_bytes(&stranger, &ids[0], &ids[2], rel)),
+            Some(SELF_SIGNED),
+        ),
+        live_link(
+            &ids[0],
+            &ids[3],
+            &enrolled.agent_id,
+            Some(signed_bytes(&enrolled, &ids[0], &ids[3], rel)),
+            Some(SELF_SIGNED),
+        ),
+        live_link(
+            &ids[0],
+            &ids[4],
+            &enrolled.agent_id,
+            None,
+            Some(SELF_SIGNED),
+        ),
     ];
-    let report = import_full_envelope(&conn, &envelope(links, Vec::new()), &opts())
-        .expect("import lands");
+    let report =
+        import_full_envelope(&conn, &envelope(links, Vec::new()), &opts()).expect("import lands");
     assert_eq!(report.links, 3);
     assert_eq!(counter(&report, FORGED_COUNTER), 1);
     assert_eq!(counter(&report, LOWERED_COUNTER), 2);
@@ -427,7 +496,10 @@ fn live_report_counts_and_names_in_bundle_order_10388() {
                 .unwrap_or_else(|| panic!("{name} named in {:?}", report.warnings))
         })
         .collect();
-    assert!(named.windows(2).all(|w| w[0] < w[1]), "bundle order: {named:?}");
+    assert!(
+        named.windows(2).all(|w| w[0] < w[1]),
+        "bundle order: {named:?}"
+    );
     let genuine = link_row(&conn, "memory_links", &ids[0], &ids[3]).expect("genuine landed");
     assert_eq!(genuine.attest_level.as_deref(), Some(SELF_SIGNED));
 }
@@ -447,7 +519,11 @@ fn live_carried_cids_restored_with_dag_off_10386() {
     let row = link_row(&conn, "memory_links", &s, &d).expect("row landed");
     assert_eq!(row.source_cid.as_deref(), Some(CARRIED_SOURCE_CID));
     assert_eq!(row.target_cid.as_deref(), Some(CARRIED_TARGET_CID));
-    assert_eq!(row.attest_level.as_deref(), Some(UNSIGNED), "claim None lands unsigned");
+    assert_eq!(
+        row.attest_level.as_deref(),
+        Some(UNSIGNED),
+        "claim None lands unsigned"
+    );
 }
 
 /// #10386: with the DAG ON the carried cid beats the one derived from the
@@ -462,8 +538,12 @@ fn live_carried_cid_beats_derived_with_dag_on_10386() {
     carried.source_cid = Some(CARRIED_SOURCE_CID.into());
     carried.target_cid = Some(CARRIED_TARGET_CID.into());
     let derived = live_link(&s, &e, "ai:cid-observer-10386", None, None);
-    import_full_envelope(&conn, &envelope(vec![carried, derived], Vec::new()), &opts())
-        .expect("import lands");
+    import_full_envelope(
+        &conn,
+        &envelope(vec![carried, derived], Vec::new()),
+        &opts(),
+    )
+    .expect("import lands");
     let row = link_row(&conn, "memory_links", &s, &d).expect("carried row");
     assert_eq!(row.source_cid.as_deref(), Some(CARRIED_SOURCE_CID));
     assert_eq!(row.target_cid.as_deref(), Some(CARRIED_TARGET_CID));
@@ -486,7 +566,13 @@ fn bulk_100k_links_restore_under_ceiling_10388() {
     for s in &ids {
         for d in &ids {
             if s != d {
-                links.push(live_link(s, d, observer, Some(vec![3_u8; SIG_LEN]), Some(SELF_SIGNED)));
+                links.push(live_link(
+                    s,
+                    d,
+                    observer,
+                    Some(vec![3_u8; SIG_LEN]),
+                    Some(SELF_SIGNED),
+                ));
             }
         }
     }
@@ -498,7 +584,10 @@ fn bulk_100k_links_restore_under_ceiling_10388() {
     let took = started.elapsed();
     assert!(took < BULK_CEILING, "100K links took {took:?}");
     assert_eq!(report.links, total);
-    assert_eq!(counter(&report, LOWERED_COUNTER), u64::try_from(total).expect("fits"));
+    assert_eq!(
+        counter(&report, LOWERED_COUNTER),
+        u64::try_from(total).expect("fits")
+    );
 }
 
 // ── archived lane (#10387) ───────────────────────────────────────────────
@@ -510,7 +599,13 @@ fn archived_bad_signature_is_skipped_and_counted_10387() {
     let (conn, _) = fresh_db("arch-bad");
     let (s, d) = (uuid(10, 1), uuid(10, 2));
     let kp = agent("ai:archived-signer-bad-10387", true);
-    let link = archived_link(&s, &d, &kp.agent_id, Some(vec![5_u8; SIG_LEN]), Some(SELF_SIGNED));
+    let link = archived_link(
+        &s,
+        &d,
+        &kp.agent_id,
+        Some(vec![5_u8; SIG_LEN]),
+        Some(SELF_SIGNED),
+    );
     let report = import_full_envelope(&conn, &envelope(Vec::new(), vec![link]), &opts())
         .expect("import completes");
     assert_eq!(report.archived_memory_links, 0);
@@ -550,7 +645,13 @@ fn archived_verified_link_keeps_level_and_reimport_is_idempotent_10387() {
     let sig = signed_bytes(&kp, &s, &d, MemoryLinkRelation::RelatedTo.as_str());
     let env = envelope(
         Vec::new(),
-        vec![archived_link(&s, &d, &kp.agent_id, Some(sig.clone()), Some(SELF_SIGNED))],
+        vec![archived_link(
+            &s,
+            &d,
+            &kp.agent_id,
+            Some(sig.clone()),
+            Some(SELF_SIGNED),
+        )],
     );
     let first = import_full_envelope(&conn, &env, &opts()).expect("first import");
     assert_eq!(first.archived_memory_links, 1);
@@ -559,7 +660,13 @@ fn archived_verified_link_keeps_level_and_reimport_is_idempotent_10387() {
     assert_bytes_kept(&row, &kp.agent_id, &sig);
     let lowered_env = envelope(
         Vec::new(),
-        vec![archived_link(&s, &d, "ai:archived-unenrolled-10387", None, Some(SELF_SIGNED))],
+        vec![archived_link(
+            &s,
+            &d,
+            "ai:archived-unenrolled-10387",
+            None,
+            Some(SELF_SIGNED),
+        )],
     );
     let second = import_full_envelope(&conn, &env, &opts()).expect("second import");
     assert_eq!(second.idempotent_rows_already_present, 1);
@@ -568,7 +675,10 @@ fn archived_verified_link_keeps_level_and_reimport_is_idempotent_10387() {
     let lowered = import_full_envelope(&conn2, &lowered_env, &opts()).expect("lowered import");
     let again = import_full_envelope(&conn2, &lowered_env, &opts()).expect("lowered reimport");
     assert_eq!(lowered.archived_memory_links, 1);
-    assert_eq!(again.idempotent_rows_already_present, 1, "probe binds the reconciled level");
+    assert_eq!(
+        again.idempotent_rows_already_present, 1,
+        "probe binds the reconciled level"
+    );
 }
 
 // ── export side: L-1 / L-2 / L-8 / #9948 ─────────────────────────────────
@@ -600,7 +710,11 @@ fn full_export_round_trips_a_signed_link_exactly_9948() {
     )
     .expect("seed signed link");
     let env = build_full_envelope(&src, "rt-9948", CREATED_AT).expect("export");
-    let exported = env.links.iter().find(|l| l.source_id == s).expect("link exported");
+    let exported = env
+        .links
+        .iter()
+        .find(|l| l.source_id == s)
+        .expect("link exported");
     assert_eq!(exported.attest_level.as_deref(), Some(SELF_SIGNED));
     let (dst, _) = fresh_db("rt-dst");
     seed_endpoints(&dst, &[&s, &d]);
@@ -622,7 +736,10 @@ fn federation_wire_keeps_attest_level_none_10388() {
         .expect("create link");
     let wire = ai_memory::db::export_links(&conn).expect("export links");
     assert!(!wire.is_empty());
-    assert!(wire.iter().all(|l| l.attest_level.is_none()), "wire carries no attest_level");
+    assert!(
+        wire.iter().all(|l| l.attest_level.is_none()),
+        "wire carries no attest_level"
+    );
     let json = serde_json::to_string(&wire).expect("wire json");
     assert!(!json.contains("attest_level"), "wire json: {json}");
 }
@@ -641,7 +758,11 @@ fn unsigned_link_envelope_bytes_unchanged_10388() {
     )
     .expect("seed bare link");
     let env = build_full_envelope(&conn, "l1-10388", CREATED_AT).expect("export");
-    let link = env.links.iter().find(|l| l.source_id == s).expect("exported");
+    let link = env
+        .links
+        .iter()
+        .find(|l| l.source_id == s)
+        .expect("exported");
     let got = serde_json::to_string(link).expect("json");
     let want = format!(
         "{{\"source_id\":\"{s}\",\"target_id\":\"{d}\",\"relation\":\"related_to\",\"created_at\":\"{CREATED_AT}\"}}"
@@ -745,7 +866,11 @@ fn cli_legacy_import_keeps_link_bytes_and_proves_level_10393() {
         .write_stdin(serde_json::to_vec(&payload).expect("payload"))
         .output()
         .expect("run import");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let conn = ai_memory::db::open(&db).expect("reopen");
     let row = link_row(&conn, "memory_links", &s, &d).expect("row restored");
     assert_eq!(row.attest_level.as_deref(), Some(SELF_SIGNED));
@@ -788,7 +913,9 @@ fn admin_router(db_path: &Path, admin: &str) -> axum::Router {
         llm_call_timeout: Duration::from_secs(30),
         replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
         verify_require_nonce: false,
-        federation_nonce_cache: Arc::new(ai_memory::identity::replay::FederationNonceCache::default()),
+        federation_nonce_cache: Arc::new(
+            ai_memory::identity::replay::FederationNonceCache::default(),
+        ),
         autonomous_hooks: false,
         auto_tag_queue: None,
         atomise_queue: None,
@@ -801,13 +928,17 @@ fn admin_router(db_path: &Path, admin: &str) -> axum::Router {
         )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
-        enrolled_agent_keys: Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty()),
+        enrolled_agent_keys: Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
         http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let api_key_state = ApiKeyState {
         key: None,
         mtls_enforced: false,
-        enrolled_agent_keys: Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty()),
+        enrolled_agent_keys: Arc::new(
+            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
+        ),
         identity_mode: ai_memory::config::HttpIdentityMode::default(),
         ..Default::default()
     };
@@ -826,8 +957,20 @@ async fn sqlite_admin_import_restores_links_through_the_funnel_10393() {
     let (a, b, c, e) = (uuid(18, 1), uuid(18, 2), uuid(18, 3), uuid(18, 4));
     let kp = agent("ai:admin-signer-10393", true);
     let rel = MemoryLinkRelation::RelatedTo.as_str();
-    let genuine = live_link(&a, &b, &kp.agent_id, Some(signed_bytes(&kp, &a, &b, rel)), Some(SELF_SIGNED));
-    let forged = live_link(&a, &c, &kp.agent_id, Some(vec![1_u8; SIG_LEN]), Some(SELF_SIGNED));
+    let genuine = live_link(
+        &a,
+        &b,
+        &kp.agent_id,
+        Some(signed_bytes(&kp, &a, &b, rel)),
+        Some(SELF_SIGNED),
+    );
+    let forged = live_link(
+        &a,
+        &c,
+        &kp.agent_id,
+        Some(vec![1_u8; SIG_LEN]),
+        Some(SELF_SIGNED),
+    );
     let raised = live_link(&a, &e, &kp.agent_id, None, Some(SELF_SIGNED));
     let body = serde_json::json!({
         "memories": [memory(&a), memory(&b), memory(&c), memory(&e)],
@@ -838,7 +981,9 @@ async fn sqlite_admin_import_restores_links_through_the_funnel_10393() {
         .uri("/api/v1/import")
         .header("content-type", "application/json")
         .header("x-agent-id", admin)
-        .body(axum::body::Body::from(serde_json::to_vec(&body).expect("body")))
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).expect("body"),
+        ))
         .expect("request");
     let resp = router.clone().oneshot(req).await.expect("response");
     let status = resp.status();
@@ -851,9 +996,459 @@ async fn sqlite_admin_import_restores_links_through_the_funnel_10393() {
     let row = link_row(&conn, "memory_links", &a, &b).expect("genuine restored");
     assert_eq!(row.attest_level.as_deref(), Some(SELF_SIGNED));
     assert_bytes_kept(&row, &kp.agent_id, &signed_bytes(&kp, &a, &b, rel));
-    assert!(link_row(&conn, "memory_links", &a, &c).is_none(), "forged never lands");
+    assert!(
+        link_row(&conn, "memory_links", &a, &c).is_none(),
+        "forged never lands"
+    );
     let low = link_row(&conn, "memory_links", &a, &e).expect("raised lands lowered");
     assert_eq!(low.attest_level.as_deref(), Some(UNSIGNED));
-    assert_eq!(receipt[LOWERED_COUNTER].as_u64(), Some(1), "receipt {receipt}");
-    assert_eq!(receipt[FORGED_COUNTER].as_u64(), Some(1), "receipt {receipt}");
+    assert_eq!(
+        receipt[LOWERED_COUNTER].as_u64(),
+        Some(1),
+        "receipt {receipt}"
+    );
+    assert_eq!(
+        receipt[FORGED_COUNTER].as_u64(),
+        Some(1),
+        "receipt {receipt}"
+    );
+}
+
+// ── 3-agent vote (71472661) T-3 / T-5 / T-7 on SQLite ──────────────────
+
+async fn post_import(
+    router: axum::Router,
+    admin: &str,
+    body: &serde_json::Value,
+) -> serde_json::Value {
+    use tower::ServiceExt as _;
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/import")
+        .header("content-type", "application/json")
+        .header("x-agent-id", admin)
+        .body(axum::body::Body::from(
+            serde_json::to_vec(body).expect("body"),
+        ))
+        .expect("request");
+    let resp = router.oneshot(req).await.expect("response");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body bytes");
+    let receipt: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    assert!(status.is_success(), "status {status} receipt {receipt}");
+    receipt
+}
+
+/// The five link keys of an admin import receipt, read with their stable
+/// types: four counts and a string list (T-7).
+fn receipt_link_keys(receipt: &serde_json::Value) -> (u64, u64, u64, u64, Vec<String>) {
+    let count = |key: &str| {
+        receipt[key]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{key} is a count in {receipt}"))
+    };
+    let warnings = receipt["link_warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("link_warnings is a list in {receipt}"))
+        .iter()
+        .map(|w| {
+            w.as_str()
+                .expect("each link warning is a string")
+                .to_string()
+        })
+        .collect();
+    (
+        count("links_applied"),
+        count("links_attest_lowered"),
+        count("links_attest_forged_skipped"),
+        count("links_refused"),
+        warnings,
+    )
+}
+
+/// T-3: `SqliteStore::restore_link` runs the attestation rule itself. A
+/// self-declared top level with a signature that does not verify against the
+/// enrolled key is skipped, and the same claim with no signature is stored
+/// lowered, never at the level the caller supplied.
+#[cfg(feature = "sal")]
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the guard serialises the process-global lineage-DAG flag; the test runs on one thread"
+)]
+async fn sqlite_store_restore_link_ignores_the_claimed_level_10388() {
+    use ai_memory::portability::link_restore::{LinkAdmission, LinkRestoreOutcome};
+    use ai_memory::store::{CallerContext, MemoryStore};
+    let _dag = dag(false);
+    let (conn, db) = fresh_db("store-claim");
+    let (s, d, e) = (uuid(21, 1), uuid(21, 2), uuid(21, 3));
+    seed_endpoints(&conn, &[&s, &d, &e]);
+    drop(conn);
+    let store = ai_memory::store::sqlite::SqliteStore::open(&db).expect("open SqliteStore");
+    let ctx = CallerContext::for_agent(CALLER);
+    let kp = agent("ai:store-claim-10388", true);
+    let top = "peer_attested";
+    let forged = live_link(&s, &d, &kp.agent_id, Some(vec![3_u8; SIG_LEN]), Some(top));
+    let claimed = live_link(&s, &e, &kp.agent_id, None, Some(top));
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let first = store
+        .restore_link(&ctx, &forged, &mut tally, &mut warnings)
+        .await
+        .expect("forged link is an outcome, not an error");
+    let second = store
+        .restore_link(&ctx, &claimed, &mut tally, &mut warnings)
+        .await
+        .expect("claimed link is restored");
+    assert_eq!(first, LinkRestoreOutcome::ForgedSkipped);
+    assert_eq!(second, LinkRestoreOutcome::Written);
+    assert_eq!(
+        (tally.lowered, tally.forged_skipped),
+        (1, 1),
+        "warnings {warnings:?}"
+    );
+    drop(store);
+    let conn = ai_memory::db::open(&db).expect("reopen");
+    assert!(
+        link_row(&conn, "memory_links", &s, &d).is_none(),
+        "forged never lands"
+    );
+    let row = link_row(&conn, "memory_links", &s, &e).expect("claimed lands");
+    assert_eq!(
+        row.attest_level.as_deref(),
+        Some(UNSIGNED),
+        "the claim never raises the level"
+    );
+}
+
+/// T-5 / T-7: the SQLite admin receipt counts every link the request carried
+/// exactly once (applied + lowered + forged + refused), with stable types.
+#[tokio::test]
+async fn sqlite_admin_receipt_accounts_for_every_link_10393() {
+    let (conn, db) = fresh_db("admin-receipt");
+    drop(conn);
+    let admin = "ops:admin-receipt-10393";
+    let router = admin_router(&db, admin);
+    let (a, b, c, e) = (uuid(22, 1), uuid(22, 2), uuid(22, 3), uuid(22, 4));
+    let kp = agent("ai:admin-receipt-10393", true);
+    let rel = MemoryLinkRelation::RelatedTo.as_str();
+    let links = vec![
+        live_link(
+            &a,
+            &b,
+            &kp.agent_id,
+            Some(signed_bytes(&kp, &a, &b, rel)),
+            Some(SELF_SIGNED),
+        ),
+        live_link(
+            &a,
+            &c,
+            &kp.agent_id,
+            Some(vec![1_u8; SIG_LEN]),
+            Some(SELF_SIGNED),
+        ),
+        live_link(&a, &e, &kp.agent_id, None, Some(SELF_SIGNED)),
+        live_link(&a, &a, &kp.agent_id, None, None),
+    ];
+    let total = links.len() as u64;
+    let body = serde_json::json!({
+        "memories": [memory(&a), memory(&b), memory(&c), memory(&e)],
+        "links": links,
+    });
+    let receipt = post_import(router, admin, &body).await;
+    let (applied, lowered, forged, refused, warnings) = receipt_link_keys(&receipt);
+    assert_eq!(
+        (applied, lowered, forged, refused),
+        (1, 1, 1, 1),
+        "receipt {receipt}"
+    );
+    assert_eq!(
+        applied + lowered + forged + refused,
+        total,
+        "every link counted once"
+    );
+    assert_eq!(
+        warnings.len(),
+        3,
+        "lowered, forged and refused are each named: {warnings:?}"
+    );
+}
+
+/// T-7: an admin import that carried no links still emits all five keys,
+/// zero and empty, on SQLite.
+#[tokio::test]
+async fn sqlite_admin_receipt_keys_are_stable_without_links_10393() {
+    let (conn, db) = fresh_db("admin-empty");
+    drop(conn);
+    let admin = "ops:admin-empty-10393";
+    let router = admin_router(&db, admin);
+    let body = serde_json::json!({ "memories": [memory(&uuid(23, 1))] });
+    let receipt = post_import(router, admin, &body).await;
+    for key in ai_memory::portability::link_restore::LINK_RECEIPT_KEYS {
+        assert!(receipt.get(key).is_some(), "{key} missing from {receipt}");
+    }
+    assert_eq!(
+        receipt_link_keys(&receipt),
+        (0, 0, 0, 0, Vec::new()),
+        "receipt {receipt}"
+    );
+}
+
+/// Conductor ruling on L-1: a Postgres-made bundle (an `unsigned` level sent)
+/// and a SQLite-made bundle (the level omitted) of the same links land equal
+/// rows on SQLite, through both the admin import and the portability import.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the guard serialises the process-global lineage-DAG flag across both lanes; the test runs on one thread"
+)]
+async fn sqlite_import_treats_unsigned_and_absent_levels_alike_10388() {
+    let _dag = dag(false);
+    let kp = agent("ai:unsigned-pin-10388", true);
+    let (a, b, c) = (uuid(24, 1), uuid(24, 2), uuid(24, 3));
+    let rel = MemoryLinkRelation::RelatedTo.as_str();
+    let pg_made = vec![
+        live_link(&a, &b, &kp.agent_id, None, Some(UNSIGNED)),
+        live_link(
+            &a,
+            &c,
+            &kp.agent_id,
+            Some(signed_bytes(&kp, &a, &c, rel)),
+            Some(UNSIGNED),
+        ),
+    ];
+    let sqlite_made: Vec<MemoryLink> = pg_made
+        .iter()
+        .cloned()
+        .map(|l| MemoryLink {
+            attest_level: None,
+            ..l
+        })
+        .collect();
+    let rows = |conn: &Connection| {
+        [(&a, &b), (&a, &c)]
+            .map(|(s, d)| link_row(conn, "memory_links", s, d).expect("link landed"))
+    };
+
+    let mut admin_rows = Vec::new();
+    for (tag, links) in [("pin-admin-pg", &pg_made), ("pin-admin-sq", &sqlite_made)] {
+        let (conn, db) = fresh_db(tag);
+        drop(conn);
+        let admin = "ops:unsigned-pin-10388";
+        let mut body = serde_json::json!({
+            "memories": [memory(&a), memory(&b), memory(&c)],
+            "links": links,
+        });
+        if links[0].attest_level.is_none() {
+            for l in body["links"].as_array_mut().expect("links") {
+                l.as_object_mut().expect("link").remove("attest_level");
+            }
+        }
+        let receipt = post_import(admin_router(&db, admin), admin, &body).await;
+        assert_eq!(
+            receipt["links_attest_lowered"].as_u64(),
+            Some(0),
+            "{receipt}"
+        );
+        admin_rows.push(rows(&ai_memory::db::open(&db).expect("reopen")));
+    }
+    assert_eq!(
+        admin_rows[0], admin_rows[1],
+        "admin import: absent landed differently"
+    );
+    assert_eq!(admin_rows[0][0].attest_level.as_deref(), Some(UNSIGNED));
+
+    let mut portable_rows = Vec::new();
+    for (tag, links) in [("pin-port-pg", &pg_made), ("pin-port-sq", &sqlite_made)] {
+        let (conn, _) = fresh_db(tag);
+        seed_endpoints(&conn, &[&a, &b, &c]);
+        import_full_envelope(&conn, &envelope(links.clone(), Vec::new()), &opts())
+            .expect("import lands");
+        portable_rows.push(rows(&conn));
+    }
+    assert_eq!(
+        portable_rows[0], portable_rows[1],
+        "portability import: absent landed differently"
+    );
+    assert_eq!(
+        admin_rows[0], portable_rows[0],
+        "the admin and portability lanes agree"
+    );
+}
+
+// ── 3-agent vote (71472661) T-4: only the admin import reaches restore mode ──
+
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// T-4 (structural): the store's restore mode is reached only through the
+/// two admin-import loops in `link_restore.rs`, which only
+/// `handlers::admin::import_memories` calls, after its `require_admin` gate.
+/// Wrapper stores forward and the default-body unit test probes; nothing
+/// else calls `restore_link`.
+#[test]
+fn only_the_admin_import_reaches_restore_mode_10388() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_sources(&root.join("src"), &mut files);
+    let mut loop_callers = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("read source");
+        let rel = file
+            .strip_prefix(root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let test_start = text.find("#[cfg(test)]").unwrap_or(text.len());
+        for (at, _) in text.match_indices(".restore_link(") {
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let line = text[line_start..].lines().next().unwrap_or_default().trim();
+            let allowed = rel == "src/portability/link_restore.rs"
+                || line.starts_with("self.inner.restore_link(")
+                || (rel == "src/store/mod.rs" && at > test_start);
+            assert!(
+                allowed,
+                "{rel}: `{line}` reaches restore mode outside the admin import"
+            );
+        }
+        for name in ["restore_links_via_store(", "restore_links_on_conn("] {
+            for (at, _) in text.match_indices(name) {
+                let fn_def = text[..at].ends_with("fn ");
+                if rel != "src/portability/link_restore.rs" || !fn_def {
+                    loop_callers.push((rel.clone(), at));
+                }
+            }
+        }
+    }
+    assert!(
+        !loop_callers.is_empty(),
+        "the admin import no longer calls the link loops"
+    );
+    let admin = std::fs::read_to_string(root.join("src/handlers/admin.rs")).expect("admin.rs");
+    let start = admin
+        .find("pub async fn import_memories(")
+        .expect("import_memories");
+    let end = admin[start + 1..]
+        .find("\npub async fn ")
+        .map_or(admin.len(), |i| start + 1 + i);
+    let gate = admin[start..end]
+        .find("require_admin(&app, &headers, \"import_memories\")")
+        .map(|i| start + i)
+        .expect("import_memories keeps its require_admin gate");
+    for (rel, at) in &loop_callers {
+        assert_eq!(
+            rel, "src/handlers/admin.rs",
+            "a link loop is called outside the admin import"
+        );
+        assert!(
+            *at > gate && *at < end,
+            "a link loop call in admin.rs sits outside import_memories behind its gate"
+        );
+    }
+}
+
+/// T-4 (behavioral): the ordinary link route refuses the restore-mode fields
+/// (a claimed level, carried signature bytes) and writes nothing, and a
+/// non-admin import is refused before any link is written.
+#[tokio::test]
+async fn ordinary_routes_cannot_reach_restore_mode_10388() {
+    use tower::ServiceExt as _;
+    let (conn, db) = fresh_db("t4-routes");
+    let (a, b) = (uuid(25, 1), uuid(25, 2));
+    seed_endpoints(&conn, &[&a, &b]);
+    drop(conn);
+    let admin = "ops:admin-t4-10388";
+    let router = admin_router(&db, admin);
+    let kp = agent("ai:t4-signer-10388", true);
+    let rel = MemoryLinkRelation::RelatedTo.as_str();
+    let link = live_link(
+        &a,
+        &b,
+        &kp.agent_id,
+        Some(signed_bytes(&kp, &a, &b, rel)),
+        Some("peer_attested"),
+    );
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/links")
+        .header("content-type", "application/json")
+        .header("x-agent-id", admin)
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&link).expect("body"),
+        ))
+        .expect("request");
+    let resp = router.clone().oneshot(req).await.expect("response");
+    assert_eq!(
+        resp.status(),
+        axum::http::StatusCode::BAD_REQUEST,
+        "restore fields refused"
+    );
+
+    let body = serde_json::json!({ "memories": [], "links": [link] });
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/import")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "ai:not-an-admin-10388")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).expect("body"),
+        ))
+        .expect("request");
+    let resp = router.oneshot(req).await.expect("response");
+    assert!(
+        resp.status().is_client_error(),
+        "a non-admin import is refused, got {}",
+        resp.status()
+    );
+    let conn = ai_memory::db::open(&db).expect("reopen");
+    assert!(
+        link_row(&conn, "memory_links", &a, &b).is_none(),
+        "no route wrote the link"
+    );
+}
+
+/// T-8 (3-agent vote (71472661)): every in-repo consumer of the
+/// `POST /api/v1/import` receipt accepts the link keys. The Python SDK hands
+/// the body back as a plain mapping (`sdk/python/ai_memory/client.py`
+/// `import_`, `async_client.py` `import_`), and its offline test
+/// `sdk/python/tests/test_import_receipt_10388.py` feeds a receipt carrying
+/// every key through both clients. This pins that the SDK test names every
+/// key the daemon emits, so a new key cannot ship unexercised there, and that
+/// no receipt reader in the tree refuses unknown keys.
+#[test]
+fn import_receipt_consumers_accept_the_link_keys_10388() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk_test =
+        std::fs::read_to_string(root.join("sdk/python/tests/test_import_receipt_10388.py"))
+            .expect("the SDK receipt test exists");
+    for key in ai_memory::portability::link_restore::LINK_RECEIPT_KEYS {
+        assert!(
+            sdk_test.contains(&format!("\"{key}\"")),
+            "the SDK receipt test omits {key}"
+        );
+    }
+    for client in [
+        "sdk/python/ai_memory/client.py",
+        "sdk/python/ai_memory/async_client.py",
+    ] {
+        let text = std::fs::read_to_string(root.join(client)).expect("SDK client");
+        let at = text
+            .find("def import_(")
+            .unwrap_or_else(|| panic!("{client}: import_"));
+        let sig = text[at..].lines().next().unwrap_or_default();
+        assert!(
+            sig.contains("-> dict[str, Any]"),
+            "{client}: import_ returns a typed model: {sig}"
+        );
+    }
 }

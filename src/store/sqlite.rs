@@ -1420,6 +1420,20 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn restore_link(
+        &self,
+        _ctx: &CallerContext,
+        link: &MemoryLink,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        // #10393 — the gates `link` runs (record stop in the gated fn), then
+        // the ONE SQLite link write at the level this destination proves.
+        let conn = self.state.lock().await;
+        crate::portability::link_restore::restore_live_link_gated(&conn, link, tally, warnings)
+            .map_err(box_err)
+    }
+
     async fn lineage_ancestors(
         &self,
         id: &str,

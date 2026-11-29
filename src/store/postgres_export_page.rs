@@ -291,7 +291,7 @@ pub(crate) async fn export_links_page(
     let sql = format!(
         "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at, \
                 ml.valid_from, ml.valid_until, ml.observed_by, ml.signature, \
-                ml.attest_level, \
+                ml.attest_level, ml.source_cid, ml.target_cid, \
                 {sb} AS s_before, {sa} AS s_after, {se} AS s_exportable, \
                 {tb} AS t_before, {ta} AS t_after, {te} AS t_exportable \
          FROM memory_links ml \
@@ -390,7 +390,8 @@ async fn surviving_counterparts(
 }
 
 /// Map a `memory_links` row (`source_id, target_id, relation, created_at,
-/// valid_from, valid_until, observed_by, signature, attest_level`) into a
+/// valid_from, valid_until, observed_by, signature, attest_level, source_cid,
+/// target_cid`) into a
 /// [`MemoryLink`]. The SSOT for the postgres link projection: `list_links`
 /// (which backs the full `export_links`) and the paged export both call it.
 ///
@@ -438,7 +439,14 @@ pub(crate) fn pg_export_link_from_row(r: &sqlx::postgres::PgRow) -> StoreResult<
         // v0.7.0 issue #860 — surface attest_level on the postgres read path
         // so the adapter matches the `memory_get_links` MCP tool docstring.
         attest_level,
-        source_cid: None,
-        target_cid: None,
+        // #10035 — the lineage-DAG cid mirror rides the export so a restore
+        // keeps it byte for byte; a NULL mirror stays `None`, so
+        // `skip_serializing_if` keeps the wire of a legacy row unchanged.
+        source_cid: r
+            .try_get::<Option<String>, _>("source_cid")
+            .map_err(|e| to_store_err("read source_cid", e))?,
+        target_cid: r
+            .try_get::<Option<String>, _>("target_cid")
+            .map_err(|e| to_store_err("read target_cid", e))?,
     })
 }

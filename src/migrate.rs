@@ -1298,6 +1298,16 @@ mod tests {
         ) -> crate::store::StoreResult<()> {
             self.inner.link(ctx, link).await
         }
+        async fn restore_link(
+            &self,
+            ctx: &CallerContext,
+            link: &MemoryLink,
+            tally: &mut crate::portability::link_restore::LinkAdmission,
+            warnings: &mut Vec<String>,
+        ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+        {
+            self.inner.restore_link(ctx, link, tally, warnings).await
+        }
         async fn list_links(
             &self,
             namespace: Option<&str>,
