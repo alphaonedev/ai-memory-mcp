@@ -68,17 +68,42 @@ pub struct MigrationReport {
     #[serde(default)]
     pub links_read: usize,
     /// v0.7.0 F6 Gap 2 — count of `memory_links` rows the destination
-    /// accepted (new or refreshed). The sum
-    /// `links_written + links_skipped` always equals `links_read` on
-    /// success.
+    /// inserted. #10414 F3: on a non-dry run every read link lands in
+    /// exactly one of `links_written`, `links_skipped`,
+    /// `links_conflict_kept`, `links_attest_forged_skipped` or one
+    /// `errors` entry, so those five sum to `links_read`.
     #[serde(default)]
     pub links_written: usize,
-    /// v0.7.0 F6 Gap 2 — count of source links the destination
-    /// silently rejected because the unique key already matched
-    /// (`ON CONFLICT DO NOTHING` on Postgres,
-    /// `INSERT OR IGNORE` on SQLite).
+    /// v0.7.0 F6 Gap 2 — count of source links whose natural key the
+    /// destination already held. #10414 F3: only a stored row equal to the
+    /// migrated row in every column counts here (an idempotent re-run).
     #[serde(default)]
     pub links_skipped: usize,
+    /// #10414 F3 — source links whose natural key the destination held in
+    /// a DIFFERENT row: the stored row is kept unchanged (never updated)
+    /// and each one is named in `link_warnings`.
+    #[serde(default)]
+    pub links_conflict_kept: usize,
+    /// #10414 F3 — written or skipped links stored `unsigned` because the
+    /// destination could not prove the source's claimed level (counted in
+    /// `links_written` or `links_skipped` as well).
+    #[serde(default)]
+    pub links_attest_lowered: usize,
+    /// #10414 F3 — written or skipped links whose claimed proven level
+    /// disagreed with whose destination-held key verified the signature,
+    /// stored at the derived level (counted in `links_written` or
+    /// `links_skipped` as well).
+    #[serde(default)]
+    pub links_attest_relabeled: usize,
+    /// #10414 F3 — source links whose signature failed against the
+    /// destination-held key for their `observed_by`: nothing is written.
+    #[serde(default)]
+    pub links_attest_forged_skipped: usize,
+    /// #10414 F3 — one entry per lowered, relabeled, forged or kept link,
+    /// cut to [`crate::portability::link_restore::LINK_WARNINGS_CAP`] with a
+    /// final count of the rest; the numeric fields stay exact.
+    #[serde(default)]
+    pub link_warnings: Vec<String>,
     /// #3060 F4 — count of stored embedding VECTORS copied verbatim from
     /// the source to the destination (their `embedding_space` fingerprint
     /// preserved unchanged; NEVER re-embedded). On success this equals the
@@ -577,7 +602,7 @@ async fn run(
 
     // ─────────────────────────────────────────────────────────────────
     // Phase 2 — `memory_links` (v0.7.0 F6 Gap 2), AFTER every node landed.
-    phase_links(to, &ctx, &links, &dst_links, &mut report).await;
+    phase_links(to, &ctx, &links, &mut report).await;
 
     report
 }
@@ -585,28 +610,25 @@ async fn run(
 /// Phase 2 of [`run`] — replay the source's `memory_links` onto the
 /// destination once every node exists there.
 ///
-/// Both adapters' link inserts upsert on the `(source_id, target_id,
-/// relation)` unique key (`ON CONFLICT DO NOTHING` / `INSERT OR IGNORE`),
-/// so a re-run is idempotent: a triple already present in the pre-snapshot
-/// `dst_links` is counted in `links_skipped`, a fresh one in `links_written`.
-/// The pre-snapshot replaces a per-link existence RPC and keeps the phase at
-/// O(|links|).
+/// #10414 F3 — every link goes through
+/// [`MemoryStore::restore_link`], the ONE rule and the ONE write every lane
+/// that brings a link in from outside data uses: the stored level is what
+/// the DESTINATION proves (looked up by the link's `observed_by` in the
+/// destination's key directory), never the source row's claim; a forged
+/// signature writes nothing; a natural key the destination already holds is
+/// compared column by column and never updated (an equal row is a skip, a
+/// differing one a kept conflict). Before #10414 this wrote through
+/// [`MemoryStore::apply_remote_link`] with the source's raw level, so a
+/// hand-raised or forged level crossed backends unchecked.
 ///
-/// v1.0.0 #3435 — the write goes through
-/// [`MemoryStore::apply_remote_link`], the inbound (federation) funnel, NOT
-/// [`MemoryStore::link`]. Two reasons, both load-bearing:
-///
-/// 1. The inbound funnel BYPASSES the per-write Pass-0 wall-clock lineage
-///    guard (#1859), whose single-clock proof does not hold for edges minted
-///    elsewhere; acyclicity was already asserted structurally over the
-///    COMPLETE final graph in Phase 0, so the import is order-independent
-///    for any valid DAG and every edge either lands or is a REPORTED error.
-/// 2. It persists the source row's `(signature, observed_by, valid_from,
-///    valid_until)` VERBATIM. Re-signing on the destination would claim the
-///    edge as the migration tool's own attestation rather than the original
-///    observer's; the row stays opaque, exactly as a federation receiver
-///    keeps it. The attestation LEVEL is carried when the source read
-///    surfaces it and floors at `unsigned` otherwise — never upgraded.
+/// v1.0.0 #3435 still holds: the write runs
+/// [`LinkRestoreGates::Migration`], the federation-inbound gate set, which
+/// BYPASSES the per-write Pass-0 wall-clock lineage guard (#1859);
+/// acyclicity was asserted structurally over the COMPLETE final graph in
+/// Phase 0, so the copy is order-independent for any valid DAG and every
+/// edge either lands or is a REPORTED error. The row's `(signature,
+/// observed_by, valid_from, valid_until)` and cids land VERBATIM, never
+/// re-signed.
 ///
 /// Under `to == None` (dry run) every link is tallied in `links_read` and
 /// nothing is written.
@@ -614,50 +636,46 @@ async fn phase_links(
     to: Option<&dyn MemoryStore>,
     ctx: &CallerContext,
     links: &[crate::models::MemoryLink],
-    dst_links: &[crate::models::MemoryLink],
     report: &mut MigrationReport,
 ) {
-    // v0.7.0 fix campaign R1-M4 — relation is an enum; project it to its
-    // canonical wire string so the set key shape is stable.
-    let dst_pre: std::collections::BTreeSet<(&str, &str, &str)> = dst_links
-        .iter()
-        .map(|l| {
-            (
-                l.source_id.as_str(),
-                l.target_id.as_str(),
-                l.relation.as_str(),
-            )
-        })
-        .collect();
-    let unsigned = crate::models::AttestLevel::Unsigned.as_str();
+    use crate::portability::link_restore::{
+        LinkAdmission, LinkRestoreGates, LinkRestoreOutcome, cap_link_warnings,
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
     for link in links {
         report.links_read += 1;
         let Some(to) = to else {
             continue;
         };
-        let key = (
-            link.source_id.as_str(),
-            link.target_id.as_str(),
-            link.relation.as_str(),
-        );
-        let already_present = dst_pre.contains(&key);
-        let attest_level = link.attest_level.as_deref().unwrap_or(unsigned);
-        match to.apply_remote_link(ctx, link, attest_level).await {
-            Ok(()) => {
-                if already_present {
-                    report.links_skipped += 1;
-                } else {
-                    report.links_written += 1;
-                }
-            }
-            Err(e) => {
-                report.errors.push(format!(
-                    "write link {}->{}/{} failed: {e}",
-                    link.source_id, link.target_id, link.relation
-                ));
-            }
+        let name = format!("{}->{}/{}", link.source_id, link.target_id, link.relation);
+        match to
+            .restore_link(
+                ctx,
+                link,
+                LinkRestoreGates::Migration,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+        {
+            Ok(LinkRestoreOutcome::Written) => report.links_written += 1,
+            Ok(LinkRestoreOutcome::AlreadyPresent) => report.links_skipped += 1,
+            Ok(LinkRestoreOutcome::ConflictKept) => report.links_conflict_kept += 1,
+            Ok(LinkRestoreOutcome::ForgedSkipped) => report.links_attest_forged_skipped += 1,
+            Ok(LinkRestoreOutcome::Suppressed) => report.errors.push(format!(
+                "write link {name} not applied: {}",
+                crate::portability::link_restore::LINK_SUPPRESSED
+            )),
+            Ok(LinkRestoreOutcome::Refused(reason)) => report
+                .errors
+                .push(format!("write link {name} refused: {reason}")),
+            Err(e) => report.errors.push(format!("write link {name} failed: {e}")),
         }
     }
+    report.links_attest_lowered = tally.lowered;
+    report.links_attest_relabeled = tally.relabeled;
+    report.link_warnings = cap_link_warnings(&warnings);
 }
 
 #[cfg(test)]
@@ -1302,11 +1320,14 @@ mod tests {
             &self,
             ctx: &CallerContext,
             link: &MemoryLink,
+            gates: crate::portability::link_restore::LinkRestoreGates,
             tally: &mut crate::portability::link_restore::LinkAdmission,
             warnings: &mut Vec<String>,
         ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
         {
-            self.inner.restore_link(ctx, link, tally, warnings).await
+            self.inner
+                .restore_link(ctx, link, gates, tally, warnings)
+                .await
         }
         async fn list_links(
             &self,

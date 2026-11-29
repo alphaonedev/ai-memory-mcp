@@ -1885,10 +1885,13 @@ pub async fn import_memories(
     // #869 audit (Category B — safe default): sqlite branch mirror of
     // the postgres-branch links loop above; same empty-vec semantics.
     // #10393 — sqlite twin of the postgres loop: the same rule, the ONE
-    // SQLite link write, behind the gates `create_link` ran.
+    // SQLite link write, behind the gates `create_link` ran. #10414 N-2: the
+    // link gates check the authenticated admin principal `require_admin`
+    // resolved above, the same principal the PostgreSQL branch's ctx holds.
     let (link_receipt, landed) = restore_links_on_conn(
         &lock.0,
         body.links.unwrap_or_default(),
+        &caller,
         super::sanitize_bulk_row_error,
     );
     linked.extend(landed.into_iter().map(federation_link));

@@ -1803,11 +1803,14 @@ mod tests {
                 &self,
                 ctx: &CallerContext,
                 link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
                 tally: &mut crate::portability::link_restore::LinkAdmission,
                 warnings: &mut Vec<String>,
             ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
             {
-                self.inner.restore_link(ctx, link, tally, warnings).await
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
             }
             async fn list_links(
                 &self,
@@ -2747,11 +2750,14 @@ mod tests {
                 &self,
                 ctx: &CallerContext,
                 link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
                 tally: &mut crate::portability::link_restore::LinkAdmission,
                 warnings: &mut Vec<String>,
             ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
             {
-                self.inner.restore_link(ctx, link, tally, warnings).await
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
             }
             async fn list_links(
                 &self,

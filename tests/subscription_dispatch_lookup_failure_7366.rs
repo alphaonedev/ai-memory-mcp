@@ -464,10 +464,13 @@ mod postgres_funnel {
             &self,
             ctx: &CallerContext,
             link: &MemoryLink,
+            gates: ai_memory::portability::link_restore::LinkRestoreGates,
             tally: &mut ai_memory::portability::link_restore::LinkAdmission,
             warnings: &mut Vec<String>,
         ) -> StoreResult<ai_memory::portability::link_restore::LinkRestoreOutcome> {
-            self.inner.restore_link(ctx, link, tally, warnings).await
+            self.inner
+                .restore_link(ctx, link, gates, tally, warnings)
+                .await
         }
         async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
             self.inner.list_links(namespace).await

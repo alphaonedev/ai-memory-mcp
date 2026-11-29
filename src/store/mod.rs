@@ -2100,7 +2100,11 @@ pub trait MemoryStore: Send + Sync {
     /// lands `valid_from`, `valid_until`, `observed_by`, `signature` and the
     /// carried cids verbatim at that level, never re-signed. A forged link
     /// writes nothing and is counted in `tally`; a lowered one is counted and
-    /// named in `warnings`. Runs the same gates [`MemoryStore::link`] runs.
+    /// named in `warnings`. `gates` picks the admission gate set: an import
+    /// runs the gates [`MemoryStore::link`] runs; a migration runs the gates
+    /// the federation-inbound write ran before #10414 F3 (no lineage
+    /// wall-clock guard: a migrate copies an acyclic graph in any order,
+    /// #3435).
     ///
     /// The default refuses (fail closed): an adapter that has not wired the
     /// byte-preserving write must not fall back to a re-stamped `link`.
@@ -2108,10 +2112,11 @@ pub trait MemoryStore: Send + Sync {
         &self,
         ctx: &CallerContext,
         link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
         tally: &mut crate::portability::link_restore::LinkAdmission,
         warnings: &mut Vec<String>,
     ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
-        let _ = (ctx, link, tally, warnings);
+        let _ = (ctx, link, gates, tally, warnings);
         Err(StoreError::UnsupportedCapability {
             capability: "RESTORE_LINK".to_string(),
         })
@@ -7902,7 +7907,13 @@ mod tests {
         let mut tally = crate::portability::link_restore::LinkAdmission::default();
         let mut warnings = Vec::new();
         let err = rt
-            .block_on(store.restore_link(&ctx, &link, &mut tally, &mut warnings))
+            .block_on(store.restore_link(
+                &ctx,
+                &link,
+                crate::portability::link_restore::LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            ))
             .expect_err("default restore_link must refuse");
         assert!(
             matches!(&err, StoreError::UnsupportedCapability { capability }

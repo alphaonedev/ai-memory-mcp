@@ -500,6 +500,7 @@ async fn store_without_restore_link_is_one_refusal_10388() {
         .restore_link(
             &ctx,
             &restore_probe_link("a", "b"),
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
             &mut tally,
             &mut warnings,
         )
@@ -526,7 +527,7 @@ async fn store_without_restore_link_is_one_refusal_10388() {
     );
     assert_eq!(
         (
-            receipt.applied,
+            receipt.applied(),
             receipt.admission.lowered,
             receipt.admission.forged_skipped,
             receipt.refused

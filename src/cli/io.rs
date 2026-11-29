@@ -899,9 +899,15 @@ pub(crate) fn import_from_str(
         // verbatim; the level is the one this destination proves. An
         // already-present edge counts as imported, as `create_link`'s
         // `INSERT OR IGNORE` did; a forged one is counted and refused.
+        // #10414: an edge already present counts as imported only when the
+        // stored row equals the bundle row; a different stored row is kept
+        // and counted in `links_conflict_kept` (V-1). The gates check the
+        // resolved caller (N-2).
         match crate::portability::link_restore::restore_live_link_gated(
             &conn,
             &link,
+            &caller_id,
+            crate::portability::link_restore::LinkRestoreGates::Import,
             &mut link_tally,
             &mut link_warnings,
         ) {
@@ -909,7 +915,26 @@ pub(crate) fn import_from_str(
                 crate::portability::link_restore::LinkRestoreOutcome::Written
                 | crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent,
             ) => links_imported += 1,
-            Ok(crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped) => {}
+            Ok(
+                crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped
+                | crate::portability::link_restore::LinkRestoreOutcome::ConflictKept,
+            ) => {}
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Suppressed) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {}",
+                    link.source_id,
+                    link.target_id,
+                    crate::portability::link_restore::LINK_SUPPRESSED
+                ));
+                links_refused += 1;
+            }
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Refused(reason)) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {reason}",
+                    link.source_id, link.target_id
+                ));
+                links_refused += 1;
+            }
             Err(e) => {
                 errors.push(format!(
                     "link {}->{}: refused — {e}",
@@ -952,7 +977,11 @@ pub(crate) fn import_from_str(
                 // skipped for a forged signature, and one line naming each.
                 "links_attest_lowered": link_tally.lowered,
                 "links_attest_forged_skipped": link_tally.forged_skipped,
-                "link_warnings": link_warnings,
+                // #10414 — additive: claims the proof replaced, and stored
+                // rows kept because they differ from the bundle row.
+                "links_attest_relabeled": link_tally.relabeled,
+                "links_conflict_kept": link_tally.conflict_kept,
+                "link_warnings": crate::portability::link_restore::cap_link_warnings(&link_warnings),
                 "errors": errors
             })
         )?;

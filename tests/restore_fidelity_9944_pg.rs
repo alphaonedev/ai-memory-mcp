@@ -779,7 +779,13 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     let mut warnings = Vec::new();
     for link in &links {
         let outcome = dst
-            .restore_link(&ctx, link, &mut tally, &mut warnings)
+            .restore_link(
+                &ctx,
+                link,
+                ai_memory::portability::link_restore::LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            )
             .await
             .expect("import link");
         assert_eq!(
@@ -1845,11 +1851,23 @@ async fn pg_store_restore_link_ignores_the_claimed_level_10388() {
     let mut tally = LinkAdmission::default();
     let mut warnings = Vec::new();
     let first = store
-        .restore_link(&ctx(), &forged, &mut tally, &mut warnings)
+        .restore_link(
+            &ctx(),
+            &forged,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
         .await
         .expect("forged link is an outcome, not an error");
     let second = store
-        .restore_link(&ctx(), &unsigned_claim, &mut tally, &mut warnings)
+        .restore_link(
+            &ctx(),
+            &unsigned_claim,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
         .await
         .expect("claimed link is restored");
     assert_eq!(first, LinkRestoreOutcome::ForgedSkipped);
