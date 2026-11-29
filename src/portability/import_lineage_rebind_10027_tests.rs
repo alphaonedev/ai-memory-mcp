@@ -496,6 +496,38 @@ fn destination_chain_that_is_a_strict_prefix_advances_to_the_verified_head_10027
     }
 }
 
+/// V-3/V-6: re-importing the same export into a destination that already
+/// holds the whole chain is a no-op for the binding: no ledger version is
+/// appended, the binding is unchanged and no rebind is reported.
+#[test]
+fn reimport_onto_the_same_chain_rebinds_nothing_10027() {
+    for trust in POSTURES {
+        let (src, _, k1) = enrolled_source("rb-again-src-", AGENT);
+        let env = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("rb-again-dst-");
+        import_full_envelope(&dst, &env, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: first import: {e:#}"));
+        let ledger_before = ledger(&dst, AGENT);
+        let lineage_before = lineage_rows(&dst);
+        let report = import_full_envelope(&dst, &env, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: re-import: {e:#}"));
+        assert_eq!(ledger(&dst, AGENT), ledger_before, "trust={trust}");
+        assert_eq!(lineage_rows(&dst), lineage_before, "trust={trust}");
+        assert_eq!(
+            crate::storage::agent_pubkey(&dst, AGENT).expect("read"),
+            Some(k1.public_base64())
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("rebound from verified agent_lineage")),
+            "trust={trust}: {:?}",
+            report.warnings
+        );
+    }
+}
+
 /// A binding with no lineage stays stripped (the #3464 posture): no ledger
 /// row, no rebind line.
 #[test]
