@@ -34,6 +34,8 @@ fn memory(title: &str, ns: &str) -> Memory {
         content: format!("body of {title} — long enough to be a real memory"),
         tier: Tier::Long,
         metadata: serde_json::json!({ "agent_id": "ai:worker-4116" }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..Memory::default()
     }
 }

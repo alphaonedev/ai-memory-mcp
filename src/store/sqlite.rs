@@ -227,6 +227,36 @@ fn box_err<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Backend(BoxBackendError::new(e.to_string()))
 }
 
+/// #10403 — a write funnel error: a refused write clock is the ONE
+/// `IntegrityFailed` envelope with the shared reason text the postgres twin
+/// returns (`PgWriteClock`); anything else stays a backend detail.
+fn write_funnel_err(e: anyhow::Error) -> StoreError {
+    match e.downcast::<crate::models::write_clock::WriteClockError>() {
+        Ok(refused) => StoreError::IntegrityFailed {
+            detail: refused.to_string(),
+        },
+        Err(other) => box_err(other),
+    }
+}
+
+/// #10403 — an idempotent capture / recover funnel error. These funnels
+/// carry a string error (`<CODE>: <detail>`), so a refused write clock is
+/// recognised by its exact text: the `MEMORY_INSERT_FAILED` envelope around
+/// the very refusal `canonical_memory_clocks` gives for the same memory
+/// (the captured row differs from `memory` only in metadata). Only that
+/// exact string becomes the `IntegrityFailed` envelope the postgres twin
+/// returns; every other failure (a begin, dedup or commit outage) keeps its
+/// own backend detail and is never reported as a clock refusal.
+fn idempotent_write_err(memory: &Memory, e: String) -> StoreError {
+    if let Err(refused) = crate::models::write_clock::canonical_memory_clocks(memory) {
+        let detail = refused.to_string();
+        if e == format!("{}: {detail}", crate::storage::ERR_MEMORY_INSERT) {
+            return StoreError::IntegrityFailed { detail };
+        }
+    }
+    box_err(e)
+}
+
 /// #4447 — map the typed in-transaction by-id refusal onto the ONE
 /// `PermissionDenied` envelope the postgres adapter returns (error parity);
 /// anything else stays a backend detail.
@@ -681,12 +711,12 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = memory.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            db::insert(&conn, &stamped).map_err(box_err)
+            db::insert(&conn, &stamped).map_err(write_funnel_err)
         } else {
             // #3696 — the admission runs as THIS caller (the read-visibility
             // identity the SAL read lanes use), so a `(title, namespace)`
             // holder it cannot read is refused typed and unnamed.
-            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(box_err)
+            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
         }
     }
 
@@ -756,7 +786,7 @@ impl MemoryStore for SqliteStore {
                 if let Some(txn) = write_txn {
                     txn.rollback();
                 }
-                Err(box_err(e))
+                Err(write_funnel_err(e))
             }
         }
     }
@@ -813,7 +843,7 @@ impl MemoryStore for SqliteStore {
             Some(c) => StoreError::Conflict {
                 id: c.existing_id.clone(),
             },
-            None => box_err(e),
+            None => write_funnel_err(e),
         };
         let owns_tx = conn.is_autocommit();
         let write_txn = if owns_tx {
@@ -875,7 +905,7 @@ impl MemoryStore for SqliteStore {
             Some(c) => StoreError::Conflict {
                 id: c.existing_id.clone(),
             },
-            None => box_err(e),
+            None => write_funnel_err(e),
         };
         if ctx.bypass_visibility {
             let mut stamped = memory.clone();
@@ -903,7 +933,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<CaptureTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::capture_turn_idempotent(&conn, write, ctx.bypass_visibility).map_err(box_err)
+        db::capture_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 transcript-recovery idempotent write. Delegates to the
@@ -920,7 +951,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<crate::models::RecoverTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::recover_turn_idempotent(&conn, write, ctx.bypass_visibility).map_err(box_err)
+        db::recover_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 recovery fast-path watermark (indexed
@@ -1062,13 +1094,14 @@ impl MemoryStore for SqliteStore {
             Ok(found)
         })
         .map_err(|e| {
-            e.downcast_ref::<crate::storage::InvalidTransition>()
-                .map_or_else(
-                    || box_err(&e),
-                    |it| StoreError::InvalidTransition {
-                        detail: it.to_string(),
-                    },
-                )
+            // #10403 — a refused patch `expires_at` is the shared
+            // `IntegrityFailed` envelope (postgres parity).
+            match e.downcast_ref::<crate::storage::InvalidTransition>() {
+                Some(it) => StoreError::InvalidTransition {
+                    detail: it.to_string(),
+                },
+                None => write_funnel_err(e),
+            }
         })?;
         if !found {
             return Err(StoreError::NotFound { id: id.to_string() });
@@ -1921,7 +1954,7 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::insert_if_newer(&conn, memory).map_err(box_err)
+        db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
     }
 
     async fn merge_inbound(
@@ -1936,7 +1969,7 @@ impl MemoryStore for SqliteStore {
         // full-row write (else `insert_if_newer` fall-through). #2863 — thread
         // the receiver-verified verdict for the atomic agent_attested re-assert.
         let conn = self.state.lock().await;
-        db::merge_inbound(&conn, inbound, receiver_verified).map_err(box_err)
+        db::merge_inbound(&conn, inbound, receiver_verified).map_err(write_funnel_err)
     }
 
     async fn merge_inbound_authorized(
@@ -1959,7 +1992,7 @@ impl MemoryStore for SqliteStore {
                         target: refused.id.clone(),
                         reason: refused.to_string(),
                     },
-                    Err(other) => box_err(other),
+                    Err(other) => write_funnel_err(other),
                 }
             })
     }

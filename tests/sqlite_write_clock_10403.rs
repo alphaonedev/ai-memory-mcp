@@ -139,9 +139,7 @@ const FORM_CASES: [FormCase; 20] = [
     },
     FormCase {
         input: "not-a-time",
-        stored: Stored::Refused(
-            "invalid rfc3339 timestamp not-a-time: premature end of input",
-        ),
+        stored: Stored::Refused("invalid rfc3339 timestamp not-a-time: premature end of input"),
     },
     FormCase {
         input: "",
@@ -293,6 +291,10 @@ async fn form_table<S: MemoryStore + ?Sized>(backend: &str, store: &S) -> Vec<St
     failures
 }
 
+/// One refusal row: the clock field, how to set the bad value, the exact
+/// `IntegrityFailed` reason.
+type Refusal = (&'static str, fn(&mut Memory), &'static str);
+
 /// The other clocks of a memory: the canonical form (`last_accessed_at`,
 /// `confidence_decayed_at`), the same instant (`expires_at`, whose `SQLite`
 /// text is the v86 fixed-UTC rendering the expiry predicates compare), and
@@ -338,7 +340,7 @@ async fn other_clocks<S: MemoryStore + ?Sized>(backend: &str, store: &S) -> Vec<
         },
         Err(e) => failures.push(format!("{backend}: other clocks refused: {e:?}")),
     }
-    let refusals: [(&str, fn(&mut Memory), &str); 3] = [
+    let refusals: [Refusal; 3] = [
         (
             "last_accessed_at",
             |m| m.last_accessed_at = Some("junk".to_string()),
@@ -389,8 +391,7 @@ async fn patch_expiry<S: MemoryStore + ?Sized>(backend: &str, store: &S) -> Vec<
     let outcome = store.update(&ctx(), &id, patch).await;
     match outcome {
         Err(StoreError::IntegrityFailed { detail })
-            if detail == "invalid rfc3339 timestamp garbage: premature end of input" => {
-        }
+            if detail == "invalid rfc3339 timestamp garbage: premature end of input" => {}
         other => failures.push(format!(
             "{backend}: patch expires_at garbage: expected IntegrityFailed, got {other:?}"
         )),

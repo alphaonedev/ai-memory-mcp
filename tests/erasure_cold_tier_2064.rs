@@ -64,6 +64,8 @@ fn seed_archived(conn: &Connection, id: &str, content: &str, agent_id: Option<&s
             || serde_json::json!({}),
             |a| serde_json::json!({ "agent_id": a }),
         ),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     db::insert(conn, &mem).expect("seed memory");

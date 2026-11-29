@@ -2339,6 +2339,11 @@ fn insert_inner(
     // #1955 R45 — record-stop fence: outermost of the write funnel, so a
     // stopped record plane refuses even before governance evaluates.
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // v0.7.0 L1-6 Deliverable E — substrate governance pre-write
     // gate. Consults the (optional) `GOVERNANCE_PRE_WRITE` hook
     // BEFORE any SQL touches the DB; a refusal returns cleanly with
@@ -2849,7 +2854,7 @@ fn idempotent_err(code: &str, err: impl std::fmt::Display) -> String {
 /// of [`capture_turn_idempotent`]).
 const ERR_TX_BEGIN: &str = "TX_BEGIN_FAILED";
 const ERR_DEDUP_QUERY: &str = "DEDUP_QUERY_FAILED";
-const ERR_MEMORY_INSERT: &str = "MEMORY_INSERT_FAILED";
+pub(crate) const ERR_MEMORY_INSERT: &str = "MEMORY_INSERT_FAILED";
 const ERR_DEDUP_INSERT: &str = "DEDUP_INSERT_FAILED";
 const ERR_DEDUP_BUILD: &str = "DEDUP_BUILD_FAILED";
 
@@ -3303,6 +3308,11 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
     match mode {
         ConflictMode::Merge => insert(conn, mem),
         ConflictMode::Error => {
+            // #10403 — this branch issues its own INSERT (it bypasses
+            // `insert`), so it normalises the write clocks itself: the same
+            // canonical form and the same refusals as every other funnel.
+            let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+            let mem = clocked.as_ref().unwrap_or(mem);
             // v0.7.0 L1-6 Deliverable E — fire the pre-write governance
             // hook BEFORE the existence-check `SELECT`. The Merge and
             // Version branches reach the hook via the `insert(..)`
@@ -17916,30 +17926,26 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- `federation_merge_preserves_local_cid` holds.
                 cid = memories.cid,
                 cid_genesis = memories.cid_genesis,
-                content = CASE WHEN excluded.updated_at > memories.updated_at
-                                 OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                content = CASE WHEN {newer}
                                THEN excluded.content ELSE memories.content END,
                 -- #228 Commit B — the at-rest ciphertext envelope moves with
                 -- `content` under the IDENTICAL newer-wins tiebreak so the
                 -- placeholder and its ciphertext are never split across the
                 -- winner boundary (a winner's placeholder with the loser's
                 -- ciphertext would be undecryptable).
-                encrypted_envelope = CASE WHEN excluded.updated_at > memories.updated_at
-                                            OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                encrypted_envelope = CASE WHEN {newer}
                                           THEN excluded.encrypted_envelope ELSE memories.encrypted_envelope END,
-                tags = CASE WHEN excluded.updated_at > memories.updated_at
-                              OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                tags = CASE WHEN {newer}
                             THEN excluded.tags ELSE memories.tags END,
                 priority = MAX(memories.priority, excluded.priority),
                 confidence = MAX(memories.confidence, excluded.confidence),
-                source = CASE WHEN excluded.updated_at > memories.updated_at
-                                OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                source = CASE WHEN {newer}
                               THEN excluded.source ELSE memories.source END,
                 tier = CASE WHEN excluded.tier = 'long' THEN 'long'
                             WHEN memories.tier = 'long' THEN 'long'
                             WHEN excluded.tier = 'mid' THEN 'mid'
                             ELSE memories.tier END,
-                updated_at = MAX(memories.updated_at, excluded.updated_at),
+                updated_at = CASE WHEN {newer_clock} THEN excluded.updated_at ELSE memories.updated_at END,
                 access_count = MAX(memories.access_count, excluded.access_count),
                 -- v1.0.0 #2335 (FBL-20) — expires_at was the ONLY LWW-class
                 -- column with NO newer-wins guard: the bare
@@ -17971,8 +17977,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- object has `agent_id` removed; one CASE arm evaluates).
                 metadata = CASE WHEN {unstamped_owner}
                     THEN json_remove(json_patch(
-                        CASE WHEN excluded.updated_at > memories.updated_at
-                                  OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                        CASE WHEN {newer}
                              THEN {newer_metadata}
                              ELSE memories.metadata END,
                         COALESCE(
@@ -17985,8 +17990,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                         )
                     ), '$.agent_id')
                     ELSE json_patch(
-                        CASE WHEN excluded.updated_at > memories.updated_at
-                                  OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                        CASE WHEN {newer}
                              THEN {newer_metadata}
                              ELSE memories.metadata END,
                         COALESCE(
@@ -18017,8 +18021,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- COALESCE semantics so a federation merge that lacks
                 -- provenance does not blank out a value the local row
                 -- already had.
-                citations = CASE WHEN excluded.updated_at > memories.updated_at
-                                      OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                citations = CASE WHEN {newer}
                                  THEN excluded.citations ELSE memories.citations END,
                 source_uri = COALESCE(excluded.source_uri, memories.source_uri),
                 source_span = COALESCE(excluded.source_span, memories.source_span),
@@ -18045,26 +18048,22 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- float-equality test.
                 confidence_source = CASE WHEN excluded.confidence > memories.confidence
                                               OR (excluded.confidence = memories.confidence
-                                                  AND (excluded.updated_at > memories.updated_at
-                                                       OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                  AND ({newer}))
                                          THEN excluded.confidence_source ELSE memories.confidence_source END,
                 confidence_signals = CASE WHEN excluded.confidence > memories.confidence
                                                OR (excluded.confidence = memories.confidence
-                                                   AND (excluded.updated_at > memories.updated_at
-                                                        OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                   AND ({newer}))
                                           THEN excluded.confidence_signals ELSE memories.confidence_signals END,
                 confidence_decayed_at = CASE WHEN excluded.confidence > memories.confidence
                                                   OR (excluded.confidence = memories.confidence
-                                                      AND (excluded.updated_at > memories.updated_at
-                                                           OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                      AND ({newer}))
                                              THEN excluded.confidence_decayed_at ELSE memories.confidence_decayed_at END,
                 -- v0.7.0 polish PERF-8 (#781) — newer-wins on the mention
                 -- tag (the winning row's content is the one a future matcher
                 -- query expects to find); otherwise preserve the local tag
                 -- so a stale peer that lacks the structured entity_id
                 -- metadata cannot blank out a value the index serves.
-                mentioned_entity_id = CASE WHEN excluded.updated_at > memories.updated_at
-                                                OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                mentioned_entity_id = CASE WHEN {newer}
                                            THEN COALESCE(excluded.mentioned_entity_id, memories.mentioned_entity_id)
                                            ELSE memories.mentioned_entity_id END,
                 -- #1631 (decide-once, #1029 contract) — `version` IS
@@ -18112,12 +18111,17 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- `valid_until` follows the newer-wins tiebreak so a peer that
                 -- CLOSED a claim (set the upper bound) replicates that close.
                 valid_from = memories.valid_from,
-                valid_until = CASE WHEN excluded.updated_at > memories.updated_at
-                                     OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                valid_until = CASE WHEN {newer}
                                    THEN excluded.valid_until ELSE memories.valid_until END
              RETURNING id",
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
-        lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case("excluded", "memories"),
+        lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case(
+            "excluded",
+            "memories",
+            &crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", true),
+        ),
+        newer = crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", true),
+        newer_clock = crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", false),
         newer_metadata = crate::models::crdt_merge::sqlite_title_slot_newer_metadata(),
         unstamped_owner =
             crate::identity::owner_stamp::sqlite_unstamped_predicate(
@@ -18144,6 +18148,11 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // on THIS substrate (the issue's "atomic write-fence"). The bytes are
     // not lost; the peer retries / re-pushes after resume.
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // v0.7.0 L1-6 Deliverable E — substrate governance pre-write
     // gate. Federation `sync_push` / catchup-loop peer pushes flow
     // through this entry point; treating them identically to direct
@@ -18518,6 +18527,11 @@ pub fn merge_inbound(
 /// Bubbles up serde encode errors for the JSON-shaped columns and any
 /// rusqlite error from the UPDATE.
 fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Result<()> {
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // #1773 (MEDIUM) — snapshot the pre-merge row before this peer-driven
     // LWW content overwrite, mirroring the #1725 in_place_edit snapshot, so a
     // federation merge where the remote wins the tiebreak leaves a recoverable

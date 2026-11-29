@@ -498,6 +498,8 @@ mod tests {
                 title: "t".into(),
                 content: "c".into(),
                 namespace: "ns".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Default::default()
             },
         )
@@ -539,6 +541,8 @@ mod tests {
                 title: "standard".into(),
                 content: "policy".into(),
                 namespace: "team/eng".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Default::default()
             },
         )

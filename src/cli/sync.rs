@@ -301,7 +301,9 @@ impl SyncPreview {
         match local {
             None => MergeOutcome::New,
             Some(existing) => {
-                if remote.updated_at > existing.updated_at {
+                // #10403 — by instant, the same order the merge applies.
+                if crate::models::write_clock::clock_newer(&remote.updated_at, &existing.updated_at)
+                {
                     MergeOutcome::Update
                 } else {
                     MergeOutcome::Noop
