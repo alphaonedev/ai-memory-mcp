@@ -9,14 +9,55 @@ green invocation; above ``--threshold`` percent it prints a GitHub Actions
 
 Never fails the step: a zero or negative budget prints nothing and exits 0 (a
 margin warning must not turn a green run red). Exit 2 is reserved for argparse
-usage errors (a missing or non-integer argument); the workflow ignores it with
-``|| true``. Every value written into the workflow command is escaped (``%``,
-CR and LF), so a hostile label cannot start a second command line (#7350).
+usage errors (a missing or non-integer argument) and exit 3 for a missing or
+broken ``workflow_annotation.py``; the workflow ignores them with ``|| true``.
+Every value written into the workflow command goes through the shared
+``workflow_annotation`` module (``wa.annotation`` / ``wa.render``), neutralising
+``%``, control characters, ``::`` and ``##[`` (#7350, #9365).
 
 Python 3.9+, standard library only.
 """
 import argparse
 import sys
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "watchdog_margin"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "render")
+WA_EXIT_LOAD_REFUSED = 3  # 0 ok, 2 argparse usage, 3 shared module load refused
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=watchdog_margin refused::watchdog_margin: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 DEFAULT_THRESHOLD_PCT = 85
 
@@ -28,21 +69,26 @@ def percent_used(elapsed, budget):
     return elapsed * 100 // budget
 
 
-def escape_data(value):
-    """GitHub Actions workflow-command data escaping: % -> %25, CR -> %0D, LF -> %0A (% first)."""
-    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
 def warning_for(label, elapsed, budget, threshold, tier, node):
     """Return the ::warning:: line when used% exceeds the threshold, else None."""
     pct = percent_used(elapsed, budget)
     if pct is None or pct <= threshold:
         return None
-    return (
-        "::warning::[#7343] '%s' passed but used %ds of the %ds watchdog budget "
-        "(%d%% used, over the %d%% margin guard, %ds left; tier=%s node=%s): "
-        "the shard is close to going red under host load"
-        % (escape_data(label), elapsed, budget, pct, threshold, budget - elapsed, escape_data(tier), escape_data(node))
+    return wa.annotation(
+        "warning",
+        wa.render(
+            "[#7343] '{label}' passed but used {elapsed}s of the {budget}s watchdog budget "
+            "({pct}% used, over the {threshold}% margin guard, {left}s left; tier={tier} node={node}): "
+            "the shard is close to going red under host load",
+            label=label,
+            elapsed=elapsed,
+            budget=budget,
+            pct=pct,
+            threshold=threshold,
+            left=budget - elapsed,
+            tier=tier,
+            node=node,
+        ),
     )
 
 

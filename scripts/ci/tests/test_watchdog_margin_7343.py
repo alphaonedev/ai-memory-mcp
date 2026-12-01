@@ -40,20 +40,27 @@ class MarginTests(unittest.TestCase):
         self.assertEqual(run("--label", "s", "--elapsed", "5", "--budget", "0"), (0, ""))
 
     def test_hostile_label_cannot_inject_a_workflow_command_7350(self):
-        # GitHub escaping for workflow-command data: % -> %25, CR -> %0D, LF -> %0A.
-        hostile = "x\n::error::injected\r::set-output name=a::b 100%"
+        # Routed through workflow_annotation.py (#9365): control chars, %, :: and v1 ##[ are all neutralised.
+        hostile = "x\n::error::injected\r::set-output name=a::b 100% ##[error]v1"
         rc, out = run("--label", hostile, "--elapsed", "95", "--budget", "100",
-                      "--tier", "t\n::error::t", "--node", "n\r\n::error::n")
+                      "--tier", "t\n::error::t", "--node", "n\r\n##[warning]n")
         self.assertEqual(rc, 0)
         self.assertEqual(out.count("\n"), 1, repr(out))  # exactly one line: the trailing newline only
         self.assertNotIn("\r", out)
         self.assertTrue(out.startswith("::warning::[#7343]"))
-        self.assertIn("x%0A::error::injected%0D::set-output name=a::b 100%25", out)
-        self.assertIn("tier=t%0A::error::t", out)
-        self.assertIn("node=n%0D%0A::error::n", out)
+        body = out[len("::warning::"):]
+        self.assertNotIn("::", body)
+        self.assertNotIn("##[", out)
+        self.assertIn("x\\x0a\\x3a\\x3aerror\\x3a\\x3ainjected\\x0d\\x3a\\x3aset-output name=a\\x3a\\x3ab 100\\x25", out)
+        self.assertIn("tier=t\\x0a\\x3a\\x3aerror\\x3a\\x3at", out)
+        self.assertIn("node=n\\x0d\\x0a", out)
 
-    def test_percent_is_escaped_first_7350(self):
-        self.assertEqual(wm.escape_data("%0A\n"), "%250A%0A")
+    def test_percent_and_v1_command_neutralised_9365(self):
+        line = wm.warning_for("%0A\n##[error]pwn", 95, 100, 85, "tier", "node")
+        self.assertIsNotNone(line)
+        self.assertNotIn("%0A", line)
+        self.assertNotIn("##[", line)
+        self.assertIn("\\x250A\\x0a", line)
 
     def test_bad_argument_exits_2_and_zero_budget_is_silent_7351(self):
         # the docstring states exactly this: argparse usage errors exit 2 (the workflow ignores them
@@ -72,7 +79,8 @@ class MarginTests(unittest.TestCase):
 
     def test_workflow_calls_it_on_green_only(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
-        call = "scripts/ci/watchdog_margin.py"
+        call = "python3 -I scripts/ci/watchdog_margin.py"
+        self.assertEqual(text.count("scripts/ci/watchdog_margin.py"), 1)
         self.assertEqual(text.count(call), 1)
         before = text[: text.index(call)]
         # the call sits inside the rc == 0 branch that prints the #6202 notice
