@@ -116,10 +116,6 @@ PLIST_LINES = [
     "\t</array>",
     "\t<key>RunAtLoad</key>",
     "\t<true/>",
-    "\t<key>StandardErrorPath</key>",
-    "\t<string>/opt/tier/pgdata/com.example.pg-tier.log</string>",
-    "\t<key>StandardOutPath</key>",
-    "\t<string>/opt/tier/pgdata/com.example.pg-tier.log</string>",
     "\t<key>UserName</key>",
     "\t<string>pgtier</string>",
     "\t<key>WorkingDirectory</key>",
@@ -137,8 +133,6 @@ EXPECTED_DICT = {
     "RunAtLoad": True,
     "KeepAlive": True,
     "ExitTimeOut": 60,
-    "StandardOutPath": "/opt/tier/pgdata/com.example.pg-tier.log",
-    "StandardErrorPath": "/opt/tier/pgdata/com.example.pg-tier.log",
 }
 FOREIGN_BYTES = b"<plist>someone else's daemon</plist>\n"
 PIDFILE_BYTES = b"4242\n/opt/tier/pgdata\n1763768852\n5445\n"
@@ -161,7 +155,7 @@ def _sha16(data: bytes) -> str:
 
 DIFF_SUMMARY = (
     f"found {len(FOREIGN_BYTES)} bytes sha256 {_sha16(FOREIGN_BYTES)}, "
-    f"expected {len(PLIST_BYTES)} bytes sha256 {_sha16(PLIST_BYTES)}, 32 lines differ"
+    f"expected {len(PLIST_BYTES)} bytes sha256 {_sha16(PLIST_BYTES)}, 28 lines differ"
 )
 
 
@@ -1154,6 +1148,16 @@ class PlistTests(unittest.TestCase):
         data = tdi.plist_bytes(self._config())
         self.assertEqual(data, PLIST_BYTES)
         self.assertEqual(plistlib.loads(data), EXPECTED_DICT)
+
+    def test_plist_omits_root_opened_launchd_log_paths(self) -> None:
+        """launchd opens StandardOutPath/StandardErrorPath as root following symlinks; both must stay absent (#9872)."""
+        cfg = self._config()
+        raw = tdi.plist_dict(cfg)
+        loaded = plistlib.loads(tdi.plist_bytes(cfg))
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            self.assertNotIn(key, raw)
+            self.assertNotIn(key, loaded)
+        self.assertFalse(hasattr(cfg, "log_path"))
 
     def test_program_arguments_are_a_list_without_a_shell(self) -> None:
         odd_bin = "/opt/tier/bin/post gres;$(x)`y`|z&"

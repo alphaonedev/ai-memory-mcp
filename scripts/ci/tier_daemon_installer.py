@@ -35,7 +35,9 @@ Modes (all three take the same required arguments, so ``--remove`` can prove the
   sends postgres SIGTERM, a smart shutdown that waits for clients, then SIGKILL after ``ExitTimeOut`` = 60 s), then
   removes the plist.  Refuses a plist whose bytes this tool would not have written; a second run is a no-op.
 
-The daemon never runs as root: the plist names a non-root ``UserName`` and its primary ``GroupName`` (gid 0 refused).
+The daemon never runs as root: the plist names a non-root ``UserName`` and its primary ``GroupName`` (gid 0 refused),
+and omits ``StandardOutPath``/``StandardErrorPath`` so launchd never opens a log file as root before dropping
+privileges (PostgreSQL's own ``logging_collector`` writes logs inside the data directory as the non-root account).
 ``ProgramArguments`` is an argument list (no shell); every printed command is built with ``shlex.join``.  The tool
 never reads the tier URL file or any environment value and never prints one; its child processes get a fixed
 environment.
@@ -101,7 +103,6 @@ MAX_PORT = 65535
 MAX_PATH_CHARS = 1024
 PIDFILE_NAME = "postmaster.pid"
 PG_CTL_NAME = "pg_ctl"
-LOG_SUFFIX = ".log"
 AGENT_LABEL_PLACEHOLDER = "AGENT_LABEL"
 ACCOUNT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -369,10 +370,6 @@ class Config:
     @property
     def pidfile(self) -> str:
         return f"{self.data_dir}/{PIDFILE_NAME}"
-
-    @property
-    def log_path(self) -> str:
-        return f"{self.data_dir}/{self.label}{LOG_SUFFIX}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -987,14 +984,18 @@ def parse_config(args: argparse.Namespace, runner: HostRunner) -> Config:
 
 
 def plist_dict(config: Config) -> dict[str, object]:
+    """Build the system-daemon plist dictionary.
+
+    ``StandardOutPath`` and ``StandardErrorPath`` are intentionally omitted: launchd opens both as root
+    and follows symlinks before dropping to ``UserName``.  PostgreSQL's own ``logging_collector`` writes
+    inside ``WorkingDirectory`` as the non-root account instead.
+    """
     return {
         "Label": config.label,
         "ProgramArguments": [config.postgres_bin, "-D", config.data_dir, "-p", str(config.port)],
         "UserName": config.account.name,
         "GroupName": config.account.group,
         "WorkingDirectory": config.data_dir,
-        "StandardOutPath": config.log_path,
-        "StandardErrorPath": config.log_path,
         "RunAtLoad": True,
         "KeepAlive": True,
         "ExitTimeOut": EXIT_TIMEOUT_SECONDS,

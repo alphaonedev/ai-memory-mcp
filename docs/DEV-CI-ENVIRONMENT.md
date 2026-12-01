@@ -484,10 +484,11 @@ through one opened directory, never re-read by path. `/Library/LaunchDaemons` an
 directories closed to group and others (exit 9 otherwise). The account must not be `root`, uid 0 or primary gid 0. Each
 refusal prints one `tier-daemon-installer: refused: ...` line and exits non-zero. The plist runs the binary as an
 argument list (`postgres -D <data dir> -p <port>`, no shell) under `UserName`/`GroupName` of that account, with
-`WorkingDirectory` set to the data directory, `RunAtLoad`, `KeepAlive`, `ExitTimeOut` 60 and both log paths
-(`StandardOutPath`, `StandardErrorPath`) set to `<data dir>/<label>.log`. The tool refuses a plist that does not read
-back as written. Every printed command is quoted with `shlex`, and the printed root command is
-`<python> -I <absolute path of the script> ...`.
+`WorkingDirectory` set to the data directory, `RunAtLoad`, `KeepAlive`, and `ExitTimeOut` 60. `StandardOutPath` and
+`StandardErrorPath` are intentionally omitted because launchd opens both as root and follows symlinks before dropping
+to `UserName`; PostgreSQL's own `logging_collector` writes logs inside the data directory as the non-root account. The
+tool refuses a plist that does not read back as written. Every printed command is quoted with `shlex`, and the printed
+root command is `<python> -I <absolute path of the script> ...`.
 
 **Dry run (the default).** With no `--install` and no `--remove`, the tool changes nothing. The only commands it runs
 are the read-only `launchctl print system/<label>` and `ps -p <pid>` for the pid in `postmaster.pid`. It prints:
