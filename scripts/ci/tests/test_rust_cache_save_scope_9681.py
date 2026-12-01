@@ -22,7 +22,7 @@ required contexts are unchanged, and the same tests run.
 Vote V2-9681 (3-agent vote 71472661, A+ push-only hosted warm workflow on chain/**): the chain
 cache has exactly one writer, rust-cache-warm.yml (push on chain/** only, GitHub-hosted, no
 secrets, sha-pinned actions); no other workflow can write or share its keys; one prefix-key
-generation constant at the four paired cache steps invalidates it. ``ChainCacheSoleWriter9681``
+generation constant at the six paired cache steps (#9732 added the android leg pair) invalidates it. ``ChainCacheSoleWriter9681``
 holds conditions V-2 to V-11 over every workflow file, not over hand tables.
 
 Run: python3 -I -m unittest discover -s scripts/ci/tests -p 'test_rust_cache_save_scope_9681.py'
@@ -71,6 +71,7 @@ RUST_CACHE_SITES: dict[str, dict[str, int]] = {
     "cert-postgres-age.yml": {"cert-postgres-age": 1},
     "mobile-runtime.yml": {"ios-simulator": 1, "android-emulator": 1},
     "release-shape.yml": {"release-shape": 1},
+    "session-boot-lifetime.yml": {"lifetime-tests": 1},
     "token-budget.yml": {"budget": 1},
 }
 
@@ -84,6 +85,7 @@ PUSH_BRANCHES: dict[str, tuple[str, ...]] = {
     "cert-postgres-age.yml": ("release/**",),
     "mobile-runtime.yml": ("release/**",),
     "release-shape.yml": ("release/**",),
+    "session-boot-lifetime.yml": ("main", "release/**"),
     "token-budget.yml": ("main", "develop", "release/**"),
     WARM: ("chain/**",),
 }
@@ -128,12 +130,16 @@ JOBS: dict[str, dict[str, str]] = {
     "release-shape.yml": {
         "release-shape": "Release-shaped build + PG TLS proof",
     },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": "Lifetime suite (${{ matrix.os }})",
+    },
     "token-budget.yml": {
         "budget": "token-budget gates",
     },
     WARM: {
         "check-hosted-sqlite": "Rust cache warm (Check ubuntu-latest,sqlite deps)",
         "coverage": "Rust cache warm (Per-Module Coverage deps)",
+        "mobile-android-audit-release": "Rust cache warm (Cross-compile android audit+release deps)",
     },
 }
 
@@ -143,6 +149,8 @@ CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "check", "mobile-
 
 # Job -> ordered labels of its test and gate steps (run text matching TEST_RUN_RE). A plain YAML
 # step name ends at ` #`, so some labels below stop mid-parenthesis exactly as GitHub shows them.
+# #9709 (PR 9759) adds `Red cause summary (#9709)` directly after the last test step of the four
+# jobs it covers (its run line calls python3, so it is a test or gate step label).
 TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     "ci.yml": {
         "select": ("Materialise the base selector (#8240)",),
@@ -158,9 +166,10 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
+                                 "Shard partition and wiring unit tests (#6344)",
                                  "Fetch the corpus replay objects (#7988)",
                                  "Fetch the amendment ledger replay objects (#9303)",
-                                 "Shard partition and wiring unit tests (#6344)"),
+                                 "All scripts/ci unit tests (#9734)"),
         "actionlint": (),
         "msrv": (),
         "check": ("Per-runner cargo target (#7188)",
@@ -171,6 +180,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
                   "Load gate (#6795)",
                   "Run tests (impact-aware)",
+                  "Red cause summary (#9709)",
                   "Cleanup enterprise-fed ephemeral db",
                   "sccache hit-rate summary (#7199)",
                   "sccache stop CI server (#7199)",
@@ -183,10 +193,11 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
-                        "Run lib tests (sal feature)"),
+                        "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
-                               "Run config-precedence under vectorlite (#2256 feature-gated pin)"),
+                               "Run config-precedence under vectorlite (#2256 feature-gated pin)",
+                               "Red cause summary (#9709)"),
         "dockerfile-validate": (),
         "ci-gate": ("Materialise the base gate (#8240)",
                     "Fold job results (bootstrap, PR-tree gate)",
@@ -195,7 +206,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
         "per-module-thresholds": ("PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON"),
+                                  "Generate coverage JSON", "Red cause summary (#9709)"),
     },
     "batman-mode-acceptance.yml": {
         "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
@@ -226,6 +237,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                           ("Prove the shipped binary reports sal-postgres and uses the tier over "
                           "verify-full")),
     },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": ("Run lifetime suite",),
+    },
     "token-budget.yml": {
         "budget": ("per-tool ceiling (1500 tokens cl100k_base)",
                    "full-profile honest range (5K–8K cl100k_base)",
@@ -240,6 +254,18 @@ PAIRS = (
     ("ci.yml", "check", "check-hosted-sqlite", "ci-check-hosted-sqlite"),
     ("coverage.yml", "per-module-thresholds", "coverage", "coverage-per-module"),
 )
+
+# #9732: one hosted matrix leg of a PR job whose other legs stay unpaired. Site key (workflow, job,
+# leg id) -> (warm job, shared-key). The PR job spells the key once for every leg, so the template
+# below resolves per leg to the literal the warm job spells; test_chain_android_cache_9732.py pins
+# the pair (steps, key env, cargo commands) the way WarmCommandList9681 pins PAIRS.
+LEG_PAIRS: dict[tuple[str, str, str], tuple[str, str]] = {
+    ("ci.yml", "mobile-cross-compile", "target=aarch64-linux-android"): (
+        "mobile-android-audit-release", "mobile-aarch64-linux-android-audit-release"),
+}
+LEG_SHARED_KEY_TEMPLATES: dict[tuple[str, str], str] = {
+    ("ci.yml", "mobile-cross-compile"): "mobile-${{ matrix.target }}-audit-release",
+}
 
 # Steps before the cache step that may export to GITHUB_ENV in a PR job of PAIRS (none of them
 # runs on the hosted leg: each is gated on a self-hosted-only matrix field), and the
@@ -290,7 +316,7 @@ RELEASE_ARTEFACT_RE = re.compile(
     r"|docker/build-push-action|\bdocker push\b|\bgh release (?:create|upload)\b|\bcargo publish\b"
     r"|\bnpm publish\b|\btwine upload\b|id-token:\s*write")
 # The keys the chain PR jobs restore; they may appear only in the paired workflows.
-SHARED_KEYS = tuple(pair[3] for pair in PAIRS)
+SHARED_KEYS = (*(pair[3] for pair in PAIRS), *(pair[1] for pair in LEG_PAIRS.values()))
 KEY_HOLDERS = frozenset({"ci.yml", "coverage.yml", WARM})
 # Workflows started by these events run with a base-branch token and may write the base cache.
 PRIVILEGED_EVENTS = frozenset({"pull_request_target", "workflow_run"})
@@ -298,7 +324,7 @@ CACHE_USES_RE = re.compile(r"""^\s*(?:-\s+)?uses:\s*['"]?(Swatinem/rust-cache|ac
 USES_RE = re.compile(r"""^\s*(?:-\s+)?uses:\s*['"]?([^'"\s#]+)""")
 PINNED_USES_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 WARM_FORBIDDEN_RE = re.compile(r"upload-artifact|id-token|\bsecrets\s*[.:\[]")
-# V-7: one generation constant at the four paired cache steps; a bump changes every chain key.
+# V-7: one generation constant at the six paired cache steps; a bump changes every chain key.
 PREFIX_KEY_RE = re.compile(r"^chain-cache-g[1-9][0-9]*$")
 HOSTED_GUARD = "runner.environment == 'github-hosted'"
 CI_GATE_JOB = ("ci.yml", "ci-gate")
@@ -740,6 +766,26 @@ def _effective_key_env(env: dict[str, str], leg: dict[str, object]) -> dict[str,
     return out
 
 
+DEBUG_NAMES = ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")
+
+
+def _debug_pair_problems(warm_key_env: dict[str, str], pr_key_env: dict[str, str], leg: str) -> list[str]:
+    """#8216: the two debuginfo variables read the same in the key env of a warm job and of the
+    hosted PR leg it serves (an absent name counts as a value), and DEV equals TEST on each side
+    that declares both. A pair that declares neither (coverage's TEST) is equal and passes here;
+    the 9593 pin owns the self-hosted declaration rule."""
+    out: list[str] = []
+    for name in DEBUG_NAMES:
+        warm_value, leg_value = warm_key_env.get(name), pr_key_env.get(name)
+        if warm_value != leg_value:
+            out.append(f"{leg}: warm {name} {warm_value!r} differs from the leg's {leg_value!r}")
+    for side, env in (("warm", warm_key_env), ("leg", pr_key_env)):
+        dev, test = (env.get(n) for n in DEBUG_NAMES)
+        if dev is not None and test is not None and dev != test:
+            out.append(f"{leg}: {side} DEV {dev!r} differs from TEST {test!r}")
+    return out
+
+
 def _leg_id(leg: dict[str, object]) -> str:
     """A leg's name: the first key of its matrix entry (`leg`, `target`), or "" without a matrix."""
     if not leg:
@@ -969,6 +1015,9 @@ class RustCacheSaveScope9681(unittest.TestCase):
                 with self.subTest(pair=warm_job_id, part="key-env", leg=_leg_id(leg)):
                     self.assertEqual(_effective_key_env(warm_env, {}),
                                      _effective_key_env(pr_env, leg))
+                    self.assertEqual(
+                        _debug_pair_problems(_effective_key_env(warm_env, {}),
+                                             _effective_key_env(pr_env, leg), _leg_id(leg)), [])
                     other = sorted(k for k in warm_env if not k.startswith(KEY_ENV_PREFIXES))
                     self.assertEqual([k for k in other if k not in pr_env], [])
                     self.assertEqual(
@@ -990,6 +1039,32 @@ class RustCacheSaveScope9681(unittest.TestCase):
                     self.assertEqual(warm_step.run(), pr_step.run(), label)
                     before_pr = pr_steps.index(pr_step) < pr_cache
                     self.assertEqual(warm_steps.index(warm_step) < warm_cache, before_pr, label)
+            # #9770: the whole rust-cache step, each mirrored cargo step and the job-level keys.
+            for leg in legs:
+                with self.subTest(pair=warm_job_id, part="pair-mirror", leg=_leg_id(leg)):
+                    self.assertEqual(
+                        pair_mirror_problems(pr_wf, pr_job_id, warm, warm_job_id, leg), [])
+
+    def test_debug_pair_problems_names_each_broken_shape(self) -> None:
+        good = {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+        lto = {"CARGO_PROFILE_DEV_DEBUG": "line-tables-only", "CARGO_PROFILE_TEST_DEBUG": "line-tables-only"}
+        dev_only = {"CARGO_PROFILE_DEV_DEBUG": "0"}
+        cases = (
+            (good, good, []),
+            (dev_only, dev_only, []),
+            ({}, {}, []),
+            (good, lto,
+             ["x: warm CARGO_PROFILE_DEV_DEBUG '0' differs from the leg's 'line-tables-only'",
+              "x: warm CARGO_PROFILE_TEST_DEBUG '0' differs from the leg's 'line-tables-only'"]),
+            (dev_only, good, ["x: warm CARGO_PROFILE_TEST_DEBUG None differs from the leg's '0'"]),
+            (good, dev_only, ["x: warm CARGO_PROFILE_TEST_DEBUG '0' differs from the leg's None"]),
+            ({"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "1"}, good,
+             ["x: warm CARGO_PROFILE_TEST_DEBUG '1' differs from the leg's '0'",
+              "x: warm DEV '0' differs from TEST '1'"]),
+        )
+        for warm_env, leg_env, expected in cases:
+            with self.subTest(warm=warm_env, leg=leg_env):
+                self.assertEqual(_debug_pair_problems(warm_env, leg_env, "x"), expected)
 
     def test_taint_boundary_knows_the_split_cache_actions(self) -> None:
         sys.path.insert(0, str(REPO / "scripts" / "ci"))
@@ -1200,7 +1275,7 @@ class ChainCacheSoleWriter9681(unittest.TestCase):
                     with self.subTest(file=path.name, line=n, literal=literal):
                         self.assertNotIn(literal, line,
                                          f"{path.relative_to(REPO)}:{n}: {line.strip()} - the chain "
-                                         f"cache key {literal!r} is used outside the four paired "
+                                         f"cache key {literal!r} is used outside the six paired "
                                          f"rust-cache steps (V-4)")
         for name in _all_workflow_names():
             # wf.jobs() walk kept (#9745 r1 L3): this visits EVERY workflow file, and a called
@@ -1212,10 +1287,17 @@ class ChainCacheSoleWriter9681(unittest.TestCase):
                         continue
                     inputs = step.mapping("with")
                     owner = any((name, job_id) in ((p[0], p[1]), (WARM, p[2])) for p in PAIRS)
+                    owner = owner or any((name, job_id) in ((k[0], k[1]), (WARM, v[0]))
+                                         for k, v in LEG_PAIRS.items())
                     with self.subTest(workflow=name, job=job_id):
                         for key in ("shared-key", "prefix-key"):
                             value = inputs.get(key, "")
                             where = f"{name}:{_job_line(name, job_id, f'{key}:')} (job {job_id})"
+                            # #9732: the one dynamic shared-key, a hand-table exact match; it
+                            # resolves per matrix leg to the literal of a LEG_PAIRS warm job.
+                            if key == "shared-key" and value == LEG_SHARED_KEY_TEMPLATES.get(
+                                    (name, job_id)):
+                                continue
                             self.assertNotIn("${{", value, f"{where}: dynamic rust-cache {key} "
                                                            f"{value!r} could build a chain key "
                                                            f"(V-4)")
@@ -1247,18 +1329,20 @@ class ChainCacheSoleWriter9681(unittest.TestCase):
                                   f"{WARM}:{n}: {line.strip()} - upload-artifact, id-token or a "
                                   f"secrets reference in the chain cache writer (V-6)")
 
-    def test_v7_one_prefix_key_generation_at_the_four_paired_steps(self) -> None:
+    def test_v7_one_prefix_key_generation_at_the_six_paired_steps(self) -> None:
         sites = {}
-        for pr_name, pr_job_id, warm_job_id, _ in PAIRS:
+        pairs = [(a, b, c) for a, b, c, _ in PAIRS]
+        pairs += [(k[0], k[1], v[0]) for k, v in LEG_PAIRS.items()]
+        for pr_name, pr_job_id, warm_job_id in pairs:
             for name, job_id in ((pr_name, pr_job_id), (WARM, warm_job_id)):
                 _, inputs = _cache_step_inputs(name, job_id)
                 sites[f"{name}:{job_id}"] = inputs.get("prefix-key")
-        self.assertEqual(len(sites), 4)
+        self.assertEqual(len(sites), 6)
         values = set(sites.values())
-        self.assertEqual(len(values), 1, f"prefix-key differs across the four paired cache steps: "
+        self.assertEqual(len(values), 1, f"prefix-key differs across the six paired cache steps: "
                                          f"{sites} (V-7)")
         (value,) = values
-        self.assertIsNotNone(value, f"no prefix-key at the four paired cache steps: {sites} (V-7)")
+        self.assertIsNotNone(value, f"no prefix-key at the six paired cache steps: {sites} (V-7)")
         self.assertRegex(value, PREFIX_KEY_RE,
                          f"prefix-key {value!r} is not a chain-cache-g<N> generation (V-7)")
 
@@ -1380,6 +1464,8 @@ HOSTED_PR_CONTEXT: dict[str, object] = {
     "needs.classify.outputs.cargo_skip": "false",
     "runner.environment": "github-hosted",
     "runner.os": "Linux",
+    # #9821 (I5): the hosted leg is never skipped (the skip condition needs a self-hosted runner).
+    "env.LEG_SKIP": "false",
     "github.event_name": "pull_request",
     "github.repository": REPO_SLUG,
     "github.event.pull_request.head.repo.full_name": REPO_SLUG,
@@ -1950,6 +2036,8 @@ NON_WRITER_ACTIONS: dict[str, str] = {
     "docker://rhysd/actionlint:1.7.1": "a container step running actionlint",
     "./.github/actions/prune-runner-tmp": "local composite action; it uses no action and no cache "
                                           "(read by test_local_actions_hold_no_cache_writer)",
+    "./.github/actions/docs-only-gate": "local composite action (#9683); it uses no action and no cache "
+                                        "(read by test_local_actions_hold_no_cache_writer)",
 }
 # Named exceptions: a cache writer that a pull_request run can reach today, with its tracker.
 PR_CACHE_WRITER_EXCEPTIONS: dict[tuple[str, str, str], str] = {
@@ -2182,7 +2270,8 @@ class UnpairedSite:
 
 
 # decision (b29, FIX-NOTICE-9681-r2): this table over a third warm pair for the android leg,
-# because the leg is off the long pole and #9732 owns its warm cache.
+# because the leg is off the long pole. #9732 then paired it as LEG_PAIRS (a leg-level pair:
+# the job's other leg, iOS, stays named here).
 V12_COLD = ("vote V-12 accepted cost (#9681): no warm job, saves on push only; whether warm "
             "entries survive eviction is #9721")
 V12_ISSUES = (9681, 9721)
@@ -2190,14 +2279,6 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("ci.yml", "lint", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("ci.yml", "postgres-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("ci.yml", "mobile-cross-compile", "target=aarch64-apple-ios"): UnpairedSite(V12_ISSUES, V12_COLD),
-    ("ci.yml", "mobile-cross-compile", "target=aarch64-linux-android"): UnpairedSite(
-        (9721, 9732),
-        "the `once` leg runs the cargo-audit install and the release smoke that #9680 moved off "
-        "`check`, under its own key `mobile-<target>-audit-release`; no chain push warms it (#9732)",
-        ("cargo build --release",
-         ("cargo check --target aarch64-linux-android --no-default-features --features "
-         "sqlite-bundled --lib"),
-         "cargo install cargo-audit --locked --force --version 0.22.2")),
     ("ci.yml", "sal-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("ci.yml", "vectorlite-feature", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("batman-mode-acceptance.yml", "rust-integration", ""): UnpairedSite(V12_ISSUES, V12_COLD),
@@ -2206,11 +2287,21 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("mobile-runtime.yml", "ios-simulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "android-emulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("release-shape.yml", "release-shape", ""): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=macos-fed"): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=ubuntu-latest"): UnpairedSite(V12_ISSUES, V12_COLD),
     ("token-budget.yml", "budget", ""): UnpairedSite(V12_ISSUES, V12_COLD),
 }
 
 RUNS_ON_MATRIX_RE = re.compile(
     r"^\$\{\{\s*(?:fromJSON\(\s*matrix\.([A-Za-z_][\w-]*)\s*\)|matrix\.([A-Za-z_][\w-]*))\s*\}\}$")
+# #9821 (I5): the one flip condition `runs-on` may carry, written out by hand (the same text as
+# LEG_SKIP in ci.yml); a changed or looser condition is an unrecognised runs-on form.
+DRAFT_FLIP_CONDITION = (
+    "github.event_name == 'pull_request' && github.event.pull_request.draft == true "
+    "&& contains(matrix.runner, 'self-hosted') "
+    "&& !contains(github.event.pull_request.labels.*.name, 'ci-fix')")
+RUNS_ON_DRAFT_FLIP_RE = re.compile(
+    r"""^\$\{\{\s*fromJSON\((.+) && '\["ubuntu-latest"\]' \|\| matrix\.(runner)\)\s*\}\}$""")
 MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
 SELF_HOSTED = "self-hosted"
 SiteKey = tuple[str, str, str]
@@ -2229,9 +2320,19 @@ def _runs_on(job: Job, leg: dict[str, object]) -> str:
     if EXPRESSION_OPEN not in raw:
         return raw
     match = RUNS_ON_MATRIX_RE.match(raw.strip())
+    is_flip = False
+    if not match:
+        # #9821 (I5): a draft PR flips a SELF-HOSTED leg to a hosted runner. The flip is
+        # accepted only when its condition is exactly DRAFT_FLIP_CONDITION (which names
+        # `contains(matrix.runner, 'self-hosted')`), so a hosted leg never changes; the leg's
+        # own runner is the else branch.
+        flip = RUNS_ON_DRAFT_FLIP_RE.match(raw.strip())
+        if flip and flip.group(1) == DRAFT_FLIP_CONDITION:
+            match = flip
+            is_flip = True
     if not match:
         raise AssertionError(f"{job.job_id}: unrecognised runs-on form: {raw!r}")
-    field_name = match.group(1) or match.group(2)
+    field_name = match.group(2) if is_flip else match.group(1) or match.group(2)
     if field_name not in leg:
         raise AssertionError(f"{job.job_id}: runs-on reads matrix.{field_name}, which leg "
                              f"{_leg_id(leg)!r} does not set")
@@ -2398,7 +2499,10 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             wf, job, leg = sites[key]
             return _cold_commands(wf, job, leg)
 
-        self.assertEqual(_unpaired_site_problems(frozenset(sites), paired,
+        # #9732: a leg pair is a paired site of its own; the iOS leg of the same job stays named.
+        self.assertEqual(sorted(set(LEG_PAIRS) - set(sites)), [], "LEG_PAIRS names no site")
+        unpaired_candidates = frozenset(sites) - frozenset(LEG_PAIRS)
+        self.assertEqual(_unpaired_site_problems(unpaired_candidates, paired,
                                                  UNPAIRED_RUST_CACHE_SITES, commands_of), [])
 
     def test_unpaired_row_rule_table(self) -> None:
@@ -2458,11 +2562,14 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             return Job("j", [f"    runs-on: {runs_on}"])
 
         leg = {"os": "ubuntu-latest", "runner": '["self-hosted","linux-fed"]'}
+        flip_text = "${{ fromJSON(%s && '[\"ubuntu-latest\"]' || matrix.runner) }}"
+        draft_flip_form = flip_text % DRAFT_FLIP_CONDITION
         cases = {
             "ubuntu-latest": "ubuntu-latest",
             "[self-hosted, linux-fed]": "[self-hosted, linux-fed]",
             "${{ matrix.os }}": "ubuntu-latest",
             "${{ fromJSON(matrix.runner) }}": '["self-hosted","linux-fed"]',
+            draft_flip_form: '["self-hosted","linux-fed"]',
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -2472,6 +2579,18 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             "${{ matrix.missing }}": "j: runs-on reads matrix.missing, which leg "
                                      "'os=ubuntu-latest' does not set",
         }
+        # A flip whose condition is not exactly the pinned one is refused: a dropped
+        # self-hosted test, a dropped ci-fix exemption, an `||` tail, or a changed event.
+        for changed in (
+            DRAFT_FLIP_CONDITION.replace(" && contains(matrix.runner, 'self-hosted')", ""),
+            DRAFT_FLIP_CONDITION.replace(
+                " && !contains(github.event.pull_request.labels.*.name, 'ci-fix')", ""),
+            DRAFT_FLIP_CONDITION + " || true",
+            DRAFT_FLIP_CONDITION.replace("'pull_request'", "'push'"),
+            "contains(matrix.runner, 'self-hosted')",
+        ):
+            failures[flip_text % changed] = (
+                "j: unrecognised runs-on form: " + repr(flip_text % changed))
         for raw, reason in failures.items():
             with self.subTest(raw=raw), self.assertRaises(AssertionError) as caught:
                 _runs_on(job(raw), leg)
@@ -3403,6 +3522,1013 @@ class LinearCost9771R1(unittest.TestCase):
         self.assertEqual(str(caught.exception),
                          _unread("j: strategy.matrix", R_DUPLICATE, "axis0: y"))
         self.assertLess(elapsed, LINEAR_COST_CEILING_SECONDS)
+
+
+# ---------------------------------------------------------------------------------------------
+# #9770: whole-step and job-level mirror comparison of every PAIRS row.
+# For every PAIRS row the whole rust-cache step and each mirrored cargo step on both sides are
+# compared against a HAND-WRITTEN table with a closed allowed-difference list. Every step key and
+# every job-level key is compared; a key the table does not allow to differ must be equal on both
+# sides, and a key outside the known sets fails naming workflow, job, step and key. The expected
+# column below is written by hand from the workflow files and never derived from their text.
+# ---------------------------------------------------------------------------------------------
+class _Any:
+    """Marks a value the hand table lets differ without pinning it."""
+
+    def __repr__(self) -> str:
+        return "ANY"
+
+
+ANY = _Any()
+Expected = object  # a str, None (the key is absent) or ANY
+KNOWN_STEP_KEYS = ("id", "name", "if", "uses", "with", "env", "run", "shell", "working-directory",
+                   "continue-on-error", "timeout-minutes")
+KNOWN_JOB_KEYS = ("name", "needs", "if", "permissions", "runs-on", "timeout-minutes", "strategy",
+                  "defaults", "container", "services", "concurrency", "outputs", "environment",
+                  "continue-on-error")
+JOB_KEYS_COMPARED_ELSEWHERE = ("steps", "env")
+ONE_SIDED_PR = "pr"
+ONE_SIDED_WARM = "warm"
+
+
+@dataclass(frozen=True)
+class Row:
+    """One mirrored step: its identity on the PR side and on the warm side, and the keys that may
+    differ as (PR value, warm value); a value of None means the key is absent."""
+
+    pr_id: str
+    warm_id: str
+    allowed: dict[str, tuple[object, object]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PairTable:
+    rows: tuple[Row, ...]
+    pr_only: tuple[str, ...]
+    job_allowed: dict[str, tuple[object, object]]
+    env_one_sided: dict[str, str]
+
+    def row_for(self, pr_id: str) -> Row:
+        for row in self.rows:
+            if row.pr_id == pr_id:
+                return row
+        raise KeyError(pr_id)
+
+
+# #9821 (I5): every PR-side work step also carries the LEG_SKIP guard; the rows are written out.
+CI_IF_RUNS = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
+                "'github-hosted' && env.LEG_SKIP != 'true'")
+CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
+                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'")
+WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
+WARM_CACHE_ID = "rust-cache"
+WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
+CI_CARGO_ENV = "\n".join((
+    'AI_MEMORY_NO_CONFIG: "1"',
+    "TIER: sqlite",
+    "CI_NODE: ubuntu-latest",
+    "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}",
+    "DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}",
+    "TEST_IMPACT_REASON: ${{ needs.classify.outputs.test_impact_reason }}",
+    "TEST_IMPACT_COUNT: ${{ needs.classify.outputs.test_impact_count }}",
+    "TEST_IMPACT_TOTAL: ${{ needs.classify.outputs.test_impact_total }}",
+    "JOB_TIMEOUT_MIN: 95",
+    "CI_PG_ISOLATE_OFF: ${{ vars.CI_PG_ISOLATE_OFF }}",
+    "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
+    "&& '2' || '0' }}",
+    "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+))
+CI_RUST_CACHE_ALLOWED = {"if": (CI_IF_HOSTED, None), "id": (None, WARM_CACHE_ID),
+                         "name": (None, WARM_CACHE_NAME)}
+COV_RUST_CACHE_ALLOWED = {"id": (None, WARM_CACHE_ID), "name": (None, WARM_CACHE_NAME)}
+
+PAIR_TABLES: dict[tuple[str, str], PairTable] = {
+    ("ci.yml", "check"): PairTable(
+        rows=(
+            Row("actions/checkout", "actions/checkout"),
+            Row("Free disk before tests (hosted image only,",
+                "Free disk before tests (hosted image only,", {"if": (CI_IF_HOSTED, None)}),
+            Row("actions/setup-python", "actions/setup-python", {"if": (CI_IF_HOSTED, None)}),
+            Row("actions/setup-node", "actions/setup-node", {"if": (CI_IF_HOSTED, None)}),
+            Row("Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+                "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+                {"if": (CI_IF_RUNS, None)}),
+            Row(RUST_CACHE, RUST_CACHE, CI_RUST_CACHE_ALLOWED),
+            Row("Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
+                "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
+                {"if": (CI_IF_LOW_MEM, None)}),
+            Row("Run tests (impact-aware)", "Build the test targets (no run)", {
+                "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
+                "if": (CI_IF_RUNS, WARM_IF_CACHE_MISS), "env": (CI_CARGO_ENV, None)}),
+        ),
+        pr_only=(
+            "Record job start (#6795)",
+            "Fork-PR refusal (self-hosted legs never run fork code)",
+            "Draft skip (#9821)",
+            "Prune stale runner TMPDIR (#8634)",
+            "cargo_skip short-circuit",
+            "Per-runner cargo target (#7188)",
+            "sccache build cache (#7199)",
+            "Ensure python3 + node present (self-hosted;",
+            "Assert rustup is provisioned (self-hosted; fail-closed",
+            "Prebuild t0 orchestrator (macOS e1 anti-flake,",
+            "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
+            "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
+            "Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)",
+            "Load gate (#6795)",
+            "Upload test results (durable audit history)",
+            "Upload shard logs (#6344)",
+            "Upload isolated-lane per-binary logs (#6383)",
+            "Red cause summary (#9709)",
+            "Trim target/debug before the cache save (hosted)",
+            "Cleanup enterprise-fed ephemeral db",
+            "sccache hit-rate summary (#7199)",
+            "sccache stop CI server (#7199)",
+            "Prune stale runner artifacts (#7188)",
+            "Sweep target/debug to the size cap (self-hosted)",
+            "Sweep per-runner cargo target to the size cap (self-hosted,",
+        ),
+        job_allowed={
+            "name": (ANY, ANY), "needs": ("classify", None), "strategy": (ANY, None),
+            "runs-on": ('["ubuntu-latest"]', "ubuntu-latest"),
+        },
+        env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR,
+                       "LEG_SKIP": ONE_SIDED_PR},
+    ),
+    ("coverage.yml", "per-module-thresholds"): PairTable(
+        rows=(
+            Row("actions/checkout", "actions/checkout"),
+            Row("Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
+                "Free disk + add swap (#1148 belt-and-suspenders, aggressive)"),
+            Row("Install Rust 1.99.1", "Install Rust 1.99.1"),
+            Row("Install mold linker (#1148, pinned+bounded",
+                "Install mold linker (#1148, pinned+bounded"),
+            Row(RUST_CACHE, RUST_CACHE, COV_RUST_CACHE_ALLOWED),
+            Row("Restore HuggingFace models (#2019)", "Restore HuggingFace models (#2019)"),
+            Row("Pre-stage HF models with retry (#2019)", "Pre-stage HF models with retry (#2019)"),
+            Row("Verify staged HF cache is hf-hub-resolvable (#2019)",
+                "Verify staged HF cache is hf-hub-resolvable (#2019)"),
+            Row("Save HuggingFace models (#2019, push only)",
+                "Save HuggingFace models (#2019, push only)"),
+            Row("Install cargo-llvm-cov", "Install cargo-llvm-cov",
+                {"if": (None, WARM_IF_CACHE_MISS)}),
+            Row("Generate coverage JSON",
+                "Build the instrumented coverage targets (no test runs)", {
+                    "name": (ANY, ANY), "run": (ANY, ANY), "if": (None, WARM_IF_CACHE_MISS),
+                    "env": (None, None), "id": ("sweep", None)}),
+        ),
+        pr_only=(
+            "Install jq + postgresql-client (bounded+retry",
+            "Start TLS PostgreSQL + AGE (#3705)",
+            "Install pgvector + provision AGE/vector extensions",
+            "PostgreSQL package repair + preflight (#9235)",
+            "Record the coverage sweep start (#9263)",
+            "Record the coverage sweep end (#9263)",
+            "Name the coverage sweep end (#9263)",
+            "Red cause summary (#9709)",
+            "Enforce per-module thresholds",
+            "Render coverage comment body (#1993)",
+            "Post coverage to PR (sticky) (#1993)",
+            "Upload coverage JSON",
+        ),
+        job_allowed={
+            "name": (ANY, ANY), "needs": ("classify", None),
+            "if": ("needs.classify.outputs.cargo_skip != 'true'", None),
+            "permissions": ("contents: read\npull-requests: write", None),
+        },
+        env_one_sided={},
+    ),
+}
+
+
+def _step_ident(step: Step) -> str:
+    """The identity a hand-table row names: the action for a rust-cache step, else the step label."""
+    return RUST_CACHE if step.uses_name() == RUST_CACHE else step.label()
+
+
+def _relative(lines: list[str], indent: int) -> str:
+    """The non-comment lines of a block with `indent` columns taken off, joined by newlines."""
+    out = []
+    for line in lines:
+        if _is_comment_or_blank(line):
+            continue
+        out.append(line.rstrip()[indent:] if _indent(line) >= indent else line.strip())
+    return "\n".join(out)
+
+
+def _step_value(step: Step, key: str, leg: dict[str, object]) -> str | None:
+    """One step key as text (a matrix reference of `leg` expanded), or None when absent."""
+    if key == "run":
+        value: str | None = step.run() if "run" in step.blocks else None
+    elif step.keys.get(key) is not None:
+        value = step.keys[key]
+        more = _relative(step.blocks.get(key, []), KEY_INDENT + 2)
+        if more:
+            value += "\n" + more
+    elif key in step.blocks:
+        value = _relative(step.blocks[key], KEY_INDENT + 2) or None
+    else:
+        return None
+    return None if value is None else _expand_matrix(value, leg)
+
+
+def _job_value(job: Job, key: str, leg: dict[str, object]) -> str | None:
+    value = _relative(job.block(key), 6)
+    return _expand_matrix(value, leg) if value else None
+
+
+def _job_keys(job: Job) -> list[str]:
+    keys = [line.strip().partition(":")[0] for line in job.lines
+            if _indent(line) == 4 and not _is_comment_or_blank(line)
+            and not line.lstrip().startswith("- ")]
+    return list(dict.fromkeys(keys))
+
+
+def _side_steps(wf: Workflow, job_id: str, known: set[str], problems: list[str]) -> dict[str, Step]:
+    """The steps of one job by identity; a duplicate or an unmapped step is a problem."""
+    found: dict[str, list[Step]] = {}
+    for step in wf.jobs()[job_id].steps():
+        found.setdefault(_step_ident(step), []).append(step)
+    out: dict[str, Step] = {}
+    for ident, steps in found.items():
+        if len(steps) > 1:
+            problems.append(f"{wf.name}:{job_id}: step {ident!r} appears {len(steps)} times")
+        if ident not in known:
+            problems.append(f"{wf.name}:{job_id} step {ident!r}: no row in the mirror table")
+        out[ident] = steps[0]
+    return out
+
+
+def _table_problem(where: str, key_text: str, key: str, actual: object, expected: object) -> str:
+    return f"{where}: {key_text} {key!r} is {actual!r}, the hand table says {expected!r}"
+
+
+def _compare_key(key: str, pr_value: str | None, warm_value: str | None,
+                 allowed: dict[str, tuple[object, object]], pr_where: str, warm_where: str,
+                 key_text: str, differs: str, problems: list[str]) -> None:
+    """One key: pinned to the hand table when it may differ, equal on both sides when not."""
+    if key in allowed:
+        for actual, expected, where in ((pr_value, allowed[key][0], pr_where),
+                                        (warm_value, allowed[key][1], warm_where)):
+            if expected is not ANY and actual != expected:
+                problems.append(_table_problem(where, key_text, key, actual, expected))
+    elif pr_value != warm_value:
+        problems.append(differs.format(key=key, pv=pr_value, wv=warm_value))
+
+
+def _step_problems(pr_wf: Workflow, pr_job_id: str, warm_wf: Workflow, warm_job_id: str,
+                   table: PairTable, leg: dict[str, object]) -> list[str]:
+    problems: list[str] = []
+    pr_steps = _side_steps(pr_wf, pr_job_id,
+                           {row.pr_id for row in table.rows} | set(table.pr_only), problems)
+    warm_steps = _side_steps(warm_wf, warm_job_id, {row.warm_id for row in table.rows}, problems)
+    for row in table.rows:
+        for wf_name, job_id, steps, ident in ((pr_wf.name, pr_job_id, pr_steps, row.pr_id),
+                                              (warm_wf.name, warm_job_id, warm_steps, row.warm_id)):
+            if ident not in steps:
+                problems.append(f"{wf_name}:{job_id}: no step {ident!r} "
+                                "(the mirror table needs it)")
+        if row.pr_id not in pr_steps or row.warm_id not in warm_steps:
+            continue
+        pr_step, warm_step = pr_steps[row.pr_id], warm_steps[row.warm_id]
+        for wf_name, job_id, step, ident in ((pr_wf.name, pr_job_id, pr_step, row.pr_id),
+                                             (warm_wf.name, warm_job_id, warm_step, row.warm_id)):
+            for key in dict.fromkeys([*step.blocks, *step.keys]):
+                if key not in KNOWN_STEP_KEYS:
+                    problems.append(f"{wf_name}:{job_id} step {ident!r}: step key {key!r} is not "
+                                    "a known step key")
+        differs = (f"{pr_wf.name}:{pr_job_id} step {row.pr_id!r} vs {warm_wf.name}:{warm_job_id} "
+                   f"step {row.warm_id!r}: key {{key!r}} differs: {pr_wf.name} has {{pv!r}}, "
+                   f"{warm_wf.name} has {{wv!r}}")
+        for key in KNOWN_STEP_KEYS:
+            _compare_key(key, _step_value(pr_step, key, leg), _step_value(warm_step, key, {}),
+                         row.allowed, f"{pr_wf.name}:{pr_job_id} step {row.pr_id!r}",
+                         f"{warm_wf.name}:{warm_job_id} step {row.warm_id!r}", "key", differs,
+                         problems)
+    return problems
+
+
+def _job_problems(pr_wf: Workflow, pr_job_id: str, warm_wf: Workflow, warm_job_id: str,
+                  table: PairTable, leg: dict[str, object]) -> list[str]:
+    problems: list[str] = []
+    pr_job, warm_job = pr_wf.jobs()[pr_job_id], warm_wf.jobs()[warm_job_id]
+    for wf_name, job in ((pr_wf.name, pr_job), (warm_wf.name, warm_job)):
+        for key in _job_keys(job):
+            if key not in (*KNOWN_JOB_KEYS, *JOB_KEYS_COMPARED_ELSEWHERE):
+                problems.append(f"{wf_name}:{job.job_id}: job key {key!r} is not a known job key")
+    differs = (f"{pr_wf.name}:{pr_job_id} vs {warm_wf.name}:{warm_job_id}: job key {{key!r}} "
+               f"differs: {pr_wf.name} has {{pv!r}}, {warm_wf.name} has {{wv!r}}")
+    for key in KNOWN_JOB_KEYS:
+        values: list[str | None] = []
+        for wf_name, job_id, job, side_leg in ((pr_wf.name, pr_job_id, pr_job, leg),
+                                               (warm_wf.name, warm_job_id, warm_job, {})):
+            try:
+                values.append(_runs_on(job, side_leg) if key == "runs-on"
+                              else _job_value(job, key, side_leg))
+            except AssertionError as exc:
+                problems.append(f"{wf_name}:{job_id}: {key} cannot be read: {exc}")
+        if len(values) == 2:  # a side that could not be read is reported, never compared
+            _compare_key(key, values[0], values[1], table.job_allowed,
+                         f"{pr_wf.name}:{pr_job_id}", f"{warm_wf.name}:{warm_job_id}", "job key",
+                         differs, problems)
+    return problems
+
+
+def _effective_env(wf: Workflow, job_id: str, dropped: set[str]) -> dict[str, str]:
+    env = {**wf.env(), **wf.jobs()[job_id].env()}
+    return {name: raw for name, raw in env.items() if name not in dropped}
+
+
+def _env_problems(pr_wf: Workflow, pr_job_id: str, warm_wf: Workflow, warm_job_id: str,
+                  table: PairTable, leg: dict[str, object]) -> list[str]:
+    problems: list[str] = []
+    pr_env = _effective_env(pr_wf, pr_job_id,
+                            {n for n, side in table.env_one_sided.items() if side == ONE_SIDED_PR})
+    warm_env = _effective_env(warm_wf, warm_job_id,
+                              {n for n, side in table.env_one_sided.items()
+                               if side == ONE_SIDED_WARM})
+    for name in dict.fromkeys([*pr_env, *warm_env]):
+        values: list[str | None] = []
+        for wf_name, job_id, env, side_leg in ((pr_wf.name, pr_job_id, pr_env, leg),
+                                               (warm_wf.name, warm_job_id, warm_env, {})):
+            try:
+                values.append(_effective_env_value(name, env[name], side_leg)
+                              if name in env else None)
+            except AssertionError as exc:
+                problems.append(f"{wf_name}:{job_id}: env {name!r} cannot be evaluated: {exc}")
+        if len(values) == 2 and values[0] != values[1]:  # a failed side is never compared
+            problems.append(f"{pr_wf.name}:{pr_job_id} vs {warm_wf.name}:{warm_job_id}: env "
+                            f"{name!r} differs: {pr_wf.name} has {values[0]!r}, "
+                            f"{warm_wf.name} has {values[1]!r}")
+    return problems
+
+
+def pair_mirror_problems(pr_wf: Workflow, pr_job_id: str, warm_wf: Workflow, warm_job_id: str,
+                         leg: dict[str, object]) -> list[str]:
+    """Every difference between a PR job and its warm job that the hand table does not allow."""
+    table = PAIR_TABLES[(pr_wf.name, pr_job_id)]
+    problems = _step_problems(pr_wf, pr_job_id, warm_wf, warm_job_id, table, leg)
+    problems.extend(_job_problems(pr_wf, pr_job_id, warm_wf, warm_job_id, table, leg))
+    problems.extend(_env_problems(pr_wf, pr_job_id, warm_wf, warm_job_id, table, leg))
+    pr_defaults = _relative(pr_wf.top("defaults"), 2) or None
+    warm_defaults = _relative(warm_wf.top("defaults"), 2) or None
+    if pr_defaults != warm_defaults:
+        problems.append(f"{pr_wf.name} vs {warm_wf.name}: workflow key 'defaults' differs: "
+                        f"{pr_wf.name} has {pr_defaults!r}, {warm_wf.name} has {warm_defaults!r}")
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------
+# #9770: whole-step and job-level mirror comparison of every PAIRS row (fixtures).
+# Each fixture feeds `pair_mirror_problems` a mutated copy of the real workflow text and asserts
+# the exact refusal. The hand tables (`PAIR_TABLES`) are written by hand in the module above.
+# ---------------------------------------------------------------------------------------------
+FIXTURE_ENV_NAME = "FOO"
+FIXTURE_ENV_VALUE = "bar"
+FIXTURE_ENV_BLOCK = f"{FIXTURE_ENV_NAME}: {FIXTURE_ENV_VALUE}"
+FIXTURE_EXTRA_STEP = "Extra step 9770"
+# Hand-written per pair: (PR cargo step, warm cargo step, a mirrored disk step, a mirrored run step).
+PAIR_STEP_NAMES_9770 = {
+    "ci.yml": ("Run tests (impact-aware)", "Build the test targets (no run)",
+               "Free disk before tests (hosted image only,",
+               "Install Rust 1.99.1 (matches rust-toolchain.toml pin)"),
+    "coverage.yml": ("Generate coverage JSON", "Build the instrumented coverage targets (no test runs)",
+                     "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
+                     "Install Rust 1.99.1"),
+}
+UNPINNED_ABSENT_STEP_KEYS = ("working-directory", "continue-on-error", "timeout-minutes")
+UNPINNED_ABSENT_JOB_KEYS = ("services", "concurrency", "outputs", "environment", "continue-on-error")
+SIDES_9770 = ("pr", "warm")
+# Hand-written per PR workflow: the "<workflow>:<job>" label of its PR side and of its warm side.
+SIDE_LABELS_9770 = {
+    "ci.yml": ("ci.yml:check", "rust-cache-warm.yml:check-hosted-sqlite"),
+    "coverage.yml": ("coverage.yml:per-module-thresholds", "rust-cache-warm.yml:coverage"),
+}
+# Hand-written: what `_runs_on` says when a runs-on reads `matrix.zz` that the leg does not set.
+# PR side (job id, leg id) and warm side (job id, leg ''), per PR workflow.
+RUNS_ON_TAIL_9770 = {
+    ("ci.yml", "pr"): "check: runs-on reads matrix.zz, which leg 'leg=ubuntu-latest,sqlite' "
+                      "does not set",
+    ("ci.yml", "warm"): "check-hosted-sqlite: runs-on reads matrix.zz, which leg '' does not set",
+    ("coverage.yml", "pr"): "per-module-thresholds: runs-on reads matrix.zz, which leg '' "
+                            "does not set",
+    ("coverage.yml", "warm"): "coverage: runs-on reads matrix.zz, which leg '' does not set",
+}
+UNEVALUABLE_ENV_9770 = "FOO: ${{ weird }}"
+UNEVALUABLE_ENV_TAIL_9770 = ("env 'FOO' cannot be evaluated: FOO: unrecognised expression form "
+                             "in an env value: '${{ weird }}'")
+NODE_MARK_9770 = "@NODE@"
+# Hand-written: the real `env` block of the PR cargo step of ci.yml (CI_NODE is the one line the
+# test changes); the hand table pins it with CI_NODE taken as 'ubuntu-latest'.
+CI_CARGO_ENV_9770 = "\n".join((
+    'AI_MEMORY_NO_CONFIG: "1"',
+    "TIER: sqlite",
+    "CI_NODE: " + NODE_MARK_9770,
+    "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}",
+    "DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}",
+    "TEST_IMPACT_REASON: ${{ needs.classify.outputs.test_impact_reason }}",
+    "TEST_IMPACT_COUNT: ${{ needs.classify.outputs.test_impact_count }}",
+    "TEST_IMPACT_TOTAL: ${{ needs.classify.outputs.test_impact_total }}",
+    "JOB_TIMEOUT_MIN: 95",
+    "CI_PG_ISOLATE_OFF: ${{ vars.CI_PG_ISOLATE_OFF }}",
+    "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
+    "&& '2' || '0' }}",
+    "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+))
+
+
+def _job_range_9770(lines: list[str], job_id: str) -> tuple[int, int]:
+    jobs_at = next(i for i, line in enumerate(lines) if line.startswith("jobs:"))
+    starts = [i for i in range(jobs_at + 1, len(lines)) if lines[i].rstrip() == f"  {job_id}:"]
+    if len(starts) != 1:
+        raise AssertionError(f"fixture: job {job_id!r} found {len(starts)} times")
+    end = len(lines)
+    for i in range(starts[0] + 1, len(lines)):
+        if lines[i].strip() and not lines[i].lstrip().startswith("#") and _indent(lines[i]) <= 2:
+            end = i
+            break
+    return starts[0], end
+
+
+def _step_range_9770(lines: list[str], job_id: str, ident: str) -> tuple[int, int]:
+    start, end = _job_range_9770(lines, job_id)
+    steps_at = next(i for i in range(start, end) if lines[i].rstrip() == "    steps:")
+    bounds = [i for i in range(steps_at + 1, end)
+              if _indent(lines[i]) == STEP_INDENT and lines[i].lstrip().startswith("- ")]
+    found = []
+    for n, first in enumerate(bounds):
+        stop = bounds[n + 1] if n + 1 < len(bounds) else end
+        if _step_ident(_parse_step(lines[first:stop])) == ident:
+            found.append((first, stop))
+    if len(found) != 1:
+        raise AssertionError(f"fixture: step {ident!r} found {len(found)} times in {job_id!r}")
+    return found[0]
+
+
+def _on_step_9770(wf: Workflow, job_id: str, ident: str,
+                  edit: Callable[[list[str]], list[str]]) -> Workflow:
+    lines = list(wf.lines)
+    first, stop = _step_range_9770(lines, job_id, ident)
+    return Workflow(wf.name, lines[:first] + edit(lines[first:stop]) + lines[stop:])
+
+
+def _on_job_9770(wf: Workflow, job_id: str,
+                 edit: Callable[[list[str]], list[str]]) -> Workflow:
+    lines = list(wf.lines)
+    start, end = _job_range_9770(lines, job_id)
+    return Workflow(wf.name, lines[:start] + edit(lines[start:end]) + lines[end:])
+
+
+def _key_lines_9770(indent: int, key: str, value: str | list[str]) -> list[str]:
+    pad = " " * indent
+    if isinstance(value, str):
+        return [f"{pad}{key}: {value}"]
+    return [f"{pad}{key}:", *[f"{pad}  {item}" for item in value]]
+
+
+def _add_step_key_9770(key: str, value: str | list[str]) -> Callable[[list[str]], list[str]]:
+    def edit(seg: list[str]) -> list[str]:
+        step = _parse_step(seg)
+        if key in step.keys or key in step.blocks:
+            raise AssertionError(f"fixture: the step already has {key!r}")
+        return [seg[0], *_key_lines_9770(KEY_INDENT, key, value), *seg[1:]]
+    return edit
+
+
+def _sub_in_lines_9770(old: str, new: str) -> Callable[[list[str]], list[str]]:
+    def edit(seg: list[str]) -> list[str]:
+        hits = [i for i, line in enumerate(seg) if old in line]
+        if len(hits) != 1:
+            raise AssertionError(f"fixture: {old!r} matched {len(hits)} lines")
+        out = list(seg)
+        out[hits[0]] = out[hits[0]].replace(old, new, 1)
+        return out
+    return edit
+
+
+def _append_run_line_9770(seg: list[str]) -> list[str]:
+    at = next((i for i, line in enumerate(seg)
+               if _indent(line) == KEY_INDENT and line.strip().startswith("run:")), None)
+    if at is None or seg[at].strip() != "run: |":
+        raise AssertionError("fixture: the step has no block run")
+    stop = len(seg)
+    for i in range(at + 1, len(seg)):
+        if seg[i].strip() and _indent(seg[i]) <= KEY_INDENT and not seg[i].lstrip().startswith("#"):
+            stop = i
+            break
+    while stop > at + 1 and (not seg[stop - 1].strip() or (
+            seg[stop - 1].lstrip().startswith("#") and _indent(seg[stop - 1]) <= KEY_INDENT)):
+        stop -= 1
+    return [*seg[:stop], " " * (KEY_INDENT + 2) + "echo mutated-9770", *seg[stop:]]
+
+
+def _add_job_key_9770(key: str, value: str | list[str]) -> Callable[[list[str]], list[str]]:
+    def edit(seg: list[str]) -> list[str]:
+        if any(_indent(line) == 4 and line.strip().startswith(key + ":") for line in seg):
+            raise AssertionError(f"fixture: the job already has {key!r}")
+        return [seg[0], *_key_lines_9770(4, key, value), *seg[1:]]
+    return edit
+
+
+def _set_job_line_9770(key: str, value: str) -> Callable[[list[str]], list[str]]:
+    def edit(seg: list[str]) -> list[str]:
+        hits = [i for i, line in enumerate(seg)
+                if _indent(line) == 4 and line.strip().startswith(key + ":")]
+        if len(hits) != 1:
+            raise AssertionError(f"fixture: job key {key!r} found {len(hits)} times")
+        out = list(seg)
+        out[hits[0]] = f"    {key}: {value}"
+        return out
+    return edit
+
+
+def _add_env_9770(header_indent: int) -> Callable[[list[str]], list[str]]:
+    def edit(seg: list[str]) -> list[str]:
+        hits = [i for i, line in enumerate(seg)
+                if _indent(line) == header_indent and line.strip() == "env:"]
+        if len(hits) != 1:
+            raise AssertionError(f"fixture: env block found {len(hits)} times")
+        return [*seg[:hits[0] + 1], " " * (header_indent + 2) + FIXTURE_ENV_BLOCK,
+                *seg[hits[0] + 1:]]
+    return edit
+
+
+def _add_step_9770(job_id: str, wf: Workflow) -> Workflow:
+    lines = list(wf.lines)
+    start, end = _job_range_9770(lines, job_id)
+    last = max(i for i in range(start, end)
+               if lines[i].strip() and not lines[i].lstrip().startswith("#"))
+    new = [f"      - name: {FIXTURE_EXTRA_STEP}", "        run: echo extra"]
+    return Workflow(wf.name, [*lines[:last + 1], *new, *lines[last + 1:]])
+
+
+def _drop_step_9770(wf: Workflow, job_id: str, ident: str) -> Workflow:
+    lines = list(wf.lines)
+    first, stop = _step_range_9770(lines, job_id, ident)
+    return Workflow(wf.name, lines[:first] + lines[stop:])
+
+
+def _duplicate_step_9770(wf: Workflow, job_id: str, ident: str) -> Workflow:
+    lines = list(wf.lines)
+    first, stop = _step_range_9770(lines, job_id, ident)
+    return Workflow(wf.name, lines[:stop] + lines[first:stop] + lines[stop:])
+
+
+def _triplicate_step_9770(wf: Workflow, job_id: str, ident: str) -> Workflow:
+    lines = list(wf.lines)
+    first, stop = _step_range_9770(lines, job_id, ident)
+    return Workflow(wf.name, lines[:stop] + lines[first:stop] * 2 + lines[stop:])
+
+
+def _pair_problems_9770(pair: tuple[str, str, str, str], pr_wf: Workflow | None = None,
+                        warm_wf: Workflow | None = None) -> list[str]:
+    pr_name, pr_job_id, warm_job_id, _ = pair
+    legs = _hosted_legs(Workflow.load(pr_name).jobs()[pr_job_id])
+    pr_wf = pr_wf or Workflow.load(pr_name)
+    warm_wf = warm_wf or Workflow.load(WARM)
+    out: list[str] = []
+    for leg in legs:
+        out.extend(pair_mirror_problems(pr_wf, pr_job_id, warm_wf, warm_job_id, leg))
+    return out
+
+
+def _mutated_9770(pair: tuple[str, str, str, str], side: str,
+                  edit: Callable[[Workflow, str], Workflow]) -> list[str]:
+    """The problems after `edit(workflow, job_id)` rewrote the PR or the warm side of `pair`."""
+    pr_name, pr_job_id, warm_job_id, _ = pair
+    if side == "pr":
+        return _pair_problems_9770(pair, pr_wf=edit(Workflow.load(pr_name), pr_job_id))
+    return _pair_problems_9770(pair, warm_wf=edit(Workflow.load(WARM), warm_job_id))
+
+
+def _differs_9770(pair: tuple[str, str, str, str], pr_id: str, warm_id: str, key: str,
+                  pr_value: object, warm_value: object) -> str:
+    return (f"{pair[0]}:{pair[1]} step {pr_id!r} vs {WARM}:{pair[2]} step {warm_id!r}: "
+            f"key {key!r} differs: {pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}")
+
+
+def _table_9770(pair: tuple[str, str, str, str], side: str, ident: str, key: str,
+                actual: object, expected: object) -> str:
+    wf, job = (pair[0], pair[1]) if side == "pr" else (WARM, pair[2])
+    return (f"{wf}:{job} step {ident!r}: key {key!r} is {actual!r}, "
+            f"the hand table says {expected!r}")
+
+
+def _side_ids_9770(pair: tuple[str, str, str, str], side: str) -> tuple[str, str]:
+    """(workflow file, job id) of one side of a pair."""
+    return (pair[0], pair[1]) if side == "pr" else (WARM, pair[2])
+
+
+def _cache_edit_9770(side: str, pair: tuple[str, str, str, str],
+                     edit: Callable[[list[str]], list[str]]) -> list[str]:
+    return _mutated_9770(pair, side, lambda wf, job: _on_step_9770(wf, job, RUST_CACHE, edit))
+
+
+def _both_sides_9770(pair: tuple[str, str, str, str], pr_edit: Callable[[Workflow, str], Workflow],
+                     warm_edit: Callable[[Workflow, str], Workflow]) -> list[str]:
+    """The problems after one edit on the PR side and one on the warm side of `pair`."""
+    pr_name, pr_job_id, warm_job_id, _ = pair
+    return _pair_problems_9770(pair, pr_wf=pr_edit(Workflow.load(pr_name), pr_job_id),
+                               warm_wf=warm_edit(Workflow.load(WARM), warm_job_id))
+
+
+def _keep_9770(wf: Workflow, job_id: str) -> Workflow:
+    return wf
+
+
+def _runs_on_unread_9770(wf: Workflow, job_id: str) -> Workflow:
+    return _on_job_9770(wf, job_id, _set_job_line_9770("runs-on", "${{ matrix.zz }}"))
+
+
+def _env_edit_9770(entry: str) -> Callable[[Workflow, str], Workflow]:
+    def edit(wf: Workflow, job_id: str) -> Workflow:
+        return Workflow(wf.name, _top_env_9770(wf.lines, entry))
+    return edit
+
+
+class PairMirrorFixtures9770(unittest.TestCase):
+    """#9770: every PAIRS row compares the whole rust-cache step and each mirrored cargo step."""
+
+    def test_the_real_workflows_have_no_pair_mirror_problem(self) -> None:
+        for pair in PAIRS:
+            with self.subTest(pair=pair[2]):
+                self.assertEqual(_pair_problems_9770(pair), [])
+
+    def test_issue_mutant_step_env_on_the_pr_rust_cache_step(self) -> None:
+        for pair in PAIRS:
+            with self.subTest(pair=pair[2]):
+                problems = _cache_edit_9770("pr", pair,
+                                            _add_step_key_9770("env", [FIXTURE_ENV_BLOCK]))
+                self.assertEqual(problems, [_differs_9770(
+                    pair, RUST_CACHE, RUST_CACHE, "env", FIXTURE_ENV_BLOCK, None)])
+
+    def test_issue_mutant_step_env_on_a_warm_cargo_step(self) -> None:
+        for pair in PAIRS:
+            _, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+            with self.subTest(pair=pair[2]):
+                problems = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+                    wf, job, warm_cargo, _add_step_key_9770("env", [FIXTURE_ENV_BLOCK])))
+                self.assertEqual(problems, [_table_9770(
+                    pair, "warm", warm_cargo, "env", FIXTURE_ENV_BLOCK, None)])
+
+    def test_a_step_env_on_the_pr_cargo_step_is_pinned_too(self) -> None:
+        for pair in PAIRS:
+            pr_cargo = PAIR_STEP_NAMES_9770[pair[0]][0]
+            with self.subTest(pair=pair[2]):
+                if pair[0] == "coverage.yml":
+                    problems = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+                        wf, job, pr_cargo, _add_step_key_9770("env", [FIXTURE_ENV_BLOCK])))
+                    self.assertEqual(problems, [_table_9770(
+                        pair, "pr", pr_cargo, "env", FIXTURE_ENV_BLOCK, None)])
+                else:
+                    problems = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+                        wf, job, pr_cargo, _sub_in_lines_9770("CI_NODE: ${{ matrix.node }}",
+                                                              "CI_NODE: other")))
+                    self.assertEqual(problems, [
+                        f"{pair[0]}:{pair[1]} step {pr_cargo!r}: key 'env' is "
+                        f"{CI_CARGO_ENV_9770.replace(NODE_MARK_9770, 'other')!r}, the hand table "
+                        f"says {CI_CARGO_ENV_9770.replace(NODE_MARK_9770, 'ubuntu-latest')!r}"])
+
+    def test_every_added_step_key_on_either_side_of_the_rust_cache_step(self) -> None:
+        added = (("env", [FIXTURE_ENV_BLOCK], FIXTURE_ENV_BLOCK), ("run", "echo x", "echo x"),
+                 ("shell", "bash", "bash"), ("working-directory", "x", "x"),
+                 ("continue-on-error", "true", "true"), ("timeout-minutes", "5", "5"))
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                for key, value, seen in added:
+                    with self.subTest(pair=pair[2], side=side, key=key):
+                        problems = _cache_edit_9770(side, pair, _add_step_key_9770(key, value))
+                        pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
+                        self.assertEqual(problems, [_differs_9770(
+                            pair, RUST_CACHE, RUST_CACHE, key, pr_value, warm_value)])
+
+    def test_every_unpinned_step_key_added_to_either_cargo_step(self) -> None:
+        added = (*[(key, "x", "x") for key in UNPINNED_ABSENT_STEP_KEYS],
+                 ("uses", "owner/action@v1", "owner/action@v1"),
+                 ("with", ["a: b"], "a: b"), ("id", "x", "x"))
+        for pair in PAIRS:
+            pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+            for side in SIDES_9770:
+                ident = pr_cargo if side == "pr" else warm_cargo
+                for key, value, seen in added:
+                    if key == "id" and pair[0] == "coverage.yml":
+                        continue  # pinned by the hand table (id: sweep, #9263); see the test below
+                    with self.subTest(pair=pair[2], side=side, key=key):
+                        problems = _mutated_9770(pair, side, lambda wf, job: _on_step_9770(
+                            wf, job, ident, _add_step_key_9770(key, value)))
+                        pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
+                        self.assertEqual(problems, [_differs_9770(
+                            pair, pr_cargo, warm_cargo, key, pr_value, warm_value)])
+
+    def test_the_coverage_sweep_id_is_pinned_on_the_pr_cargo_step_9263(self) -> None:
+        """#9263 gave `Generate coverage JSON` the id `sweep` that its end-of-sweep step reads."""
+        pair = PAIRS[1]
+        pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+        renamed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _sub_in_lines_9770("id: sweep", "id: zz")))
+        self.assertEqual(renamed, [_table_9770(pair, "pr", pr_cargo, "id", "zz", "sweep")])
+        warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+            wf, job, warm_cargo, _add_step_key_9770("id", "sweep")))
+        self.assertEqual(warm_added, [_table_9770(pair, "warm", warm_cargo, "id", "sweep", None)])
+
+    def test_a_changed_uses_or_with_on_a_mirrored_step_on_either_side(self) -> None:
+        for pair in PAIRS:
+            real_pr = {s.label() if s.uses_name() != RUST_CACHE else RUST_CACHE: s
+                       for s in Workflow.load(pair[0]).jobs()[pair[1]].steps()}
+            real_with = _relative(real_pr[RUST_CACHE].blocks["with"], KEY_INDENT + 2)
+            real_uses = real_pr["actions/checkout"].keys["uses"]
+            for side in SIDES_9770:
+                with self.subTest(pair=pair[2], side=side, key="uses"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_step_9770(
+                        wf, job, "actions/checkout", _sub_in_lines_9770("@", "@v0-")))
+                    mutated = real_uses.replace("@", "@v0-", 1)
+                    pr_value, warm_value = ((mutated, real_uses) if side == "pr"
+                                            else (real_uses, mutated))
+                    self.assertEqual(problems, [_differs_9770(
+                        pair, "actions/checkout", "actions/checkout", "uses", pr_value, warm_value)])
+                with self.subTest(pair=pair[2], side=side, key="with"):
+                    shared = pair[3]
+                    problems = _cache_edit_9770(side, pair, _sub_in_lines_9770(
+                        f"shared-key: {shared}", f"shared-key: {shared}-x"))
+                    mutated = real_with.replace(f"shared-key: {shared}",
+                                                f"shared-key: {shared}-x", 1)
+                    pr_value, warm_value = ((mutated, real_with) if side == "pr"
+                                            else (real_with, mutated))
+                    self.assertEqual(problems, [_differs_9770(
+                        pair, RUST_CACHE, RUST_CACHE, "with", pr_value, warm_value)])
+
+    def test_a_changed_run_on_a_mirrored_step_on_either_side(self) -> None:
+        for pair in PAIRS:
+            run_step = PAIR_STEP_NAMES_9770[pair[0]][2]  # a mirrored step with a block run
+            real = {s.label(): s for s in Workflow.load(pair[0]).jobs()[pair[1]].steps()}[run_step]
+            for side in SIDES_9770:
+                with self.subTest(pair=pair[2], side=side):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_step_9770(
+                        wf, job, run_step, _append_run_line_9770))
+                    mutated = real.run() + "\necho mutated-9770"
+                    pr_value, warm_value = ((mutated, real.run()) if side == "pr"
+                                            else (real.run(), mutated))
+                    self.assertEqual(problems, [_differs_9770(
+                        pair, run_step, run_step, "run", pr_value, warm_value)])
+
+    def test_an_unknown_step_key_on_either_side_names_workflow_job_step_and_key(self) -> None:
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                wf_name, job_id = _side_ids_9770(pair, side)
+                with self.subTest(pair=pair[2], side=side):
+                    problems = _cache_edit_9770(side, pair, _add_step_key_9770("bogus-key", "1"))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id} step {RUST_CACHE!r}: step key "
+                                                "'bogus-key' is not a known step key"])
+
+    def test_an_unmapped_missing_or_duplicated_step_is_a_problem(self) -> None:
+        for pair in PAIRS:
+            disk = PAIR_STEP_NAMES_9770[pair[0]][2]
+            for side in SIDES_9770:
+                wf_name, job_id = _side_ids_9770(pair, side)
+                with self.subTest(pair=pair[2], side=side, case="unmapped"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _add_step_9770(job, wf))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id} step {FIXTURE_EXTRA_STEP!r}: "
+                                                "no row in the mirror table"])
+                with self.subTest(pair=pair[2], side=side, case="missing"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _drop_step_9770(
+                        wf, job, disk))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id}: no step {disk!r} "
+                                                "(the mirror table needs it)"])
+                with self.subTest(pair=pair[2], side=side, case="duplicate"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _duplicate_step_9770(
+                        wf, job, disk))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id}: step {disk!r} "
+                                                "appears 2 times"])
+                with self.subTest(pair=pair[2], side=side, case="triplicate"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _triplicate_step_9770(
+                        wf, job, disk))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id}: step {disk!r} "
+                                                "appears 3 times"])
+
+    def test_the_hand_table_pins_the_allowed_differences(self) -> None:
+        ci_if_hosted = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
+                        "'github-hosted' && env.LEG_SKIP != 'true'")
+        ci_if_runs = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+        ci = PAIR_TABLES[("ci.yml", "check")]
+        self.assertEqual(ci.row_for(RUST_CACHE).allowed["if"], (ci_if_hosted, None))
+        self.assertEqual(ci.row_for(RUST_CACHE).allowed["id"], (None, "rust-cache"))
+        self.assertEqual(ci.row_for("Install Rust 1.99.1 (matches rust-toolchain.toml pin)")
+                         .allowed["if"], (ci_if_runs, None))
+        self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["shell"], ("bash", None))
+        self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["if"],
+                         (ci_if_runs, "steps.rust-cache.outputs.cache-hit != 'true'"))
+        self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["env"][1], None)
+        self.assertEqual(ci.job_allowed["needs"], ("classify", None))
+        self.assertEqual(ci.job_allowed["runs-on"], ('["ubuntu-latest"]', "ubuntu-latest"))
+        self.assertEqual(ci.row_for("Low-mem hosted sqlite link (debuginfo=0, system ld "
+                                    "— mold isolation)").allowed["if"],
+                         ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
+                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'", None))
+        self.assertIn("Draft skip (#9821)", ci.pr_only)
+        self.assertEqual(ci.env_one_sided,
+                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr"})
+        cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
+        self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
+                         (None, "steps.rust-cache.outputs.cache-hit != 'true'"))
+        self.assertEqual(cov.row_for("Generate coverage JSON").allowed["env"], (None, None))
+        self.assertEqual(cov.job_allowed["if"], ("needs.classify.outputs.cargo_skip != 'true'", None))
+        self.assertEqual(cov.row_for("Generate coverage JSON").allowed["id"], ("sweep", None))
+        self.assertEqual(cov.job_allowed["permissions"],
+                         ("contents: read\npull-requests: write", None))
+        self.assertEqual(cov.env_one_sided, {})
+        for table in PAIR_TABLES.values():
+            self.assertNotIn("steps", table.job_allowed)
+            self.assertNotIn("env", table.job_allowed)
+
+    def test_every_added_job_key_on_either_side(self) -> None:
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                wf_name, job_id = _side_ids_9770(pair, side)
+                for key in UNPINNED_ABSENT_JOB_KEYS:
+                    with self.subTest(pair=pair[2], side=side, key=key):
+                        problems = _mutated_9770(pair, side, lambda wf, job: _on_job_9770(
+                            wf, job, _add_job_key_9770(key, "x")))
+                        pr_value, warm_value = ("x", None) if side == "pr" else (None, "x")
+                        self.assertEqual(problems, [
+                            f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: job key {key!r} differs: "
+                            f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+                with self.subTest(pair=pair[2], side=side, key="defaults"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_job_9770(
+                        wf, job, _add_job_key_9770("defaults", ["run:", "  shell: bash"])))
+                    seen = "run:\n  shell: bash"
+                    pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
+                    self.assertEqual(problems, [
+                        f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: job key 'defaults' differs: "
+                        f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+                with self.subTest(pair=pair[2], side=side, key="container"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_job_9770(
+                        wf, job, _add_job_key_9770("container", "ubuntu:24.04")))
+                    pr_value, warm_value = (("ubuntu:24.04", None) if side == "pr"
+                                            else (None, "ubuntu:24.04"))
+                    self.assertEqual(problems, [
+                        f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: job key 'container' differs: "
+                        f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+                with self.subTest(pair=pair[2], side=side, key="bogus"):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_job_9770(
+                        wf, job, _add_job_key_9770("bogus-job-key", "1")))
+                    self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'bogus-job-key' is "
+                                                "not a known job key"])
+
+    def test_a_changed_runs_on_on_either_side(self) -> None:
+        expected = {
+            ("ci.yml", "pr"): "job key 'runs-on' is 'ubuntu-22.04', the hand table says "
+                              "'[\"ubuntu-latest\"]'",
+            ("ci.yml", "warm"): "job key 'runs-on' is 'ubuntu-22.04', the hand table says "
+                                "'ubuntu-latest'",
+        }
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                wf_name, job_id = _side_ids_9770(pair, side)
+                with self.subTest(pair=pair[2], side=side):
+                    problems = _mutated_9770(pair, side, lambda wf, job: _on_job_9770(
+                        wf, job, _set_job_line_9770("runs-on", "ubuntu-22.04")))
+                    if (pair[0], side) in expected:
+                        self.assertEqual(problems, [f"{wf_name}:{job_id}: " + expected[(pair[0], side)]])
+                    else:
+                        pr_value, warm_value = (("ubuntu-22.04", "ubuntu-latest") if side == "pr"
+                                                else ("ubuntu-latest", "ubuntu-22.04"))
+                        self.assertEqual(problems, [
+                            f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: job key 'runs-on' differs: "
+                            f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+
+    def test_the_pinned_job_keys_refuse_a_change_on_either_side(self) -> None:
+        for side in SIDES_9770:
+            wf_name, job_id = _side_ids_9770(PAIRS[0], side)
+            with self.subTest(pair="ci", side=side, key="needs"):
+                problems = _mutated_9770(PAIRS[0], side, lambda wf, job: _on_job_9770(
+                    wf, job, _set_job_line_9770("needs", "other") if side == "pr"
+                    else _add_job_key_9770("needs", "classify")))
+                actual, expected = ("other", "classify") if side == "pr" else ("classify", None)
+                self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'needs' is {actual!r}, "
+                                            f"the hand table says {expected!r}"])
+        for side in SIDES_9770:
+            wf_name, job_id = _side_ids_9770(PAIRS[1], side)
+            with self.subTest(pair="coverage", side=side, key="if"):
+                problems = _mutated_9770(PAIRS[1], side, lambda wf, job: _on_job_9770(
+                    wf, job, _set_job_line_9770("if", "true") if side == "pr"
+                    else _add_job_key_9770("if", "true")))
+                expected = "needs.classify.outputs.cargo_skip != 'true'" if side == "pr" else None
+                self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'if' is 'true', "
+                                            f"the hand table says {expected!r}"])
+            with self.subTest(pair="coverage", side=side, key="permissions"):
+                problems = _mutated_9770(PAIRS[1], side, lambda wf, job: _on_job_9770(
+                    wf, job, _add_job_key_9770("permissions", "write-all") if side == "warm"
+                    else _set_perm_9770))
+                actual = "write-all"
+                expected = None if side == "warm" else "contents: read\npull-requests: write"
+                self.assertEqual(problems, [f"{wf_name}:{job_id}: job key 'permissions' is "
+                                            f"{actual!r}, the hand table says {expected!r}"])
+
+    def test_a_workflow_or_job_env_var_on_either_side(self) -> None:
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                for level in ("workflow", "job"):
+                    with self.subTest(pair=pair[2], side=side, level=level):
+                        if level == "workflow":
+                            def edit(wf: Workflow, job: str) -> Workflow:
+                                return Workflow(wf.name, _top_env_9770(wf.lines))
+                        else:
+                            def edit(wf: Workflow, job: str) -> Workflow:
+                                return _on_job_9770(wf, job, _add_env_9770(4))
+                        problems = _mutated_9770(pair, side, edit)
+                        pr_value, warm_value = ((FIXTURE_ENV_VALUE, None) if side == "pr"
+                                                else (None, FIXTURE_ENV_VALUE))
+                        self.assertEqual(problems, [
+                            f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: env {FIXTURE_ENV_NAME!r} "
+                            f"differs: {pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+
+    def test_the_one_sided_env_is_allowed_on_the_pr_side_only(self) -> None:
+        pair = PAIRS[0]
+        name = "SELF_HOSTED_TARGET_CAP_BYTES"
+        problems = _mutated_9770(pair, "warm", lambda wf, job: Workflow(
+            wf.name, _top_env_9770(wf.lines, f"{name}: 1")))
+        self.assertEqual(problems, [
+            f"{pair[0]}:{pair[1]} vs {WARM}:{pair[2]}: env {name!r} differs: "
+            f"{pair[0]} has None, {WARM} has '1'"])
+
+    def test_an_unevaluable_env_value_is_a_problem_naming_the_variable(self) -> None:
+        pair = PAIRS[0]
+        problems = _mutated_9770(pair, "pr", _env_edit_9770(UNEVALUABLE_ENV_9770))
+        self.assertEqual(problems, [f"{SIDE_LABELS_9770[pair[0]][0]}: {UNEVALUABLE_ENV_TAIL_9770}"])
+
+    def test_the_env_check_reports_every_side_that_failed_and_invents_no_value(self) -> None:
+        bad = _env_edit_9770(UNEVALUABLE_ENV_9770)
+        plain = _env_edit_9770("FOO: a")
+        for pair in PAIRS:
+            pr_label, warm_label = SIDE_LABELS_9770[pair[0]]
+            pr_line = f"{pr_label}: {UNEVALUABLE_ENV_TAIL_9770}"
+            warm_line = f"{warm_label}: {UNEVALUABLE_ENV_TAIL_9770}"
+            # (case, PR edit, warm edit, exact problems)
+            cases = (
+                ("both fail", bad, bad, [pr_line, warm_line]),
+                ("only the PR side fails, the warm side lacks the variable", bad, _keep_9770,
+                 [pr_line]),
+                ("only the warm side fails, the PR side lacks the variable", _keep_9770, bad,
+                 [warm_line]),
+                ("the PR side fails, the warm side reads a value", bad, plain, [pr_line]),
+                ("the warm side fails, the PR side reads a value", plain, bad, [warm_line]),
+            )
+            for case, pr_edit, warm_edit, expected in cases:
+                with self.subTest(pair=pair[2], case=case):
+                    self.assertEqual(_both_sides_9770(pair, pr_edit, warm_edit), expected)
+
+    def test_a_runs_on_that_cannot_be_read_names_the_side_that_failed(self) -> None:
+        for pair in PAIRS:
+            pr_label, warm_label = SIDE_LABELS_9770[pair[0]]
+            pr_line = f"{pr_label}: runs-on cannot be read: {RUNS_ON_TAIL_9770[(pair[0], 'pr')]}"
+            warm_line = (f"{warm_label}: runs-on cannot be read: "
+                         f"{RUNS_ON_TAIL_9770[(pair[0], 'warm')]}")
+            # (case, PR edit, warm edit, exact problems); a side that failed is never compared.
+            cases = (
+                ("PR side", _runs_on_unread_9770, _keep_9770, [pr_line]),
+                ("warm side", _keep_9770, _runs_on_unread_9770, [warm_line]),
+                ("both sides", _runs_on_unread_9770, _runs_on_unread_9770, [pr_line, warm_line]),
+            )
+            for case, pr_edit, warm_edit, expected in cases:
+                with self.subTest(pair=pair[2], case=case):
+                    self.assertEqual(_both_sides_9770(pair, pr_edit, warm_edit), expected)
+
+    def test_a_workflow_level_defaults_on_either_side(self) -> None:
+        for pair in PAIRS:
+            for side in SIDES_9770:
+                with self.subTest(pair=pair[2], side=side):
+                    problems = _mutated_9770(pair, side, lambda wf, job: Workflow(
+                        wf.name, _top_defaults_9770(wf.lines)))
+                    seen = "run:\n  shell: bash"
+                    pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
+                    self.assertEqual(problems, [
+                        f"{pair[0]} vs {WARM}: workflow key 'defaults' differs: "
+                        f"{pair[0]} has {pr_value!r}, {WARM} has {warm_value!r}"])
+
+
+def _top_env_9770(lines: list[str], entry: str = FIXTURE_ENV_BLOCK) -> list[str]:
+    hits = [i for i, line in enumerate(lines) if line.rstrip() == "env:"]
+    if len(hits) != 1:
+        raise AssertionError(f"fixture: top-level env found {len(hits)} times")
+    return [*lines[:hits[0] + 1], f"  {entry}", *lines[hits[0] + 1:]]
+
+
+def _top_defaults_9770(lines: list[str]) -> list[str]:
+    hits = [i for i, line in enumerate(lines) if line.startswith("jobs:")]
+    if len(hits) != 1:
+        raise AssertionError("fixture: jobs: found more than once")
+    return [*lines[:hits[0]], "defaults:", "  run:", "    shell: bash", *lines[hits[0]:]]
+
+
+def _set_perm_9770(seg: list[str]) -> list[str]:
+    hits = [i for i, line in enumerate(seg)
+            if _indent(line) == 4 and line.strip().startswith("permissions:")]
+    if len(hits) != 1:
+        raise AssertionError("fixture: permissions found other than once")
+    stop = next((i for i in range(hits[0] + 1, len(seg))
+                 if seg[i].strip() and _indent(seg[i]) <= 4), len(seg))
+    return [*seg[:hits[0]], "    permissions: write-all", *seg[stop:]]
 
 
 if __name__ == "__main__":
