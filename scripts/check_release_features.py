@@ -368,8 +368,11 @@ class Unit(str):
 # added, dropped or reordered.
 SHAPE_STEPS: List[Spec] = [
     {"uses": CHECKOUT_USES, "with": {"persist-credentials": "false"}},
-    {"name": "Install Rust 1.98.0 (matches rust-toolchain.toml pin)", "uses": "dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0"},
-    {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6"},
+    {"name": "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
+     "uses": "dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c",
+     "with": {"toolchain": "1.99.1"}},
+    {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
+     "with": {"save-if": "${{ github.event_name == 'push' }}"}},
     {"name": "Release feature declaration guard", "run": "python3 scripts/check_release_features.py"},
     Unit("build"),
     {"name": "No OpenSSL / libpq / native-tls in the shipped dependency graph", "shell": "bash",
@@ -1650,8 +1653,9 @@ class ShellScan:
     (word, literal, args) per command; a word is literal only when it has no quote, escape or expansion. ``words``
     is the decoded text of every word, ``assigns`` the names assigned in command position."""
 
-    def __init__(self, text: str) -> None:
-        self.s = text.replace("\\\n", "")
+    def __init__(self, text: str, allow_matrix_placeholder: bool = False) -> None:
+        self.s = text
+        self.allow_matrix_placeholder = allow_matrix_placeholder
         self.n = len(self.s)
         self.i = 0
         self.cmds: List[Tuple[str, bool, List[Tuple[str, bool]]]] = []
@@ -1671,6 +1675,9 @@ class ShellScan:
         self.nest = 0
         # Round 12 (code r11 F3): the re-evaluating contexts read while scanning (checked once the whole script is read).
         self.arith_bodies: List[str] = []  # the text of every `$(( ))`
+        self.legacy_arith_bodies: List[str] = []  # Round 13 (code r12 F2): the text of every `$[ ]`
+        self.array_keys: List[Tuple[str, str]] = []  # Round 13 (code r12 F2): (name, expr) of `name=([expr]=v)`
+        self.for_header_names: List[Tuple[str, str]] = []  # Round 13 (code r12 F1): (other_name, part) in `for (( ))`
         self.brace_names: List[str] = []  # `${!name}`: the name that is read as a name
         self.brace_subs: List[Tuple[str, str]] = []  # `${name[expr]}`: (name, expr)
         self.brace_offsets: List[str] = []  # `${name:off:len}`: each offset or length
@@ -1686,17 +1693,20 @@ class ShellScan:
             self.f3_error = err
 
     def name_ok(self, name: str, seen: frozenset = frozenset()) -> bool:
-        """Round 12 (code r11 F3): True when every assignment of ``name`` in the script is a plain number, a quoted plain
-        string without `$` that is itself literal, or the result of a `$(( ))` (an integer by construction; the body is
-        checked on its own). A name never assigned here is literal (the `env:` rule reads what the step gives it)."""
+        """Round 12/13 (code r11 F3, sec r12 H1 / code r12 F3): True ONLY when ``name`` is proven literal within this
+        script: assigned here (with every assignment a plain number, a quoted plain string without ``$``/backtick that
+        is itself literal, or ``$(( ))``) or a safe ``for`` loop variable (not in ``for_bad``). Any unassigned variable
+        (from ``env:``, prior-step ``GITHUB_ENV``, or runtime environment) is refused fail-closed."""
         if name in seen:
             return True
         if name in self.nonlit or (name in self.for_vars and name in self.for_bad) or (name.isdigit() and name != "0"):
             return False
         seen = seen | {name}
+        assigned = False
         for n, val, exp in self.all_assigns:
             if n != name:
                 continue
+            assigned = True
             if val.startswith("\0+"):
                 val = val[2:]
             if exp:
@@ -1704,7 +1714,7 @@ class ShellScan:
                     return False
             elif "$" in val or "`" in val or not self.arith_ok(val, seen):
                 return False
-        return True
+        return assigned or name in self.for_vars or (self.allow_matrix_placeholder and name == "__GHM__")
 
     def arith_ok(self, text: str, seen: frozenset = frozenset()) -> bool:
         """Round 12 (code r11 F3): ``text`` holds only blanks, numbers, operators and names (or `$name` references) that
@@ -1763,8 +1773,20 @@ class ShellScan:
                         tgt = re.match(r"\$?\{?([A-Za-z_][A-Za-z0-9_]*)", val)
                         if tgt is not None:
                             self.nonlit.add(tgt.group(1))
+        for word, _lit, args in self.cmds:
+            texts = [str(word)] + [str(a) for a, _l in args]
+            for k, w in enumerate(texts):
+                if w == "printf" and k + 1 < len(texts) and texts[k + 1].startswith("-v"):
+                    raise ShellError("`printf -v` assigns a name or text bash re-evaluates and is refused (Round 12, code r11 F3)")
         for body in self.arith_bodies:
             self.need(self.arith_ok(body), "`$(( ))`", body)
+        for lbody in self.legacy_arith_bodies:
+            self.need(self.arith_ok(lbody), "`$[ ]`", lbody)
+        for aname, aexpr in self.array_keys:
+            if aname not in self.assoc:
+                self.need(self.arith_ok(aexpr), f"the array literal key of `{aname}=([...])`", aexpr)
+        for other, part in self.for_header_names:
+            self.need(self.name_ok(other), "`for (( ))`", part)
         for name in self.brace_names:
             self.need(self.name_ok(name), "`${!name}`", name)
         for name, expr in self.brace_subs:
@@ -1774,9 +1796,6 @@ class ShellScan:
             self.need(self.arith_ok(off), "a substring offset or length", off)
         for word, _lit, args in self.cmds:
             texts = [str(word)] + [str(a) for a, _l in args]
-            for k, w in enumerate(texts):
-                if w == "printf" and k + 1 < len(texts) and texts[k + 1].startswith("-v"):
-                    raise ShellError("`printf -v` assigns a name or text bash re-evaluates and is refused (Round 12, code r11 F3)")
             if word in ("[[", "[", "test"):
                 for k, w in enumerate(texts[1:], 1):
                     if w == "-v" and k + 1 < len(texts):
@@ -1919,6 +1938,9 @@ class ShellScan:
             while self.i < self.n:
                 c = self.s[self.i]
                 if c == "\\" and self.i + 1 < self.n:
+                    if self.s[self.i + 1] == "\n":
+                        self.i += 2
+                        continue
                     out.append(self.s[self.i + 1])
                     self.i += 2
                 elif c == "$":
@@ -2121,7 +2143,7 @@ class ShellScan:
         while j < self.n and depth:
             depth += {"(": 1, ")": -1}.get(s[j], 0)
             j += 1
-        body = s[self.i + 1:j - 2]
+        body = s[self.i + 1:j - 2].replace("\\\n", "")
         parts = body.split(";")
         init = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[0-9]+\s*", parts[0]) if len(parts) == 3 else None
         if init is None or FOR_ARITH_HEADER_RE.fullmatch(body.replace(";", " ")) is None:
@@ -2132,6 +2154,7 @@ class ShellScan:
             for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", part):
                 if m.group(0) != name:
                     self.for_bad.add(name)
+                    self.for_header_names.append((m.group(0), part))
         self.for_vars.append(name)
         self.i = j
         lv.expect = ""
@@ -2141,6 +2164,9 @@ class ShellScan:
         s, j, depth = self.s, i + 3, 2
         while j < self.n and depth:
             c = s[j]
+            if c == "\\" and j + 1 < self.n and s[j + 1] == "\n":
+                j += 2
+                continue
             if s[j:j + 2] == "$(" and s[j:j + 3] != "$((":
                 self.i = j + 2
                 self.scan(")")
@@ -2167,9 +2193,47 @@ class ShellScan:
             j += 1
         if depth:
             raise ShellError("unterminated `$((`")
-        self.arith_bodies.append(s[i + 3:j - 2])
+        self.arith_bodies.append(s[i + 3:j - 2].replace("\\\n", ""))
         self.i = j
         return "$(())"
+
+    def walk_legacy_arithmetic(self, i: int) -> str:
+        """Round 13 (code r12 F2): legacy `$[ ... ]` arithmetic expansion, scanned and checked like `$(( ))`."""
+        s, j, depth = self.s, i + 2, 1
+        while j < self.n and depth:
+            c = s[j]
+            if c == "\\" and j + 1 < self.n and s[j + 1] == "\n":
+                j += 2
+                continue
+            if s[j:j + 2] == "$(" and s[j:j + 3] != "$((":
+                self.i = j + 2
+                self.scan(")")
+                j = self.i
+                continue
+            if s[j:j + 2] == "${":
+                j = self.braced(j + 2)
+                continue
+            if c == "`":
+                self.i = j + 1
+                self.scan("`")
+                j = self.i
+                continue
+            if c == '"':
+                self.i = j + 1
+                self.dquote()
+                j = self.i
+                continue
+            if c == "'":
+                j = s.find("'", j + 1)
+                if j < 0:
+                    raise ShellError("unterminated quote in `$[ ]`")
+            depth += 1 if c == "[" else -1 if c == "]" else 0
+            j += 1
+        if depth:
+            raise ShellError("unterminated `$[`")
+        self.legacy_arith_bodies.append(s[i + 2:j - 1].replace("\\\n", ""))
+        self.i = j
+        return "$[]"
 
     def dollar(self, bare: bool = False) -> str:
         s, i = self.s, self.i
@@ -2184,6 +2248,8 @@ class ShellScan:
                                  "(Round 12, code r11 F3)")
         if s[i + 1:i + 3] == "((" and self.arithmetic(i + 3):
             return self.walk_arithmetic(i)
+        if nxt == "[":
+            return self.walk_legacy_arithmetic(i)
         if nxt == "(":
             self.i += 2
             self.scan(")")
@@ -2211,6 +2277,9 @@ class ShellScan:
                 self.i += 1
                 return "".join(out)
             if c == "\\" and self.i + 1 < self.n:
+                if s[self.i + 1] == "\n":
+                    self.i += 2
+                    continue
                 out.append(s[self.i + 1])
                 self.i += 2
             elif c == "$":
@@ -2225,10 +2294,12 @@ class ShellScan:
                 self.i += 1
         raise ShellError("unterminated double quote")
 
-    def array_literal(self) -> bool:
+    def array_literal(self, target_name: str = "") -> bool:
         """Round 8: the body of `NAME=( ... )` (the scanner is just past the `(`) is data when it holds no command
-        substitution or backtick; the cursor moves past the closing `)`. False leaves the cursor in place."""
+        substitution or backtick; the cursor moves past the closing `)`. False leaves the cursor in place.
+        Round 13 (code r12 F2): also record any `[expr]=` subscript key so `reeval_check` checks it."""
         j, quote = self.i, ""
+        keys: List[Tuple[str, str]] = []
         while j < self.n:
             ch = self.s[j]
             if quote:
@@ -2242,8 +2313,34 @@ class ShellScan:
                 j += 1
             elif ch == "`" or self.s.startswith("$(", j):
                 return False
+            elif ch == "[":
+                # Find matching `]` (checking for `$(` or backtick inside) and record `[expr]=` keys.
+                k, sub_depth, sub_q = j + 1, 1, ""
+                while k < self.n and sub_depth:
+                    sc = self.s[k]
+                    if sub_q:
+                        if sc == sub_q:
+                            sub_q = ""
+                        elif sc == "\\" and sub_q == '"':
+                            k += 1
+                    elif sc in "'\"":
+                        sub_q = sc
+                    elif sc == "\\":
+                        k += 1
+                    elif sc == "`" or self.s.startswith("$(", k):
+                        return False
+                    elif sc == "[":
+                        sub_depth += 1
+                    elif sc == "]":
+                        sub_depth -= 1
+                    k += 1
+                if sub_depth == 0 and (self.s[k:k + 1] == "=" or self.s[k:k + 2] == "+="):
+                    keys.append((target_name, self.s[j + 1:k - 1].replace("\\\n", "")))
+                j = k
+                continue
             elif ch == ")":
                 self.i = j + 1
+                self.array_keys.extend(keys)
                 return True
             j += 1
         return False
@@ -2288,6 +2385,9 @@ class ShellScan:
             if c == "\\":
                 if self.i + 1 >= self.n:
                     raise ShellError("trailing backslash")
+                if s[self.i + 1] == "\n":
+                    self.i += 2
+                    continue
                 buf.append(s[self.i + 1])
                 lit, have = False, True
                 self.i += 2
@@ -2341,8 +2441,8 @@ class ShellScan:
                 if lv.cases and lv.cases[-1] == "pat":
                     continue
                 paren_at = self.i
-                if s[self.i - 2:self.i - 1] == "=" and self.array_literal():
-                    an = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\+?=\($", s[:paren_at])
+                an = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\+?=\($", s[:paren_at])
+                if s[self.i - 2:self.i - 1] == "=" and self.array_literal(an.group(1) if an is not None else ""):
                     if an is not None:
                         self.nonlit.add(an.group(1))
                     continue
@@ -2911,7 +3011,7 @@ HEX64_RE = re.compile(r"[0-9a-fA-F]{64}")
 DIGEST_VAR_RE = re.compile(r"\$\{?([A-Za-z_]\w*)")
 ENV_DECLARERS = frozenset(("export", "declare", "typeset", "local", "readonly"))
 MATRIX_COMPLEX = "\0complex"  # a matrix value that is a mapping or a sequence (Round 9, F8)
-FETCH_DIR_PREFIX_RE = re.compile(r"(?:\$PWD|\$\{PWD\}|\$GITHUB_WORKSPACE|\$__GHX__|\.)(?=/|$)")
+FETCH_DIR_PREFIX_RE = re.compile(r"(?:\$PWD|\$\{PWD\}|\$GITHUB_WORKSPACE|\$__GH[XM]__|\.)(?=/|$)")
 
 
 def rustflags_bad(name: str, value: Optional[str]) -> bool:
@@ -3708,6 +3808,7 @@ def check_run(step: Node, name: str, where: str, rep: Report, ctx: RunCtx) -> No
     scans the literal matrix values that reach the text (S4) and checks the names against the checksum commands. Round 9
     (sec r8 F1-F3) checks the `env:` of every step (a `uses:` step too), refuses a dangerous variable in every run step and
     refuses an indirect reference to a download (an `env:` value, a variable, a bare glob, a PATH entry)."""
+    step_errs_before = len(rep.errors)
     check_env_keys(step.get("env"), name, where, rep)
     run = step.get("run")
     if run is None:
@@ -3741,10 +3842,22 @@ def check_run(step: Node, name: str, where: str, rep: Report, ctx: RunCtx) -> No
     if DEV_NET_RE.search(raw) or EXEC_FD_RE.search(raw):
         rep.bad(f"{name}: {where}: line {run.line + 1}: `run:` opens a network connection through /dev/tcp, /dev/udp or an "
                 "`exec <n<>` descriptor (Round 7, F5: a download that no fetch word names)")
-    text = EXPR_RE.sub(lambda m: "$__GHS__" if m.group(1).strip().startswith("secrets.") else "$__GHX__", raw)
+    use_ghm = "__GHM__" not in raw
+
+    def _sub_expr(m: re.Match) -> str:
+        expr = m.group(1).strip()
+        if expr.startswith("secrets."):
+            return "$__GHS__"
+        parts = expr.split(".")
+        if (use_ghm and len(parts) == 2 and parts[0] == "matrix" and parts[1] in ctx.matrix_values
+                and all("${{" not in v and v != MATRIX_COMPLEX for v in ctx.matrix_values[parts[1]])):
+            return "$__GHM__"
+        return "$__GHX__"
+
+    text = EXPR_RE.sub(_sub_expr, raw)
     facts: Dict[str, object] = {}
     try:
-        scan = ShellScan(text)
+        scan = ShellScan(text, allow_matrix_placeholder=use_ghm)
     except ShellError as err:
         rep.bad(f"{name}: {where}: line {run.line + 1}: `run:` is text the scanner cannot read ({err}); Round 8, S8: every "
                 "command word of a `run:` text is checked against the run allow-list, so unreadable text is refused")
@@ -3766,7 +3879,8 @@ def check_run(step: Node, name: str, where: str, rep: Report, ctx: RunCtx) -> No
                         "picks a program, a linker, a config or a registry loads it in every later command and step, so it is "
                         "refused in every `run:`, not only in a fetch step)")
             elif scan.f3_error is not None:  # Round 12: last, so an older rule's message is never doubled
-                rep.bad(f"{name}: {where}: line {run.line + 1}: `run:` is refused: {scan.f3_error}")
+                if len(rep.errors) == step_errs_before:
+                    rep.bad(f"{name}: {where}: line {run.line + 1}: `run:` is refused: {scan.f3_error}")
         for key in matrix_complex_keys(raw, ctx):
             rep.bad(f"{name}: {where}: line {run.line + 1}: `run:` splices `matrix.{key}`, a mapping or sequence value, whole "
                     "into the script (Round 9, F8: only a scalar matrix value is a word the guard can read)")
@@ -6031,9 +6145,9 @@ R11_CASES: Dict[str, Tuple[str, Optional[Dict[str, str]], int, str]] = {
     "r11 F2 sec r10 H7: a step env value holding a subscript with a substitution is refused": (
         _r7_steps("      - run: echo $(( X ))\n        env:\n          X: 'a[$(./f)]'\n"), None, 1, "array subscript"),
     "r11 F2 sec r10: a job env value holding a subscript with a substitution is refused": (
-        _r7_steps("      - run: echo $(( X ))\n", head="    env:\n      X: 'a[$(./f)]'\n"), None, 1, "array subscript"),
-    "r11 F2 sec r10: a plain subscript in a quoted value passes": (_r8("X='a[1]'", "echo $(( X ))"), None, 0, ""),
-    "r11 F2 sec r10: a variable subscript in an expansion passes": (_r8("echo ${ary[$i]} ${ary[i+1]} ${#ary[@]}"), None, 0, ""),
+        _r7_steps("      - run: echo $(( X ))\n", head="    env:\n      X: 'a[$(./f)]'\n"), None, 2, "array subscript"),
+    "r11 F2 sec r10: a plain subscript in a quoted value passes": (_r8("X='a[1]'", 'echo "$X"'), None, 0, ""),
+    "r11 F2 sec r10: a variable subscript in an expansion passes": (_r8("i=0", "echo ${ary[$i]} ${ary[i+1]} ${#ary[@]}"), None, 0, ""),
     "r11 F2 sec r10: a plain subscript in an env value passes": (
         _r7_steps("      - run: echo ok\n        env:\n          X: 'a[1]'\n"), None, 0, ""),
     "r11 F3 sec r10: an e-mail address in a default word passes (H8)": (_r8("echo ${E:-ci@host}"), None, 0, ""),
@@ -6156,6 +6270,61 @@ R12_CASES: Dict[str, Tuple[str, Optional[Dict[str, str]], int, str]] = {
     "r12 F3 ok: declare -n R=X passes": (_r8("declare -n R=X"), None, 0, ""),
     "r12 F3 ok: a plain $'abc' passes": (_r8("echo $'abc'"), None, 0, ""),
     "r12 F3 ok: a quoted plain string assignment then $(( N )) passes": (_r8("N='7'", "echo $(( N ))"), None, 0, ""),
+    # --- Round 13 (#8003 security H1 / code H2, M1-M3): red-first cases.
+    # Security H1 / Code H2 (name_ok fail-closed for unassigned env:/GITHUB_ENV/runtime vars):
+    "r13 H2: unassigned env expression variable in $(( )) is refused": (
+        _r7_steps("      - run: echo $(( X ))\n        env:\n          X: ${{ github.event.pull_request.title }}\n"),
+        None, 1, "non-literal operand"),
+    "r13 H2: unassigned env step-output variable in [[ -eq ]] is refused": (
+        _r7_steps("      - id: a\n        run: echo ok\n      - run: '[[ $X -eq 0 ]]'\n        env:\n          X: ${{ steps.a.outputs.v }}\n"),
+        None, 1, "non-literal operand"),
+    "r13 H2 S2: GITHUB_ENV written in earlier step then read in $(( )) is refused": (
+        _r7_steps("      - run: echo \"X=$HOME\" >> \"$GITHUB_ENV\"\n      - run: echo $(( X ))\n"),
+        None, 1, "non-literal operand"),
+    "r13 H2: unassigned runtime variable in $(( )) is refused": (_r8("echo $(( X ))"), None, 1, "non-literal operand"),
+    "r13 H2: unassigned runtime variable in ${!X} is refused": (_r8("echo ${!X}"), None, 1, "non-literal operand"),
+    "r13 H2: unassigned runtime variable in ${ary[X]} is refused": (_r8("echo ${ary[X]}"), None, 1, "non-literal operand"),
+    "r13 H2: unassigned runtime variable in substring offset is refused": (_r8("echo ${S:$X:1}"), None, 1, "non-literal operand"),
+    "r13 H2: literal assignment referencing unassigned name in $(( )) is refused": (_r8("X='Y'", "echo $(( X ))"), None, 1, "non-literal operand"),
+    "r13 H2: literal assignment referencing unassigned array subscript in $(( )) is refused": (_r8("X='a[1]'", "echo $(( X ))"), None, 1, "non-literal operand"),
+    "r13 H2 ok: local literal chain A=5 B=A in $(( B )) passes": (_r8("A=5", "B=A", "echo $(( B ))"), None, 0, ""),
+    # Code M1 (c_style_for C11):
+    "r13 M1 C11: C-style loop with unassigned bound and unused loop var is refused": (
+        _r8("for ((i=0;i<X;i++)); do echo ok; done"), None, 1, "non-literal operand"),
+    "r13 M1 C11: C-style loop with non-literal bound and unused loop var is refused": (
+        _r8("X=$HOME", "for ((i=0;i<X;i++)); do echo ok; done"), None, 1, "non-literal operand"),
+    "r13 M1: C-style loop with non-literal step expression is refused": (
+        _r8("X=$HOME", "for ((i=0;i<3;i+=X)); do echo ok; done"), None, 1, "non-literal operand"),
+    "r13 M1 ok: C-style loop with local literal bound passes": (
+        _r8("N=3", "for ((i=0;i<N;i++)); do echo ok; done"), None, 0, ""),
+    # Code M2 (legacy $[ ] arithmetic and array literal [key]=val):
+    "r13 M2 C9: legacy $[ ] arithmetic on non-literal variable is refused": (
+        _r8("X=$HOME", "echo $[ X ]"), None, 1, "non-literal operand"),
+    "r13 M2 C9: legacy $[ ] arithmetic on unassigned variable is refused": (
+        _r8("echo $[ X ]"), None, 1, "non-literal operand"),
+    "r13 M2 C9: legacy $[ ] arithmetic containing command substitution is refused": (
+        _r8("echo $[ $(./f) ]"), None, 1, "not in RUN_ALLOWED"),
+    "r13 M2 ok: legacy $[ ] arithmetic on local literal variable passes": (
+        _r8("N=5", "echo $[ N + 1 ]"), None, 0, ""),
+    "r13 M2 C16: array literal subscript key on non-literal variable is refused": (
+        _r8("X=$HOME", "ary=([X]=1)"), None, 1, "non-literal operand"),
+    "r13 M2 C16: array literal subscript key on unassigned variable is refused": (
+        _r8("ary=([X]=1)"), None, 1, "non-literal operand"),
+    "r13 M2 ok: array literal subscript key on plain number passes": (
+        _r8("ary=([0]=1)"), None, 0, ""),
+    "r13 M2 ok: associative array literal subscript key passes": (
+        _r8("declare -A map", "map=([key]=val)"), None, 0, ""),
+    # Code M3 (backslash-newline not joined inside comments or quoted here-doc bodies):
+    "r13 M3 G1: comment ending in backslash does not hide the next command": (
+        _r8("# comment \\", "./evil"), None, 1, "not in RUN_ALLOWED"),
+    "r13 M3 G2: quoted heredoc body line ending in backslash does not swallow delimiter": (
+        _r8("cat <<'EOF'", "body\\", "EOF", "./evil"), None, 1, "not in RUN_ALLOWED"),
+    "r13 M3 G2: quoted heredoc body line ending in backslash with trailing decoy EOF is refused": (
+        _r8("cat <<'EOF'", "body\\", "EOF", "./evil", "EOF"), None, 1, "not in RUN_ALLOWED"),
+    "r13 M3 ok: normal unquoted backslash-newline continuation passes": (
+        _r8("echo \\", "ok"), None, 0, ""),
+    "r13 M3 ok: double-quoted backslash-newline continuation passes": (
+        _r8('echo "a\\', 'b"'), None, 0, ""),
 }
 
 

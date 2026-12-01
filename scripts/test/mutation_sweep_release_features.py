@@ -233,8 +233,8 @@ EXTRA_MUTANTS = (
     ),
     (
         "backslash in a here-document body not an escape",
-        'if c == "\\\\" and self.i + 1 < self.n:\n                    out.append(self.s[self.i + 1])',
-        "if False:\n                    out.append(self.s[self.i + 1])",
+        'if c == "\\\\" and self.i + 1 < self.n:\n                    if self.s[self.i + 1] == "\\n":',
+        'if False:\n                    if self.s[self.i + 1] == "\\n":',
     ),
     (
         "pending here-documents shared with a nested scan",
