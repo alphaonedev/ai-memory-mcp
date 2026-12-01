@@ -856,6 +856,8 @@ class ClsHarness(unittest.TestCase):
             target.mkdir(parents=True, exist_ok=True)
             for name in self.IMPACT_FILES:
                 shutil.copy(str(IMPACT_DIR / name), str(target / name))
+            shutil.copy(str(IMPACT_DIR.parent / "workflow_annotation.py"),
+                        str(target.parent / "workflow_annotation.py"))
         run_git(self.repo, "add", "-A")
         run_git(self.repo, "commit", "-q", "-m", "base")
         return run_git(self.repo, "rev-parse", "HEAD")
@@ -1476,6 +1478,7 @@ class CiClassifyReasonRuns(ClsHarness):
     FAIL_REASON = CI_FAIL_CLOSED
     HEADER = re.compile(r"^--- Changed files vs classification base ([0-9a-f]{40}) "
                         r"\(\s*1 files\) ---$")
+    STOP_CMD = re.compile(r"^::stop-commands::([0-9a-f]{32})$")
 
     def expected_notices(self, row):
         """Hand-written: the notice lines the ci.yml step prints for a row."""
@@ -1484,15 +1487,21 @@ class CiClassifyReasonRuns(ClsHarness):
             return (why if row.why else []) + [
                 "::notice::cargo_skip=false (%s) - running full pipeline" % CI_FAIL_CLOSED]
         _docs, skip, reason = row.passed
+        # #9434: ci.yml renders the notice through workflow_annotation.py, which
+        # doubles backslashes in the message text (not in $GITHUB_OUTPUT).
+        shown = reason.replace("\\", "\\\\")
         if skip == "true":
-            return ["::notice::cargo_skip=true (%s) - cargo legs no-op" % reason]
-        return ["::notice::cargo_skip=false (%s) - running full pipeline" % reason]
+            return ["::notice::cargo_skip=true (%s) - cargo legs no-op" % shown]
+        return ["::notice::cargo_skip=false (%s) - running full pipeline" % shown]
 
     def check_other_lines(self, label, others):
-        """The only other lines are the changed-file header and the one changed path."""
-        self.assertEqual(len(others), 2, "%s: other lines %r" % (label, others))
+        """The only other lines are the changed-file header and the stop-commands-fenced path."""
+        self.assertEqual(len(others), 4, "%s: other lines %r" % (label, others))
         self.assertRegex(others[0], self.HEADER, label)
-        self.assertEqual(others[1], "docs/a.md", label)
+        found = self.STOP_CMD.match(others[1])
+        self.assertIsNotNone(found, "%s: missing stop-commands line %r" % (label, others[1]))
+        self.assertEqual(others[2], "docs/a.md", label)
+        self.assertEqual(others[3], "::%s::" % found.group(1), label)
 
     def test_every_decider_answer_ends_as_a_run_or_a_well_formed_skip_in_ci_yml(self):
         """The same REASON_ROWS list as the coverage.yml step, on every locale.
