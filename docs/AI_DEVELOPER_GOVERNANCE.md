@@ -617,9 +617,11 @@ right party.
 
 ### 4.4 Memory attribution
 
-Every `ai-memory` entry written by an AI agent must set `--source` to the agent
-identifier (`claude`, `codex`, `grok`, `gemini`, etc.) — never `user`. The `user`
-source is reserved for content the user dictated or corrected.
+Every `ai-memory` entry written by an AI agent must set `--source nhi` — never
+`user` — and record the specific agent identity in `agent_id` (for example,
+`ai:codex-god-f2`). `source` is a validated provenance category (see
+`src/validate.rs::VALID_SOURCES`), not a model or vendor name. The `user` source
+is reserved for content the user dictated or corrected.
 
 ---
 
