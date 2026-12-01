@@ -10309,7 +10309,12 @@ impl PostgresStore {
         }
         #[allow(clippy::cast_precision_loss)]
         let secs_per_day = crate::SECS_PER_DAY as f64;
-        let now_stamp = Utc::now().to_rfc3339();
+        // #10403 — write the canonical microsecond-floored clock so a decayed
+        // row round-trips byte-for-byte through export/import on both backends.
+        let now_stamp = WriteClock::now().map_or_else(
+            |_| crate::storage::truncate_to_microseconds(Utc::now()).to_rfc3339(),
+            WriteClock::canonical,
+        );
         let source = crate::models::ConfidenceSource::Decayed.as_str();
         // n15 — when per-namespace half-life overrides are configured,
         // the divisor becomes a `CASE namespace ... ELSE default END`

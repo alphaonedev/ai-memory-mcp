@@ -156,7 +156,8 @@ const CLAIM_VALID_UNTIL: &str = "2099-12-31T23:59:59.000000Z";
 const LINK_VALID_UNTIL: &str = "2097-02-01T00:00:00.000000+00:00";
 /// A `ConfidenceSignals` envelope in its serialised field order.
 const CONFIDENCE_SIGNALS: &str = r#"{"source_age_days":12.5,"atom_derivation":false,"prior_corroboration_count":2,"freshness_factor":0.75,"baseline_per_source":0.5}"#;
-const CONFIDENCE_DECAYED_AT: &str = "2031-04-04T00:00:00.000000+00:00";
+/// Canonical `WriteClock` rendering every write funnel stores (#10403).
+const CONFIDENCE_DECAYED_AT: &str = "2031-04-04T00:00:00+00:00";
 const PERSONA_VERSION: i32 = 4;
 const ENTITY_ID: &str = "entity-fidelity-9944";
 const SOURCE_URI: &str = "file:///fidelity-9944/source.md";
