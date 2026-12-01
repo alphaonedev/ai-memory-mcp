@@ -1055,6 +1055,8 @@ pub use reflect::{
 // parity with pre-L0.5-3.
 #[allow(unused_imports)]
 pub(crate) use reflect::emit_reflection_depth_exceeded_audit;
+#[cfg(feature = "sal")]
+pub(crate) use reflect::reflect_with_hooks_internal;
 
 /// v1.0.0 #2383 (N1) — operator knob that reverts the read path to the
 /// pre-#2383 uniform fail-CLOSED posture: when truthy, an undecryptable
@@ -24302,13 +24304,16 @@ pub fn execute_pending_action_gated(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
-                // Stamp fresh id + timestamps so the execution is idempotent on replay.
-                mem.id = uuid::Uuid::new_v4().to_string();
-                let now = Utc::now().to_rfc3339();
-                mem.created_at.clone_from(&now);
-                mem.updated_at = now;
-                mem.access_count = 0;
-                let actual_id = insert(conn, &mem)?;
+                // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                // `created_at` verbatim for attested payloads and insert
+                // without silent upsert-overwrite so a pre-existing row's
+                // older `created_at` cannot invalidate `write_signature`.
+                let has_signed_attestation = prepare_pending_store_memory(&mut mem)?;
+                let actual_id = if has_signed_attestation {
+                    insert_no_overwrite(conn, &mem)?
+                } else {
+                    insert(conn, &mem)?
+                };
                 Some(actual_id)
             }
         }
@@ -24388,6 +24393,45 @@ pub fn execute_pending_action_gated(
         pa.decided_by.as_deref(),
     );
     Ok(memory_id)
+}
+
+/// #9953 F2 — prepare a deserialised `PendingAction` `"store"` payload for
+/// execution on either SQLite or PostgreSQL.
+///
+/// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
+/// When the queued payload carries a persisted `write_signature` or
+/// `attest_level == "agent_attested"`, `created_at` MUST be preserved verbatim
+/// so the signature (which commits to `created_at`) stays verifiable; a signed
+/// payload missing a valid RFC3339 `created_at` fails closed rather than
+/// overwriting `created_at` and landing an `agent_attested` row with a forged
+/// signature. Returns `true` when the payload carries a signed attestation.
+pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let has_signed_attestation = mem
+        .metadata
+        .get(field_names::WRITE_SIGNATURE)
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+        || mem
+            .metadata
+            .get(field_names::ATTEST_LEVEL)
+            .and_then(|v| v.as_str())
+            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    mem.id = uuid::Uuid::new_v4().to_string();
+    if has_signed_attestation {
+        if mem.created_at.trim().is_empty()
+            || chrono::DateTime::parse_from_rfc3339(&mem.created_at).is_err()
+        {
+            return Err(anyhow::Error::new(StorageError::InvalidArgument {
+                reason: "invalid store payload: signed memory missing valid created_at".into(),
+            }));
+        }
+    } else {
+        mem.created_at.clone_from(&now);
+    }
+    mem.updated_at = now;
+    mem.access_count = 0;
+    Ok(has_signed_attestation)
 }
 
 /// v0.7.0 S5-H1 — replay an approved reflect pending action through

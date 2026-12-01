@@ -35,7 +35,6 @@ use std::io::Read as _;
 use std::sync::OnceLock;
 
 use anyhow::Result;
-use zeroize::Zeroize as _;
 
 use crate::identity::keypair::{AgentKeypair, canonical_public_base64, encode_public_base64};
 use crate::models::Memory;
@@ -85,10 +84,21 @@ pub const REFUSE_FORWARD: &str = "mcp session signer (#9926): AI_MEMORY_MCP_SIGN
 /// A second install in one process.
 pub const REFUSE_ALREADY_INSTALLED: &str =
     "mcp session signer (#9926): a session signer is already installed; refusing to start";
+/// Non-Unix build where `O_NOFOLLOW` / `uid` / `mode` custody checks are unavailable (#9953 F6).
+pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
+    "mcp session signer (#9926): signing key file custody checks require Unix; refusing to start";
 
 /// Prefix of every per-write refusal [`seal_sync`] returns.
 pub const SEAL_REFUSAL_PREFIX: &str =
     "ATTESTATION_FAILED: mcp session signer (#9926) refused to sign this write";
+
+/// Closed-vocabulary per-write refusal reasons (#9953 F5): internal SQLite /
+/// storage error text is logged via `tracing::error!` and never interpolated
+/// into caller-facing MCP error payloads (`#3688`, `ERRORS-15`).
+pub const REFUSE_SEAL_SIGNING: &str = "signing failed";
+pub const REFUSE_SEAL_BOUND_LOOKUP: &str = "bound key lookup failed";
+pub const REFUSE_RESEAL_ROW_READ: &str = "merged row read failed";
+pub const REFUSE_RESEAL_PERSIST: &str = "persisting the seal failed";
 
 /// The process-global signer. Set at most once, by [`install_from_env`].
 static SESSION_SIGNER: OnceLock<SessionSigner> = OnceLock::new();
@@ -239,27 +249,32 @@ pub fn install_from_env(
 
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
-/// zeroized. The error is one `REFUSE_*` reason; it never carries key bytes.
+/// stack-allocated and wrapped in [`zeroize::Zeroizing`] (zero heap
+/// reallocation). Non-Unix targets fail closed with
+/// [`REFUSE_UNSUPPORTED_PLATFORM`] (#9953 F6). The error is one `REFUSE_*`
+/// reason; it never carries key bytes.
 fn read_session_key(
     path: &std::path::Path,
 ) -> std::result::Result<ed25519_dalek::SigningKey, &'static str> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(REFUSE_UNSUPPORTED_PLATFORM)
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
         // O_NONBLOCK: a fifo planted at the path cannot park the boot.
         options
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let file = options.open(path).map_err(|error| open_refusal(&error))?;
-    let meta = file.metadata().map_err(|_| REFUSE_READ)?;
-    if !meta.is_file() {
-        return Err(REFUSE_NOT_REGULAR);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
+        let mut file = options.open(path).map_err(|error| open_refusal(&error))?;
+        let meta = file.metadata().map_err(|_| REFUSE_READ)?;
+        if !meta.is_file() {
+            return Err(REFUSE_NOT_REGULAR);
+        }
         // SAFETY: geteuid is always defined on unix and has no preconditions (UNSAFE-01).
         let euid = unsafe { libc::geteuid() };
         if meta.uid() != euid {
@@ -268,23 +283,27 @@ fn read_session_key(
         if meta.mode() & 0o077 != 0 {
             return Err(REFUSE_MODE);
         }
+        // Bounded read into a fixed stack buffer (#9953 F6): zero heap
+        // allocation (so `read_to_end` can never reallocate and leave an
+        // unzeroed copy on the heap), and one byte over the key length proves
+        // an over-long file without reading it whole.
+        let mut raw = zeroize::Zeroizing::new([0u8; SECRET_KEY_BYTES + 1]);
+        let mut total = 0usize;
+        while total < raw.len() {
+            match file.read(&mut raw[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(REFUSE_READ),
+            }
+        }
+        if total != SECRET_KEY_BYTES {
+            return Err(REFUSE_LENGTH);
+        }
+        let mut key = zeroize::Zeroizing::new([0u8; SECRET_KEY_BYTES]);
+        key.copy_from_slice(&raw[..SECRET_KEY_BYTES]);
+        Ok(ed25519_dalek::SigningKey::from_bytes(&key))
     }
-    // Bounded read: one byte over the key length proves an over-long file
-    // without reading it whole; the buffer is sized up front so it never
-    // reallocates (a reallocation would leave an unwiped copy).
-    let mut raw = zeroize::Zeroizing::new(Vec::with_capacity(SECRET_KEY_BYTES + 1));
-    let cap = u64::try_from(SECRET_KEY_BYTES + 1).map_err(|_| REFUSE_READ)?;
-    file.take(cap)
-        .read_to_end(&mut raw)
-        .map_err(|_| REFUSE_READ)?;
-    let mut key = [0u8; SECRET_KEY_BYTES];
-    if raw.len() != SECRET_KEY_BYTES {
-        return Err(REFUSE_LENGTH);
-    }
-    key.copy_from_slice(&raw);
-    let signing = ed25519_dalek::SigningKey::from_bytes(&key);
-    key.zeroize();
-    Ok(signing)
 }
 
 /// Map an open failure to its exact refusal.
@@ -345,10 +364,23 @@ fn seal_with(
         mem.created_at = attest::now_attestable_rfc3339();
     }
     attest::redact_before_sign(mem);
-    let signature = attest::sign_memory_write(&signer.keypair, mem, &signer.agent_id)
-        .map_err(|e| format!("signing failed: {e}"))?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id)
-        .map_err(|e| format!("bound key lookup failed: {e}"))?;
+    let signature =
+        attest::sign_memory_write(&signer.keypair, mem, &signer.agent_id).map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                error = %e,
+                "mcp session signer (#9926): signing failed"
+            );
+            REFUSE_SEAL_SIGNING.to_string()
+        })?;
+    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            error = %e,
+            "mcp session signer (#9926): bound key lookup failed"
+        );
+        REFUSE_SEAL_BOUND_LOOKUP.to_string()
+    })?;
     let level = attest::stamp_attestation(
         mem,
         &signer.agent_id,
@@ -437,7 +469,15 @@ fn reseal_with(
     use base64::Engine as _;
 
     let mut row = crate::db::get(conn, id)
-        .map_err(|e| format!("merged row read failed: {e}"))?
+        .map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                row_id = %id,
+                error = %e,
+                "mcp session signer (#10011): merged row read failed"
+            );
+            REFUSE_RESEAL_ROW_READ.to_string()
+        })?
         .ok_or_else(|| "the merged row is gone".to_string())?;
     let owner = row
         .metadata
@@ -456,10 +496,25 @@ fn reseal_with(
     if (&row.title, &row.content, &row.tags) != (&stored.0, &stored.1, &stored.2) {
         return Err("the merged row bytes differ from their redacted form".to_string());
     }
-    let signature = attest::sign_memory_write(&signer.keypair, &row, &signer.agent_id)
-        .map_err(|e| format!("signing failed: {e}"))?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id)
-        .map_err(|e| format!("bound key lookup failed: {e}"))?;
+    let signature =
+        attest::sign_memory_write(&signer.keypair, &row, &signer.agent_id).map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                row_id = %id,
+                error = %e,
+                "mcp session signer (#10011): re-seal signing failed"
+            );
+            REFUSE_SEAL_SIGNING.to_string()
+        })?;
+    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            row_id = %id,
+            error = %e,
+            "mcp session signer (#10011): re-seal bound key lookup failed"
+        );
+        REFUSE_SEAL_BOUND_LOOKUP.to_string()
+    })?;
     let level = attest::stamp_attestation(
         &mut row,
         &signer.agent_id,
@@ -484,7 +539,15 @@ fn reseal_with(
         AttestLevel::AgentAttested.as_str(),
         &signature_b64,
     )
-    .map_err(|e| format!("persisting the seal failed: {e}"))?;
+    .map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            row_id = %id,
+            error = %e,
+            "mcp session signer (#10011): persisting the seal failed"
+        );
+        REFUSE_RESEAL_PERSIST.to_string()
+    })?;
     Ok(Resealed)
 }
 

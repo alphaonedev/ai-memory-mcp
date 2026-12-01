@@ -47,18 +47,15 @@ const TITLE_OWNED_10379: &str = "reseal owned row 10379";
 /// Temp-trigger message that blocks the seal write.
 const SEAL_BLOCK_MESSAGE_10379: &str = "seal blocked 10379";
 
-const REASON_READ_FAILED_10379: &str = "merged row read failed: no such table: memories";
+const REASON_READ_FAILED_10379: &str = "merged row read failed";
 const REASON_GONE_10379: &str = "the merged row is gone";
 const REASON_NOT_OWNED_10379: &str = "the merged row is not owned by the session agent";
 const REASON_UNSTABLE_10379: &str = "the merged row created_at is not storage-stable";
 const REASON_REDACTED_10379: &str = "the merged row bytes differ from their redacted form";
-const REASON_PUBLIC_ONLY_10379: &str =
-    "signing failed: AgentKeypair for reseal-agent-10379 has no private key — cannot sign write";
-const REASON_LOOKUP_FAILED_10379: &str =
-    "bound key lookup failed: resolving bound agent pubkey for reseal-agent-10379";
-const REASON_SEAL_BLOCKED_10379: &str = "persisting the seal failed: seal blocked 10379";
-const REASON_SEAL_ZERO_ROWS_10379: &str =
-    "persisting the seal failed: #10011: attested update touched 0 rows, expected 1";
+const REASON_PUBLIC_ONLY_10379: &str = "signing failed";
+const REASON_LOOKUP_FAILED_10379: &str = "bound key lookup failed";
+const REASON_SEAL_BLOCKED_10379: &str = "persisting the seal failed";
+const REASON_SEAL_ZERO_ROWS_10379: &str = "persisting the seal failed";
 
 /// `created_at` renderings that are not byte-identical to their
 /// storage-stable form (or not a timestamp at all).
@@ -330,15 +327,27 @@ fn assert_sealed(conn: &Connection, id: &str, keypair: &AgentKeypair, agent: &st
     assert_eq!(stored, expected, "{what}: signature over the stored row");
 }
 
-/// Every refusal branch of `reseal_with` refuses with its exact reason and
-/// persists no seal.
+/// Every refusal branch of `reseal_with` refuses with its exact closed-vocabulary
+/// reason, leaks zero raw DB/trigger diagnostics (#9953 F5), and persists no seal.
 #[test]
 fn reseal_with_refuses_each_fault_with_exact_reason_10379() {
-    attest::permissive_attestation_for_lib_tests();
     for (fault, expected) in refusal_rows() {
         let (conn, signer, id) = arrange(&fault);
         let got = reseal_with(&conn, &id, &signer);
         assert_eq!(got, Err(expected), "{fault:?}");
+        if let Err(ref msg) = got {
+            for forbidden in [
+                "no such table",
+                SEAL_BLOCK_MESSAGE_10379,
+                "0 rows",
+                "AgentKeypair",
+            ] {
+                assert!(
+                    !msg.contains(forbidden),
+                    "{fault:?}: raw diagnostic `{forbidden}` leaked in `{msg}`"
+                );
+            }
+        }
         if !matches!(fault, Fault::MissingId) {
             let (level, signature) = stored_seal(&conn, &id);
             assert_ne!(
@@ -351,19 +360,25 @@ fn reseal_with_refuses_each_fault_with_exact_reason_10379() {
     }
 }
 
-/// A row read failure refuses with the read error, not as a missing row.
+/// A row read failure refuses with the closed-vocabulary read refusal (no raw
+/// SQLite table diagnostic leaked, #9953 F5), not as a missing row.
 #[test]
 fn reseal_with_refuses_unreadable_store_10379() {
     let conn = Connection::open_in_memory().expect("bare connection");
     let got = reseal_with(&conn, MISSING_ID_10379, &signer_10379(keypair_10379()));
     assert_eq!(got, Err(REASON_READ_FAILED_10379.to_string()));
+    if let Err(msg) = got {
+        assert!(
+            !msg.contains("no such table"),
+            "raw SQLite text leaked: {msg}"
+        );
+    }
 }
 
 /// The control row: an owned, stable, clean row is re-sealed, and a second
 /// re-seal of the same bytes (a ledger replay) is admitted.
 #[test]
 fn reseal_with_seals_owned_row_and_admits_replay_10379() {
-    attest::permissive_attestation_for_lib_tests();
     let keypair = keypair_10379();
     let conn = open_bound(AGENT_10379, &keypair);
     let id = seed_row(&conn, Some(&json!(AGENT_10379)));
@@ -384,7 +399,6 @@ fn reseal_with_refuses_bytes_redaction_would_change_10379() {
     ) {
         return;
     }
-    attest::permissive_attestation_for_lib_tests();
     crate::secret_screen::set_screen_mode(crate::secret_screen::SecretScreenMode::Redact);
     let secret_tags = json!([SECRET_10379]).to_string();
     let secret_body = format!("{BODY_10379} {SECRET_10379}");
@@ -418,12 +432,20 @@ fn reseal_with_refuses_bytes_redaction_would_change_10379() {
 
 /// `reseal_row_sync`: an uncovered agent gets the merge refusal; a covered
 /// one gets every `reseal_with` reason behind the seal prefix, and a clean
-/// owned row re-seals.
+/// owned row re-seals. Runs in an isolated child process so the process-global
+/// `SESSION_SIGNER` `OnceLock` never collides with sibling lib tests (#9953 F4).
 #[test]
 fn reseal_row_sync_maps_refusals_and_seals_10379() {
-    attest::permissive_attestation_for_lib_tests();
-    // First writer wins: use whichever signer this process holds.
+    if crate::config::run_env_isolated_child_or_spawn(
+        "identity::session_signer::reseal_10379_tests::reseal_row_sync_maps_refusals_and_seals_10379",
+    ) {
+        return;
+    }
     let installed = install_for_lib_test(AGENT_10379, keypair_10379());
+    assert_eq!(
+        installed, AGENT_10379,
+        "isolated child installs AGENT_10379"
+    );
     let signer = session_signer().expect("installed signer");
     assert_eq!(signer.agent_id(), installed);
     assert_ne!(installed, UNCOVERED_AGENT_10379);
