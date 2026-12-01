@@ -64,6 +64,11 @@ EXPECTED_CHECK_NAME = "Check (${{ matrix.leg }})"
 SKIP_STEP_NAME = "Draft skip (#9821)"
 SKIP_EXIT_LINE = "exit 1"
 NEUTRALISER = "continue-on-error"  # swallows the red; banned on the check job and its steps (vote DSP1 A-1)
+# Post-failure diagnostic steps allowed to carry step-level continue-on-error: true ONLY when they also
+# carry env.LEG_SKIP != 'true' and (failure() || cancelled()), so they can never run on or neutralise a
+# draft-skipped leg (#9709 + #9821 reconciliation).
+ALLOWED_CONTINUE_ON_ERROR_STEPS = frozenset({"Red cause summary (#9709)"})
+FAILED_OR_CANCELLED_CONJUNCT = "(failure() || cancelled())"
 EXIT_FAIL = 1
 FORK_STEP = "Fork-PR refusal (self-hosted legs never run fork code)"
 CHECKOUT_PREFIX = "actions/checkout"
@@ -365,9 +370,40 @@ def conclusion(leg, runner, event, draft, labels, fork=False):
 
 def job_neutralisers():
     """Lines of the check job that can turn a red leg green or skipped: a job-level `if:`
-    (the leg becomes skipped) or any continue-on-error key, at job, matrix or step level."""
-    return [l.strip() for l in check_block()
-            if l.startswith("    if:") or re.match(r"\s*(?:- )?%s\s*:" % re.escape(NEUTRALISER), l)]
+    (the leg becomes skipped) or any continue-on-error key, at job, matrix or step level,
+    except step-level continue-on-error on an allowlisted post-failure diagnostic step that
+    carries both env.LEG_SKIP != 'true' and (failure() || cancelled())."""
+    block = check_block()
+    out = []
+    in_steps = False
+    cur_name = None
+    cur_if = None
+    for line in block:
+        if line == "    steps:":
+            in_steps = True
+            continue
+        if in_steps and line.startswith("      - "):
+            m = re.match(r"      - (?:name: (.*)|uses: (.*))", line)
+            cur_name = (m.group(1) or m.group(2)) if m else line.strip()
+            cur_if = None
+            continue
+        if in_steps and cur_name is not None and line.startswith("        if:") and cur_if is None:
+            cur_if = line.split("if:", 1)[1].strip()
+        if line.startswith("    if:"):
+            out.append(line.strip())
+        elif re.match(r"\s*(?:- )?%s\s*:" % re.escape(NEUTRALISER), line):
+            is_step_coe = in_steps and line.startswith("        %s:" % NEUTRALISER)
+            cond_parts = top_level_conjuncts(cur_if or "") if is_step_coe else None
+            allowed = (
+                is_step_coe
+                and cur_name in ALLOWED_CONTINUE_ON_ERROR_STEPS
+                and has_leg_skip_guard(cur_if)
+                and cond_parts is not None
+                and tokenize(FAILED_OR_CANCELLED_CONJUNCT) in cond_parts
+            )
+            if not allowed:
+                out.append(line.strip())
+    return out
 
 
 def top_level_conjuncts(cond):

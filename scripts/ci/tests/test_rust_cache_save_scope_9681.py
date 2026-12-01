@@ -71,6 +71,7 @@ RUST_CACHE_SITES: dict[str, dict[str, int]] = {
     "cert-postgres-age.yml": {"cert-postgres-age": 1},
     "mobile-runtime.yml": {"ios-simulator": 1, "android-emulator": 1},
     "release-shape.yml": {"release-shape": 1},
+    "session-boot-lifetime.yml": {"lifetime-tests": 1},
     "token-budget.yml": {"budget": 1},
 }
 
@@ -84,6 +85,7 @@ PUSH_BRANCHES: dict[str, tuple[str, ...]] = {
     "cert-postgres-age.yml": ("release/**",),
     "mobile-runtime.yml": ("release/**",),
     "release-shape.yml": ("release/**",),
+    "session-boot-lifetime.yml": ("main", "release/**"),
     "token-budget.yml": ("main", "develop", "release/**"),
     WARM: ("chain/**",),
 }
@@ -128,6 +130,9 @@ JOBS: dict[str, dict[str, str]] = {
     "release-shape.yml": {
         "release-shape": "Release-shaped build + PG TLS proof",
     },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": "Lifetime suite (${{ matrix.os }})",
+    },
     "token-budget.yml": {
         "budget": "token-budget gates",
     },
@@ -161,9 +166,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
+                                 "Shard partition and wiring unit tests (#6344)",
                                  "Fetch the corpus replay objects (#7988)",
                                  "Fetch the amendment ledger replay objects (#9303)",
-                                 "Shard partition and wiring unit tests (#6344)",
                                  "All scripts/ci unit tests (#9734)"),
         "actionlint": (),
         "msrv": (),
@@ -231,6 +236,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                           "No OpenSSL / libpq / native-tls in the shipped dependency graph",
                           "Prove the shipped binary reports sal-postgres and uses the tier over "
                           "verify-full"),
+    },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": ("Run lifetime suite",),
     },
     "token-budget.yml": {
         "budget": ("per-tool ceiling (1500 tokens cl100k_base)",
@@ -2186,6 +2194,8 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("mobile-runtime.yml", "ios-simulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "android-emulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("release-shape.yml", "release-shape", ""): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=macos-fed"): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=ubuntu-latest"): UnpairedSite(V12_ISSUES, V12_COLD),
     ("token-budget.yml", "budget", ""): UnpairedSite(V12_ISSUES, V12_COLD),
 }
 
@@ -3325,6 +3335,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Upload test results (durable audit history)",
             "Upload shard logs (#6344)",
             "Upload isolated-lane per-binary logs (#6383)",
+            "Red cause summary (#9709)",
             "Trim target/debug before the cache save (hosted)",
             "Cleanup enterprise-fed ephemeral db",
             "sccache hit-rate summary (#7199)",
@@ -3370,6 +3381,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Record the coverage sweep start (#9263)",
             "Record the coverage sweep end (#9263)",
             "Name the coverage sweep end (#9263)",
+            "Red cause summary (#9709)",
             "Enforce per-module thresholds",
             "Render coverage comment body (#1993)",
             "Post coverage to PR (sticky) (#1993)",
