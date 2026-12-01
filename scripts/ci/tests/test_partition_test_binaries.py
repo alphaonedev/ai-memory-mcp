@@ -6,6 +6,7 @@ Fixtures live in a scratch directory under the repository's .local-runs/ (never
 the system temp directory).
 """
 import json
+import os
 import shutil
 import sys
 import unittest
@@ -17,7 +18,7 @@ sys.path.insert(0, str(HERE.parent))
 import partition_test_binaries as pt  # noqa: E402
 
 REPO = HERE.parents[2]
-SCRATCH = REPO / '.local-runs' / 'partition-unittests'
+SCRATCH = Path(os.environ.get('CI_UNIT_MODULE_SCRATCH') or (REPO / '.local-runs')) / f'partition-unittests-{os.getpid()}'
 
 
 def artifact(kind, name, src, executable=None, test=True):
