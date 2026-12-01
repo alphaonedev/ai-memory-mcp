@@ -49,10 +49,11 @@ TEST_STEP = "Run tests (impact-aware)"
 LOAD_GATE_STEP = "Load gate (#6795)"
 BOUND_STEP = "Test step bound (#9852)"
 BOUND_STEP_ID = "test_step_bound"
-BOUND_STEP_IF = "needs.classify.outputs.cargo_skip != 'true'"
+BOUND_STEP_IF = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
 BOUND_STEP_TIMEOUT = "2"
+BOUND_STEP_ENV = {"CI_NODE": "${{ matrix.node }}", "TIER": "${{ matrix.tier }}"}
 BOUND_STEP_RUN = ('python3 -I scripts/ci/suite_budget.py step-bound --workflow .github/workflows/ci.yml --job check '
-                  '--node "${{ matrix.node }}" --tier "${{ matrix.tier }}" --job-start "$JOB_T0" '
+                  '--node "$CI_NODE" --tier "$TIER" --job-start "$JOB_T0" '
                   '--github-output "$GITHUB_OUTPUT"\n')
 STEP_TIMEOUT_EXPR = "${{ fromJSON(steps.test_step_bound.outputs.minutes) }}"
 DEADLINE_ENV = "TEST_STEP_DEADLINE_MIN"
@@ -107,11 +108,11 @@ SIBLING_BOUNDS = {
 
 EXPECTED_UPLOAD_IFS = {
     "Upload test results (durable audit history)":
-        "needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != ''",
+        "needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true'",
     "Upload shard logs (#6344)":
-        "always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed'",
+        "always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'",
     "Upload isolated-lane per-binary logs (#6383)":
-        "needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed'",
+        "needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'",
 }
 
 # The live follower in run_sharded (invariant 3).
