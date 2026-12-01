@@ -198,7 +198,7 @@ class StepWiring9592(unittest.TestCase):
 
     def test_the_run_line_is_the_semaphore_wrapper(self):
         self.assertTrue(chk.ALLOWED_RUN.startswith('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests '))
-        self.assertIn('--label "${CI_NODE}/${TIER}/iso"', chk.ALLOWED_RUN)
+        self.assertIn('--label linux-fed/enterprise-fed/iso', chk.ALLOWED_RUN)
         self.assertTrue(chk.ALLOWED_RUN.endswith(' -- python3 scripts/ci/pg_isolate_serial_step.py run'))
 
     def test_semaphore_env_that_differs_from_run_tests_is_caught(self):
@@ -241,12 +241,12 @@ ENTRY_PATH = REPO / 'scripts' / 'ci' / 'pg_isolate_serial_step.py'
 ALLOWED_STEP = 'Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)'
 FORK_GUARD = ("(github.event_name != 'pull_request' || "
               "github.event.pull_request.head.repo.full_name == github.repository)")
-ALLOWED_IF = ("${{ !cancelled() && steps.run-tests.outcome != 'skipped' && "
-              "needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'linux-fed' && "
-              "matrix.tier == 'enterprise-fed' && " + FORK_GUARD + " }}")
-# #9592 C-M2: the isolated step runs inside the #7914 host semaphore, like Run tests.
-ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots "$HOST_SEMAPHORE_SLOTS" '
-               '--max-wait-secs "$HOST_SEMAPHORE_MAX_WAIT_SECS" --label "${CI_NODE}/${TIER}/iso" '
+ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
+              "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == 'linux-fed' && "
+              "matrix.tier == 'enterprise-fed' && " + FORK_GUARD)
+# #9592 C-M2: the isolated step runs inside the #7914 host semaphore, like Run tests (canonical literal form per #9851/#9879).
+ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
+               '--max-wait-secs 600 --label linux-fed/enterprise-fed/iso '
                '-- python3 scripts/ci/pg_isolate_serial_step.py run')
 SITE = '          %s: "1"\n' % FLAG
 

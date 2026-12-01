@@ -68,12 +68,12 @@ DEFER_NODE = 'linux-fed'
 DEFER_TIER = 'enterprise-fed'
 FORK_GUARD = ("(github.event_name != 'pull_request' || "
               "github.event.pull_request.head.repo.full_name == github.repository)")
-ALLOWED_IF = ("${{ !cancelled() && steps.run-tests.outcome != 'skipped' && "
-              "needs.classify.outputs.cargo_skip != 'true' && matrix.node == '%s' && "
-              "matrix.tier == '%s' && %s }}" % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
+ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
+              "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == '%s' && "
+              "matrix.tier == '%s' && %s" % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
 ENTRY_RUN = 'python3 scripts/ci/%s run' % ENTRY
-ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots "$HOST_SEMAPHORE_SLOTS" '
-               '--max-wait-secs "$HOST_SEMAPHORE_MAX_WAIT_SECS" --label "${CI_NODE}/${TIER}/iso" -- ' + ENTRY_RUN)
+ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
+               '--max-wait-secs 600 --label %s/%s/iso -- %s' % (DEFER_NODE, DEFER_TIER, ENTRY_RUN))
 RUN_TESTS_STEP = 'Run tests (impact-aware)'
 CLEANUP_STEP = 'Cleanup enterprise-fed ephemeral db'
 REDACT_STEP = 'Redact isolated-lane per-binary logs (issue 9592)'
@@ -95,7 +95,7 @@ CLEANUP_CALL = 'python3 scripts/ci/%s cleanup || iso_rc=$?' % ENTRY
 CLEANUP_EXIT = 'exit "$iso_rc"'
 ALWAYS_PREFIX = 'always() && '
 REDACT_RUN = 'python3 scripts/ci/%s redact-logs' % ENTRY
-SEMAPHORE_ENV = ('HOST_SEMAPHORE_SLOTS', 'HOST_SEMAPHORE_MAX_WAIT_SECS', 'CI_NODE', 'TIER')
+SEMAPHORE_ENV = ('CI_NODE', 'TIER')
 NO_CONTINUE_STEPS = (RUN_TESTS_STEP, ALLOWED_STEP, REDACT_STEP, CLEANUP_STEP)
 FLAG_ENV_WINDOW = 3
 SCRIPTS_DIR = 'scripts'

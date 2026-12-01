@@ -40,7 +40,7 @@ EXPECTED_STEP_ENV = {
     "JOB_TIMEOUT_MIN": "",
     KILL_SWITCH: "",
     "HOST_SEMAPHORE_SLOTS": "",
-    "HOST_SEMAPHORE_MAX_WAIT_SECS": "3600",
+    "HOST_SEMAPHORE_MAX_WAIT_SECS": "600",
 }
 # A runner-level value of each step key (and of the kill switch) that must not reach a harness.
 LEAKED = "leaked-from-runner"
@@ -78,9 +78,11 @@ NOT_STEP_EXEC = {
     "scripts/ci/tests/test_check_pg_isolate_invariants.py": "runs the gate script, not a step body",
     "scripts/ci/tests/test_ci_check_matrix_max_parallel_9682.py": "text pins on the job matrix",
     "scripts/ci/tests/test_ci_load_gate_wiring_6795.py": "text pins on the step wiring",
+    "scripts/ci/tests/test_ci_notice_siblings_9433_9434.py": "tests notice-sibling helper, runs no step body",
     "scripts/ci/tests/test_ci_semaphore_wiring_7914.py": "text pins on the semaphore wiring",
     "scripts/ci/tests/test_ci_tainted_job_boundary.py": "text pins on the job boundary",
     "scripts/ci/tests/test_ci_tainted_job_boundary_open_rows.py": "text pins on the job boundary rows",
+    "scripts/ci/tests/test_rust_cache_save_scope_9681.py": "reads workflow text and tests cache-scope mirrors, runs no step body",
     "scripts/test/test-ci-workflow-invariants.sh": "grep pins on ci.yml text, runs no step body",
 }
 

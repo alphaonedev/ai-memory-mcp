@@ -44,6 +44,7 @@ WORKFLOW_TEXT_IMPORTERS = (
     "scripts/ci/tests/test_step_env_9769.py",
     "scripts/ci/tests/test_suite_budget_9229.py",
     "scripts/ci/tests/test_suite_budget_9229_integrity.py",
+    "scripts/ci/tests/test_workflow_text_yaml_9813.py",
 )
 # The other workflow_text importers, each with the reason it is not held to the isolated load: no gate
 # runs it as a script (unittest discover is its only call form) and it also imports other sibling

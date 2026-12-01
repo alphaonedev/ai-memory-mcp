@@ -44,20 +44,24 @@ run id, ledger, kill switch or `GITHUB_ENV` is red, never "nothing to do".
 2. **Serial shard isolated binaries** runs
    `scripts/ci/pg_isolate_serial_step.py run` inside the #7914 host semaphore
    (`scripts/ci/host_semaphore.py`, the slots and wait of "Run tests", label
-   `<node>/<tier>/iso`). Mode `none` with no deferred list and mode
+   `linux-fed/enterprise-fed/iso`). Mode `none` with no deferred list and mode
    `killswitch` are green no-ops; mode `none` with a deferred list, `deferred`
    without one, or a mode that disagrees with the kill switch is red.
    Otherwise it prebuilds the targets, runs `pg_isolated_binary.py setup`
-   (age+vector template `<CI_FED_DB>_tpl`, `IS_TEMPLATE true
-   ALLOW_CONNECTIONS false`, a fresh run id), then `pg_isolated_binary.py run
-   --jobs 8` under the job-time watchdog. For each binary the wrapper mints
-   `ai_memory_t_<run id>_<unix seconds>_<8 hex>`, holds a keepalive session on
-   it, points `AI_MEMORY_TEST_POSTGRES_URL` (and `AI_MEMORY_TEST_AGE_URL` when
-   set) at it and runs `cargo test --no-fail-fast --test <bin> --
-   --test-threads=1 --show-output`. Admission re-reads the live connection
-   budget on every acquire and reserves the sessions of every binary in flight
-   (PR 8230 defect 1 closed by construction), so the width falls to what the
-   budget allows instead of overcommitting it. Each binary writes
+   (refusing any non-ephemeral base unless `--allow-shared-base "<reason>"` is
+   given and refusing any base whose `lineage_integrity_watermark` records a
+   higher `agent_lineage` mark than `count(*)` of `agent_lineage` in any schema
+   [#7031, #6983, #7157]; building the age+vector template `<CI_FED_DB>_tpl`,
+   `IS_TEMPLATE true ALLOW_CONNECTIONS false`, with a fresh run id), then
+   `pg_isolated_binary.py run --jobs 8` under the job-time watchdog. For each
+   binary the wrapper mints `ai_memory_t_<run id>_<unix seconds>_<8 hex>`,
+   holds a keepalive session on it, points `AI_MEMORY_TEST_POSTGRES_URL` (and
+   `AI_MEMORY_TEST_AGE_URL` when set) at it and runs
+   `cargo test --no-fail-fast --test <bin> -- --test-threads=1 --show-output`.
+   Admission re-reads the live connection budget on every acquire and reserves
+   the sessions of every binary in flight (PR 8230 defect 1 closed by
+   construction), so the width falls to what the budget allows instead of
+   overcommitting it. Each binary writes
    `$RUNNER_TEMP/ci-shard/iso-logs/<bin>.log` and its first line is the
    evidence line `# [pg_isolated_binary] current_database=<db> mode=isolated`
    (or `mode=residual`); no URL or credential is ever logged.
@@ -101,6 +105,23 @@ run id, ledger, kill switch or `GITHUB_ENV` is red, never "nothing to do".
 step is not re-run to pass: the conductor sets `CI_PG_ISOLATE_OFF=1` and files
 an issue with the failing binary and its log line.
 
+Setup and teardown run under one ownership guard (#7114, #7179, #7200, #7212).
+A database is owned only after its `CREATE DATABASE` succeeded in this run, and
+only owned names are ever dropped, with a plain `DROP DATABASE` (never
+`WITH (FORCE)`). SIGTERM, SIGINT and SIGHUP only set a flag, checked between
+statements, so a signal can never fall between the server's commit of a CREATE
+and the ownership record. On any exception or signal the owned names are
+dropped. Exit codes of setup and teardown:
+
+| Exit | Meaning |
+|---|---|
+| 0 | done: setup leaves only the template it handed to the job; teardown leaves nothing of this run |
+| 2 | refused or failed: nothing this invocation created is left; a teardown refused before its first statement dropped nothing |
+| 128 + signal | interrupted (143 for SIGTERM): nothing this invocation created is left, and a teardown still ran every drop |
+| 5 | a database of this run is, or may be, still on the server; every such name, or the query that lists them, is on its own `unreleased:` line |
+
+Exit 5 wins over a signal, and a signal wins over an error.
+
 On SIGTERM (the watchdog) or SIGINT, the wrapper stops dispatching, sends TERM
 to every running `cargo` process group and KILL 5 s later, drops the clones in
 flight, and exits 143. All of this finishes inside the 60 s `--kill-after`
@@ -137,6 +158,9 @@ unset.
   touch clones of their own run.
 * **No FORCE drops.** A database with a live session cannot be dropped, so a
   race with another binary fails the drop instead of terminating that binary.
+* **Ephemeral base only, never minted.** Setup builds a template only beside an
+  ephemeral CI base, and creates no base of its own; a shared base needs
+  `--allow-shared-base "<reason>"`, which is logged (#7031).
 * **Admin-only cross-run sweep.**
   `pg_isolated_binary.py sweep --older-than N` (N at least 600 s) drops idle
   clones of any run. CI never calls it (invariant `G2-no-ci-sweep`).
