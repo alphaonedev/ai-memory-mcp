@@ -934,6 +934,7 @@ CENSUS_ALLOWLIST = {
     'ci/pg_env_preflight.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/prune_runner_tmp.py': (('exec',), REASON_LEFT_TO_9857),
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/tests/impact_fixture.py': (('from impact import', 'sys.path.insert'), REASON_TEST_HELPER),
