@@ -1093,3 +1093,420 @@ fn prior_state_over_a_100k_record_bundle_is_bounded_10027() {
     assert_eq!(prior.len(), 1);
     assert_eq!(prior[0].prior_records, 2);
 }
+
+/// Every row of every table in the destination, every column rendered from
+/// its stored value, rows sorted: a refused import must leave this equal.
+fn table_bytes(conn: &Connection) -> Vec<(String, Vec<Vec<String>>)> {
+    let tables: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND sql NOT LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name",
+            )
+            .expect("prepare");
+        stmt.query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("names")
+    };
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut stmt = conn
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .expect("prepare");
+            let width = stmt.column_count();
+            let mut rows = stmt
+                .query_map([], |r| {
+                    (0..width)
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i)
+                                .map(|v| format!("{v:?}"))
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .expect("query")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("rows");
+            rows.sort_unstable();
+            (table, rows)
+        })
+        .collect()
+}
+
+/// Import `env` into `dst`, expect a refusal, and prove every destination
+/// table is byte-identical afterwards.
+fn refuse_exact(dst: &Connection, env: &ExportEnvelope, trust_source: bool) -> String {
+    let before = table_bytes(dst);
+    let err =
+        import_full_envelope(dst, env, &opts(trust_source)).expect_err("the import must refuse");
+    assert!(
+        table_bytes(dst) == before,
+        "trust={trust_source}: a refused import changed the destination: {err:#}"
+    );
+    err.to_string()
+}
+
+/// #10423: a destination that already holds the whole bundle chain (a
+/// prefix, so every prior-state check passes), the state each test below
+/// then changes in exactly one way.
+fn held_destination(tag: &str, trust: bool) -> (ExportEnvelope, Connection, AgentKeypair) {
+    let (src, _, k1) = enrolled_source(&format!("{tag}src-"), AGENT);
+    let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+    let dst = fresh_conn(&format!("{tag}dst-"));
+    import_full_envelope(&dst, &bundle, &opts(trust))
+        .unwrap_or_else(|e| panic!("trust={trust}: first import: {e:#}"));
+    destination_prior_state(&dst, &bundle)
+        .unwrap_or_else(|e| panic!("trust={trust}: the held chain is a prefix: {e:#}"));
+    (bundle, dst, k1)
+}
+
+/// The last ledger entry is open on `key` and the flat binding equals it.
+fn assert_bound_on(dst: &Connection, key: &AgentKeypair) {
+    assert_eq!(
+        ledger(dst, AGENT)
+            .last()
+            .map(|(k, _, s)| (k.clone(), s.clone())),
+        Some((key.public_base64(), None)),
+        "the last ledger entry is open on the head key"
+    );
+    assert_eq!(
+        crate::storage::agent_pubkey(dst, AGENT).expect("read"),
+        Some(key.public_base64()),
+        "the flat binding is the head key"
+    );
+}
+
+/// #10423: the prior-state refusal for [`AGENT`], written out by hand.
+const PRIOR_STATE_AGENT: &str = "portability import REJECTED (fail-closed): agent \
+     'ai:lineage-10027' already holds a registration, key binding or lineage in this destination \
+     that is not a prefix of the bundle's agent_lineage chain — a restore never overwrites an \
+     existing binding; NO rows were applied";
+
+/// #10423 M03 (import.rs:600): an archived `_agents` registration beside a
+/// held, otherwise valid chain is prior state. Only the `archived > 0` arm
+/// refuses this state: the live registration, the chain, the witnesses, the
+/// ledger and the flat binding all match the bundle.
+#[test]
+fn archived_registration_beside_a_held_chain_is_prior_state_10423_10027() {
+    for trust in POSTURES {
+        let (bundle, dst, k1) = held_destination("m03-", trust);
+        dst.execute(
+            "INSERT INTO archived_memories (id, tier, namespace, title, content, tags, \
+             priority, confidence, source, access_count, created_at, updated_at, archived_at, \
+             archive_reason, metadata) \
+             SELECT 'archived-10423', tier, namespace, title, content, tags, priority, \
+             confidence, source, access_count, created_at, updated_at, updated_at, \
+             'test-10423', metadata FROM memories WHERE namespace = ?1 AND title = ?2",
+            params![
+                crate::models::AGENTS_NAMESPACE,
+                crate::models::agent_registration_title(AGENT)
+            ],
+        )
+        .expect("archive a second registration copy");
+        assert!(agents_row(&dst, AGENT).is_some(), "the live row stays");
+        assert_bound_on(&dst, &k1);
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// #10423 M06 (import.rs:613): a held record that matches the bundle at its
+/// epoch but sits at another chain position (the genesis and its witness
+/// gone, the succession first) is prior state. Only the `in_place` arm
+/// refuses: the held record equals the bundle's, its one witness matches, the
+/// ledger is open on the head and the flat binding is the head key.
+#[test]
+fn held_record_out_of_its_chain_position_is_prior_state_10423_10027() {
+    let [genesis, ..] = crate::signed_events::IDENTITY_LINEAGE_EVENT_TYPES;
+    for trust in POSTURES {
+        let (bundle, dst, k1) = held_destination("m06-", trust);
+        dst.execute(
+            "DELETE FROM agent_lineage WHERE agent_id = ?1 AND epoch = 0",
+            params![AGENT],
+        )
+        .expect("drop the held genesis");
+        dst.execute(
+            "DELETE FROM signed_events WHERE agent_id = ?1 AND event_type = ?2",
+            params![AGENT, genesis],
+        )
+        .expect("drop the genesis witness");
+        let held = crate::storage::read_lineage(&dst, AGENT).expect("read");
+        assert_eq!(
+            held.iter().map(|(r, _)| r.epoch).collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(
+            crate::storage::lineage_witness_hashes(&dst, AGENT).expect("witnesses"),
+            vec![held[0].0.witness_payload_hash().expect("hash")]
+        );
+        assert_bound_on(&dst, &k1);
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// #10423 M08 (import.rs:621): a witness whose payload hash is not the hash
+/// of a held record is prior state, with the witness count still equal to
+/// the record count. Only the witness-hash comparison refuses.
+#[test]
+fn witness_hash_that_differs_from_the_held_record_is_prior_state_10423_10027() {
+    let [_, succession, ..] = crate::signed_events::IDENTITY_LINEAGE_EVENT_TYPES;
+    for trust in POSTURES {
+        let (bundle, dst, k1) = held_destination("m08-", trust);
+        let changed = dst
+            .execute(
+                "UPDATE signed_events SET payload_hash = ?1 \
+                 WHERE agent_id = ?2 AND event_type = ?3",
+                params![vec![0x5a_u8; 32], AGENT, succession],
+            )
+            .expect("change the succession witness hash");
+        assert_eq!(changed, 1, "one witness changed");
+        assert_eq!(
+            crate::storage::lineage_witness_hashes(&dst, AGENT)
+                .expect("witnesses")
+                .len(),
+            crate::storage::read_lineage(&dst, AGENT)
+                .expect("read")
+                .len()
+        );
+        assert_bound_on(&dst, &k1);
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// #10423 M09 (import.rs:628, first half): a key history whose LAST entry is
+/// not the open head key (a later, closed version after it) is prior state,
+/// while the flat binding still equals the head key. Only `open_on_head`
+/// refuses.
+#[test]
+fn key_history_not_ending_open_on_the_head_is_prior_state_10423_10027() {
+    for trust in POSTURES {
+        let (bundle, dst, k1) = held_destination("m09-", trust);
+        let later = keypair::generate(AGENT).expect("later key");
+        dst.execute(
+            "INSERT INTO agent_pubkey_history \
+             (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at) \
+             VALUES (?1, 3, ?2, 'test-10423', NULL, ?3, ?3)",
+            params![AGENT, later.public_base64(), EXPORTED_AT],
+        )
+        .expect("append a closed later version");
+        let held = ledger(&dst, AGENT);
+        assert_eq!(
+            held.last().map(|(k, _, s)| (k.clone(), s.is_some())),
+            Some((later.public_base64(), true))
+        );
+        assert_eq!(
+            crate::storage::agent_pubkey(&dst, AGENT).expect("read"),
+            Some(k1.public_base64()),
+            "the flat binding is still the head key"
+        );
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// #10423 M10 (import.rs:628, second half): a held chain whose flat key
+/// binding is not the head key (the live registration gone, so there is no
+/// binding) is prior state, while the ledger is still open on the head. Only
+/// the flat-binding comparison refuses.
+#[test]
+fn flat_binding_that_is_not_the_head_key_is_prior_state_10423_10027() {
+    for trust in POSTURES {
+        let (bundle, dst, k1) = held_destination("m10-", trust);
+        dst.execute(
+            "DELETE FROM memories WHERE namespace = ?1 AND title = ?2",
+            params![
+                crate::models::AGENTS_NAMESPACE,
+                crate::models::agent_registration_title(AGENT)
+            ],
+        )
+        .expect("drop the live registration");
+        assert_eq!(
+            crate::storage::agent_pubkey(&dst, AGENT).expect("read"),
+            None
+        );
+        assert_eq!(count(&dst, "SELECT COUNT(*) FROM archived_memories"), 0);
+        assert_eq!(
+            ledger(&dst, AGENT)
+                .last()
+                .map(|(k, _, s)| (k.clone(), s.clone())),
+            Some((k1.public_base64(), None)),
+            "the ledger is still open on the head key"
+        );
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// Arm sweep P01 (import.rs:538): a bundle with no `agent_lineage` rows takes
+/// the early return before probing the five prior-state tables.
+#[test]
+fn empty_lineage_bundle_skips_prior_state_table_probes_10027() {
+    let src = fresh_conn("p01-src-");
+    let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+    assert!(bundle.agent_lineage.is_empty());
+    let dst = fresh_conn("p01-dst-");
+    dst.execute("DROP TABLE agent_lineage", [])
+        .expect("drop agent_lineage");
+    let prior = destination_prior_state(&dst, &bundle)
+        .expect("empty lineage bundle skips prior-state table probes");
+    assert!(prior.is_empty());
+}
+
+/// Arm sweep P03c (import.rs:591): a destination holding ONLY an
+/// `agent_pubkey_history` ledger entry (no live or archived registration, no
+/// lineage rows, no witnesses) is prior state. Only `!ledger.is_empty()`
+/// refuses.
+#[test]
+fn ledger_only_destination_state_is_prior_state_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("p03c-src-", AGENT);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dst = fresh_conn("p03c-dst-");
+        let held_key = keypair::generate(AGENT).expect("held key");
+        dst.execute(
+            "INSERT INTO agent_pubkey_history \
+             (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at) \
+             VALUES (?1, 1, ?2, 'possession_proof', NULL, ?3, NULL)",
+            params![AGENT, held_key.public_base64(), EXPORTED_AT],
+        )
+        .expect("insert ledger-only row");
+        assert!(agents_row(&dst, AGENT).is_none());
+        assert_eq!(count(&dst, "SELECT COUNT(*) FROM archived_memories"), 0);
+        assert!(
+            crate::storage::read_lineage(&dst, AGENT)
+                .expect("read")
+                .is_empty()
+        );
+        assert!(
+            crate::storage::lineage_witness_hashes(&dst, AGENT)
+                .expect("witnesses")
+                .is_empty()
+        );
+        assert!(!ledger(&dst, AGENT).is_empty());
+        assert_eq!(
+            refuse_exact(&dst, &bundle, trust),
+            PRIOR_STATE_AGENT,
+            "trust={trust}"
+        );
+    }
+}
+
+/// Arm sweep M18 (import.rs:679): a recovery record carrying a malformed
+/// quorum blob is refused by `destination_recovery_gate` with its own
+/// exact verification error (not masked as unlimited signers).
+#[test]
+fn malformed_recovery_quorum_is_refused_by_recovery_gate_10027() {
+    const EXPECTED: &str = "portability import REJECTED (fail-closed): agent 'ai:lineage-10027' \
+         lineage recovery record at epoch 1 does not verify (recovery record at epoch 1 carries a \
+         malformed or unverifiable guardian-quorum attestation) — NO rows were applied";
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, _) = recovered_source(&env, "m18-src-", &guards, 2, 2);
+        let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let dto = bundle
+            .agent_lineage
+            .iter_mut()
+            .find(|d| d.reason == "recovery")
+            .expect("the recovery record");
+        dto.signature.0 = b"not-a-quorum-blob".to_vec();
+        env.set(Some(&guards), Some(2));
+        assert_eq!(
+            refuse_exact(&fresh_conn("m18-dst-"), &bundle, trust),
+            EXPECTED,
+            "trust={trust}"
+        );
+    }
+}
+
+/// Arm sweep C04 (import.rs:745): a non-canonical `agent_pubkey` claim in
+/// the bundle is skipped by the rebind (never trusted and never short-
+/// circuited with a different error) so the `#2209` lineage gate refuses it
+/// as `FORGED` (`HeadKeyMismatch`).
+#[test]
+fn non_canonical_claimed_pubkey_falls_through_to_lineage_gate_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("c04-src-", AGENT);
+        let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        set_claim(claim_mut(&mut bundle, AGENT), Some("not-valid-base64!!!"));
+        let reason = refuse_exact(&fresh_conn("c04-dst-"), &bundle, trust);
+        assert_forged(&reason, HEAD_MISMATCH);
+    }
+}
+
+/// Arm sweep C05 (import.rs:748): a non-RFC3339 `pubkey_bound_at` claim in
+/// the bundle is skipped by the rebind so the `#2209` lineage gate refuses
+/// it as `FORGED` (`HeadKeyMismatch`).
+#[test]
+fn non_rfc3339_claimed_bound_at_falls_through_to_lineage_gate_10027() {
+    for trust in POSTURES {
+        let (src, _, _) = enrolled_source("c05-src-", AGENT);
+        let mut bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        let mem = claim_mut(&mut bundle, AGENT);
+        mem.metadata
+            .as_object_mut()
+            .expect("metadata object")
+            .insert(
+                crate::models::field_names::PUBKEY_BOUND_AT.into(),
+                "not-an-rfc3339-timestamp".into(),
+            );
+        let reason = refuse_exact(&fresh_conn("c05-dst-"), &bundle, trust);
+        assert_forged(&reason, HEAD_MISMATCH);
+    }
+}
+
+/// Arm sweep C08 (import.rs:767): replaying a `LineageReason::Recovery` step
+/// mints a `guardian_recovery` ledger authority rather than
+/// `lineage_succession`.
+#[test]
+fn recovered_rebind_records_guardian_recovery_bind_authority_10027() {
+    let env = PolicyEnv::lock();
+    let guards = guardians();
+    for trust in POSTURES {
+        let (src, k_new) = recovered_source(&env, "c08-src-", &guards, 2, 2);
+        let bundle = build_full_envelope(&src, "src", EXPORTED_AT).expect("export");
+        env.set(Some(&guards), Some(2));
+        let dst = fresh_conn("c08-dst-");
+        let report = import_full_envelope(&dst, &bundle, &opts(trust))
+            .unwrap_or_else(|e| panic!("trust={trust}: recovery import must succeed: {e:#}"));
+        assert_exact_restore(&src, &dst, &report, &k_new.public_base64(), trust);
+        let authorities: Vec<(i64, String)> = {
+            let mut stmt = dst
+                .prepare(
+                    "SELECT version, bind_authority FROM agent_pubkey_history \
+                     WHERE agent_id = ?1 ORDER BY version",
+                )
+                .expect("prepare");
+            stmt.query_map(params![AGENT], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("query")
+                .collect::<rusqlite::Result<_>>()
+                .expect("rows")
+        };
+        assert_eq!(
+            authorities,
+            vec![
+                (1, "lineage_succession".to_owned()),
+                (2, "guardian_recovery".to_owned()),
+            ],
+            "trust={trust}: epoch 1 recovery must record guardian_recovery bind_authority"
+        );
+    }
+}
