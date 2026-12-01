@@ -40,7 +40,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CI_DIR = REPO_ROOT / "scripts" / "ci"
 HOOK_PATH = CI_DIR / "runner_disk_hook.py"
-WRAPPER_PATH = CI_DIR / "runner_disk_hook.sh"
+DOCS_PATH = REPO_ROOT / "docs" / "ci" / "runner-disk-hook.md"
 LOCAL_RUNS = REPO_ROOT / ".local-runs"
 
 GIB = 1024**3
@@ -380,6 +380,14 @@ class DecideUnit(unittest.TestCase):
         self.assertEqual({event.value: hook.floor_gib(event) for event in hook.Event},
                          {"job-started": 60, "job-completed": 150})
 
+    def test_v3_docs_pin_risk_rollout_switch_and_exit_code(self):
+        """N-7: V-3 Risk and rollout section, ENFORCE_START_FLOOR switch, and exit code 75 are pinned in docs."""
+        text = DOCS_PATH.read_text(encoding="utf-8")
+        self.assertIn("## Risk and rollout", text)
+        self.assertIn("ENFORCE_START_FLOOR", text)
+        self.assertIn("75", text)
+        self.assertIn("second line", text)
+
 
 # ----------------------------------------------------------------------------------------------------------------
 # start-floor enforcement: V-1 and V-2 of the vote
@@ -663,7 +671,7 @@ class Refusals(Base):
 
     def test_event_and_invoked_as_together(self):
         self.refuse(
-            ["--event", "job-started", "--invoked-as", "runner_disk_hook_job-started.sh", "--log", str(self.log)],
+            ["--event", "job-started", "--invoked-as", "runner_disk_hook_job-started.py", "--log", str(self.log)],
             reason="invalid arguments: argument --invoked-as: not allowed with argument --event",
         )
 
@@ -679,12 +687,12 @@ class Refusals(Base):
 
     def test_invoked_as_names_are_exact(self):
         message = (
-            "invoked as {name!r}: no event (start it as runner_disk_hook_job-started.sh or "
-            "runner_disk_hook_job-completed.sh)"
+            "invoked as {name!r}: no event (start it as runner_disk_hook_job-started.py or "
+            "runner_disk_hook_job-completed.py)"
         )
         for bad in (
-            "evil.sh", "", "RUNNER_DISK_HOOK_JOB-STARTED.SH", "runner_disk_hook_job-started.sh ",
-            "/x/runner_disk_hook_job-started.sh", "runner_disk_hook.sh", "runner_disk_hook_job-started.py",
+            "evil.py", "", "RUNNER_DISK_HOOK_JOB-STARTED.PY", "runner_disk_hook_job-started.py ",
+            "/x/runner_disk_hook_job-started.py", "runner_disk_hook.py", "runner_disk_hook_job-started.sh",
         ):
             with self.subTest(name=bad):
                 self.setUp()
@@ -695,8 +703,8 @@ class Refusals(Base):
 
     def test_invoked_as_maps_each_name_to_its_event(self):
         for name, event, floor in (
-            ("runner_disk_hook_job-started.sh", "job-started", START_FLOOR_BYTES),
-            ("runner_disk_hook_job-completed.sh", "job-completed", COMPLETED_FLOOR_BYTES),
+            ("runner_disk_hook_job-started.py", "job-started", START_FLOOR_BYTES),
+            ("runner_disk_hook_job-completed.py", "job-completed", COMPLETED_FLOOR_BYTES),
         ):
             with self.subTest(name=name):
                 self.setUp()
@@ -844,12 +852,16 @@ class WorkRootGuard(unittest.TestCase):
 
     def test_file_system_rows(self):
         parent_ok = (stat.S_IFDIR, 7)
+        runner_root = "/Users/example/runner"
         rows = (
             ({self.ROOT: FileNotFoundError()}, "work root does not exist"),
             ({self.ROOT: PermissionError(errno.EACCES, "Permission denied")},
              "work root cannot be examined: Permission denied"),
             ({self.ROOT: (stat.S_IFLNK, 7), self.PARENT: parent_ok}, "work root is a symlink"),
             ({self.ROOT: (stat.S_IFREG, 7), self.PARENT: parent_ok}, "work root is not a directory"),
+            ({self.ROOT: (stat.S_IFDIR, 7), self.PARENT: (stat.S_IFLNK, 7)}, "work root has a symlink component"),
+            ({self.ROOT: (stat.S_IFDIR, 7), self.PARENT: parent_ok, runner_root: (stat.S_IFLNK, 7)},
+             "work root has a symlink component"),
             ({self.ROOT: (stat.S_IFDIR, 8), self.PARENT: parent_ok}, "work root is a volume root"),
             ({self.ROOT: (stat.S_IFDIR, 7), self.PARENT: PermissionError(errno.EACCES, "Permission denied")},
              "work root parent cannot be examined: Permission denied"),
@@ -869,6 +881,22 @@ class WorkRootGuard(unittest.TestCase):
         link = scratch / "runner" / "_work" / "link"
         link.symlink_to(root)
         self.assertEqual(hook.work_root_refusal(link, scratch / "home"), "work root is a symlink")
+        # N-3: symlink at _work or at runner root must also be refused.
+        real_work = scratch / "real-work"
+        (real_work / "repo").mkdir(parents=True)
+        work_link_runner = scratch / "runner2"
+        work_link_runner.mkdir()
+        (work_link_runner / "_work").symlink_to(real_work)
+        self.assertEqual(
+            hook.work_root_refusal(work_link_runner / "_work" / "repo", scratch / "home"),
+            "work root has a symlink component",
+        )
+        runner_link = scratch / "runner-link"
+        runner_link.symlink_to(scratch / "runner")
+        self.assertEqual(
+            hook.work_root_refusal(runner_link / "_work" / "repo", scratch / "home"),
+            "work root has a symlink component",
+        )
 
 
 class WorkRootThroughMain(Base):
@@ -1085,7 +1113,8 @@ class AllocatedBytes(Base):
         started = time.monotonic()
         measured = hook.measure_folder_bytes(self.work_root)
         elapsed = time.monotonic() - started
-        self.assertEqual(measured, 0)
+        expected = self.repo.lstat().st_blocks * hook.BLOCK_BYTES
+        self.assertEqual(measured, expected)
         self.assertLess(elapsed, WALL_CLOCK_CEILING_SECS)
         with self.assertRaises(hook.MeasureError) as caught:
             hook.measure_folder_bytes(self.work_root, BIG_WALK_ENTRIES)
@@ -1290,17 +1319,31 @@ class Targets(Base):
     def test_every_tag_state_has_its_exact_reason_through_the_hook(self):
         target = self.repo / "target"
         target.mkdir()
+        outside = self.scratch / "outside-tag"
+        outside.write_text(f"{SIGNATURE}\n")
         rows = (
-            (None, "CACHEDIR.TAG is missing"),
-            (b"Signature: 00000000000000000000000000000000\n", "CACHEDIR.TAG first line is not the expected signature"),
-            (b"", "CACHEDIR.TAG first line is not the expected signature"),
+            ("missing", None, "CACHEDIR.TAG is missing"),
+            ("wrong", b"Signature: 00000000000000000000000000000000\n",
+             "CACHEDIR.TAG first line is not the expected signature"),
+            ("empty", b"", "CACHEDIR.TAG first line is not the expected signature"),
+            ("symlink", "symlink", "CACHEDIR.TAG is a symlink"),
+            ("directory", "directory", "CACHEDIR.TAG is a directory"),
+            ("fifo", "fifo", "CACHEDIR.TAG is not a regular file (fifo)"),
         )
-        for content, reason in rows:
-            with self.subTest(reason=reason, content=content):
+        for kind, content, reason in rows:
+            with self.subTest(kind=kind, reason=reason):
                 tag = target / "CACHEDIR.TAG"
-                if tag.exists():
+                if tag.is_symlink() or tag.is_file() or (tag.exists() and not tag.is_dir()):
                     tag.unlink()
-                if content is not None:
+                elif tag.is_dir():
+                    shutil.rmtree(tag)
+                if content == "symlink":
+                    tag.symlink_to(outside)
+                elif content == "directory":
+                    tag.mkdir()
+                elif content == "fifo":
+                    os.mkfifo(tag)
+                elif content is not None:
                     tag.write_bytes(content)
                 code, err = self.completed(disk=FakeDisk(100 * GIB))
                 self.assertEqual(code, 0)
@@ -1308,35 +1351,133 @@ class Targets(Base):
                 self.assertTrue(target.exists())
                 self.log.unlink()
 
+    def test_fifo_at_log_path_is_refused_without_blocking(self):
+        """N-2 (M3): a FIFO at the log path never blocks append_log (bounded in a child process)."""
+        fifo = self.scratch / "fifo.log"
+        os.mkfifo(fifo)
+        script = (
+            "import importlib.util, pathlib, sys\n"
+            "spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "err = mod.append_log(pathlib.Path(sys.argv[2]), 'hello')\n"
+            "print(err or '')\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", script, str(HOOK_PATH), str(fifo)],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("log write failed:", done.stdout)
+        self.assertIn("log path is not a regular file", done.stdout)
+
+    def test_log_under_symlinked_directory_is_refused_and_existing_modes_are_tightened(self):
+        """N-2: symlinked log directory is refused; existing 0755 dir / 0644 file are tightened to 0700 / 0600."""
+        real_dir = self.scratch / "real-log-dir"
+        real_dir.mkdir()
+        link_dir = self.scratch / "link-log-dir"
+        link_dir.symlink_to(real_dir)
+        err = hook.append_log(link_dir / "hook.log", "line")
+        self.assertIsNotNone(err)
+        self.assertIn("symlink", err)
+        self.assertFalse((real_dir / "hook.log").exists())
+
+        default_dir = self.home / "ai-tmp"
+        default_dir.mkdir(mode=0o755)
+        os.chmod(default_dir, 0o755)
+        default_file = default_dir / "runner-disk-hook.log"
+        default_file.write_text("old\n")
+        os.chmod(default_file, 0o644)
+        self.assertIsNone(hook.append_log(default_file, "new", create_dir=True))
+        self.assertEqual(stat.S_IMODE(default_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(default_file.stat().st_mode), 0o600)
+
+    def test_paths_field_escapes_percent_and_double_colon(self):
+        """N-8 (H17): safe_text runs on paths in format_line, escaping % and ::."""
+        weird = self.work_root / "repo%0a::err"
+        target = weird / "target"
+        target.mkdir(parents=True)
+        (target / "CACHEDIR.TAG").write_text(f"{SIGNATURE}\n")
+        code, _ = self.completed(disk=FakeDisk(100 * GIB, 200 * GIB))
+        self.assertEqual(code, 0)
+        raw_paths = self.log_lines()[0].split(" paths=", 1)[1].split(" reason=", 1)[0]
+        decoded = json.loads(raw_paths)
+        self.assertEqual(len(decoded), 1)
+        self.assertIn("%250a", decoded[0])
+        self.assertNotIn("::", decoded[0])
+        self.assertIn(":\\x3aerr", decoded[0])
+
+    def test_work_root_swap_between_lstat_and_open_is_refused(self):
+        """N-8 (H35): work-root identity check detects a swap between lstat and open in clear_targets & clear_test_tmp."""
+        other = self.scratch / "swapped-root"
+        other.mkdir()
+        real_open = os.open
+
+        def swapped_open(path, flags, *args, **kwargs):
+            if Path(path) == self.work_root:
+                return real_open(other, flags, *args, **kwargs)
+            return real_open(path, flags, *args, **kwargs)
+
+        cfg = hook.Config(hook.Event.JOB_STARTED, self.work_root, "r1", self.log, False, None)
+        with mock.patch.object(hook.os, "open", side_effect=swapped_open):
+            rep = hook.clear_targets(cfg)
+            tmp_notes = hook.clear_test_tmp(cfg)
+        self.assertTrue(any("work root changed while it was opened" in n for n in rep.notes), rep.notes)
+        self.assertTrue(any("work root changed while it was opened" in n for n in tmp_notes), tmp_notes)
+
+    def test_walk_bytes_stops_scanning_at_cap_plus_one(self):
+        """N-6: _walk_bytes uses islice and never reads more than max_entries + 1 entries from a huge directory."""
+        big = self.repo / "many"
+        big.mkdir()
+        for i in range(40):
+            (big / f"f{i:03d}").write_text("x")
+        yielded = [0]
+        real_scandir = os.scandir
+
+        class CountingScan:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._it = self._inner.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return self._inner.__exit__(*a)
+
+            def __iter__(self):
+                for entry in self._it:
+                    yielded[0] += 1
+                    yield entry
+
+        with mock.patch.object(hook.os, "scandir", side_effect=lambda fd: CountingScan(real_scandir(fd))):
+            with self.assertRaises(hook.MeasureError) as cm:
+                hook.measure_folder_bytes(big, max_entries=5)
+        self.assertEqual(cm.exception.state, hook.FolderState.CAP)
+        self.assertLessEqual(yielded[0], 6)
+
 
 # ----------------------------------------------------------------------------------------------------------------
-# the one-line .sh wiring
+# pure Python 3.12+ symlink wiring (zero .sh files, runs on every CI leg with zero skips)
 # ----------------------------------------------------------------------------------------------------------------
 class Wrapper(unittest.TestCase):
-    def lines(self):
-        return WRAPPER_PATH.read_text().splitlines()
+    def test_no_sh_wrapper_exists_in_scripts_ci(self):
+        """H1: zero .sh files in scripts/ci (pure Python 3.12+ hook)."""
+        self.assertEqual(sorted(p.name for p in CI_DIR.rglob("*.sh")), [])
+        self.assertTrue(HOOK_PATH.is_file())
+        first_line = HOOK_PATH.read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(first_line, "#!/usr/bin/env python3")
 
-    def test_the_wrapper_is_one_exec_line_and_the_only_sh_file_in_scripts_ci(self):
-        code = [line for line in self.lines() if line.strip() and not line.lstrip().startswith("#")]
-        self.assertEqual(len(code), 1, code)
-        self.assertTrue(code[0].startswith("exec /opt/homebrew/bin/python3.12 -I "), code[0])
-        self.assertEqual(self.lines()[0], "#!/bin/bash")
-        self.assertTrue(os.access(WRAPPER_PATH, os.X_OK))
-        self.assertEqual(sorted(p.name for p in CI_DIR.rglob("*.sh")), ["runner_disk_hook.sh"])
-
-    @unittest.skipUnless(
-        WRAPPER_PYTHON.exists(), "the wrapper starts the macOS Homebrew interpreter /opt/homebrew/bin/python3.12"
-    )
-    def test_the_wrapper_starts_the_hook_under_each_symlink_name(self):
+    def test_symlink_invocation_starts_the_hook_under_each_name(self):
+        """N-1 / M2: runs on every CI leg (Linux + macOS, zero skips) via sys.executable -I."""
         LOCAL_RUNS.mkdir(exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="wrapper-8216-", dir=LOCAL_RUNS))
         self.addCleanup(force_remove, scratch)
         install = scratch / "hooks"
         install.mkdir()
-        (install / "runner_disk_hook.py").symlink_to(HOOK_PATH)
-        names = ("runner_disk_hook_job-started.sh", "runner_disk_hook_job-completed.sh", "evil.sh")
+        names = ("runner_disk_hook_job-started.py", "runner_disk_hook_job-completed.py", "evil.py")
         for name in names:
-            (install / name).symlink_to(WRAPPER_PATH)
+            (install / name).symlink_to(HOOK_PATH)
         work_root = scratch / "runner" / "_work" / "repo"
         (work_root / "repo").mkdir(parents=True)
         home = scratch / "home"
@@ -1349,30 +1490,30 @@ class Wrapper(unittest.TestCase):
             "HOME": str(home), "PATH": "/usr/bin:/bin",
         }
         expected = {
-            "runner_disk_hook_job-started.sh": "job-started",
-            "runner_disk_hook_job-completed.sh": "job-completed",
-            "evil.sh": "unknown",
+            "runner_disk_hook_job-started.py": "job-started",
+            "runner_disk_hook_job-completed.py": "job-completed",
+            "evil.py": "unknown",
         }
         for name in names:
             with self.subTest(name=name):
                 if log.exists():
                     log.unlink()
                 done = subprocess.run(
-                    [str(install / name)], cwd=elsewhere, env=env, capture_output=True, text=True, timeout=60,
-                    check=False,
+                    [sys.executable, "-I", str(install / name)], cwd=elsewhere, env=env,
+                    capture_output=True, text=True, timeout=60, check=False,
                 )
                 row = log.read_text().splitlines()[0]
                 self.assertIn(f" runner=r1 event={expected[name]} ", row)
-                if name == "evil.sh":
+                if name == "evil.py":
                     self.assertEqual(done.returncode, 0)
                     self.assertTrue(
                         row.endswith(
-                            "reason=\"invoked as 'evil.sh': no event (start it as runner_disk_hook_job-started.sh "
-                            "or runner_disk_hook_job-completed.sh)\""
+                            "reason=\"invoked as 'evil.py': no event (start it as runner_disk_hook_job-started.py "
+                            "or runner_disk_hook_job-completed.py)\""
                         ),
                         row,
                     )
-                elif name == "runner_disk_hook_job-completed.sh":
+                elif name == "runner_disk_hook_job-completed.py":
                     self.assertEqual(done.returncode, 0, done.stderr)
                 else:
                     self.assertEqual(done.returncode == 75, "decision=below-floor" in row, (done.returncode, row))

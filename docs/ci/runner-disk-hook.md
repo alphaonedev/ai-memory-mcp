@@ -52,23 +52,26 @@ the log and on stderr, and nothing is removed.
 
 1. The work root is set, non-empty, absolute, free of `..`, not `/`, not the home directory, has at least three
    path parts, is not under the system data volume (the `Data` folder of the `Volumes` folder below `/System`), is named `<runner root>/_work/<repo>` (its parent is a
-   directory named `_work`), exists, is a real directory (not a symlink), is not a mount point and is on the
-   same device as its parent (the work root is not a separate volume).
+   directory named `_work`), exists, is a real directory (not a symlink) with no symlink at `_work`, `<runner root>`
+   or any ancestor component, is not a mount point and is on the same device as its parent (the work root is not a
+   separate volume).
 2. The candidate is named exactly `target`, is a real directory (not a symlink), resolves inside the work root and
    is on the work root's device.
 3. It holds a regular `CACHEDIR.TAG` file whose first line is `Signature: 8a477f597d28d172789f06886806bc55`.
 4. The removal is done by `scripts/ci/safe_remove.py`. It opens the directory once by file descriptor
    (`O_NOFOLLOW | O_DIRECTORY`, relative to the parent descriptor), proves the tag through that descriptor,
    removes the tree through the same descriptor on one device with bounded depth, and removes the tag last. A tree
-   deeper than the cap is refused before anything is unlinked. There is no `chmod` subprocess: a directory that
-   cannot be entered is a refusal with its reason. Each tag problem (missing, symlink, not a regular file,
-   wrong signature, unreadable) has its own reason.
+   deeper than the cap is refused before anything is unlinked. There is no `chmod` subprocess: dry runs and refused
+   trees never change directory modes on disk (an unreadable directory refuses a dry run), and only the removal pass
+   adds owner `rwx` bits in-process via descriptor `fchmod` / `chmod(follow_symlinks=False)`. Each tag problem
+   (missing, symlink, not a regular file, wrong signature, unreadable) has its own reason.
 
 At job start, after a successful free-space read, the hook also removes `.local-runs/test-tmp` from the work root
 and from each real (non-symlink) directory directly below it, through the same descriptor-based engine (every open
 is relative to its parent descriptor with `O_NOFOLLOW`, on the work root's device, no tag required). A symlinked
-`.local-runs` or `test-tmp` is a refusal and is never followed. There is no ACL strip and no `chmod` subprocess: a
-tree the removal cannot enter or unlink is a refusal that names the operating system's reason. `job-completed`
+`.local-runs` or `test-tmp` is a refusal and is never followed. There is no ACL strip and no `chmod` subprocess:
+dry runs and refused trees never change directory modes, and an entry the removal cannot unlink is a refusal naming
+the operating system's reason. `job-completed`
 never touches `test-tmp`, a failed free-space read removes nothing, and `--dry-run` only lists what would go. Each
 outcome is one note in the line's `reason` (`test-tmp removed`, `test-tmp would be removed`, `test-tmp partial`,
 `test-tmp not cleared`); `removed=` and `entries=` count `target` directories only.
@@ -116,10 +119,12 @@ jobs with no `below-floor` line.
 
 ## Log
 
-Every call appends exactly one line to the log. The path is `--log` (absolute), else the absolute path in the
-environment variable `RUNNER_DISK_HOOK_LOG`, else `<home>/ai-tmp/runner-disk-hook.log`. A relative log path is a
-refusal. The file is created with mode `0600` and the default directory with `0700`; the file is opened with
-`O_NOFOLLOW`:
+Every call appends one summary line to the log; a `job-started` below-floor refusal appends the fixed
+`decision=below-floor` line as a second line (two lines total). The path is `--log` (absolute), else the absolute
+path in the environment variable `RUNNER_DISK_HOOK_LOG`, else `<home>/ai-tmp/runner-disk-hook.log`. A relative log
+path is a refusal. The parent directory is opened with `O_DIRECTORY | O_NOFOLLOW` (no symlink components; default
+directory tightened to `0700`); the log file is opened relative to it with `O_NOFOLLOW | O_NONBLOCK`, verified by
+`fstat` to be a regular file (a FIFO is refused immediately without blocking), and tightened to mode `0600`:
 
 ```
 <UTC time> runner=<name> event=<event> free_before_gib=<n|unknown> free_after_gib=<n|unknown> folder_bytes_before=<n|unknown> folder_bytes_after=<n|unknown> decision=<decision> removed=<count> entries=<count> paths=<JSON list> reason=<JSON string>[ dry-run]
@@ -134,31 +139,24 @@ go to stderr, because refusing to clear would keep the disk full.
 
 ## Wiring
 
-The runner reads its hook paths from its `.env` file at start, and accepts only a path ending in `.sh`, `.ps1` or
-`.js`, with no arguments. The hook therefore starts through `scripts/ci/runner_disk_hook.sh`, a file that holds one
-`exec` line. The event comes from the name the file is started under, so the install directory holds three
-symlinks (the install directory is outside the runner work folders; use the same directory for every runner):
+`scripts/ci/runner_disk_hook.py` is pure Python 3.12+ (no `.sh` file is checked into the repository). The event
+comes from `--event`, `--invoked-as`, or the symlink basename when started directly with no arguments:
 
 ```
-<install dir>/runner_disk_hook.py                    -> <repo>/scripts/ci/runner_disk_hook.py
-<install dir>/runner_disk_hook_job-started.sh        -> <repo>/scripts/ci/runner_disk_hook.sh
-<install dir>/runner_disk_hook_job-completed.sh      -> <repo>/scripts/ci/runner_disk_hook.sh
+<install dir>/runner_disk_hook_job-started.py        -> <repo>/scripts/ci/runner_disk_hook.py
+<install dir>/runner_disk_hook_job-completed.py      -> <repo>/scripts/ci/runner_disk_hook.py
 ```
 
-The wrapper runs `/opt/homebrew/bin/python3.12 -I "${0%/*}/runner_disk_hook.py" --invoked-as "${0##*/}"`, so
-the interpreter is an absolute path and the script is found next to the link without a PATH lookup. The hook
-finds `safe_remove.py` next to the real file of `runner_disk_hook.py`. Any other invocation name is a named
-refusal (exit 0, logged). In each runner's `.env`:
-
-```
-ACTIONS_RUNNER_HOOK_JOB_STARTED=<install dir>/runner_disk_hook_job-started.sh
-ACTIONS_RUNNER_HOOK_JOB_COMPLETED=<install dir>/runner_disk_hook_job-completed.sh
-```
+The hook finds `safe_remove.py` next to the real file of `runner_disk_hook.py`. Any other invocation name is a named
+refusal (exit 0, logged). When a GitHub Actions runner requires a host-local `.sh`/`.js` extension in its `.env`
+(`ACTIONS_RUNNER_HOOK_JOB_STARTED` / `ACTIONS_RUNNER_HOOK_JOB_COMPLETED`), the operator places a one-line host-local
+launcher outside the repository that invokes `python3 -I <install dir>/runner_disk_hook_job-started.py` (or passes
+`--event job-started` / `--event job-completed`).
 
 decision: the event from the invocation name over a second env var for the event, because the runner passes no
 arguments and no environment of its own to a hook path.
 
-Calling the Python file directly (a dry run, a test) takes exactly one of `--event {job-started,job-completed}` or
+Calling the Python file directly with arguments (a dry run, a test) takes exactly one of `--event {job-started,job-completed}` or
 `--invoked-as <name>`; neither, or both, is a refusal.
 
 ## Dry run

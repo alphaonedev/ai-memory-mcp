@@ -1,11 +1,11 @@
-#!/opt/homebrew/bin/python3.12
+#!/usr/bin/env python3
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 """Self-hosted macOS runner disk hook: clear this runner's cargo target directories when the work volume runs low (#8216).
 
-The GitHub Actions runner calls a hook path only if it ends in ``.sh``, ``.ps1`` or ``.js`` and takes no
-arguments, so the runner's ``.env`` points at ``runner_disk_hook.sh`` (one ``exec`` line that starts this
-file). The event comes from the name the hook is started under (``--invoked-as``) or from ``--event``.
+The hook is pure Python 3.12+ (no ``.sh`` files checked into the repository). The event comes from
+``--event``, ``--invoked-as``, or the symlink basename when started directly under
+``runner_disk_hook_job-started.py`` / ``runner_disk_hook_job-completed.py``.
 Several runners share one volume and each keeps a cargo ``target`` directory in its work folder (27 to 51
 GiB each, growing per job); a full volume ends every job and every lane on the host.
 
@@ -48,7 +48,9 @@ import argparse
 import dataclasses
 import datetime
 import enum
+import errno
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -111,8 +113,8 @@ INPUT_MARK = "input:"
 REASON_SEPARATOR = "; "
 STDERR_PREFIX = "runner-disk-hook: "
 DIR_OPEN_FLAGS = safe_remove.DIR_OPEN_FLAGS
-INVOKED_AS_JOB_STARTED = "runner_disk_hook_job-started.sh"
-INVOKED_AS_JOB_COMPLETED = "runner_disk_hook_job-completed.sh"
+INVOKED_AS_JOB_STARTED = "runner_disk_hook_job-started.py"
+INVOKED_AS_JOB_COMPLETED = "runner_disk_hook_job-completed.py"
 
 
 class Event(enum.Enum):
@@ -500,12 +502,35 @@ def work_root_refusal(
         return "work root is a symlink"
     if not stat.S_ISDIR(info.st_mode):
         return "work root is not a directory"
-    if os.path.realpath(path) == os.path.realpath(home):
-        return "work root is the home directory"
     try:
         parent_info = lstat(path.parent)
     except OSError as exc:
         return f"work root parent cannot be examined: {exc.strerror or exc}"
+    if stat.S_ISLNK(parent_info.st_mode):
+        return "work root has a symlink component"
+    if lstat is os.lstat:
+        for ancestor in path.parents:
+            if len(ancestor.parts) <= 1:
+                break
+            try:
+                anc_info = lstat(ancestor)
+            except OSError as exc:
+                return f"work root ancestor cannot be examined: {exc.strerror or exc}"
+            if stat.S_ISLNK(anc_info.st_mode):
+                return "work root has a symlink component"
+        if os.path.realpath(path) != norm:
+            return "work root has a symlink component"
+    else:
+        try:
+            runner_info = lstat(path.parent.parent)
+        except KeyError:
+            runner_info = None
+        except OSError as exc:
+            return f"work root ancestor cannot be examined: {exc.strerror or exc}"
+        if runner_info is not None and stat.S_ISLNK(runner_info.st_mode):
+            return "work root has a symlink component"
+    if os.path.realpath(path) == os.path.realpath(home):
+        return "work root is the home directory"
     if info.st_dev != parent_info.st_dev:
         return "work root is a volume root"
     return None
@@ -729,8 +754,9 @@ def _walk_bytes(
 ) -> int:
     if depth > safe_remove.MAX_TREE_DEPTH:
         raise MeasureError(f"tree deeper than {safe_remove.MAX_TREE_DEPTH} levels", FolderState.UNREADABLE)
+    remaining = max_entries - seen[0]
     with os.scandir(fd) as scan:
-        names = [entry.name for entry in scan]
+        names = [entry.name for entry in itertools.islice(scan, remaining + 1)]
     total = 0
     for name in names:
         seen[0] += 1
@@ -876,19 +902,57 @@ def format_line(outcome: Outcome, now: datetime.datetime) -> str:
 
 
 def append_log(path: Path, line: str, *, create_dir: bool = False) -> str | None:
-    """Append one line; the file is created 0o600 and, for the default path, its directory 0o700."""
+    """Append one line; refuses symlinks and non-regular files (including FIFOs) without blocking.
+
+    The parent directory is opened with O_DIRECTORY | O_NOFOLLOW (and tightened to 0o700 for the default
+    directory); the log file is opened relative to it with O_NONBLOCK | O_NOFOLLOW, checked with fstat to
+    be a regular file, and tightened to 0o600.
+    """
     data = (line + "\n").encode("utf-8", "backslashreplace")
+    parent = path.parent
     try:
         if create_dir:
-            os.makedirs(path.parent, mode=LOG_DIR_MODE, exist_ok=True)
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-        fd = os.open(path, flags, LOG_FILE_MODE)
+            if parent.parent.exists() and os.path.realpath(parent.parent) != _collapse(os.fspath(parent.parent)):
+                return f"log write failed: {safe_text(path)}: log directory has a symlink component"
+            os.makedirs(parent, mode=LOG_DIR_MODE, exist_ok=True)
+        if parent.exists() and os.path.realpath(parent) != _collapse(os.fspath(parent)):
+            return f"log write failed: {safe_text(path)}: log directory has a symlink component"
+        dir_fd = os.open(parent, DIR_OPEN_FLAGS)
         try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
+            if create_dir:
+                os.fchmod(dir_fd, LOG_DIR_MODE)
+            try:
+                existing = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                existing = None
+            if existing is not None:
+                if stat.S_ISLNK(existing.st_mode):
+                    return f"log write failed: {safe_text(path)}: log path is a symlink"
+                if stat.S_ISDIR(existing.st_mode):
+                    return f"log write failed: {safe_text(path)}: {os.strerror(errno.EISDIR)}"
+                if not stat.S_ISREG(existing.st_mode):
+                    return f"log write failed: {safe_text(path)}: log path is not a regular file"
+            flags = (
+                os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                fd = os.open(path.name, flags, LOG_FILE_MODE, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ENXIO:
+                    return f"log write failed: {safe_text(path)}: log path is not a regular file"
+                raise
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return f"log write failed: {safe_text(path)}: log path is not a regular file"
+                os.fchmod(fd, LOG_FILE_MODE)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            os.close(dir_fd)
     except OSError as exc:
         return f"log write failed: {safe_text(path)}: {safe_text(exc.strerror or exc)}"
     return None
@@ -913,7 +977,13 @@ def main(
     ceiling_bytes: int = WORK_FOLDER_CEILING_BYTES,
     max_walk_entries: int = MAX_WALK_ENTRIES,
 ) -> int:
-    argv = sys.argv[1:] if argv is None else argv
+    if argv is None:
+        cli_argv = sys.argv[1:]
+        prog_name = os.path.basename(sys.argv[0]) if sys.argv else ""
+        if not cli_argv and prog_name and prog_name != Path(__file__).resolve().name:
+            argv = ["--invoked-as", prog_name]
+        else:
+            argv = cli_argv
     env = os.environ if env is None else env
     stderr = sys.stderr if stderr is None else stderr
     clock = now or (lambda: datetime.datetime.now(datetime.timezone.utc))

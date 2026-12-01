@@ -20,6 +20,7 @@ import os
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -596,6 +597,109 @@ class PartWayAndBounds(Base):
             self.assertEqual(list(sr.iter_names(fd)), ["CACHEDIR.TAG", "a", "b"])
         finally:
             os.close(fd)
+
+    def test_dry_run_and_refused_tree_never_change_directory_modes(self):
+        """N-4: dry runs and refused trees leave locked directory modes untouched."""
+        target = self.target()
+        locked = target / "locked"
+        locked.mkdir()
+        (locked / "f").write_text("x")
+        locked.chmod(0o000)
+        dry = self.run_remove(dry_run=True)
+        self.assertEqual(dry.status, sr.Status.REFUSED)
+        self.assertEqual(stat.S_IMODE(os.lstat(locked).st_mode), 0o000)
+        for i in range(4):
+            (target / f"extra{i}").write_text("x")
+        refused = self.run_remove(max_entries=3)
+        self.assertEqual(refused.status, sr.Status.REFUSED)
+        self.assertIn("more than 3 entries", refused.reason)
+        self.assertEqual(stat.S_IMODE(os.lstat(locked).st_mode), 0o000)
+
+    def test_make_owner_usable_refuses_symlink_and_leaves_victim_mode_alone(self):
+        """N-4 (S16): _make_owner_usable never follows a symlink and calls chmod with follow_symlinks=False."""
+        target = self.target()
+        victim = self.victim() / "locked-victim"
+        victim.mkdir()
+        victim.chmod(0o500)
+        link = target / "link"
+        link.symlink_to(victim)
+        dir_fd = os.open(target, sr.DIR_OPEN_FLAGS)
+        try:
+            with self.assertRaises(NotADirectoryError):
+                sr._make_owner_usable(dir_fd, "link")
+            self.assertEqual(stat.S_IMODE(os.lstat(victim).st_mode), 0o500)
+            sub = target / "real-locked"
+            sub.mkdir()
+            sub.chmod(0o000)
+            seen_kwargs = {}
+
+            def recording_chmod(path, mode, **kwargs):
+                seen_kwargs.update(kwargs)
+
+            with mock.patch.object(sr.os, "chmod", side_effect=recording_chmod) as patched_chmod:
+                with mock.patch.object(sr.os, "supports_follow_symlinks", {patched_chmod}):
+                    sr._make_owner_usable(dir_fd, "real-locked")
+            self.assertIs(seen_kwargs.get("follow_symlinks"), False)
+            # Also verify the real platform path (O_PATH on Linux, follow_symlinks on macOS) works on mode 000.
+            sub.chmod(0o000)
+            sr._make_owner_usable(dir_fd, "real-locked")
+            self.assertEqual(stat.S_IMODE(os.lstat(sub).st_mode) & sr.OWNER_RWX, sr.OWNER_RWX)
+        finally:
+            os.close(dir_fd)
+
+    def test_first_pass_stops_scanning_at_max_entries_plus_one(self):
+        """N-6: _first_pass bounds scandir iteration by max_entries + 1."""
+        target = self.target()
+        for i in range(40):
+            (target / f"f{i:03d}").write_text("x")
+        yielded = [0]
+        real_scandir = os.scandir
+
+        class CountingScan:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._it = self._inner.__enter__()
+                return self
+
+            def __exit__(self, *a):
+                return self._inner.__exit__(*a)
+
+            def __iter__(self):
+                for entry in self._it:
+                    yielded[0] += 1
+                    yield entry
+
+        with mock.patch.object(sr.os, "scandir", side_effect=lambda fd: CountingScan(real_scandir(fd))):
+            res = self.run_remove(max_entries=5)
+        self.assertEqual(res.status, sr.Status.REFUSED)
+        self.assertIn("more than 5 entries", res.reason)
+        self.assertLessEqual(yielded[0], 6)
+
+    def test_fifo_tag_returns_within_bounded_child_timeout(self):
+        """N-8 (S03): FIFO tag refusal is bounded by a short subprocess timeout (fails fast if O_NONBLOCK dropped)."""
+        target = self.target()
+        (target / TAG).unlink()
+        os.mkfifo(target / TAG)
+        script = (
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('sr', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "pfd = os.open(sys.argv[2], mod.DIR_OPEN_FLAGS)\n"
+            "try:\n"
+            "    res = mod.check_and_remove(pfd, 'target', tag=mod.TagSpec('CACHEDIR.TAG', sys.argv[3].encode()))\n"
+            "    print(res.status.value + '|' + res.reason)\n"
+            "finally:\n"
+            "    os.close(pfd)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", script, str(MODULE_PATH), str(self.parent), SIGNATURE.decode()],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "refused|CACHEDIR.TAG is not a regular file (fifo)")
 
 
 class OpenDirectory(Base):

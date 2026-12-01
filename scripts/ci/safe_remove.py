@@ -34,6 +34,7 @@ the exact reason. Python 3.12+, standard library only.
 import dataclasses
 import enum
 import errno
+import itertools
 import os
 import stat
 from collections.abc import Iterator
@@ -119,13 +120,26 @@ def _is_component(name: str) -> bool:
 
 
 def _make_owner_usable(parent_fd: int, name: str) -> None:
-    """Add the owner's rwx bits to a directory that cannot be opened, by name, never following a link."""
-    if os.chmod not in os.supports_follow_symlinks:
-        raise PermissionError(errno.EACCES, "Permission denied")
+    """Add the owner's rwx bits to a directory that cannot be opened, never following a link."""
     info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(errno.ENOTDIR, "Not a directory")
-    os.chmod(name, stat.S_IMODE(info.st_mode) | OWNER_RWX, dir_fd=parent_fd, follow_symlinks=False)
+    target_mode = stat.S_IMODE(info.st_mode) | OWNER_RWX
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(name, target_mode, dir_fd=parent_fd, follow_symlinks=False)
+        return
+    o_path = getattr(os, "O_PATH", 0)
+    if o_path:
+        fd = os.open(name, o_path | os.O_DIRECTORY | os.O_NOFOLLOW | CLOEXEC, dir_fd=parent_fd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISDIR(st.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "Not a directory")
+            os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) | OWNER_RWX)
+        finally:
+            os.close(fd)
+        return
+    raise PermissionError(errno.EACCES, "Permission denied")
 
 
 def _raw_open_directory(parent_fd: int, name: str) -> int:
@@ -214,27 +228,56 @@ def _tag_kind_reason(tag: TagSpec, mode: int) -> str:
     return reason
 
 
-def _list(dir_fd: int) -> list[tuple[str, bool]]:
+def _list(dir_fd: int, limit: int | None = None) -> list[tuple[str, bool]]:
     with os.scandir(dir_fd) as scan:
-        return sorted((entry.name, entry.is_dir(follow_symlinks=False)) for entry in scan)
+        entries = scan if limit is None else itertools.islice(scan, limit)
+        return sorted((entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries)
 
 
-def _first_pass(dir_fd: int, dev: int, depth: int, max_depth: int, count: list[int], max_entries: int) -> None:
+def _open_for_first_pass(parent_fd: int, name: str, dry_run: bool) -> tuple[int, int | None]:
+    """Open a child directory for the first pass.
+
+    A dry run never mutates modes. A real removal may temporarily grant owner rwx to inspect an
+    unreadable directory, returning its original mode so the caller restores it before exiting
+    the first pass (leaving any refused tree completely untouched on disk).
+    """
+    try:
+        return os.open(name, DIR_OPEN_FLAGS, dir_fd=parent_fd), None
+    except PermissionError:
+        if dry_run:
+            raise
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, "Not a directory")
+        orig_mode = stat.S_IMODE(info.st_mode)
+        _make_owner_usable(parent_fd, name)
+        return os.open(name, DIR_OPEN_FLAGS, dir_fd=parent_fd), orig_mode
+
+
+def _first_pass(
+    dir_fd: int, dev: int, depth: int, max_depth: int, count: list[int], max_entries: int, dry_run: bool
+) -> None:
     """Walk descriptors only; raise ``_Stop`` before anything is unlinked."""
     if depth > max_depth:
         raise _Stop(f"tree deeper than {max_depth} levels, nothing removed")
-    for name, is_dir in _list(dir_fd):
+    remaining = max_entries - count[0]
+    for name, is_dir in _list(dir_fd, limit=remaining + 1):
         count[0] += 1
         if count[0] > max_entries:
             raise _Stop(f"more than {max_entries} entries, nothing removed")
         if not is_dir:
             continue
-        child = _raw_open_directory(dir_fd, name)
+        child, restore_mode = _open_for_first_pass(dir_fd, name, dry_run)
         try:
             if os.fstat(child).st_dev != dev:
                 raise _Stop("a directory inside is on another device, nothing removed")
-            _first_pass(child, dev, depth + 1, max_depth, count, max_entries)
+            _first_pass(child, dev, depth + 1, max_depth, count, max_entries, dry_run)
         finally:
+            if restore_mode is not None:
+                try:
+                    os.fchmod(child, restore_mode)
+                except OSError:
+                    pass
             os.close(child)
 
 
@@ -304,7 +347,7 @@ def _prove_and_remove(
             return Result(Status.REFUSED, reason, 0)
     count = [0]
     try:
-        _first_pass(dir_fd, opened.st_dev, 0, max_depth, count, max_entries)
+        _first_pass(dir_fd, opened.st_dev, 0, max_depth, count, max_entries, dry_run)
     except _Stop as stop:
         return Result(Status.REFUSED, str(stop), 0)
     except OSError as exc:
