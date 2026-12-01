@@ -44,6 +44,11 @@ use sqlx::Row as _;
 mod common;
 use common::pg_barrier;
 
+// #7232 - the shared keystore sandbox: arm before any `get_or_create_keypair`
+// so sealed-row tests never touch the host's live `~/.config/ai-memory/keys/`.
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 #[path = "common/restore_snapshot.rs"]
 mod restore_snapshot;
 // #10382: a self-test for every check of the comparison (no server needed).
@@ -335,6 +340,7 @@ fn admin_url() -> Option<String> {
 
 /// A scratch database with `age` then `vector`, and a store on it.
 async fn scratch_store(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
+    let _ = key_dir_sandbox::pin();
     let db = pg_barrier::ScratchDb::create(admin, SCRATCH_PREFIX)
         .await
         .expect("create scratch database");
@@ -502,6 +508,7 @@ async fn raw_update(
 /// One live row whose content is sealed (#10015): empty content and the
 /// envelope in `encrypted_envelope`, as the at-rest seal funnel leaves it.
 async fn seed_sealed_row(store: &PostgresStore) -> String {
+    let _ = key_dir_sandbox::pin();
     let mem = corpus_memory(SEALED_TITLE, NAMESPACE_A, Tier::Long, "", &["sealed"]);
     let id = store.store(&ctx(), &mem).await.expect("store sealed row");
     let kp = ai_memory::encryption::get_or_create_keypair(CORPUS_AGENT).expect("x25519 keypair");
@@ -600,7 +607,12 @@ fn value_from_json(v: &serde_json::Value) -> SqlValue {
         // Integer, Real and Text stay distinct (#10019): `1`, `1.0` and `"1"`
         // are three different cells.
         serde_json::Value::Number(n) => n.as_i64().map_or_else(
-            || SqlValue::real(n.as_f64().unwrap_or(f64::NAN)),
+            || {
+                SqlValue::real(
+                    n.as_f64()
+                        .unwrap_or_else(|| panic!("json number {n} does not fit f64")),
+                )
+            },
             SqlValue::Integer,
         ),
         other @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)) => {
@@ -674,7 +686,8 @@ async fn snapshot(store: &PostgresStore) -> StoreSnapshot {
 }
 
 /// The schema of the current schema (#10017): every column with its type,
-/// default and nullability, and every index with its definition.
+/// default and nullability, every index, every non-internal trigger, and every
+/// view with its definition.
 async fn schema_objects(pool: &sqlx::PgPool, current: &str) -> Vec<SchemaObject> {
     let mut schema = Vec::new();
     let columns = sqlx::query(
@@ -711,6 +724,45 @@ async fn schema_objects(pool: &sqlx::PgPool, current: &str) -> Vec<SchemaObject>
             kind: "index".to_string(),
             name,
             table,
+            sql: SqlValue::text(&def),
+        });
+    }
+    let triggers = sqlx::query(
+        "SELECT c.relname::text AS tbl, t.tgname::text AS name, \
+         pg_get_triggerdef(t.oid)::text AS def \
+         FROM pg_trigger t \
+         JOIN pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND NOT t.tgisinternal",
+    )
+    .bind(current)
+    .fetch_all(pool)
+    .await
+    .expect("schema triggers");
+    for r in triggers {
+        let (table, tgname, def): (String, String, String) =
+            (r.get("tbl"), r.get("name"), r.get("def"));
+        schema.push(SchemaObject {
+            kind: "trigger".to_string(),
+            name: format!("{table}.{tgname}"),
+            table,
+            sql: SqlValue::text(&def),
+        });
+    }
+    let views = sqlx::query(
+        "SELECT viewname::text AS v, definition::text AS d \
+         FROM pg_views WHERE schemaname = $1",
+    )
+    .bind(current)
+    .fetch_all(pool)
+    .await
+    .expect("schema views");
+    for r in views {
+        let (view, def): (String, String) = (r.get("v"), r.get("d"));
+        schema.push(SchemaObject {
+            kind: "view".to_string(),
+            name: view.clone(),
+            table: view,
             sql: SqlValue::text(&def),
         });
     }
@@ -826,20 +878,6 @@ fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::Enrol
     registry
 }
 
-/// The #1570 header-trust posture, so the allowlisted admin header resolves
-/// to admin on this keyless router. Set once; it only loosens admin gating.
-fn enable_admin_header_trust() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: set once before any reader, never cleared for the life of
-        // the test binary.
-        unsafe {
-            std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, "1");
-        }
-    });
-}
-
 /// The production router (`ai_memory::build_router`) over `store` with
 /// `storage_backend = Postgres`, so the handler's postgres branch runs.
 fn router_for(store: PostgresStore) -> axum::Router {
@@ -919,7 +957,7 @@ fn admin_request(method: &str, uri: &str) -> axum::http::request::Builder {
 /// memory and link to `POST /api/v1/import` on the destination router: the
 /// shipped handlers end to end, not a copy of their bodies.
 async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
-    enable_admin_header_trust();
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     let (src_router, dst_router) = (router_for(src.clone()), router_for(dst.clone()));
     let first = format!("{EXPORT_ROUTE}?limit={EXPORT_PAGE_LIMIT}");
     let mut uri = first.clone();
@@ -1073,10 +1111,21 @@ async fn pg_router_export_keeps_a_sealed_row_sealed_10033() {
     };
     let hex = std::str::from_utf8(&hex).expect("bytea text");
     let hex = hex.strip_prefix("\\x").expect("bytea hex rendering");
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+    assert!(hex.is_ascii(), "bytea hex rendering is ASCII: {hex:?}");
+    let (chunks, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert!(
+        remainder.is_empty(),
+        "bytea hex rendering has even length: {} bytes",
+        hex.len()
+    );
+    let bytes: Vec<u8> = chunks
+        .iter()
+        .map(|pair| {
+            let s = std::str::from_utf8(pair).expect("ASCII hex pair");
+            u8::from_str_radix(s, 16).expect("hex byte")
+        })
         .collect();
+    let _ = key_dir_sandbox::pin();
     let kp = ai_memory::encryption::get_or_create_keypair(CORPUS_AGENT).expect("x25519 keypair");
     let parsed = ai_memory::encryption::Envelope::from_bytes(&bytes).expect("parse envelope");
     let plain = ai_memory::encryption::decrypt(&parsed, &kp.secret).expect("decrypt envelope");
@@ -1121,8 +1170,10 @@ async fn pg_router_export_keeps_every_link_cid_mirror_10035() {
 
 // ── the archive → restore path ──────────────────────────────────────────────
 
+/// The one `memories` column an archive restore rewrites.
+const RESTAMPED_COLUMN: &str = "updated_at";
 /// Columns `archive_restore` rewrites on the restored row, and why.
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["updated_at"];
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[RESTAMPED_COLUMN];
 
 /// The `memories` row and the `memory_links` rows touching `id`.
 fn row_image(s: &StoreSnapshot, id: &str) -> (Vec<Row>, Vec<Row>) {
@@ -1183,6 +1234,18 @@ async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_
         "the restored row differs from its pre-archive image in {differing:?}\n before {:?}\n after  {:?}",
         before.0[0], after.0[0]
     );
+    let stamp = |rows: &[Row]| match rows[0].get(RESTAMPED_COLUMN) {
+        Some(v) if v.as_str().is_some() => v.as_str().unwrap_or_default().to_string(),
+        other => panic!("{RESTAMPED_COLUMN} is not UTF-8 text: {other:?}"),
+    };
+    let restamped = stamp(&after.0);
+    assert_ne!(
+        restamped,
+        stamp(&before.0),
+        "the restore rewrites {RESTAMPED_COLUMN}"
+    );
+    chrono::DateTime::parse_from_rfc3339(&restamped)
+        .unwrap_or_else(|e| panic!("{RESTAMPED_COLUMN} {restamped:?} is not RFC 3339: {e}"));
     assert_eq!(
         before.1, after.1,
         "the restored row's links differ from their pre-archive image"
