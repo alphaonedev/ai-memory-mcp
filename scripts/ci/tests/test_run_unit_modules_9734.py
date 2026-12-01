@@ -13,14 +13,18 @@ that the runner's module set equals the set plain unittest discovery loads.
 Run: python3 -m unittest discover -s scripts/ci/tests -p test_run_unit_modules_9734.py
 Python 3.12+, standard library only.
 """
+import ast
 import importlib.util
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 RUNNER = REPO / "scripts" / "ci" / "run_unit_modules.py"
@@ -140,6 +144,81 @@ class GreenAndRed(Synthetic):
         self.assertIn("TIMEOUT", done.stdout)
         self.assertLess(elapsed, HANG_S / 2)
 
+    def test_timeout_with_detached_grandchild_does_not_hang(self):
+        """M1 (#9734): a detached grandchild holding stdout/stderr must not block run_one past --timeout."""
+        pidfile = self.dir / "grandchild.pid"
+        body = (
+            "import subprocess, sys, time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(%d)'], "
+            "start_new_session=True)\n"
+            "        open(%r, 'w').write(str(p.pid))\n"
+            "        time.sleep(%d)\n"
+        ) % (HANG_S, str(pidfile), HANG_S)
+        self.write("test_detached.py", body)
+
+        def cleanup_grandchild():
+            if pidfile.exists():
+                try:
+                    os.kill(int(pidfile.read_text().strip()), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
+
+        self.addCleanup(cleanup_grandchild)
+        done, elapsed = self.run_runner("--timeout", str(TIMEOUT_S))
+        self.assertEqual(done.returncode, EXIT_BAD_MODULE, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done)[1:3], (1, "test_detached.py"))
+        self.assertIn("TIMEOUT", done.stdout)
+        self.assertLess(elapsed, HANG_S / 4, "detached grandchild blocked runner for %.1fs" % elapsed)
+
+    def test_killpg_process_lookup_error_on_timeout_is_handled(self):
+        """M1 (#9734): if child exits between TimeoutExpired and os.killpg, run_one still returns timed_out."""
+        runner = load_runner()
+        self.write("test_fast_exit.py", HANG)
+        real_killpg = os.killpg
+
+        def kill_then_esrch(pgid, sig):
+            try:
+                real_killpg(pgid, sig)
+            except ProcessLookupError:
+                pass
+            raise ProcessLookupError(3, "No such process")
+
+        with mock.patch.object(runner.os, "killpg", side_effect=kill_then_esrch):
+            res = runner.run_one("test_fast_exit.py", self.dir, REPO, TIMEOUT_S)
+        self.assertTrue(res.timed_out)
+        self.assertTrue(res.bad)
+
+    def test_workers_get_distinct_per_module_scratch_dirs(self):
+        """H1 (#9734): each worker gets its own CI_UNIT_MODULE_SCRATCH and TMPDIR under .local-runs."""
+        recorded = self.dir / "recorded"
+        recorded.mkdir()
+        for name in ("test_w1.py", "test_w2.py"):
+            self.write(
+                name,
+                "import os, shutil, time, unittest\n"
+                "from pathlib import Path\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_iso(self):\n"
+                "        s = Path(os.environ['CI_UNIT_MODULE_SCRATCH'])\n"
+                "        t = Path(os.environ['TMPDIR'])\n"
+                "        self.assertEqual(s, t)\n"
+                "        box = s / 'shared-box'\n"
+                "        shutil.rmtree(box, ignore_errors=True)\n"
+                "        box.mkdir(parents=True)\n"
+                "        time.sleep(0.2)\n"
+                "        self.assertTrue(box.is_dir())\n"
+                "        open(%r, 'w').write(str(s))\n" % str(recorded / name),
+            )
+        done, _ = self.run_runner("--jobs", "2")
+        self.assertEqual(done.returncode, EXIT_OK, done.stdout + done.stderr)
+        p1 = (recorded / "test_w1.py").read_text().strip()
+        p2 = (recorded / "test_w2.py").read_text().strip()
+        self.assertNotEqual(p1, p2)
+        self.assertIn(".local-runs", p1)
+        self.assertIn(".local-runs", p2)
+
 
 class UsageErrors(Synthetic):
     def test_zero_modules_is_a_usage_error(self):
@@ -224,6 +303,63 @@ class RealSuite(unittest.TestCase):
         for name, reason in runner.SERIAL_MODULES.items():
             self.assertIn(name, present)
             self.assertTrue(reason.strip(), name)
+
+    def test_partition_pair_runs_concurrently_without_race(self):
+        """H1 (#9734): partition unit modules that previously shared .local-runs/partition-unittests pass in parallel."""
+        runner = load_runner()
+        result = runner.run_modules(
+            ["test_partition_test_binaries.py", "test_partition_union_6412.py"],
+            tests_dir=REAL_TESTS,
+            repo=REPO,
+            jobs=2,
+            timeout_s=RUN_LIMIT_S,
+            serial=frozenset(),
+        )
+        self.assertEqual(result.bad, [], "\n".join(m.output[-500:] for m in result.modules if m.bad))
+        self.assertGreater(result.tests, 0)
+
+    def test_real_src_mutator_is_in_serial_modules(self):
+        """H1 (#9734): modules planting probe files in real src/ run serially after the pool."""
+        runner = load_runner()
+        self.assertIn("test_gate_selftest_interrupt_7920", runner.SERIAL_MODULES)
+
+    @staticmethod
+    def _fixed_scratch_collisions(tests_dir: Path, serial: frozenset[str]) -> list[str]:
+        """Find any two pooled test modules that bind a top-level SCRATCH* constant to the same fixed
+        .local-runs/<subpath> literal without per-process isolation (env or pid)."""
+        owners: dict[str, list[str]] = {}
+        for path in sorted(tests_dir.glob("test*.py")):
+            if path.stem in serial:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if not isinstance(node, ast.Assign):
+                    continue
+                if not any(isinstance(t, ast.Name) and "SCRATCH" in t.id for t in node.targets):
+                    continue
+                src = ast.unparse(node.value)
+                if "environ" in src or "getpid" in src or "mkdtemp" in src or "TemporaryDirectory" in src:
+                    continue
+                m = re.search(r"""\.local-runs['"]\s*/\s*['"]([^'"]+)['"]|\.local-runs/([A-Za-z0-9_./-]+)""", src)
+                if m:
+                    sub = m.group(1) or m.group(2)
+                    owners.setdefault(sub, []).append(path.name)
+        return [f"{sub}: {sorted(mods)}" for sub, mods in sorted(owners.items()) if len(mods) > 1]
+
+    def test_no_pooled_modules_share_a_fixed_scratch_subpath(self):
+        """H1 ratchet (#9734): no two pooled modules bind SCRATCH to the same static .local-runs/<subpath>."""
+        runner = load_runner()
+        self.assertEqual(self._fixed_scratch_collisions(REAL_TESTS, frozenset(runner.SERIAL_MODULES)), [])
+        # Prove the ratchet catches a duplicate pair.
+        SCRATCH.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="ratchet9734-") as td:
+            d = Path(td)
+            (d / "test_a.py").write_text("SCRATCH = REPO / '.local-runs' / 'dup-dir'\n")
+            (d / "test_b.py").write_text("SCRATCH = REPO / '.local-runs' / 'dup-dir'\n")
+            self.assertEqual(
+                self._fixed_scratch_collisions(d, frozenset()),
+                ["dup-dir: ['test_a.py', 'test_b.py']"],
+            )
 
 
 if __name__ == "__main__":
