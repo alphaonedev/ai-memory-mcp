@@ -557,8 +557,9 @@ async fn sqlite_legacy_clock_rows_are_not_rewritten_and_order_by_instant_10403()
 
 #[cfg(feature = "sal-postgres")]
 mod pg {
-    use super::shared_body;
+    use super::{NAMESPACE, ctx, memory, shared_body};
     use crate::common::{pg_barrier, pg_isolate};
+    use ai_memory::store::MemoryStore as _;
     use ai_memory::store::postgres::PostgresStore;
 
     const SCRATCH_PREFIX: &str = "wc10403";
@@ -580,11 +581,8 @@ mod pg {
         url
     }
 
-    /// PostgreSQL cell: the same body, the same stored text and refusals.
-    #[tokio::test]
-    async fn pg_every_write_clock_is_stored_in_the_one_canonical_form_10403() {
-        let Some(admin) = admin_url() else { return };
-        let db = pg_barrier::ScratchDb::create(&admin, SCRATCH_PREFIX)
+    async fn scratch_pg(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
+        let db = pg_barrier::ScratchDb::create(admin, SCRATCH_PREFIX)
             .await
             .expect("create scratch database");
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -602,6 +600,63 @@ mod pg {
         let store = PostgresStore::connect_with_dim(&db.url(), EMBEDDING_DIM)
             .await
             .expect("connect store");
+        (db, store)
+    }
+
+    /// PostgreSQL cell: the same body, the same stored text and refusals.
+    #[tokio::test]
+    async fn pg_every_write_clock_is_stored_in_the_one_canonical_form_10403() {
+        let Some(admin) = admin_url() else { return };
+        let (_db, store) = scratch_pg(&admin).await;
         shared_body("postgres", &store).await;
+    }
+
+    /// #10403 (GA standard 4): a leap-second row written on `SQLite` exports
+    /// and restores onto `PostgreSQL` with byte-identical `updated_at` and
+    /// `metadata.version_vector` entry.
+    #[tokio::test]
+    async fn sqlite_to_pg_restore_of_leap_row_is_exact_10403() {
+        const LEAP_IN: &str = "2031-06-30T23:59:60.500+00:00";
+        const LEAP_FOLDED: &str = "2031-07-01T00:00:00.500+00:00";
+        let Some(admin) = admin_url() else { return };
+        let tmp = tempfile::NamedTempFile::new().expect("sqlite tempfile");
+        let sqlite =
+            ai_memory::store::sqlite::SqliteStore::open(tmp.path()).expect("open SqliteStore");
+        let mem = memory("sqlite-to-pg leap row".to_string(), LEAP_IN);
+        let id = sqlite
+            .store(&ctx(), &mem)
+            .await
+            .expect("store leap row on sqlite");
+        let src_row = sqlite.get(&ctx(), &id).await.expect("read sqlite leap row");
+        assert_eq!(src_row.updated_at, LEAP_FOLDED);
+        let page = sqlite
+            .export_memories_page(None, 50, chrono::Utc::now(), Some(NAMESPACE))
+            .await
+            .expect("export sqlite page");
+        assert!(page.next_cursor.is_none(), "single export page");
+        let exported = page
+            .memories
+            .into_iter()
+            .find(|m| m.id == id)
+            .expect("exported leap row");
+        assert_eq!(exported.updated_at, LEAP_FOLDED);
+
+        let (_db, pg_store) = scratch_pg(&admin).await;
+        let restored_id = pg_store
+            .store(&ctx(), &exported)
+            .await
+            .expect("restore leap row onto postgres");
+        assert_eq!(restored_id, id);
+        let dst_row = pg_store
+            .get(&ctx(), &restored_id)
+            .await
+            .expect("read restored pg row");
+        assert_eq!(dst_row.updated_at, src_row.updated_at);
+        assert_eq!(dst_row.updated_at, LEAP_FOLDED);
+        assert_eq!(
+            dst_row.metadata.get("version_vector"),
+            src_row.metadata.get("version_vector"),
+            "version_vector must round-trip byte-for-byte from SQLite to PostgreSQL"
+        );
     }
 }
