@@ -150,9 +150,9 @@ SETTING_RE = re.compile(
 ENV_ECHO_RE = re.compile(r'^(?:run: )?echo "[A-Za-z_][A-Za-z0-9_]*=[^"]*" >> "\$GITHUB_ENV"$')
 GROUP_ECHO_RE = re.compile(r'^echo "[A-Za-z_][A-Za-z0-9_]*=[^"]*"$')
 GROUP_CLOSE = '} >> "$GITHUB_ENV"'
-UNIT_COMMAND = "python3 -m unittest discover -s scripts/ci/tests"
+UNIT_COMMAND = "python3 scripts/ci/run_unit_modules.py"
 UNIT_JOB = "build-script-vetting"
-UNIT_STEP = "Shard partition and wiring unit tests (#6344)"
+UNIT_STEP = "All scripts/ci unit tests (#9734)"
 # (e) The checkout line a push needs: the Resolve step anchors the ratchet on HEAD^.
 UNIT_CHECKOUT_ACTION = "actions/checkout@"
 UNIT_CHECKOUT_DEPTH = "          fetch-depth: 2"
@@ -722,8 +722,8 @@ RUSTFLAGS_STEP = 'run: echo "RUSTFLAGS=-C debuginfo=2" >> "$GITHUB_ENV"'
 SITE_MUTANTS = (
     ("M12_step_env_on_the_check_job",
      CI,
-     "      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true'\n        env:\n",
-     ("      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true'\n        env:\n"
+     "      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'\n        env:\n",
+     ("      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'\n        env:\n"
       "          CARGO_PROFILE_DEV_DEBUG: line-tables-only\n          CARGO_PROFILE_TEST_DEBUG: line-tables-only\n"),
      [_BAD_SITE % (CI, "check", 10, "CARGO_PROFILE_DEV_DEBUG: line-tables-only", 1, 0),
       _BAD_SITE % (CI, "check", 10, "CARGO_PROFILE_TEST_DEBUG: line-tables-only", 1, 0)]),
