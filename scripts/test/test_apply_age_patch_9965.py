@@ -13,6 +13,7 @@ header. Its provenance is the pin AGE_PATCH_UPSTREAM_COMMIT, and gen_age_patch.p
 writes it from that commit. The last test pins the real patch in the repository
 to the real SSOT, so a one-byte change to either turns this module red.
 """
+import ast
 import hashlib
 import os
 import shutil
@@ -24,6 +25,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+SCRATCH_PARENT = REPO / ".local-runs"
 PROVISION = REPO / "deploy" / "docker-1461" / "provision"
 SCRIPT = PROVISION / "apply_age_patch.py"
 GENERATOR = PROVISION / "gen_age_patch.py"
@@ -104,7 +106,9 @@ def tree_hash(root):
 
 class ApplyAgePatchTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        SCRATCH_PARENT.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="age9965-", dir=str(SCRATCH_PARENT))
+        self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.src = self.base / "age"
         self.make_repo(ORIGINAL)
@@ -113,9 +117,6 @@ class ApplyAgePatchTest(unittest.TestCase):
         self.patch = self.provision / "patches" / PATCH_NAME
         self.ssot = self.provision / "lib.sh"
         self.write_patch(GUARDED)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def make_repo(self, content):
         if self.src.exists():
@@ -337,7 +338,7 @@ class ApplyAgePatchTest(unittest.TestCase):
         env = dict(os.environ, PATH=f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
         r = self.run_script(env=env)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, self.provenance("applied"), ""))
-        applies = [eval(line) for line in log.read_text().splitlines() if "'apply'" in line]  # noqa: S307
+        applies = [ast.literal_eval(line) for line in log.read_text().splitlines() if "'apply'" in line]
         data = self.patch.read_bytes()
         argvs = [a[0][2:] for a in applies]
         self.assertEqual(argvs, [["apply", "--check", "--verbose", "-"], ["apply", "-"]])
@@ -532,7 +533,9 @@ class GenAgePatchTest(unittest.TestCase):
     """gen_age_patch.py writes the body-only diff of the pinned upstream commit."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        SCRATCH_PARENT.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="age9965-", dir=str(SCRATCH_PARENT))
+        self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.clone = self.base / "upstream"
         (self.clone / TARGET).parent.mkdir(parents=True)
@@ -554,9 +557,6 @@ class GenAgePatchTest(unittest.TestCase):
         self.ssot = self.provision / "lib.sh"
         self.out = self.provision / "patches" / PATCH_NAME
         self.write_ssot(self.fix)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def write_ssot(self, upstream, source=None):
         source = self.root if source is None else source

@@ -57,46 +57,117 @@ import time
 from pathlib import Path
 
 
-def _load_workflow_annotation():
-    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
-    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
-    import importlib.util
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
     import os
-    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
-    loaded = sys.modules.get("workflow_annotation")
-    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
-        module = loaded
-    else:
-        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
-    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
-    if missing:
-        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
-    if loaded is None:
-        sys.modules["workflow_annotation"] = module
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
     return module
 
 
-# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
-WA_PROG = "prune_runner_artifacts"
-WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "env_file_value", "log_line")
-WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
-WA_ERROR_TO_STDERR = False
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "prune_runner_artifacts"
+SIBLING_EXIT_LOAD_REFUSED = 3
+
+WA_REQUIRED = ("annotation", "env_file_value", "log_line")  # each must be a callable of workflow_annotation.py (#9365)
 
 try:
-    wa = _load_workflow_annotation()
-except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
-    wa_cause = type(exc).__name__
-    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
-          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
-    print("::error title=prune_runner_artifacts refused::prune_runner_artifacts: refused: shared module workflow_annotation.py"
-          " next to the script cannot be loaded",
-          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
-    sys.exit(WA_EXIT_LOAD_REFUSED)
+    wa = _load_sibling("workflow_annotation.py", "workflow_annotation")
+    for wa_name in WA_REQUIRED:
+        if not callable(getattr(wa, wa_name, None)):
+            raise AttributeError("workflow_annotation.py lacks " + wa_name)
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "workflow_annotation.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
-import shared_cargo_target as shared  # noqa: E402  (after the load try: a failed load ends here first, #9365)
+try:
+    shared = _load_sibling("shared_cargo_target.py", "shared_cargo_target")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "shared_cargo_target.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 
 def log(text, file=None):
@@ -113,6 +184,11 @@ IDLE_TARGET_DAYS = 7
 FREE_FLOOR_GIB = 200
 BYTES_PER_GIB = 1024 ** 3
 BUSY_MTIME_MINUTES = 30
+# #7294: the strict busy walk runs under the eviction lock, which a job start
+# waits for at most shared.JOB_START_LOCK_TIMEOUT_SECS before proceeding without
+# it. The walk is cut off sooner, so the lock hold is below that timeout by
+# construction; a cut-off walk counts as busy.
+EVICT_BUSY_WALK_DEADLINE_SECS = 30
 # #7292: under the eviction lock a target is renamed to
 # <root>/.evicting-<name>-<pid> and deleted there; a leftover of a killed
 # eviction is swept once its mtime is older than BUSY_MTIME_MINUTES.
@@ -121,6 +197,8 @@ SECS_PER_MINUTE = 60
 # Cap on entries visited when looking for a recent write or ranking a target.
 WALK_ENTRY_CAP = 200_000
 MIN_WORK_ROOT_COMPONENTS = 2
+LOCK_SKIP_SUMMARY = ("eviction summary: %d evicted, %d failed, %d busy skipped, "
+                     "eviction skipped: lock not taken")
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_BAD_ARGS = EXIT_USAGE
@@ -372,7 +450,7 @@ class WalkIncomplete(RuntimeError):
     """A strict walk stopped at WALK_ENTRY_CAP before it saw every entry."""
 
 
-def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
+def newest_mtime(path, newer_than=None, max_entries=None, strict=False, deadline=None):
     """Newest mtime under ``path`` (symlinks never followed, only lstat'd).
 
     With ``newer_than`` the walk stops early and returns as soon as one entry
@@ -382,6 +460,9 @@ def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
     ``strict`` (#7289) is for the busy check: an unreadable directory or entry
     re-raises the OSError, and a walk that reaches ``max_entries`` raises
     WalkIncomplete, so the caller can treat an unknown state as busy.
+
+    ``deadline`` (#7294) is an absolute ``time.monotonic()`` value; a walk that
+    reaches it raises WalkIncomplete.
     """
     newest = os.lstat(path).st_mtime
     if newer_than is not None and newest > newer_than:
@@ -399,6 +480,8 @@ def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
             continue  # unreadable directory: skip it, the caller treats the rest as is
         for entry in entries:
             seen += 1
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WalkIncomplete("walk of %s passed its deadline" % path)
             if max_entries is not None and seen > max_entries:
                 if strict:
                     raise WalkIncomplete("more than %d entries under %s" % (max_entries, path))
@@ -451,6 +534,8 @@ def sweep_stale_evicting(base, now, dry_run=False):
         try:
             if entry.is_symlink() or not entry.is_dir() or entry.lstat().st_mtime > cutoff:
                 continue
+            if shared.marker_is_fresh(entry, now):
+                continue  # #7293: a live target must never be swept
             if dry_run:
                 log("would sweep stale %s" % entry)
                 continue
@@ -465,6 +550,12 @@ def sweep_stale_evicting(base, now, dry_run=False):
 
 def free_bytes_of(path):
     return shutil.disk_usage(path).free
+
+
+def print_lock_skip_summary(state):
+    """#7295: the summary for an eviction skipped on a lock timeout; returns EXIT_OK."""
+    log(LOCK_SKIP_SUMMARY % (state["evicted"], state["failed"], state["busy"]))
+    return EXIT_OK
 
 
 def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
@@ -499,7 +590,8 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
             if shared.marker_is_fresh(path, now):
                 return True
             return newest_mtime(
-                path, newer_than=busy_cutoff, max_entries=WALK_ENTRY_CAP, strict=True) > busy_cutoff
+                path, newer_than=busy_cutoff, max_entries=WALK_ENTRY_CAP, strict=True,
+                deadline=time.monotonic() + EVICT_BUSY_WALK_DEADLINE_SECS) > busy_cutoff
         except (OSError, RuntimeError):
             return True
 
@@ -531,6 +623,12 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
                 state["busy"] += 1
                 log("skipped busy %s" % path)
                 return
+            # #7294: a marker written since the walk began (a job start that gave
+            # up on the lock) is seen here, immediately before the rename.
+            if shared.marker_is_fresh(path, now):
+                state["busy"] += 1
+                log("skipped busy %s" % path)
+                return
             try:
                 os.rename(path, renamed)
                 os.utime(renamed)
@@ -559,6 +657,11 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
             remove(entry, "idle over %d days" % idle_days)
         else:
             remaining.append(entry)
+        if state["lock_timeout"]:
+            break
+    if state["lock_timeout"]:
+        # #7295: eviction was skipped; rank no sibling and do not blame the floor.
+        return print_lock_skip_summary(state)
     if free_bytes(base) < floor_bytes:
         ranked = []
         for entry in remaining:
@@ -573,6 +676,9 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
             if not dry_run and free_bytes(base) >= floor_bytes:
                 break
             remove(entry, "below the %d GiB free-space floor" % floor_gib)
+        if state["lock_timeout"]:
+            # #7295: the lock timed out in the floor pass; same skip path, no floor warning.
+            return print_lock_skip_summary(state)
         if not dry_run and free_bytes(base) < floor_bytes:
             print(wa.annotation("warning", "free space under %s is below the %d GiB floor and no idle "
                                 "sibling target is left to evict" % (base, floor_gib)))
