@@ -7840,3 +7840,104 @@ mod unsigned_ledger_3354_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod witness_key_dir_isolation_10421_tests {
+    use super::*;
+    use std::process::Command;
+
+    const PROBE_ENV: &str = "AI_MEMORY_WITNESS_LIB_PROBE_10421";
+    const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_LIB_HOME_10421";
+
+    #[test]
+    fn witness_key_dir_lib_probe_10421() {
+        if std::env::var_os(PROBE_ENV).is_none() {
+            return;
+        }
+        let scratch_home =
+            PathBuf::from(std::env::var_os(SCRATCH_HOME_ENV).expect("scratch home env"));
+        let canonical_home = scratch_home
+            .canonicalize()
+            .unwrap_or_else(|_| scratch_home.clone());
+
+        let witness_dir = witness_key_dir().expect("resolve witness_key_dir under cfg(test)");
+        assert!(
+            !witness_dir.starts_with(&scratch_home) && !witness_dir.starts_with(&canonical_home),
+            "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
+            witness_dir.display()
+        );
+
+        let recorder_dir = role_key_dir(RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR)
+            .expect("resolve role_key_dir under cfg(test)");
+        assert!(
+            !recorder_dir.starts_with(&scratch_home) && !recorder_dir.starts_with(&canonical_home),
+            "#10421 cfg(test) role_key_dir() fell back under HOME: {}",
+            recorder_dir.display()
+        );
+
+        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
+            .expect("append_restore_sanction must target isolated sandbox, not HOME");
+    }
+
+    #[test]
+    fn witness_key_dir_never_falls_back_to_home_config_under_cfg_test_10421() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("witness-lib-10421");
+        std::fs::create_dir_all(&root).expect("create .local-runs scratch root");
+        let scratch_home = tempfile::Builder::new()
+            .prefix("home-")
+            .tempdir_in(&root)
+            .expect("create scratch home");
+
+        let out = Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "--exact",
+                "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env(SCRATCH_HOME_ENV, scratch_home.path())
+            .env("HOME", scratch_home.path())
+            .env("XDG_CONFIG_HOME", scratch_home.path().join(".config"))
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(WITNESS_PUBKEY_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .output()
+            .expect("spawn lib witness probe");
+
+        assert!(
+            out.status.success(),
+            "#10421 lib witness isolation probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join(".config")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 Linux config witness-keys dir must stay absent under HOME"
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join("Library")
+                .join("Application Support")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 macOS Application Support witness-keys dir must stay absent under HOME"
+        );
+        assert_eq!(
+            std::fs::read_dir(scratch_home.path())
+                .expect("read scratch home")
+                .count(),
+            0,
+            "#10421 scratch HOME must stay completely empty"
+        );
+    }
+}
