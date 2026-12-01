@@ -574,7 +574,7 @@ fn purity_decay_variant_confidence_untouched_on_recall_then_stamped_by_fold() {
         None,
     )
     .expect("mcp recall");
-    assert!(!resp["memories"].as_array().unwrap().is_empty());
+    assert_ne!(resp["memories"].as_array().unwrap().len(), 0);
 
     let (recall_conf, recall_stamp): (f64, Option<String>) = conn
         .query_row(
@@ -1260,7 +1260,8 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     // Fresh open reaches the current tip
     // with the v77 `folded` column present.
     let conn = db::open(&path).expect("open");
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 100);
+    // #8341: tip pin moved 101 -> 102 with the FTS projection guard.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 102);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",
