@@ -453,6 +453,10 @@ const PG_PASSWORD: &str = "hunter2";
 /// when `Some`, is injected via the owner-only `AI_MEMORY_STORE_URL` channel.
 fn run_verb(db: &Path, store_url: Option<&str>, args: &[&str]) -> std::process::Output {
     let mut cmd = Command::new(cargo_bin("ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env_remove("AI_MEMORY_STORE_URL")

@@ -3533,8 +3533,20 @@ pub fn require_cause_binding_enabled() -> bool {
 pub fn witness_key_dir() -> Result<PathBuf> {
     if let Ok(v) = std::env::var(WITNESS_KEY_DIR_ENV) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
+            return Ok(p);
         }
+    }
+    // #10421 — tests (`cfg(test)`, integration test binaries, and guarded test
+    // children carrying `TEST_KEY_GUARD_ENV` or `TEST_WITNESS_GUARD_ENV`) must
+    // never fall back to the live host's witness directory (`head-anchor.log` /
+    // `restore-sanctions.log`). Unmarked operator CLI binaries return `None`
+    // here and keep unchanged production resolution below (#3516).
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::witness_sandbox_for_test_process() {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir().ok_or_else(|| {
         anyhow!("OS did not advertise a config directory for witness-key storage")
@@ -3839,8 +3851,17 @@ pub fn require_role_separation_enabled() -> bool {
 fn role_key_dir(dir_env: &str, subdir: &str) -> Result<PathBuf> {
     if let Ok(v) = std::env::var(dir_env) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
+            return Ok(p);
         }
+    }
+    // #10421 sibling — keep G9 governance role custody dirs off the live host
+    // config directory during tests, matching `witness_key_dir`.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::role_sandbox_for_test_process(subdir) {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir()
         .ok_or_else(|| anyhow!("OS did not advertise a config directory for role-key storage"))?;
@@ -7866,14 +7887,33 @@ mod witness_key_dir_isolation_10421_tests {
             "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
             witness_dir.display()
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&witness_dir)
+                .expect("stat witness sandbox")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "#10421 isolated witness sandbox must have mode 0700"
+            );
+        }
 
-        let recorder_dir = role_key_dir(RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR)
-            .expect("resolve role_key_dir under cfg(test)");
-        assert!(
-            !recorder_dir.starts_with(&scratch_home) && !recorder_dir.starts_with(&canonical_home),
-            "#10421 cfg(test) role_key_dir() fell back under HOME: {}",
-            recorder_dir.display()
-        );
+        for (env_name, subdir) in [
+            (RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR),
+            (JUDGE_KEY_DIR_ENV, JUDGE_KEY_SUBDIR),
+            (STOPPER_KEY_DIR_ENV, STOPPER_KEY_SUBDIR),
+        ] {
+            let role_dir =
+                role_key_dir(env_name, subdir).expect("resolve role_key_dir under cfg(test)");
+            assert!(
+                !role_dir.starts_with(&scratch_home) && !role_dir.starts_with(&canonical_home),
+                "#10421 cfg(test) role_key_dir({env_name}) fell back under HOME: {}",
+                role_dir.display()
+            );
+        }
 
         append_restore_sanction(r#"{"probe":"10421-lib"}"#)
             .expect("append_restore_sanction must target isolated sandbox, not HOME");
@@ -7904,6 +7944,8 @@ mod witness_key_dir_isolation_10421_tests {
             .env_remove(WITNESS_KEY_DIR_ENV)
             .env_remove(WITNESS_PUBKEY_ENV)
             .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
             .output()
             .expect("spawn lib witness probe");
 

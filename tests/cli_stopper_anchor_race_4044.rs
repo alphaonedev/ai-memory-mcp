@@ -120,6 +120,14 @@ fn stopper_anchor_names_the_evaluating_policy_4044() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("HOME", &fake_home)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("XDG_CONFIG_HOME", fake_home.join(".config"))
         .env_remove("AI_MEMORY_OPERATOR_PUBKEY")
         .env(roles::JUDGE_KEY_DIR_ENV, &judge_dir)

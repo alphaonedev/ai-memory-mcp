@@ -726,6 +726,10 @@ fn auto_tag_backend_refuses_every_row() {
 /// env, no host config, and a sandboxed key dir.
 fn product_command(db: &Path, keys: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     for key in SELECTOR_ENV_SURFACE {
         cmd.env_remove(key);
     }
