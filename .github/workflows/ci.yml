@@ -1489,7 +1489,7 @@ jobs:
             # #8216 - debuginfo off (see the job env above).
             cargo_debug: '0'
             # #9852 - 87 = the 75-min test step deadline + the 12-min post-step
-            # margin; see the cap table above.
+            # margin; see the timeout table above.
             timeout: 87
           - leg: macos-fed,enterprise-fed
             runner: '["self-hosted","macos-fed"]'
