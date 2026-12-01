@@ -92,7 +92,10 @@ on:
     # retarget is landed only after a new head push (the push fires an ordinary
     # pull_request run that classifies against the new base, #7072), enforced by
     # scripts/ci/pr_retarget_check.py at landing.
-    types: [opened, synchronize, reopened]
+    # #9821: `ready_for_review` starts the full run of a draft that was skipped on the
+    # self-hosted legs. `labeled` is NOT listed: it would cancel in-flight runs (the
+    # concurrency group below); push a commit after adding `ci-fix`.
+    types: [opened, synchronize, reopened, ready_for_review]
   # Merge Queue (#3089) — GitHub runs a queued PR's REQUIRED checks against the
   # ephemeral `merge_group` ref, NOT the PR ref. A required workflow that does
   # not trigger on `merge_group` never reports on that ref, so its context stays
@@ -155,6 +158,20 @@ env:
   # #7160 - size cap for the persistent self-hosted target/debug build state
   # (40 GiB); scripts/ci-sweep-target.py reads it via the sweep step below.
   SELF_HOSTED_TARGET_CAP_BYTES: 42949672960
+  # #8216 - the debuginfo pair is DECLARED for every job, never inherited from
+  # a runner `.env` or from cargo's default (`dev` = full debuginfo, ~250 MB per
+  # test binary). A job that runs cargo and states neither value is a finding:
+  # the 9593 debuginfo pin reads every cargo
+  # job of every workflow and fails on it. `line-tables-only` is the value the
+  # hosted jobs and rust-cache-warm.yml use, so a warm job and the leg whose
+  # cache key it writes hash the same env (Swatinem/rust-cache hashes every
+  # CARGO* variable into the key). The `check` job overrides both to 0 on its
+  # three self-hosted legs below; the other self-hosted workflows
+  # (cert-postgres-age.yml, postgres-ignored.yml) declare 0 themselves. DEV and
+  # TEST are stated together because the `test` profile inherits `dev` only
+  # while nothing overrides it.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
   # #3128 — EXPLICIT, not inherited. `Swatinem/rust-cache` is what used to export
   # CARGO_INCREMENTAL=0, and it is now skipped on the self-hosted fleet (see the
   # rust-cache guards below), so the value must be declared here. Incremental
@@ -698,14 +715,27 @@ jobs:
           docs_only=false
           cargo_skip=false
           cargo_skip_reason="classifier-error-fail-closed cargo_skip-rules"
-          trust_dir="${RUNNER_TEMP:-.}/impact-trusted"
+          trust_dir=""
+          # #9434: the trust directory is private (mktemp -d makes it mode 700) and never
+          # under the workspace: RUNNER_TEMP, else TMPDIR, each resolved with pwd -P;
+          # neither outside the workspace = no trusted copy (fail closed below).
+          trust_ws=$(pwd -P)
+          for trust_parent in "${RUNNER_TEMP:-}" "${TMPDIR:-/tmp}"; do
+            [ -n "$trust_parent" ] || continue
+            trust_real=$(cd "$trust_parent" 2>/dev/null && pwd -P) || continue
+            case "$trust_real/" in "$trust_ws"/*) continue ;; esac
+            if trust_dir=$(mktemp -d "$trust_real/impact-trusted.XXXXXXXX" 2>/dev/null); then break; fi
+            trust_dir=""
+          done
           trust_impact="$trust_dir/scripts/ci/impact"
           trust_ref=$(git merge-base HEAD "$cls_base" 2>/dev/null || echo "$cls_base")
-          mkdir -p "$trust_impact"
-          trusted=true
-          for trust_file in __init__.py common.py cargo_skip.py rules.json; do
-            git show "${trust_ref}:scripts/ci/impact/${trust_file}" > "$trust_impact/$trust_file" 2>/dev/null || trusted=false
-          done
+          trusted=false
+          if [ -n "$trust_dir" ] && mkdir -p "$trust_impact"; then
+            trusted=true
+            for trust_file in __init__.py common.py cargo_skip.py rules.json; do
+              git show "${trust_ref}:scripts/ci/impact/${trust_file}" > "$trust_impact/$trust_file" 2>/dev/null || trusted=false
+            done
+          fi
           skip_out="${RUNNER_TEMP:-.}/cargo-skip.out"
           : > "$skip_out"
           if [ "$trusted" != "true" ]; then
@@ -723,13 +753,49 @@ jobs:
             truetrue|falsetrue|falsefalse) ;;
             *) docs_only=false; cargo_skip=false; cargo_skip_reason="classifier-error-fail-closed cargo_skip-rules" ;;
           esac
+          # #9434: the reason can carry PR file names. It reaches the log only through
+          # the escaper of the TRUSTED tree (trust_ref, as for the classifier above),
+          # loaded by file path, never the workspace copy; else a fixed notice.
+          # Paths are derived from trust_impact: the escaper is read from the git
+          # object of trust_ref into the trust directory, never from the workspace.
+          trust_ci="${trust_impact%/impact}"
+          trust_wa="$trust_ci/workflow_annotation.py"
+          wa_rel="${trust_ci#"$trust_dir"/}/workflow_annotation.py"
+          wa_ok=false
+          if [ -n "$trust_dir" ] && git show "${trust_ref}:${wa_rel}" > "$trust_wa" 2>/dev/null; then wa_ok=true; fi
+          wa_prog='if True:
+            import importlib.util, os, sys
+            spec = importlib.util.spec_from_file_location("workflow_annotation", sys.argv[1])
+            wa = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(wa)
+            reason = os.fsencode(sys.argv[3]).decode("utf-8", "surrogateescape")
+            sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+            print(wa.annotation("notice", wa.render(sys.argv[2], reason=reason)), flush=True)'
           if [ "$cargo_skip" = "true" ]; then
-            echo "::notice::cargo_skip=true ($cargo_skip_reason) - cargo legs no-op"
+            if [ "$wa_ok" != "true" ] || ! python3 -I -c "$wa_prog" "$trust_wa" "cargo_skip=true ({reason}) - cargo legs no-op" "$cargo_skip_reason"; then
+              echo "::notice::cargo_skip=true (reason not shown: the trusted escaper did not run) - cargo legs no-op"
+            fi
           else
-            echo "::notice::cargo_skip=false ($cargo_skip_reason) - running full pipeline"
+            if [ "$wa_ok" != "true" ] || ! python3 -I -c "$wa_prog" "$trust_wa" "cargo_skip=false ({reason}) - running full pipeline" "$cargo_skip_reason"; then
+              echo "::notice::cargo_skip=false (reason not shown: the trusted escaper did not run) - running full pipeline"
+            fi
           fi
           echo "--- Changed files vs classification base $cls_base ($(echo "$changed" | wc -l) files) ---"
-          echo "$changed"
+          # #9433 class: file names are PR bytes. They are printed only between
+          # ::stop-commands::<token> and ::<token>::; the token is 128 bits from the
+          # kernel CSPRNG, made here, never shown before the stop line.
+          list_tok=$(python3 -I -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) || list_tok=""
+          if [[ "$list_tok" =~ ^[0-9a-f]{32}$ ]]; then
+            # finally form: a print that fails half-way still gets a newline and the
+            # end line; the step then exits with the print's code, as `echo` did.
+            list_rc=0
+            echo "::stop-commands::${list_tok}"
+            printf '%s\n' "$changed" || { list_rc=$?; echo || :; }
+            echo "::${list_tok}::"
+            (exit "$list_rc")
+          else
+            echo "::notice::[#9433] changed-file list not printed: no stop-commands token could be made (fail closed; the classification is unchanged)"
+          fi
 
           # #8328 round 3 (REVIEW-8328-code-r2 F1, REVIEW-8328-security-r2 F1,
           # #8338): this step runs NO command from the workspace, so nothing a
@@ -810,7 +876,56 @@ jobs:
           : > "$impact_log"
           selector_rc=0
           GITHUB_OUTPUT="$impact_out" scripts/ci-test-impact.sh "$IMPACT_BASE" "HEAD" "$CLS_BASE" > "$impact_log" 2>&1 || selector_rc=$?
-          sed -n '1,200{s/::/: :/g;p}' "$impact_log"
+          # #9433 class: the selector runs from the PR tree, so its log is PR bytes.
+          # The first 200 lines are printed with every "::" spaced to ": :" (as the
+          # sed this replaces did) and every "##[" (the legacy command form, read
+          # anywhere in a line) spaced to "# #["; Python, so a missing final
+          # newline is added and the next line always starts its own line. A log that
+          # cannot be opened or read (any OSError) exits LOG_READ_FAIL_RC = 2, the code
+          # sed gave for an input it could not open (#9433 ruling (a) 2, base parity).
+          # A log that is not a regular file (a FIFO, a directory) exits the same
+          # code: the type is checked before the open and again on the opened handle,
+          # and the open is non-blocking, so a FIFO never holds the step.
+          # Only the type checks, the open and the reads are guarded: no other failure is mapped.
+          impact_print_rc=0
+          python3 -I -c 'if True:
+            import os, stat, sys
+            LOG_READ_FAIL_RC = 2
+            out = sys.stdout.buffer
+            last = b"\n"
+            def read_failed(why):
+                sys.stderr.write("[#9433] impact log not readable: %s\n" % why)
+                sys.exit(LOG_READ_FAIL_RC)
+            def open_regular(path, flags):
+                fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOCTTY)
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    read_failed("not a regular file when opened")
+                os.set_blocking(fd, True)
+                return fd
+            try:
+                try:
+                    if not stat.S_ISREG(os.stat(sys.argv[1]).st_mode):
+                        read_failed("not a regular file")
+                    log = open(sys.argv[1], "rb", opener=open_regular)
+                except OSError as err:
+                    read_failed(err.strerror)
+                with log:
+                    for _ in range(200):
+                        try:
+                            line = log.readline()
+                        except OSError as err:
+                            read_failed(err.strerror)
+                        if not line:
+                            break
+                        line = line.replace(b"##[", b"# #[").replace(b"::", b": :")
+                        out.write(line)
+                        last = line[-1:]
+            finally:
+                if last != b"\n":
+                    out.write(b"\n")
+                out.flush()' "$impact_log" || impact_print_rc=$?
+          (exit "$impact_print_rc")
           # Allow-list: four keys, plain values. Any other line (a multi-line
           # value opener, a blank line, a foreign key, a control character)
           # makes the whole emission untrusted. The reason may also carry the
@@ -1106,7 +1221,13 @@ jobs:
     # `fromJSON` turns into the list `runs-on` wants. A one-element
     # `["ubuntu-latest"]` is the hosted form; `["self-hosted","linux-fed"]` is
     # the label-set form. macOS is unchanged (operator directive is Linux-only).
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    # #9821 (I5): a draft pull request without the `ci-fix` label does not occupy a
+    # self-hosted runner. The skipped leg flips to a hosted runner so it never waits
+    # in the self-hosted queue, and its one step that runs fails (`Draft skip (#9821)`):
+    # a leg that did not run is red, never green under its required name. The
+    # condition is the same text as LEG_SKIP below (a test pins both). An unknown draft
+    # state is not `== true`, so the leg runs (fails open to run, never to skip).
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft == true && contains(matrix.runner, 'self-hosted') && !contains(github.event.pull_request.labels.*.name, 'ci-fix') && '["ubuntu-latest"]' || matrix.runner) }}
     # #1487 — bound the job so a wedged test (e.g. a stalled HF-Hub model
     # download on the semantic-tier CLI recall path) fails fast instead of
     # pinning a runner for hours.
@@ -1164,6 +1285,10 @@ jobs:
     # that wait counts against the cap (JOB_T0 is unchanged), hence 300 there.
     timeout-minutes: ${{ matrix.timeout }}
     env:
+      # #9821 (I5): 'true' only for a skipped self-hosted leg (see runs-on). Every
+      # work step guards on it and the `Draft skip (#9821)` step fails the leg; a
+      # job-level `if:` is forbidden here (rule (b1)).
+      LEG_SKIP: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && contains(matrix.runner, 'self-hosted') && !contains(github.event.pull_request.labels.*.name, 'ci-fix') && 'true' || 'false' }}
       # Debuginfo budget for this job — the heaviest compile in CI (~600
       # integration test binaries per leg).
       #
@@ -1188,17 +1313,26 @@ jobs:
       # leave the test profile at this value. Both are stated at every point
       # they are set, so the pair can never drift apart.
       #
-      # #9593 - the self-hosted linux-fed enterprise-fed leg links ~1,057 test
-      # executables (55 min median; the macos-fed leg does the same set in
-      # 7-11 min). Its matrix entry sets `cargo_debug: '0'`, which turns
-      # debuginfo off for BOTH profiles on that one leg (the test binaries use
-      # the test profile, the package library they link against the dev
-      # profile; cert-postgres-age.yml and postgres-ignored.yml already do
-      # this), so backtraces on that leg carry no file:line. No other leg has
-      # a `cargo_debug` key: the two macOS legs keep line-tables-only, and the
-      # hosted sqlite leg sets 0 in its own low-mem step below. Environment
-      # only: no Cargo.toml or .cargo change, and no release-shaped or
-      # coverage build reads this key.
+      # #9593 / #8216 - the three self-hosted legs set `cargo_debug: '0'` in
+      # their matrix entry, which turns debuginfo off for BOTH profiles (the
+      # test binaries use the test profile, the package library they link
+      # against the dev profile; cert-postgres-age.yml and postgres-ignored.yml
+      # do the same). linux-fed links ~1,057 test executables (55 min median);
+      # the two macos-fed legs share one boot disk, and a full-debuginfo-class
+      # target there grew to 49 GiB in 11 minutes on 2026-11-21 (about 375 test
+      # binaries of about 250 MB) and lost runner jobs to a full disk, which is
+      # why every self-hosted leg is 0 and `line-tables-only` is not enough.
+      # The hosted legs read the workflow-level `line-tables-only` (the hosted
+      # sqlite leg sets 0 in its own low-mem step below). The matrix value is a
+      # QUOTED string: `||` takes the literal for a bare 0, which is falsy.
+      # Environment only: no Cargo.toml or .cargo change, and no release-shaped
+      # or coverage build reads this key.
+      #
+      # BACKTRACES: on a self-hosted leg a failing test's backtrace carries no
+      # file:line (panic locations still print; symbol names stay). To get
+      # file:line, rerun the test locally with CARGO_PROFILE_DEV_DEBUG and
+      # CARGO_PROFILE_TEST_DEBUG set to line-tables-only, or read the hosted
+      # leg of the same run.
       CARGO_PROFILE_DEV_DEBUG: ${{ matrix.cargo_debug || 'line-tables-only' }}
       CARGO_PROFILE_TEST_DEBUG: ${{ matrix.cargo_debug || 'line-tables-only' }}
     strategy:
@@ -1303,7 +1437,7 @@ jobs:
             # the hosted and macOS legs do not set it and keep their default
             # workspace `target/`.
             shared_target: true
-            # #9593 - debuginfo off on this leg only (see the job env above).
+            # #9593 - debuginfo off on every self-hosted leg (see the job env above).
             cargo_debug: '0'
             # #3525/#3976/#6202/#6344: compile (~6-12 min) + the 7800 s
             # per-shard watchdog + the ephemeral-db setup/teardown must fit
@@ -1333,11 +1467,15 @@ jobs:
             runner: '["self-hosted","macos-fed"]'
             node: macos-fed
             tier: sqlite
+            # #8216 - debuginfo off (see the job env above).
+            cargo_debug: '0'
             timeout: 80
           - leg: macos-fed,enterprise-fed
             runner: '["self-hosted","macos-fed"]'
             node: macos-fed
             tier: enterprise-fed
+            # #8216 - debuginfo off (see the job env above).
+            cargo_debug: '0'
             # #3525/#3976/#6202/#6344: compile (~6-12 min) + the 7800 s
             # per-shard watchdog + the ephemeral-db setup/teardown must fit
             # inside this outer bound. 160 = 130 min watchdog + 28 min of
@@ -1355,7 +1493,7 @@ jobs:
       # from the real time left under the job `timeout-minutes`, including the
       # load-gate wait and every pre-test step.
       - name: Record job start (#6795)
-        if: needs.classify.outputs.cargo_skip != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
         run: echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
 
       # 2026-08-26 rigid-security-controls: a fork PR must NEVER have its code
@@ -1373,11 +1511,25 @@ jobs:
         run: |
           echo "::error::Refusing to run fork PR code on a self-hosted runner (leg ${{ matrix.leg }})."
           exit 1
+      # #9821 (I5, PR 9838 class A) - a skipped leg (draft PR without the ci-fix
+      # label) did not run its real work, so it ends RED under its required name,
+      # never green: red is fail closed in every tool that reads a conclusion. It
+      # runs on a hosted runner (see runs-on) and holds no token. A draft fork PR
+      # fails on the fork refusal above first, as at the base. The event payload of
+      # a run is frozen, so a re-run of a draft-era run stays red; marking the PR
+      # ready starts a new run (ready_for_review) that runs the leg.
+      # The step name is read by the agent-skills gates (PR 558, tests/test_draft_skip_556.py)
+      # and pinned by test_skip_step_name_is_the_tools_pin; rename both together.
+      - name: Draft skip (#9821)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP == 'true'
+        run: |
+          echo "::error::draft PR without the ci-fix label, self-hosted leg not run, mark ready or add the label"
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Prune stale runner TMPDIR (#8634)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && env.LEG_SKIP != 'true'
         uses: ./.github/actions/prune-runner-tmp
 
       # #8322 - ONE line naming the reason and the rules version. STEP-level:
@@ -1399,7 +1551,7 @@ jobs:
       # root is defined once, in scripts/ci/shared_cargo_target.py.
       # Self-hosted legs only (matrix.shared_target).
       - name: Per-runner cargo target (#7188)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && env.LEG_SKIP != 'true'
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" --runner-name "$RUNNER_NAME_ARG"
@@ -1417,7 +1569,7 @@ jobs:
       # wrong disk). Linux self-hosted legs only: the macOS fleet hosts may lack
       # sccache.
       - name: sccache build cache (#7199)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && runner.os == 'Linux'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && runner.os == 'Linux' && env.LEG_SKIP != 'true'
         run: python3 scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"
 
       # #2452 — tests/conformance_readers.rs is FAIL-CLOSED: an absent
@@ -1460,7 +1612,7 @@ jobs:
       # BEFORE the setup-python / setup-node steps that repopulate exactly the
       # versions the #2452 conformance readers need.
       - name: Free disk before tests (hosted image only, #1407/#1405/#1387 fix)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
         run: |
           set -eu
           echo "::group::Disk usage before cleanup"
@@ -1535,15 +1687,15 @@ jobs:
       # makes the freed space (or a non-disk root cause) visible in the log.
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
         with:
           python-version: '3.12'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
         with:
           node-version: '22'
       - name: Ensure python3 + node present (self-hosted; #2452 fail-closed)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true'
         shell: bash
         run: |
           command -v python3 >/dev/null || { echo "::error::python3 not on PATH on $RUNNER_NAME"; exit 1; }
@@ -1553,7 +1705,7 @@ jobs:
       # FAIL CLOSED if rustup is missing on a self-hosted node — see the
       # `lint` job in ci.yml for the full rationale (#3128 / restore #3293).
       - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)
-        if: runner.environment != 'github-hosted' && needs.classify.outputs.cargo_skip != 'true'
+        if: runner.environment != 'github-hosted' && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
         shell: bash
         run: |
           test -x "$HOME/.cargo/bin/rustup" || {
@@ -1561,7 +1713,7 @@ jobs:
             exit 1
           }
       - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
-        if: needs.classify.outputs.cargo_skip != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: 1.99.1
@@ -1577,7 +1729,7 @@ jobs:
       # so nothing is lost. CARGO_INCREMENTAL=0 — which this action used to
       # export — is now declared in the workflow `env:` block above.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
         with:
           # CI-speed (#3089) — SAVE the cache only on trunk `push` events
           # (push.branches = main/develop/release/**). `pull_request` and
@@ -1615,7 +1767,7 @@ jobs:
       # nested build never flaked on ubuntu, and skipping the step there
       # keeps the tool build off the ubuntu critical path.
       - name: Prebuild t0 orchestrator (macOS e1 anti-flake, #1853)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'macos-fed'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'macos-fed' && env.LEG_SKIP != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1666,7 +1818,7 @@ jobs:
       # a maintenance connection to issue CREATE/DROP DATABASE. Fail-closed:
       # a missing URL file or a failed CREATE reds the leg.
       - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
         shell: bash
         env:
           # matrix.leg via env (never inlined into the script body) so the
@@ -1708,7 +1860,9 @@ jobs:
           # sanitised matrix leg keeps the two enterprise-fed legs distinct and
           # never sharing a name with the cert-postgres-age job.
           leg_sanitized="$(printf '%s' "$LEG" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '_')"
-          CI_FED_DB="$(printf '%s' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}" | cut -c1-59)"
+          # #9433 sibling: cut in BYTES by Python (the PG name bound is bytes; uutils
+          # `cut -c` counts characters, GNU `cut -c` bytes).
+          CI_FED_DB="$(python3 -I -c 'import os, sys; sys.stdout.buffer.write(os.fsencode(sys.argv[1])[:59])' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
           # Compute-once, pass to the cleanup step via $GITHUB_ENV so create
           # and drop use the byte-identical name.
           echo "CI_FED_DB=$CI_FED_DB" >> "$GITHUB_ENV"
@@ -1768,14 +1922,14 @@ jobs:
       # this leg is the one that has AI_MEMORY_TEST_POSTGRES_URL (minted above). The flag turns a missing
       # URL or psql into a failure instead of a silent skip.
       - name: Run the pg_isolated_binary live cells (enterprise-fed legs only)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
         shell: bash
         env:
           AI_MEMORY_TEST_PG_LIVE_REQUIRED: "1"
         run: |
           set -euo pipefail
           cd scripts/ci/tests
-          python3 -m unittest -v test_pg_isolated_binary.LiveEndToEnd
+          python3 -m unittest -v test_pg_isolated_binary.LiveEndToEnd test_pg_isolated_binary_hygiene_6983.LiveHygiene
 
       # Isolation shot after e380ca5d: mold + debuginfo=0 linked and RAN
       # the sqlite suite, then `hot_swap_llm_2166` SIGSEGV'd. That binary
@@ -1788,7 +1942,7 @@ jobs:
       # / quarantine #2469. If it ld-SIGBUS again → mold is still needed
       # for link and the SIGSEGV is independent. Hosted sqlite only.
       - name: Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.leg == 'ubuntu-latest,sqlite'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.leg == 'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'
         run: |
           {
             echo "CARGO_BUILD_JOBS=1"
@@ -1827,7 +1981,7 @@ jobs:
       # `AI_MEMORY_NO_CONFIG` is likewise kept deliberately: the f1 runners set
       # it on purpose so jobs never read operator config.
       - name: Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true'
         run: |
           set -euo pipefail
           for name in AI_MEMORY_DB_PASSPHRASE AI_MEMORY_DB_PASSPHRASE_FILE; do
@@ -1845,11 +1999,11 @@ jobs:
       # measured load, then proceed. The helper NEVER fails on load alone.
       # Self-hosted legs only: hosted runners are dedicated VMs.
       - name: Load gate (#6795)
-        if: needs.classify.outputs.cargo_skip != 'true' && contains(matrix.runner, 'self-hosted')
+        if: needs.classify.outputs.cargo_skip != 'true' && contains(matrix.runner, 'self-hosted') && env.LEG_SKIP != 'true'
         run: python3 -I scripts/ci/load_gate.py --label "${{ matrix.node }}/${{ matrix.tier }}"
 
       - name: Run tests (impact-aware)
-        if: needs.classify.outputs.cargo_skip != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
           TIER: ${{ matrix.tier }}
@@ -2497,9 +2651,52 @@ jobs:
             kill "$hb" 2>/dev/null || true
             wait "$hb" 2>/dev/null || true
             for n in serial parallel_1 parallel_2; do
+              # #9433: a shard log is written by PR-run tests. It is printed only between
+              # ::stop-commands::<token> and ::<token>::, the token 128 bits from the
+              # kernel CSPRNG, new per block, never shown before the stop line. No token:
+              # a fixed notice, no raw log. A copy that fails half-way gets a newline, so
+              # the end line starts its own line.
+              # #9459: a log that is not a regular file or cannot be opened or read fails
+              # the step with SHARD_LOG_READ_FAIL_RC = 1 (the code of the base `cat`) in
+              # BOTH branches; the file type is checked before the open and again on the
+              # open handle, so a FIFO never blocks and a directory never records 0.
+              local shard_tok shard_rc SHARD_LOG_READ_FAIL_RC=1
               echo "::group::[#6344] ${n} shard output"
-              cat "$sd/$n.log"
+              shard_tok=$(python3 -I -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) || shard_tok=""
+              shard_rc=0
+              if [[ "$shard_tok" =~ ^[0-9a-f]{32}$ ]]; then
+                echo "::stop-commands::${shard_tok}"
+                python3 -I -c 'if True:
+                  import os, stat, sys
+                  out = sys.stdout.buffer
+                  last = b"\n"
+                  def read_failed(why):
+                      sys.stderr.write("[#9433] shard log not readable: %s\n" % why)
+                      sys.exit(int(sys.argv[2]))
+                  try:
+                      if not stat.S_ISREG(os.stat(sys.argv[1]).st_mode):
+                          read_failed("not a regular file")
+                      fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+                      with open(fd, "rb") as log:
+                          if not stat.S_ISREG(os.fstat(fd).st_mode):
+                              read_failed("not a regular file")
+                          os.set_blocking(fd, True)
+                          while chunk := log.read(1 << 20):
+                              out.write(chunk)
+                              last = chunk[-1:]
+                  except OSError as err:
+                      read_failed(err.strerror)
+                  finally:
+                      if last != b"\n":
+                          out.write(b"\n")
+                      out.flush()' "$sd/$n.log" "$SHARD_LOG_READ_FAIL_RC" || { shard_rc=$?; echo || :; }
+                echo "::${shard_tok}::"
+              else
+                echo "::notice::[#9433] ${n} shard output not printed: no stop-commands token could be made (fail closed; the step result is unchanged)"
+                if [ -f "$sd/$n.log" ] && { [ -f /dev/fd/3 ]; } 3< "$sd/$n.log"; then :; else shard_rc="$SHARD_LOG_READ_FAIL_RC"; fi
+              fi
               echo "::endgroup::"
+              (exit "$shard_rc")
             done
             echo "::notice::[#6344] shard exit codes: serial=${rc_s} parallel_1=${rc_1} parallel_2=${rc_2}"
             for n in "$rc_s" "$rc_1" "$rc_2"; do
@@ -2614,6 +2811,15 @@ jobs:
           # disabled the fail-fast the invariants depend on.
           run_all 2>&1 | tee "$RESULT_LOG"
 
+      # #9709: a red leg names its failing test binaries and tests in the step summary and as annotations, or the
+      # first error line of the failing step, or "cause not identified" plus that step's name. Deterministic, no
+      # secret, no network, no LLM; never changes the job result. Fork PRs skip it like the other shared-target steps.
+      - name: Red cause summary (#9709)
+        if: (failure() || cancelled()) && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 -I scripts/ci/red_cause_summary.py --step "${TEST_RESULT_LOG:-}" "Run tests (impact-aware)" "${TEST_RESULT_LOG:-}" "${RUNNER_TEMP}/ci-shard"
+
       # Durable audit-history artifact (#4). Uploaded on success AND failure so
       # a red leg's full output is retrievable long after the log view expires.
       # A real JUnit XML would require swapping the runner to cargo-nextest —
@@ -2621,7 +2827,7 @@ jobs:
       # impact-aware dispatch invariants keep their exact `cargo test` shape;
       # the captured log is the honest durable record of what ran.
       - name: Upload test results (durable audit history)
-        if: needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != ''
+        if: needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-results-${{ matrix.node }}-${{ matrix.tier }}
@@ -2635,7 +2841,7 @@ jobs:
       # only 90 chars). always(): uploaded on success, failure, cancel and
       # timeout. build.jsonl (the compile JSON, large) is not uploaded.
       - name: Upload shard logs (#6344)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: shard-logs-${{ matrix.node }}-${{ matrix.tier }}
@@ -2650,7 +2856,7 @@ jobs:
       # by scripts/test/pg_isolated_binary.py under the shard directory. Only
       # present when the opt-in lane ran; uploaded on success AND failure.
       - name: Upload isolated-lane per-binary logs (#6383)
-        if: needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed'
+        if: needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pg-iso-logs-${{ matrix.node }}-${{ matrix.tier }}
@@ -2671,7 +2877,7 @@ jobs:
       # speed, never correctness. `cargo clean --profile dev` touches only the
       # workspace `target/`, never a system path.
       - name: Trim target/debug before the cache save (hosted)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
         run: |
           set -eu
           echo "::group::Disk usage before cargo clean"
@@ -2692,7 +2898,7 @@ jobs:
         # always() so a failed/cancelled test run still reclaims the db, but
         # still docs_only-guarded (rule (b3)): on a docs-only run the configure
         # step is skipped, no db is created, so there is nothing to drop.
-        if: always() && needs.classify.outputs.cargo_skip != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -2733,11 +2939,11 @@ jobs:
       # #7199 - hit rate of the CI sccache server, then stop that server (same
       # SCCACHE_SERVER_PORT) unless a sibling runner's in-use marker is fresh.
       - name: sccache hit-rate summary (#7199)
-        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
         run: python3 scripts/ci/sccache_env.py --stats
 
       - name: sccache stop CI server (#7199)
-        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/sccache_env.py --stop --runner-name "$RUNNER_NAME_ARG"
@@ -2756,7 +2962,7 @@ jobs:
       # Never this runner's target, never outside the root shared_cargo_target.py
       # computes, never through a symlink. Bad arguments are refused with exit 2.
       - name: Prune stale runner artifacts (#7188)
-        if: always() && matrix.shared_target && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && matrix.shared_target && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/prune_runner_artifacts.py --work-root "$RUNNER_WORKSPACE/.." --workspace "$GITHUB_WORKSPACE" --protected-root "$AI_MEMORY_CI_TARGET_ROOT" --evict-root "$AI_MEMORY_CI_TARGET_ROOT" --runner-name "$RUNNER_NAME_ARG"
@@ -2774,11 +2980,11 @@ jobs:
       # --lock takes <root>/.evict.lock (the flock of the idle-target eviction)
       # for the sweep, waits at most 20 s and then skips with one warning and exit 0.
       - name: Sweep target/debug to the size cap (self-hosted)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && !matrix.shared_target
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && !matrix.shared_target && env.LEG_SKIP != 'true'
         run: python3 scripts/ci-sweep-target.py --target target --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}
 
       - name: Sweep per-runner cargo target to the size cap (self-hosted, #7160)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target && env.LEG_SKIP != 'true'
         run: python3 scripts/ci-sweep-target.py --target "${CARGO_TARGET_DIR:?per-runner cargo target not set}" --allow-root --within "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}" --lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.evict.lock" --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}
 
   # Postgres feature gate — the `sal-postgres` CLIPPY-parity leg.
@@ -3124,16 +3330,45 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
 
+      # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
+      # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.
       - name: Clippy (sal feature)
-        run: cargo clippy --features sal -- -D warnings -D clippy::all -D clippy::pedantic
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo clippy --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-clippy.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
 
       - name: Build release (sal feature)
-        run: cargo build --release --features sal
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo build --release --features sal 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-build.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
 
       - name: Run lib tests (sal feature)
+        shell: bash
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --features sal --lib
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo test --features sal --lib 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-lib.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
+
+      - name: Red cause summary (#9709)
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 -I scripts/ci/red_cause_summary.py --step "${RUNNER_TEMP}/red-cause/sal-clippy.log" "Clippy (sal feature)" --step "${RUNNER_TEMP}/red-cause/sal-build.log" "Build release (sal feature)" --step "${RUNNER_TEMP}/red-cause/sal-lib.log" "Run lib tests (sal feature)" "${RUNNER_TEMP}/red-cause"
 
   # v1.0.0 #2257 — vectorlite OPT-IN feature gate. The `vectorlite` cargo
   # feature (#1860/#2219; `rusqlite/load_extension` + `src/vectorlite.rs`)
@@ -3184,18 +3419,47 @@ jobs:
           # #9681: a pull_request or merge_group run restores, never writes.
           save-if: ${{ github.event_name == 'push' }}
 
+      # shell: bash on every tee step below: the step status is cargo's own (PIPESTATUS[0]), so the tee (#9709)
+      # can neither mask a red cargo command nor turn a green one red; the log directory is best effort.
       - name: Clippy (vectorlite feature, all targets)
-        run: cargo clippy --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo clippy --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-clippy.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
 
       - name: Run vectorlite no-native-lib seam tests (#1860)
+        shell: bash
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --features vectorlite --test vectorlite_1860
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo test --features vectorlite --test vectorlite_1860 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
 
       - name: Run config-precedence under vectorlite (#2256 feature-gated pin)
+        shell: bash
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --features vectorlite --test config_precedence
+        run: |
+          mkdir -p "${RUNNER_TEMP}/red-cause" || true
+          set +e
+          cargo test --features vectorlite --test config_precedence 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          exit "$status"
+
+      - name: Red cause summary (#9709)
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 -I scripts/ci/red_cause_summary.py --step "${RUNNER_TEMP}/red-cause/vectorlite-clippy.log" "Clippy (vectorlite feature, all targets)" --step "${RUNNER_TEMP}/red-cause/vectorlite-1860.log" "Run vectorlite no-native-lib seam tests (#1860)" --step "${RUNNER_TEMP}/red-cause/config-precedence.log" "Run config-precedence under vectorlite (#2256 feature-gated pin)" "${RUNNER_TEMP}/red-cause"
 
   # v0.6.5 — Dockerfile-build smoke. Runs on EVERY push to main / develop /
   # release/** AND on EVERY PR that touches code. Builds the Docker image;
