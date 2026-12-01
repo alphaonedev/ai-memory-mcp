@@ -1129,6 +1129,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
     "scripts/ci/red_cause_summary.py": (),  # #9709 red-cause step summary
+    "scripts/check_external_pr_approval.py": (),  # #8004 external-PR operator-approval gate
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 
@@ -1390,9 +1391,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 15 sibling scripts (the 13 of 0f1ec1b7 plus suite_budget of #9229 and red_cause_summary of #9709): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 16 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 15)
+        self.assertEqual(len(scripts), 16)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1432,6 +1433,7 @@ GATE_LOAD_EXIT_CODES = {
     # EXIT_LOAD_REFUSED: the one non-zero code of the red-cause step (#9709); every other internal error exits 0, and
     # the step carries continue-on-error so the code never changes the job result
     "scripts/ci/red_cause_summary.py": 4,
+    "scripts/check_external_pr_approval.py": 2,  # EXIT_UNDECIDABLE (#8004)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
@@ -2188,7 +2190,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 16  # 14 + suite_budget (#9229) + red_cause_summary (#9709)
+STREAM_SCRIPT_COUNT = 17  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
