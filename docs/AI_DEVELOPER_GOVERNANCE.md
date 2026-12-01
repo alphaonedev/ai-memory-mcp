@@ -323,7 +323,8 @@ Required fields:
 | `tier` | `long` |
 | `priority` | `9` |
 | `namespace` | `ai-memory-mcp` (this repo) — or the repo's namespace standard if different |
-| `source` | the agent identifier (`claude`, `codex`, `grok`, etc.) |
+| `source` | `nhi` for an agent-authored audit record |
+| `agent_id` | the specific agent identity, for example `ai:codex-god-f2` |
 | `tags` | must include `governance,event-review,nhi-sop` |
 | `title` | `Governance event-review: NHI Merge SOP invocation on <branch> (<YYYY-MM-DD>)` |
 | `content` | the full audit record per the template in §3.4.5 |
@@ -616,9 +617,11 @@ right party.
 
 ### 4.4 Memory attribution
 
-Every `ai-memory` entry written by an AI agent must set `--source` to the agent
-identifier (`claude`, `codex`, `grok`, `gemini`, etc.) — never `user`. The `user`
-source is reserved for content the user dictated or corrected.
+Every `ai-memory` entry written by an AI agent must set `--source nhi` — never
+`user` — and record the specific agent identity in `agent_id` (for example,
+`ai:codex-god-f2`). `source` is a validated provenance category (see
+`src/validate.rs::VALID_SOURCES`), not a model or vendor name. The `user` source
+is reserved for content the user dictated or corrected.
 
 ---
 
@@ -885,7 +888,7 @@ their own context. Their use is governed:
 | `long` | Permanent project knowledge — architecture, decisions, hard-won lessons, user preferences and corrections | "User prefers parameterized SQL with `params![]`" |
 
 Do not promote `short` straight to `long` to "save it" if the content is transient.
-Let the auto-promotion path (5+ accesses on `mid`) handle naturalization.
+Store it as `mid` and promote it explicitly with `memory_promote` once it has proven durable — access never promotes a memory (v1.0.0 Boids item 1).
 
 ### 7.2 Namespace discipline
 

@@ -12,15 +12,43 @@
 > (`docs/audit/3x7-v1-cutline-ruling-2026-08-01.md`) is the standard this
 > certification answers to; this document is the evidence-bound answer.
 
-**Binds to:** `eba96b30791f34cf7583e0ddc912857d4bbb1a54` (the promotion-4 rehearsal tip;
-re-issued 2026-09-26 after **2 §7-watched federation-wire files changed** since the prior bind
-`eae99be43` — 188 changed lines, **92 of them code**, from two commits — §5.4(2)–(5) re-run at the
-new SHA per §7). The 2026-09-23 re-issue at `eae99be43`, the 2026-09-22 re-issue at `92209ad91`, the 2026-09-21 re-issue at `f32c18dad`, the 2026-09-12 #3607 re-bind at `ab6f2175`, the 2026-09-11
+Last LIVE bind (historical, no live bind while VOID): `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5` (the re-assembled batch-6 tip;
+re-issued 2026-10-02 after **3 §7-watched federation-wire files changed** since the prior bind
+`eba96b307` — 74 changed lines, **49 of them code**, from five commits — §5.4(2)–(5) re-run at the
+new SHA per §7). The 2026-09-26 re-issue at `eba96b307`, the 2026-09-23 re-issue at `eae99be43`, the 2026-09-22 re-issue at `92209ad91`, the 2026-09-21 re-issue at `f32c18dad`, the 2026-09-12 #3607 re-bind at `ab6f2175`, the 2026-09-11
 re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the original 2026-08-12
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-> ## STATUS — **LIVE as of 2026-09-26** (re-issued at the promotion-4 rehearsal tip `eba96b307` at 22 checks after 2 §7-watched federation-wire files changed by REAL CODE — #3266 item 3 part 5 and #3901; supersedes the 2026-09-23 bind at `eae99be43`)
+## STATUS — **VOID as of 2026-10-28** (§7 fired again by #2967, `src/federation/receive_auth.rs`, recorded in the §7 firing ledger; no live claim; the certification had already EXPIRED as of 2026-10-07 when §7 fired: 4 watched federation-wire files changed after the `385da3a05` bind; re-measurement and re-issue pending under WP-B1, #6063; the last LIVE claim was the 2026-10-02 re-issue at `385da3a05`)
+
+> **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
+> The federation certification **expired** per §7 when four §7-watched
+> federation-wire files changed after the bind `385da3a05`
+> (`src/federation/mod.rs`, `src/federation/ns_meta_ancestor_gate.rs`,
+> `src/handlers/federation_receive.rs`, `src/handlers/federation_signing_check.rs`;
+> +620/−35 lines, 484 code lines, from #4447, #4478, #4495, #4499, #4356 et al.).
+> The `AI_MEMORY_FED_*` identifier NAME set is unchanged. **No live claim is made
+> for the post-`385da3a05` wire path.** The `385da3a05` evidence under
+> `docs/compliance/evidence/cert-385da3a05/` remains a historical record of that
+> bind only. This amendment does **not** re-measure anything and does **not**
+> re-bind: the §5.4(2)–(5) re-measurement (posture legs, acceptance battery,
+> removal proof) at the post-freeze SHA, and the re-issue to `LIVE`, are work
+> package WP-B1 ([#6063](https://github.com/alphaonedev/ai-memory-mcp/issues/6063)),
+> run after code freeze. Re-binding to a newer SHA without that re-measurement is
+> forbidden (#3899).
+>
+> **Amendment (2026-10-08, #6116 - second §7 record for the #4507 doc-comment retargets).**
+> Two §7-watched federation-wire files changed again after the 2026-10-07
+> expiry record above, through the #4507 citation-retarget chain
+> (`6c6634d66`, `015b44777`, `2a18bffe2`, merged at `cd3cb6140`):
+> `src/federation/mod.rs` and `src/handlers/federation_receive.rs`, +1/-1
+> lines each. Both edits are Rust doc-comment path retargets only; no code,
+> no `AI_MEMORY_FED_*` identifier and no wire behaviour changed. This record
+> does **not** re-measure anything and does **not** re-bind. The certification
+> stays EXPIRED, and the re-measurement and re-issue stay under WP-B1
+> ([#6063](https://github.com/alphaonedev/ai-memory-mcp/issues/6063)); re-binding
+> without that re-measurement is forbidden (#3899).
 >
 > Re-validated and re-bound against `f32c18dadf8a659567960747cc2802186bac9de9`
 > at the v1.0.0 promotion tip on 2026-09-21: §5.4(2) posture legs re-measured at 22 checks
@@ -58,15 +86,15 @@ certification and triggers re-cert** (see §7).
 > land at **`580d8427`** (PR #2910 squash-merge), whose **sole parent is
 > `e22bc93c`**. The delta between the two is **exactly three files, all
 > documentation or harness, additions only**:
->
-> ```
-> $ git diff --stat e22bc93c 580d8427
->  .../ENTERPRISE-FEDERATION-CERTIFICATION.md         | 218 +++++++++++++++++++++
->  docs/enterprise-deployment.md                      |  14 ++
->  scripts/check-cert-removal-proof.sh                | 143 ++++++++++++++
->  3 files changed, 375 insertions(+)
-> ```
->
+
+```
+$ git diff --stat e22bc93c 580d8427
+ .../ENTERPRISE-FEDERATION-CERTIFICATION.md         | 218 +++++++++++++++++++++
+ docs/enterprise-deployment.md                      |  14 ++
+ scripts/check-cert-removal-proof.sh                | 143 ++++++++++++++
+ 3 files changed, 375 insertions(+)
+```
+
 > **Zero changes under `src/`, `.github/workflows/`, or any
 > `AI_MEMORY_FED_*` identifier**, so the §7 re-cert trigger is **not**
 > tripped by landing the certification: the certified binary at
@@ -78,6 +106,92 @@ certification and triggers re-cert** (see §7).
 > `git diff --stat e22bc93c b80e7fff` is empty). This re-issue adds the
 > committed evidence bundle under `docs/compliance/evidence/cert-54/`
 > and this document's own ratification / caveat corrections.
+>
+> **Re-issue (2026-10-02, batch 6 @ `385da3a05`).** The §7 re-cert trigger
+> FIRED: three watched federation-wire paths changed between `eba96b307` and
+> `385da3a05` — `src/handlers/federation_receive.rs` (+33/−2),
+> `src/handlers/federation_signing_check.rs` (+36/−1) and
+> `src/federation/sync.rs` (+1/−1) — from FIVE commits: `ba30231af`
+> (`fix(#4023)`: re-authorize peer namespace scope inside the federation
+> merge transaction), `249a48601` (`fix(#4408)`: skip federated signals with
+> an invalid recipient on both backends), `5881cfe19` (`fix(#4400)`: the
+> postgres `/sync/push` chokepoint consults the audit-trail latch),
+> `88c3201d7` (`fix(#4464,#4465)`: the audit-trail latch never erases a
+> concurrent failure) and `0a9d83760` (`fix(governance)` #4300/#4414/#4415:
+> host canonicaliser). **The diff is 74 lines, 49 of them code** (measured
+> with `git diff -U0`, comment / blank lines stripped). The `AI_MEMORY_FED_*`
+> identifier set is IDENTICAL across the range (30 = 30). Discharged by full
+> re-issue.
+>
+> §5.4(2)–(5) were **re-run at `385da3a05`**, not carried forward: the range
+> `eba96b307..385da3a05` is 360 commits (280 non-merge) — the promotion-4 →
+> release landings and the batch-6 assembly (#4338, #4443, #4341, #4462,
+> #4463, the diagram-twin trio, #4300, #4023, #4400 v4 `c0040eceb`, #4408,
+> #4333 v2 `26d8d9015`) — all on the binary the legs certify. The batch was
+> re-assembled from the first assembly `4d301e051` after its gate found two
+> reds (#4400's MCP record-stop fence rendered database text; the bootstrap
+> cert gate built a binary without `sal-postgres`); this record was re-run
+> on the re-assembled tree rather than carried from `4d301e051`, whose
+> watched federation-wire tree is byte-identical. Every figure below was measured on this SHA.
+>
+> **§5.4(2) posture legs** (evidence: `docs/compliance/evidence/cert-385da3a05/`;
+> reproducible with `cert-385da3a05/recapture-posture.sh`, a copy of the #3607
+> recapture script retargeted to this bundle, whose header declares the 22
+> checks): leg 1 bare — exit **2**, 12 PASS / 10 FAIL; leg 2 hardened, gate
+> unarmed — exit **2**, 20 / 2; leg 3 hardened, gate ARMED — exit **1**,
+> refuses boot; leg 4 certified configuration (sqlcipher build,
+> `ENCRYPT_AT_REST=1`, gate ARMED, `AI_MEMORY_DB_SYNCHRONOUS=FULL`, operator
+> key pair) — exit **0**, **22 PASS / 0 FAIL**. The four exit statuses are
+> recorded in `cert-385da3a05/posture-legs-exit-codes.txt`; the bare and
+> hardened legs fail exactly the same checks as at `eba96b307`.
+>
+> **§5.4(4)/(7) acceptance battery** — 11 invocations, default features, one
+> filter each; **11/11 green, zero failures**:
+> `boot_fail_closed_config_3166` 15 · `doctor_posture_exit_code_3003` 2 ·
+> `doctor_synchronous_posture_3553` 3 · `federation_catchup_posture_3582` 1 ·
+> `federation_namespace_gate_3582` 3 · `federation_peer_posture_3582` 10 ·
+> `federation_write_ns_scope_2447` 6 · `posture_control15_pg_resolution_3106` **3** ·
+> `--lib enterprise_federation_posture` **37** · `--lib federation::peer_posture` 5 ·
+> `--lib cli::backup::tests` 81. The lib slice was run as THREE separate
+> invocations. The two lower counts (4 → 3, 39 → 37) are #4434 (`7dc81b48a`,
+> `e7ddb40ea`): a build without `sal-postgres` cannot prove the driver's
+> `sslmode` pin, so pg control #15 must FAIL there and the cells asserting the
+> pg PASS are now gated on `sal-postgres` (a default build runs the
+> fail-closed twin `pg_control_15_never_passes_without_sal_postgres_4434`).
+> Because the default battery no longer reaches those cells, they were run in
+> a **`--features sal-postgres` coverage leg**: `posture_control15_pg_resolution_3106`
+> **4** (incl. `certified_pg_config_reaches_all_pass`) and
+> `--lib enterprise_federation_posture` **39**, both green, 0 failed. Exact
+> `test result:` lines in `cert-385da3a05/test-results.txt`.
+>
+> **§5.4(5) removal proof** — `scripts/check-cert-removal-proof.sh`, all 15
+> controls, no flags, umask 022, run bare (holding one deputy build-slot
+> lock): **`overall: PASS`, 15 `[PROVEN]` (`broken→RED (rc=101),
+> restored→GREEN (rc=0)` each), 0 `[CERT-RED]`**, rc 0; the tracked tree was
+> byte-identical after the run. Full log `cert-385da3a05/removal-proof-full.log`.
+> This standalone run is the §7 artifact. The batch-6 landing gate also ran
+> the removal proof in-gate on the same tip (`check-cert-removal-proof.sh`
+> EXIT 0), a second, independent run by the merger.
+>
+> **Bootstrap cert gate** — `scripts/check-bootstrap-cert-gate.sh` (the
+> two-shape gate from #4333 v2) on its SELF-BUILD path, both binaries built by
+> the gate itself: leg A-pg (`sal,sal-postgres`) 5/5 `[PASS]`, leg
+> A-driverless 1/1 `[PASS]` (the certified pg config is REFUSED with the sole
+> fail-row `AI_MEMORY_PG_AT_REST_ATTESTED`), leg B 8/8 `[PASS]`;
+> `CERT-BOOTSTRAP GATE: PASS`, rc 0. Output in
+> `cert-385da3a05/bootstrap-cert-gate.log`.
+>
+> **§5.4(3)** pg+AGE and the self-hosted federation lanes are cited from CI;
+> at the time of writing NO CI run exists on `385da3a05` (the re-assembled
+> batch-6 tip has no PR), so the run ids are **not
+> yet recorded here** and this leg is **pending** until CI on the merged
+> batch-6 tail reports. The earlier `eba96b307` runs are NOT carried forward
+> as if they covered this SHA.
+>
+> Labour split, recorded: f2h (ai:rehearsal-f2h) RAN every leg, WROTE this
+> record and generated `MANIFEST.sha256` LAST; f2r is asked to VERIFY every
+> number against the committed evidence (author ≠ reviewer) — until that is
+> recorded here the re-issue is author-attested only.
 >
 > **Re-issue (2026-09-26, promotion 4 @ `eba96b307`).** The §7 re-cert trigger
 > FIRED: two watched federation-wire paths changed between `eae99be43` and
@@ -179,7 +293,7 @@ certification and triggers re-cert** (see §7).
 > certify. Every figure below was measured on this SHA.
 >
 > **§5.4(2) posture legs** (evidence: `docs/compliance/evidence/cert-eae99be43/`;
-> reproducible with `scripts/recapture-cert-3607-posture.sh`, whose header
+> reproducible with `scripts/recapture-cert-3607-posture.py`, whose header
 > declares the 22 checks): leg 1 bare — exit **2**, 12 PASS /
 > 10 FAIL; leg 2 hardened, gate unarmed — exit **2**, 20 /
 > 2; leg 3 hardened, gate ARMED — exit **1**, refuses boot; leg 4
@@ -522,6 +636,7 @@ certification and triggers re-cert** (see §7).
 > expiry record above is untouched — re-issue remains the #3501 Conductor
 > task).
 >
+
 ---
 
 ## 1. The trust boundary (what is certified)
@@ -563,18 +678,19 @@ ai-memory doctor --posture enterprise-federation   # exits non-zero on ANY devia
 >
 > Read that as a **limit on what is certified**, in both directions:
 >
-> - **What IS certified:** that the five trust-boundary guarantees
->   below hold — confinement, peer attestation, per-actor attestation of
->   authority-granting writes, at-rest confidentiality, and a
->   tamper-evident audit spine. Those are security properties, and they
->   are evidenced by executed negative tests, a machine-checked posture
->   gate, and mechanical removal proofs (§2, §4).
-> - **What is NOT certified:** that a 1000-agent / 50-peer deployment
->   *performs* — no throughput, latency, or saturation figure is
->   certified here, and none should be inferred from the envelope
->   (see §6). The envelope states the topology this certification's
->   reasoning was scoped to, **not** a capacity the substrate has been
->   measured to sustain.
+> **What IS certified:** that the five trust-boundary guarantees
+> below hold — confinement, peer attestation, per-actor attestation of
+> authority-granting writes, at-rest confidentiality, and a
+> tamper-evident audit spine. Those are security properties, and they
+> are evidenced by executed negative tests, a machine-checked posture
+> gate, and mechanical removal proofs (§2, §4).
+>
+> **What is NOT certified:** that a 1000-agent / 50-peer deployment
+> *performs* — no throughput, latency, or saturation figure is
+> certified here, and none should be inferred from the envelope
+> (see §6). The envelope states the topology this certification's
+> reasoning was scoped to, **not** a capacity the substrate has been
+> measured to sustain.
 >
 > A Fortune-500 reading this should take it as: *the trust boundary has
 > been adversarially tested and mechanically proven load-bearing at this
@@ -622,57 +738,58 @@ ai-memory doctor --posture enterprise-federation   # exits non-zero on ANY devia
      plus a mandatory `AI_MEMORY_DB_PASSPHRASE` (set via
      `--db-passphrase-file`). A sqlcipher build that is started without
      the passphrase **hard-refuses to open any database**
-     (`StorageError::SqlcipherMissingPassphrase`,
-     `src/storage/connection.rs:833-839` / `src/storage/error.rs:118-122`).
+     ([`StorageError::SqlcipherMissingPassphrase`](../../src/storage/error.rs),
+     raised by [`apply_sqlcipher_key`](../../src/storage/connection.rs)).
    - **Per-content envelope:** `AI_MEMORY_ENCRYPT_AT_REST=1` seals each
      memory's `content` under a per-agent X25519 / ChaCha20-Poly1305
      envelope (`src/encryption/mod.rs`, `ENV_ENCRYPT_AT_REST` at
      `:585`). This is **not** the same control as SQLCipher, and it is
-     **not** end-to-end across federation (see §6).
+     **not** end-to-end across federation (see the
+     [certification scope statement](#certification-scope-statement-for-the-v100-ga-candidate-8262)).
 
-   > **Control #15 is BACKEND-AWARE (#3061) — and the two backends carry
-   > two DIFFERENT strengths of assurance. Read this before trusting a pg
-   > PASS.** Posture check #15 resolves the backend from the store URL the
-   > process will open (`store_url::resolve_store_url` /
-   > `is_postgres_url`, the same detector as the #2679 wrong-store
-   > refusal):
-   >
-   > - **sqlite / sqlcipher → STRUCTURAL, machine-proven.** The exact
-   >   pre-#3061 predicate is unchanged (byte-identical): a
-   >   `--features sqlcipher` build with `AI_MEMORY_ENCRYPT_AT_REST=1`.
-   >   The control is a machine-checked property of the running binary.
-   > - **postgres → OPERATOR-VOUCHED, a COMPENSATING control (NOT
-   >   machine-proven encryption).** sqlcipher is a SQLite build feature
-   >   and cannot encrypt a postgres volume, so #15 was previously
-   >   *unsatisfiable* on pg — `all_pass` could never be true and the #17
-   >   boot gate could never arm a certified pg node. On a `postgres://`
-   >   DSN #15 now passes iff **both**: (a) the DSN pins TLS
-   >   `sslmode=verify-full` — **machine-checked** from the DSN, full
-   >   server-cert-chain + hostname verification of the key material in
-   >   flight — **and** (b) `AI_MEMORY_PG_AT_REST_ATTESTED=1` — an
-   >   **operator vouch**, recorded verbatim in the posture output, that
-   >   the postgres data volume/tablespace is encrypted at rest
-   >   (LUKS/dm-crypt, cloud-provider volume encryption, or postgres TDE).
-   >   **The daemon cannot prove its underlying block device is
-   >   encrypted**, so the attestation half is honor-system: CI can prove
-   >   the gate ROUTES and #17 ARMS, but it **cannot** prove the pg volume
-   >   is actually encrypted. Treat a pg #15 PASS as *"TLS is verify-full
-   >   AND the operator has attested at-rest encryption"*, never as
-   >   *"at-rest encryption is machine-proven"*. **pg-native TDE as a
-   >   machine-checked control is deliberately NOT claimed for GA.** An
-   >   operator who sets the attestation without encrypting the volume has
-   >   mis-certified their own node — the posture output names exactly what
-   >   was machine-checked vs vouched so an auditor can see the seam.
-   >
-   > **Backend resolution is ENV/FILE-only (#3061 F3).** `doctor --posture`
-   > resolves the backend from `AI_MEMORY_STORE_URL_FILE` /
-   > `AI_MEMORY_STORE_URL` — it does **not** see `serve`'s `--store-url`
-   > argv. So `doctor --posture` and `ai-memory audit bootstrap-node` MUST
-   > run in the **identical store environment as `serve`**: a pg node whose
-   > DSN is passed only on `serve --store-url postgres://…` must ALSO export
-   > `AI_MEMORY_STORE_URL`, or control #15 evaluates the sqlite/sqlcipher
-   > branch and `bootstrap-node` fail-closes on the wrong store. Under
-   > systemd, run both with the daemon's exact `EnvironmentFile`.
+   **Control #15 is BACKEND-AWARE (#3061) — and the two backends carry
+   two DIFFERENT strengths of assurance. Read this before trusting a pg
+   PASS.** Posture check #15 resolves the backend from the store URL the
+   process will open (`store_url::resolve_store_url` /
+   `is_postgres_url`, the same detector as the #2679 wrong-store
+   refusal):
+
+   - **sqlite / sqlcipher → STRUCTURAL, machine-proven.** The exact
+     pre-#3061 predicate is unchanged (byte-identical): a
+     `--features sqlcipher` build with `AI_MEMORY_ENCRYPT_AT_REST=1`.
+     The control is a machine-checked property of the running binary.
+   - **postgres → OPERATOR-VOUCHED, a COMPENSATING control (NOT
+     machine-proven encryption).** sqlcipher is a SQLite build feature
+     and cannot encrypt a postgres volume, so #15 was previously
+     *unsatisfiable* on pg — `all_pass` could never be true and the #17
+     boot gate could never arm a certified pg node. On a `postgres://`
+     DSN #15 now passes iff **both**: (a) the DSN pins TLS
+     `sslmode=verify-full` — **machine-checked** from the DSN, full
+     server-cert-chain + hostname verification of the key material in
+     flight — **and** (b) `AI_MEMORY_PG_AT_REST_ATTESTED=1` — an
+     **operator vouch**, recorded verbatim in the posture output, that
+     the postgres data volume/tablespace is encrypted at rest
+     (LUKS/dm-crypt, cloud-provider volume encryption, or postgres TDE).
+     **The daemon cannot prove its underlying block device is
+     encrypted**, so the attestation half is honor-system: CI can prove
+     the gate ROUTES and #17 ARMS, but it **cannot** prove the pg volume
+     is actually encrypted. Treat a pg #15 PASS as *"TLS is verify-full
+     AND the operator has attested at-rest encryption"*, never as
+     *"at-rest encryption is machine-proven"*. **pg-native TDE as a
+     machine-checked control is deliberately NOT claimed for GA.** An
+     operator who sets the attestation without encrypting the volume has
+     mis-certified their own node — the posture output names exactly what
+     was machine-checked vs vouched so an auditor can see the seam.
+
+   **Backend resolution is ENV/FILE-only (#3061 F3).** `doctor --posture`
+   resolves the backend from `AI_MEMORY_STORE_URL_FILE` /
+   `AI_MEMORY_STORE_URL` — it does **not** see `serve`'s `--store-url`
+   argv. So `doctor --posture` and `ai-memory audit bootstrap-node` MUST
+   run in the **identical store environment as `serve`**: a pg node whose
+   DSN is passed only on `serve --store-url postgres://…` must ALSO export
+   `AI_MEMORY_STORE_URL`, or control #15 evaluates the sqlite/sqlcipher
+   branch and `bootstrap-node` fail-closes on the wrong store. Under
+   systemd, run both with the daemon's exact `EnvironmentFile`.
 
    `ai-memory doctor --posture` **never migrates or writes the database**
    (`evaluate` itself is database-free; since #3553 the verb reads exactly
@@ -688,40 +805,40 @@ ai-memory doctor --posture enterprise-federation   # exits non-zero on ANY devia
    hash chain + off-table watermark + witness anchor), with the honest residual
    bounds stated in `SECURITY.md`/`signed_events.rs`.
 
-   > **A bare store-only migration is NON-certifiable / born DIRTY, and a
-   > SINGLE idempotent command brings it up (#3016/#3067).** A node whose
-   > data was copied without its `signed_events` spine (e.g. 7,889
-   > memories, `signed_events = 0`) has NO tamper-evident history: under
-   > the certified (`asi-hard`) audit require-modes
-   > (`AI_MEMORY_REQUIRE_WITNESS` / `_ROLE_SEPARATION` /
-   > `_IDENTITY_LINEAGE`, all pinned to `1`), an empty spine convicts on
-   > the witness + identity-lineage verdicts, so `ai-memory
-   > verify-audit-trail` exits **1**. The migration path deliberately does
-   > **NOT** copy or re-sign `signed_events` across backends (a
-   > chain-identity / `db_id` fork is irreversible-if-wrong). Bring the
-   > node up with the ONE idempotent command **`ai-memory audit
-   > bootstrap-node`**, which runs the existing operator-ceremony
-   > enrollment (identity-lineage GENESIS + audit-head witness anchor) and
-   > **REFUSES to report the node certified until `verify-audit-trail`
-   > exits 0**, printing the exact remaining ceremony on a refusal. The
-   > certified verdict is **fail-closed against the ambient env**:
-   > `verify-audit-trail` only convicts a lane whose require-mode is armed
-   > in-process, so `bootstrap-node` reports CERTIFIED-READY **only when
-   > all three certified audit require-modes** (`AI_MEMORY_REQUIRE_WITNESS`
-   > / `_ROLE_SEPARATION` / `_IDENTITY_LINEAGE`) **are armed AND the verify
-   > is clean under them** — it names exactly which modes were armed, so a
-   > bare provisioning shell that arms none can never print a "certified"
-   > that exercised nothing. (Witness needs an enrolled witness custody
-   > key; role separation on a fresh node needs a recorder custody key — a
-   > judge pubkey with no verdict checkpoint is permanently `Missing`, an
-   > out-of-band operator prerequisite bring-up VERIFIES.) It is a
-   > *command*, never a runbook checklist, so a provisioning system runs
-   > it unattended and a node that fails its own verify never claims cert.
-   > Distinct-custody trust (witness / recorder / judge / stopper keys)
-   > stays operator custody — bring-up VERIFIES it and NAMES anything
-   > missing, it never mints it. The postgres spine-WRITE twin is deferred
-   > (like the pg re-anchor twin #2217); the born-dirty verify GATE has a
-   > shipped pg twin (`verify_audit_trail_postgres`).
+   **A bare store-only migration is NON-certifiable / born DIRTY, and a
+   SINGLE idempotent command brings it up (#3016/#3067).** A node whose
+   data was copied without its `signed_events` spine (e.g. 7,889
+   memories, `signed_events = 0`) has NO tamper-evident history: under
+   the certified (`asi-hard`) audit require-modes
+   (`AI_MEMORY_REQUIRE_WITNESS` / `_ROLE_SEPARATION` /
+   `_IDENTITY_LINEAGE`, all pinned to `1`), an empty spine convicts on
+   the witness + identity-lineage verdicts, so `ai-memory
+   verify-audit-trail` exits **1**. The migration path deliberately does
+   **NOT** copy or re-sign `signed_events` across backends (a
+   chain-identity / `db_id` fork is irreversible-if-wrong). Bring the
+   node up with the ONE idempotent command **`ai-memory audit
+   bootstrap-node`**, which runs the existing operator-ceremony
+   enrollment (identity-lineage GENESIS + audit-head witness anchor) and
+   **REFUSES to report the node certified until `verify-audit-trail`
+   exits 0**, printing the exact remaining ceremony on a refusal. The
+   certified verdict is **fail-closed against the ambient env**:
+   `verify-audit-trail` only convicts a lane whose require-mode is armed
+   in-process, so `bootstrap-node` reports CERTIFIED-READY **only when
+   all three certified audit require-modes** (`AI_MEMORY_REQUIRE_WITNESS`
+   / `_ROLE_SEPARATION` / `_IDENTITY_LINEAGE`) **are armed AND the verify
+   is clean under them** — it names exactly which modes were armed, so a
+   bare provisioning shell that arms none can never print a "certified"
+   that exercised nothing. (Witness needs an enrolled witness custody
+   key; role separation on a fresh node needs a recorder custody key — a
+   judge pubkey with no verdict checkpoint is permanently `Missing`, an
+   out-of-band operator prerequisite bring-up VERIFIES.) It is a
+   *command*, never a runbook checklist, so a provisioning system runs
+   it unattended and a node that fails its own verify never claims cert.
+   Distinct-custody trust (witness / recorder / judge / stopper keys)
+   stays operator custody — bring-up VERIFIES it and NAMES anything
+   missing, it never mints it. The postgres spine-WRITE twin is deferred
+   (like the pg re-anchor twin #2217); the born-dirty verify GATE has a
+   shipped pg twin (`verify_audit_trail_postgres`).
 
 > **`AI_MEMORY_ADMIN_HEADER_TRUST=1` is certified ONLY for the
 > single-fingerprint mTLS-proxy topology.** (#3065) Header-asserted identity —
@@ -747,14 +864,85 @@ ai-memory doctor --posture enterprise-federation   # exits non-zero on ANY devia
 > `X-Agent-Id` enrollment lane (the `agent_api_keys` per-agent binding) is
 > deferred — see [#2044](https://github.com/alphaonedev/ai-memory-mcp/issues/2044).
 
+### Certification scope statement for the v1.0.0 GA candidate ([#8262](https://github.com/alphaonedev/ai-memory-mcp/issues/8262))
+
+> Pinned to chain tip `89cdc32c83d347de5d63ac62f5edfa9ee973940f`; the audit umbrella is [#8268](https://github.com/alphaonedev/ai-memory-mcp/issues/8268). Each
+> line is one claim, its tracking issue and, where code enforces it, the `file:line` at that SHA. This
+> statement does not re-mint the certification (the bind and expiry record above are unchanged).
+
+**Claimed for the GA candidate (IN; certification re-issue under [#6063](https://github.com/alphaonedev/ai-memory-mcp/issues/6063)):**
+
+- Federation transport is mTLS, and outbound peer server-certificate verification is on by default and
+  refuses the skip flag ([#2448](https://github.com/alphaonedev/ai-memory-mcp/issues/2448), [#232](https://github.com/alphaonedev/ai-memory-mcp/issues/232), closed; `src/tls.rs:114`, `src/tls.rs:1200-1203`, asi-hard pin
+  `src/security_profile.rs:461-463`).
+- `sync/since` is peer-scoped while the operator bypass `AI_MEMORY_FED_SYNC_TRUST_PEER=1` is unset: a peer
+  without a scope allowlist receives an empty envelope, and rows are filtered by namespace and
+  private-scope visibility ([#948](https://github.com/alphaonedev/ai-memory-mcp/issues/948), closed; `file:line` at merge `ffc54bd50`;
+  `src/handlers/federation_sync_since.rs:289-296`, `:358`, `:366`). With the bypass set to `1`
+  (`src/federation/peer_attestation.rs:390-392`, consumed at `src/handlers/federation_sync_since.rs:289`)
+  an unscoped peer receives a full dump of every row in an allowed namespace and the private-visibility
+  filter is skipped, so the empty-envelope and private-visibility claim does not hold under it. The bypass is
+  outside the asi-hard KNOBS set; only the enterprise posture doctor flags it (check 13,
+  `src/enterprise_federation_posture.rs:516-531`; evidence
+  `docs/compliance/evidence/cert-385da3a05/posture-*.out`).
+- Every shape requires TLS and refuses plaintext peers (`src/config/shape.rs:173-174`); the Federated and
+  Hive shapes force governed namespaces (`src/config/shape.rs:190-194`), and Production defaults to them.
+- At-rest AEAD envelope encryption is available and OFF by default (`AI_MEMORY_ENCRYPT_AT_REST=1` or
+  `[encryption] at_rest = true`; `src/config.rs:3592-3593`); it is not applied on the wire.
+- rustls is at the audited version 0.23.46 with RUSTSEC-2026-0285 fixed ([#3821](https://github.com/alphaonedev/ai-memory-mcp/issues/3821), closed;
+  `Cargo.lock:3620-3621`).
+- Provenance links refuse a cycle-closing edge, including equal-instant pairs ([#3041](https://github.com/alphaonedev/ai-memory-mcp/issues/3041), closed;
+  `src/storage/mod.rs:9512-9514`).
+- Encryption in transit ([#3824](https://github.com/alphaonedev/ai-memory-mcp/issues/3824)) and setup simplicity ([#3830](https://github.com/alphaonedev/ai-memory-mcp/issues/3830)) are closed as met.
+- Quarantine of unattributed inbound writes on Production, Federated and Hive ([#2967](https://github.com/alphaonedev/ai-memory-mcp/issues/2967), closed;
+  landed by PR [#8269](https://github.com/alphaonedev/ai-memory-mcp/pull/8269) as merge `ffc54bd50`, `file:line` at that SHA): the `federated`,
+  `hive` and `production` shapes pin `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED` on at boot when it is unset
+  (`src/config/shape.rs:198-202`, `:672-684`). On `federated` and `hive` a non-truthy value refuses boot (a
+  FLOOR, `src/config/shape.rs:616-633`); on `production` the always-engaged `asi-hard` floor refuses it
+  (`src/security_profile.rs:426-430`). The `/sync/push` reader shares that truthiness grammar
+  (`src/federation/receive_auth.rs:645-649`). `singleton` and `team` keep the permissive default unless
+  `asi-hard` is selected.
+
+**In scope for v1.0.0 GA, certification issued on landing (not certified today):**
+
+- Federation end-to-end content encryption, variants A and B, is in scope for v1.0.0 GA and is delivered by
+  [#8278](https://github.com/alphaonedev/ai-memory-mcp/issues/8278). The certification is issued only when #8278 has landed on
+  release/v1.0.0 with its tests green.
+  Until #8278 lands, the shipped guarantee for federation content is the mTLS transport only: peers
+  replicate and store plaintext content. Isolation between distrusting tenants is by disjoint deployments.
+  [#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968) was closed with the `deferred-v1.x` label and is superseded by #8278.
+
+**Fail-closed controls required for GA that are NOT yet landed at the pinned SHA.** Each is claimed only
+when its issue closes with a landed SHA on the GA candidate. At the pinned SHA the default is the
+permissive one named here, so a reader must not assume the control:
+
+- Cert-to-peer binding enforced ([#8260](https://github.com/alphaonedev/ai-memory-mcp/issues/8260), open): the default is `warn` (`src/tls.rs:474`) and a mismatch
+  is allowed (`src/handlers/federation_receive.rs:199-202`).
+- Refusal of Claimed (header-asserted) identity on Production, Federated and Hive ([#8265](https://github.com/alphaonedev/ai-memory-mcp/issues/8265), open): the
+  principal is `Claimed` today (`src/identity/authority.rs:99-101`).
+
+**NOT claimed for v1.0.0 (each is named so the certified claim is unambiguous):**
+
+- Postgres-native TDE as a machine-checked control is deliberately NOT claimed for v1.0.0: at-rest posture
+  on the postgres tier is operator-attested through `AI_MEMORY_PG_AT_REST_ATTESTED`
+  ([#8284](https://github.com/alphaonedev/ai-memory-mcp/issues/8284), the operator ruling on a machine proof is still open; audit umbrella
+  [#8268](https://github.com/alphaonedev/ai-memory-mcp/issues/8268)).
+- Curator namespace-scoped mode: the curator daemon is root-equivalent (cross-tenant `for_admin` reads,
+  `src/curator/reflection_pass.rs:125-127`; [#8264](https://github.com/alphaonedev/ai-memory-mcp/issues/8264), open, operator milestone decision).
+- Batman Form 2 synchronous atomisation on postgres: sqlite and MCP stdio only, postgres reports
+  `skipped_backend_unsupported` ([#8255](https://github.com/alphaonedev/ai-memory-mcp/issues/8255), open; `docs/atomisation.md:100-102`).
+- Top-shelf encryption documentation ([#3833](https://github.com/alphaonedev/ai-memory-mcp/issues/3833), closed with the `deferred-v1.x` label).
+- Singleton and Team shapes keep allow-on-silence namespace governance by default
+  (`src/config/shape.rs:191`; [#3125](https://github.com/alphaonedev/ai-memory-mcp/issues/3125), open).
+
 ---
 
 ## 2. §5.4(2) — machine-checked posture (LOCALHOST-VERIFIED)
 
 `ai-memory doctor --posture enterprise-federation` renders PASS/FAIL per
 requirement and **exits non-zero on any deviation of the running process**
-(the ruling's "a non-zero exit is falsifiable" bar). `run_posture`
-(`src/cli/doctor.rs:739`) returns **0 iff all 22 checks pass, else 2**
+(the ruling's "a non-zero exit is falsifiable" bar). [`run_posture`](../../src/cli/doctor.rs)
+returns **0 iff all 22 checks pass, else 2**
 (the posture grew 16 → 18 when #2918/#2911 landed checks #17
 boot-refusal-env self-attest and #18 FED-RQ-03, then **18 → 19 when #2954
 landed check #19 append-only-audit-spine-armed** — append-only spine ON
@@ -775,8 +963,8 @@ directory's `SANITIZATION.md` + `MANIFEST.sha256`):
 
 > **Evidence note (2026-08-29 recapture, `cert-55/`):** the four-leg
 > §2 captures are **measured** at 20 checks on the release-built binary
-> at `23f943ca` (Wave-2 B10 certified tip). `ENTERPRISE_FEDERATION_CHECK_COUNT
-> = 20` (`src/enterprise_federation_posture.rs:129`). Raw output in
+> at `23f943ca` (Wave-2 B10 certified tip). [`ENTERPRISE_FEDERATION_CHECK_COUNT`](../../src/enterprise_federation_posture.rs)
+> was 20 at that tip (it is 22 on the current tree). Raw output in
 > `docs/compliance/evidence/cert-55/` (`SANITIZATION.md` +
 > `MANIFEST.sha256`). The `cert-54/` 18-check captures (2026-08-13)
 > remain the removal-proof evidence of record; they are **not** the
@@ -824,7 +1012,7 @@ code.)
 2. `asi-hard pinned knobs` — post-#2927 this row **FAILs honestly under
    a `standard` profile** (`profile=standard — asi-hard pins not in
    force; the N-knob hard floor was not evaluated`, where N is
-   `pinned_knobs().len()` — **30** post-#3813, 28 post-#3124, 17 in the captured
+   `pinned_knobs().len()` — **31** post-#4199, 30 post-#3813, 28 post-#3124, 17 in the captured
    evidence below) instead of the pre-#2927 vacuous
    `N/N at floor` PASS (#2923). **Evidence note (#3033, #3113, #3168, #3201):** the
    `cert-54/` `.out` captures in §2 predate all three and render the
@@ -871,8 +1059,8 @@ FED-RQ-03 policy-current, check #18).
 **Doctor caveats (do not over-read a PASS):**
 
 - `doctor --posture` attests the **resolved config of the process it
-  runs in** (`AppConfig::load()` + that process's env —
-  `src/cli/doctor.rs:749-751`). It does **not** inspect a running
+  runs in** (`AppConfig::load()` + that process's env, read inside
+  [`run_posture`](../../src/cli/doctor.rs)). It does **not** inspect a running
   daemon. Under systemd, run it with the daemon's exact
   `EnvironmentFile`.
 - **RESOLVED (#2911 items 1-2, PR #2918, 2026-08-13):** a doctor PASS
@@ -944,7 +1132,7 @@ release binary is deliberately NOT enterprise-federation-compliant.
 
 ---
 
-## 3. §5.4(3) — Postgres + AGE + pgvector evidence (current triple 18.6 / 1.8.0 / 0.8.6 executed GREEN — run 33182767671)
+## 3. §5.4(3) — Postgres + AGE + pgvector evidence (18.6 / 1.8.0 / pgvector at 0.8.6, then current, executed GREEN — run 33182767671; current pin 0.8.7)
 
 The certified stack is **executed in-PR** by `.github/workflows/cert-postgres-age.yml`
 (#2548), which BUILDS and runs the exact certified triple and hard-fails on any
@@ -962,7 +1150,9 @@ version drift (the `Assert certified stack versions` step in
   RELEASED AGE for PG18. Apache AGE tags every release `X.Y.Z-rc0` on GitHub
   (its release-vote convention), which is why the pgdg package version reads
   `1.8.0~rc0-…`; `CREATE EXTENSION age` reports `extversion = 1.8.0`.
-- **pgvector 0.8.6** (`PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`)
+- **pgvector 0.8.7** (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1`; advanced from the
+  0.8.6 patch on 2026-10-23, see the dated note below — the executed-GREEN runs
+  cited in this section ran on the prior 0.8.6 patch)
 
 **Executed GREEN on the cert SHA:** run
 `https://github.com/alphaonedev/ai-memory-mcp/actions/runs/31601974424`
@@ -973,11 +1163,11 @@ This answers the ruling's "executed, at certified versions, not
 CI-on-16-while-certifying-18" — the workflow refuses to certify a mismatched
 stack. (Those specific dated runs executed the historical **18.4 / 1.7.0 /
 0.8.5** round; the CURRENT standard tier — **PG 18.6 / AGE 1.8.0 / pgvector
-0.8.6** — is the tier this same workflow asserts in-PR on `release/**` from
+0.8.7** — is the tier this same workflow asserts in-PR on `release/**` from
 the SSOT pins, per the STANDARD data-tier note below.)
 
-> **Evidence status, stated plainly (2026-08-28 Wave-1 C3).** Current
-> triple **PG 18.6 / AGE 1.8.0 / pgvector 0.8.6** is executed GREEN:
+> **Evidence status, stated plainly (2026-08-28 Wave-1 C3).** The
+> then-current triple **PG 18.6 / AGE 1.8.0 / pgvector at 0.8.6** is executed GREEN:
 > run [`33182767671`](https://github.com/alphaonedev/ai-memory-mcp/actions/runs/33182767671)
 > (`Certified Postgres + AGE + pgvector tier (#2548)`, push of
 > `release/v1.0.0` head `00dd0162`, conclusion `success`,
@@ -1000,26 +1190,42 @@ the SSOT pins, per the STANDARD data-tier note below.)
 > resolution failure reds the job and blocks the merge). On-host
 > corroboration exists ahead of that run: on 2026-08-14 the permanent
 > container `ai-memory-cert-pg` built and served **PostgreSQL 18.4 + Apache
-> AGE 1.7.0 + pgvector 0.8.6** with `create_graph`, a pgvector cosine op, and a
-> `sslmode=verify-full` daemon `schema-init` all functional. pgvector **0.8.6
-> is now the standard, CI-asserted pin** (`PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`,
+> AGE 1.7.0 + pgvector at 0.8.6** with `create_graph`, a pgvector cosine op, and a
+> `sslmode=verify-full` daemon `schema-init` all functional. pgvector at **0.8.6
+> was then the standard, CI-asserted pin** (`PGVECTOR_APT_VERSION` was `0.8.6-1.pgdg13+1`,
 > read by the `Assert certified stack versions` step; see the STANDARD
 > data-tier note below); this dated note records the historical 0.8.5→0.8.6
 > pin advance.
 
+> **pgvector advance 0.8.6 to 0.8.7 (2026-10-23, operator directive: "certified
+> PostgreSQL 18.6 · Apache AGE 1.8.0 · pgvector 0.8.7 => ai-memory v1.0.0 GA
+> release").** The v1.0.0 GA enterprise governance data tier is certified on
+> **PostgreSQL 18.6 · Apache AGE 1.8.0 · pgvector 0.8.7**. Fleet measurement
+> 2026-10-23: both nodes serve PostgreSQL 18.6 with Apache AGE 1.8.0 and
+> pgvector 0.8.7 (Linux: PGDG `postgresql-18-pgvector` `0.8.7-1.pgdg24.04+1`,
+> 207 databases updated with `ALTER EXTENSION vector UPDATE`; macOS: Homebrew
+> pgvector 0.8.7 on `postgresql@18` 18.6_1, 39 databases updated), and
+> `pg_available_extensions` reports `vector=0.8.7 age=1.8.0` on both. The
+> provisioning SSOT pins and the in-PR `Assert certified stack versions` step
+> now read 0.8.7, so the first GREEN `cert-postgres-age.yml` run of the change
+> that carries this advance is the 0.8.7 build+assert evidence (fail-closed).
+> The executed-GREEN run ids quoted elsewhere in this document ran on the prior
+> 0.8.6 patch and are kept as the dated record of those rounds.
+>
 > **STANDARD data tier: PG 18.6 (current stable) + AGE 1.8.0 (newest released
-> AGE for PG18) + pgvector 0.8.6 (current stable) — STANDARDIZED 2026-08-18
-> (operator directive).** **PostgreSQL 18.6 + Apache AGE 1.8.0 + pgvector
-> 0.8.6 is the CURRENT certified/standard enterprise-federation data tier.**
+> AGE for PG18) + pgvector at 0.8.6 (then current stable) — STANDARDIZED
+> 2026-08-18 (operator directive).** **PostgreSQL 18.6 + Apache AGE 1.8.0 +
+> pgvector 0.8.7 is the CURRENT certified/standard enterprise-federation data
+> tier** (pgvector advanced from 0.8.6 on 2026-10-23, see the note above).
 > It is the SSOT pin in `deploy/docker-1461/provision/lib.sh`
 > (`EXPECTED_PG_VERSION=18.6`, `EXPECTED_AGE_VERSION=1.8.0`,
-> `PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`) and is ASSERTED IN-PR on
+> `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1`) and is ASSERTED IN-PR on
 > `release/**` by the `Assert certified stack versions` step of
 > `.github/workflows/cert-postgres-age.yml`, which reads those pins and
 > hard-fails on any drift from exactly those minors — so a GREEN merge to the
-> release branch IS the 18.6 / 1.8.0 / 0.8.6 build+assert evidence
+> release branch IS the 18.6 / 1.8.0 / 0.8.7 build+assert evidence
 > (fail-closed: a mismatched resolution reds the job and blocks the merge).
-> PG 18.6 and pgvector 0.8.6 are current-stable without qualification.
+> PG 18.6 and pgvector 0.8.7 are current-stable without qualification.
 > **Apache AGE 1.8.0 is the newest RELEASED AGE for PostgreSQL 18** per
 > [github.com/apache/age/releases](https://github.com/apache/age/releases)
 > (`PG18/v1.8.0-rc0`, 2026-07-09) — NOTE: the project download page
@@ -1035,7 +1241,7 @@ the SSOT pins, per the STANDARD data-tier note below.)
 > which is why the pgdg package version reads `1.8.0~rc0-…`; `CREATE EXTENSION
 > age` reports `extversion = 1.8.0`. **On-host corroboration:** an
 > `ai-memory-cert-pg` image rebuilt on this tier serves **PostgreSQL 18.6 +
-> Apache AGE 1.8.0 + pgvector 0.8.6** with `postgres --version` = 18.6, AGE
+> Apache AGE 1.8.0 + pgvector at 0.8.6** with `postgres --version` = 18.6, AGE
 > `extversion` = 1.8.0, `create_graph`, a pgvector cosine op, the Leg-3
 > verify-full TLS POS/NEG suite, and a `sslmode=verify-full` daemon
 > `schema-init` all functional; the AGE-1.8.0 compatibility gate (the
@@ -1044,7 +1250,7 @@ the SSOT pins, per the STANDARD data-tier note below.)
 >
 > **History (2026-08-12 ratification round — superseded prior minor).** The
 > 5-agent adversarial ratification determination of 2026-08-12 was conducted
-> against the then-current **PG 18.4 / AGE 1.7.0 / pgvector 0.8.6** minor;
+> against the then-current **PG 18.4 / AGE 1.7.0 / pgvector at 0.8.6** minor;
 > 18.6 / 1.8.0 is the current-stable successor of the SAME tier (a minor-version
 > advance, not a substrate change). The GREEN `cert-postgres-age.yml` runs
 > cited above (`31601974424`, `31601912912`, PR #2910) executed that historical
@@ -1072,21 +1278,24 @@ the SSOT pins, per the STANDARD data-tier note below.)
 > daemon and its PostgreSQL + AGE backing store — this is the
 > ai-memory↔store DATA-TIER link, DISTINCT from the federation
 > peer↔peer transport (§1 point 2, §6), and it carries no
-> end-to-end-content-encryption claim (that boundary stays open per §6).
+> end-to-end-content-encryption claim (see the
+> [certification scope statement](#certification-scope-statement-for-the-v100-ga-candidate-8262)).
 > Live-proven this session with real `psql` / OpenSSL output:
 >
-> - **The daemon connects `sslmode=verify-full`.** ai-memory attaches to
->   the store via `--store-url postgres://…?sslmode=verify-full` and
->   presents a client certificate (`CN=ai_memory`), so the session is
->   mutually authenticated (mTLS-capable) and the server hostname is
->   verified against the cert.
-> - **The server refuses cleartext.** `ssl=on` with a **hostssl-only**
->   `pg_hba.conf`: a cleartext TCP connection is REFUSED (`no
->   pg_hba.conf entry … no encryption`), never silently downgraded.
->   `ssl_min_protocol_version=TLSv1.2` is the floor.
-> - **Encrypted sessions negotiate TLS 1.3.** The cipher observed is
->   **`TLS_AES_256_GCM_SHA384`** (TLS 1.3). The server cert SAN covers
->   `IP:127.0.0.1` + `DNS:localhost`.
+> **The daemon connects `sslmode=verify-full`.** ai-memory attaches to
+> the store via `--store-url postgres://…?sslmode=verify-full` and
+> presents a client certificate (`CN=ai_memory`), so the session is
+> mutually authenticated (mTLS-capable) and the server hostname is
+> verified against the cert.
+>
+> **The server refuses cleartext.** `ssl=on` with a **hostssl-only**
+> `pg_hba.conf`: a cleartext TCP connection is REFUSED (`no
+> pg_hba.conf entry … no encryption`), never silently downgraded.
+> `ssl_min_protocol_version=TLSv1.2` is the floor.
+>
+> **Encrypted sessions negotiate TLS 1.3.** The cipher observed is
+> **`TLS_AES_256_GCM_SHA384`** (TLS 1.3). The server cert SAN covers
+> `IP:127.0.0.1` + `DNS:localhost`.
 >
 > This is a data-tier transport-confidentiality property, not a capacity
 > or a federation-confidentiality property; read it alongside §6's
@@ -1111,10 +1320,10 @@ harness MAP):**
 
 | Lane | Test | File | Note |
 |---|---|---|---|
-| links outside peer scope | `federated_link_outside_peer_scope_refused_2711_pg` | `tests/federation_confine_ns_scope_2711_pg.rs:270` | **pg-only**; no sqlite twin. Twin tracked in [#2912](https://github.com/alphaonedev/ai-memory-mcp/issues/2912) item 2. |
-| signals outside peer scope | `federated_signal_outside_peer_scope_refused_2711_pg` | `tests/federation_confine_ns_scope_2711_pg.rs:349` | **pg-only**; same #2912 item 2. |
-| REJECT cannot veto out-of-scope pending | `foreign_reject_cannot_veto_out_of_scope_pending_2532` | `tests/federation_pending_reject_ns_2532.rs:197` | |
-| anti-entropy watermark past a fully-filtered page | `cursor_advances_when_every_row_is_out_of_scope_2441` | `tests/federation_sync_since_watermark_2441.rs:247` | |
+| links outside peer scope | [`federated_link_outside_peer_scope_refused_2711_pg`](../../tests/federation_confine_ns_scope_2711_pg.rs) | `tests/federation_confine_ns_scope_2711_pg.rs` | **pg-only**; no sqlite twin. Twin tracked in [#2912](https://github.com/alphaonedev/ai-memory-mcp/issues/2912) item 2. |
+| signals outside peer scope | [`federated_signal_outside_peer_scope_refused_2711_pg`](../../tests/federation_confine_ns_scope_2711_pg.rs) | `tests/federation_confine_ns_scope_2711_pg.rs` | **pg-only**; same #2912 item 2. |
+| REJECT cannot veto out-of-scope pending | [`foreign_reject_cannot_veto_out_of_scope_pending_2532`](../../tests/federation_pending_reject_ns_2532.rs) | `tests/federation_pending_reject_ns_2532.rs` | |
+| anti-entropy watermark past a fully-filtered page | [`cursor_advances_when_every_row_is_out_of_scope_2441`](../../tests/federation_sync_since_watermark_2441.rs) | `tests/federation_sync_since_watermark_2441.rs` | |
 | erasure replicates | `tests/federation_erasure_replication_2446.rs` (e.g. `drain_expands_sentinel_and_delivers_deletion_to_peer_2446` at `:574`) | `tests/federation_erasure_replication_2446.rs` | |
 
 **Removal proof (§5.4.5) — `scripts/check-cert-removal-proof.sh`.** For each
@@ -1227,8 +1436,14 @@ control is the SOLE decisive gate.
 This certification does **NOT** cover, and a Fortune-500 that needs any of the
 following should **not** treat v1.0.0 as sufficient:
 
-- **No end-to-end content encryption.** Every in-scope federation peer reads
-  your memory content in **plaintext** (`src/encryption/mod.rs`, #1968 open).
+- **No end-to-end content encryption across federation.** This revision ships only slice E1 of
+  [#8278](https://github.com/alphaonedev/ai-memory-mcp/issues/8278): the `0x05` scope envelope and
+  the scope-key store with its hash-chained audit log and recovery escrow (`src/encryption/scope.rs`),
+  with no sync path, so no `0x05` row leaves the node and every in-scope federation peer reads
+  your memory content in **plaintext** (`src/encryption/mod.rs`). Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](#certification-scope-statement-for-the-v100-ga-candidate-8262).
+  This certification excludes the rest of #8278 (slice E2: the federation sync path, the
+  `/keys/scope` key pull, withholding of `0x05` embeddings from non-readers, record signing and
+  scope-key rotation).
   SQLCipher protects data at rest on each node; it does **not** protect content
   in transit-to-peer beyond the TLS/mTLS transport, and an allowlisted peer sees
   cleartext. The per-content X25519/ChaCha envelope (`AI_MEMORY_ENCRYPT_AT_REST`)
@@ -1335,14 +1550,15 @@ is observed:**
    *Log line that would show it:* a persisted row whose `namespace` is outside
    the sending peer's `allowed_namespaces` with no matching refusal in the
    `receive_auth` trace (`ATTESTATION_TRACE_TARGET` =
-   `"federation::attestation"`, `src/handlers/federation_receive.rs:33`),
+   `"federation::attestation"`, defined in
+   [`ATTESTATION_TRACE_TARGET`](../../src/handlers/federation_receive.rs)),
    i.e. an applied write with no `namespace_probe_unresolvable`
    (`src/federation/receive_auth.rs::CAUSE_NAMESPACE_PROBE_UNRESOLVABLE`)
    / refusal counterpart.
 2. **`ai-memory doctor --posture enterprise-federation` exits 0 on a process
    that is NOT in the hardened+sqlcipher configuration** (a false-green posture)
    voids it.
-   *Observable:* `run_posture` (`src/cli/doctor.rs:739`) returns `2` on any
+   *Observable:* [`run_posture`](../../src/cli/doctor.rs) returns `2` on any
    FAIL and prints `overall: FAIL`. A false-green is exit 0 + `overall: PASS`
    on a process that is not the hardened+sqlcipher configuration.
 3. **Any control in `scripts/check-cert-removal-proof.sh` failing its removal
@@ -1358,13 +1574,13 @@ is observed:**
    `Assert certified stack versions` step reads from
    `deploy/docker-1461/provision/lib.sh`** (a drift that step should have
    caught) voids it. The current standard pins are
-   **PG 18.6 / AGE 1.8.0 / pgvector 0.8.6** (`EXPECTED_PG_VERSION=18.6`,
-   `EXPECTED_AGE_VERSION=1.8.0`, `PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`),
-   standardized 2026-08-18 and asserted in-PR on `release/**` by that step;
+   **PG 18.6 / AGE 1.8.0 / pgvector 0.8.7** (`EXPECTED_PG_VERSION=18.6`,
+   `EXPECTED_AGE_VERSION=1.8.0`, `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1`),
+   standardized 2026-08-18 (pgvector advanced to 0.8.7 on 2026-10-23) and asserted in-PR on `release/**` by that step;
    the 2026-08-12 ratification round was against the prior, now-superseded
-   **PG 18.4 / AGE 1.7.0 / pgvector 0.8.6** minor (recorded as history in the
+   **PG 18.4 / AGE 1.7.0 / pgvector at 0.8.6** minor (recorded as history in the
    §3 STANDARD data-tier note). The disconfirmation trigger tracks the pins
-   the step actually asserts — currently 18.6 / 1.8.0 / 0.8.6.
+   the step actually asserts — currently 18.6 / 1.8.0 / 0.8.7.
    *Observable:* that step (the `Assert certified stack versions` step in
    `.github/workflows/cert-postgres-age.yml`) hard-fails the job on any
    mismatch against those pins.
@@ -1386,8 +1602,8 @@ outside the watched paths does not trip the mechanized gate and is
 covered by review plus the posture/removal proofs, not by CI. (Mechanized
 as Task C / [**#2915**](https://github.com/alphaonedev/ai-memory-mcp/pull/2915),
 merged 2026-08-13: the `cert-expiry-gate` job in
-`.github/workflows/c8-precheck.yml` runs `scripts/check-cert-expiry.sh`
-on every PR diff — a watched-surface change without a same-change edit
+`.github/workflows/c8-precheck.yml` runs `scripts/check_cert_expiry.py`
+(ported from `check-cert-expiry.sh` by #6137) on every PR diff — a watched-surface change without a same-change edit
 to this document goes RED. Since [**#3556**](https://github.com/alphaonedev/ai-memory-mcp/issues/3556)
 (2026-09-21) the gate also READS this banner: a same-change edit satisfies
 it only if the STATUS line or the Binds-to line changed (an incidental
@@ -1450,7 +1666,8 @@ runs — a vacuous leg that certifies nothing and must never be cited.
 
 *§5.4(3) Postgres + AGE + pgvector, and the live-pg §5.4(4) negative lanes:
 executed GREEN in CI on `f32c18dad`.* `Certified pg+AGE cells (live PG 18.6 +
-AGE 1.8.0 + pgvector 0.8.6)` — run
+AGE 1.8.0 + pgvector
+0.8.6)` — run
 [`35544846676`](https://github.com/alphaonedev/ai-memory-mcp/actions/runs/35544846676)
 (success). `Check (linux-fed,enterprise-fed)` + `Check (macos-fed,enterprise-fed)`
 — the federation namespace-scope negative lanes on both backends — run
@@ -1779,7 +1996,19 @@ captures in `docs/compliance/evidence/cert-3607/`. Cargo `--no-fail-fast`.
 exit 1, refuses to boot. Certified configuration (sqlcipher, encrypt-at-rest,
 boot gate, `AI_MEMORY_DB_SYNCHRONOUS=FULL`, operator key pair): **exit 0,
 22 PASS / 0 FAIL**. Recorded in `cert-3607/posture-legs-exit-codes.txt`;
-reproducible with `scripts/recapture-cert-3607-posture.sh`.
+recapturable with `scripts/recapture-cert-3607-posture.py`: every child runs in its
+own fresh empty cwd, so two consecutive runs of the script give byte-identical
+captures, and the run refuses to publish over a bundle that does not match its
+`MANIFEST.sha256` as committed in git HEAD (read with `git show HEAD:<path>`, never the file
+on disk): the manifest must be in HEAD, the working-tree manifest must be byte-identical to it,
+the files and directories under the bundle must equal the manifest set exactly (an extra,
+missing or unlisted file or subdirectory, or any symlink, refuses) and every listed digest
+must match. A recapture prints `live pragma not observed` where the committed captures
+(`posture-bare-env.out:75`, `posture-hardened-env.out:68`) print `agrees`: the old shared cwd
+held the store that `rules keygen` made (#7648), while every child now runs in its own empty
+cwd and legs 1 and 2 see no store (#7697). The recapture also refuses to publish a capture in
+which a sensitive path survives redaction in any decoded view (#7698). The committed bundle
+stays bound to the build that produced it (not recaptured here).
 
 **Re-cert trigger — FIRED by #3204 (`src/handlers/federation_receive.rs`,
 `src/handlers/federation_signing_check.rs`, `src/identity/sign.rs` — the far-endpoint
@@ -1820,11 +2049,49 @@ pg database created for the run; raw named-test listing and the posture captures
 exit 1, refuses to boot. Certified configuration (sqlcipher, encrypt-at-rest,
 boot gate, `AI_MEMORY_DB_SYNCHRONOUS=FULL`, operator key pair): **exit 0,
 22 PASS / 0 FAIL**. Recorded in `cert-3607/posture-legs-exit-codes.txt`;
-reproducible with `scripts/recapture-cert-3607-posture.sh`.
+recapturable with `scripts/recapture-cert-3607-posture.py`: every child runs in its
+own fresh empty cwd, so two consecutive runs of the script give byte-identical
+captures, and the run refuses to publish over a bundle that does not match its
+`MANIFEST.sha256` as committed in git HEAD (the committed file, not the one on disk; see the
+recapture note above). The committed bundle stays bound to the build that
+produced it (not recaptured here).
+
+**Re-cert trigger — FIRED by #2967 (`src/federation/receive_auth.rs`,
+2026-10-28; PR #8269).** One §7-watched path changed. The delta in
+`quarantine_unattributed_enabled()` (the route-IN reader of
+`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED`) replaces a local exact-match
+(`"1" | "true" | "yes" | "on"`, lowercase only) with the crate-wide house
+grammar `crate::security_profile::is_truthy` (case-insensitive, trimmed), so the
+route-IN reader and the `asi-hard` posture floor now parse the knob identically.
+The other edits in that file are rustdoc and a test comment. No `AI_MEMORY_FED_*`
+identifier is added, removed or renamed, and no wire format, signature check or
+accept/refuse rule changes. The posture is strictly MORE protective, never
+weaker: a value the old reader read as off (for example `TRUE` or ` On `) now
+quarantines unattributed inbound rows, which is the fail-closed direction, and
+the `federated`, `hive` and `production` shapes pin the knob on at boot.
+
+*Disposition.* **This change does NOT re-mint the certification and does not
+approve its own control.** Re-running §5.4(2)–(5) on the certified tier and
+re-issuing this document against the new SHA is a Conductor task, tracked by
+[**#6063**](https://github.com/alphaonedev/ai-memory-mcp/issues/6063) (WP-B1),
+the tracker the STATUS banner names; #2967 only records the voiding. The last
+bound determination is the 2026-10-02 re-issue at
+`385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5`, the same commit the banner names as
+the last LIVE claim. Gate output at this change: `check-cert-expiry: PASS —
+federation-wire surface changed AND cert doc re-issued/voided in the same
+change (...; banner EXPIRED - → VOID -)` and `check-cert-expiry: banner
+STATUS=VOID — the doc makes no live claim; nothing to hold it to`. The §8
+statuses below are historical records of earlier binds, not a live claim.
 
 ---
 
 ## 8. Current determination
+
+> **Read this section as history.** The STATUS banner above is VOID, so nothing
+> below is a live claim. The latest bound determination is the 2026-10-02
+> re-issue at `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5`; the `f32c18dad`
+> status that opens the list below is an earlier, superseded bind, and the
+> re-issues recorded in the banner and the §7 firing ledger postdate it.
 
 **Status at `f32c18dadf8a659567960747cc2802186bac9de9` (2026-09-21
 re-issue; the v1.0.0 promotion candidate; supersedes the 2026-09-12 #3607
@@ -1939,3 +2206,13 @@ ruling, ratified under adversarial review.
 | F8 — boot-refusal opt-in / unattested; doctor attests its own process; `FED_REQUIRE_POLICY_CURRENT=0` escapes | **PARTIALLY CLOSED 2026-08-13** — #2911 items 1-2 (PR #2918): posture checks #17/#18 self-attest the boot gate and pin FED-RQ-03, and `posture-hardened-boot-refusal.out` demonstrates the armed refusal. Items 3-4 (pin-file parse; doctor attests its own process) remain OPEN in #2911. |
 | F9 — campaign docs on PG16/AGE1.6.0/pgvector0.8.4 vs certified PG18.4/AGE1.7.0/pgvector0.8.5 | §3 stack-evidence note. Campaign-doc refresh: [#2913](https://github.com/alphaonedev/ai-memory-mcp/issues/2913). |
 | F10 LOWs — landing SHA, signer wording, omitted lanes, encryption-gate conflation, §4→§6 numbering | This re-issue. `docs/at-a-glance.html` v0.9-era copy: #2913 item 1 (out of this document's file set). |
+
+## Amendment ledger (rule B, append-only)
+
+### Amendment 2026-11-14
+
+- path: src/federation/sync.rs
+
+### Amendment 2026-11-21
+
+- path: src/federation/mod.rs

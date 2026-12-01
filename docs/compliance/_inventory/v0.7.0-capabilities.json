@@ -64,9 +64,6 @@
     "openai": "gpt-5",
     "anthropic": "claude-opus-4.7",
     "gemini": "gemini-2.0-flash",
-    "deepseek": "deepseek-chat",
-    "kimi_moonshot": "moonshot-v1-8k",
-    "qwen_dashscope": "qwen-max",
     "mistral": "mistral-large-latest",
     "groq": "llama-3.3-70b-versatile",
     "together": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -200,7 +197,7 @@
         "tests/http_if_match_concurrency.rs:149 (HTTP PUT with stale If-Match returns 409)",
         "tests/http_if_match_concurrency.rs:184 (PUT without If-Match preserves legacy last-write-wins)",
         "tests/http_if_match_concurrency.rs:197 (quoted ETag-style If-Match parses)",
-        "tests/http_if_match_concurrency.rs:219 (unparseable If-Match falls through to legacy)"
+        "tests/http_if_match_concurrency.rs (#4061: unparseable If-Match refused with 400; `*` is last-write-wins)"
       ],
       "schema_anchor": "v45 (memories.version BIGINT NOT NULL DEFAULT 1 column added)",
       "issue_references": ["#884"],

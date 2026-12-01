@@ -104,7 +104,7 @@ Args: mcp --tier semantic
 ```
 
 **Smart / autonomous tier with a cloud LLM** (any of xAI Grok, OpenAI,
-Anthropic, Gemini, Kimi, Qwen, Mistral, Groq, Together,
+Anthropic, Gemini, Mistral, Groq, Together,
 Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server) —
 the recommended path is the `[llm]` section in
 `~/.config/ai-memory/config.toml` ([#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146)).
@@ -174,7 +174,7 @@ Verify: `ai-memory boot --quiet --limit 1` should report
 
 Restart the IDE. You'll now see 7 `memory_*` tools in the tool list at
 the default `--profile core` (plus the always-on `memory_capabilities`
-bootstrap; `--profile full` advertises 74 entries). Ask the assistant
+bootstrap; `--profile full` advertises 104 entries). Ask the assistant
 "remember that my preferred deploy target is Kubernetes" and next
 session it'll recall it.
 

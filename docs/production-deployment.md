@@ -25,7 +25,7 @@ The remaining sections are mechanical: keypairs, allowlist, backups, migrations,
 
 ## 2. Keypair provisioning
 
-Every agent in a deployment needs its own Ed25519 keypair. The CLI never auto-generates one for you — generation is explicit so a typo cannot silently rotate a long-lived peer.
+Every agent in a deployment needs its own Ed25519 keypair. `serve` and ordinary writer verbs create a keypair for the resolved agent id on first use if none exists (the provisioning verbs `identity generate` / `identity import` and `keys init` / `keys status` / `keys recover` are the exception: they see the key directory as you left it). An existing keypair is never replaced without an explicit `identity generate --force`, so a typo cannot rotate a long-lived peer. Provision keys explicitly before first use when you want to control which ids exist:
 
 ```bash
 ai-memory identity generate --agent-id alice@team-finance
@@ -112,9 +112,9 @@ To restore one:
 2. Check the dump against the checksum you recorded, from a copy of the checksum that the backup host could not have rewritten. `ai-memory` does not sign Postgres dumps, so this record is your trust anchor.
 3. Restore into the cluster, which must have the `age` and `vector` extensions installed at the versions the dump was taken with:
 
-   ```bash
-   pg_restore --clean --create --dbname=postgres ai-memory-<timestamp>.pgdump
-   ```
+```bash
+pg_restore --clean --create --dbname=postgres ai-memory-<timestamp>.pgdump
+```
 
 4. Start ONE daemon on a binary at least as new as the one that took the dump. A binary older than the restored schema refuses to open it ([#2445](https://github.com/alphaonedev/ai-memory-mcp/issues/2445)). Verify the data before starting the rest of the fleet.
 
@@ -201,7 +201,7 @@ Migration failures roll back; the database is never left in a half-migrated stat
 
 Out-of-the-box observability lands in three places:
 
-- **Tracing spans on stderr.** Every MCP tool call, every governance decision, every federation event emits a `tracing::info!` span. `RUST_LOG=info` is the default (post-#3650 a bare level admitting every target, including the postgres SAL adapter's literal `store::postgres` / `store::postgres::kg` targets); `RUST_LOG=ai_memory=debug` for deep traces, e.g. `store::postgres=debug` for the postgres adapter specifically.
+- **Tracing on stderr.** An MCP `tools/call` request that passes the tool-name and profile checks runs inside an `mcp_tool_call` info span (fields `tool` and `rpc_id`) and reports an `ok` info event with `elapsed_ms`, or an `err` warn event. A request with a missing tool name, or for a tool not loaded in the active profile, returns before the span; non-object `arguments`, an unresolvable caller authority, the record-stop gate, an unknown tool and an unrecognised wire format return inside the span without an `ok` or `err` event. Governance decisions are not tracing spans: `record_decision` records them as forensic audit rows when the forensic audit sink is running and does nothing when it is not. Federation emits `tracing::info!` events on the push, DLQ-replay, receive and sync paths, not a span per event. `RUST_LOG=info` is the default (post-#3650 a bare level admitting every target, including the postgres SAL adapter's literal `store::postgres` / `store::postgres::kg` targets); `RUST_LOG=ai_memory=debug` for deep traces, e.g. `store::postgres=debug` for the postgres adapter specifically.
 - **File logging.** Opt-in via `[logging]` in `config.toml` (path, rotation size, retention days, `structured = true` for JSON). Routes to a rotating appender; off by default.
 - **`ai-memory doctor`.** A 13-section health dashboard run locally: Storage / Index / Embedding Space Census (#2167) / Recall Index Coverage (#1964) / Corpus Lifecycle (#1965) / Recall / Governance / Sync / Webhook / Capabilities / Reflection Health / LLM Reachability (#1146) / Embeddings Reachability (#1598). Nothing leaves the host except the opt-in reachability probes against your configured LLM / embedding backends. (`ai-memory doctor --remote <url>` becomes a fleet doctor against a running daemon.)
 
@@ -215,7 +215,7 @@ Hooks (`pre_store`, `pre_delete`, `pre_governance_decision`, etc. — 22 lifecyc
 
 **Hub-spoke (team).** One PostgreSQL+AGE hub, N spoke agents pushing federated memories on a schedule. The hub is the source of truth for cross-agent recall; spokes hold their own local SQLite for offline work. mTLS allowlist on the hub names every spoke; spokes have an allowlist of one entry (the hub).
 
-**W-of-N federation.** Three or more peers, each holding its own SQLite, mesh-federating writes with a quorum commit requiring the local write plus W−1 peer acknowledgements within `--quorum-timeout-ms` before the write returns OK (per [`ADR-0001`](ADR-0001-quorum-replication.html); per-message Ed25519 signing rides on `AI_MEMORY_FED_REQUIRE_SIG`). Default 2000 ms assumes same-DC peers; cross-region (WAN) meshes need 5000-10000 ms — the do-1461 reference deployment uses 8000 (#1565). Resolves the "any single operator can rewrite history" problem. Consistency is CRDT-based (last-writer-wins on the durable text, eventual convergence); there is no strict-consistency / MVCC federation mode at v1.0.0, and federation is not end-to-end encrypted ([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968) open) — peer traffic is protected by mTLS in transit, not E2E. The certified operating envelope is **500-1000 agents across ≤50 peers**, not internet-scale; the sizing table below is design guidance within that envelope.
+**W-of-N federation.** Three or more peers, each holding its own SQLite, mesh-federating writes with a quorum commit requiring the local write plus W−1 peer acknowledgements within `--quorum-timeout-ms` before the write returns OK (per [`ADR-0001`](ADR-0001-quorum-replication.html); per-message Ed25519 signing rides on `AI_MEMORY_FED_REQUIRE_SIG`). Default 2000 ms assumes same-DC peers; cross-region (WAN) meshes need 5000-10000 ms — the do-1461 reference deployment uses 8000 (#1565). Resolves the "any single operator can rewrite history" problem. Consistency is CRDT-based (last-writer-wins on the durable text, eventual convergence); there is no strict-consistency / MVCC federation mode at v1.0.0, and peer traffic is protected by mTLS in transit. Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](https://github.com/alphaonedev/ai-memory-mcp/blob/release/v1.0.0/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262). The certified operating envelope is **500-1000 agents across ≤50 peers**, not internet-scale; the sizing table below is design guidance within that envelope.
 
 Sizing guide — **design envelopes, not measured figures.** The agent and
 memory counts below are topology guidance; no benchmark produces them and
@@ -289,7 +289,7 @@ plumbing required.
 For MCP usage, the LLM env vars MUST live inside the MCP server
 config's `env:` block. Copy-pasteable per-backend recipes (Ollama,
 LMStudio, vLLM, llama.cpp server, xAI, OpenAI, Anthropic, Gemini,
-Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter,
+Mistral, Groq, Together, Cerebras, OpenRouter,
 Fireworks) + multi-agent / multi-DC / fleet considerations:
 [`integrations/llm-backends.md`](integrations/llm-backends.html).
 
@@ -301,7 +301,10 @@ Fleet rollout pattern (systemd):
 EnvironmentFile=/etc/ai-memory/llm.env
 # NOTE: `serve` does NOT accept a --tier flag — the daemon's tier comes
 # from the `tier` field in config.toml (compiled default: semantic).
-ExecStart=/usr/local/bin/ai-memory serve --store-url postgres://...
+# The DSN (with its password) lives in a 0600 file, not on the argv that any
+# local UID can read from /proc/<pid>/cmdline (src/store_url.rs:137, #4577).
+Environment=AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store-url
+ExecStart=/usr/local/bin/ai-memory serve
 User=ai-memory
 Group=ai-memory
 ```

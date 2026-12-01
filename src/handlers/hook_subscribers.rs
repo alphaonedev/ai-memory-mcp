@@ -22,9 +22,9 @@ use crate::validate;
 use super::AppState;
 #[cfg(feature = "sal")]
 use super::StorageBackend;
+use super::resolve_caller_agent_id;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
-use super::{fanout_or_pending, resolve_caller_agent_id};
 
 /// Marker tag on namespace-standard rows (#1558 batch 6).
 const NAMESPACE_STANDARD_TAG: &str = "_namespace_standard";
@@ -314,6 +314,129 @@ async fn set_namespace_standard_inner(
         } else {
             crate::store::CallerContext::for_agent(&caller)
         };
+        // #929 SECURITY-high (Track A P6, 2026-05-20) — uniform
+        // ownership gate on the postgres path. Catches both the
+        // body.id-supplied branch and the auto-seed reuse branch.
+        // First-writes land on a placeholder stamped with the
+        // caller's id (below), so an immediate re-fetch returns the
+        // caller as owner and this gate is a no-op for first writes.
+        // Subsequent writes by a different caller hit the !is_unowned
+        // branch and 403.
+        // #2541 — same authorize helper as MCP; no silent ownership claim.
+        //
+        // #2709 SECURITY-high (CB-4 / CWE-284, 2026-08-04) — the ownership
+        // probe MUST NOT fold a #910 visibility denial into "skip authz".
+        // `PostgresStore::get` under the tenant-scoped request `ctx`
+        // (`bypass_visibility=false`) returns `Err(NotFound)` for BOTH a
+        // genuinely-absent row AND a foreign-owned `scope=private` row the
+        // caller cannot see. The pre-fix `if let Ok(resolved_mem)` arm
+        // therefore SKIPPED the ownership check whenever `body.id` named
+        // another agent's non-shared memory — so `POST /namespaces/{ns}/
+        // standard {"id": <alice's private id>}` with `X-Agent-Id: bob`
+        // bound Alice's private memory as the namespace governance standard
+        // (a silent authz bypass; the sqlite twin at the `db::get` branch
+        // below never had this hole because storage-level `db::get` does
+        // NOT fold visibility). Fetch the row for the ownership check under
+        // a bypass-visibility probe ctx (the same `AI_HTTP_INTERNAL`
+        // admin-bind principal the get-standard binding probe uses, and the
+        // #2447 fold-avoiding precedent) so a hidden foreign row is
+        // RESOLVED and `authorize_namespace_standard_bind` runs the real
+        // ownership check against the REQUEST principal
+        // (`ctx.effective_principal()`), never the probe principal. The row
+        // is used ONLY for the ownership gate — it is never returned to the
+        // caller, so this does NOT weaken the #2537/#2707 read-path
+        // withholding. A `NotFound` from the probe means the row genuinely
+        // does not exist → skip authz + proceed, exactly as the sqlite
+        // `Ok(None)` branch does (first-write / non-existent id).
+        let ownership_probe_ctx =
+            crate::store::CallerContext::for_admin(sentinels::AI_HTTP_INTERNAL);
+        let caller_principal = ctx.effective_principal();
+
+        // #3758 — the REBIND gate, BEFORE any write this arm performs (the
+        // placeholder store and the governance merge below would otherwise
+        // land in the victim's namespace for a caller the bind then refuses;
+        // #4356 moved this block above the placeholder seed so that claim
+        // holds and the refusal shape cannot depend on the target's write
+        // policy).
+        // The standard CURRENTLY bound decides, through the same predicate
+        // CLEAR uses; the adapter re-runs it inside the upsert transaction as
+        // the fail-closed floor. A severed / dangling pointer is the SET repair
+        // path and passes; a read fault refuses.
+        let current_binding = match app
+            .store
+            .get_namespace_standard(&ownership_probe_ctx, ns)
+            .await
+        {
+            Ok(None) => crate::store::NamespaceStandardBinding::NoMetaRow,
+            Ok(Some((current_sid, _))) => {
+                match app.store.get(&ownership_probe_ctx, &current_sid).await {
+                    Ok(current) => crate::store::NamespaceStandardBinding::Resolved(
+                        current
+                            .metadata
+                            .get(crate::mcp::param_names::AGENT_ID)
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                    ),
+                    Err(crate::store::StoreError::NotFound { .. }) => {
+                        crate::store::NamespaceStandardBinding::Unresolvable
+                    }
+                    Err(e) => return store_err_to_response(e),
+                }
+            }
+            Err(e) => return store_err_to_response(e),
+        };
+        if let Err(crate::store::StoreError::PermissionDenied { reason, .. }) =
+            crate::store::authorize_namespace_standard_mutation(
+                &ctx,
+                ns,
+                &current_binding,
+                crate::store::NamespaceStandardOp::Set,
+            )
+        {
+            return crate::handlers::parity::owner_gate_refusal(
+                &reason,
+                Some(caller_principal),
+                crate::handlers::parity::RefusedResource::Namespace(ns),
+            );
+        }
+
+        // #4356 — the ancestor-owner gate on a FIRST bind, BEFORE any write this
+        // arm performs (the placeholder store would otherwise land first). Same
+        // shared verdict as every other funnel; the adapter re-runs it in-tx as
+        // the fail-closed floor. A read fault refuses.
+        if !ctx.bypass_visibility {
+            let ancestor = if crate::ns_standard_ancestor::needs_ancestor(&current_binding) {
+                match app.store.namespace_governing_ancestor(ns).await {
+                    Ok(a) => a,
+                    // Same status and text as the sqlite arm's read fault.
+                    Err(e) => {
+                        tracing::error!(target: super::AUTHZ_TRACE_TARGET, error = %e,
+                            "namespace_set_standard: cannot resolve the governing ancestor; refusing");
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": crate::ns_standard_ancestor::REASON_STANDARD_UNVERIFIABLE})),
+                        )
+                            .into_response();
+                    }
+                }
+            } else {
+                crate::ns_standard_ancestor::GoverningAncestor::None
+            };
+            if let Err(refusal) = crate::ns_standard_ancestor::set_admission(
+                caller_principal,
+                false,
+                ns,
+                &current_binding,
+                &ancestor,
+            ) {
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::ns_standard_ancestor::refusal_reason(refusal),
+                    Some(caller_principal),
+                    crate::handlers::parity::RefusedResource::Namespace(ns),
+                );
+            }
+        }
+
         // Resolve standard_id: caller-supplied or auto-seed a placeholder.
         let standard_id = if let Some(id) = body.id.clone() {
             id
@@ -396,89 +519,6 @@ async fn set_namespace_standard_inner(
                 }
             }
         };
-
-        // #929 SECURITY-high (Track A P6, 2026-05-20) — uniform
-        // ownership gate on the postgres path. Catches both the
-        // body.id-supplied branch and the auto-seed reuse branch.
-        // First-writes land on a placeholder stamped with the
-        // caller's id (above), so an immediate re-fetch returns the
-        // caller as owner and this gate is a no-op for first writes.
-        // Subsequent writes by a different caller hit the !is_unowned
-        // branch and 403.
-        // #2541 — same authorize helper as MCP; no silent ownership claim.
-        //
-        // #2709 SECURITY-high (CB-4 / CWE-284, 2026-08-04) — the ownership
-        // probe MUST NOT fold a #910 visibility denial into "skip authz".
-        // `PostgresStore::get` under the tenant-scoped request `ctx`
-        // (`bypass_visibility=false`) returns `Err(NotFound)` for BOTH a
-        // genuinely-absent row AND a foreign-owned `scope=private` row the
-        // caller cannot see. The pre-fix `if let Ok(resolved_mem)` arm
-        // therefore SKIPPED the ownership check whenever `body.id` named
-        // another agent's non-shared memory — so `POST /namespaces/{ns}/
-        // standard {"id": <alice's private id>}` with `X-Agent-Id: bob`
-        // bound Alice's private memory as the namespace governance standard
-        // (a silent authz bypass; the sqlite twin at the `db::get` branch
-        // below never had this hole because storage-level `db::get` does
-        // NOT fold visibility). Fetch the row for the ownership check under
-        // a bypass-visibility probe ctx (the same `AI_HTTP_INTERNAL`
-        // admin-bind principal the get-standard binding probe uses, and the
-        // #2447 fold-avoiding precedent) so a hidden foreign row is
-        // RESOLVED and `authorize_namespace_standard_bind` runs the real
-        // ownership check against the REQUEST principal
-        // (`ctx.effective_principal()`), never the probe principal. The row
-        // is used ONLY for the ownership gate — it is never returned to the
-        // caller, so this does NOT weaken the #2537/#2707 read-path
-        // withholding. A `NotFound` from the probe means the row genuinely
-        // does not exist → skip authz + proceed, exactly as the sqlite
-        // `Ok(None)` branch does (first-write / non-existent id).
-        let ownership_probe_ctx =
-            crate::store::CallerContext::for_admin(sentinels::AI_HTTP_INTERNAL);
-        let caller_principal = ctx.effective_principal();
-
-        // #3758 — the REBIND gate, BEFORE any write this arm performs (the
-        // placeholder store and the governance merge below would otherwise
-        // land in the victim's namespace for a caller the bind then refuses).
-        // The standard CURRENTLY bound decides, through the same predicate
-        // CLEAR uses; the adapter re-runs it inside the upsert transaction as
-        // the fail-closed floor. A severed / dangling pointer is the SET repair
-        // path and passes; a read fault refuses.
-        let current_binding = match app
-            .store
-            .get_namespace_standard(&ownership_probe_ctx, ns)
-            .await
-        {
-            Ok(None) => crate::store::NamespaceStandardBinding::NoMetaRow,
-            Ok(Some((current_sid, _))) => {
-                match app.store.get(&ownership_probe_ctx, &current_sid).await {
-                    Ok(current) => crate::store::NamespaceStandardBinding::Resolved(
-                        current
-                            .metadata
-                            .get(crate::mcp::param_names::AGENT_ID)
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned),
-                    ),
-                    Err(crate::store::StoreError::NotFound { .. }) => {
-                        crate::store::NamespaceStandardBinding::Unresolvable
-                    }
-                    Err(e) => return store_err_to_response(e),
-                }
-            }
-            Err(e) => return store_err_to_response(e),
-        };
-        if let Err(crate::store::StoreError::PermissionDenied { reason, .. }) =
-            crate::store::authorize_namespace_standard_mutation(
-                &ctx,
-                ns,
-                &current_binding,
-                crate::store::NamespaceStandardOp::Set,
-            )
-        {
-            return crate::handlers::parity::owner_gate_refusal(
-                &reason,
-                Some(caller_principal),
-                crate::handlers::parity::RefusedResource::Namespace(ns),
-            );
-        }
 
         // #2542 — resolve the DECLARED parent's currently-bound standard memory
         // so the bind gate can refuse a graft onto a parent chain the caller
@@ -629,26 +669,82 @@ async fn set_namespace_standard_inner(
             .set_namespace_standard(&ctx, ns, &standard_id, body.parent.as_deref())
             .await
         {
-            Ok(()) => (
-                StatusCode::CREATED,
-                Json(json!({
+            Ok(()) => {
+                // #8741 (#9152) — deliver exactly what the SQLite arm
+                // delivers: the standard memory (read back as committed)
+                // and the explicit (namespace, standard_id, parent) binding.
+                let mut receipt = json!({
                     "namespace": ns,
                     (field_names::STANDARD_ID): standard_id,
                     "parent": body.parent,
                     (field_names::STORAGE_BACKEND): "postgres",
-                })),
-            )
-                .into_response(),
-            // #3758 — the adapter's own rebind refusal (a bind that raced the
-            // pre-check above), in the same closed shape with the caller.
+                });
+                // #8741 round 1 (F8 / sec-F3) — both effects are read back
+                // from the store; a failed or empty read-back is the exact
+                // FANOUT_READBACK_FAILED 202, and nothing is pushed that was
+                // not read back (no entry built from request values).
+                match app.store.get(&ctx, &standard_id).await {
+                    Ok(mem) => {
+                        if let Err(resp) = super::fed_fanout::fanout_into(
+                            app,
+                            super::fed_fanout::FanoutEffect::Store(&mem),
+                            &mut receipt,
+                        )
+                        .await
+                        {
+                            return resp;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("set_namespace_standard(pg): read-back failed: {e}");
+                        return super::fed_fanout::readback_failed(app, &standard_id).map_or_else(
+                            |resp| resp,
+                            |()| (StatusCode::CREATED, Json(receipt)).into_response(),
+                        );
+                    }
+                }
+                let Some(entry) = pg_namespace_meta_entry(app, ns).await else {
+                    return super::fed_fanout::readback_failed(app, ns).map_or_else(
+                        |resp| resp,
+                        |()| (StatusCode::CREATED, Json(receipt)).into_response(),
+                    );
+                };
+                match super::fed_fanout::fanout_into(
+                    app,
+                    super::fed_fanout::FanoutEffect::NamespaceMeta(&entry),
+                    &mut receipt,
+                )
+                .await
+                {
+                    Ok(()) => (StatusCode::CREATED, Json(receipt)).into_response(),
+                    Err(resp) => resp,
+                }
+            }
+            // #3758 / #4356 — the adapter's own in-transaction refusal (a bind
+            // that raced the pre-check above), in the same closed shape and
+            // status the pre-check and the sqlite arm return.
             Err(crate::store::StoreError::PermissionDenied { reason, .. })
-                if reason == crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD =>
+                if reason == crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD
+                    || reason
+                        == crate::ns_standard_ancestor::REASON_ANCESTOR_STANDARD_UNRESOLVABLE =>
             {
                 crate::handlers::parity::owner_gate_refusal(
-                    crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD,
+                    &reason,
                     Some(caller_principal),
                     crate::handlers::parity::RefusedResource::Namespace(ns),
                 )
+            }
+            Err(crate::store::StoreError::PermissionDenied { reason, .. })
+                if reason == crate::ns_standard_ancestor::REASON_STANDARD_UNVERIFIABLE =>
+            {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": reason}))).into_response()
+            }
+            // #4492 — the bind-time chain-depth refusal: the sqlite arm's
+            // shape (400 with the fixed text), not the generic adapter text.
+            Err(crate::store::StoreError::InvalidInput { detail })
+                if detail == crate::governance::bind_chain_depth::BIND_CHAIN_OVER_DEPTH =>
+            {
+                (StatusCode::BAD_REQUEST, Json(json!({"error": detail}))).into_response()
             }
             Err(e) => store_err_to_response(e),
         };
@@ -662,37 +758,26 @@ async fn set_namespace_standard_inner(
     // in the victim's namespace for a caller the bind then refuses. Same
     // predicate as CLEAR and as the MCP funnel this arm delegates to (which
     // re-runs it as the fail-closed floor); a read fault refuses.
-    {
-        let binding = match db::namespace_standard_binding(&lock.0, ns) {
-            Ok(b) => b,
-            Err(e) => {
-                drop(lock);
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": format!(
-                        "cannot verify the current namespace-standard owner (error={e}); \
-                         refusing the bind rather than treating the standard as unowned"
-                    )})),
-                )
-                    .into_response();
-            }
-        };
-        if crate::visibility::namespace_standard_mutation_admission(
-            &caller,
-            caller == sentinels::DAEMON_PRINCIPAL,
-            ns,
-            &binding,
-            crate::visibility::NamespaceStandardOp::Set,
-        )
-        .is_err()
-        {
-            drop(lock);
-            return crate::handlers::parity::owner_gate_refusal(
-                crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD,
+    // #4356 — plus the ancestor-owner gate on a first bind (shared verdict).
+    if let Err(refusal) = crate::storage::ns_standard_ancestor::set_admission_conn(
+        &lock.0,
+        &caller,
+        caller == sentinels::DAEMON_PRINCIPAL,
+        ns,
+    ) {
+        drop(lock);
+        return match refusal {
+            crate::ns_standard_ancestor::SetRefusal::Unverifiable => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": crate::ns_standard_ancestor::refusal_reason(refusal)})),
+            )
+                .into_response(),
+            _ => crate::handlers::parity::owner_gate_refusal(
+                crate::ns_standard_ancestor::refusal_reason(refusal),
                 Some(caller.as_str()),
                 crate::handlers::parity::RefusedResource::Namespace(ns),
-            );
-        }
+            ),
+        };
     }
     let resolved_id = if let Some(id) = body.id.clone() {
         id
@@ -846,26 +931,41 @@ async fn set_namespace_standard_inner(
     drop(lock);
 
     match result {
-        Ok(v) => {
-            if let Some(ref mem) = standard_mem
-                && let Some(resp) = fanout_or_pending(app, mem).await
+        Ok(mut v) => {
+            // #8741 (#9152) — the same two effects as the PostgreSQL arm,
+            // through the ONE funnel (quorum fields on the receipt).
+            // #8741 round 1 (F3) — the set committed, so an absent read-back
+            // of either effect is the exact FANOUT_READBACK_FAILED 202 naming
+            // what could not be read, never a 201 that no peer received.
+            let Some(mem) = standard_mem.as_ref() else {
+                return super::fed_fanout::readback_failed(app, &resolved_id).map_or_else(
+                    |resp| resp,
+                    |()| (StatusCode::CREATED, Json(v)).into_response(),
+                );
+            };
+            if let Err(resp) = super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::Store(mem),
+                &mut v,
+            )
+            .await
             {
                 return resp;
             }
-            if let (Some(entry), Some(fed)) = (meta_entry.as_ref(), app.federation.as_ref()) {
-                match crate::federation::broadcast_namespace_meta_quorum(fed, entry).await {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            // #869 — typed 503 envelope via the shared helper.
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return super::under_replicated_response(&payload);
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return super::under_replicated_response(&payload);
-                    }
-                }
+            let Some(entry) = meta_entry.as_ref() else {
+                return super::fed_fanout::readback_failed(app, ns).map_or_else(
+                    |resp| resp,
+                    |()| (StatusCode::CREATED, Json(v)).into_response(),
+                );
+            };
+            if let Err(resp) = super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::NamespaceMeta(entry),
+                &mut v,
+            )
+            .await
+            {
+                return resp;
             }
             (StatusCode::CREATED, Json(v)).into_response()
         }
@@ -985,6 +1085,21 @@ pub async fn get_namespace_standard_qs(
         )
         .await;
     };
+
+    // #9355 (v1.0.0, #2032-A / H1 IDOR) — the same per-agent-key identity gate
+    // as set/clear (`set_namespace_standard_inner`, `clear_namespace_standard_inner`)
+    // BEFORE the visibility caller is resolved below. Under `enforce` a
+    // shared-key `Claimed` caller naming `X-Agent-Id: <victim>` was served the
+    // victim's `scope=private` standard. All three GET forms (path, qs, inherit)
+    // route through here. Inert for zero-config deployments.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "namespace_get_standard",
+    ) {
+        return resp;
+    }
 
     // v1.0.0 #2543 / #959 residual — explicit HTTP fetch of a namespace
     // standard is gated through the SAME canonical
@@ -1264,15 +1379,26 @@ async fn clear_namespace_standard_inner(
         // header-resolved id used for the audit-record above.
         let ctx = crate::store::CallerContext::for_agent(caller.clone());
         return match app.store.clear_namespace_standard(&ctx, ns).await {
-            Ok(true) => (
-                StatusCode::OK,
-                Json(json!({
+            Ok(true) => {
+                // #8741 (#9152) — the clear travels as the same
+                // `namespace_meta_clears` entry the SQLite arm sends.
+                let mut body = json!({
                     "cleared": true,
                     "namespace": ns,
                     (field_names::STORAGE_BACKEND): "postgres",
-                })),
-            )
-                .into_response(),
+                });
+                let namespaces = [ns.to_string()];
+                match super::fed_fanout::fanout_into(
+                    &app,
+                    super::fed_fanout::FanoutEffect::NamespaceMetaClear(&namespaces),
+                    &mut body,
+                )
+                .await
+                {
+                    Ok(()) => (StatusCode::OK, Json(body)).into_response(),
+                    Err(resp) => resp,
+                }
+            }
             Ok(false) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({"error": "no namespace_meta row matched"})),
@@ -1314,26 +1440,18 @@ async fn clear_namespace_standard_inner(
     let result = crate::mcp::handle_namespace_clear_standard(&lock.0, &params);
     drop(lock);
     match result {
-        Ok(v) => {
-            if let Some(fed) = app.federation.as_ref() {
-                let namespaces = vec![ns.to_string()];
-                match crate::federation::broadcast_namespace_meta_clear_quorum(fed, &namespaces)
-                    .await
-                {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            // #869 — typed 503 envelope via the shared helper.
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return super::under_replicated_response(&payload);
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return super::under_replicated_response(&payload);
-                    }
-                }
+        Ok(mut v) => {
+            let namespaces = [ns.to_string()];
+            match super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::NamespaceMetaClear(&namespaces),
+                &mut v,
+            )
+            .await
+            {
+                Ok(()) => (StatusCode::OK, Json(v)).into_response(),
+                Err(resp) => resp,
             }
-            (StatusCode::OK, Json(v)).into_response()
         }
         // #3407 — the owner-gate refusal is the ONE closed shape on both
         // backends (403 `NOT_OWNER`, `namespace` echoed, owner never named);
@@ -1385,14 +1503,20 @@ pub async fn session_start(
     // the enrolled-keys map, hence the `State<AppState>` signature (was
     // `State<Db>`, which cannot reach `enrolled_agent_keys`). Inert for
     // zero-config deployments.
-    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+    //
+    // #8947 — the gate also returns the principal it judged, and that principal
+    // (not the raw header string) is the visibility caller below: an empty
+    // header resolves to `anonymous:req-<uuid>` for the gate, so acting as `""`
+    // afterwards would be a second, unjudged principal.
+    let header_caller = match crate::handlers::identity_binding::admit_idor_identity(
         &app.enrolled_agent_keys,
         app.http_identity_mode,
         &headers,
         "session_start",
     ) {
-        return resp;
-    }
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     let header_agent_id = headers
         .get(crate::HEADER_AGENT_ID)
         .and_then(|v| v.to_str().ok());
@@ -1417,10 +1541,37 @@ pub async fn session_start(
         )
             .into_response();
     }
-    let caller = header_agent_id
-        .map(str::to_string)
-        .or_else(|| body.agent_id.clone())
-        .unwrap_or_else(crate::identity::anonymous_request_id);
+    // #8947 — a body-only `agent_id` becomes the visibility caller when no
+    // header is sent, and `enforce_idor_identity` above reads only the header.
+    // Hold the body principal to the same proof as a header principal:
+    // refuse it (403 `attested_identity_required`) unless the presented key
+    // is bound to that agent. decision: refuse over ignore because the
+    // header leg already refuses and the caller learns its request was wrong.
+    if let Some(b) = body.agent_id.as_deref()
+        && let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+            &app.enrolled_agent_keys,
+            app.http_identity_mode,
+            &headers,
+            b,
+            "session_start",
+        )
+    {
+        return resp;
+    }
+    // #8947 — precedence header → body → anonymous, where "header" is the
+    // gate-resolved principal. Only a request that sends no header (or an empty
+    // one) and a body `agent_id` acts as the body principal, which the body leg
+    // above already held to key proof. decision: visibility caller = the
+    // gate-resolved principal over a 400 for an empty header, because the gate
+    // already resolves empty to anonymous and one resolution point cannot
+    // disagree with itself (conductor ruling f8e1e39a).
+    let caller = match (
+        header_agent_id.filter(|h| !h.is_empty()),
+        body.agent_id.clone(),
+    ) {
+        (None, Some(body_caller)) => body_caller,
+        _ => header_caller,
+    };
     let mut params = json!({});
     if let Some(ref n) = body.namespace {
         params["namespace"] = json!(n);
@@ -1538,4 +1689,32 @@ pub async fn session_start(
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
+}
+
+/// #8741 round 1 (F8 / sec-F3) — the committed `namespace_meta` row of `ns`
+/// on PostgreSQL, read through the concrete adapter (the trait has no
+/// `updated_at` reader). `None` on a read error (logged), an absent or
+/// severed row, or a non-Postgres adapter: the caller then reports the
+/// exact `FANOUT_READBACK_FAILED` 202.
+#[cfg(feature = "sal")]
+async fn pg_namespace_meta_entry(
+    app: &AppState,
+    ns: &str,
+) -> Option<crate::models::NamespaceMetaEntry> {
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = app
+        .store
+        .as_any()
+        .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        return match pg.get_namespace_meta_entry(ns).await {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!("set_namespace_standard(pg): namespace_meta read-back failed: {e}");
+                None
+            }
+        };
+    }
+    let _ = (app, ns);
+    None
 }

@@ -139,6 +139,11 @@ pub mod error_codes {
     /// the de-latch makes the next write re-probe, so it is a transient/retry code.
     pub const RECORD_STOP_INDETERMINATE: &str = "RECORD_STOP_INDETERMINATE";
 
+    /// #4400 — a mutating write refused because this process's flat audit
+    /// trail failed and `AI_MEMORY_REQUIRE_AUDIT_TRAIL` is set. Retryable (503):
+    /// the gate clears itself once the trail records again.
+    pub const AUDIT_TRAIL_UNAVAILABLE: &str = "AUDIT_TRAIL_UNAVAILABLE";
+
     /// v1.0.0 #2445 — this database's schema is AHEAD of the running binary's
     /// migration ladder, so the substrate refuses to operate it rather than
     /// write rows an older code path shapes wrongly. Un-prefixed (the
@@ -172,7 +177,7 @@ pub mod error_codes {
 
     /// v1.0.0 #3411 / #3434 — a read-only verb (`boot`, `doctor`) opened a
     /// database whose schema stamp is STRICTLY BEHIND this binary. A writer
-    /// (`db::open`, the daemon, `ai-memory migrate --in-place`) would migrate;
+    /// (`db::open`, the daemon) would migrate;
     /// these verbs must not. Un-prefixed for the same reason as
     /// [`SCHEMA_AHEAD_OF_BINARY`]: a deliberate refusal STATE shared across
     /// surfaces, not a backend fault. A SEPARATE slug because the operator
@@ -440,6 +445,118 @@ pub mod msg {
         format!("{SKILL_NOT_FOUND}: {skill_id}")
     }
 
+    /// v1.0.0 #8834 — the prefix of every skill verify-on-read failure.
+    pub const SKILL_INTEGRITY_FAILED: &str = "skill integrity check failed";
+
+    /// v1.0.0 #8834 — the fixed skill-level verify-on-read text the HTTP read
+    /// routes render for a resource-level failure (no stored path echoed).
+    #[must_use]
+    pub fn skill_integrity_failed(skill_id: impl std::fmt::Display) -> String {
+        format!("{SKILL_INTEGRITY_FAILED}: skill {skill_id}")
+    }
+
+    /// `memory_skill_resource` / `GET /skill/{id}/resource` with no path.
+    pub const SKILL_RESOURCE_PATH_REQUIRED: &str = "memory_skill_resource requires 'resource_path'";
+
+    /// The prefix of [`skill_resource_not_found`].
+    pub const SKILL_RESOURCE_NOT_FOUND: &str = "resource not found";
+
+    /// `"resource not found: skill_id={skill_id} path={path}"`.
+    #[must_use]
+    pub fn skill_resource_not_found(
+        skill_id: impl std::fmt::Display,
+        path: impl std::fmt::Display,
+    ) -> String {
+        format!("{SKILL_RESOURCE_NOT_FOUND}: skill_id={skill_id} path={path}")
+    }
+
+    /// `"resource '{path}' has no inline content (reference-only)"`.
+    #[must_use]
+    pub fn skill_resource_reference_only(path: impl std::fmt::Display) -> String {
+        format!("resource '{path}' has no inline content (reference-only)")
+    }
+
+    /// v1.0.0 #8834 — the recomputed skill digest differs from the stored one.
+    #[must_use]
+    pub fn skill_digest_mismatch(skill_id: impl std::fmt::Display) -> String {
+        format!("{SKILL_INTEGRITY_FAILED}: digest mismatch for skill {skill_id}")
+    }
+
+    /// v1.0.0 #8834 — a resource's content hashes to a different digest.
+    #[must_use]
+    pub fn skill_resource_digest_mismatch(
+        path: impl std::fmt::Display,
+        skill_id: impl std::fmt::Display,
+    ) -> String {
+        format!("{SKILL_INTEGRITY_FAILED}: resource '{path}' digest mismatch for skill {skill_id}")
+    }
+
+    /// v1.0.0 #8834 — a resource carries inline content but no stored digest.
+    #[must_use]
+    pub fn skill_resource_digest_missing(
+        path: impl std::fmt::Display,
+        skill_id: impl std::fmt::Display,
+    ) -> String {
+        format!(
+            "{SKILL_INTEGRITY_FAILED}: resource '{path}' has no stored digest for skill {skill_id}"
+        )
+    }
+
+    /// v1.0.0 #8834 — the stored signature does not verify over the digest.
+    #[must_use]
+    pub fn skill_signature_invalid(skill_id: impl std::fmt::Display) -> String {
+        format!("{SKILL_INTEGRITY_FAILED}: signature invalid for skill {skill_id}")
+    }
+
+    /// v1.0.0 #8834 — a signed skill whose signer has no enrolled public key.
+    #[must_use]
+    pub fn skill_signer_key_unavailable(skill_id: impl std::fmt::Display) -> String {
+        format!("{SKILL_INTEGRITY_FAILED}: signer public key unavailable for skill {skill_id}")
+    }
+
+    /// v1.0.0 #8834 — a row names a signing agent but carries no signature
+    /// (a stripped signature or a self-asserted signer, never a signed row).
+    #[must_use]
+    pub fn skill_signature_missing(skill_id: impl std::fmt::Display) -> String {
+        format!(
+            "{SKILL_INTEGRITY_FAILED}: signing agent named without a signature for skill {skill_id}"
+        )
+    }
+
+    /// v1.0.0 #8832 — `memory_skill_register` refuses caller-supplied metadata
+    /// that carries a key in the substrate-reserved `_` namespace other than
+    /// the top-level scope binding (any other substrate-stamped state, or a
+    /// binding nested below the top level). The key itself is not echoed: it
+    /// is caller input.
+    pub const SKILL_RESERVED_METADATA_KEY: &str = "memory_skill_register refused: metadata carries a reserved key (keys beginning with '_' are stamped by the substrate, never supplied by the caller; only a top-level '_visibility' binding exported for the registering principal is accepted)";
+
+    /// v1.0.0 #8832 — the top-level `_visibility` binding is not exactly the
+    /// shape `memory_skill_promote_from_reflection` stamps.
+    pub const SKILL_VISIBILITY_BINDING_MALFORMED: &str = "memory_skill_register refused: metadata '_visibility' must be exactly {\"scope\": <private|team|unit|org|collective>, \"agent_id\": <registering principal>} with no other key";
+
+    /// v1.0.0 #8832 — the `_visibility` binding names a principal other than
+    /// the registering one. Names the remedy (drop the binding and register
+    /// the skill as your own, whose digest then differs from the exported
+    /// one); never echoes either principal.
+    pub const SKILL_VISIBILITY_BINDING_FOREIGN: &str = "memory_skill_register refused: metadata '_visibility' is bound to a different principal; remove the '_visibility' binding and register the skill as your own (its digest then differs from the exported digest), or register it as the principal that promoted it";
+
+    /// v1.0.0 #8832 (B-9) — the binding scope is not a canonical scope token
+    /// (an unknown, differently-cased or legacy-broad token).
+    pub const SKILL_VISIBILITY_SCOPE_INVALID: &str = "memory_skill_register refused: metadata '_visibility' scope must be exactly one of private, team, unit, org, collective; unknown and legacy scope tokens are not accepted";
+
+    /// v1.0.0 #8832 (B-9) — the binding scope is one the registering
+    /// principal itself is not a member of in the skill's namespace.
+    pub const SKILL_VISIBILITY_SCOPE_NOT_MEMBER: &str = "memory_skill_register refused: metadata '_visibility' scope is one the registering principal is not a member of in this namespace; bind a scope you can read, or remove the binding";
+
+    /// v1.0.0 #8832 (B-10) — a binding needs a resolved principal: an
+    /// anonymous, host-default or reserved identity cannot own one.
+    pub const SKILL_VISIBILITY_PRINCIPAL_UNRESOLVED: &str = "memory_skill_register refused: metadata '_visibility' requires an authenticated agent identity (an anonymous, host-default or reserved identity cannot own a binding); register as your own agent id, or remove the binding";
+
+    /// v1.0.0 #8832 (B-12) — a bound register may not supersede a current
+    /// skill of the same namespace and name that is not bound to the same
+    /// principal (it would hide that skill from its readers).
+    pub const SKILL_VISIBILITY_SHADOWS_EXISTING: &str = "memory_skill_register refused: a current skill with this namespace and name is not bound to the registering principal, and a '_visibility' binding may not supersede it; register under another name, or remove the binding";
+
     /// `"pending action not found: {pending_id}"`.
     #[must_use]
     pub fn pending_action_not_found(pending_id: impl std::fmt::Display) -> String {
@@ -482,10 +599,31 @@ pub mod msg {
         format!("signature verify failed: {e}")
     }
 
+    /// Prefix shared by every stored-blob decode failure (`"zstd decompress "`).
+    /// #8834 — the HTTP skill read routes classify the family by this prefix
+    /// and never echo the rest (a resource variant names a stored path).
+    pub const ZSTD_DECOMPRESS_PREFIX: &str = "zstd decompress ";
+
     /// `"zstd decompress body: {e}"`.
     #[must_use]
     pub fn zstd_decompress_body(e: impl std::fmt::Display) -> String {
-        format!("zstd decompress body: {e}")
+        format!("{ZSTD_DECOMPRESS_PREFIX}body: {e}")
+    }
+
+    /// #9174 R2 — the caller text of a stored skill body that does not
+    /// decode; the decoder message goes to the operator log only.
+    pub const SKILL_BODY_UNDECODABLE: &str = "zstd decompress body: stored blob does not decode";
+
+    /// #9174 R2 — the caller text of a stored skill resource that does not
+    /// decode; the decoder message and the stored resource path go to the
+    /// operator log only.
+    pub const SKILL_RESOURCE_UNDECODABLE: &str =
+        "zstd decompress resource: stored blob does not decode";
+
+    /// `"zstd decompress resource '{path}': {e}"`.
+    #[must_use]
+    pub fn zstd_decompress_resource(path: &str, e: impl std::fmt::Display) -> String {
+        format!("{ZSTD_DECOMPRESS_PREFIX}resource '{path}': {e}")
     }
 
     /// `"network: {e}"`.
@@ -631,6 +769,7 @@ mod arch_9_slug_tests {
             StoreError::SchemaStampInvalid { detail: "d".into() },
             StoreError::SchemaVersionPoisoned { detail: "d".into() },
             StoreError::TraversalBudgetExceeded { detail: "d".into() },
+            StoreError::AuditTrailUnavailable { reason: "r".into() },
             StoreError::Backend(BoxBackendError::new("boom")),
         ];
         let expected = [
@@ -648,6 +787,7 @@ mod arch_9_slug_tests {
             SCHEMA_STAMP_INVALID,
             SCHEMA_VERSION_POISONED,
             TRAVERSAL_BUDGET_EXCEEDED,
+            AUDIT_TRAIL_UNAVAILABLE,
             DATABASE_ERROR,
         ];
         // #2445 — `zip` TRUNCATES to the shorter side, so a variant added to
@@ -712,6 +852,7 @@ mod arch_9_slug_tests {
             },
             StorageError::RecordStopIndeterminate { reason: "r".into() },
             StorageError::TraversalBudgetExceeded,
+            StorageError::AuditTrailUnavailable { reason: "r".into() },
         ];
         let expected = [
             NOT_FOUND,
@@ -730,6 +871,7 @@ mod arch_9_slug_tests {
             RECORD_STOPPED,
             RECORD_STOP_INDETERMINATE,
             TRAVERSAL_BUDGET_EXCEEDED,
+            AUDIT_TRAIL_UNAVAILABLE,
         ];
         // #3196 — pin the lengths so a variant added to only one array is a
         // loud failure, not a silently `zip`-truncated skip.
@@ -862,6 +1004,10 @@ pub enum MemoryError {
     /// the MCP funnel passes it through unchanged (wire slug
     /// `QUOTA_EXCEEDED`, the same code the HTTP 429 envelope carries).
     QuotaExceeded(crate::quotas::QuotaError),
+    /// #4400 — a mutating operation refused while this process's flat audit
+    /// trail is not recording (`AI_MEMORY_REQUIRE_AUDIT_TRAIL`). Our own text,
+    /// passed through unchanged; HTTP 503 because it clears itself.
+    AuditTrailUnavailable(String),
 }
 
 impl MemoryError {
@@ -899,6 +1045,7 @@ impl MemoryError {
             Self::Codec(_) => error_codes::CODEC_ERROR,
             Self::QuotaExceeded(_) => error_codes::QUOTA_EXCEEDED,
             Self::Refused(_) => error_codes::REFUSED,
+            Self::AuditTrailUnavailable(_) => error_codes::AUDIT_TRAIL_UNAVAILABLE,
         }
     }
 
@@ -927,6 +1074,7 @@ impl MemoryError {
             }
             Self::QuotaExceeded(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Refused(_) => StatusCode::FORBIDDEN,
+            Self::AuditTrailUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -939,7 +1087,8 @@ impl MemoryError {
             | Self::Filesystem(m)
             | Self::Llm(m)
             | Self::Codec(m)
-            | Self::Refused(m) => m.clone(),
+            | Self::Refused(m)
+            | Self::AuditTrailUnavailable(m) => m.clone(),
             Self::ReflectionDepthExceeded {
                 attempted,
                 cap,
@@ -1034,6 +1183,36 @@ impl std::fmt::Display for OwnText {
 
 impl std::error::Error for OwnText {}
 
+/// #4622 - the typed root a "reflection (or source member) is hidden or
+/// missing" refusal plants on an `anyhow` chain. Its `Display` is
+/// byte-identical to the text the chain carried before (`reflection not
+/// found: <id>`), so every text consumer (CLI, logs, the MCP wire message)
+/// is unchanged. The HTTP skill-promote route reads the TYPE by downcast to
+/// answer 404, instead of matching the words "not found" in the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflectionNotFound {
+    reflection_id: String,
+}
+
+impl ReflectionNotFound {
+    /// Build the verdict keyed only to the requested reflection id, so a
+    /// hidden member and a missing one stay indistinguishable (#3551).
+    #[must_use]
+    pub fn new(reflection_id: impl Into<String>) -> Self {
+        Self {
+            reflection_id: reflection_id.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReflectionNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "reflection not found: {}", self.reflection_id)
+    }
+}
+
+impl std::error::Error for ReflectionNotFound {}
+
 impl From<anyhow::Error> for MemoryError {
     fn from(e: anyhow::Error) -> Self {
         // #3713 — a chain whose root was planted by `refusal` /
@@ -1043,6 +1222,18 @@ impl From<anyhow::Error> for MemoryError {
                 OwnText::Refusal(m) => Self::Refused(m.clone()),
                 OwnText::InvalidInput(m) => Self::ValidationFailed(m.clone()),
             };
+        }
+        // #4622 - a hidden or missing reflection / source member is our own
+        // typed root. It stays a refusal (JSON-RPC `REFUSED`, text unchanged)
+        // so the wire code does not move; the HTTP route reads the type.
+        if let Some(rnf) = e.downcast_ref::<ReflectionNotFound>() {
+            return Self::Refused(rnf.to_string());
+        }
+        // #8832 - a skill-register metadata refusal is our own typed root,
+        // one fixed message per class. It stays a refusal with its text
+        // unchanged; the HTTP register route downcasts the type first.
+        if let Some(r) = e.downcast_ref::<crate::mcp::RegisterMetadataRefusal>() {
+            return Self::Refused(r.message().to_owned());
         }
         // #3713 — the optimistic-concurrency conflict (`memory_update`'s
         // `expected_version`) is our own typed root; keep its text.
@@ -1123,6 +1314,8 @@ impl From<anyhow::Error> for MemoryError {
                 // within budget), matching the SAL twin's BAD_REQUEST and the
                 // depth-ceiling InvalidArgument it sits beside.
                 SE::TraversalBudgetExceeded => Self::ValidationFailed(se.to_string()),
+                // #4400 — retryable and self-clearing: its own 503 variant.
+                SE::AuditTrailUnavailable { .. } => Self::AuditTrailUnavailable(se.to_string()),
             };
         }
         Self::DatabaseError(e.to_string())

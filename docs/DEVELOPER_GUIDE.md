@@ -6,9 +6,9 @@
 
 1. **MCP tool server** -- stdio JSON-RPC server exposing 104 advertised entries at `--profile full` (103 callable memory tools + the always-on `memory_capabilities` bootstrap) + 2 MCP prompts for any MCP-compatible AI client (Claude AI, OpenAI ChatGPT, xAI Grok, META Llama, and others)
 2. **CLI tool** -- direct SQLite operations for store, recall, search, list, etc. (completely AI-agnostic)
-3. **HTTP daemon** -- an Axum web server exposing the same operations as a REST API with 103 route registrations / 89 unique URL paths (completely AI-agnostic)
+3. **HTTP daemon** -- an Axum web server exposing the same operations as a REST API with 105 route registrations / 91 unique URL paths (completely AI-agnostic)
 
-**Key architectural features:** Zero token cost (no context loaded until recall), TOON compact default response format (79% smaller than JSON), MCP prompts capability (`recall-first` behavioral rules + `memory-workflow` reference card), 4 feature tiers with optional local LLMs via Ollama, true dedup on title+namespace, 6-factor recall scoring with score field in responses.
+**Key architectural features:** No memory content in context until recall (the MCP tool schemas still cost a fixed per-request `tools/list` budget), TOON compact default response format (79% smaller than JSON), MCP prompts capability (`recall-first` behavioral rules + `memory-workflow` reference card), 4 feature tiers with optional local LLMs via Ollama, true dedup on title+namespace, 6-factor recall scoring with score field in responses.
 
 All three interfaces share the same storage layer (`src/storage/`, exposed as the `db` alias) and validation layer (`validate.rs`). The daemon adds automatic garbage collection (every 30 minutes) and graceful shutdown with WAL checkpointing.
 
@@ -17,7 +17,7 @@ main.rs            -- Thin CLI shim (W6 refactor); top-level Command enum now li
 daemon_runtime.rs  -- HTTP daemon `serve` bootstrap, MCP `mcp` dispatch, top-level clap Command enum
 models/            -- Data structures: Memory (30 fields at v1.0.0), MemoryLink (9 relations at v0.8.0), MemoryKind (Batman Form-6 + Goal/Plan/Step), LifecycleState (v0.8.0 Pillar-2 state machine), Citation/SourceSpan (Form-4), query types, constants
 handlers/          -- HTTP request handlers split per domain (http.rs, federation_receive.rs, hook_subscribers.rs, transport.rs, plus per-surface modules: recall.rs, memories.rs, admin.rs, kg.rs, …); Axum extractors + JSON responses; error sanitization. Route-path SSOT in handlers/routes.rs (#1558 batch 4 — one const per production route path; lib.rs registers them, the postgres gate / federation receiver / doctor match on them)
-storage/           -- sqlite SQL primitives; CRUD, FTS5, recall scoring, GC, migration (CURRENT_SCHEMA_VERSION = 100)
+storage/           -- sqlite SQL primitives; CRUD, FTS5, recall scoring, GC, migration (CURRENT_SCHEMA_VERSION = 102)
 store/             -- SAL `MemoryStore` trait + adapter implementations (sqlite + postgres + AGE feature gates); new DB operations land here FIRST (post-#961)
 mcp/               -- MCP server over stdio JSON-RPC; tool registry (registry.rs incl. the tool_names const module), per-tool handlers under tools/, JSON-RPC wire-constant SSOT (mcp/jsonrpc.rs, #1558 batch 3 — version tag, reserved error codes, method names), tool-call param-name SSOT (mcp/param_names.rs), notification handling
 identity/          -- NHI identity: keypair storage (keypair.rs — DAEMON_KEYPAIR_LABEL), reserved-principal sentinel SSOT (sentinels.rs, #1558 batch 2 — DAEMON_PRINCIPAL, ANONYMOUS_INVALID, …; validate::RESERVED_AGENT_IDS is built from these), attestation (attest.rs), signing/verification (sign.rs/verify.rs), replay protection (replay.rs)
@@ -73,7 +73,7 @@ When running at the `semantic` tier or higher, ai-memory loads a HuggingFace emb
 - `ListArgs` includes `--offset` flag for pagination
 - `auto_namespace()` -- detects namespace from git remote URL or directory name
 - `human_age()` -- formats ISO timestamps as "2h ago", "3d ago" for CLI output
-- `serve()` -- starts the Axum server with all routes (**103 production `.route(...)` registrations / 89 unique URL paths** — includes `POST /memories/{id}/promote`, the 4 archive endpoints, namespace-standard endpoints, webhook subscription endpoints, KG endpoints, approval-SSE, quota status, link-verify, capture_turn, share, skills, the 14 #1111 MCP-parity paths, federation sync, the v0.9.0 #1859 lineage read endpoint), spawns GC task, handles graceful shutdown via SIGINT with WAL checkpoint
+- `serve()` -- starts the Axum server with all routes (**105 production `.route(...)` registrations / 91 unique URL paths** — includes `POST /memories/{id}/promote`, the 4 archive endpoints, namespace-standard endpoints, webhook subscription endpoints, KG endpoints, approval-SSE, quota status, link-verify, capture_turn, share, skills, the 14 #1111 MCP-parity paths, federation sync, the v0.9.0 #1859 lineage read endpoint), spawns GC task, handles graceful shutdown via SIGINT with WAL checkpoint
 - `cmd_*()` functions -- one per CLI command, each opens the DB directly
 
 ### `src/models/`
@@ -85,7 +85,7 @@ When running at the `semantic` tier or higher, ai-memory loads a HuggingFace emb
 - Response types: `Stats`, `TierCount`, `NamespaceCount`
 - `TtlConfig` struct -- per-tier TTL overrides loaded from `config.toml` (`short_ttl_secs`, `mid_ttl_secs`, `long_ttl_secs`, `short_extend_secs`, `mid_extend_secs`)
 - `ResolvedTtl` struct -- resolved TTL values after merging config defaults with per-tier overrides
-- Constants: `MAX_CONTENT_SIZE` (65536), `PROMOTION_THRESHOLD` (5), `SHORT_TTL_EXTEND_SECS` (3600), `MID_TTL_EXTEND_SECS` (86400)
+- Constants: `MAX_CONTENT_SIZE` (65536), `PROMOTION_THRESHOLD` (5; historical, no production reader since Boids item 1), `SHORT_TTL_EXTEND_SECS` (3600), `MID_TTL_EXTEND_SECS` (86400)
 
 ### `src/mcp/`
 
@@ -168,7 +168,7 @@ Structured error types for the HTTP API:
 
 ### `src/handlers/`
 
-All HTTP handlers for the **103 production `.route(...)` registrations / 89 unique URL paths** (canonical count from CLAUDE.md §Architecture; counted via `codegraph_search kind=route limit=103`). The pre-Wave-1 monolithic `src/handlers.rs` (~17.8k LOC) is GONE — split into `src/handlers/{mod,http,transport,federation_receive,hook_subscribers}.rs`. State is the `Db = Arc<Mutex<(Connection, PathBuf, ResolvedTtl, bool)>>` extractor defined in `src/handlers/transport.rs`. Each handler acquires the lock, validates input via `crate::validate::RequestValidator` (#966 Wave-2 Tier-C1), performs DB operations through the SAL `MemoryStore` trait (`src/store/`), and returns JSON.
+All HTTP handlers for the **105 production `.route(...)` registrations / 91 unique URL paths** (canonical count from docs/reference/ARCHITECTURE_REFERENCE.md §Architecture; counted via `codegraph_search kind=route limit=105`). The pre-Wave-1 monolithic `src/handlers.rs` (~17.8k LOC) is GONE — split into `src/handlers/{mod,http,transport,federation_receive,hook_subscribers}.rs`. State is the `Db = Arc<Mutex<(Connection, PathBuf, ResolvedTtl, bool)>>` extractor defined in `src/handlers/transport.rs`. Each handler acquires the lock, validates input via `crate::validate::RequestValidator` (#966 Wave-2 Tier-C1), performs DB operations through the SAL `MemoryStore` trait (`src/store/`), and returns JSON.
 
 Key handlers:
 - `create_memory` / `bulk_create` -- memory creation with deduplication (bulk limited to 1,000 items)
@@ -191,13 +191,13 @@ The sqlite storage layer. The pre-#961 monolithic `src/db.rs` is GONE — split 
 | `open()` | Opens DB, sets WAL mode, creates schema, runs migrations |
 | `insert()` | Upsert on `(title, namespace)` -- never downgrades tier, keeps max priority |
 | `get()` | Fetch by ID |
-| `touch()` | Bump access count, extend TTL, auto-promote mid->long at 5 accesses, reinforce priority every 10 accesses. **Uses BEGIN IMMEDIATE/COMMIT transaction** for atomicity. |
+| `touch()` | Bump access count and `last_accessed_at`, extend the TTL floor. Never changes tier or priority (v1.0.0 Boids item 1). **Uses BEGIN IMMEDIATE/COMMIT transaction** for atomicity. |
 | `update()` | Partial update of any fields |
 | `delete()` | Delete by ID (links cascade) |
 | `forget()` | Bulk delete by namespace + FTS pattern + tier |
 | `list()` | List with filters: namespace, tier, priority, date range, tags, offset |
 | `search()` | FTS5 AND search with 6-factor composite scoring |
-| `recall()` | FTS5 OR search — PURE read; access ladders (touch/auto-promote/TTL extension) folded from the `recall_observations` ledger out of band |
+| `recall()` | FTS5 OR search — PURE read; access bookkeeping (access count / TTL floor extension) folded from the `recall_observations` ledger out of band |
 | `find_contradictions()` | Find memories in same namespace with similar titles |
 | `consolidate()` | Merge multiple memories, delete originals, aggregate tags and max priority. **Uses BEGIN IMMEDIATE/COMMIT transaction** for atomicity. |
 | `sanitize_fts_query()` | Strips special characters and quotes tokens to prevent FTS injection |
@@ -238,7 +238,7 @@ Embedding pipeline for `semantic+` tiers. Loads HuggingFace sentence-transformer
 
 ### `src/llm.rs`
 
-Provider-agnostic LLM client (#1067) for query expansion, auto-tagging, and contradiction detection. Two wire shapes — Ollama-native (`/api/chat` + `/api/embed`, no auth) and OpenAI-compatible (`/v1/chat/completions` + `/v1/embeddings`, Bearer auth). Backend selected by `AI_MEMORY_LLM_BACKEND` env var with 14 vendor aliases (xai, openai, anthropic, gemini, kimi, qwen, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, plus the generic `openai-compatible` escape hatch). The struct name `OllamaClient` is preserved post-#1066 for call-site backward compat (rename to `LlmClient` is non-breaking and tracked separately). Vendor identifiers in this module are legitimate per the substrate-canonical-discipline carve-out enforced by `scripts/check-vendor-literals.sh` (#1200). Supplies the production implementation of the `AutonomyLlm` trait (see `src/autonomy.rs`). Prompts are kept short and structured to minimize token cost; failures are non-fatal — the curator and autonomy passes log and continue.
+Provider-agnostic LLM client (#1067) for query expansion, auto-tagging, and contradiction detection. Two wire shapes — Ollama-native (`/api/chat` + `/api/embed`, no auth) and OpenAI-compatible (`/v1/chat/completions` + `/v1/embeddings`, Bearer auth). Backend selected by `AI_MEMORY_LLM_BACKEND` env var with 12 vendor aliases (xai, openai, anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm, plus the generic `openai-compatible` escape hatch). The struct name `OllamaClient` is preserved post-#1066 for call-site backward compat (rename to `LlmClient` is non-breaking and tracked separately). Vendor identifiers in this module are legitimate per the substrate-canonical-discipline carve-out enforced by `scripts/check-vendor-literals.sh` (#1200). Supplies the production implementation of the `AutonomyLlm` trait (see `src/autonomy.rs`). Prompts are kept short and structured to minimize token cost; failures are non-fatal — the curator and autonomy passes log and continue.
 
 ### `src/mine.rs`
 
@@ -273,7 +273,7 @@ W-of-N quorum-write layer for the peer-mesh sync (v0.7 track C). Scaffolds the c
 
 ### `src/federation/`
 
-Federation autonomy (split from the former `src/federation.rs` into `mod.rs` + `quorum.rs`, `peer.rs`, `peer_attestation.rs`, `receive.rs`, `sync.rs`, `signing.rs`, `push_dlq.rs`, `reflection_bookkeeping.rs`, `identity/`) — wires the quorum primitives from `replication` into the HTTP write path (v0.7 track C, PR 2 of N). When `ai-memory serve` is started with `--quorum-writes N --quorum-peers <urls>`, every successful HTTP write fans out a 1-memory `/api/v1/sync/push` POST to each peer; the write returns OK only once `W-1` peer acks land within `--quorum-timeout-ms`. Fewer acks → `503 quorum_not_met`. Public API: `FederationConfig`, `broadcast_store_quorum()`.
+Federation autonomy (split from the former `src/federation.rs` into `mod.rs` + `quorum.rs`, `peer.rs`, `peer_attestation.rs`, `receive.rs`, `sync.rs`, `signing.rs`, `push_dlq.rs`, `reflection_bookkeeping.rs`, `identity/`) — wires the quorum primitives from `replication` into the HTTP write path (v0.7 track C, PR 2 of N). When `ai-memory serve` is started with `--quorum-writes N --quorum-peers <urls>`, every successful HTTP write fans out a 1-memory `/api/v1/sync/push` POST to each peer; the write returns OK only once `W-1` peer acks land within `--quorum-timeout-ms`. Fewer acks after the local commit → `202 Accepted` with `quorum_met:false`, `acks`, `needed`, `reason` and `durability:"local"` (locally committed, under-replicated). Public API: `FederationConfig`, `broadcast_store_quorum()`.
 
 ### `src/subscriptions.rs`
 
@@ -391,7 +391,7 @@ Added in schema migration v3 -> v4 (shown in its original 16-column shape). Stor
 
 ### `schema_version` table
 
-Tracks migration state. Current version: **94** (`CURRENT_SCHEMA_VERSION` in `src/storage/migrations.rs`).
+Tracks migration state. Current version: **102** (`CURRENT_SCHEMA_VERSION` in `src/storage/migrations.rs`).
 
 ## Recall Scoring Formula
 
@@ -563,7 +563,7 @@ Base URL: `https://127.0.0.1:9077/api/v1`
 
 All responses are JSON. Error responses include `{"error": "message"}`. Database errors are sanitized -- clients receive `"Internal server error"` instead of raw SQLite error details.
 
-The HTTP API exposes **103 production `.route(...)` registrations / 89 unique URL paths** (canonical count via codegraph `codegraph_search kind=route limit=103` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`; v0.6.3.1 baseline of 50 and v0.6.3 baseline of 42 are frozen on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
+The HTTP API exposes **105 production `.route(...)` registrations / 91 unique URL paths** (canonical count via codegraph `codegraph_search kind=route limit=105` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`; v0.6.3.1 baseline of 50 and v0.6.3 baseline of 42 are frozen on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
 
 ### Health Check
 
@@ -856,7 +856,7 @@ Global flags:
 
 ### `serve`
 
-Start the HTTP daemon (103 route registrations / 89 unique URL paths).
+Start the HTTP daemon (105 route registrations / 91 unique URL paths).
 
 ```bash
 ai-memory serve --host 127.0.0.1 --port 9077
@@ -864,7 +864,7 @@ ai-memory serve --host 127.0.0.1 --port 9077
 
 ### `mcp`
 
-Run as an MCP tool server over stdio. This is the primary integration path for any MCP-compatible AI client. The `--profile full` surface advertises 103 entries (102 callable memory tools + the always-on `memory_capabilities` bootstrap); the default `--profile core` ships 7 + the bootstrap (8 advertised).
+Run as an MCP tool server over stdio. This is the primary integration path for any MCP-compatible AI client. The `--profile full` surface advertises 104 entries (103 callable memory tools + the always-on `memory_capabilities` bootstrap); the default `--profile core` ships 7 + the bootstrap (8 advertised).
 
 ```bash
 ai-memory mcp
@@ -1074,6 +1074,31 @@ ai-memory completions fish
 6. **Add the CLI command** -- new variant in the `Command` enum in `src/daemon_runtime.rs`, an `Args` struct (typically under `src/cli/commands/`), a dispatch arm, and bump `EXPECTED_CLI_SUBCOMMANDS_*`
 7. **Add the MCP tool** (post-v0.7.0 #987 D1.x): define `<ToolName>Request` (schemars `JsonSchema` derive; NO `deny_unknown_fields` per the #1052 wire-truthfulness pin) + `<ToolName>Tool` (zero-sized) with `impl McpTool` in `src/mcp/tools/<name>.rs`; register ONE `RegisteredTool::of::<…>()` line in `registered_tools()` in `src/mcp/registry.rs`; add a `tool_names::*` const + `ALL` slice entry (census/pin tests track the count automatically against `Profile::full().expected_tool_count()`); add the handler + dispatch arm in `src/mcp/mod.rs::handle_request()`; add a `d1_6_987_tests` parity-test mod. The pre-D1.6 step "add JSON definition in `tool_definitions()`" is gone — `tool_definitions()` is now a four-line iteration.
 8. **Add tests** under `tests/` (integration) and in the module's unit-test suite
+
+### Adding a schema migration (SQLite)
+
+SQLite migrations live in `migrations/sqlite/NNNN_*.sql` and run from
+`migrate()` in `src/storage/migrations.rs` inside one exclusive write
+transaction (`WriteTxn::begin_exclusive`), so one migration file either
+applies whole or not at all.
+
+**Guard triggers.** Some triggers on `memories` are guards: their body
+calls `RAISE(...)` (today `agent_pubkey_history_projection_guard_insert` and
+`agent_pubkey_history_projection_guard_update`, installed by
+`0086_v102_fts_projection_guard.sql`). SQLite re-checks every trigger body
+on `ALTER TABLE ... DROP COLUMN` and `RENAME COLUMN`, and moves or drops
+triggers silently on `RENAME TO` and `DROP TABLE`. The rule:
+
+- A migration that drops, renames or rebuilds a column or a table that a
+  guard trigger names MUST `DROP TRIGGER` that guard before the change and
+  `CREATE TRIGGER` it again after the change, in the same migration file.
+- Do not remove or widen a guard's `UPDATE OF` column list to get past the
+  drop error: the explicit list is the reviewed write-cost design.
+- The guarded names are not a hand-kept list. The structural test
+  `tests/migration_guard_trigger_rebuild_8341.rs` derives them from the
+  trigger definitions in `sqlite_master` and fails on any migration after
+  0086 that breaks this rule. A fixture that rewinds a store to an older
+  shape follows the same rule (see `tests/migrate_v064_to_v070_lossless.rs`).
 
 ## Testing
 

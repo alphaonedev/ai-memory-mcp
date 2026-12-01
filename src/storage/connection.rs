@@ -117,14 +117,6 @@ pub const SQL_BEGIN_IMMEDIATE: &str = "BEGIN IMMEDIATE";
 pub const SQL_COMMIT: &str = "COMMIT";
 pub const SQL_ROLLBACK: &str = "ROLLBACK";
 
-/// v1.0.0 #3163 — the plain (DEFERRED) BEGIN, used by the CLI `mine` import's
-/// chunked transaction. Hoisted out of `cli/io.rs` as an inline literal so
-/// every transaction verb in the substrate is spelled once, here
-/// (pm-v3.1 no-hardcoded-literals). DEFERRED is correct there because the
-/// importer owns its own process-private connection and takes no lock until
-/// its first write.
-pub const SQL_BEGIN_DEFERRED: &str = "BEGIN";
-
 /// v1.0.0 #3163 — the migration ladder's exclusive-lock BEGIN, hoisted out
 /// of `migrations.rs` as an inline literal so every transaction verb in the
 /// substrate is spelled once, here (pm-v3.1 no-hardcoded-literals).
@@ -186,6 +178,31 @@ pub struct WriteTxn<'c> {
     /// `true` once the transaction has been terminated (committed or
     /// rolled back), which makes [`Drop`] a no-op.
     finished: bool,
+    /// #4116 — this transaction's frame (see `storage::escalation_deferral`).
+    frame_id: u64,
+}
+
+/// Own the BEGIN until frame registration can transfer it to `WriteTxn`.
+/// Like the existing transaction drop guard, this covers panic unwinds
+/// without catching them (OWNERSHIP-24/25).
+struct OpeningTxnRollback<'c>(Option<&'c Connection>);
+
+impl Drop for OpeningTxnRollback<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0
+            && !conn.is_autocommit()
+            && let Err(error) = conn.execute_batch(SQL_ROLLBACK)
+        {
+            // Registration can panic inside a subscriber. Do not invoke
+            // that subscriber again while unwinding (OWNERSHIP-25).
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "ERROR #6541: ROLLBACK after WriteTxn frame registration failed: {error}\n"
+                ),
+            );
+        }
+    }
 }
 
 impl<'c> WriteTxn<'c> {
@@ -200,25 +217,7 @@ impl<'c> WriteTxn<'c> {
     /// is left to roll back.
     pub fn begin(conn: &'c Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(SQL_BEGIN_IMMEDIATE)?;
-        Ok(Self {
-            conn,
-            finished: false,
-        })
-    }
-
-    /// Open a DEFERRED transaction on `conn` — the chunked-import boundary,
-    /// which takes no write lock until its first write.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the `rusqlite` error from `BEGIN`. As with
-    /// [`WriteTxn::begin`], no guard is constructed on failure.
-    pub fn begin_deferred(conn: &'c Connection) -> rusqlite::Result<Self> {
-        conn.execute_batch(SQL_BEGIN_DEFERRED)?;
-        Ok(Self {
-            conn,
-            finished: false,
-        })
+        Ok(Self::opened(conn))
     }
 
     /// Open an EXCLUSIVE write transaction on `conn` — the schema-migration
@@ -230,10 +229,7 @@ impl<'c> WriteTxn<'c> {
     /// [`WriteTxn::begin`], no guard is constructed on failure.
     pub fn begin_exclusive(conn: &'c Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(SQL_BEGIN_EXCLUSIVE)?;
-        Ok(Self {
-            conn,
-            finished: false,
-        })
+        Ok(Self::opened(conn))
     }
 
     /// Commit the transaction, consuming the guard.
@@ -248,7 +244,37 @@ impl<'c> WriteTxn<'c> {
         // Only a SUCCESSFUL commit disarms the guard. On the error path we
         // fall through with `finished == false` so `Drop` rolls back.
         self.finished = true;
+        let _settled = super::escalation_deferral::settle_frame(self.conn, self.frame_id, true);
         Ok(())
+    }
+
+    /// #7241 - commit, then record the off-table audit anchors that the
+    /// signed-event appends of this transaction produced. A failed COMMIT
+    /// returns its error with the guard still armed (the drop rolls back) and
+    /// drops the anchors unrecorded, so a rolled-back append never anchors.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the `rusqlite` error from `COMMIT`, as [`WriteTxn::commit`].
+    pub fn commit_and_emit(
+        self,
+        anchor: crate::governance::audit::PendingAuditAnchor,
+    ) -> rusqlite::Result<()> {
+        self.commit()?;
+        anchor.emit_after_commit();
+        Ok(())
+    }
+
+    /// Register a freshly-opened transaction's #4116 escalation frame.
+    fn opened(conn: &'c Connection) -> Self {
+        let mut opening = OpeningTxnRollback(Some(conn));
+        let frame_id = super::escalation_deferral::open_frame(conn);
+        opening.0 = None;
+        Self {
+            conn,
+            finished: false,
+            frame_id,
+        }
     }
 
     /// Roll the transaction back explicitly, consuming the guard.
@@ -257,15 +283,28 @@ impl<'c> WriteTxn<'c> {
     /// to write `let _ = conn.execute_batch(SQL_ROLLBACK);` keep saying
     /// what they mean instead of relying on an invisible drop.
     pub fn rollback(mut self) {
-        self.finish();
+        let _settled = self.finish();
+    }
+
+    /// #4116 (vote D, item 2) — roll back a FUNNEL-OWNED transaction whose
+    /// body failed with `err`, settle its deferred escalations FIRST, and
+    /// return `err` rewritten to their REAL outcome: the queued text naming
+    /// `pending_id=<id>` (the row exists) or `escalation NOT queued: <err>`.
+    /// A funnel that owns its `WriteTxn` ends it with this, so its caller is
+    /// never handed a pending id that was not written.
+    #[must_use]
+    pub fn rollback_resolving(mut self, mut err: anyhow::Error) -> anyhow::Error {
+        let outcomes = self.finish();
+        super::escalation_deferral::resolve_refusal(&mut err, &outcomes);
+        err
     }
 
     /// Terminate the transaction with a ROLLBACK unless it is already
     /// terminated. Infallible by construction — see the type-level
     /// "Panics in `Drop`" note.
-    fn finish(&mut self) {
+    fn finish(&mut self) -> Vec<super::escalation_deferral::SettledEscalation> {
         if self.finished {
-            return;
+            return Vec::new();
         }
         self.finished = true;
         // A connection already back in autocommit has nothing open: the
@@ -273,9 +312,12 @@ impl<'c> WriteTxn<'c> {
         // a fatal statement error. Issuing ROLLBACK there would only log a
         // spurious "cannot rollback - no transaction is active".
         if self.conn.is_autocommit() {
-            return;
+            return super::escalation_deferral::settle_frame(self.conn, self.frame_id, false);
         }
-        if let Err(e) = self.conn.execute_batch(SQL_ROLLBACK) {
+        let rolled_back = self.conn.execute_batch(SQL_ROLLBACK);
+        // #4116 — queue deferred escalations (refused unless the lock is released).
+        let outcomes = super::escalation_deferral::settle_frame(self.conn, self.frame_id, false);
+        if let Err(e) = rolled_back {
             tracing::error!(
                 target: TXN_GUARD_TRACE_TARGET,
                 error = %e,
@@ -285,13 +327,159 @@ impl<'c> WriteTxn<'c> {
                  the request closed rather than write into it"
             );
         }
+        outcomes
     }
 }
 
 impl Drop for WriteTxn<'_> {
     fn drop(&mut self) {
-        self.finish();
+        let _settled = self.finish();
     }
+}
+
+/// #8662 / #8707 - `busy_timeout` (ms) for [`NoWaitWriteTxn::try_begin`]:
+/// never wait for the write lock.
+const NOWAIT_BUSY_TIMEOUT_MS: i64 = 0;
+/// SQLite pragma [`NoWaitWriteTxn::try_begin`] saves, zeroes and restores.
+const PRAGMA_BUSY_TIMEOUT: &str = "busy_timeout";
+
+/// #8707 - restores a connection's `busy_timeout` when dropped, including on
+/// a panic unwind between the zeroing and the restore.
+struct RestoreBusyTimeout<'c> {
+    conn: &'c Connection,
+    prior: i64,
+}
+
+impl Drop for RestoreBusyTimeout<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self
+            .conn
+            .pragma_update(None, PRAGMA_BUSY_TIMEOUT, self.prior)
+        {
+            // Degrades only contention handling on this connection (it now
+            // fails fast instead of retrying); never panics (OWNERSHIP-25).
+            tracing::error!(%error, prior = self.prior, "#8707: busy_timeout not restored after a no-wait BEGIN");
+        }
+    }
+}
+
+/// #8662 / #8707 - the RAII guard for a NO-WAIT `BEGIN IMMEDIATE`: the
+/// write-lock liveness probe of `storage::escalation_deferral`.
+///
+/// [`NoWaitWriteTxn::try_begin`] issues `BEGIN IMMEDIATE` with `busy_timeout`
+/// set to 0 and restores the prior `busy_timeout` before it returns, on every
+/// path. `Ok(None)` means another connection holds the write lock.
+///
+/// The guard keeps the [`WriteTxn`] contract except for the frame: it does
+/// NOT register a #4116 escalation frame, because its only work is the one
+/// pending-row INSERT the probe exists for, and nothing may be deferred into
+/// it. [`NoWaitWriteTxn::commit`] is the only way to keep that work; every
+/// other exit (an early `?`, a failed COMMIT, a panic unwind) rolls back in
+/// [`Drop`], which never panics.
+#[must_use = "dropping the guard rolls the transaction back immediately"]
+pub struct NoWaitWriteTxn<'c> {
+    conn: &'c Connection,
+    finished: bool,
+}
+
+impl<'c> NoWaitWriteTxn<'c> {
+    /// Try to open an immediate write transaction on `conn` without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a `busy_timeout` read or write failure, and any `BEGIN`
+    /// failure other than `SQLITE_BUSY` / `SQLITE_LOCKED` (for example a
+    /// nested BEGIN). No guard is constructed on failure, and the prior
+    /// `busy_timeout` is restored on every path once it was changed.
+    pub fn try_begin(conn: &'c Connection) -> rusqlite::Result<Option<Self>> {
+        let prior: i64 = conn.pragma_query_value(None, PRAGMA_BUSY_TIMEOUT, |r| r.get(0))?;
+        conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, NOWAIT_BUSY_TIMEOUT_MS)?;
+        let restore = RestoreBusyTimeout { conn, prior };
+        let begun = conn.execute_batch(SQL_BEGIN_IMMEDIATE);
+        // Restore before the guard exists, so the caller's work inside the
+        // transaction already runs with the connection's own busy_timeout.
+        drop(restore);
+        match begun {
+            Ok(()) => Ok(Some(Self {
+                conn,
+                finished: false,
+            })),
+            Err(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Commit the transaction, consuming the guard.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the `rusqlite` error from `COMMIT`. The guard stays ARMED
+    /// on failure, so its drop rolls the transaction back.
+    pub fn commit(mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(SQL_COMMIT)?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for NoWaitWriteTxn<'_> {
+    fn drop(&mut self) {
+        if self.finished || self.conn.is_autocommit() {
+            return;
+        }
+        if let Err(error) = self.conn.execute_batch(SQL_ROLLBACK) {
+            // Never panic in a destructor (OWNERSHIP-25); the connection is
+            // left for the next `ensure_autocommit` sweep, which fails closed.
+            tracing::error!(%error, "#8707: ROLLBACK of a no-wait write transaction failed");
+        }
+    }
+}
+
+/// v1.0.0 #3152 — run `unit` as ONE write transaction on `conn`.
+///
+/// Opens a [`WriteTxn`] when `conn` is in autocommit, commits it when
+/// `unit` returns `Ok`, and rolls it back on `Err` (or an unwind). When the
+/// caller already holds a transaction, `unit` JOINS it instead of nesting —
+/// a nested `BEGIN` fails with "cannot start a transaction within a
+/// transaction" — and the caller's own commit/rollback decides the outcome,
+/// so an `Err` is propagated untouched for that rollback to act on.
+///
+/// This is how a logical write that spans several statements (a content
+/// patch plus a lifecycle transition, #3152) lands all-or-nothing: no
+/// intermediate COMMIT exists, so a crash or a refusal between the
+/// statements leaves the row exactly as it was.
+///
+/// # Errors
+///
+/// Propagates `BEGIN IMMEDIATE` / `COMMIT` failures and `unit`'s own error.
+pub fn in_write_txn<T>(conn: &Connection, unit: impl FnOnce() -> Result<T>) -> Result<T> {
+    let owned = if conn.is_autocommit() {
+        Some(WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
+    // An `Err` rolls the owned transaction back; #4116: an OWNED transaction
+    // settles its deferred escalations first and reports the real outcome.
+    let out = match unit() {
+        Ok(out) => out,
+        Err(e) => {
+            return Err(match owned {
+                Some(txn) => txn.rollback_resolving(e),
+                None => e,
+            });
+        }
+    };
+    if let Some(txn) = owned {
+        txn.commit()?;
+    }
+    Ok(out)
 }
 
 /// Tracing target for the #3163 transaction-integrity guards.
@@ -931,12 +1119,18 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
 /// v1.0.0 #2445 — open an EXISTING database WITHOUT applying the bootstrap
 /// schema, the migration ladder, the CHECK triggers, or the downgrade guard.
 ///
-/// This is the EGRESS funnel. When [`open`] refuses a schema-ahead database,
-/// `ai-memory backup` falls back to this so an operator can still snapshot
-/// their durable text with the binary they have on hand — the North Star reads
-/// the memory TEXT as the source of truth and the schema shape as a derived
-/// property of it, so a guard whose observable effect is "you may not take a
-/// backup" would invert the very directive it serves.
+/// This is the EGRESS / diagnostic funnel, and it GUARANTEES NO MIGRATION:
+/// opening through it never changes the schema stamp, never writes a
+/// pre-migration snapshot, and never appends lineage-watermark or
+/// rollback-evidence state. `ai-memory backup` (and so the scheduled backup
+/// timer, #4207) ALWAYS opens its source through it, so a newer binary on disk
+/// cannot upgrade a live primary under a still-running older daemon, and a
+/// schema-ahead or zeroed-stamp database (which [`open`] refuses) can still be
+/// snapshotted: the North Star reads the memory TEXT as the source of truth
+/// and the schema shape as a derived property of it. The other callers are
+/// the diagnostic and repair verbs that must work on a database [`open`]
+/// refuses: `doctor` schema-version repair, the `keys` registry prune, and the
+/// background FTS integrity checker.
 ///
 /// It is NOT a read-only connection: `VACUUM INTO` is refused under
 /// `PRAGMA query_only = ON` (verified), so [`open_read_only`] cannot serve the
@@ -951,7 +1145,30 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
-    Ok(conn)
+    Ok(test_trace_on_open(conn))
+}
+
+// Test seam (#5243): lets a race test trace a connection that a function under
+// test opens for itself (`mine`, `doctor --repair-schema-version`), where the
+// test has no handle to arm it. A no-op unless a test armed it on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OPEN_TRACE_5084: std::cell::Cell<Option<fn(&str)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn test_trace_on_open(mut conn: Connection) -> Connection {
+    if let Some(cb) = OPEN_TRACE_5084.with(std::cell::Cell::get) {
+        conn.trace(Some(cb));
+    }
+    conn
+}
+
+#[cfg(not(test))]
+#[inline]
+fn test_trace_on_open(conn: Connection) -> Connection {
+    conn
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -996,9 +1213,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     // mark); `AI_MEMORY_ALLOW_LINEAGE_REGRESSION` is the explicit-intent
     // override. It reads `sqlite_master`/`COUNT(*)` and writes only the derived
     // watermark side table, so it can neither lose nor corrupt durable data.
-    // `open_unmigrated` (backup egress) and `open_read_only` are exempt for the
-    // same reason they skip `migrate`: a backup must always be takeable, and a
-    // reader cannot issue the DDL/DML this records.
+    // `open_unmigrated` (backup egress, always) and `open_read_only` are exempt
+    // for the same reason they skip `migrate`: a backup must always be
+    // takeable and must never migrate, and a reader cannot issue the DDL/DML
+    // this records.
     crate::storage::schema_integrity::enforce_lineage_watermarks(&conn)
         .context("agent_lineage schema-masked data-loss gate (#3172)")?;
     apply_check_constraint_triggers(&conn)
@@ -1017,7 +1235,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     // check withholds (Unknown) and this is a silent no-op.
     crate::governance::audit::enforce_rollback_check_at_open(&conn)
         .context("open-time rollback-evidence check")?;
-    Ok(conn)
+    Ok(test_trace_on_open(conn))
 }
 
 /// #1580 — open a **read-only** connection to an already-initialized
@@ -1107,7 +1325,7 @@ pub fn open_existing_read_only(path: &Path) -> Result<Connection> {
     // silent migrate (`db::open`). After the read-only funnel, the first
     // query against a missing column failed as raw rusqlite. Probe the
     // stamp and refuse with a typed error naming both versions + the
-    // repair (`ai-memory migrate --in-place` / start the daemon).
+    // repair (the clause of `schema_behind_repair_clause`).
     let stamp = probe_schema_stamp(&conn)?;
     let observed = stamp.version();
     let supported = super::migrations::current_schema_version();
@@ -1220,12 +1438,17 @@ fn apply_check_constraint_triggers(conn: &Connection) -> Result<()> {
 /// `AI_MEMORY_ENCRYPT_AT_REST` is app-level ChaCha and is allowed here.
 #[cfg(feature = "sqlcipher")]
 pub(crate) fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
-    let passphrase = db_passphrase()
-        .or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok())
-        .ok_or_else(|| {
-            // #962 typed envelope — fatal boot refusal.
-            anyhow::Error::new(super::error::StorageError::SqlcipherMissingPassphrase)
-        })?;
+    // #6590 / #6581 (CodeQL rust/cleartext-logging) — the passphrase is
+    // bound by `let … else`, never carried inside a `Result` that `?`
+    // propagates: a `?` on a passphrase-bearing `Result` makes this
+    // function's return value (and every error message a caller derives
+    // from it) data-dependent on the secret.
+    let Some(passphrase) = db_passphrase().or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok()) else {
+        // #962 typed envelope — fatal boot refusal.
+        return Err(anyhow::Error::new(
+            super::error::StorageError::SqlcipherMissingPassphrase,
+        ));
+    };
     // PRAGMA key must be the FIRST operation on a new connection. The
     // passphrase is quoted with SQL string-literal quoting rules.
     let escaped = passphrase.replace('\'', "''");
@@ -1342,7 +1565,9 @@ mod tests {
             "refusal must name the slug: {msg}"
         );
         assert!(
-            msg.contains(crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR),
+            msg.contains(&crate::storage::schema_guard::schema_behind_repair_clause(
+                crate::storage::schema_guard::BACKEND_SQLITE
+            )),
             "refusal must name the repair: {msg}"
         );
         let still: i64 = Connection::open(&path)
@@ -1849,6 +2074,108 @@ mod tests {
         assert_eq!(row_count(&conn), 1, "the post-failure write must persist");
     }
 
+    /// `busy_timeout` (ms) the #8707 `NoWaitWriteTxn` tests give a connection,
+    /// so a restore is distinguishable from the zero the probe sets.
+    const NOWAIT_TEST_BUSY_TIMEOUT_MS: i64 = 5_000;
+    /// A no-wait BEGIN that found the lock held must return well inside
+    /// the connection's own `busy_timeout` (it must not have waited).
+    const NOWAIT_TEST_RETURN_CEILING: std::time::Duration = std::time::Duration::from_secs(2);
+    /// SQLite's text for a BEGIN issued inside an open transaction.
+    const MSG_NESTED_BEGIN: &str = "cannot start a transaction within a transaction";
+
+    /// A file database (two connections can contend for its write lock) with
+    /// the `txn_test_conn` table and a known `busy_timeout`.
+    fn nowait_test_conn(path: &Path) -> Connection {
+        let conn = Connection::open(path).expect("open file database");
+        conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, NOWAIT_TEST_BUSY_TIMEOUT_MS)
+            .expect("set busy_timeout");
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
+            .expect("create t");
+        conn
+    }
+
+    fn busy_timeout_ms(conn: &Connection) -> i64 {
+        conn.pragma_query_value(None, PRAGMA_BUSY_TIMEOUT, |r| r.get(0))
+            .expect("read busy_timeout")
+    }
+
+    #[test]
+    fn nowait_write_txn_commit_persists_and_restores_busy_timeout_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let probe = NoWaitWriteTxn::try_begin(&conn)
+            .expect("try_begin")
+            .expect("nothing holds the lock");
+        assert!(!conn.is_autocommit(), "the guard holds an open transaction");
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        conn.execute("INSERT INTO t (id) VALUES (1)", [])
+            .expect("insert");
+        probe.commit().expect("commit");
+        assert!(conn.is_autocommit(), "COMMIT must restore autocommit");
+        assert_eq!(row_count(&conn), 1, "committed row must survive");
+    }
+
+    /// Code F1 (#8707): a panic inside the guarded scope rolls back, leaves
+    /// the connection in autocommit and keeps the restored busy_timeout.
+    #[test]
+    fn nowait_write_txn_rolls_back_on_panic_unwind_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _probe = NoWaitWriteTxn::try_begin(&conn)
+                .expect("try_begin")
+                .expect("nothing holds the lock");
+            conn.execute("INSERT INTO t (id) VALUES (1)", [])
+                .expect("partial write");
+            panic!("#8707: injected panic inside the no-wait transaction");
+        }));
+        assert!(unwound.is_err(), "the injected panic must have unwound");
+        assert!(conn.is_autocommit(), "the unwind left the transaction open");
+        assert_eq!(row_count(&conn), 0, "the partial write survived the unwind");
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+    }
+
+    /// Another connection holds the write lock: `Ok(None)` at once, nothing
+    /// opened on the prober, busy_timeout restored.
+    #[test]
+    fn nowait_write_txn_is_none_while_another_connection_writes_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("nowait.db");
+        let holder = nowait_test_conn(&path);
+        let prober = nowait_test_conn(&path);
+        let held = WriteTxn::begin(&holder).expect("holder BEGIN IMMEDIATE");
+        let started = std::time::Instant::now();
+        let probe = NoWaitWriteTxn::try_begin(&prober).expect("busy is not an error");
+        let elapsed = started.elapsed();
+        assert!(probe.is_none(), "the lock is held by another connection");
+        assert!(elapsed < NOWAIT_TEST_RETURN_CEILING, "waited {elapsed:?}");
+        assert!(prober.is_autocommit(), "a refused BEGIN opened nothing");
+        assert_eq!(busy_timeout_ms(&prober), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        held.rollback();
+    }
+
+    /// Code F4 (#8707): a BEGIN failure other than BUSY / LOCKED (here a
+    /// nested BEGIN) is `Err` with SQLite's exact text, constructs no guard,
+    /// leaves the outer transaction alone and restores busy_timeout.
+    #[test]
+    fn nowait_write_txn_nested_begin_is_err_and_restores_busy_timeout_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let outer = WriteTxn::begin(&conn).expect("outer BEGIN");
+        let error = NoWaitWriteTxn::try_begin(&conn).map_or_else(
+            |e| e.to_string(),
+            |guard| format!("unexpected Ok(is_some={})", guard.is_some()),
+        );
+        assert_eq!(error, MSG_NESTED_BEGIN);
+        assert!(
+            !conn.is_autocommit(),
+            "the outer transaction must stay open"
+        );
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        outer.rollback();
+        assert!(conn.is_autocommit());
+    }
+
     #[test]
     fn ensure_autocommit_is_a_no_op_on_a_clean_connection() {
         let conn = txn_test_conn();
@@ -1928,7 +2255,6 @@ mod tests {
                 for (i, line) in text.lines().enumerate() {
                     if line.contains("execute_batch")
                         && (line.contains("SQL_BEGIN_IMMEDIATE")
-                            || line.contains("SQL_BEGIN_DEFERRED")
                             || line.contains("SQL_BEGIN_EXCLUSIVE"))
                     {
                         hits.push(format!("{rel}:{}:{line}", i + 1));
@@ -1941,6 +2267,18 @@ mod tests {
             hits.is_empty(),
             "raw execute_batch(SQL_BEGIN_*) outside allow-listed sites (#3163):\n{}",
             hits.join("\n")
+        );
+        // #5461: the DEFERRED verb constant was removed by #5084, so the walk
+        // above can no longer match it. The primitive file is allow-listed, so
+        // pin its absence directly; the needle is split so this test does not
+        // match itself.
+        let own = std::fs::read_to_string(root.join("storage/connection.rs"))
+            .expect("read storage/connection.rs");
+        let needle = ["SQL_BEGIN_", "DEFERRED"].concat();
+        assert!(
+            !own.contains(&needle),
+            "{needle} was removed by #5084; re-introducing a DEFERRED transaction \
+             verb needs a fresh allowlist decision (#3163, #5084, #5461)"
         );
     }
 

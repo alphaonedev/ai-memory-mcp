@@ -74,7 +74,7 @@ pub(super) async fn get_with_visibility_retry(
 ///
 /// Gates (ALL must pass):
 ///   - `app.autonomous_hooks` is true. **This is the #2587 fix** — the
-///     doc (CLAUDE.md env #8, `AI_MEMORY_AUTONOMOUS_HOOKS`) always
+///     doc (`ARCHITECTURE_REFERENCE.md` env #8, `AI_MEMORY_AUTONOMOUS_HOOKS`) always
 ///     claimed `auto_tag` fires "synchronously after every
 ///     `memory_store`" ONLY when this flag is on, mirroring the sibling
 ///     [`maybe_detect_conflicts`]'s identical gate (line ~192 below).
@@ -293,8 +293,9 @@ pub(crate) async fn try_enqueue_auto_atomise(
     // only, never an LLM call (the whole point of the deferral).
     let (configured, max_atom_tokens, db_path) = {
         let lock = app.db.lock().await;
+        // #4043 — optional feature knob: an unreadable policy leaves it OFF.
         let policy =
-            crate::storage::resolve_governance_policy(&lock.0, namespace).unwrap_or_default();
+            crate::storage::resolve_governance_policy_for_optional_feature(&lock.0, namespace);
         (
             policy.effective_auto_atomise_mode(),
             policy.effective_auto_atomise_max_atom_tokens(),

@@ -42,7 +42,7 @@
 //! | `AI_MEMORY_WAKE_SENDER` | agent that wrote the row |
 //! | `AI_MEMORY_WAKE_DIGEST` | lowercase hex SHA-256 OF THE BODY — never the body |
 //! | `AI_MEMORY_WAKE_SEQ` | the producer's wake watermark at mint time |
-//! | `AI_MEMORY_WAKE_MISSED` | wakes this listener demonstrably did not see |
+//! | `AI_MEMORY_WAKE_MISSED` | wakes this listener did not see, clamped to 65,536; NOT a count across a producer restart or eviction (the watermark rebases), so rely only on `> 0` (reason `gap`) |
 //! | `AI_MEMORY_WAKE_PENDING` | wakes the hub coalesced while offline |
 //! | `AI_MEMORY_WAKE_INBOX_COUNT` | messages the catch-up read returned |
 //!
@@ -511,9 +511,15 @@ pub async fn dispatch(
          remains the guarantee"
     );
 
+    // #8193: ONE listener for the whole run. Installing per iteration left a
+    // window (the catch-up read and any --exec child) with no subscriber, and
+    // a stop signal delivered there was lost for good. A signal that arrives
+    // while an iteration runs is remembered and wins at the next select.
+    let mut stop = crate::stop_signal::StopListener::install();
     loop {
         let signal = tokio::select! {
-            () = shutdown_signal() => {
+            biased;
+            () = stop.wait() => {
                 tracing::info!("wake listener: stopping on signal");
                 return Ok(());
             }
@@ -605,31 +611,6 @@ async fn emit(
         out.stdout.flush()?;
     }
     Ok(())
-}
-
-/// Resolve on SIGINT or, on unix, SIGTERM.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).ok();
-        let term_fut = async {
-            match term.as_mut() {
-                Some(t) => {
-                    t.recv().await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            () = term_fut => {}
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
 }
 
 /// The listener's own normative bound, re-exported so the CLI reference and

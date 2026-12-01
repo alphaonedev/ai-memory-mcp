@@ -5,6 +5,8 @@ layout: doc
 
 Threat model, trust boundaries, and hardening options for operators.
 
+What the v1.0.0 GA candidate certifies and what it does not claim: see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262) (#8262).
+
 For responsible disclosure: **security@alpha-one.mobi**. Please encrypt
 against the maintainer key listed in `SECURITY.md.sig` (if present)
 or via the fingerprint on our releases page.
@@ -70,6 +72,24 @@ capabilities:
    hooks never `exec` or write to disk outside the database. Worst
    case: bad tags, spurious contradiction flags. Reversible via the
    rollback log.
+5. **Remote Agent2Agent (A2A) caller** (#8444). `POST /api/v1/a2a` and
+   `GET /.well-known/agent-card.json` are reachable by any holder of an API
+   key, and an inbound A2A message is untrusted content. Controls: both routes
+   sit behind the existing `api_key_auth` (the Agent Card is NOT served
+   unauthenticated and no auth exemption was added); every JSON-RPC method
+   needs an agent identity derived from the credential, fail-closed, so an
+   open/keyless server serves no RPC; each inbound message is stamped with the
+   AUTHENTICATED agent id as `content_principal` (never `X-Agent-Id` or the
+   request body) and the remote role string as an untrusted `a2a_role` label;
+   tasks are owned by the creating credential, and another caller's task
+   answers `-32001` with HTTP 404 (never 403) so ids do not leak; state
+   changes are atomic compare-and-set; request bodies are bounded by the
+   HTTP body limit, `pageSize` is capped, terminal tasks are retained only up
+   to a fixed per-agent bound, and `file` parts are refused. Streaming and push
+   notification delivery are not served, so there is no server-initiated
+   outbound request (no webhook SSRF surface) from this binding. The card
+   discloses no namespace, agent-id or deployment facts, and `mtls` is not
+   declared as a card scheme.
 
 Out of scope (non-goals):
 
@@ -317,8 +337,8 @@ by the bundled clients on that host — never by a peer).
   `http://localhost:11434`). #3705 DETECTS a plaintext endpoint in doctor
   (`llm_egress_plaintext`) but does not yet refuse it; the operator's
   ruling on local model servers is pending.
-- *Federation content is not end-to-end encrypted* (#1968;
-  `src/tls.rs` records it). Transport TLS satisfies "encrypted in transit"
+- Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262).
+  `src/tls.rs` records it. Transport TLS satisfies "encrypted in transit"
   on the wire; a TLS-terminating intermediary — a load balancer, a reverse
   proxy, a compromised peer — sees plaintext memory content. Whether the
   mandate reaches that far is put to the operator, not assumed.
@@ -369,17 +389,36 @@ Every HTTP endpoint except `/api/v1/health` enforces the key (when
 the mTLS allowlist is enforced, the `/api/v1/sync/*` federation
 endpoints additionally bypass the key check — they have already
 cleared a stronger transport gate; see #702 and
-[`docs/federation.md`](federation.html)). Accepts either:
+[`docs/federation.md`](federation.html)). There is exactly one accepted
+credential channel:
 
-- Header: `X-API-Key: <key>` — the supported channel.
-- Query parameter: `?api_key=<key>` — **DEPRECATED** at v0.7.0
-  (#1574; URL-embedded credentials leak into access logs, Referer
-  headers, and proxy logs — a once-per-process WARN is emitted on
-  use). Slated for removal; migrate callers to the header.
+- Header: `x-api-key: <key>` — **the only** accepted channel.
+- Query parameter: `?api_key=<key>` — **REMOVED at v1.0.0** (#2032 L1;
+  deprecated at v0.7.0 by #1574). It no longer authenticates:
+  `api_key_auth` reads the header and nothing else, so a query-only
+  request is refused exactly as a credential-less one is. The daemon
+  emits a once-per-process WARN naming the header alternative. Rotate
+  any key that was ever sent in a URL — URL-embedded credentials leak
+  into access logs, `Referer` headers, and proxy logs.
+
+At v1.0.0, the API-key credential channel is the `x-api-key` header; the
+`api_key` query parameter does not authenticate. Missing or invalid
+credentials on authenticated routes ordinarily return **401**; source-IP
+authentication backoff can return **429** (`{"error": "auth_backoff"}`
+plus `Retry-After`, #2502). Route-specific authentication bypasses — the
+mTLS-cleared `/api/v1/sync/*` lane above and `/api/v1/health` — remain
+separately scoped.
 
 Rotation: generate new key, update config, restart the daemon.
 Clients have a grace period determined by their connection
 lifetime — there's no in-flight rotation today.
+This covers the HTTP API key only. Rotation of end-to-end content keys
+(the `0x05` scope keys) is a separate mechanism: rewrap by default or a
+full re-encrypt, on one resumable cursor, verify-then-swap, old key kept
+until completion — see the rotation modes in
+[`docs/design/E2E_FEDERATION_ENCRYPTION.md`](design/E2E_FEDERATION_ENCRYPTION.md).
+Scope-key rotation is built by the Codex lane in #8278 slice E2; E1 has no
+rotation path (a reader removal mints a new epoch, nothing is re-sealed).
 
 ### mTLS (Layer 1 + Layer 2)
 
@@ -503,6 +542,48 @@ certification declaration (#3557), not silent. The guardian set
 (`AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS`) is a signature quorum for the
 identity-lineage recovery record, not a secret-sharing split of this
 file; splitting the recovery secret is a separate, later decision.
+
+### End-to-end scope envelope `0x05` (#8278)
+
+The `0x02`/`0x03` envelopes seal content to ONE node's key, so federation
+decrypts on the sender and re-seals on the receiver. The `0x05` scope
+envelope seals content under a per-namespace **scope key** shared by the
+namespace's reader set (3-agent vote (6def5ab6), decisions D1/D2): each row
+has its own random DEK, wrapped under a per-record key derived from the
+scope key; both AEAD operations bind the AAD role, the envelope format
+version, the scope key id, the epoch, the row's `memory_id` and its
+`namespace`, so a ciphertext moved to another row or namespace, or an
+edited key id or epoch, fails authentication. The row version is NOT bound
+(it moves on non-content writes and on federation merge without a
+re-seal), so rollback or replay of an older envelope of the same row is
+not detected in E1; that is the record-signing property of #8278 slice
+E2. The scope key is
+symmetric: any reader can write an envelope that opens, so the envelope
+gives confidentiality and row binding, not writer authenticity; that is
+record signing in #8278 slice E2. Opening a
+`0x05` row needs that row binding: `open_content` without it refuses with
+the typed `scope_envelope_refused` class (binding required), never a guess.
+Each scope key is wrapped per reader node under its X25519 KEK, and
+escrowed under the deployment recovery key at mint (mint refuses without
+an enrolled recovery key). Records live in `<key_dir>/scope-keys/`, mode
+`0600`, holding only wrapped keys, read without following links and
+checked on the open descriptor. Every mint, reader add, reader removal and
+supersede appends one entry to a hash-chained, append-only audit log next
+to the records (who, what, previous and new epoch, time, recovery
+fingerprint); a load that finds the log and the records disagreeing
+refuses the namespace. A namespace is end-to-end exactly when its ledger
+holds an epoch. Title, tags, metadata and namespace stay plaintext.
+Crypto-erase (`0x04`) applies to `0x05` rows exactly as to `0x03`: the
+DEK exists only in the column, so the marker destroys the record even for
+a scope-key holder. This is #8278 slice E1: envelope, store, audit log and
+escrow, with no sync path, so no `0x05` row or vector leaves the node.
+#8278 slice E2 adds the federation sync path, the `/keys/scope` key pull,
+withholding of embeddings of `0x05` rows from non-readers, refusal of a
+non-`0x05` representation for an end-to-end namespace, and the
+no-placeholder rule at the two open sites that today fall back to the raw
+column when `open_content` refuses (`restored_cid_stamp`,
+`archive_restore_inner`). Full contract and threat model:
+[`docs/design/E2E_FEDERATION_ENCRYPTION.md`](design/E2E_FEDERATION_ENCRYPTION.md).
 
 ### File permissions
 
@@ -640,8 +721,12 @@ in `_curator/rollback/<ts>`.
 
 For compliance-grade audit, also:
 
-- Enable daemon structured logs (`RUST_LOG=ai_memory=info`) and ship
-  to syslog.
+- Enable daemon structured logs (the default filter is the bare level
+  `info`, which is not limited to the `ai_memory` prefix, #3650) and ship to syslog.
+  The `[logging]` sinks (file, stdout, syslog) filter on `[logging].level`
+  plus the two `sqlx_postgres::options` credential floors at `error`, not on
+  `RUST_LOG`; a target-prefixed value there such as `ai_memory=info` leaves out
+  events whose targets sit outside `ai_memory`, except `error` events from those two floor targets.
 - Enable Prometheus `/metrics` and scrape the full counter set.
 - Retain `archive` memories (don't `archive purge`).
 

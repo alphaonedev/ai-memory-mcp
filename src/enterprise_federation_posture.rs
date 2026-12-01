@@ -28,7 +28,7 @@
 //!
 //! The certified posture is the UNION of:
 //!
-//! 1. The existing 30-knob `asi-hard` hardened set
+//! 1. The existing 31-knob `asi-hard` hardened set
 //!    ([`crate::security_profile::KNOBS`], reused via
 //!    [`crate::security_profile::is_asi_hard`] +
 //!    [`crate::security_profile::asi_hard_below_floor`] — no knob name
@@ -59,7 +59,7 @@
 //!
 //! - `AI_MEMORY_FED_PERMISSIONS_MODE=enforce` — no `AI_MEMORY_FED_*`
 //!   permissions-mode knob exists. The real K3/K9 governance gate is
-//!   `AI_MEMORY_PERMISSIONS_MODE` (CLAUDE.md env-table row #10,
+//!   `AI_MEMORY_PERMISSIONS_MODE` (`ARCHITECTURE_REFERENCE.md` env-table row #10,
 //!   `crate::config::AppConfig::effective_permissions_mode`), which
 //!   this module checks resolves to [`crate::config::PermissionsMode::Enforce`].
 //! - `AI_MEMORY_FED_GOVERNANCE_FAIL_OPEN_ON_ERROR=0` — no `FED_`-prefixed
@@ -89,6 +89,9 @@
 
 use crate::config::{AppConfig, PermissionsMode};
 use crate::federation::peer_attestation::{PEER_ATTESTATION_ENV, PeerScope};
+// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive, trimmed),
+// shared crate-wide (#3200, #2967); this module keeps no private copy.
+use crate::security_profile::is_truthy;
 use std::collections::HashMap;
 
 /// #3553 — the `PRAGMA synchronous` posture row (check #21) and its test.
@@ -96,6 +99,9 @@ mod synchronous;
 
 /// #3199 — the backup-manifest-signing posture row (check #22) and its test.
 mod backup_signing;
+
+/// #9954 — the peer server-cert pin-file posture row (check #10) and its tests.
+mod peer_pins;
 
 /// The one certified posture name this module (and `doctor --posture`)
 /// recognises. Additional certified postures would each get their own
@@ -189,15 +195,6 @@ fn check(
     }
 }
 
-/// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive,
-/// trimmed) shared by every `AI_MEMORY_*` boolean knob in this crate.
-fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
-
 /// #3061 — best-effort machine check that a `postgres://` DSN pins libpq's
 /// strictest TLS mode, `sslmode=verify-full` (full server-cert chain AND
 /// hostname verification). This is the MACHINE-CHECKED half of the
@@ -211,9 +208,9 @@ fn is_truthy(v: &str) -> bool {
 /// occurrence, so this mirrors that precedence and fails closed on a
 /// malformed / absent query (returns `false`), never opening the control.
 fn dsn_pins_sslmode_verify_full(dsn: &str) -> bool {
-    // #3705 — the parser is shared with the connect-funnel FLOOR
-    // (`store::postgres`) and doctor, so the posture check and the
-    // enforcement cannot disagree about what `verify-full` means.
+    // #3705 / #4434 — the verdict the connect funnel enforces
+    // (`transit_encryption::dsn_floor_verdict`: the options the driver PARSES,
+    // not the DSN text), so the check and the enforcement cannot disagree.
     crate::transit_encryption::dsn_pins_sslmode_verify_full(dsn)
 }
 
@@ -453,22 +450,7 @@ pub fn evaluate_with_live(
     ));
 
     // ---- 10. AI_MEMORY_FED_PEER_FINGERPRINTS=<set> -----------------
-    let fp_path = std::env::var(crate::tls::FED_PEER_FINGERPRINTS_ENV).unwrap_or_default();
-    let fp_set = !fp_path.trim().is_empty();
-    let fp_readable = fp_set && std::path::Path::new(fp_path.trim()).is_file();
-    out.push(check(
-        crate::tls::FED_PEER_FINGERPRINTS_ENV,
-        "<set> to a readable peer server-cert pin file",
-        if !fp_set {
-            "(unset)".to_string()
-        } else if fp_readable {
-            fp_path.clone()
-        } else {
-            format!("{fp_path} (not a readable file)")
-        },
-        fp_readable,
-        "set AI_MEMORY_FED_PEER_FINGERPRINTS to a `<host> <sha256-hex>` pin file (#1678)",
-    ));
+    out.push(peer_pins::check_peer_fingerprints());
 
     // ---- 11 + 12. AI_MEMORY_FED_PEER_ATTESTATION -------------------
     let attestation_raw = std::env::var(PEER_ATTESTATION_ENV).unwrap_or_default();
@@ -521,8 +503,8 @@ pub fn evaluate_with_live(
 
     // ---- 13. AI_MEMORY_FED_SYNC_TRUST_PEER — MUST BE UNSET ---------
     // NB1 fix — call the REAL reader (`peer_attestation::sync_trust_peer_bypass`,
-    // exact-literal `"1"` match, `src/federation/peer_attestation.rs:366`)
-    // instead of the broader local `is_truthy` grammar (`1`/`true`/`yes`/`on`).
+    // exact-literal `"1"` match, `src/federation/peer_attestation.rs`)
+    // instead of the broader shared `security_profile::is_truthy` grammar (`1`/`true`/`yes`/`on`).
     // The real gate trips ONLY on the literal `1`, so e.g. `=true` never
     // opens the bypass in production but `must_be_unset_env`'s truthy
     // grammar would have false-FAILED this check against a compliant env.
@@ -591,9 +573,12 @@ pub fn evaluate_with_live(
         let tls_verify_full = dsn_pins_sslmode_verify_full(dsn);
         // #3866 — the `actual` names the TRANSPORT so a socket DSN reads as
         // "TLS not applicable on this transport", never as a pinned floor.
-        let transport = match crate::transit_encryption::dsn_sslmode_floor(dsn) {
+        let transport = match crate::transit_encryption::dsn_floor_verdict(dsn) {
             crate::transit_encryption::SslmodeFloor::Pinned { host }
-            | crate::transit_encryption::SslmodeFloor::NotPinned { host } => {
+            | crate::transit_encryption::SslmodeFloor::NotPinned { host }
+            | crate::transit_encryption::SslmodeFloor::DriverResolved { host, .. }
+            | crate::transit_encryption::SslmodeFloor::DriverHost { named: host, .. }
+            | crate::transit_encryption::SslmodeFloor::Unverifiable { host } => {
                 format!("tcp host={host}")
             }
             crate::transit_encryption::SslmodeFloor::UnixSocket { dir } => {
@@ -876,6 +861,8 @@ pub fn enforce_at_boot_pre_runtime(app_config: &AppConfig) -> anyhow::Result<()>
 
 #[cfg(test)]
 mod tests {
+    /// #4434: a pin is provable only with `sal-postgres` (fail closed otherwise).
+    const PIN_PROVABLE: bool = cfg!(feature = "sal-postgres");
     use super::*;
 
     /// Every env var this module (or the `asi-hard` KNOBS it reuses)
@@ -978,12 +965,13 @@ mod tests {
         unsafe {
             std::env::set_var(crate::security_profile::ENV_SECURITY_PROFILE, "asi-hard");
         }
-        // Pins the 30 asi-hard knobs via the REAL enforcement fn — the
+        // Pins the 31 asi-hard knobs via the REAL enforcement fn — the
         // single source of truth for what "compliant" means for that set.
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly from a clean env");
 
         let fp_file = tempfile::NamedTempFile::new().expect("tempfile");
-        std::fs::write(fp_file.path(), "example.org abc123\n").expect("write fp file");
+        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())
+            .expect("write fp");
 
         unsafe {
             std::env::set_var(TRUST_DOMAIN_ENV_FOR_TEST, "test-fleet");
@@ -2025,16 +2013,21 @@ mod tests {
     #[test]
     fn dsn_pins_sslmode_verify_full_parser_3061() {
         // No env — pure DSN string parsing.
-        assert!(dsn_pins_sslmode_verify_full(
-            "postgres://u@db.internal/mem?sslmode=verify-full"
-        ));
-        assert!(dsn_pins_sslmode_verify_full(
-            "postgres://u@h/db?application_name=x&sslmode=verify-full"
-        ));
+        assert_eq!(
+            dsn_pins_sslmode_verify_full("postgres://u@db.internal/mem?sslmode=verify-full"),
+            PIN_PROVABLE
+        );
+        assert_eq!(
+            dsn_pins_sslmode_verify_full(
+                "postgres://u@h/db?application_name=x&sslmode=verify-full"
+            ),
+            PIN_PROVABLE
+        );
         // Case-insensitive value; libpq accepts the mode regardless of case.
-        assert!(dsn_pins_sslmode_verify_full(
-            "postgres://u@h/db?sslmode=Verify-Full"
-        ));
+        assert_eq!(
+            dsn_pins_sslmode_verify_full("postgres://u@h/db?sslmode=Verify-Full"),
+            PIN_PROVABLE
+        );
         // Weaker / absent modes fail CLOSED (control does not open).
         assert!(!dsn_pins_sslmode_verify_full(
             "postgres://u@h/db?sslmode=require"
@@ -2046,9 +2039,10 @@ mod tests {
             "postgres://u@h/db?sslmode=verify-full&sslmode=require"
         ));
         // …and the inverse: a trailing verify-full wins.
-        assert!(dsn_pins_sslmode_verify_full(
-            "postgres://u@h/db?sslmode=require&sslmode=verify-full"
-        ));
+        assert_eq!(
+            dsn_pins_sslmode_verify_full("postgres://u@h/db?sslmode=require&sslmode=verify-full"),
+            PIN_PROVABLE
+        );
     }
 
     /// Sets the fully-hardened federation env AND points the resolved store
@@ -2063,6 +2057,7 @@ mod tests {
         fp
     }
 
+    #[cfg(feature = "sal-postgres")] // #4434: a pin is provable only with sal-postgres
     #[test]
     fn postgres_backend_compensating_control_passes_and_lets_gate_arm_3061() {
         if crate::config::run_env_isolated_child_or_spawn(
@@ -2113,6 +2108,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sal-postgres")] // #4434: a pin is provable only with sal-postgres
     #[test]
     fn postgres_backend_fails_without_attestation_3061() {
         if crate::config::run_env_isolated_child_or_spawn(

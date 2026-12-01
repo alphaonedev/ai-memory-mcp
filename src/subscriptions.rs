@@ -8,26 +8,41 @@
 //! fire-and-forget thread POSTs an HMAC-SHA256-signed JSON payload.
 //!
 //! SSRF hardening:
-//! - `http://` only to `127.0.0.0/8` or `localhost` hosts;
-//!   everywhere else requires `https://`
-//! - RFC1918 / RFC4193 / link-local hosts are rejected unless
-//!   `allow_private_networks = true` in the daemon config
+//! - `https://` only: plaintext `http://` is refused for every host,
+//!   loopback included (#3705, `validate_url_with`)
+//! - RFC1918 / RFC4193 / link-local targets are refused
+//!   unconditionally, both as literal IPs at registration and as
+//!   resolved addresses at dispatch; there is no private-network
+//!   override
+//! - loopback targets are refused unless the operator opts in with
+//!   `[subscriptions] allow_loopback_webhooks = true` (or
+//!   `AI_MEMORY_ALLOW_LOOPBACK_WEBHOOKS`)
 //!
 //! Signature:
-//! - Header `X-Ai-Memory-Signature: sha256=<hex>` over the raw
-//!   JSON body
-//! - The secret stored in the DB is a SHA-256 of the plaintext
-//!   shared secret; the plaintext is returned **once** at
-//!   subscription time and never leaves the DB after.
+//! - Header `X-Ai-Memory-Signature: sha256=<hex>` where
+//!   `<hex>` = `HMAC-SHA256(key, "<timestamp>.<body>")`, `<timestamp>`
+//!   is the value sent in `X-Ai-Memory-Timestamp`, and `<body>` is the
+//!   raw JSON body
+//! - `key` is `SHA256(plaintext shared secret)`: the DB stores that
+//!   hash, and the plaintext is returned **once** at subscription time
+//!   and never leaves the DB after. With no per-subscription secret the
+//!   key is `SHA256` of the server-wide `[hooks.subscription]
+//!   hmac_secret`
 
 use crate::models::field_names;
 
 // #3659 — delivery-audit bookkeeping evidence (counters, /metrics, /health).
 pub mod audit_status;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+pub mod scan_failure; // #7366 failed-lookup retry + DLQ record
+// #3979 — admitted-but-not-started deliveries, DLQ-recorded at the drain deadline.
+mod unstarted;
+#[cfg(not(test))]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+pub use unstarted::{DispatchDrainReport, UnstartedSweep, drain_dispatches_with_report};
 
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -99,12 +114,16 @@ pub async fn wait_dispatch_idle() {
 /// Wait for every ADMITTED webhook delivery to finish, up to `timeout`.
 ///
 /// Returns `true` when the fan-out drained and `false` when the deadline
-/// was hit with deliveries still in flight. Callers decide the severity:
-/// the long-lived HTTP daemon treats a miss as a fatal shutdown (a late
-/// worker could write after the final audit checkpoint), while a one-shot
-/// CLI treats it as a loud WARN — its write is already durable and the
-/// per-delivery audit row is persisted BEFORE the network send, so a K7
-/// replay-from-cursor can re-deliver what the exit truncated.
+/// was hit with deliveries still in flight. On `false` every delivery whose
+/// worker had not started (queued for a permit or a blocking-pool slot) has
+/// already been recorded to `subscription_dlq`, or logged at ERROR if that
+/// write failed (#3979); [`drain_dispatches_with_report`] has the counts.
+/// Callers decide the severity: the long-lived HTTP daemon treats a miss as
+/// a fatal shutdown (a late worker could write after the final audit
+/// checkpoint), while a one-shot CLI treats it as a loud WARN — its write
+/// is already durable.
+/// A crash never reaches this drain: deliveries not yet started are lost
+/// on a crash (#3979).
 ///
 /// v1.0.0 #3403 — extracted so the daemon-shutdown drain and the
 /// one-shot-CLI drain are the SAME wait, not two similar loops. Delivery
@@ -115,9 +134,7 @@ pub async fn wait_dispatch_idle() {
 /// #3589 — the wait itself is the dispatcher idle [`Notify`], not a
 /// poll of the clock. `timeout` is only a hang detector.
 pub async fn drain_dispatches(timeout: std::time::Duration) -> bool {
-    tokio::time::timeout(timeout, wait_dispatch_idle())
-        .await
-        .is_ok()
+    drain_dispatches_with_report(timeout).await.drained
 }
 
 /// The graceful-shutdown budget [`drain_dispatches`] callers use. See
@@ -602,6 +619,9 @@ pub mod dlq_reason {
     pub const SSRF_REJECTED: &str = "ssrf_rejected";
     /// The subscription URL failed the DNS-resolved SSRF guard.
     pub const DNS_SSRF_REJECTED: &str = "dns_ssrf_rejected";
+    /// #3979 — admitted, but its worker had not started at the shutdown
+    /// drain deadline; recorded instead of dropped. Nothing was sent.
+    pub const SHUTDOWN_UNSTARTED: &str = "shutdown_unstarted";
 }
 
 /// PERF-3 (fix campaign 2026-05-26, FX-10) — default upper bound on the
@@ -942,6 +962,23 @@ pub fn dispatch_event_with_details(
     db_path: &std::path::Path,
     details: Option<serde_json::Value>,
 ) {
+    dispatch_inner(
+        conn, event, memory_id, namespace, agent_id, db_path, details, false,
+    );
+}
+
+/// Body of the dispatcher; `retried` marks the off-lock retry worker (#7410).
+#[allow(clippy::too_many_arguments)]
+fn dispatch_inner(
+    conn: &Connection,
+    event: &str,
+    memory_id: &str,
+    namespace: &str,
+    agent_id: Option<&str>,
+    db_path: &std::path::Path,
+    details: Option<serde_json::Value>,
+    retried: bool,
+) {
     // Dispatch path needs the global view (every tenant's subscriptions
     // for this event), so `None` here is correct — ownership scoping
     // would silently drop matching subscribers belonging to OTHER
@@ -959,11 +996,15 @@ pub fn dispatch_event_with_details(
     let subs = match list_by_event(conn, event) {
         Ok(s) => s,
         Err(e) => {
-            // Loud on list failure (Fable #3242 item 4). This table is
-            // not LIMIT-capped — the 1000-row ordered cliff +
-            // `record_dispatch_scan_truncation` is the pg SAL prefix
-            // scan (`dispatch_event_postgres`), not this path.
-            tracing::warn!("subscription list failed during dispatch: {e}");
+            // #7366/#7410: never drop the event; retries run off-lock.
+            let failure = scan_failure::ScanFailure {
+                event,
+                memory_id,
+                namespace,
+                agent_id,
+                details: details.as_ref(),
+            };
+            scan_failure::on_sqlite_lookup_failure(&e, retried, db_path, &failure);
             return;
         }
     };
@@ -1101,6 +1142,16 @@ pub fn dispatch_event_to_subs(
         let db_path = db_path.to_path_buf();
         let secret_hash_owned = sub_secret_hash.clone();
         let server_wide_secret_owned = server_wide_secret.clone();
+        // #3979 — registered BEFORE the worker is spawned; the worker's
+        // first act is to claim it. Until then the shutdown drain can
+        // record it to the DLQ instead of dropping it with the runtime.
+        let ticket = unstarted::register(unstarted::UnstartedDelivery {
+            db_path: db_path.clone(),
+            sub_id: sub_id.clone(),
+            correlation_id: correlation_id.clone(),
+            event: event_owned.clone(),
+            body: body.clone(),
+        });
 
         // PERF-3 (FX-10) — the entire per-subscriber delivery body
         // is captured by a `FnOnce()` closure so it can run either
@@ -1108,6 +1159,11 @@ pub fn dispatch_event_to_subs(
         // freshly-spawned `std::thread` (no-runtime fallback). The
         // body is otherwise unchanged from the pre-fix code.
         let work = move || {
+            // #3979 — the shutdown sweep already recorded this delivery
+            // to the DLQ; sending it now would deliver it twice.
+            if !unstarted::claim(ticket) {
+                return;
+            }
             // v0.7.0 #1072 — open ONE sqlite connection for the
             // whole delivery instead of 4-5 across the
             // event-audit / status-update / dispatch-counter / DLQ
@@ -1132,7 +1188,9 @@ pub fn dispatch_event_to_subs(
             };
             // Persist the per-delivery audit row BEFORE the network
             // send so replay-from-cursor (K7) sees a stable record
-            // even if the dispatcher process crashes mid-retry.
+            // even if the dispatcher process crashes mid-retry. Only
+            // from HERE on: before this INSERT the delivery exists only
+            // in memory (#3979 — lost on a crash, DLQ'd at a drain miss).
             let event_audit_result = if let Some(c) = worker_conn.as_ref() {
                 record_subscription_event_with_conn(
                     c,
@@ -1519,6 +1577,7 @@ pub fn prewarm_dispatch_tls() {
         let _ = std::thread::spawn(|| {
             if let Err(e) = reqwest::blocking::Client::builder()
                 .timeout(ACK_TIMEOUT)
+                .no_proxy()
                 .build()
             {
                 tracing::warn!("webhook dispatch TLS warm-up failed: {e}");
@@ -1642,6 +1701,9 @@ fn send(
                 return Err(dlq_reason::DNS_SSRF_REJECTED.to_string());
             }
         };
+    #[cfg(test)]
+    let validated_addrs =
+        webhook_tls_8203_tests::receiver::map_receiver(&resolved_host, validated_addrs)?;
     // v0.7.0 SR-W3 (HIGH) — redirect SSRF-pin bypass. The
     // `builder.resolve(host, addr)` pins below shadow reqwest's DNS
     // for the *validated* host only. reqwest's default redirect
@@ -1655,6 +1717,8 @@ fn send(
     // like any other non-2xx.
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(ACK_TIMEOUT)
+        // #6372: a proxy would resolve the host again, bypassing the DNS pin.
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     // v1.0.0 #3705 — a receiver behind a private PKI: the operator-installed
     // root (`[subscriptions] ca_cert`) is trusted in addition to the public
@@ -1908,50 +1972,112 @@ pub fn validate_url_dns(url: &str) -> Result<()> {
     validate_url_dns_with(url, crate::config::allow_loopback_webhooks()).map(|_| ())
 }
 
-/// v0.7.0 #1082 (SR-1 #2, HIGH) — DNS-rebind TOCTOU fix. Returns
-/// the validated host + the pre-resolved `Vec<SocketAddr>` so the
-/// caller can pin reqwest's resolver to the SAME addresses the
-/// SSRF guard cleared. Pre-#1082 the guard resolved once,
-/// validated, and discarded the addresses — reqwest then did its
-/// OWN independent resolve at send time, opening a DNS-rebind
-/// window where the second resolve could return a private IP that
-/// the daemon never saw.
-///
-/// # Errors
-/// - URL has no scheme.
-/// - DNS resolution failed AND `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL`
-///   is not set (post-#1053 fail-CLOSED).
-/// - Any resolved address is private / link-local (or loopback when
-///   `allow_loopback` is false).
-/// #3744 — the AUTHORITY of a URL with any userinfo removed: everything
-/// after the LAST `@` of the segment between `scheme://` and the first
-/// `/`, `?` or `#`. Both SSRF guards extract their host from this, never
-/// from the raw authority. Before this helper the host was taken as the
-/// text before the last `:` of the raw authority, so for
-/// `https://a:b@169.254.169.254/` the "host" was the USERNAME `a`, the
-/// loopback / private-range checks ran against that literal and PASSED,
-/// and a private, loopback or cloud-metadata target rode into the table at
-/// registration; only the DNS guard's failure to RESOLVE the username text
-/// refused it later — by accident and under the wrong reason. A tenant who
-/// can register a webhook must not be able to hide an internal target in
-/// the userinfo. Userinfo is a credential in the row as well (#3697), and
-/// is stripped here rather than refused so the caller's error names the
-/// real host it targeted.
-pub(crate) fn authority_without_userinfo(rest: &str) -> &str {
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..host_end];
-    authority
-        .rfind('@')
-        .map_or(authority, |at| &authority[at + 1..])
+/// #8655: caller-owned display, with the parser cause retained (ERRORS-11/15).
+#[derive(Debug)]
+struct WebhookUrlParseError {
+    source: Box<dyn std::error::Error + Send + Sync>,
+    origin: String,
+}
+
+impl std::fmt::Display for WebhookUrlParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid webhook URL: {}", self.origin)
+    }
+}
+
+impl std::error::Error for WebhookUrlParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+/// #8655: one client-parser authority for registration and resolver pinning.
+/// ERRORS-09 / PERF-15: construction requires an HTTP(S) host and nonzero port.
+#[derive(Debug)]
+struct WebhookAuthority {
+    host: String,
+    port: std::num::NonZeroU16,
+    plaintext: bool,
+}
+
+// ERRORS-11/15: typed caller-owned Display preserves the original parser cause.
+fn parse_webhook_url(url: &str) -> std::result::Result<reqwest::Url, WebhookUrlParseError> {
+    reqwest::Url::parse(url).map_err(|source| WebhookUrlParseError {
+        source: Box::new(source),
+        origin: crate::url_display::url_origin(url),
+    })
+}
+
+/// #8649 on the client-parser authority (#8655): the explicit port text, when
+/// any, is checked before the URL parse so every invalid form (zero, empty,
+/// overflow, signed) reads one reason. Refuse-only: the host and effective
+/// port still come from the parsed URL, never from this raw slice.
+fn check_raw_explicit_port(url: &str) -> Result<()> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Ok(());
+    };
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    normalize_webhook_host_port(host_port, &scheme.to_ascii_lowercase()).map(|_| ())
+}
+
+impl WebhookAuthority {
+    fn parse(url: &str) -> Result<Self> {
+        check_raw_explicit_port(url)?;
+        let parsed = parse_webhook_url(url)?;
+        let shown = crate::url_display::url_origin(url);
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(anyhow!("webhook URL scheme must be https: {shown}"));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| anyhow!("webhook URL has no host: {shown}"))?;
+        let port = parsed
+            .port_or_known_default()
+            .and_then(std::num::NonZeroU16::new)
+            .ok_or_else(|| anyhow!("webhook URL requires a nonzero port: {shown}"))?;
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+            plaintext: parsed.scheme() == "http",
+        })
+    }
 }
 
 /// #3822 — append the default HTTP port (`:80`) to a bracket/colon-normalized
-/// `host_port` that omits one, so `ToSocketAddrs` resolves it. Single home of
-/// the `host:80` default-port literal, shared by the webhook SSRF lane
-/// (`validate_url_dns_with`) and the egress inference lane (`egress::host_of`
-/// via the #3744 one-helper rule).
+/// `host_port` that omits one, so `ToSocketAddrs` resolves it. Inference egress
+/// instead derives its canonical host and port from `reqwest::Url` (#8650).
 pub(crate) fn host_port_with_default_http_port(host_port: &str) -> String {
     format!("{host_port}:80")
+}
+
+/// #6401 / #4075: webhook pins use the scheme default when no port is explicit.
+/// The inference HTTP-only helper above retains its existing contract.
+fn webhook_host_port_for_scheme(host_port: &str, scheme: &str) -> String {
+    const HTTPS_DEFAULT_PORT: u16 = 443;
+    if scheme == "https" {
+        format!("{host_port}:{HTTPS_DEFAULT_PORT}")
+    } else {
+        host_port_with_default_http_port(host_port)
+    }
+}
+
+/// Normalize only the webhook resolver authority, retaining its original host spelling.
+fn normalize_webhook_host_port(host_port: &str, scheme: &str) -> Result<String> {
+    // #8649: reject invalid explicit ports before DNS and its fail-open override.
+    let explicit_port =
+        if let Some(close_idx) = host_port.strip_prefix('[').and(host_port.find(']')) {
+            host_port[close_idx + 1..].strip_prefix(':')
+        } else {
+            host_port.rsplit_once(':').map(|(_, port)| port)
+        };
+    if let Some(port) = explicit_port {
+        port.parse::<std::num::NonZeroU16>()
+            .context("webhook URL has an invalid explicit port")?;
+        return Ok(host_port.to_string());
+    }
+    Ok(webhook_host_port_for_scheme(host_port, scheme))
 }
 
 pub(crate) fn validate_url_dns_resolved(
@@ -2010,55 +2136,11 @@ fn validate_url_dns_with(
     // a chat-webhook URL carries its credential in the path.
     let shown = crate::url_display::url_origin(url);
     let url_display = shown.as_str();
-    let lower = url.to_ascii_lowercase();
-    let (_scheme, rest) = lower
-        .split_once("://")
-        .ok_or_else(|| anyhow!("webhook URL missing scheme: {url_display}"))?;
-    // #3744 — userinfo is stripped BEFORE any host extraction, the same
-    // way `validate_url_with` does it; this guard is the SECOND line of
-    // defence for the same class and must read the same host.
-    let host_port = authority_without_userinfo(rest);
-    // v0.7.0 #1082 — extract the host (sans port + brackets) for the
-    // reqwest `Client::builder().resolve(host, addr)` override the
-    // caller installs. The override matches by host string the
-    // reqwest URL parser produces, so we strip the brackets / port
-    // here to match.
-    let resolved_host = {
-        let s = host_port;
-        if let Some(close_idx) = s.strip_prefix('[').and(s.find(']')) {
-            // [ipv6]:port or [ipv6] — return the inner ipv6 text.
-            s[1..close_idx].to_string()
-        } else if let Some(idx) = s.rfind(':') {
-            // Hostname:port — strip the port. (IPv4-with-port. Bare
-            // ipv4 has no `:` so falls through to the else branch.)
-            s[..idx].to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    // Supply a default port so ToSocketAddrs resolves correctly.
-    // SSRF fix (W11): bracketed IPv6 without an explicit port ("[fe80::1]"
-    // with no trailing ":N") was previously passed to ToSocketAddrs as-is,
-    // which errors with "invalid port value" — and the catch-all `Err(_) =>
-    // return Ok(())` below treated that as a DNS hiccup, silently bypassing
-    // the SSRF guard. Detect the no-trailing-port form and append `:80` so
-    // resolution succeeds and the IP is checked.
-    let resolv_target =
-        if let Some(close_idx) = host_port.strip_prefix('[').and(host_port.find(']')) {
-            let after_bracket = &host_port[close_idx + 1..];
-            if after_bracket.starts_with(':') {
-                // [ipv6]:port — already has a port
-                host_port.to_string()
-            } else {
-                // [ipv6] without port — append default
-                host_port_with_default_http_port(host_port)
-            }
-        } else if host_port.contains(':') {
-            // IPv4:port or hostname:port — use as-is
-            host_port.to_string()
-        } else {
-            host_port_with_default_http_port(host_port)
-        };
+    let authority = WebhookAuthority::parse(url)?;
+    // Preserve host_str exactly: the reqwest override key must match its URL host.
+    // IPv6 brackets also make this a valid socket authority for ToSocketAddrs.
+    let resolved_host = authority.host;
+    let resolv_target = format!("{resolved_host}:{}", authority.port.get());
     // v0.7.0 #1053 (Agent-2 #3) — fail-CLOSED on DNS resolution
     // failure. Pre-#1053 a SERVFAIL / timeout / hang at the daemon's
     // resolver returned Ok(()) here, but the subsequent
@@ -2102,8 +2184,12 @@ fn validate_url_dns_with(
              AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL=1 to revert)"
         ));
     }
-    let addrs: Vec<std::net::SocketAddr> = match resolv_target.to_socket_addrs() {
-        Ok(iter) => iter.collect(),
+    #[cfg(test)]
+    let resolution = webhook_ssrf_8203_tests::resolve(&resolv_target);
+    #[cfg(not(test))]
+    let resolution = resolv_target.to_socket_addrs().map(Iterator::collect);
+    let addrs: Vec<std::net::SocketAddr> = match resolution {
+        Ok(addrs) => addrs,
         Err(e) => {
             let fail_open = ssrf_dns_fail_open();
             if fail_open {
@@ -2190,46 +2276,18 @@ fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
     // the rest, and the operator log must not.
     let shown = crate::url_display::url_origin(url);
     let url_display = shown.as_str();
-    // Cheap scheme check without pulling the `url` crate.
-    let lower = url.to_ascii_lowercase();
-    let (scheme, rest) = lower
-        .split_once("://")
-        .ok_or_else(|| anyhow!("webhook URL missing scheme: {url_display}"))?;
-    if scheme != "https" && scheme != "http" {
-        // #3705 review — origin only, never the query/userinfo (a webhook
-        // target routinely carries a token).
-        return Err(anyhow!("webhook URL scheme must be https: {url_display}"));
-    }
+    let authority = WebhookAuthority::parse(url)?;
     // v1.0.0 #3705 — "only encrypted data in transit": plaintext http:// is
     // refused to EVERY host, loopback included (the pre-#3705 loopback
     // exemption is gone — loopback is shared by every local process).
-    if scheme == "http" {
+    if authority.plaintext {
         return Err(anyhow!(
             "{}",
             crate::transit_encryption::plaintext_url_refusal("webhook target", url)
         ));
     }
-    // Extract host (portion before '/' or ':' or '?'). IPv6 URLs use
-    // `[ipv6]:port` syntax — the brackets must be stripped and the
-    // colon-split must skip the colons inside the v6 literal.
-    // #3744 — userinfo is stripped BEFORE any host extraction; see
-    // `authority_without_userinfo`.
-    let host_port = authority_without_userinfo(rest);
-    let host: String = if let Some(stripped) = host_port.strip_prefix('[') {
-        // IPv6: host is everything before the closing bracket.
-        match stripped.find(']') {
-            Some(i) => stripped[..i].to_string(),
-            None => {
-                return Err(anyhow!("malformed IPv6 URL host: {url_display}"));
-            }
-        }
-    } else {
-        // IPv4 / hostname.
-        host_port
-            .rsplit_once(':')
-            .map_or(host_port.to_string(), |(h, _)| h.to_string())
-    };
-    let host = host.as_str();
+    // Host brackets are URL syntax, not part of an IPv6 address passed to IpAddr.
+    let host = authority.host.trim_start_matches('[').trim_end_matches(']');
     // H11 (#628 blocker): loopback hostnames + IPs are rejected by
     // default. Operators who need to point a webhook at a local
     // listener (CI, dev) opt in via `[subscriptions]
@@ -2272,9 +2330,13 @@ fn validate_url_with(url: &str, allow_loopback: bool) -> Result<()> {
 pub(crate) fn normalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => {
-            let canonical = v6.to_canonical();
-            if matches!(canonical, IpAddr::V4(_)) {
-                return canonical;
+            // #6687: preserve the IPv6 meanings of :: and ::1, but classify
+            // IPv4-compatible and mapped addresses by the embedded IPv4 value.
+            if !v6.is_unspecified()
+                && !v6.is_loopback()
+                && let Some(v4) = v6.to_ipv4()
+            {
+                return IpAddr::V4(v4);
             }
             let segs = v6.segments();
             if segs[0] == 0x0064
@@ -2345,7 +2407,7 @@ pub(crate) fn is_link_local_or_special(ip: IpAddr) -> bool {
 /// (169.254.169.254 is already link-local, fd00:ec2::254 already ULA); this
 /// is a NEW predicate the internal-only egress classifier consults so a
 /// metadata literal is refused even when it falls inside an otherwise-allowed
-/// range — notably `100.100.100.200` (Alibaba metadata) is inside the CGNAT
+/// range — notably `100.100.100.200` (cloud provider metadata) is inside the CGNAT
 /// /10, so "metadata beats CGNAT". Input is `normalize_ip`'d.
 pub(crate) fn is_metadata_literal(ip: IpAddr) -> bool {
     match ip {
@@ -2783,6 +2845,13 @@ fn record_dispatch_with_conn(conn: &Connection, sub_id: &str, correlation_id: &s
 }
 
 #[cfg(test)]
+mod webhook_authority_8655_tests;
+#[cfg(test)]
+mod webhook_ssrf_8203_tests;
+#[cfg(test)]
+mod webhook_tls_8203_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2964,34 +3033,6 @@ mod tests {
         }
         // And it still opens for the opted-in loopback shape, userinfo or not.
         assert!(validate_url_dns_with("https://a:b@127.0.0.1/x", true).is_ok());
-    }
-
-    #[test]
-    fn authority_without_userinfo_strips_at_the_last_at_sign_3744() {
-        assert_eq!(
-            authority_without_userinfo("example.com/hook"),
-            "example.com"
-        );
-        assert_eq!(
-            authority_without_userinfo("a:b@example.com:8443/hook?x=1"),
-            "example.com:8443"
-        );
-        assert_eq!(
-            authority_without_userinfo("a@b@example.com/"),
-            "example.com"
-        );
-        assert_eq!(
-            authority_without_userinfo("a:b@[fd00::1]:443"),
-            "[fd00::1]:443"
-        );
-        assert_eq!(
-            authority_without_userinfo("example.com?x=@y"),
-            "example.com"
-        );
-        assert_eq!(
-            authority_without_userinfo("example.com/p@th"),
-            "example.com"
-        );
     }
 
     #[test]
@@ -4894,6 +4935,27 @@ mod tests {
         );
     }
 
+    const K6_DLQ_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+    const K6_DLQ_SCHEDULING_MARGIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn k6_dlq_poll_budget() -> std::time::Duration {
+        let attempts = u32::try_from(RETRY_BACKOFFS.len() + 1).unwrap();
+        ACK_TIMEOUT * attempts
+            + RETRY_BACKOFFS.iter().copied().sum::<std::time::Duration>()
+            + K6_DLQ_SCHEDULING_MARGIN
+    }
+
+    #[test]
+    fn k6_500_poll_budget_covers_retry_ladder_8288() {
+        let attempts = u32::try_from(RETRY_BACKOFFS.len() + 1).unwrap();
+        let retry_ladder =
+            ACK_TIMEOUT * attempts + RETRY_BACKOFFS.iter().copied().sum::<std::time::Duration>();
+        assert!(
+            k6_dlq_poll_budget() >= retry_ladder,
+            "DLQ poll budget must cover every ACK window and retry backoff"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn k6_500_after_retries_lands_in_dlq() {
         // The receiver returns 500 for every attempt — exhausts the retry
@@ -4925,24 +4987,43 @@ mod tests {
             dispatch_event(&conn, "memory_store", "k6-fail", "k6-ns", None, &db_path);
         }
 
-        // Backoff ladder is 200ms + 1s + 5s ≈ 6.2s of sleeps + per-
-        // attempt network time. Poll for up to 12s for the DLQ row.
+        // #8288: allow every ACK window and retry backoff (~26.2s), plus
+        // scheduling headroom for TLS setup and SQLite opens under CI load.
         let path_for_poll = db_path.clone();
         let sub_for_poll = sub_id.clone();
         let dlq_row = tokio::task::spawn_blocking(move || {
-            for _ in 0..120 {
+            let deadline = std::time::Instant::now() + k6_dlq_poll_budget();
+            while std::time::Instant::now() < deadline {
                 let conn = Connection::open(&path_for_poll).unwrap();
                 let entries = list_dlq(&conn, Some(&sub_for_poll)).unwrap();
                 if !entries.is_empty() {
-                    return Some(entries);
+                    return entries;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(K6_DLQ_POLL_INTERVAL);
             }
-            None
+            let conn = Connection::open(&path_for_poll).unwrap();
+            let delivery_status = conn
+                .prepare(
+                    "SELECT subscription_id, correlation_id, delivery_status FROM subscription_events",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                });
+            panic!(
+                "DLQ row did not appear within {:?}; subscription_dlq={:?}; delivery_status={delivery_status:?}",
+                k6_dlq_poll_budget(),
+                list_dlq(&conn, None),
+            );
         })
         .await
-        .unwrap()
-        .expect("DLQ row must appear after retry ladder exhaustion");
+        .unwrap();
 
         assert_eq!(dlq_row.len(), 1, "exactly one DLQ row per failed delivery");
         let row = &dlq_row[0];

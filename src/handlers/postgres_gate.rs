@@ -245,6 +245,10 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // Boids item 3 (#3266) — rewind dispatches to `MemoryStore::swarm_rewind`.
         ("POST", super::routes::MEMORY_SWARM_REWIND) => true,
         ("POST", super::routes::NOTIFY) => true,
+        // #8444 - Agent2Agent standard binding; the handlers dispatch to
+        // `MemoryStore` a2a_task_* and `notify_stamped` on Postgres.
+        ("POST", super::routes::A2A) => true,
+        ("GET", super::routes::AGENT_CARD) => true,
         ("POST", super::routes::GC) => true,
         ("POST", super::routes::IMPORT) => true,
         ("GET", super::routes::EXPORT) => true,
@@ -643,6 +647,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("GET", super::routes::SYNC_SINCE) => true,
         // Notify / inbox / subscriptions.
         ("POST", super::routes::NOTIFY) => true,
+        ("POST", super::routes::A2A) => true,
+        ("GET", super::routes::AGENT_CARD) => true,
         ("GET", super::routes::INBOX) => true,
         ("POST", super::routes::SUBSCRIPTIONS) => true,
         ("DELETE", super::routes::SUBSCRIPTIONS) => true,
@@ -862,6 +868,20 @@ pub async fn postgres_route_gate(
 #[must_use]
 pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
     use crate::store::StoreError;
+    // #4400 — the audit-trail latch: a retryable 503 that carries its own
+    // code, byte-parity with the sqlite chokepoint's `record_stopped_response`
+    // body (`{code, error}`), so a client tells it from an operator's stop.
+    // The message names only the knob, so it is emitted unsanitised.
+    if let StoreError::AuditTrailUnavailable { .. } = &e {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE,
+                "error": e.to_string(),
+            })),
+        )
+            .into_response();
+    }
     // #1795 — over-quota tenant write → 429 with the full QUOTA_EXCEEDED
     // envelope (code/limit/current/max/agent_id), byte-parity with the
     // sqlite handler path's quota breach (src/handlers/create.rs).
@@ -974,6 +994,12 @@ pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
         // reads are unaffected. The message is caller-safe (no adapter
         // internals) so no sanitisation is needed.
         StoreError::Stopped { .. } => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+        // #4400 — this process's audit trail is not recording and the operator
+        // required one: 503 (it clears itself once the trail records again).
+        // The message names only the knob, so it is emitted unsanitised.
+        StoreError::AuditTrailUnavailable { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+        }
         // v1.0.0 #3196 — a find_paths traversal-budget refusal. 400, not 503:
         // the caller asked for a traversal too broad to serve within the
         // materialised-prefix budget, and the actionable fix is on the
@@ -2033,6 +2059,12 @@ mod transport_postgres_gate_tests {
             backend: "p".to_string(),
             sqlstate: None,
             detail: "d".to_string(),
+        });
+        assert_eq!(r.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+
+        // #4400 — the audit-trail latch maps to a retryable 503.
+        let r = store_err_to_response(StoreError::AuditTrailUnavailable {
+            reason: "r".to_string(),
         });
         assert_eq!(r.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
 

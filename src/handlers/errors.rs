@@ -132,6 +132,16 @@ pub fn classify_bulk_row_error(raw: &str) -> BulkRowErrorClass {
             retryable: true,
         };
     }
+    // #4400 — the audit-trail latch: the refusal names its knob. Retryable
+    // 503: the gate clears itself once the trail records again.
+    if lower.contains(&crate::audit::REQUIRE_AUDIT_TRAIL_ENV.to_ascii_lowercase()) {
+        return BulkRowErrorClass {
+            code: crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            label: "audit trail unavailable",
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            retryable: true,
+        };
+    }
     // #2588 — quota FIRST: retryable, typed, and already caller-visible on
     // the single-row surface.
     if lower.contains("quota_exceeded") {
@@ -243,6 +253,14 @@ pub(crate) const ACTION_GET_FAILED: &str = "action_get failed";
 pub(crate) const ACTION_TRANSITION_FAILED: &str = "action_transition failed";
 pub(crate) const ATTESTATION_FAILED_MSG: &str = "attestation failed";
 pub(crate) const CHECKPOINT_RESOLVE_FAILED: &str = "checkpoint resolve failed";
+/// The `error` of the transport-auth `401` (`api_key_auth`): no key, or a key
+/// that is neither the shared key nor an enrolled per-agent key. The MCP
+/// forwarder matches it to name a refused per-agent key (#9367 K-5).
+pub(crate) const API_KEY_REFUSED_ERROR: &str = "missing or invalid API key";
+/// The `error` of the per-agent key binding `403` (`api_key_auth`, #2044):
+/// the `X-Agent-Id` differs from the agent the key is bound to. Matched by the
+/// MCP forwarder alongside [`API_KEY_REFUSED_ERROR`] (#9367 K-5).
+pub(crate) const IDENTITY_BINDING_MISMATCH_ERROR: &str = "identity_binding_mismatch";
 
 pub(crate) fn quota_exceeded_response(qe: &crate::quotas::QuotaError) -> axum::response::Response {
     (
@@ -259,15 +277,27 @@ pub(crate) fn quota_exceeded_response(qe: &crate::quotas::QuotaError) -> axum::r
         .into_response()
 }
 
-/// #3707 (f2r F2, option b) — ONE spelling for the record-stop 503. The
-/// record-stop error is our own typed refusal (closed vocabulary), rendered
-/// here once instead of at two handler sites each spelling `e.to_string()`.
-pub(crate) fn record_stopped_response(e: &dyn std::fmt::Display) -> axum::response::Response {
+/// #3707 (f2r F2, option b) — ONE spelling for the record-stop gate's 503.
+/// The gate's errors are our own typed refusals (closed vocabulary), rendered
+/// here once instead of at each handler site spelling `e.to_string()`.
+/// #4400 — the code is the error's OWN slug, not a fixed `RECORD_STOPPED`:
+/// the gate also refuses with `RECORD_STOP_INDETERMINATE` (#3877) and
+/// `AUDIT_TRAIL_UNAVAILABLE` (#4400), and a client must be able to tell an
+/// operator's stop from a retryable condition.
+///
+/// #3707 — the body carries a FIXED caller message per code, never the
+/// error's `Display`: `RecordStopIndeterminate` wraps a raw chain-read error
+/// (foreign text). The full error goes to a `tracing` line for the operator.
+pub(crate) fn record_stopped_response(
+    e: &crate::storage::StorageError,
+) -> axum::response::Response {
+    let code = e.code();
+    tracing::warn!(code, detail = %e, "record-stop gate refused a mutating request");
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({
-            "code": crate::errors::error_codes::RECORD_STOPPED,
-            "error": e.to_string(),
+            "code": code,
+            "error": crate::storage::record_stop::caller_message(e),
         })),
     )
         .into_response()
@@ -383,7 +413,7 @@ mod tests {
 
     use super::{
         VALIDATION_FAILED_LABEL, bad_request_opaque, governance_error_500, handler_error_500,
-        internal_error_response, sanitize_bulk_row_error, to_value_or_500,
+        internal_error_response, record_stopped_response, sanitize_bulk_row_error, to_value_or_500,
     };
     use axum::http::StatusCode;
 
@@ -452,6 +482,57 @@ mod tests {
             !label.contains("SELECT") && !label.contains("/var/db"),
             "default label must not leak the raw inner detail"
         );
+    }
+
+    /// #3707 (on #4400) — the record-stop gate's 503 body is a fixed caller
+    /// message per code: the stop keeps its pre-#3707 text built from its own
+    /// fields, the indeterminate refusal never echoes its foreign `reason`, and
+    /// the audit-trail latch renders the one canonical refusal text.
+    #[tokio::test]
+    async fn record_stop_gate_bodies_never_render_the_error_display_3707() {
+        use crate::storage::StorageError as SE;
+        let (status, body) = body_string(record_stopped_response(&SE::RecordStopped {
+            issued_by: "ai:operator".into(),
+            scope: "record-plane".into(),
+        }))
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], crate::errors::error_codes::RECORD_STOPPED);
+        assert_eq!(
+            v["error"],
+            "substrate record plane stopped by ai:operator (scope=record-plane); \
+             mutating operations refused until resume"
+        );
+
+        let secret = "/var/lib/ai-memory/db.sqlite: database disk image is malformed";
+        let (status, body) = body_string(record_stopped_response(&SE::RecordStopIndeterminate {
+            reason: secret.into(),
+        }))
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            !body.contains(secret),
+            "the foreign reason must not reach the caller: {body}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["code"],
+            crate::errors::error_codes::RECORD_STOP_INDETERMINATE
+        );
+
+        let (status, body) = body_string(record_stopped_response(&SE::AuditTrailUnavailable {
+            reason: "anything".into(),
+        }))
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["code"],
+            crate::errors::error_codes::AUDIT_TRAIL_UNAVAILABLE
+        );
+        assert_eq!(v["error"], crate::audit::audit_trail_refusal_message());
+        assert!(!body.contains("anything"));
     }
 
     #[tokio::test]
@@ -539,6 +620,8 @@ pub fn classify_store_err(e: &crate::store::StoreError) -> BulkRowErrorClass {
         (VALIDATION_FAILED_LABEL, StatusCode::BAD_REQUEST, false)
     } else if code == codes::STORE_BACKEND_UNAVAILABLE
         || code == codes::RECORD_STOPPED
+        // #4400 — clears itself once the audit trail records again.
+        || code == codes::AUDIT_TRAIL_UNAVAILABLE
         || code == codes::SCHEMA_AHEAD_OF_BINARY
         // #2564 — the low-end schema refusal is the same operational shape:
         // the node is temporarily un-writable until the operator fixes the
