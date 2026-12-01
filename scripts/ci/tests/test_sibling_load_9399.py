@@ -940,6 +940,7 @@ CENSUS_ALLOWLIST = {
     'ci/tests/tmp_runtime_guard_7393.py': (('sys.path.insert',), REASON_TEST_HELPER),
     'ci/tests/workflow_text.py': (('spec_from_file_location',), REASON_TEST_HELPER),
     'ci/tier_cred_preflight.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/watchdog_margin.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'claude-md-rule-compare.py': (('exec', 'spec_from_file_location'), REASON_OUTSIDE_FILE_9857),
     'evidence/build_bundle.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
