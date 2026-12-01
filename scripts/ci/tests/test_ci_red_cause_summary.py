@@ -46,6 +46,7 @@ FAILED_OR_CANCELLED = "failure() || cancelled()"
 FORK_GUARD = ("(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == "
               "github.repository)")
 CLASSIFY_GUARD = "needs.classify.outputs.cargo_skip != 'true'"
+LEG_SKIP_GUARD = "env.LEG_SKIP != 'true'"
 
 
 def red_log(name):
@@ -120,9 +121,9 @@ def expected_command(workflow, job):
 
 def expected_if(workflow, job):
     """The red-cause step's ``if:``: failed or cancelled; check adds its classify guard (rule b3 of
-    check-required-contexts.sh) and the fork guard its sibling shared-target steps carry (#9709 S-M2)."""
+    check-required-contexts.sh), its LEG_SKIP guard (#9821), and the fork guard (#9709 S-M2)."""
     if (workflow, job) == ("ci.yml", "check"):
-        return "(%s) && %s && %s" % (FAILED_OR_CANCELLED, CLASSIFY_GUARD, FORK_GUARD)
+        return "(%s) && %s && %s && %s" % (FAILED_OR_CANCELLED, CLASSIFY_GUARD, LEG_SKIP_GUARD, FORK_GUARD)
     return FAILED_OR_CANCELLED
 
 
@@ -1071,7 +1072,8 @@ def wiring_problems(text, workflow, job):
     tee_steps = {item["name"] for item in steps if any("| tee " in line for line in item["run"])}
     if tee_steps - listed:
         problems.append("tee steps outside the wiring table: %s" % sorted(tee_steps - listed))
-    if any("secrets." in line for line in job_block(text, job)):
+    if any("secrets." in re.sub(r"import secrets;\s*print\(secrets\.token_hex\(\d+\)\)", "", line)
+           for line in job_block(text, job)):
         problems.append("the job reads secrets.")
     return problems
 
@@ -1103,8 +1105,8 @@ PLANTED_EDITS = (
     ("R16 tee writes outside the read dir", ("ci.yml", "vectorlite-feature"),
      'tee "${RUNNER_TEMP}/red-cause/config-precedence.log"', 'tee "${RUNNER_TEMP}/config-precedence.log"'),
     ("check loses the fork guard", ("ci.yml", "check"),
-     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + FORK_GUARD + "\n",
-     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + "\n"),
+     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD + " && " + FORK_GUARD + "\n",
+     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD + "\n"),
     ("sal clippy loses its tee", ("ci.yml", "sal-feature"),
      " 2>&1 | tee " + red_log("sal-clippy.log"), ""),
 )

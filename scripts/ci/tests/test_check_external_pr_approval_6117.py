@@ -332,8 +332,11 @@ class Round2StaticPins(unittest.TestCase):
         self.assertIn("\\x0e-\\x1f", pattern.pattern, "the class must be spelled as raw escapes")
         for char in ("\x00", "\x08", "\x0b", "\x0c", "\x0e", "\x1f", "\x7f", "\x85", "\u2028", "\u2029"):
             self.assertEqual(gate.workflow_error("a" + char + "b"), "::error::a?b", repr(char))
-        for char in ("\t", " ", "~", "\xa0", "\u2027", "\u202a"):
+        self.assertIsNone(pattern.search("\t"))
+        self.assertEqual(gate.workflow_error("a\tb"), "::error::a\\x09b")
+        for char in (" ", "~", "\xa0", "\u2027", "\u202a"):
             self.assertEqual(gate.workflow_error("a" + char + "b"), "::error::a" + char + "b", repr(char))
+        self.assertNotIn("##[", gate.workflow_error("a ##[error]pwn"))
 
     def test_8014_entry_docstring_states_that_a_print_failure_becomes_exit_2(self):
         """#8014: entry() must not claim a failing verdict survives a print failure as-is."""
