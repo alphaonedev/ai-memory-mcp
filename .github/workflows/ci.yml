@@ -2830,7 +2830,7 @@ jobs:
       # first error line of the failing step, or "cause not identified" plus that step's name. Deterministic, no
       # secret, no network, no LLM; never changes the job result. Fork PRs skip it like the other shared-target steps.
       - name: Red cause summary (#9709)
-        if: (failure() || cancelled()) && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: (failure() || cancelled()) && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true
         timeout-minutes: 5
         run: python3 -I scripts/ci/red_cause_summary.py --step "${TEST_RESULT_LOG:-}" "Run tests (impact-aware)" "${TEST_RESULT_LOG:-}" "${RUNNER_TEMP}/ci-shard"

@@ -53,6 +53,45 @@ import subprocess
 import sys
 import urllib.parse
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check_external_pr_approval"
+WA_RELATIVE_PATH = "ci/workflow_annotation.py"
+WA_REQUIRED = ("SafeText", "annotation", "log_line")
+WA_EXIT_LOAD_REFUSED = 2  # EXIT_UNDECIDABLE: fail closed on a missing/broken shared module
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check_external_pr_approval refused::check_external_pr_approval: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 TEAM_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # GitHub limits: owner <= 39, repository name <= 100 characters (#6259).
@@ -120,15 +159,13 @@ CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
 
 
 def workflow_error(message):
-    """One ``::error::`` workflow command whose data cannot start another command (#6243).
+    """One ``::error::`` workflow command whose data cannot start another command (#6243, #9365).
 
-    Tokens are redacted, other control characters are replaced, and ``%``, CR and LF are
-    percent-encoded exactly as the runner decodes workflow-command data.
+    Tokens are redacted, other control characters are replaced with ``?``, and
+    ``workflow_annotation.annotation`` neutralises ``%``, line breaks, ``::`` and ``##[``.
     """
-    text = redact(message)
-    text = CONTROL_RE.sub("?", text)
-    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return "::error::" + text
+    text = CONTROL_RE.sub("?", redact(message))
+    return wa.annotation("error", text)
 
 
 
@@ -444,16 +481,16 @@ def self_test():
         rc, _lines = run_gate(event_name, event, repo, sha, op, api)
         ok = rc == want
         failures += 0 if ok else 1
-        print(f"self-test {'PASS' if ok else 'FAIL'}: {name} (exit {rc}, want {want})")
+        print(wa.log_line(f"self-test {'PASS' if ok else 'FAIL'}: {name} (exit {rc}, want {want})"))
     for bad in ("", "x", '{"message": "Bad credentials"}', "[1] trailing", '[1]{"message": "rate limit"}'):
         try:
             parse_pages(bad)
         except GateError:
-            print(f"self-test PASS: parse_pages refuses {bad!r}")
+            print(wa.log_line(f"self-test PASS: parse_pages refuses {bad!r}"))
             continue
         failures += 1
-        print(f"self-test FAIL: parse_pages accepted {bad!r}")
-    print(f"external-pr-approval self-test: {'0 failed' if not failures else str(failures) + ' failed'}")
+        print(wa.log_line(f"self-test FAIL: parse_pages accepted {bad!r}"))
+    print(wa.log_line(f"external-pr-approval self-test: {'0 failed' if not failures else str(failures) + ' failed'}"))
     return 1 if failures else 0
 
 
@@ -477,7 +514,10 @@ def main(argv=None):
                          os.environ.get("GITHUB_SHA", ""),
                          os.environ.get("OPERATOR_LOGIN", ""), gh_api)
     for line in lines:
-        print(line)
+        if line.startswith("::error::"):
+            print(wa.annotation("error", wa.SafeText(line[len("::error::"):])))
+        else:
+            print(wa.log_line(line))
     return rc
 
 
@@ -500,7 +540,7 @@ def entry():
     except Exception as exc:  # noqa: BLE001 - the gate must turn every failure into exit 2
         # The diagnostic is best effort: a closed stderr must not change the exit code.
         with contextlib.suppress(Exception):
-            sys.stderr.write(redact(f"external-pr-approval: internal error ({type(exc).__name__}: {exc})") + "\n")
+            sys.stderr.write(wa.log_line(redact(f"external-pr-approval: internal error ({type(exc).__name__}: {exc})")) + "\n")
         return EXIT_UNDECIDABLE
 
 
