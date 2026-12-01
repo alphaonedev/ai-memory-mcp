@@ -12,12 +12,13 @@ Two subcommands:
         Reads NUL-separated `git diff --name-status -z` bytes on stdin as
         data (no path is ever evaluated, expanded or passed to a shell) and
         exits with the decision:
-            EXIT_FULL_RUN   0  run the job in full
-            EXIT_USAGE      2  bad arguments (argparse)
-            EXIT_DOCS_ONLY  3  every changed path is docs no test reads
-            EXIT_UNREADABLE 4  the list cannot be trusted; the caller runs in full
+            EXIT_FULL_RUN             0  run the job in full
+            EXIT_USAGE                2  bad arguments (argparse)
+            EXIT_DOCS_ONLY            3  every changed path is docs no test reads
+            EXIT_UNREADABLE           4  the list cannot be trusted; the caller runs in full
+            SIBLING_EXIT_LOAD_REFUSED 5  sibling module load refused (fail-closed full run)
         Only EXIT_DOCS_ONLY ever lets a job skip work, so every other exit,
-        including a crash, is a full run.
+        including a crash or a refused sibling load, is a full run.
 
     step
         The composite action (.github/actions/docs-only-gate) runs this, and
@@ -29,10 +30,12 @@ Two subcommands:
         GITHUB_WORKSPACE, GITHUB_OUTPUT and RUNNER_TEMP, extracts the base
         decider and rules again into its own RUNNER_TEMP directory, runs that
         decider on the whole-PR diff, and writes exactly one line,
-        docs_only=true or docs_only=false, to GITHUB_OUTPUT. It always exits
-        0: a doubt (an error, a timeout, an exit code other than
-        EXIT_DOCS_ONLY, an unreadable diff, RUNNER_TEMP unset or not a
-        directory, an exception) is docs_only=false, which runs the job in
+        docs_only=true or docs_only=false, to GITHUB_OUTPUT. Once its siblings
+        load, it always exits 0 (a refused sibling load exits
+        SIBLING_EXIT_LOAD_REFUSED = 5 before step runs, leaving docs_only empty
+        so the job runs in full): a doubt (an error, a timeout, an exit code
+        other than EXIT_DOCS_ONLY, an unreadable diff, RUNNER_TEMP unset or not
+        a directory, an exception) is docs_only=false, which runs the job in
         full. So the decider, its rules and the step that maps its exit code
         to the output all come from the base commit. What still comes from
         the PR head is the action file and the workflow YAML that call it;

@@ -781,6 +781,40 @@ class DocsGateRefusalNeverSkips(unittest.TestCase):
         self.assertNotIn(refused, (0, docs_only))
         self.assertEqual(refused, EXIT_REFUSED_DOCS_GATE)
 
+    def test_docs_only_gate_shares_impact_common_with_cargo_skip(self):
+        """#9914 L2: docs_only_gate and cargo_skip share the exact same impact.common module instance."""
+        gate_path = str((SCRIPTS / "ci" / "impact" / "docs_only_gate.py").resolve())
+        probe = (
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('docs_only_gate_probe', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "assert mod.common is mod.cargo_skip.common, 'common not shared with cargo_skip'\n"
+            "assert sys.modules['impact.common'] is mod.common, 'impact.common mismatch'\n"
+            "assert sys.modules['impact.cargo_skip'] is mod.cargo_skip, 'impact.cargo_skip mismatch'\n"
+        )
+        run = subprocess.run([sys.executable, "-I", "-c", probe, gate_path],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_docs_only_gate_refuses_taken_impact_common_name(self):
+        """#9914 L2: a pre-populated foreign impact.common in sys.modules fails closed with exit 5 (never 3)."""
+        gate_path = str((SCRIPTS / "ci" / "impact" / "docs_only_gate.py").resolve())
+        probe = (
+            "import importlib.util, sys, types\n"
+            "fake = types.ModuleType('impact.common')\n"
+            "fake.__file__ = '/nonexistent/foreign/common.py'\n"
+            "sys.modules['impact.common'] = fake\n"
+            "spec = importlib.util.spec_from_file_location('docs_only_gate_probe', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+        )
+        run = subprocess.run([sys.executable, "-I", "-c", probe, gate_path],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, EXIT_REFUSED_DOCS_GATE, run.stderr)
+        self.assertIn("docs_only_gate: refused: sibling module common.py", run.stderr)
+        self.assertIn("(module name taken)", run.stderr)
+
 
 class CopiesMatchTheLoader(unittest.TestCase):
     def test_every_site_holds_the_canonical_block_byte_for_byte(self):
@@ -835,8 +869,8 @@ REASON_TEST_MODULE = (
     "unittest module: loads the script under test or a shared test helper, by name or by path, from the PR tree it "
     "tests; run by the build-script-vetting job, never as a CI decision step")
 REASON_TEST_HELPER = (
-    "shared unittest helper of scripts/ci/tests: puts scripts/ci on sys.path for the tests that import it; never run "
-    "as a CI decision step")
+    "shared unittest helper of scripts/ci/tests: loads scripts/ci modules by path or via sys.path for the tests that "
+    "import it; never run as a CI decision step")
 # The ONE written rule over test modules (#8213 N1): a file directly in scripts/ci/tests/ whose name matches the
 # pattern is a unittest module, and its findings are allowed by this rule instead of one row each, so a new chain
 # test cannot turn the census red. Everything else stays a row: a helper in that folder, a test module in another
@@ -889,18 +923,22 @@ CENSUS_FORMS = (
 )
 CENSUS_ALLOWLIST = {
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/ci_full_nightly.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/host_semaphore.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/host_slots_check.py': (('from host_slot_limits import', 'import taint_boundary', 'sys.path.insert'), REASON_LEFT_TO_9857),
     'ci/impact/base_sha.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/load_gate.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/partition_test_binaries.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/pg_env_preflight.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/prune_runner_tmp.py': (('exec',), REASON_LEFT_TO_9857),
+    'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/tests/impact_fixture.py': (('from impact import', 'sys.path.insert'), REASON_TEST_HELPER),
     'ci/tests/tmp_runtime_guard_7393.py': (('sys.path.insert',), REASON_TEST_HELPER),
+    'ci/tests/workflow_text.py': (('spec_from_file_location',), REASON_TEST_HELPER),
     'ci/tier_cred_preflight.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'claude-md-rule-compare.py': (('exec', 'spec_from_file_location'), REASON_OUTSIDE_FILE_9857),
     'evidence/build_bundle.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),

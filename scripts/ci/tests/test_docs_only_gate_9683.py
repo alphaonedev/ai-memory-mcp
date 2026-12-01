@@ -160,7 +160,13 @@ HOUSEKEEPING_PREFIXES = (ALWAYS, FAILURE)
 
 # The allowlist coverage uses, by hand (invariant 7: never wider).
 EXPECTED_DOCS_GLOBS = ["docs/**", "**/*.md"]
-EXPECTED_EXIT = {"EXIT_FULL_RUN": 0, "EXIT_USAGE": 2, "EXIT_DOCS_ONLY": 3, "EXIT_UNREADABLE": 4}
+EXPECTED_EXIT = {
+    "EXIT_FULL_RUN": 0,
+    "EXIT_USAGE": 2,
+    "EXIT_DOCS_ONLY": 3,
+    "EXIT_UNREADABLE": 4,
+    "SIBLING_EXIT_LOAD_REFUSED": 5,
+}
 EXPECTED_MAX_PATHS = 100_000
 BIG_LIST_SECONDS = 20.0
 EVENT_BASE_EXPR = "${{ github.event.pull_request.base.sha }}"

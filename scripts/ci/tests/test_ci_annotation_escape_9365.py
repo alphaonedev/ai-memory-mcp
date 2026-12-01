@@ -36,6 +36,7 @@ import contextlib
 import errno
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -44,6 +45,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -56,8 +58,12 @@ SHARED_MODULE_NAME = "workflow_annotation.py"
 # single_line is the base-selector's own copy of env_file_value (see test_single_line_matches_env_file_value_9365);
 # version_text is prune_runner_tmp's own copy of safe_value for the version refusal, which runs before the shared
 # module is loaded (see test_local_version_escape_equals_safe_value_for_every_code_point_9365)
+# summary_text is red_cause_summary's escape for the GITHUB_STEP_SUMMARY markdown file (#9709, PR 9759): the runner never
+# parses that file for workflow commands, so ``::`` stays readable there; it keeps every value on one line (see
+# test_summary_text_keeps_one_line_for_every_code_point_9709)
 SHARED_FIELD_FUNCTIONS = frozenset({"safe_text", "property_value", "annotation", "log_line", "env_file_value", "single_line",
-                                    "version_text"})
+                                    "version_text", "summary_text"})
+RED_CAUSE_SCRIPT_NAME = "red_cause_summary.py"
 # v2 form: "::name" at a line start; v1 form: "##[" anywhere in a line (actions/runner ActionCommand.TryParse uses
 # message.IndexOf("##[") with no trim; TryParseV2 uses message.TrimStart().StartsWith("::"))
 COMMAND_RE = re.compile(r"(?m)^::[a-z][a-z-]*|##\[")
@@ -382,32 +388,42 @@ class ScriptBehaviour(CommandAssertions):
     def hostile_values(self, names=None):
         return [(key, HOSTILE[key]) for key in (names or HOSTILE)]
 
+    def sem_config(self):
+        """A slot configuration holding the gate sem: the wrapper refuses a gate it does not hold (#9846)."""
+        path = self.tmp / "sem-slots.json"
+        path.write_text(json.dumps({"registered_runners": [], "gates": {
+            "sem": {"slots": 1, "label": "x", "serving_runners": []}}}))
+        return str(path)
+
     def test_host_semaphore_notice_9365(self):
+        config = self.sem_config()
         for key, value in self.hostile_values():
             with self.subTest(key):
                 started = time.monotonic()
                 rc, out, err = run_script(CI_DIR / "host_semaphore.py", [
-                    "--name", "sem", "--slots", "1", "--max-wait-secs", "0", "--label", value,
-                    "--root", str(self.tmp / ("root-" + key)), "--", "true"])
+                    "--name", "sem", "--config", config, "--slots", "1", "--max-wait-secs", "1", "--poll-secs", "1",
+                    "--label", value, "--root", str(self.tmp / ("root-" + key)), "--", "true"])
                 self.assertEqual(rc, 0, err[-500:])
                 self.assert_commands(out + err, ["notice"])
                 self.assertLess(time.monotonic() - started, HUGE_WALL_CLOCK_SECS)
 
     def test_host_semaphore_no_slot_error_9365(self):
         root = self.tmp / "busy"
+        config = self.sem_config()
         holder = subprocess.Popen([sys.executable, "-I", str(CI_DIR / "host_semaphore.py"), "--name", "sem",
-                                   "--slots", "1", "--root", str(root), "--label", "holder", "--",
-                                   sys.executable, "-c", "import time; time.sleep(8)"],
-                                  stdout=subprocess.PIPE, text=True)
+                                   "--config", config, "--slots", "1", "--root", str(root), "--label", "holder", "--",
+                                   sys.executable, "-c", "import time; time.sleep(60)"],
+                                  stdout=subprocess.PIPE, text=True,
+                                  env={k: v for k, v in os.environ.items() if k != "RUNNER_NAME"})
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
         self.assertTrue(holder.stdout.readline().startswith("::notice::"))  # the holder owns the only slot
         for key, value in self.hostile_values():
             with self.subTest(key):
                 rc, out, err = run_script(CI_DIR / "host_semaphore.py", [
-                    "--name", "sem", "--slots", "1", "--max-wait-secs", "0", "--label", value,
-                    "--root", str(root), "--", "true"])
-                self.assertNotEqual(rc, 0, err[-300:])
+                    "--name", "sem", "--config", config, "--slots", "1", "--max-wait-secs", "1", "--poll-secs", "1",
+                    "--label", value, "--root", str(root), "--", "true"])
+                self.assertEqual(rc, 82, err[-300:])  # infra-no-slot, not a refused wait (#9231: 0 is refused)
                 self.assert_commands(out + err, ["error"])
 
     def test_load_gate_cli_9365(self):
@@ -657,6 +673,20 @@ class ScriptBehaviour(CommandAssertions):
             with self.subTest(key):
                 self.assertEqual(common.single_line(value), shared.env_file_value(value))
                 self.assertEqual(len(common.single_line(value).splitlines()), 1)
+
+    def test_summary_text_keeps_one_line_for_every_code_point_9709(self):
+        """The summary file's own escape leaves no line break, control or surrogate over all code points, in bounded
+        time, and every hostile value stays one line (#9709: the allowlisted ``summary_text``)."""
+        red = load_module(CI_DIR / RED_CAUSE_SCRIPT_NAME, "red_cause_summary_9365_pin")
+        corpus = "".join(chr(code) for code in range(ALL_CODEPOINTS)) + "::" * HUGE_VALUE_CHARS
+        started = time.monotonic()
+        escaped = red.summary_text(corpus)
+        self.assertLess(time.monotonic() - started, HUGE_WALL_CLOCK_SECS)
+        self.assertEqual(escaped.splitlines(), [escaped])
+        self.assertEqual([char for char in escaped if unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp")], [])
+        for key, value in self.hostile_values():
+            with self.subTest(key):
+                self.assertEqual(red.summary_text(value).splitlines(), [red.summary_text(value)] if value else [])
 
     def test_shared_cargo_target_env_file_9365(self):
         for key in ("raw_newline", "raw_cr", "command"):
@@ -1098,7 +1128,7 @@ class PruneLoadInvariant(unittest.TestCase):
 SIBLING_SCRIPTS = {
     "scripts/ci-sweep-target.py": (),
     "scripts/ci/ci_full_nightly.py": (),
-    "scripts/ci/host_semaphore.py": (),
+    "scripts/ci/host_semaphore.py": ("scripts/ci/host_slot_limits.py",),  # #9231 wait ceiling
     "scripts/ci/impact/base_sha.py": (),
     "scripts/ci/load_gate.py": (),
     "scripts/ci/partition_test_binaries.py": (),
@@ -1109,6 +1139,8 @@ SIBLING_SCRIPTS = {
     "scripts/ci/prune_runner_artifacts.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/sccache_env.py": ("scripts/ci/shared_cargo_target.py",),
     "scripts/ci/suite_budget.py": (),  # #9229 suite margin gate
+    "scripts/ci/red_cause_summary.py": (),  # #9709 red-cause step summary
+    "scripts/check_external_pr_approval.py": (),  # #8004 external-PR operator-approval gate
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 
@@ -1370,9 +1402,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 14 sibling scripts (the 13 of 0f1ec1b7 plus suite_budget of #9229): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 16 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 14)
+        self.assertEqual(len(scripts), 16)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1406,9 +1438,13 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/load_gate.py": 3,  # EXIT_LOAD_REFUSED (0 = proceed, 2 = bad arguments)
     "scripts/ci/pg_env_preflight.py": 3,  # EXIT_PG_ENV
     "scripts/ci/tier_cred_preflight.py": 1,  # EXIT_UNAVAILABLE
-    "scripts/ci/host_semaphore.py": 4,  # EXIT_LOAD_REFUSED (3 = no slot; any other code is the child's)
+    "scripts/ci/host_semaphore.py": 4,  # EXIT_LOAD_REFUSED (82 = no slot, 83 = unknown runner, 84 = a child that exited with a reserved code, 85 = a refused wait; any other code is the child's)
     "scripts/ci/partition_test_binaries.py": 2,  # EXIT_FAIL_CLOSED
     "scripts/ci/suite_budget.py": 4,  # EXIT_LOAD_REFUSED (2 = malformed input, 3 = margin lost) #9229
+    # EXIT_LOAD_REFUSED: the one non-zero code of the red-cause step (#9709); every other internal error exits 0, and
+    # the step carries continue-on-error so the code never changes the job result
+    "scripts/ci/red_cause_summary.py": 4,
+    "scripts/check_external_pr_approval.py": 2,  # EXIT_UNDECIDABLE (#8004)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
@@ -2345,7 +2381,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 15  # 14 + suite_budget (#9229)
+STREAM_SCRIPT_COUNT = 17  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
