@@ -19,6 +19,7 @@
 
 Stdlib only. Run: ``python3 -I scripts/test/test_cert_gate_evidence_7181.py``
 """
+import contextlib
 import importlib.util
 import io
 import os
@@ -223,6 +224,65 @@ class HelperRedactsAndBounds(unittest.TestCase):
             buf = io.StringIO()
             mod.finalize(state, ev, TAIL_LINES, buf)
             self.assertEqual(buf.getvalue(), "")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any file")
+    def test_finalize_unreadable_rows_writes_unavailable_line_7893(self):
+        mod = _load_helper()
+        with _scratch() as td:
+            td = Path(td)
+            ev, state = td / "ev", td / "state"
+            ev.mkdir()
+            state.mkdir()
+            rows = state / "fail-rows"
+            rows.write_text("B\tleg b row\n", encoding="utf-8")
+            rows.chmod(0)
+            buf = io.StringIO()
+            try:
+                rc = mod.finalize(state, ev, TAIL_LINES, buf)
+            finally:
+                if rows.exists():
+                    rows.chmod(0o600)
+        self.assertEqual(rc, 0)
+        self.assertRegex(buf.getvalue(), r"== LEG B evidence unavailable: .+ ==")
+
+    def test_finalize_unavailable_line_write_failure_never_raises_7893(self):
+        mod = _load_helper()
+
+        class Broken(io.StringIO):
+            def write(self, _s):
+                raise OSError("stream closed")
+
+        with _scratch() as td:
+            td = Path(td)
+            ev, state = td / "ev", td / "state"
+            ev.mkdir()
+            state.mkdir()
+            (state / "fail-rows").write_text("B\tleg b row\n", encoding="utf-8")
+            (ev / "bring-up.out").write_text("hello\n", encoding="utf-8")
+            self.assertEqual(mod.finalize(state, ev, TAIL_LINES, Broken()), 0)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root removes anything")
+    def test_finalize_reports_unremovable_cleanup_paths_7894(self):
+        mod = _load_helper()
+        with _scratch() as td:
+            td = Path(td)
+            ev, state, locked = td / "ev", td / "state", td / "locked"
+            ev.mkdir()
+            state.mkdir()
+            locked.mkdir()
+            stuck = locked / "stuck.txt"
+            stuck.write_text("x", encoding="utf-8")
+            locked.chmod(0o500)
+            (state / "cleanup-list").write_text("%s\n" % stuck, encoding="utf-8")
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    rc = mod.finalize(state, ev, TAIL_LINES, io.StringIO())
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(rc, 0)
+        self.assertIn("could not remove 1 cleanup paths", err.getvalue())
+        self.assertIn(str(stuck), err.getvalue())
 
     def test_tail_is_bounded_with_header(self):
         mod = _load_helper()
@@ -603,7 +663,7 @@ class GateScriptPins(unittest.TestCase):
         text = GATE.read_text(encoding="utf-8")
         no_config = text.index("export AI_MEMORY_NO_CONFIG=1")
         xdg = text.index("export XDG_CONFIG_HOME")
-        self.assertIn("$TMPDIR/xdg-config-", text[xdg - 200 : xdg])
+        self.assertIn('mktemp -d "$TMPDIR/xdg-config-XXXXXX"', text[xdg - 200 : xdg])
         first_binary = min(text.index(marker) for marker in FIRST_BINARY_MARKERS if marker in text)
         self.assertLess(no_config, first_binary)
         self.assertLess(xdg, first_binary)
@@ -613,9 +673,9 @@ class GateScriptPins(unittest.TestCase):
         self.assertNotRegex(text, r"unset\s+(AI_MEMORY_NO_CONFIG|XDG_CONFIG_HOME)")
         # cleanup: registered for the main path and removed by the self-test trap
         self.assertRegex(text, r'printf .*"\$XDG_CONFIG_HOME".*cleanup-list')
-        self.assertRegex(text, r"trap 'rm -rf -- \"\$ST\" \"\$\{TMPDIR:\?\}/xdg-config-\$\$\"' EXIT")
+        self.assertRegex(text, r"trap 'rm -rf -- \"\$ST\" \"\$\{XDG_CONFIG_HOME:\?\}\"' EXIT")
         # the python3 early exit precedes the dir creation, so it cannot leak it
-        self.assertLess(text.index("python3 -c 'import json,sys'"), text.index('mkdir -p "$XDG_CONFIG_HOME"'))
+        self.assertLess(text.index("python3 -c 'import json,sys'"), text.index('XDG_CONFIG_HOME="$(mktemp -d'))
 
     def test_7182_prologue_executes_hermetic_env_for_a_stub_binary(self):
         # decision: the behavioural check runs the gate's real env prologue (TMPDIR through

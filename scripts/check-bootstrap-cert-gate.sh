@@ -114,14 +114,14 @@ python3 -c 'import json,sys' 2>/dev/null \
 # profile. The dir is created after the python3 check so that early exit cannot
 # leak it; the self-test trap and the main cleanup-list both remove it.
 export AI_MEMORY_NO_CONFIG=1
-XDG_CONFIG_HOME="$TMPDIR/xdg-config-$$"
-mkdir -p "$XDG_CONFIG_HOME"; chmod 700 "$XDG_CONFIG_HOME"
+XDG_CONFIG_HOME="$(mktemp -d "$TMPDIR/xdg-config-XXXXXX")"
+chmod 700 "$XDG_CONFIG_HOME"
 export XDG_CONFIG_HOME
 
 # ── --self-test: STUB binaries only, writes only inside its own temp dir ────
 if [[ $SELF_TEST -eq 1 ]]; then
   ST="$(mktemp -d)"
-  trap 'rm -rf -- "$ST" "${TMPDIR:?}/xdg-config-$$"' EXIT
+  trap 'rm -rf -- "$ST" "${XDG_CONFIG_HOME:?}"' EXIT
   ST_FAIL=0
   git_state() { git -C "$REPO_ROOT" status --porcelain 2>/dev/null | sha256sum; }
   TREE_BEFORE="$(git_state)"
