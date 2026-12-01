@@ -34,7 +34,6 @@ const AGENT_ATTESTED: &str = "agent_attested";
 const OVERSIZED_AFTER_SPLICE_PAD: usize = 65_400;
 
 fn install_bound_session_signer() -> (Connection, AgentKeypair) {
-    attest::permissive_attestation_for_lib_tests();
     let kp = keypair::generate(AGENT_10408).expect("generate session keypair");
     let installed = session_signer::install_for_lib_test(AGENT_10408, kp.clone());
     assert_eq!(
@@ -421,6 +420,7 @@ fn prod_code_lines(src: &str) -> Vec<(usize, String)> {
 ///    `seal_sync(` inside `in_write_txn`.
 #[test]
 fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
+    let _agent_id_env_guard = crate::identity::agent_id_env_test_lock();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     walk_rs(&root.join("src"), &mut files);

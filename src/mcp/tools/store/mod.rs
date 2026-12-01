@@ -577,39 +577,32 @@ fn handle_store_inner(
             // signature so it propagates verbatim across federation relay hops.
             crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
             IncomingAttestation::CallerSigned
+        } else if crate::identity::session_signer::covers(&agent_id) {
+            // #9926 / #10408 — defer `seal_sync` into the write transaction
+            // that persists the row (or let merge/synthesis detours re-seal
+            // inside their own write transaction). Sealing before permissions,
+            // governance, conflict, quota, or insert would commit a spent
+            // `attested_write_ledger` row on every refusal or merge detour.
+            IncomingAttestation::SessionSealed
         } else {
-            // #9926 — the session signer seals an unsigned write of the
-            // session agent: signed over the canonical envelope, verified
-            // against the bound key, stamped `agent_attested`, admitted to
-            // the replay ledger. A refusal refuses the write; there is no
-            // fallback to `claimed`. Any other agent runs the path below.
-            use crate::identity::session_signer::{SealOutcome, seal_sync};
-            match seal_sync(conn, &mut mem, &agent_id) {
-                SealOutcome::Signed => IncomingAttestation::SessionSealed,
-                SealOutcome::Refused(reason) => return Err(reason),
-                SealOutcome::UnsignedOtherAgent => {
-                    // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
-                    // path (not only under strict), so the permissive MCP surface
-                    // lands an explicit `attest_level="claimed"` and an attestation
-                    // census (`metadata.attest_level='claimed'`) is truthful.
-                    // `stamp_attestation_sync` resolves the require flag internally:
-                    // the #1985 surface-scoped default leaves MCP permissive, so an
-                    // unsigned MCP write lands `claimed`; only an explicit
-                    // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`/`=true` forces the
-                    // strict reject-unsigned posture.
-                    crate::identity::attest::stamp_attestation_sync(
-                        conn,
-                        &mut mem,
-                        &agent_id,
-                        None,
-                        crate::identity::attest::WriteSurface::Mcp,
-                    )
-                    .map_err(|e| {
-                        crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e)
-                    })?;
-                    IncomingAttestation::Unsigned
-                }
-            }
+            // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
+            // path (not only under strict), so the permissive MCP surface
+            // lands an explicit `attest_level="claimed"` and an attestation
+            // census (`metadata.attest_level='claimed'`) is truthful.
+            // `stamp_attestation_sync` resolves the require flag internally:
+            // the #1985 surface-scoped default leaves MCP permissive, so an
+            // unsigned MCP write lands `claimed`; only an explicit
+            // `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`/`=true` forces the
+            // strict reject-unsigned posture.
+            crate::identity::attest::stamp_attestation_sync(
+                conn,
+                &mut mem,
+                &agent_id,
+                None,
+                crate::identity::attest::WriteSurface::Mcp,
+            )
+            .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e))?;
+            IncomingAttestation::Unsigned
         }
     };
 
@@ -1144,11 +1137,31 @@ fn handle_store_inner(
     // same viewer every MCP read lane resolves), so a `(title, namespace)`
     // holder this caller cannot read is refused typed and unnamed.
     let store_viewer = crate::identity::resolve_read_visibility_caller();
-    let insert_result = if matches!(on_conflict, OnConflict::Error) {
-        db::insert_no_overwrite_as(conn, &mem, store_viewer.as_deref())
-    } else {
-        db::insert_as(conn, &mem, store_viewer.as_deref())
-    };
+    // #10408 — run `seal_sync` and the row insert inside ONE write transaction
+    // so any post-seal insert refusal/failure rolls back the replay-ledger
+    // admission atomically.
+    let mut seal_refusal: Option<String> = None;
+    let insert_result = crate::storage::in_write_txn(conn, || {
+        if matches!(incoming, IncomingAttestation::SessionSealed) {
+            use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync};
+            // The unsigned gate was skipped because the signer covers this
+            // agent, so anything other than `Signed` refuses (fail closed).
+            match seal_sync(conn, &mut mem, &agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => {
+                    anyhow::bail!(seal_refusal.insert(SEAL_REFUSAL_PREFIX.to_string()).clone());
+                }
+                SealOutcome::Refused(reason) => {
+                    anyhow::bail!(seal_refusal.insert(reason).clone());
+                }
+            }
+        }
+        if matches!(on_conflict, OnConflict::Error) {
+            db::insert_no_overwrite_as(conn, &mem, store_viewer.as_deref())
+        } else {
+            db::insert_as(conn, &mem, store_viewer.as_deref())
+        }
+    });
     let actual_id = match insert_result {
         Ok(id) => id,
         Err(e) => {
@@ -1167,6 +1180,9 @@ fn handle_store_inner(
                 },
             ) {
                 crate::quotas::log_refund_op_failed(&agent_id, &re);
+            }
+            if let Some(reason) = seal_refusal {
+                return Err(reason);
             }
             // #2878 — the fail-closed `db::insert_no_overwrite` refused a
             // `(title, namespace)` collision that raced past validation.rs's

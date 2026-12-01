@@ -53,7 +53,6 @@ fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     ) {
         return;
     }
-    attest::permissive_attestation_for_lib_tests();
     let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
     assert_eq!(
         session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
@@ -211,7 +210,6 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
     ) {
         return;
     }
-    attest::permissive_attestation_for_lib_tests();
     let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
     assert_eq!(
         session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
