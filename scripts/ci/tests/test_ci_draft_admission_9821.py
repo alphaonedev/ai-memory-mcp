@@ -280,8 +280,8 @@ def job_expr(key):
 
 
 def step_records(block=None):
-    """[{name, if, run, continue-on-error}] of the check job (or of the given job block) in order; one-line if, `run: |` blocks."""
-    out, in_steps, cur, in_run = [], False, None, False
+    """[{name, if, run, env, continue-on-error}] of the check job (or of the given job block) in order; one-line if, `run: |` blocks, step `env:` mappings."""
+    out, in_steps, cur, in_run, in_env = [], False, None, False, False
     for line in (check_block() if block is None else block):
         if line == "    steps:":
             in_steps = True
@@ -290,9 +290,10 @@ def step_records(block=None):
             continue
         if line.startswith("      - "):
             m = re.match(r"      - (?:name: (.*)|uses: (.*))", line)
-            cur = {"name": (m.group(1) or m.group(2)) if m else line.strip(), "if": None, "run": None, NEUTRALISER: None}
+            cur = {"name": (m.group(1) or m.group(2)) if m else line.strip(), "if": None, "run": None, "env": {}, NEUTRALISER: None}
             out.append(cur)
             in_run = False
+            in_env = False
             continue
         if cur is None:
             continue
@@ -301,6 +302,19 @@ def step_records(block=None):
                 cur["run"] += line[10:] + "\n"
                 continue
             in_run = False
+        if in_env:
+            if line.startswith("          "):
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#") and ":" in stripped:
+                    key, val = stripped.split(":", 1)
+                    val = val.strip()
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                        val = val[1:-1]
+                    cur["env"][key.strip()] = val
+                continue
+            if not line.strip():
+                continue
+            in_env = False
         if line.startswith("        if:") and cur["if"] is None:
             value = line.split("if:", 1)[1].strip()
             if value.startswith((">", "|")):
@@ -308,6 +322,8 @@ def step_records(block=None):
             cur["if"] = value
         elif line.startswith("        %s:" % NEUTRALISER):
             cur[NEUTRALISER] = line.split(":", 1)[1].strip()
+        elif line.startswith("        env:"):
+            in_env = True
         elif line.startswith("        run: |"):
             cur["run"], in_run = "", True
         elif line.startswith("        run: "):
@@ -331,13 +347,17 @@ def matrix_legs():
     return out
 
 
-def run_step(script, leg):
+def run_step(script, leg, step_env=None):
     """Run one step's script in bash as the runner would; (rc, stdout lines)."""
     if "${{" in script.replace("${{ matrix.leg }}", ""):
         raise AssertionError("step script holds an expression this test does not model: %r" % script)
     SCRATCH.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_ENV": str(Path(tmp) / "env"), "HOME": tmp}
+        for key, val in (step_env or {}).items():
+            if "${{" in val.replace("${{ matrix.leg }}", ""):
+                raise AssertionError("step env %r holds an expression this test does not model: %r" % (key, val))
+            env[key] = val.replace("${{ matrix.leg }}", leg)
         proc = subprocess.run(["bash", "-e", "-c", script.replace("${{ matrix.leg }}", leg)], env=env, cwd=tmp,
                               capture_output=True, text=True, timeout=STEP_TIMEOUT_SECS)
     return proc.returncode, proc.stdout.splitlines()
@@ -361,7 +381,7 @@ def conclusion(leg, runner, event, draft, labels, fork=False):
             continue
         if step["run"] is None:
             continue
-        rc, out = run_step(step["run"], leg)
+        rc, out = run_step(step["run"], leg, step["env"])
         if rc != 0 and step[NEUTRALISER] in (None, "false"):
             errors = [l for l in out if l.startswith("::error::")]
             return FAILURE, step["name"], errors[0] if len(errors) == 1 else errors
