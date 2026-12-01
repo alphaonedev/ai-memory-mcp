@@ -10,6 +10,8 @@ runs the real script against the Postgres named by
 ``AI_MEMORY_TEST_POSTGRES_URL`` and skips when that is unset.
 """
 import ast
+import contextlib
+import io
 import importlib.util
 import os
 import re
@@ -27,6 +29,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / 'scripts' / 'test' / 'pg_isolated_binary.py'
+SHARED_MODULE = REPO / 'scripts' / 'ci' / 'workflow_annotation.py'
 SPEC = importlib.util.spec_from_file_location('pg_isolated_binary', SCRIPT)
 pib = importlib.util.module_from_spec(SPEC)
 sys.modules['pg_isolated_binary'] = pib
@@ -1464,7 +1467,12 @@ class TemplateOwnership(unittest.TestCase):
         and return (module, path): every red test below changes a COPY of the module, never the module itself."""
         folder = scratch_dir()
         self.addCleanup(shutil.rmtree, folder, True)
-        path = Path(folder) / 'pib_copy.py'
+        # the copy sits in <folder>/test with the real shared module at <folder>/ci, the layout the script's
+        # eager by-path load needs (#9365: a copy without it ends in the fixed load refusal, exit 4)
+        (Path(folder) / 'test').mkdir()
+        (Path(folder) / 'ci').mkdir()
+        shutil.copyfile(str(SHARED_MODULE), str(Path(folder) / 'ci' / 'workflow_annotation.py'))
+        path = Path(folder) / 'test' / 'pib_copy.py'
         path.write_text(source, encoding='utf-8')
         name = 'pib_copy_' + uuid.uuid4().hex
         spec = importlib.util.spec_from_file_location(name, str(path))
@@ -2168,6 +2176,42 @@ class Termination(unittest.TestCase):
         self.assertEqual(len(creates), 1)
         self.assertEqual(len(drops), 1, 'the running clone is dropped before exit')
 
+    def test_signal_children_permission_error_is_visible_7892(self):
+        r = runner(width=1)
+        r._children[4242] = object()
+        err = io.StringIO()
+        with unittest.mock.patch.object(pib.os, 'killpg', side_effect=PermissionError(1, 'denied')), \
+                contextlib.redirect_stderr(err):
+            r._signal_children(signal.SIGTERM)
+        self.assertIn('4242', err.getvalue())
+        self.assertIn('SIGTERM', err.getvalue())
+
+    def test_signal_children_broken_stderr_keeps_signalling_7915(self):
+        r = runner(width=1)
+        r._children[4242] = object()
+        r._children[4243] = object()
+
+        class BrokenStderr:
+            def write(self, text):
+                raise BrokenPipeError(32, 'broken pipe')
+
+        with unittest.mock.patch.object(pib.os, 'killpg', side_effect=PermissionError(1, 'denied')) as kp, \
+                unittest.mock.patch.object(pib.sys, 'stderr', BrokenStderr()):
+            r._signal_children(signal.SIGTERM)
+        self.assertEqual(kp.call_count, 2, 'a dead stderr must not skip the remaining children')
+        self.assertEqual([c.args[0] for c in kp.call_args_list], [4242, 4243])
+
+    def test_signal_children_process_lookup_error_is_silent_7892(self):
+        r = runner(width=1)
+        r._children[4242] = object()
+        r._children[4243] = object()
+        err = io.StringIO()
+        with unittest.mock.patch.object(pib.os, 'killpg', side_effect=ProcessLookupError()) as kp, \
+                contextlib.redirect_stderr(err):
+            r._signal_children(signal.SIGTERM)
+        self.assertEqual(err.getvalue(), '')
+        self.assertEqual(kp.call_count, 2, 'the best-effort loop continues')
+
     def test_main_installs_term_and_int_handlers_for_run(self):
         src = SCRIPT.read_text()
         self.assertTrue('signal.SIGTERM' in src, 'SIGTERM handler')
@@ -2237,6 +2281,8 @@ class CiLiveCells(unittest.TestCase):
         self.assertIn("matrix.tier == 'enterprise-fed'", step)
         self.assertIn('AI_MEMORY_TEST_PG_LIVE_REQUIRED: "1"', step)
         self.assertIn('test_pg_isolated_binary.LiveEndToEnd', step)
+        # B1: the real-server hygiene cells run here too; with LIVE_REQUIRED=1 a missing server fails them
+        self.assertIn('test_pg_isolated_binary_hygiene_6983.LiveHygiene', step)
 
 
 class NoShell(unittest.TestCase):
@@ -2478,7 +2524,7 @@ class LiveEndToEnd(unittest.TestCase):
     def test_setup_run_teardown_creates_and_drops_a_clone(self):
         url = _live_url()
         d = Path(scratch_dir())
-        db = 'ai_memory_e2e_%s' % uuid.uuid4().hex[:8]
+        db = 'ai_memory_test_ci_7031_1_e%s' % uuid.uuid4().hex[:8]  # an ephemeral base (#7031)
         run_id = 'e' + uuid.uuid4().hex[:10]
         probe = d / 'probe.py'
         probe.write_text(
@@ -2491,6 +2537,12 @@ class LiveEndToEnd(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
         env.update({pib.URL_VAR: url, pib.FLAG_VAR: '1'})
         env.pop(pib.KILL_VAR, None)
+        # setup never creates its base (#7031): the job creates it first, as ci.yml does, and drops it after.
+        pib.psql(url, 'CREATE DATABASE %s' % pib.quote_ident(db))
+        self.addCleanup(pib.psql, url, 'DROP DATABASE IF EXISTS %s' % pib.quote_ident(db))
+        # The wrapper cross-checks --db and the template against the URL database (S2 of PR 9686), so every
+        # wrapper call gets the URL of this base, as a CI job does; the cell's own psql calls keep the server URL.
+        env[pib.URL_VAR] = pib.with_database(url, db)
         setup = subprocess.run([sys.executable, str(SCRIPT), 'setup', '--db', db, '--jobs', '1',
                                 '--run-id', run_id, '--emit-env'], env=env, capture_output=True, text=True)
         self.assertEqual(setup.returncode, 0, setup.stderr)
@@ -2554,7 +2606,7 @@ class ConnectTimeout7866(unittest.TestCase):
                                AI_MEMORY_TEST_POSTGRES_URL=BASE + '&connect_timeout=' + '9' * digits,
                                PYTHONPATH=str(directory), PSQL_MARKER_7866=str(marker))
                     result = subprocess.run(
-                        [sys.executable, str(SCRIPT), 'setup', '--db', 'issue7866', '--jobs', '1'],
+                        [sys.executable, str(SCRIPT), 'setup', '--db', pib.database_name(BASE), '--jobs', '1'],
                         env=env, capture_output=True, text=True, timeout=30)
                     self.assertFalse(marker.exists(), "refusal must precede psql")
                     self.assertEqual(result.returncode, 2, result.stderr[:1000])

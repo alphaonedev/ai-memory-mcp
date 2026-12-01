@@ -68,6 +68,44 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check_shared_test_db_refs"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "render")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check_shared_test_db_refs refused::check_shared_test_db_refs: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 DB = 'ai_memory' + '_test'
 NAME_CHAR = r'[A-Za-z0-9_]'
 NOT_NAME_CONT = r'(?!' + NAME_CHAR + r')'
@@ -371,7 +409,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print('usage: bad --paths entry: %s' % exc, file=sys.stderr)
         return 2
     for rel in unreadable:
-        print('::error file=%s::unreadable file or directory, cannot be checked (fail closed)' % rel)
+        print(wa.annotation('error', 'unreadable file or directory, cannot be checked (fail closed)', file=rel))
     pinned = set(entries)
     hit_lines = {(h[0], h[1]) for h in hits}
     if args.list:
@@ -386,8 +424,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             stale.append('%s:%d' % (name, line))
     violations = [h for h in hits if (h[0], h[1]) not in pinned]
     for rel, number, rule in violations:
-        print('::error file=%s,line=%d::%s shared %s reference; mint an ephemeral %s_* database (#7031)'
-              % (rel, number, rule, DB, DB))
+        print(wa.annotation(
+            'error',
+            wa.render('{rule} shared {db} reference; mint an ephemeral {db}_* database (#7031)',
+                      rule=rule, db=DB),
+            file=rel,
+            line=str(number),
+        ))
     for entry in stale:
         print('stale allowlist entry (no longer matches a hit): %s' % entry, file=sys.stderr)
     if stale or unreadable:
