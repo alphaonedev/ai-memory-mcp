@@ -54,6 +54,9 @@ pub mod param_names;
 // the handler's fallback branch (empty-success / filter dropped /
 // negative-as-absent / stringy-bool). These helpers refuse instead.
 pub mod param_guard;
+/// #4347 — graceful stop on SIGTERM / SIGINT / SIGHUP.
+pub mod shutdown;
+pub mod stdio_drain;
 
 // #3378 unit 2 — inline JSON-Schema `enum` lists for closed MCP string
 // fields (`to` / `edge_type` / `signal_type` / `condition_type` / `state`).
@@ -174,6 +177,21 @@ fn ok_response(id: Value, result: Value) -> RpcResponse {
         result: Some(result),
         error: None,
     }
+}
+
+/// #4347 (F-4) — write one reply, but only when the stop has not fenced the
+/// request: EVERY reply goes through [`shutdown::ShutdownGate::commit_ack`], so
+/// "no reply after a stop" is uniform (parse-error and oversize replies carry
+/// no write, but the invariant must not depend on that). `false`: the request
+/// was fenced, nothing was written and the caller stops serving.
+fn reply_unless_fenced(stdout: &mut io::Stdout, resp: &RpcResponse) -> anyhow::Result<bool> {
+    if !shutdown::gate().commit_ack() {
+        return Ok(false);
+    }
+    let out = serde_json::to_string(resp)?;
+    writeln!(stdout, "{out}")?;
+    stdout.flush()?;
+    Ok(true)
 }
 
 fn err_response(id: Value, code: i64, message: String) -> RpcResponse {
@@ -653,8 +671,13 @@ mod verify;
 mod skill_export;
 #[path = "tools/skill_get.rs"]
 mod skill_get;
+#[path = "tools/skill_integrity.rs"]
+mod skill_integrity;
 #[path = "tools/skill_list.rs"]
 mod skill_list;
+// #9174 R2 — the one closed vocabulary of a skill read / export failure.
+#[path = "tools/skill_read_text.rs"]
+mod skill_read_text;
 #[path = "tools/skill_register.rs"]
 mod skill_register;
 #[path = "tools/skill_resource.rs"]
@@ -736,8 +759,8 @@ pub use namespace::{
     handle_namespace_get_standard, handle_namespace_set_standard,
     handle_namespace_set_standard_trusted,
 };
-pub(crate) use notify::handle_notify_as_sender;
 pub use notify::{handle_inbox, handle_notify};
+pub(crate) use notify::{handle_notify_as_sender, handle_notify_as_sender_stamped};
 #[cfg(feature = "sal")]
 pub(crate) use notify::{inbox_envelope, inbox_message, notify_receipt};
 pub use pending::{handle_pending_approve, handle_pending_reject};
@@ -833,14 +856,24 @@ pub use verify::handle_verify;
 // parity with the seven MCP `memory_skill_*` tools is the contract.
 pub use skill_compositional_context::handle_skill_compositional_context;
 pub use skill_export::{
-    DEFAULT_EXPORT_DIR_NAME, SKILLS_EXPORT_ROOT_ENV, handle_skill_export,
+    DEFAULT_EXPORT_DIR_NAME, EXPORT_FRONTMATTER_REFUSED, EXPORT_GOVERNANCE_REFUSED,
+    EXPORT_RESOURCE_PATH_REFUSED, SKILLS_EXPORT_ROOT_ENV, SkillExportClass, SkillExportFailure,
+    classify_skill_export_failure, handle_skill_export, handle_skill_export_classified,
     handle_skill_export_in_root,
 };
 pub use skill_get::handle_skill_get;
-pub use skill_list::handle_skill_list;
+// #8834 (code LOW 4) — test fixtures only; never in the release lib surface.
+#[cfg(any(test, feature = "test-support"))]
+pub use skill_integrity::reseal_skill_digest_for_tests;
+// #8832 (B-11) — the HTTP register route maps the typed refusal class to
+// its status and wire `code`.
+pub(crate) use skill_integrity::RegisterMetadataRefusal;
+pub use skill_list::{SKILL_LIST_PAGE_LIMIT, handle_skill_list};
 pub(crate) use skill_promote::handle_skill_promote_for_caller;
 pub use skill_promote::handle_skill_promote_from_reflection;
+pub use skill_read_text::SkillReadClass;
 pub use skill_register::handle_skill_register;
+pub(crate) use skill_register::handle_skill_register_as;
 pub use skill_resource::handle_skill_resource;
 pub use skill_retire::{handle_skill_delete, handle_skill_retire};
 
@@ -854,7 +887,7 @@ pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
 pub(crate) use export_reflection::handle_export_reflection_for_caller;
-pub use pending::handle_subscription_dlq_list;
+pub use pending::{DlqListError, handle_subscription_dlq_list, handle_subscription_dlq_list_for};
 pub use reflect::{handle_reflect, handle_reflect_caller};
 // Consumed only by the postgres SAL HTTP branch in `route_1111`, which is
 // `#[cfg(feature = "sal")]` — gate the re-export so a non-sal build does
@@ -1005,6 +1038,7 @@ pub mod tools {
     pub mod check_agent_action {
         pub use super::super::check_agent_action::{
             DEFAULT_AGENT_ID, build_action, handle_check_agent_action, run_check,
+            run_check_attributed,
         };
     }
 
@@ -1202,7 +1236,8 @@ pub fn skill_compositional_context_for_tests(
     conn: &rusqlite::Connection,
     params: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    handle_skill_compositional_context(conn, params)
+    // Local-operator posture (`None` read caller), as before #4059.
+    handle_skill_compositional_context(conn, params, None)
 }
 // handle_skill_export, handle_skill_promote_from_reflection,
 // handle_skill_register, handle_skill_get, handle_skill_list, and
@@ -2882,7 +2917,7 @@ fn dispatch_memory_quota_status(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Stri
 /// v0.7.0 #1389 L4 — `memory_capture_turn` dispatcher.
 ///
 /// Threads `ctx.mcp_client` (the host identity captured at
-/// `initialize.clientInfo.name` per CLAUDE.md §"Agent Identity")
+/// `initialize.clientInfo.name` per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity")
 /// into the handler so the #1413 agent_id-agreement check + the
 /// #1415 signed_events row carry the authenticated-via-MCP-
 /// handshake caller identity rather than a body-claimed one.
@@ -2977,19 +3012,26 @@ fn dispatch_memory_skill_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, St
 }
 
 fn dispatch_memory_skill_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_list(ctx.conn, ctx.arguments)
+    handle_skill_list(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_get(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_get(ctx.conn, ctx.arguments)
+    handle_skill_get(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_resource(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_resource(ctx.conn, ctx.arguments)
+    handle_skill_resource(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_export(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_export(ctx.conn, ctx.db_path, ctx.arguments, ctx.active_keypair)
+    let caller = ctx.authority.read_caller();
+    handle_skill_export(
+        ctx.conn,
+        ctx.db_path,
+        ctx.arguments,
+        ctx.active_keypair,
+        caller,
+    )
 }
 
 fn dispatch_memory_skill_promote_from_reflection(
@@ -2999,7 +3041,10 @@ fn dispatch_memory_skill_promote_from_reflection(
 }
 
 fn dispatch_memory_skill_compositional_context(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_compositional_context(ctx.conn, ctx.arguments)
+    // v1.0.0 #4059 — the composed reflections are memory rows: every one must
+    // be readable by the dispatch-resolved caller.
+    let caller = ctx.authority.read_caller();
+    handle_skill_compositional_context(ctx.conn, ctx.arguments, caller)
 }
 
 fn dispatch_memory_skill_retire(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -3737,7 +3782,14 @@ fn handle_request(
             // so a new tool cannot bypass the SSOT gates (ERRORS-09).
             if !mcp_tool_is_read_only(tool_name) {
                 if let Err(e) = crate::storage::record_stop::gate_storage_conn(conn) {
-                    return err_response(id, jsonrpc::INTERNAL_ERROR, e.to_string());
+                    // #4400: the caller gets our own text only; the error's
+                    // foreign detail goes to the log.
+                    tracing::warn!(code = e.code(), detail = %e, "record-stop gate refused an MCP tool call");
+                    return err_response(
+                        id,
+                        jsonrpc::INTERNAL_ERROR,
+                        crate::storage::record_stop::caller_message(&e),
+                    );
                 }
             }
             let Some(dispatch) = lookup_dispatch(tool_name) else {
@@ -4514,6 +4566,8 @@ pub fn run_mcp_server(
     // (single-operator trust-all default). The `?` makes the refuse posture
     // abort MCP startup before the stdio loop opens.
     crate::identity::enforce_owner_lockout_guard(&conn)?;
+    // #4285 — boot WARN listing every corrupt governance standard.
+    crate::storage::boot_warn_corrupt_governance_standards(&conn);
 
     // v1.0.0 #3383 — seed the process-wide admin allowlist from the resolved
     // operator configuration. MCP stdio has no `AppState`, so before this the
@@ -5186,8 +5240,8 @@ pub fn run_mcp_server(
     // hot-swap. Between JSON-RPC requests (the stdio loop is single-
     // threaded, so the swap point is race-free by construction) we stat
     // config.toml; when its mtime changes we validate-then-swap the
-    // `[llm]` client. NO SIGHUP on the stdio child — a HUP would collide
-    // with parent-exit orphan semantics. Disabled under
+    // `[llm]` client. SIGHUP is not a reload on the stdio child: since
+    // #4347 it is a graceful STOP (with SIGTERM / SIGINT). Disabled under
     // `AI_MEMORY_NO_CONFIG` so tests stay hermetic.
     let reload_config_path: Option<std::path::PathBuf> = if crate::config::skip_config() {
         None
@@ -5202,6 +5256,10 @@ pub fn run_mcp_server(
     let mut stdin_locked = stdin.lock();
     let mut line_buf: Vec<u8> = Vec::with_capacity(8192);
     loop {
+        // #4347 — a stop signal was claimed: return so the exit drain runs.
+        if shutdown::gate().is_stopping() {
+            break;
+        }
         line_buf.clear();
         // Take a per-line slice of stdin sized to MCP_MAX_LINE_BYTES + 1
         // so we can detect overrun (read_until returns the byte count
@@ -5215,50 +5273,48 @@ pub fn run_mcp_server(
             // Clean EOF.
             break;
         }
+        // #4347 — held until the end of this iteration (every `continue`
+        // included). A stop claimed while a request is in flight lets it
+        // finish; a line read after the claim is not processed.
+        let Some(_request_guard) = shutdown::gate().begin_request() else {
+            break;
+        };
         let overrun = line_buf.last() != Some(&b'\n') && n > MCP_MAX_LINE_BYTES;
         if overrun {
-            // Drain the rest of this line so the next iteration starts
-            // on a clean boundary. We discard the bytes; this also caps
-            // the drain so a never-ending stream of non-newline bytes
-            // doesn't spin forever in the drain loop.
-            let mut scratch = [0u8; 8192];
-            let mut drained: usize = 0;
-            loop {
-                if drained >= MCP_MAX_DRAIN_BYTES {
-                    // Hard ceiling on drain — close the loop rather than
-                    // serve an infinitely-streaming peer.
-                    let resp = err_response(
-                        Value::Null,
-                        jsonrpc::PARSE_ERROR,
-                        format!(
-                            "parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes \
-                             and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
-                        ),
-                    );
-                    let out = serde_json::to_string(&resp)?;
-                    writeln!(stdout, "{out}")?;
-                    stdout.flush()?;
-                    let _ = db::checkpoint(&conn);
-                    eprintln!("ai-memory MCP server stopped (drain ceiling exceeded)");
-                    return Ok(());
-                }
-                let m = stdin_locked.read(&mut scratch)?;
-                if m == 0 {
+            // Drain the rest of this line so the next iteration starts on a
+            // clean boundary. #4064 — `drain_oversize_line` consumes through
+            // the offending line's newline ONLY (`fill_buf`/`consume`), so a
+            // request pipelined behind it in the same buffered chunk is
+            // served, not discarded. The drain is capped so a never-ending
+            // stream of non-newline bytes cannot spin here forever.
+            if stdio_drain::drain_oversize_line(&mut stdin_locked, MCP_MAX_DRAIN_BYTES)?
+                == stdio_drain::DrainOutcome::CeilingHit
+            {
+                // Hard ceiling on drain — close the loop rather than
+                // serve an infinitely-streaming peer.
+                let resp = err_response(
+                    Value::Null,
+                    jsonrpc::PARSE_ERROR,
+                    format!(
+                        "parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes \
+                         and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
+                    ),
+                );
+                if !reply_unless_fenced(&mut stdout, &resp)? {
                     break;
                 }
-                drained = drained.saturating_add(m);
-                if scratch[..m].contains(&b'\n') {
-                    break;
-                }
+                let _ = db::checkpoint(&conn);
+                eprintln!("ai-memory MCP server stopped (drain ceiling exceeded)");
+                return Ok(());
             }
             let resp = err_response(
                 Value::Null,
                 jsonrpc::PARSE_ERROR,
                 format!("parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes"),
             );
-            let out = serde_json::to_string(&resp)?;
-            writeln!(stdout, "{out}")?;
-            stdout.flush()?;
+            if !reply_unless_fenced(&mut stdout, &resp)? {
+                break;
+            }
             continue;
         }
         // Trim trailing newline (and optional \r) before decoding.
@@ -5276,9 +5332,9 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: invalid UTF-8: {e}"),
                 );
-                let out = serde_json::to_string(&resp)?;
-                writeln!(stdout, "{out}")?;
-                stdout.flush()?;
+                if !reply_unless_fenced(&mut stdout, &resp)? {
+                    break;
+                }
                 continue;
             }
         };
@@ -5294,9 +5350,9 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: {e}"),
                 );
-                let out = serde_json::to_string(&resp)?;
-                writeln!(stdout, "{out}")?;
-                stdout.flush()?;
+                if !reply_unless_fenced(&mut stdout, &resp)? {
+                    break;
+                }
                 continue;
             }
         };
@@ -5443,9 +5499,15 @@ pub fn run_mcp_server(
             Some(&nag_watcher),
             &nag_session_id,
         );
-        let out = serde_json::to_string(&resp)?;
-        writeln!(stdout, "{out}")?;
-        stdout.flush()?;
+        // #4347 — test seam: hold the finished request before its ack.
+        shutdown::hold_before_ack_for_test(req.id.as_ref());
+        // #4347 — the forensic row for this request is already queued. Commit
+        // to acknowledging it BEFORE the stop path can start its drain; once
+        // the stop fenced this request (its in-flight budget expired) it is
+        // never acknowledged, so no acknowledged request lacks its row.
+        if !reply_unless_fenced(&mut stdout, &resp)? {
+            break;
+        }
     }
 
     let _ = db::checkpoint(&conn);
@@ -5703,7 +5765,9 @@ mod tests {
     /// serial dispatch, which this test exercises.
     #[test]
     fn issue_965_audit_serial_dispatch_50_calls_through_single_connection() {
+        let _iso = crate::test_support::no_passphrase_guard();
         let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        passphrase_window_8659::probe_before_open();
         let conn = db::open(tmp.path()).expect("open db");
         let tier_config = crate::config::FeatureTier::Keyword.config();
         let resolved_ttl = crate::config::ResolvedTtl::default();
@@ -5771,6 +5835,8 @@ mod tests {
             .expect("count query");
         assert_eq!(n, 50, "expected 50 audit-stress rows, found {n}");
     }
+
+    mod passphrase_window_8659;
 
     // ----- issue #811 verification: load_active_keypair_for_mcp fallback -----
 
@@ -9620,6 +9686,78 @@ mod tests {
         assert_eq!(val["count"], 0);
     }
 
+    /// #4400 (vote ruling item 5) — the MCP `tools/call` dispatch fence refuses
+    /// a write tool while the audit trail is latched, and a read tool stays live.
+    /// No agent-id env guard: the fence refuses before any agent id is
+    /// resolved, and the read does not depend on one (#3523 arm (e)).
+    #[test]
+    fn a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400() {
+        if crate::test_support::run_env_isolated_child_or_spawn(
+            "mcp::tests::a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400",
+        ) {
+            return;
+        }
+        let _sink = crate::audit::sink_test_lock();
+        let conn = db::open(std::path::Path::new(":memory:")).unwrap();
+        let _latch = crate::audit::fail_closed_latch_for_test();
+        let store = invoke_handle_request(
+            &conn,
+            &make_tools_call(
+                "memory_store",
+                json!({"title": "t4400", "content": "while latched"}),
+            ),
+        );
+        let list = invoke_handle_request(&conn, &make_tools_call("memory_list", json!({})));
+        let err = store
+            .error
+            .expect("the write tool is refused while latched");
+        assert!(
+            err.message.contains(crate::audit::REQUIRE_AUDIT_TRAIL_ENV),
+            "the refusal names the knob: {}",
+            err.message
+        );
+        assert!(list.error.is_none(), "reads stay live: {:?}", list.error);
+    }
+
+    /// #4400 — the MCP dispatch fence never hands the caller the database
+    /// text behind a record-stop refusal. An unreadable audit chain makes the
+    /// gate refuse fail-closed (#3877) with `RecordStopIndeterminate`, whose
+    /// `reason` is the read error's text; the RPC error must carry our own
+    /// sentence and none of that text. Red if the fence renders
+    /// `e.to_string()` again. A file-backed DB gives the gate a key no other
+    /// test has cached.
+    #[test]
+    fn the_mcp_record_stop_fence_never_renders_database_text_4400() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = db::open(&dir.path().join("fence-4400.db")).unwrap();
+        conn.execute(
+            "ALTER TABLE signed_events RENAME TO signed_events_4400_hidden",
+            [],
+        )
+        .expect("make the record-stop read fail");
+        let resp = invoke_handle_request(
+            &conn,
+            &make_tools_call(
+                "memory_store",
+                json!({"title": "t4400-fence", "content": "unreadable chain"}),
+            ),
+        );
+        let err = resp.error.expect("the write is refused fail-closed");
+        // The gate's `reason` is the read error's text; the caller gets our
+        // own sentence, exactly, and none of that reason.
+        let ours = crate::storage::record_stop::caller_message(
+            &crate::storage::StorageError::RecordStopIndeterminate {
+                reason: String::new(),
+            },
+        );
+        assert!(
+            !err.message.contains("read_state_sqlite"),
+            "no database text reaches the caller: {}",
+            err.message
+        );
+        assert_eq!(err.message, ours, "the refusal is our own sentence");
+    }
+
     /// Same #3475 treatment as its sibling above.
     #[test]
     fn handle_inbox_with_unread_only_filter() {
@@ -12842,6 +12980,10 @@ mod tests {
     #[test]
     fn handle_reflect_approval_gate_queues_pending_above_threshold() {
         // Configure namespace with `require_approval_above_depth = 1`.
+        // #4285 — the fixture is a VALID policy on purpose (`write: any`): a
+        // knob-only blob is a corrupt level whose Owner floor refuses this
+        // non-owner caller before the gate; that shape is pinned by
+        // `tests/corrupt_governance_escape_4285.rs`.
         // A reflection that would land at depth 2 must be intercepted
         // BEFORE the substrate write, returning a `status: "pending"`
         // envelope with a fresh pending_id.
@@ -12849,7 +12991,7 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-approve",
-            json!({"require_approval_above_depth": 1}),
+            json!({"write": "any", "require_approval_above_depth": 1}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-approve", "src-1", 1);
         let req = make_tools_call(
@@ -12887,7 +13029,10 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-under",
-            json!({"require_approval_above_depth": 5}),
+            // #4357 — this cell needs a VALID policy (`write` is required by the
+            // typed shape): a threshold-only blob is a corrupt level that fails
+            // closed to approval-required, so it could not "proceed".
+            json!({"write": "any", "require_approval_above_depth": 5}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-under", "src-1", 0);
         let req = make_tools_call(
@@ -13167,7 +13312,7 @@ mod tests {
         reflect_test_seed_governance(
             &conn,
             "team/r-defgate",
-            json!({"require_approval_above_depth": 0}),
+            json!({"write": "any", "require_approval_above_depth": 0}),
         );
         let s1 = reflect_test_seed_source(&conn, "team/r-defgate", "src", 0);
         let req = make_tools_call(

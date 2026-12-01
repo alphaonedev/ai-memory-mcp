@@ -1144,7 +1144,7 @@ pub struct ServeArgs {
     #[arg(long, requires = "tls_cert")]
     pub mtls_allowlist: Option<PathBuf>,
     /// Seconds to wait for in-flight requests to complete on graceful
-    /// shutdown (SIGINT). Default 30. Bumped from 10 in v0.6.0 because
+    /// shutdown (SIGINT or SIGTERM). Default 30. Bumped from 10 in v0.6.0 because
     /// large `/sync/push` batches can take longer than 10s under load
     /// (red-team #233).
     #[arg(long, default_value_t = 30)]
@@ -1201,6 +1201,12 @@ pub struct ServeArgs {
     /// hostname change. Unset = keep the hostname default.
     #[arg(long)]
     pub federation_identity: Option<String>,
+    /// #8357 — validate the mTLS certificate-to-agent binding configuration
+    /// (`AI_MEMORY_MTLS_AGENT_BINDING`, `AI_MEMORY_MTLS_AGENT_BINDING_MAP`)
+    /// against `--mtls-allowlist`, print the parsed map as JSON and exit
+    /// without starting the daemon. A bad configuration exits non-zero.
+    #[arg(long)]
+    pub check: bool,
 
     // -------- v0.7.0 Wave-3 — adapter selection --------------------
     /// v0.7.0 Wave-3 — full SAL store URL. When set, the daemon binds
@@ -1803,17 +1809,20 @@ pub async fn run(
             // `OllamaClient::generate` are issued cleanly.
             let db_path_owned = db_path.clone();
             let app_config_owned = app_config.clone();
-            tokio::task::spawn_blocking(move || {
+            // #4347 — SIGTERM / SIGINT / SIGHUP stop the loop gracefully and
+            // run the exit drain; handlers are installed before it starts.
+            // Fail closed: with no stop listener the server would serve, then
+            // lose queued forensic rows to a default-disposition kill.
+            let stop_signals = mcp::shutdown::StopSignals::install().await?;
+            let loop_handle = tokio::task::spawn_blocking(move || {
                 mcp::run_mcp_server(
                     &db_path_owned,
                     feature_tier,
                     &app_config_owned,
                     &resolved_profile,
                 )
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("mcp join: {e}"))??;
-            Ok(())
+            });
+            mcp::shutdown::supervise(loop_handle, stop_signals).await
         }
         Command::Store(a) => {
             let stdout = std::io::stdout();
@@ -2713,7 +2722,7 @@ pub async fn run(
             // #3471 — the two REPORTING modes stay quiet: their whole output is
             // the report on stdout, and a tracing preamble on stderr would be
             // noise in a supervisor's health check.
-            if !a.posture && !a.health {
+            if cli::wake_hub::WakeHubMode::of(&a) == cli::wake_hub::WakeHubMode::Serve {
                 init_tracing();
             }
             match cli::wake_hub::dispatch(&a, app_config).await? {
@@ -3143,19 +3152,17 @@ pub async fn run(
     // `std::process::exit` — not-found, governance Deny — do so BEFORE any
     // dispatch, so no admitted delivery can be stranded by that route.)
     //
-    // Severity is a WARN, never an error: the durable write already
-    // happened, and the per-delivery audit row is persisted BEFORE the
-    // network send, so a K7 replay-from-cursor can re-deliver whatever the
-    // deadline truncated. Turning a delivery deadline into a non-zero exit
-    // would misreport a committed write as a failure.
-    if !crate::subscriptions::drain_dispatches(crate::subscriptions::shutdown_drain_timeout()).await
-    {
-        tracing::warn!(
-            "webhook fan-out did not drain within the shutdown budget; the write(s) are \
-             durable and every admitted delivery has a persisted audit row — replay from \
-             the subscription cursor to re-deliver"
-        );
-    }
+    // Severity is a WARN, never an error: the durable write already happened,
+    // and a non-zero exit would misreport a committed write as a failure. On
+    // a miss, deliveries already started have their audit row (replay from
+    // the cursor); ones not yet started were DLQ-recorded by the drain and the
+    // WARN counts both (#3979). A crash never reaches this line, and loses
+    // every not-yet-started delivery: only its in-memory registration exists.
+    crate::subscriptions::drain_dispatches_with_report(
+        crate::subscriptions::shutdown_drain_timeout(),
+    )
+    .await
+    .log_miss("one-shot CLI");
 
     result
 }
@@ -4326,7 +4333,7 @@ fn spawn_postgres_fold_loop_if_enabled(
 /// the local sqlite `Db` mutex and call rusqlite free-functions, so on a
 /// `--store-url postgres://…` daemon they ticked against the placeholder sqlite
 /// DB while the pg corpus's expired rows / stale archives / expired leases
-/// accumulated unbounded (the CLAUDE.md "GC runs every 30 minutes; expired
+/// accumulated unbounded (the `docs/reference/ARCHITECTURE_REFERENCE.md` "GC runs every 30 minutes; expired
 /// memories are archived before deletion" contract was silently false on pg).
 /// Only `spawn_postgres_fold_loop_if_enabled` had a pg twin.
 ///
@@ -4625,7 +4632,7 @@ fn spawn_gc_loop_with_shadow_retention_tracked(
             }
             // #1690 — recall_observations retention sweep. The pruner
             // (observations::gc::prune, honouring AI_MEMORY_OBSERVATIONS_TTL_DAYS
-            // — CLAUDE.md env #42) previously had NO production caller, so the
+            // — ARCHITECTURE_REFERENCE.md env #42) previously had NO production caller, so the
             // recall-observation ledger grew unbounded with recall traffic.
             match crate::observations::gc::prune(&lock.0) {
                 Ok(n) if n > 0 => {
@@ -5431,15 +5438,14 @@ pub(crate) fn route_or_block_escalated_write(
         Ok(pending_id) => {
             tracing::info!(
                 "L1-6 governance pre-write escalated namespace={:?} rule_id={} reason={} — \
-                 queued signed-approval pending_id={} (blocked until m-of-n quorum met)",
+                 routed signed-approval pending_id={} (now, or when the write txn ends: #4116)",
                 mem.namespace,
                 rule_id,
                 reason,
                 pending_id
             );
-            Err(format!(
-                "action escalated for signed approval (pending_id={pending_id}): {reason}"
-            ))
+            // #4116 — deferred vs queued text (never a phantom id).
+            Err(crate::storage::escalation_deferral::escalation_refusal_text(&pending_id, reason))
         }
         Err(e) => {
             // Fail CLOSED if the pending could not be queued — never let an
@@ -5482,7 +5488,7 @@ pub(crate) fn install_governance_pre_write_hook(
             };
             // Resolve the agent_id from the memory's metadata
             // (every substrate-written memory carries it under
-            // `metadata.agent_id` — see CLAUDE.md §"Agent
+            // `metadata.agent_id` — see docs/reference/ARCHITECTURE_REFERENCE.md §"Agent
             // Identity"). Fall back to a stable hook-source tag
             // when the metadata key is missing so the audit row
             // still attributes the refusal.
@@ -6488,6 +6494,7 @@ pub async fn bootstrap_serve(
     let resolved_ttl = app_config.effective_ttl();
     let archive_on_gc = app_config.effective_archive_on_gc();
     let conn = db::open(db_path)?;
+    db::boot_warn_corrupt_governance_standards(&conn); // #4285
     // v1.0.0 #3700 — read the sqlite agent registry while the connection is
     // still ours (it moves into the shared `Db` state below); the shape gate
     // consumes it after the SAL handle is built. A registry that cannot be
@@ -7498,22 +7505,23 @@ pub async fn bootstrap_serve(
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                // Each backend reads with its own error type; both normalise to
-                // a display string so ONE funnel
-                // (`identity_binding::apply_agent_key_refresh`) owns the
-                // install-or-keep decision for every backend, and the
-                // degrade rule is stated once instead of per adapter.
+                // Both backends normalise errors to a string so ONE funnel
+                // (`identity_binding::refresh_agent_keys`) owns ticket → read
+                // → install-or-keep; a read a revoke overtook is discarded,
+                // never re-arming the revoked key (#4066).
                 #[cfg(feature = "sal")]
-                let loaded = refresh_store
-                    .list_agent_api_keys()
-                    .await
-                    .map_err(|e| e.to_string());
+                let load = || async {
+                    refresh_store
+                        .list_agent_api_keys()
+                        .await
+                        .map_err(|e| e.to_string())
+                };
                 #[cfg(not(feature = "sal"))]
-                let loaded = {
+                let load = || async {
                     let guard = refresh_db.lock().await;
                     crate::db::list_agent_api_keys(&guard.0).map_err(|e| e.to_string())
                 };
-                crate::handlers::identity_binding::apply_agent_key_refresh(&registry, loaded);
+                crate::handlers::identity_binding::refresh_agent_keys(&registry, load).await;
             }
         }));
     }
@@ -7853,7 +7861,7 @@ pub async fn bootstrap_serve(
     // lease-sweep). The sqlite gc/lease/pending loops above all bind the local
     // sqlite `Db` mutex, so a `--store-url postgres://…` daemon never reaped
     // expired rows / stale archives / expired leases on its pg corpus (the
-    // CLAUDE.md GC contract was silently false on postgres). This drives the
+    // ARCHITECTURE_REFERENCE.md GC contract was silently false on postgres). This drives the
     // existing SAL trait methods on the pg backend at the same GC cadence.
     #[cfg(feature = "sal")]
     {
@@ -7968,6 +7976,24 @@ pub async fn bootstrap_serve(
              self-asserted, so admin-role requests will be REFUSED (403) until you either \
              configure an api_key or explicitly opt into the legacy header-trust posture with \
              {}=1 (#1570 secure default)",
+            crate::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
+        );
+    }
+
+    // #8494 — the header-trust opt-in also re-admits a claimed admin to the
+    // bootstrap pubkey-bind routes (a claimed header can then bind a key to
+    // any agent). Classified operator-advisory in ARCHITECTURE_REFERENCE; the
+    // boot banner names it so it cannot be enabled silently.
+    if !app_state.admin_agent_ids.is_empty()
+        && crate::handlers::admin_role::admin_header_trust_enabled()
+    {
+        tracing::warn!(
+            "{}=1 with [admin].agent_ids configured: a CLAIMED admin X-Agent-Id is trusted, \
+             including on PUT /api/v1/agents/{{id}}/pubkey and POST /api/v1/agents/{{id}}/api-key[/revoke] (bootstrap key bind #8494, api-key mint/revoke #8535). Without \
+             this opt-in the bind requires the admin's enrolled per-agent api key. The opt-in is the \
+             bootstrap path only, while this daemon's enrolled registry is empty (at bootstrap, or after every key is revoked): once ANY per-agent api key is enrolled it is IGNORED on those \
+             credential routes in every identity mode (#8574), so only a key-bound admin can change \
+             credentials",
             crate::handlers::admin_role::ENV_ADMIN_HEADER_TRUST,
         );
     }
@@ -8107,6 +8133,12 @@ fn classify_server_failure(error: anyhow::Error) -> anyhow::Error {
 #[allow(clippy::too_many_lines)]
 pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) -> Result<()> {
     init_tracing();
+    if args.check {
+        let report =
+            crate::mtls_agent_binding::serve_check_report(args.mtls_allowlist.as_deref()).await?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
 
     let mut bootstrap = match bootstrap_serve(&db_path, &args, app_config).await {
         Ok(bootstrap) => bootstrap,
@@ -8203,6 +8235,8 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     }
 
     let addr = format!("{}:{}", args.host, args.port);
+    // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
+    crate::a2a::init_card_base_url(args.tls_cert.is_some() && args.tls_key.is_some(), &addr);
     tracing::info!("database: {}", db_path.display());
 
     // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP
@@ -8261,8 +8295,17 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     // so refusal rows submitted during graceful shutdown could be lost.
     let checkpoint_state = bootstrap.db_state.clone();
     let drain_metrics = bootstrap.deferred_audit_metrics.clone();
+    // #8193: SIGINT and SIGTERM (unix) share one graceful path; a failed
+    // registration is logged and parked, never read as a received stop.
+    let mut stop = crate::stop_signal::StopListener::install();
+    // #8193 N2: remember when the stop signal arrived, so the log after the
+    // server returns can tell a real drain from a cut at the grace budget.
+    let signalled_at = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
+    let signalled_at_for_shutdown = Arc::clone(&signalled_at);
+    let shutdown_grace_secs = args.shutdown_grace_secs;
     let shutdown = async move {
-        let _ = tokio::signal::ctrl_c().await;
+        stop.wait().await;
+        let _ = signalled_at_for_shutdown.set(std::time::Instant::now());
         tracing::info!("shutting down — draining deferred-audit queue then checkpointing WAL");
     };
     let api_key_state = bootstrap.api_key_state;
@@ -8302,12 +8345,16 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 );
                 tls::load_rustls_config(cert, key).await?
             };
+            // #8357 — certificate-to-agent binding; refuses boot on a bad map
+            // or a map without a client-certificate allowlist.
+            let agent_table =
+                crate::mtls_agent_binding::boot_from_env(args.mtls_allowlist.as_deref()).await?;
             let app = crate::build_router_with_timeout(api_key_state, app_state, request_timeout);
             tracing::info!("ai-memory listening on https://{addr}");
             let socket_addr: std::net::SocketAddr = addr.parse()?;
             // axum-server doesn't have a direct graceful-shutdown on the
             // TLS builder yet; spawn the signal listener on the Handle
-            // instead so ctrl_c triggers a graceful shutdown. Window is
+            // instead so SIGINT and SIGTERM (unix) trigger a graceful shutdown. Window is
             // operator-configurable via --shutdown-grace-secs (default 30,
             // bumped from 10 in v0.6.0 — red-team #233).
             let grace = std::time::Duration::from_secs(args.shutdown_grace_secs);
@@ -8433,16 +8480,19 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
             ) {
                 tracing::warn!(target: "federation::attestation", "{warning}");
             }
-            if let Some(bindings) = cert_peer_bindings {
+            if let Some(bindings) = &cert_peer_bindings {
                 tracing::info!(
                     bound_fingerprints = bindings.len(),
                     "mTLS cert↔x-peer-id binding active (#2045 L6); posture: {:?}",
                     tls::cert_peer_binding_mode()
                 );
+            }
+            if cert_peer_bindings.is_some() || agent_table.is_some() {
                 axum_server::bind(socket_addr)
-                    .acceptor(tls::serve_rustls_acceptor_with_peer_binding(
+                    .acceptor(tls::serve_rustls_acceptor_with_bindings(
                         &tls_config,
-                        bindings,
+                        cert_peer_bindings,
+                        agent_table,
                     ))
                     .handle(handle)
                     .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
@@ -8458,6 +8508,19 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         Ok(())
     }
     .await;
+    if server_result.is_ok() {
+        // #8193 N2: axum-server returns Ok after a drain AND after a cut at
+        // the grace budget, so the elapsed time picks the text.
+        let elapsed = signalled_at.get().map_or(Duration::ZERO, |at| at.elapsed());
+        let outcome =
+            crate::stop_signal::drain_outcome(elapsed, Duration::from_secs(shutdown_grace_secs));
+        let text = outcome.log_text(shutdown_grace_secs);
+        if outcome == crate::stop_signal::DrainOutcome::Drained {
+            tracing::info!("{text}");
+        } else {
+            tracing::warn!("{text}");
+        }
+    }
     bootstrap.task_handles.extend(
         server_aux_tasks
             .lock()
@@ -8493,12 +8556,15 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // #3403 — the SHARED drain (`subscriptions::drain_dispatches`), also
-    // used by the one-shot CLI epilogue in `run`. The daemon's severity is
-    // FATAL: a late delivery worker could write after the final audit
-    // checkpoint.
-    if !crate::subscriptions::drain_dispatches(crate::subscriptions::shutdown_drain_timeout()).await
-    {
+    // #3403 — the SHARED drain, also run by the one-shot CLI epilogue. FATAL
+    // here: a late worker could write after the final audit checkpoint. #3979:
+    // a miss first DLQ-records every delivery not yet started, and logs counts.
+    let drain = crate::subscriptions::drain_dispatches_with_report(
+        crate::subscriptions::shutdown_drain_timeout(),
+    )
+    .await;
+    drain.log_miss("daemon");
+    if !drain.drained {
         return Err(fatal_shutdown(
             "subscription dispatch shutdown deadline exceeded",
         ));
@@ -8587,7 +8653,10 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
 pub async fn shutdown_witness_flush_and_checkpoint(db_state: &Db) -> Result<()> {
     let lock = db_state.lock().await;
     crate::signed_events::try_force_emit_audit_head_witness(&lock.0)?;
-    db::checkpoint(&lock.0)
+    tracing::info!("final witness flushed (a no-op when no witness key is enrolled)");
+    db::checkpoint(&lock.0)?;
+    tracing::info!("final WAL checkpoint complete");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -9552,6 +9621,10 @@ fn _imports_in_use(_: Instant, _: Duration) {}
 mod daemon_runtime_shutdown_tests;
 
 #[cfg(test)]
+#[path = "daemon_runtime_1579_tests.rs"]
+mod daemon_runtime_1579_tests;
+
+#[cfg(test)]
 #[allow(deprecated)] // DOC-6: tests intentionally exercise legacy AppConfig flat fields
 mod tests {
     use super::*;
@@ -9844,80 +9917,6 @@ mod tests {
             + chrono::Duration::seconds(PULL_CURSOR_FUTURE_SKEW_SECS - 30))
         .to_rfc3339();
         assert!(validate_pull_cursor(&slightly_ahead, None).is_ok());
-    }
-
-    /// #1579 A3 (SECURITY) — regression pin: the Postgres SAL boot
-    /// path must log the REDACTED store URL. Pre-fix,
-    /// `build_store_handle` interpolated the raw `--store-url`
-    /// (password included) into the INFO boot line, shipping the
-    /// credential to journald / any log sink. The INFO line fires
-    /// before the connect attempt, so an unreachable port (`:1`)
-    /// still exercises the log site; the connect error itself is
-    /// expected and asserted as `Err`.
-    #[cfg(feature = "sal-postgres")]
-    #[tokio::test]
-    async fn issue_1579_a3_boot_log_redacts_store_url_password() {
-        use std::sync::{Arc, Mutex};
-
-        #[derive(Clone, Default)]
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for SharedBuf {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("buf lock").extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let buf = SharedBuf::default();
-        let writer_buf = buf.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .with_writer(move || writer_buf.clone())
-            .finish();
-        // Thread-local default — `#[tokio::test]` runs the future on
-        // the current thread, so every log the boot path emits during
-        // the await lands in `buf`.
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let secret = "sup3r-s3cret-pw";
-        let url = format!("postgres://ai_memory:{secret}@127.0.0.1:1/ai_memory");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("unused.db");
-        let res = build_store_handle(
-            Some(&url),
-            &db_path,
-            None,
-            Some(384),
-            false,
-            crate::store::PoolConfig::default(),
-        )
-        .await;
-        assert!(res.is_err(), "port 1 must refuse the connection");
-
-        let logs = String::from_utf8_lossy(&buf.0.lock().expect("buf lock")).to_string();
-        // #3711 — the boot line renders the store URL through `url_display`
-        // (origin + path, userinfo DROPPED), not the old `ai_memory:****@`
-        // masker. PRESENT-plus-ABSENT on the same sink: the line must still
-        // be emitted with the allowlisted rendering, AND neither the password
-        // nor the username may appear anywhere in the log — an absence-only
-        // assertion would pass just as well if the boot line stopped being
-        // emitted at all.
-        assert!(
-            logs.contains("opening Postgres SAL store at postgres://127.0.0.1:1/ai_memory"),
-            "boot line must log the allowlist-rendered URL; got:\n{logs}"
-        );
-        assert!(
-            !logs.contains(secret),
-            "store-URL password leaked into the boot log:\n{logs}"
-        );
-        assert!(
-            !logs.contains("://ai_memory") && !logs.contains("@127.0.0.1"),
-            "store-URL userinfo (username or masker) leaked into the boot log:\n{logs}"
-        );
     }
 
     /// #1693 — `dispatch_recover_previous_session` routes a `None` /
@@ -10364,6 +10363,7 @@ mod tests {
             quorum_ca_cert: None,
             catchup_interval_secs: 0,
             federation_identity: None,
+            check: false,
             #[cfg(feature = "sal")]
             store_url: None,
         }
@@ -10826,7 +10826,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.embeddings = Some(crate::config::EmbeddingsSection {
             backend: Some(crate::llm::BACKEND_OLLAMA.to_string()),
-            model: Some("qwen3-embedding:4b".to_string()),
+            model: Some("unlisted-embedder:4b".to_string()),
             ..crate::config::EmbeddingsSection::default()
         });
         let got = resolve_boot_embedder_model(&tier, &cfg);
@@ -10836,7 +10836,7 @@ mod tests {
         );
         assert_eq!(
             got.unhonoured_config_model.as_deref(),
-            Some("qwen3-embedding:4b"),
+            Some("unlisted-embedder:4b"),
             "#2972: the un-honoured id must be REPORTED so `reembed` can refuse before \
              replacing every vector under a model the operator never asked for"
         );
@@ -13732,10 +13732,6 @@ decision = "allow"
             "ANTHROPIC_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
-            "MOONSHOT_API_KEY",
-            "KIMI_API_KEY",
-            "DASHSCOPE_API_KEY",
-            "QWEN_API_KEY",
             "MISTRAL_API_KEY",
             "GROQ_API_KEY",
             "TOGETHER_API_KEY",
@@ -14652,6 +14648,17 @@ mod escalate_producer_2991_tests {
         base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes())
     }
 
+    mod escalate_under_write_lock_4116_tests;
+    fn set_approver_env(key: Option<&str>) {
+        let env = crate::approvals::signed::APPROVER_PUBKEYS_ENV;
+        // SAFETY: only called in an env-isolated single-test child (#2991/#4116 cells).
+        unsafe { std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY") };
+        key.map_or_else(
+            || unsafe { std::env::remove_var(env) },
+            |k| unsafe { std::env::set_var(env, k) },
+        );
+    }
+
     #[test]
     fn keyless_escalation_blocks_without_queuing_a_pending() {
         // Env-isolated: asserts the KEYLESS state, so no concurrent test's
@@ -14661,10 +14668,7 @@ mod escalate_producer_2991_tests {
         ) {
             return;
         }
-        unsafe {
-            std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY");
-            std::env::remove_var(crate::approvals::signed::APPROVER_PUBKEYS_ENV);
-        }
+        set_approver_env(None);
         // Also neutralise any on-disk operator key so the fleet is TRULY keyless
         // (a dev host may have staged an operator.key.pub).
         let _no_pk = crate::governance::rules_store::force_no_operator_pubkey_for_test();
@@ -14686,13 +14690,7 @@ mod escalate_producer_2991_tests {
         ) {
             return;
         }
-        unsafe {
-            std::env::remove_var("AI_MEMORY_OPERATOR_PUBKEY");
-            std::env::set_var(
-                crate::approvals::signed::APPROVER_PUBKEYS_ENV,
-                approver_pubkey_b64(9),
-            );
-        }
+        set_approver_env(Some(&approver_pubkey_b64(9)));
         let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open");
         let m = mem("gov-ns", "body-keyed");
         let r =
@@ -14714,9 +14712,7 @@ mod escalate_producer_2991_tests {
             serde_json::from_value(pend[0].payload.clone()).expect("payload is a Memory");
         assert_eq!(back.content, "body-keyed");
         assert_eq!(back.namespace, "gov-ns");
-        unsafe {
-            std::env::remove_var(crate::approvals::signed::APPROVER_PUBKEYS_ENV);
-        }
+        set_approver_env(None);
     }
 
     #[test]

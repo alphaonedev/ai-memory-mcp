@@ -88,9 +88,26 @@ footer a{color:var(--text-muted)}
   <div class="container">
     <span class="eyebrow">▸ Procurement-grade evidence · Public-facing</span>
     <h1>Compliance &amp; Procurement</h1>
-    <p class="tagline">ai-memory ships procurement-grade compliance evidence as a paired document set: the NSA CSI MCP security mapping and the honest-limitations companion (every substrate boundary plainly stated). Plus the Memory Portability Spec v1, ship-gate certification, the A2A-gate evidence, and the MCP Registry presence. <strong>The pair is re-stamped to v1.0.0 (schema v90);</strong> nine of the ten NSA concerns are structurally addressed as shipped, and concern (a) access control is addressed under the <code>enforce</code> identity-binding posture with per-agent keys enrolled — the shipped default is finding H1 of the v1.0.0 assessment below. The pair now cites <strong>symbols, not <code>file:line</code> anchors</strong>.</p>
+    <p class="tagline">ai-memory ships procurement-grade compliance evidence as a paired document set: the NSA CSI MCP security mapping and the honest-limitations companion (every substrate boundary plainly stated). Plus the Memory Portability Spec v1, ship-gate certification, the A2A-gate evidence, and the MCP Registry presence. <strong>The pair is re-stamped to v1.0.0 (schema v102);</strong> nine of the ten NSA concerns are structurally addressed as shipped, and concern (a) access control is addressed under the <code>enforce</code> identity-binding posture with per-agent keys enrolled — the shipped default is finding H1 of the v1.0.0 assessment below. The pair now cites <strong>symbols, not <code>file:line</code> anchors</strong>.</p>
   </div>
 </header>
+
+<section>
+  <div class="container">
+    <span class="section-eyebrow">▸ v1.0.0 release assurance</span>
+    <h2>Current-release assurance documents.</h2>
+    <p class="lede">For v1.0.0 release assurance and reproduction, these SHA-bound links point at the Enterprise-Federation Certification, declaration, procurement appendix, certification standard, security assessment and reproduction instructions in the release repository (commit <code>626f52a482eb</code>). Historical v0.7.0 evidence follows separately below. Each document retains its own scope and certification exclusions; none of these links upgrades a vendor self-certification to an external certification.</p>
+    <ul>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"><code>docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md</code></a> — Enterprise-Federation Certification (canonical trust boundary)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/v1.0.0-DECLARATION.md"><code>docs/compliance/v1.0.0-DECLARATION.md</code></a> — §0.2 Declaration (SLO / RPO / RTO / growth budget)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md"><code>docs/compliance/PROCUREMENT-APPENDIX-v1.0.0.md</code></a> — Procurement appendix (§8 of the standard) — labelled VENDOR SELF-CERTIFIED; none of its areas is certified today</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md"><code>docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md</code></a> — Mission-Critical Certification Standard (v1)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/v1.0.0-security-assessment.html"><code>docs/compliance/v1.0.0-security-assessment.html</code></a> — v1.0.0 Adversarial Security Assessment (page source)</li>
+      <li><a href="https://github.com/alphaonedev/ai-memory-mcp/blob/626f52a482ebf42afe029917442250d225e8e352/docs/compliance/enterprise-federation-repro.html"><code>docs/compliance/enterprise-federation-repro.html</code></a> — Enterprise-Federation reproduction instructions (page source)</li>
+    </ul>
+    <p>The rules the cert-expiry gate applies to the certification's amendment ledger (#6124) are in <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/c12faaf08909ce250a78040ea10f91f8b9cae56f/docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md"><code>docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md</code></a> (pinned to commit <code>c12faaf08909</code>, the rules as of that commit; the #9303 paragraph and the #9305 re-issue section are in the file on the branch that carries them, not in this revision).</p>
+  </div>
+</section>
 
 <section>
   <div class="container">
@@ -135,7 +152,7 @@ footer a{color:var(--text-muted)}
         <div class="card">
           <div class="card-eyebrow">▸ Reproduce the audit</div>
           <h3>Enterprise-Federation Reproduction + 3&times;7 scheme</h3>
-          <p class="card-body">The single, sourceable procedure for standing up the EXACT audit environment — Docker PostgreSQL 18.6 + Apache AGE 1.8.0 + pgvector 0.8.6 over TLS 1.3 (hostssl-only, cleartext refused) + mTLS to the store, <code>ai-memory</code> served on the client&harr;daemon mTLS API under the certified posture — and re-running the 3&times;7 audit scheme (7 feature domains &times; 3 adversarial lenses, with mTLS-curl + pg-SQL + codegraph probe recipes and a verdict rubric). Committed kit: <code>deploy/enterprise-federation-repro/</code>.</p>
+          <p class="card-body">The single, sourceable procedure for standing up the EXACT audit environment — Docker PostgreSQL 18.6 + Apache AGE 1.8.0 + pgvector 0.8.7 over TLS 1.3 (hostssl-only, cleartext refused) + mTLS to the store, <code>ai-memory</code> served on the client&harr;daemon mTLS API under the certified posture — and re-running the 3&times;7 audit scheme (7 feature domains &times; 3 adversarial lenses, with mTLS-curl + pg-SQL + codegraph probe recipes and a verdict rubric). Committed kit: <code>deploy/enterprise-federation-repro/</code>.</p>
           <div class="card-arrow">enterprise-federation-repro.html →</div>
         </div>
       </a>

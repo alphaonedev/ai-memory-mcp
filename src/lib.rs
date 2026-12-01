@@ -78,7 +78,7 @@ pub const GIB: usize = MIB * KIB;
 //     `DEFAULT_NETWORK_TIMEOUT` would couple unrelated knobs and erase those
 //     local names — a false SSOT. These small-int timeouts are exactly the
 //     legitimate-literal class the vendor-literal gate carves out
-//     (CLAUDE.md §"Lint gates"), so they are left in place.
+//     (docs/reference/CODE_STYLE.md §"Lint gates"), so they are left in place.
 //   * F-B5 `from_millis(10)` poll ticks — almost entirely test-region noise.
 //   * F-B7 KIB/MIB/GIB landed above.
 // ---------------------------------------------------------------------------
@@ -93,7 +93,7 @@ pub const TEST_BODY_READ_CAP: usize = HTTP_BODY_LIMIT_BYTES;
 /// from `ConfidenceTier::LIKELY_MIN` (also 0.7, a different concept).
 pub const RECALL_PRIMARY_CTX_BLEND: f32 = 0.7;
 /// F-B10 — recall cosine-similarity gate (relaxed 0.3 → 0.2 in v0.6.2 Patch 2,
-/// scenario-18; load-bearing per CLAUDE.md §"Recall Pipeline").
+/// scenario-18; load-bearing per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Recall Pipeline").
 pub const RECALL_COSINE_GATE: f64 = 0.2;
 
 /// #1558 batch 5 wave 3 — canonical secret-redaction placeholder
@@ -157,6 +157,8 @@ pub const ROUTE_SESSION_START: &str = handlers::routes::SESSION_START;
 pub const ROUTE_SYNC_PUSH: &str = handlers::routes::SYNC_PUSH;
 pub const ROUTE_SYNC_SINCE: &str = handlers::routes::SYNC_SINCE;
 pub const ROUTE_NOTIFY: &str = handlers::routes::NOTIFY;
+pub const ROUTE_A2A: &str = handlers::routes::A2A;
+pub const ROUTE_AGENT_CARD: &str = handlers::routes::AGENT_CARD;
 pub const ROUTE_INBOX: &str = handlers::routes::INBOX;
 pub const ROUTE_SUBSCRIPTIONS: &str = handlers::routes::SUBSCRIPTIONS;
 pub const ROUTE_NAMESPACES: &str = handlers::routes::NAMESPACES;
@@ -212,7 +214,7 @@ pub const MIME_JSON: &str = "application/json";
 // scanners C+F) — canonical HTTP header constants for the most-
 // trafficked custom header that previously had NO centralised
 // declaration. `X-Agent-Id` is the substrate's identity-resolution
-// header per CLAUDE.md §"Agent Identity"; pre-sweep it appeared
+// header per docs/reference/ARCHITECTURE_REFERENCE.md §"Agent Identity"; pre-sweep it appeared
 // hardcoded in 140+ production + test sites with a case-mismatch
 // (`X-Agent-Id` vs `x-agent-id`) already in tree. axum lowercases
 // header names server-side, so the canonical wire form is lowercase
@@ -261,7 +263,7 @@ pub const HEADER_AI_MEMORY_TIMESTAMP: &str = "x-ai-memory-timestamp";
 // ---------------------------------------------------------------------------
 
 /// `metadata.agent_id` — the NHI identity stamp written on every
-/// substrate row per CLAUDE.md §"Agent Identity". Read by visibility
+/// substrate row per `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity". Read by visibility
 /// predicates, governance rule evaluator, federation peer attestation,
 /// audit chain. Immutable post-write (preserved across update / dedup
 /// / import / sync / consolidate per `identity::preserve_agent_id`).
@@ -284,13 +286,13 @@ pub const META_KEY_GOVERNANCE: &str = "governance";
 /// `metadata.imported_from_agent_id` — original NHI claim preserved
 /// when `ai-memory import` restamps `agent_id` with the importing
 /// caller's id (absent when `--trust-source` is passed). Documented at
-/// CLAUDE.md §"Agent Identity (NHI)" → "Special metadata keys".
+/// `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" → "Special metadata keys".
 pub const META_KEY_IMPORTED_FROM_AGENT_ID: &str = "imported_from_agent_id";
 
 /// `metadata.consolidated_from_agents` — array of source authors,
 /// preserved on `memory_consolidate` (the consolidator's id becomes
 /// `agent_id`; the original authors stay readable from this array).
-/// Documented at CLAUDE.md §"Agent Identity (NHI)" → "Special metadata
+/// Documented at `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" → "Special metadata
 /// keys".
 pub const META_KEY_CONSOLIDATED_FROM_AGENTS: &str = "consolidated_from_agents";
 
@@ -365,7 +367,7 @@ macro_rules! reserved_upsert_metadata_keys_sql {
 
 /// `metadata.mined_from` — source-format tag (`claude` / `chatgpt` /
 /// `slack`) stamped by `ai-memory mine` alongside the caller's
-/// `agent_id`. Documented at CLAUDE.md §"Agent Identity (NHI)" →
+/// `agent_id`. Documented at `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity (NHI)" →
 /// "Special metadata keys".
 pub const META_KEY_MINED_FROM: &str = "mined_from";
 
@@ -390,7 +392,7 @@ pub const META_KEY_FAMILY: &str = "family";
 //
 // The daemon's `build_router_with_timeout` registers exactly this
 // many production `.route(...)` calls at `/api/v1/`. The constant is
-// load-bearing for the docs (CLAUDE.md §"Architecture") and is
+// load-bearing for the docs (docs/reference/ARCHITECTURE_REFERENCE.md §"Architecture") and is
 // mechanically pinned by `tests/route_count_invariant.rs` so any
 // addition / removal of a route surface requires bumping this
 // constant in lockstep with the test failing.
@@ -442,7 +444,11 @@ pub const META_KEY_FAMILY: &str = "family";
 // handle_swarm_rewind_http`), the admin-gated #1111 mirror of
 // `memory_swarm_rewind` on both backends. A new PATH, so
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 103;
+// 2026-10-31 (#8444) - bumped 103 -> 105: `GET /.well-known/agent-card.json`
+// (`handlers::agent_card`) and `POST /api/v1/a2a` (`handlers::a2a_rpc`), the
+// Agent2Agent (A2A 1.0) standard binding; two new PATHS, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 105;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -484,7 +490,9 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // `/api/v1/agents/{id}/api-key/revoke` (admin revoke, approval-gated).
 // #3646 adds authenticated monitoring status and numeric exposition.
 // 2026-09-24 (Boids item 3, #3266) — bumped 88 → 89: `/api/v1/memory_swarm_rewind`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 89;
+// 2026-10-31 (#8444) - bumped 89 -> 91: `/api/v1/a2a` and
+// `/.well-known/agent-card.json` (Agent2Agent standard binding).
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 91;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -761,6 +769,9 @@ pub mod build_features;
 // future MCP `memory_checkpoint_*` handlers over a bare rusqlite Connection.
 pub mod checkpoints;
 // v1.0.0 #1836 (TRACT-gap G22) — non-authoritative Claim view + divergence record.
+/// #9367 — the per-agent api-key file: env names and readers shared by the
+/// CLI and the MCP federation forwarder.
+pub(crate) mod agent_key_file;
 pub mod claim;
 pub mod cli;
 pub mod color;
@@ -919,6 +930,8 @@ pub mod llm;
 // per-vendor substrate has one home per concern (HTTP wire shape in
 // `llm.rs`, CLI ABI in `llm_cli_wrap.rs`). The CLI-binary-name
 // detection logic that PICKS a WrapStrategy stays in `cli/wrap.rs`.
+/// #8444 - Google Agent2Agent (A2A 1.0) standard binding: pure protocol layer.
+pub mod a2a;
 pub mod llm_cli_wrap;
 pub mod log_paths;
 pub mod logging;
@@ -926,11 +939,15 @@ pub mod mcp;
 pub mod metrics;
 pub mod mine;
 pub mod models;
+pub mod mtls_agent_binding;
 /// Crate-internal, test-only isolation helpers: process-wide env lock +
 /// snapshot/restore `EnvGuard` (#3301, #2905 class) and `LineageDagIsolation`
 /// for the process-global `LINEAGE_DAG` atomic (#3577).
 #[cfg(test)]
 mod test_support;
+// #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
+#[cfg(test)]
+mod test_resolver;
 // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator. Batman
 // closeout: deterministic helpers run first (Jaccard, cosine, FTS
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
@@ -957,6 +974,7 @@ pub mod offload;
 // of Reflection-kind memories. First-class MemoryKind variant +
 // MCP tools + namespace-policy cadence + optional filesystem export.
 pub mod persona;
+pub(crate) mod yaml_frontmatter;
 // v0.7.0 L1-5 — SKILL.md parser and structured-document ingestion pipelines.
 pub mod parsing;
 // v1.0.0 #2006 — the integrity-complete Portability-v2 exporter + importer
@@ -1027,6 +1045,7 @@ pub mod routines;
 pub mod signals;
 pub mod signed_events;
 pub mod sizes;
+pub mod stop_signal;
 // v1.0.0 V08-PE-3 (#1937) — MINIMAL signed spawn-audit chokepoint: exactly one
 // signed `process.spawn_audited` row per production `Command` spawn (argv0 +
 // caller), routing every production subprocess launch through one audited
@@ -1044,6 +1063,8 @@ pub mod transcripts;
 pub mod transit_encryption;
 // v1.0.0 #3709 item 1 — zero-config TLS: local CA + server certificate
 // generated into the key directory on first boot, renewed automatically.
+/// #4356 — the ancestor-owner gate on the first bind of a namespace standard.
+pub mod ns_standard_ancestor;
 pub mod tls_bootstrap;
 pub mod trust;
 pub mod validate;
@@ -1519,6 +1540,8 @@ pub fn build_router_with_timeout(
             get(handlers::get_capabilities),
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
+        .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
         // v1.0.0 #3465 — the agent-facing push side of `memory_notify`.
         // SSE over the in-process wake bus; identity-bound to the

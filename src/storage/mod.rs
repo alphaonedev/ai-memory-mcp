@@ -219,6 +219,7 @@ use crate::models::{
 // canonical HTTP status. The error-prefix constants live alongside the
 // typed enum so the Display impl and the prefix tokens stay in lockstep.
 mod error;
+pub mod execute_owner_8577;
 pub use error::{LINK_CYCLE_ERR_PREFIX, LINK_PERMISSION_DENIED_ERR_PREFIX, LinkEnd, StorageError};
 
 // ---------------------------------------------------------------------------
@@ -859,10 +860,55 @@ pub(crate) fn escape_like_pattern(s: &str) -> String {
 // `pub use storage as db;` shim in `src/lib.rs` preserves the
 // historical `crate::db::*` paths used elsewhere.
 pub(crate) mod connection;
+mod governance_read;
+#[cfg(feature = "sal-postgres")]
+pub(crate) use governance_read::warn_corrupt_standard;
+pub use governance_read::{
+    CORRUPT_STANDARD_BACKEND_POSTGRES, CORRUPT_STANDARD_BACKEND_SQLITE, CorruptReason,
+    CorruptStandard, GOVERNANCE_POLICY_UNREADABLE, StandardMetadata,
+    boot_warn_corrupt_governance_standards, classify_standard_metadata,
+    classify_standard_metadata_text, classify_standard_metadata_value,
+    list_corrupt_governance_standards, resolve_governance_policy_for_optional_feature,
+    standard_metadata_corruption, warn_corrupt_governance_standards,
+};
+use governance_read::{
+    CTX_READ_NAMESPACE_STANDARD, SQL_SELECT_NAMESPACE_STANDARD_ID, try_get_namespace_parent,
+    try_get_namespace_standard,
+};
 pub(crate) mod contamination_marker;
+pub mod escalation_deferral;
 pub(crate) use contamination_marker::StampAuthority;
 pub(crate) mod decontaminate;
 mod lifecycle_write;
+// #4023 — the in-transaction peer-scope re-check on the sqlite federation merge
+// (`merge_inbound_authorized` + its typed refusal + the shared refusal
+// builder). Its own child module so this file's qual_10 ceiling is not
+// consumed by it; re-exported below so every `db::` / `storage::` path is
+// unchanged.
+mod merge_inbound_authorized_4023;
+pub use merge_inbound_authorized_4023::{
+    InboundStoredNamespaceRefused, StoredNamespaceAuthorizer, inbound_stored_namespace_refused,
+    merge_inbound_authorized,
+};
+// #4447 — the in-transaction peer-scope re-check on the sqlite federation
+// by-id lanes (deletions / archives / restores / links). Own child module for
+// the same qual_10 reason as `merge_inbound_authorized_4023`.
+mod federation_by_id_4447;
+// #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
+mod title_slot_archive;
+// #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
+mod versioned_update_txn;
+pub use federation_by_id_4447::{
+    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
+    create_link_inbound_authorized, delete_authorized, inbound_by_id_namespace_refused,
+    restore_archived_authorized,
+};
+#[cfg(feature = "sal-postgres")]
+pub(crate) use title_slot_archive::preimage_plaintext;
+use title_slot_archive::{
+    FederationMergePreimage, probe_federation_merge_preimage,
+    snapshot_title_slot_preimage_if_overwritten,
+};
 // `pub` (rather than `pub(crate)`) so the V-4 closeout
 // integration test suite (`tests/signed_events_chain_v34.rs`) can
 // invoke `migrate_v34_backfill_chain` directly to exercise the
@@ -871,14 +917,23 @@ mod lifecycle_write;
 // #1720 B3 — boot owner-lockout probe (read-only COUNT over the indexed
 // visibility generated columns). Lives in its own submodule to keep this
 // already-large module under the qual_10 size ceiling.
+/// #1964 [P1][D14] — recall-completeness index-coverage reconciliation:
+/// reconciles what the FTS5 + ANN recall indexes cover against the
+/// `memories` table so recall can report its coverage honestly.
+mod approval_depth;
 /// #1802 (R-05, S1) — doctor / observability probes extracted verbatim from
 /// this module. PRIVATE module (M-SINGLE-ITEM-PATH): every public item is
 /// re-exported below so the only public paths stay `crate::storage::*` /
 /// `crate::db::*`, byte-identical to pre-split.
 mod doctor;
-/// #1964 [P1][D14] — recall-completeness index-coverage reconciliation:
-/// reconciles what the FTS5 + ANN recall indexes cover against the
-/// `memories` table so recall can report its coverage honestly.
+pub use approval_depth::{
+    ApprovalDepthLevel, ApprovalDepthLevelState, ApprovalDepthWalk, approval_depth_level_decision,
+    approval_depth_level_state, resolve_require_approval_above_depth,
+};
+/// #8444 - durable Agent2Agent Task rows (SQLite SSOT; postgres twin in the store).
+pub mod a2a_tasks;
+/// #8341 - the `_agents` public-key projection every write funnel carries (v102).
+pub(crate) mod agent_projection;
 pub mod embed_skip;
 /// v1.0.0 #3288 — sqlite half of the bounded, keyset-paged admin export.
 pub mod export_page;
@@ -902,9 +957,14 @@ pub mod model_attest;
 /// the sal-gated `crate::store`) so record-stop compiles + works in the
 /// default (non-`sal`) sqlite build. The sal surface wraps it.
 pub mod record_stop;
+pub(crate) mod snapshot_file;
 // v1.0.0 #2445 — the schema DOWNGRADE guard (an OLDER binary must not
 // silently open and WRITE a NEWER database). Its own module so the pure
 // verdict is shared verbatim by the sqlite and postgres funnels.
+/// #4492 — sqlite reader for the bind-time chain-depth refusal.
+pub mod bind_chain_depth;
+/// #4356 — sqlite reader for the ancestor-owner bind gate.
+pub mod ns_standard_ancestor;
 pub(crate) mod reflect;
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
@@ -930,7 +990,7 @@ pub use doctor::{
     CapabilityExpansionRow, ReflectionDepthRow, SyncPeerWatermark, SyncWatermarks,
     WEBHOOK_AUDIT_SETTLE_SECS, count_active_governance_rules, count_pending_actions_by_status,
     count_subscriptions, doctor_dim_violations, doctor_governance_coverage,
-    doctor_governance_depth_distribution, doctor_oldest_pending_age_secs,
+    doctor_governance_depth_distribution, doctor_oldest_pending_age_secs, doctor_over_depth_chains,
     doctor_reflection_depth_distribution, doctor_reflection_depth_exceeded_count,
     doctor_reflection_totals_by_namespace, doctor_sync_peer_watermarks,
     doctor_webhook_audit_pending, doctor_webhook_delivery_totals, is_namespace_standard,
@@ -948,6 +1008,8 @@ pub use connection::open_read_only;
 pub use connection::{MISSING_DATABASE_REFUSAL, open_existing_read_only};
 // v1.0.0 #2445 — the EGRESS + guard surface (see `schema_guard` module docs).
 pub use connection::{assert_schema_not_ahead, open_unmigrated, probe_schema_stamp};
+// v1.0.0 #3152 — one write transaction for a multi-statement logical write.
+pub use connection::in_write_txn;
 // #1579 B7 — mmap_size knob. `set_db_mmap_size` is the boot-time
 // seeding hook (`daemon_runtime::run`); the DEFAULT const is the
 // compiled fallback the `AppConfig::resolve_storage()` ladder bottoms
@@ -1071,6 +1133,47 @@ fn undecryptable_row_error(detail: String) -> rusqlite::Error {
         rusqlite::types::Type::Blob,
         Box::new(std::io::Error::other(detail)),
     )
+}
+
+/// #4133 — what a `memories.encrypted_envelope` cell holds, WITHOUT the
+/// fail-open `Option<Vec<u8>>` + `.unwrap_or(None)` read that folded a
+/// column TYPE error into "no envelope".
+pub(crate) enum EnvelopeColumn {
+    /// SQL NULL, or the column is not in the result set (pre-v44 backup).
+    Absent,
+    /// A BLOB: the envelope bytes (possibly truncated / corrupt — the
+    /// decrypt step decides).
+    Blob(Vec<u8>),
+    /// A non-NULL, non-BLOB value (`"text"` / `"integer"` / `"real"`): never
+    /// a valid envelope, never "absent". Callers fail closed.
+    Malformed(&'static str),
+}
+
+/// #4133 — read an envelope cell by column name or index.
+///
+/// # Errors
+/// Any read failure other than the column being absent from the row.
+pub(crate) fn read_envelope_column<I: rusqlite::RowIndex>(
+    row: &rusqlite::Row<'_>,
+    idx: I,
+) -> rusqlite::Result<EnvelopeColumn> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(idx) {
+        Ok(ValueRef::Null) | Err(rusqlite::Error::InvalidColumnName(_)) => {
+            Ok(EnvelopeColumn::Absent)
+        }
+        Ok(ValueRef::Blob(bytes)) => Ok(EnvelopeColumn::Blob(bytes.to_vec())),
+        Ok(ValueRef::Text(_)) => Ok(EnvelopeColumn::Malformed("text")),
+        Ok(ValueRef::Integer(_)) => Ok(EnvelopeColumn::Malformed("integer")),
+        Ok(ValueRef::Real(_)) => Ok(EnvelopeColumn::Malformed("real")),
+        Err(e) => Err(e),
+    }
+}
+
+/// #4133 — the fail-closed detail for a non-BLOB envelope cell (no value
+/// bytes are echoed).
+pub(crate) fn malformed_envelope_detail(kind: &str) -> String {
+    format!("encrypted_envelope holds a non-BLOB {kind} value (corrupt or tampered row)")
 }
 
 /// #3404 — the ONE canonical `memories` row projection. Every
@@ -1297,54 +1400,74 @@ fn row_to_memory_with_policy(
     // #228 Commit B — at-rest content decryption. The decrypt branch is
     // gated on envelope PRESENCE (a non-NULL `encrypted_envelope`), NOT on
     // `encryption_enabled`, so rows written while encryption was on remain
-    // readable after the flag is toggled off. When the column is NULL
+    // readable after the flag is toggled off. When the column is SQL NULL
     // (every legacy row + every row written under encryption-off) this is
     // a no-op — `memory.content` keeps the plaintext read above, so the
-    // default path stays byte-identical. `.unwrap_or(None)` tolerates the
-    // column being absent on a pre-v44 backup (the migrate ladder may not
-    // have reached this DB yet); an absent column reads as NULL.
-    let enc: Option<Vec<u8>> = row
-        .get::<_, Option<Vec<u8>>>(field_names::ENCRYPTED_ENVELOPE)
-        .unwrap_or(None);
-    if let Some(bytes) = enc {
-        let agent_id = memory
-            .metadata
-            .get("agent_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        match crate::encryption::open_content(&bytes, agent_id) {
-            Ok(plaintext) => memory.content = plaintext,
-            Err(e) => {
-                // NEVER return the empty placeholder as if it were the
-                // plaintext content — that would silently surface an empty
-                // memory and mask key loss / corruption. The only two legal
-                // dispositions are "error" and "omit"; see
-                // [`DecryptFailurePolicy`] for which read takes which.
-                //
-                // v1.0.0 #2383 (N1) — SkipRow keeps ONE poisoned row from
-                // denying an entire namespace's `list` / `recall`. The row is
-                // NOT modified or deleted: its ciphertext stays on disk and
-                // becomes readable again the moment the correct keypair is
-                // restored (or `AI_MEMORY_STRICT_DECRYPT_READS=1` is set to
-                // surface the failure loudly instead).
-                if policy == DecryptFailurePolicy::SkipRow && !strict_decrypt_reads_enabled() {
-                    tracing::warn!(
-                        target: UNDECRYPTABLE_ROW_TRACE_TARGET,
-                        row_id = %memory.id,
-                        namespace = %memory.namespace,
-                        agent_id = %agent_id,
-                        error = %e,
-                        "{UNDECRYPTABLE_ROW_SKIPPED_MSG}"
-                    );
-                    crate::metrics::record_corrupt_provenance(field_names::ENCRYPTED_ENVELOPE);
-                    return Ok(None);
-                }
-                // #3718 — an ABSENT key renders as its class, never as a
-                // wrong-recipient "decrypt failed", and never with a path.
-                return Err(undecryptable_row_error(
-                    crate::encryption::read_failure_detail(&e),
-                ));
+    // default path stays byte-identical. A column ABSENT from the result set
+    // (a pre-v44 backup the migrate ladder has not reached) also reads as no
+    // envelope.
+    //
+    // #4133 — a non-NULL value that is NOT a BLOB (TEXT / INTEGER / REAL:
+    // a column type error from corruption or tampering) is NOT "no
+    // envelope". The old `.unwrap_or(None)` read it as absent and returned
+    // the plaintext `content` column as if the row were unencrypted (fail
+    // OPEN). It now takes the SAME fail-closed disposition as an
+    // undecryptable envelope below: error on a targeted read, omit with a
+    // WARN + metric on a scan. A truncated BLOB reaches `open_content` and
+    // fails there.
+    let opened: Option<std::result::Result<String, String>> =
+        match read_envelope_column(row, field_names::ENCRYPTED_ENVELOPE)? {
+            EnvelopeColumn::Absent => None,
+            EnvelopeColumn::Blob(bytes) => {
+                let agent_id = memory
+                    .metadata
+                    .get("agent_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                Some(
+                    crate::encryption::open_content(&bytes, agent_id)
+                        // #3718 — an ABSENT key renders as its class, never
+                        // as a wrong-recipient "decrypt failed", never with a
+                        // path.
+                        .map_err(|e| crate::encryption::read_failure_detail(&e)),
+                )
             }
+            EnvelopeColumn::Malformed(kind) => Some(Err(malformed_envelope_detail(kind))),
+        };
+    match opened {
+        None => {}
+        Some(Ok(plaintext)) => memory.content = plaintext,
+        Some(Err(detail)) => {
+            // NEVER return the empty placeholder (or the raw plaintext
+            // column) as if it were the content — that would silently
+            // surface wrong data and mask key loss / corruption. The only
+            // two legal dispositions are "error" and "omit"; see
+            // [`DecryptFailurePolicy`] for which read takes which.
+            //
+            // v1.0.0 #2383 (N1) — SkipRow keeps ONE poisoned row from
+            // denying an entire namespace's `list` / `recall`. The row is
+            // NOT modified or deleted: its ciphertext stays on disk and
+            // becomes readable again the moment the correct keypair is
+            // restored (or `AI_MEMORY_STRICT_DECRYPT_READS=1` is set to
+            // surface the failure loudly instead).
+            if policy == DecryptFailurePolicy::SkipRow && !strict_decrypt_reads_enabled() {
+                let agent_id = memory
+                    .metadata
+                    .get("agent_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                tracing::warn!(
+                    target: UNDECRYPTABLE_ROW_TRACE_TARGET,
+                    row_id = %memory.id,
+                    namespace = %memory.namespace,
+                    agent_id = %agent_id,
+                    error = %detail,
+                    "{UNDECRYPTABLE_ROW_SKIPPED_MSG}"
+                );
+                crate::metrics::record_corrupt_provenance(field_names::ENCRYPTED_ENVELOPE);
+                return Ok(None);
+            }
+            return Err(undecryptable_row_error(detail));
         }
     }
 
@@ -1890,69 +2013,6 @@ fn emit_upsert_supersede_leaf_if_enabled(
     Ok(())
 }
 
-/// v1.0.0 #2954 — the pre-merge image of the `(title, namespace)` row a
-/// federation newer-wins upsert ([`insert_if_newer`]) is about to overwrite.
-/// Read under the SAME `BEGIN IMMEDIATE` write lock as the upsert (so the probe
-/// cannot race it), ONLY when the append-only spine is armed. Identity/version
-/// plus the two durable-content columns needed to decide whether the leaf fires
-/// — the plaintext/placeholder `content` and its at-rest `encrypted_envelope`.
-struct FederationMergePreimage {
-    /// The surviving local row's `updated_at` (the primary LWW key the
-    /// `CASE WHEN excluded.updated_at > memories.updated_at` arm compares).
-    updated_at: String,
-    /// The surviving local row's `id` (the `excluded.id > memories.id`
-    /// equal-timestamp tiebreak operand).
-    id: String,
-    /// The pre-supersede `version` recorded as the leaf's `prior_version`.
-    version: i64,
-    /// The stored `content` column (plaintext when encryption is off, the
-    /// placeholder when on) — compared against the value about to be stored to
-    /// decide whether the overwrite actually CHANGED durable content.
-    content: String,
-    /// The stored at-rest ciphertext envelope (NULL when encryption is off).
-    encrypted_envelope: Option<Vec<u8>>,
-}
-
-/// v1.0.0 #2954 — probe the `(title, namespace)` row [`insert_if_newer`]'s
-/// newer-wins upsert may overwrite, under the caller's open `BEGIN IMMEDIATE`
-/// write lock. Returns `None` when the append-only spine is OFF (default → no
-/// extra read → byte-identical) or when no row currently holds
-/// `(title, namespace)` (a fresh INSERT, which destroys nothing). The write
-/// lock is what makes the probe atomic with the upsert that follows.
-///
-/// # Errors
-///
-/// Propagates the lookup error; the caller rolls back its transaction.
-fn probe_federation_merge_preimage(
-    conn: &Connection,
-    title: &str,
-    namespace: &str,
-) -> Result<Option<FederationMergePreimage>> {
-    use rusqlite::OptionalExtension;
-    if !crate::config::append_only_enabled() {
-        return Ok(None);
-    }
-    conn.query_row(
-        &format!(
-            "SELECT updated_at, id, version, content, encrypted_envelope \
-             FROM memories WHERE title = ?1 AND namespace = ?2 AND {}",
-            crate::models::TITLE_SLOT_INDEX_PREDICATE
-        ),
-        params![title, namespace],
-        |r| {
-            Ok(FederationMergePreimage {
-                updated_at: r.get(0)?,
-                id: r.get(1)?,
-                version: r.get(2)?,
-                content: r.get(3)?,
-                encrypted_envelope: r.get(4)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(Into::into)
-}
-
 /// v1.0.0 #2954 — append ONE identity-only SUPERSEDE leaf for a federation
 /// newer-wins ([`insert_if_newer`]) overwrite, in the caller's open
 /// transaction, mirroring the create-funnel #2948 helper
@@ -1963,8 +2023,9 @@ fn probe_federation_merge_preimage(
 /// evaluates — computed here in Rust against the write-lock-held pre-image so
 /// it cannot diverge from the live overwrite:
 ///
-///  * `pre` is `Some` ONLY when the spine is armed AND a prior `(title,
-///    namespace)` row existed (otherwise a fresh INSERT destroyed nothing);
+///  * `pre` is `Some` ONLY when a prior `(title, namespace)` row existed
+///    (otherwise a fresh INSERT destroyed nothing); the leaf itself is only
+///    appended when the spine is armed (`emit_revision_leaf_if_enabled`);
 ///  * the inbound row must WIN the tiebreak (`excluded.updated_at >
 ///    memories.updated_at` OR the equal-timestamp `excluded.id >
 ///    memories.id`), else the surviving content is the LOCAL row's and nothing
@@ -1998,9 +2059,7 @@ fn emit_federation_newer_wins_supersede_leaf_if_enabled(
     };
     // The inbound row wins the LWW tiebreak — byte-for-byte the same total
     // order the `ON CONFLICT … CASE` arm applies (updated_at, then id).
-    let inbound_won = mem.updated_at.as_str() > pre.updated_at.as_str()
-        || (mem.updated_at == pre.updated_at && mem.id.as_str() > pre.id.as_str());
-    if !inbound_won {
+    if !pre.inbound_wins(mem) {
         return Ok(());
     }
     // The overwrite actually changed durable content (content column or its
@@ -2305,14 +2364,21 @@ fn insert_inner(
         mem
     };
 
-    // Generic writes never carry identity authority. Sanitize at the shared
-    // SQLite write funnel so the v97 trigger remains a raw-SQL backstop.
-    let sanitized = (mem.namespace == AGENTS_NAMESPACE).then(|| {
-        let mut sanitized = mem.clone();
-        strip_unproven_agent_pubkey_binding(&mut sanitized);
-        sanitized
-    });
-    let mem = sanitized.as_ref().unwrap_or(mem);
+    // The write txn (reasons at the statement below) is taken here: #8341 adds
+    // `_agents` rows so the projection reads the ledger the statement commits on.
+    let owns_tx = (crate::encryption::encryption_enabled(None)
+        || crate::config::append_only_enabled()
+        || mem.namespace == AGENTS_NAMESPACE)
+        && conn.is_autocommit();
+    let write_txn = if owns_tx {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
+    // Generic writes never carry identity authority (#8341): strip, then write
+    // the ledger's projection; the v102 guard aborts a write that omits it.
+    let projected = agent_projection::sanitized_projected(conn, mem)?;
+    let mem = projected.as_ref().unwrap_or(mem);
 
     let tags_json = serde_json::to_string(&mem.tags)?;
     // #1757 / #1719 item 2b — populate-on-write: advance THIS node's own
@@ -2423,15 +2489,7 @@ fn insert_inner(
     // the caller's tx. With encryption OFF and the spine OFF (the default) the
     // seal is a no-op, the version pre-probe is skipped, the reconcile returns
     // immediately, and no leaf is emitted — byte-identical to pre-#2383/#2948
-    // (no extra statements, no lock change).
-    let owns_tx = (crate::encryption::encryption_enabled(None)
-        || crate::config::append_only_enabled())
-        && conn.is_autocommit();
-    let write_txn = if owns_tx {
-        Some(connection::WriteTxn::begin(conn)?)
-    } else {
-        None
-    };
+    // (no extra statements, no lock change). `owns_tx` is computed above.
     let sealed_insert = (|| -> Result<String> {
         // #2948 — armed-only version pre-probe. `None` when the spine is OFF
         // (default → no extra read → byte-identical) or when no row currently
@@ -2926,8 +2984,10 @@ pub fn capture_turn_idempotent(
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
-        crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
+        // #7241 - the anchor is emitted when `write_txn` commits.
+        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
+        escalation_deferral::defer_audit_anchor(conn, anchor);
 
         Ok(inserted_id)
     })();
@@ -3072,8 +3132,10 @@ where
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
-        crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
+        // #7241 - the anchor is emitted when `write_txn` commits.
+        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
+        escalation_deferral::defer_audit_anchor(conn, anchor);
 
         Ok(inserted_id)
     })();
@@ -3259,130 +3321,141 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
             // metadata.why_trace so the write clears this gate; an external
             // `memory_reflect` (tenant ctx) is NOT stamped and IS gated here.
             consult_why_trace_gate(mem)?;
-            // Existence check + INSERT must be atomic against
-            // concurrent writers. We rely on the (title, namespace)
-            // UNIQUE index — issue a plain INSERT WITHOUT the upsert
-            // tail, let SQLite enforce the constraint, and translate
-            // the constraint violation into a typed error.
-            //
-            // The SELECT before INSERT is intentionally kept as an
-            // up-front read so the typed error message can carry the
-            // existing row's id. Two queries open a TOCTOU window
-            // (another writer slots in between SELECT and INSERT and
-            // we return Error pointing at the *wrong* existing id) —
-            // but the constraint violation on the subsequent INSERT
-            // still fires loud, and the caller's retry sees the new
-            // state. Reading the id is best-effort context for the
-            // diagnostic.
-            if let Some(existing_id) =
-                find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
-            {
-                return Err(ConflictError {
-                    existing_id,
-                    title: mem.title.clone(),
-                    namespace: mem.namespace.clone(),
-                }
-                .into());
-            }
-            let tags_json = serde_json::to_string(&mem.tags)?;
-            let metadata_json = serde_json::to_string(&mem.metadata)?;
-            // v0.7.0 Form 4 — encode citations + source_span for the
-            // schema v38 TEXT columns. Mirrors the encode in
-            // `insert(...)` above; the ConflictMode::Error path lands
-            // here on the first-write happy path and must persist the
-            // provenance columns the caller supplied.
-            let citations_json = serde_json::to_string(&mem.citations)?;
-            let source_span_json = match mem.source_span {
-                Some(span) => Some(serde_json::to_string(&span)?),
-                None => None,
-            };
-            // v0.7.0 Form 5 — encode confidence-provenance fields for
-            // the schema v39 TEXT columns. Mirrors the encode in
-            // `insert(...)` above.
-            let confidence_signals_json = match &mem.confidence_signals {
-                Some(s) => Some(serde_json::to_string(s)?),
-                None => None,
-            };
-            // v0.7.0 polish PERF-8 (#781) — same denormalised mention
-            // tag wired here so the ConflictMode::Error path (used by
-            // `storage::reflect`) populates the indexed column on the
-            // first-write happy path; otherwise the auto-persona matcher
-            // would miss every reflection minted via reflect.
-            let mentioned_entity_id = extract_mentioned_entity_id(mem);
-            // #228 Commit B — at-rest content encryption on the
-            // ConflictMode::Error first-write path (used by db::reflect).
-            // Mirrors `insert`: seal content to the per-agent key when
-            // enabled, store the placeholder + envelope; None (default)
-            // stores plaintext verbatim with a NULL envelope.
-            //
-            // v1.0.0 #2383 (N1) — DELIBERATELY still the INCOMING agent id,
-            // NOT `seal_content_for_upsert`. This statement has NO `ON
-            // CONFLICT` arm: it REFUSES a `(title, namespace)` duplicate
-            // outright, so the row it writes is always a fresh genesis row
-            // whose retained `agent_id` IS the incoming one. There is no
-            // existing-wins overlay here and therefore no identity to
-            // reconcile against — adding the pre-read would be a pure cost.
-            let agent_id = memory_agent_id(mem);
-            let sealed = seal_content_guarded(conn, &mem.content, agent_id)?;
-            let content_to_store = sealed
-                .as_ref()
-                .map_or(mem.content.as_str(), |(_, ph)| ph.as_str());
-            let encrypted_envelope: Option<&[u8]> = sealed.as_ref().map(|(env, _)| env.as_slice());
-            // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
-            // genesis identity (never the ciphertext placeholder). This is
-            // a genesis INSERT (refuses duplicates), so the pair always
-            // lands.
-            let cid_stamp = crate::identity::cid::stamp_memory_cid(mem);
-            // v0.7.0 L1-1 wave merge — include the `memory_kind` column.
-            // This INSERT path was added by the fix-campaign R1-M3
-            // (ConflictMode::Error refuses duplicates) and originally
-            // omitted the new L1-1 column because L1-1 was authored
-            // against the pre-fix-campaign storage layer. Without
-            // memory_kind here, a `db::reflect` call (which uses
-            // `insert_with_conflict(.., ConflictMode::Error)`) loses
-            // its `MemoryKind::Reflection` typing and the stored row
-            // falls back to the column DEFAULT 'observation'.
-            let actual_id: String = conn.query_row(
-                "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
-                 RETURNING id",
-                params![
-                    mem.id, mem.tier.as_str(), mem.namespace, mem.title, content_to_store,
-                    tags_json, mem.priority, mem.confidence, mem.source, mem.access_count,
-                    mem.created_at, mem.updated_at, mem.last_accessed_at,
-                    // v1.0.0 #2332 (FBL-02) — canonical fixed-UTC expiry
-                    // rendering (the v86 valid_* precedent below).
-                    crate::validate::canonical_valid_time_opt(mem.effective_expires_at().as_deref()),
-                    metadata_json, mem.reflection_depth, mem.memory_kind.as_str(),
-                    mem.entity_id, mem.persona_version,
-                    citations_json, mem.source_uri, source_span_json,
-                    mem.confidence_source.as_str(), confidence_signals_json, mem.confidence_decayed_at,
-                    mentioned_entity_id, mem.lifecycle_state.as_str(), encrypted_envelope,
-                    cid_stamp.cid, cid_stamp.genesis,
-                    // v1.0.0 #1834 — claim-bitemporal validity, canonicalized
-                    // to the fixed UTC rendering at this funnel (pre-ship 3x7)
-                    // so the TEXT predicates compare instants correctly.
-                    crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref()),
-                    crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref()),
-                ],
-                |r| r.get(0),
-            ).map_err(|e| {
-                // Translate a UNIQUE constraint violation that
-                // raced past the SELECT into the typed error so
-                // callers see the same shape on TOCTOU as on the
-                // happy path.
-                let msg = e.to_string();
-                if msg.contains("UNIQUE constraint failed") {
-                    anyhow::Error::new(ConflictError {
-                        existing_id: String::new(),
+            // #9405 - the ledger projection, the existence check and the
+            // INSERT are ONE write transaction (BEGIN IMMEDIATE when the
+            // caller holds none): a bind / rebind / revoke cannot commit
+            // between the projection read and the row write, so the v102
+            // guard never aborts a legitimate write on a stale projection.
+            // decision: project inside the transaction over retrying on
+            // guard abort, because the retry hides the race and the
+            // invariant is one transaction.
+            connection::in_write_txn(conn, || -> Result<String> {
+                // #8341 - the ledger projection, read inside the row's txn.
+                let projected = agent_projection::projected(conn, mem)?;
+                let mem = projected.as_ref().unwrap_or(mem);
+                // Existence check + INSERT must be atomic against
+                // concurrent writers. We rely on the (title, namespace)
+                // UNIQUE index — issue a plain INSERT WITHOUT the upsert
+                // tail, let SQLite enforce the constraint, and translate
+                // the constraint violation into a typed error.
+                //
+                // The SELECT before INSERT is kept as an up-front read so the
+                // typed error message can carry the existing row's id. #9405:
+                // it runs inside the same write transaction as the projection
+                // and the INSERT, so no other writer slots in between; the
+                // UNIQUE translation below stays as the belt for a caller that
+                // joined a deferred transaction.
+                if let Some(existing_id) =
+                    find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
+                {
+                    return Err(ConflictError {
+                        existing_id,
                         title: mem.title.clone(),
                         namespace: mem.namespace.clone(),
-                    })
-                } else {
-                    e.into()
+                    }
+                    .into());
                 }
-            })?;
-            Ok(actual_id)
+                let tags_json = serde_json::to_string(&mem.tags)?;
+                let metadata_json = serde_json::to_string(&mem.metadata)?;
+                // v0.7.0 Form 4 — encode citations + source_span for the
+                // schema v38 TEXT columns. Mirrors the encode in
+                // `insert(...)` above; the ConflictMode::Error path lands
+                // here on the first-write happy path and must persist the
+                // provenance columns the caller supplied.
+                let citations_json = serde_json::to_string(&mem.citations)?;
+                let source_span_json = match mem.source_span {
+                    Some(span) => Some(serde_json::to_string(&span)?),
+                    None => None,
+                };
+                // v0.7.0 Form 5 — encode confidence-provenance fields for
+                // the schema v39 TEXT columns. Mirrors the encode in
+                // `insert(...)` above.
+                let confidence_signals_json = match &mem.confidence_signals {
+                    Some(s) => Some(serde_json::to_string(s)?),
+                    None => None,
+                };
+                // v0.7.0 polish PERF-8 (#781) — same denormalised mention
+                // tag wired here so the ConflictMode::Error path (used by
+                // `storage::reflect`) populates the indexed column on the
+                // first-write happy path; otherwise the auto-persona matcher
+                // would miss every reflection minted via reflect.
+                let mentioned_entity_id = extract_mentioned_entity_id(mem);
+                // #228 Commit B — at-rest content encryption on the
+                // ConflictMode::Error first-write path (used by db::reflect).
+                // Mirrors `insert`: seal content to the per-agent key when
+                // enabled, store the placeholder + envelope; None (default)
+                // stores plaintext verbatim with a NULL envelope.
+                //
+                // v1.0.0 #2383 (N1) — DELIBERATELY still the INCOMING agent id,
+                // NOT `seal_content_for_upsert`. This statement has NO `ON
+                // CONFLICT` arm: it REFUSES a `(title, namespace)` duplicate
+                // outright, so the row it writes is always a fresh genesis row
+                // whose retained `agent_id` IS the incoming one. There is no
+                // existing-wins overlay here and therefore no identity to
+                // reconcile against — adding the pre-read would be a pure cost.
+                let agent_id = memory_agent_id(mem);
+                let sealed = seal_content_guarded(conn, &mem.content, agent_id)?;
+                let content_to_store = sealed
+                    .as_ref()
+                    .map_or(mem.content.as_str(), |(_, ph)| ph.as_str());
+                let encrypted_envelope: Option<&[u8]> =
+                    sealed.as_ref().map(|(env, _)| env.as_slice());
+                // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
+                // genesis identity (never the ciphertext placeholder). This is
+                // a genesis INSERT (refuses duplicates), so the pair always
+                // lands.
+                let cid_stamp = crate::identity::cid::stamp_memory_cid(mem);
+                // v0.7.0 L1-1 wave merge — include the `memory_kind` column.
+                // This INSERT path was added by the fix-campaign R1-M3
+                // (ConflictMode::Error refuses duplicates) and originally
+                // omitted the new L1-1 column because L1-1 was authored
+                // against the pre-fix-campaign storage layer. Without
+                // memory_kind here, a `db::reflect` call (which uses
+                // `insert_with_conflict(.., ConflictMode::Error)`) loses
+                // its `MemoryKind::Reflection` typing and the stored row
+                // falls back to the column DEFAULT 'observation'.
+                let actual_id: String = conn.query_row(
+                    "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
+                     RETURNING id",
+                    params![
+                        mem.id, mem.tier.as_str(), mem.namespace, mem.title, content_to_store,
+                        tags_json, mem.priority, mem.confidence, mem.source, mem.access_count,
+                        mem.created_at, mem.updated_at, mem.last_accessed_at,
+                        // v1.0.0 #2332 (FBL-02) — canonical fixed-UTC expiry
+                        // rendering (the v86 valid_* precedent below).
+                        crate::validate::canonical_valid_time_opt(mem.effective_expires_at().as_deref()),
+                        metadata_json, mem.reflection_depth, mem.memory_kind.as_str(),
+                        mem.entity_id, mem.persona_version,
+                        citations_json, mem.source_uri, source_span_json,
+                        mem.confidence_source.as_str(), confidence_signals_json, mem.confidence_decayed_at,
+                        mentioned_entity_id, mem.lifecycle_state.as_str(), encrypted_envelope,
+                        cid_stamp.cid, cid_stamp.genesis,
+                        // v1.0.0 #1834 — claim-bitemporal validity, canonicalized
+                        // to the fixed UTC rendering at this funnel (pre-ship 3x7)
+                        // so the TEXT predicates compare instants correctly.
+                        crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref()),
+                        crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref()),
+                    ],
+                    |r| r.get(0),
+                ).map_err(|e| {
+                    // Translate a UNIQUE constraint violation that
+                    // raced past the SELECT into the typed error so
+                    // callers see the same shape on TOCTOU as on the
+                    // happy path.
+                    let msg = e.to_string();
+                    if msg.contains("UNIQUE constraint failed") {
+                        anyhow::Error::new(ConflictError {
+                            existing_id: String::new(),
+                            title: mem.title.clone(),
+                            namespace: mem.namespace.clone(),
+                        })
+                    } else {
+                        e.into()
+                    }
+                })?;
+                Ok(actual_id)
+            })
         }
         ConflictMode::Version => {
             let resolved_title = next_versioned_title(conn, &mem.title, &mem.namespace)?;
@@ -4067,8 +4140,8 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
     // under the write lock, never by the caller (`decontaminate`).
     match decontaminate::observe_and_release_sqlite(&tx, id, agent_id)? {
         decontaminate::Observed::Quarantined => {}
-        decontaminate::Observed::Decontaminated(target) => {
-            tx.commit()?;
+        decontaminate::Observed::Decontaminated(target, anchor) => {
+            crate::signed_events::commit_and_emit(tx, anchor)?;
             decontaminate::warn_released(id, agent_id, target);
             return Ok(true);
         }
@@ -4101,8 +4174,8 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
         Utc::now().to_rfc3339(),
         Some(&cause),
     );
-    crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
-    tx.commit()?;
+    let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
+    crate::signed_events::commit_and_emit(tx, anchor)?;
     // #2402 — observability. The chain row is the forensic record; this WARN +
     // counter are the fleet-watchable signal, and they are emitted from the
     // BACKEND primitive rather than each caller so no surface (CLI, admin
@@ -4183,7 +4256,7 @@ pub fn update(
 /// * [`VersionConflict`] — when `expected_version` is `Some` and the
 ///   stored value has drifted.
 /// * Other rusqlite errors bubble up from the prepare/execute pair.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn update_with_expected_version(
     conn: &Connection,
     id: &str,
@@ -4204,374 +4277,24 @@ pub fn update_with_expected_version(
     // UPDATE SET list, so it is always preserved (the genesis assertion instant).
     valid_until: Option<&str>,
 ) -> Result<(bool, bool)> {
-    // #1955 R45 — record-stop fence for the update funnel.
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    let mut stmt = conn.prepare_cached(SQL_SELECT_MEMORY_ROW_BY_ID)?;
-    let mut rows = stmt.query_map(params![id], row_to_memory)?;
-    let Some(Ok(existing)) = rows.next() else {
-        return Ok((false, false));
-    };
-    drop(rows);
-    drop(stmt);
-
-    // v1.0.0 #1834 (pre-ship 3x7) — canonicalize the opt-in `valid_until`
-    // patch at this funnel so the close instant persists in the fixed UTC
-    // rendering the TEXT predicates compare correctly (a `Z`/offset-rendered
-    // close would otherwise mis-order against a canonical `valid_at`).
-    let valid_until_canon = crate::validate::canonical_valid_time_opt(valid_until);
-    let valid_until = valid_until_canon.as_deref();
-
-    // v0.7.0 Provenance Gap 1 (#884) — pre-check optimistic gate.
-    // The same predicate is also asserted atomically inside the
-    // UPDATE statement below so a racing writer that slipped in
-    // between the SELECT and the UPDATE still fails CONFLICT.
-    if let Some(expected) = expected_version
-        && existing.version != expected
-    {
-        return Err(VersionConflict {
-            id: existing.id.clone(),
-            expected,
-            current: existing.version,
-        }
-        .into());
-    }
-
-    let new_title = title.unwrap_or(&existing.title);
-    let new_content = content.unwrap_or(&existing.content);
-    let content_changed = new_title != existing.title || new_content != existing.content;
-
-    // Tier downgrade protection: never downgrade, consistent with insert path.
-    let effective_tier = match (tier, &existing.tier) {
-        (Some(requested), existing_tier) => match (existing_tier, requested) {
-            (Tier::Long, _) => &Tier::Long,         // long never downgrades
-            (Tier::Mid, Tier::Short) => &Tier::Mid, // mid never downgrades to short
-            (_, requested) => requested,            // upgrades and same-tier are fine
-        },
-        (None, existing_tier) => existing_tier,
-    };
-
-    let namespace = namespace.unwrap_or(&existing.namespace);
-    let tags = tags.unwrap_or(&existing.tags);
-    let priority = priority.unwrap_or(existing.priority);
-    let confidence = confidence.unwrap_or(existing.confidence);
-    // Treat empty string as None (clear expiry) — don't store "" in the DB
-    let expires_at = match expires_at {
-        Some("" | "null") => None,
-        Some(v) => Some(v),
-        None => existing.expires_at.as_deref(),
-    };
-    // v1.0.0 #2331 (FBL-01) — the #1626 tier→long ⇒ expires_at = NULL
-    // coupling, sqlite parity with BOTH postgres update funnels
-    // (`update_with_expected_version_once` + the trait `update`) and with
-    // this file's own insert ON CONFLICT arm / fold auto-promote / both
-    // promote surfaces. When the EFFECTIVE tier is Long the merged expiry
-    // is forced NULL — overriding a caller-supplied patch value AND the
-    // existing row's stale short/mid TTL — because the GC reap predicate
-    // is tier-blind (`expires_at IS NOT NULL AND expires_at < now`), so a
-    // leftover TTL on a promoted "permanent" row would archive it (or
-    // hard-delete + crypto-erase it under archive_on_gc=false) at the
-    // stale deadline. Silent destruction of a documented-permanent row is
-    // a direct North-Star data-integrity violation.
-    let expires_at = if matches!(*effective_tier, Tier::Long) {
-        None
-    } else {
-        expires_at
-    };
-    // v1.0.0 #2332 (FBL-02) — canonicalize the merged expiry (caller patch
-    // OR carried-forward stored value) to the fixed-UTC v86 rendering so
-    // the lexicographic expiry predicates (GC / recall / touch-fold MAX
-    // floors) compare chronologically. Unparseable values pass through
-    // byte-for-byte (fail-safe). Also heals a legacy offset rendering on
-    // the existing row the first time the row is patched.
-    let expires_canon = crate::validate::canonical_valid_time_opt(expires_at);
-    let expires_at = expires_canon.as_deref();
-    // #2060 — TRACT covenant clause 2: authorship-immutability gate.
-    // Consult BEFORE the shadow below so we see the caller's RAW patch
-    // metadata (not whatever an upstream `preserve_provenance_keys` call
-    // may have already restored to `existing`'s value).
-    consult_authorship_immutable_gate(
-        existing.metadata.get("agent_id").and_then(|v| v.as_str()),
-        metadata,
-    )?;
-    let metadata = metadata.unwrap_or(&existing.metadata);
-    // #3420 (security-high) — reconcile the row's ATTESTATION with the signed
-    // envelope this update is about to write. `PUT /memories/{id}` (and the MCP
-    // / CLI twins, which all funnel here) can rewrite `title`, `content` and
-    // `namespace` — all INSIDE the signed `SignableWrite` envelope — while
-    // #3015 preserves `metadata.attest_level` / `metadata.write_signature`
-    // across the patch. The combination persisted a row asserting
-    // `agent_attested` beside a signature that can never again be re-derived
-    // from it: unverifiable by construction, yet believed by every trust
-    // surface that reads `attest_level`. The shared entitlement funnel keeps
-    // the stored attestation while the envelope is intact, drops it to
-    // `claimed` (signature removed) when the envelope is rewritten, and never
-    // lets an update MINT one from caller-supplied metadata. `created_at` /
-    // `kind` / `agent_id` are not patchable on this in-place funnel, so they
-    // are the same on both sides — passed explicitly so the envelope field set
-    // is stated in full at the site.
-    let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
-    let attest_entitled = crate::identity::attest::entitled_update_attestation(
-        &existing.metadata,
-        crate::identity::attest::SignedEnvelopeFields {
-            agent_id: existing_agent_id,
-            namespace: &existing.namespace,
-            title: &existing.title,
-            kind: existing.memory_kind.as_str(),
-            created_at: &existing.created_at,
-            content: &existing.content,
-        },
-        crate::identity::attest::SignedEnvelopeFields {
-            agent_id: existing_agent_id,
-            namespace,
-            title: new_title,
-            kind: existing.memory_kind.as_str(),
-            created_at: &existing.created_at,
-            content: new_content,
-        },
-    );
-    let attest_reconciled =
-        crate::identity::attest::apply_entitled_attestation(metadata, &attest_entitled);
-    if attest_reconciled.is_some() {
-        tracing::warn!(
-            target: "ai_memory::storage::update",
-            memory_id = %existing.id,
-            downgrade = attest_entitled.is_downgrade_from(&existing.metadata),
-            "update reconciled the row's attestation: the persisted \
-             attest_level/write_signature are the substrate-entitled pair for the \
-             post-update signed envelope, not the caller-supplied or stale ones (#3420)"
-        );
-    }
-    let metadata = attest_reconciled.as_ref().unwrap_or(metadata);
-
-    // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
-    // optimistic-update path. The insert/supersede/consolidate/restore
-    // paths all consult GOVERNANCE_PRE_WRITE; update was the lone gap,
-    // so a refuse rule could be evaded by storing benign content then
-    // updating it into the refused namespace/tier/title. Build the
-    // post-merge row and consult BEFORE any SQL touches the DB; a
-    // refusal returns the typed GovernanceRefusal with no row mutated.
-    let governed = Memory {
-        tier: effective_tier.clone(),
-        namespace: namespace.to_string(),
-        title: new_title.to_string(),
-        content: new_content.to_string(),
-        tags: tags.clone(),
+    // #9273 - the record-stop gate, the write transaction and the UPDATE
+    // live in ONE fn span in the child module (B7 gate-in-span invariant).
+    versioned_update_txn::update_with_expected_version_gated(
+        conn,
+        id,
+        title,
+        content,
+        tier,
+        namespace,
+        tags,
         priority,
         confidence,
-        expires_at: expires_at.map(str::to_string),
-        metadata: metadata.clone(),
-        source_uri: source_uri
-            .map(str::to_string)
-            .or_else(|| existing.source_uri.clone()),
-        // v1.0.0 #1834 — reflect the post-merge valid_until for governance
-        // (valid_from is carried immutably by the `..existing` spread).
-        valid_until: valid_until
-            .map(str::to_string)
-            .or_else(|| existing.valid_until.clone()),
-        ..existing.clone()
-    };
-    consult_governance_pre_write(&governed)?;
-
-    let tags_json = serde_json::to_string(tags)?;
-    let metadata_json = serde_json::to_string(metadata)?;
-    let now = Utc::now().to_rfc3339();
-
-    // #228 Commit B — at-rest content encryption on the in-place update
-    // path. Seal the effective NEW content (post-merge) to the per-agent
-    // key when enabled; the `content` column then holds the placeholder
-    // and `encrypted_envelope` the ciphertext. When disabled (default),
-    // `sealed` is None so we write the plaintext verbatim and set the
-    // envelope to NULL (clearing any stale ciphertext under encryption-off
-    // — byte-identical to the pre-wiring path where the column was always
-    // NULL). Both columns are SET together so content + envelope can never
-    // desynchronize.
-    //
-    // v1.0.0 #2383 (N1) — the seal key is the agent id the row will RETAIN,
-    // resolved the same way the SQL below resolves it: `json_patch(?10,
-    // <existing agent_id/derived_from/consolidated_from_agents>)` overlays
-    // the STORED row's provenance on top of the patch (existing-wins,
-    // #2106), so a patch that carries a different agent_id — or omits the
-    // key entirely — must NOT change which per-agent key the ciphertext is
-    // sealed to. Pre-#2383 this read the patch's metadata, so an omitting
-    // patch sealed to `""` (a hard fail-closed error on an encrypted
-    // deployment) and a differing one produced the #2383 unreadable row.
-    let update_agent_id = metadata_agent_id_slot(&existing.metadata)
-        .or_else(|| metadata_agent_id_slot(metadata))
-        .unwrap_or("");
-    let update_sealed = seal_content_guarded(conn, new_content, update_agent_id)?;
-    let update_content_to_store = update_sealed
-        .as_ref()
-        .map_or(new_content, |(_, ph)| ph.as_str());
-    let update_encrypted_envelope: Option<&[u8]> =
-        update_sealed.as_ref().map(|(env, _)| env.as_slice());
-
-    // Ultrareview #354: rely on the UNIQUE INDEX on (title, namespace)
-    // to enforce collision atomically at the DB layer. The previous
-    // check-then-update sequence had a race — another transaction
-    // could insert a colliding row between the SELECT and the UPDATE,
-    // and the UPDATE would surface as a generic SQLite constraint
-    // error to the caller. Now the collision check is inline: the
-    // UPDATE fails with a well-scoped UniqueViolation, and we re-
-    // query the colliding row's id only on that specific error for
-    // the friendly message.
-    //
-    // v0.7.0 Provenance Gap 1 (#884) — UPDATE re-asserts
-    // `expected_version` atomically and bumps `version + 1` on
-    // success so a racing caller that read the SAME expected_version
-    // sees a CONFLICT (their WHERE clause no longer matches the
-    // bumped value). When `expected_version` is NULL the
-    // `?12 IS NULL` predicate short-circuits the gate.
-    // v0.7.0 Provenance Gap 2 (#906) — `source_uri` is an opt-in patch
-    // field. When `None`, the COALESCE keeps the stored value (a
-    // patch that doesn't touch source_uri must NOT blank it out).
-    // When `Some(uri)`, the row's source_uri is rewritten verbatim
-    // (rename / scheme migration / bad-data correction).
-    // #1725 (v0.8.0) — lossless default update path. The
-    // archive-of-prior-content + the in-place UPDATE must run atomically
-    // so a mid-failure — or a version-conflict UPDATE that matches 0 rows
-    // — rolls BOTH back, leaving the OLD content live (no orphan archive
-    // row). The prior content is snapshotted BEFORE the UPDATE overwrites
-    // it, under `archive_reason='in_place_edit'` with the SAME memory_id,
-    // and ONLY when title/content actually changed (metadata / tag /
-    // priority patches don't touch content, so they don't archive).
-    //
-    // Transaction-aware: some callers already hold an open transaction —
-    // the synthesis merge path (`src/mcp/tools/store/synthesis.rs`) wraps
-    // candidate updates + provenance rows in ONE `BEGIN IMMEDIATE`. A
-    // nested `BEGIN` there fails with "cannot start a transaction within a
-    // transaction", so we open our own tx ONLY when none is active
-    // (`is_autocommit()` is true only outside a transaction); when the
-    // caller owns the tx, the archive + UPDATE run inside it and the
-    // caller's commit/rollback covers atomicity.
-    let owns_tx = conn.is_autocommit();
-    let write_txn = if owns_tx {
-        Some(connection::WriteTxn::begin(conn)?)
-    } else {
-        None
-    };
-    let txn_result = (|| -> Result<(bool, bool)> {
-        if content_changed {
-            archive_memory_insert_only(
-                conn,
-                id,
-                crate::models::field_names::ARCHIVE_REASON_IN_PLACE_EDIT,
-            )?;
-        }
-        // #2106 review items 1+2 — preserve the immutable provenance keys
-        // (agent_id + the consolidation derived_from / consolidated_from_agents
-        // arrays) across the in-place metadata overwrite, mirroring both the
-        // `insert` ON CONFLICT arm (#1784) and the postgres
-        // `update_with_expected_version_once` CASE overlay so effective
-        // protection is IDENTICAL across backends. `json_patch(?10, <existing
-        // provenance>)` overlays the OLD row's provenance object on top of the
-        // patch (existing-wins) — the bare-column reference `metadata` inside
-        // `json_each` resolves to the pre-UPDATE value in a SQLite UPDATE. This
-        // closes the omission-erasure hole (#2106 item 2): a full-object
-        // metadata patch that OMITS agent_id no longer silently WIPES the
-        // stored author — it is preserved (erasure being strictly worse than
-        // a rewrite, which the clause-2 gate above already refuses).
-        let update_res = conn.execute(
-            "UPDATE memories SET tier=?1, namespace=?2, title=?3, content=?4, tags=?5, priority=?6, confidence=?7, updated_at=?8, expires_at=?9,
-                metadata = json_patch(
-                    ?10,
-                    COALESCE(
-                        -- #2941 — same reserved set as the insert funnel: a
-                        -- full-object metadata patch that OMITS the pubkey pair
-                        -- must not silently unbind the agent's key either.
-                        (SELECT json_group_object(key, value)
-                         FROM json_each(metadata)
-                         WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
-                        '{}'
-                    )
-                ),
-                source_uri = COALESCE(?11, source_uri), encrypted_envelope=?14, valid_until = COALESCE(?15, valid_until), version = version + 1
-             WHERE id=?12 AND (?13 IS NULL OR version = ?13)",
-            params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until],
-        );
-        match update_res {
-            Ok(0) => {
-                // Either the row vanished between SELECT and UPDATE, or
-                // the version drifted (racing writer slipped in). When
-                // expected_version was supplied, re-read so the CONFLICT
-                // envelope carries the current stored value. Returning an
-                // Err here rolls the tx back, reverting the archive so a
-                // version-conflict snapshots nothing.
-                if let Some(expected) = expected_version {
-                    let current_version: Option<i64> = conn
-                        .query_row(
-                            "SELECT version FROM memories WHERE id = ?1",
-                            params![id],
-                            |r| r.get(0),
-                        )
-                        .ok();
-                    if let Some(current) = current_version {
-                        return Err(VersionConflict {
-                            id: id.to_string(),
-                            expected,
-                            current,
-                        }
-                        .into());
-                    }
-                }
-                Ok((false, false))
-            }
-            Ok(_) => {
-                // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the
-                // in-place UPDATE (same id) is the convergence-proven
-                // path-a supersede. Append ONE identity-only SUPERSEDE leaf
-                // in THIS tx; prior content lives only in the in_place_edit
-                // archive snapshot above, never in the leaf.
-                crate::revisions::emit_revision_leaf_if_enabled(
-                    conn,
-                    id,
-                    crate::revisions::RecordKind::Supersede,
-                    expected_version,
-                    namespace,
-                    Some(update_agent_id).filter(|s| !s.is_empty()),
-                    &now,
-                )?;
-                Ok((true, content_changed))
-            }
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                let other: Option<String> = conn
-                    .query_row(
-                        "SELECT id FROM memories WHERE title = ?1 AND namespace = ?2 AND id != ?3",
-                        params![new_title, namespace, id],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                if let Some(other_id) = other {
-                    // #962 typed envelope — UniqueConflict surfaces as
-                    // `MemoryError::Conflict` (HTTP 409).
-                    return Err(anyhow::Error::new(StorageError::UniqueConflict {
-                        reason: format!(
-                            "title '{new_title}' already exists in namespace '{namespace}' (memory {other_id})"
-                        ),
-                    }));
-                }
-                Err(anyhow::anyhow!("update failed with constraint violation"))
-            }
-            Err(e) => Err(e.into()),
-        }
-    })();
-    match txn_result {
-        Ok(r) => {
-            if let Some(write_txn) = write_txn {
-                write_txn.commit()?;
-            }
-            Ok(r)
-        }
-        Err(e) => {
-            // Only roll back a tx we opened. When the caller owns the tx,
-            // propagating the Err lets THEIR rollback revert the archive.
-            if let Some(write_txn) = write_txn {
-                write_txn.rollback();
-            }
-            Err(e)
-        }
-    }
+        expires_at,
+        metadata,
+        source_uri,
+        expected_version,
+        valid_until,
+    )
 }
 
 /// v0.7.0 Provenance Gap 5 (issue #888) — append-and-archive result
@@ -4973,7 +4696,9 @@ pub(crate) fn sever_namespace_standards(conn: &Connection, id: &str) -> Result<u
         now,
         None,
     );
-    crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    // #7241 - runs inside the caller's transaction: its owner emits the anchor.
+    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    escalation_deferral::defer_audit_anchor(conn, anchor);
     Ok(changed)
 }
 
@@ -5313,7 +5038,17 @@ pub fn reverse_conserve_contradiction(
 /// Returns an error if the INSERT-SELECT or DELETE fails.
 pub fn archive_memory(conn: &Connection, id: &str, reason: Option<&str>) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let write_txn = connection::WriteTxn::begin(conn)?;
+    // #3957 — transaction-aware, the `update_with_expected_version` /
+    // `delete` precedent: the SAL delete funnel now runs its ownership gate
+    // and this archive-then-delete in ONE caller-owned `BEGIN IMMEDIATE`, so
+    // open our own tx only when none is active and otherwise join the caller's.
+    let Some(write_txn) = conn
+        .is_autocommit()
+        .then(|| connection::WriteTxn::begin(conn))
+        .transpose()?
+    else {
+        return archive_memory_no_tx(conn, id, reason);
+    };
     let result = archive_memory_no_tx(conn, id, reason);
     match result {
         Ok(moved) => {
@@ -5529,12 +5264,17 @@ pub fn delete_archive_first(conn: &Connection, id: &str) -> Result<bool> {
 /// MOST-RECENT pre-edit snapshot (the "immediately-prior content"). A
 /// second edit replaces the first snapshot — by design (#1725 archives
 /// the immediately-prior content, not a per-edit history; full lineage
-/// is the #888 supersede fork). The only same-id archive row a live,
-/// in-place-editable row can collide with is a PRIOR `in_place_edit`
-/// snapshot: supersede forks a new id + deletes the old live row, GC
-/// deletes the live row, and restore removes the archive row on
-/// success — so this `REPLACE` never clobbers a different
-/// `archive_reason`'s record. Callers MUST already hold a transaction
+/// is the #888 supersede fork). The per-id archive slot holds ONE
+/// pre-image regardless of reason, so a live row's slot can collide
+/// with a prior `in_place_edit` snapshot AND with a prior
+/// `federation_merge` snapshot: the same-id federation merge (#1773,
+/// [`overwrite_full_row_by_id`]) and the title-slot federation merge
+/// (#4206, `snapshot_title_slot_preimage_if_overwritten`) write
+/// `federation_merge` into the same slot, so each of these writers can
+/// replace the other's record. The newest pre-image is the one kept;
+/// per-reason retention is the WP-ERASURE design (#6048). Supersede
+/// forks a new id + deletes the old live row, GC deletes the live row,
+/// and restore removes the archive row on success. Callers MUST already hold a transaction
 /// (the caller wraps archive + UPDATE in one `BEGIN IMMEDIATE` so a
 /// mid-failure rolls both back, leaving the OLD content live).
 ///
@@ -5698,7 +5438,16 @@ pub fn undo_in_place_edit(
                 let metadata_json: String =
                     r.get::<_, String>(8).unwrap_or_else(|_| "{}".to_string());
                 let raw_content: String = r.get(1)?;
-                let envelope: Option<Vec<u8>> = r.get::<_, Option<Vec<u8>>>(10).unwrap_or(None);
+                // #4133 — a non-BLOB envelope cell is corrupt, never "absent":
+                // restoring its raw `content` would silently write the
+                // placeholder back as the memory's content.
+                let envelope: Option<Vec<u8>> = match read_envelope_column(r, 10)? {
+                    EnvelopeColumn::Absent => None,
+                    EnvelopeColumn::Blob(bytes) => Some(bytes),
+                    EnvelopeColumn::Malformed(kind) => {
+                        return Err(undecryptable_row_error(malformed_envelope_detail(kind)));
+                    }
+                };
                 let content =
                     match resolve_embeddable_content(id, raw_content, envelope, &metadata_json) {
                         Some(c) => c,
@@ -5906,8 +5655,8 @@ pub(crate) fn caller_may_mutate_live_row(
 /// in the live `memories` table whose `metadata->'agent_id'` JSON
 /// field matches `caller` (with the inbox-target carve-out:
 /// `metadata->'target_agent_id' == caller` is also archivable by
-/// the inbox owner, matching
-/// [`crate::store::is_visible_to_caller`]).
+/// the inbox owner, matching the owner/inbox arm of
+/// [`crate::visibility::is_visible_by_fields`]).
 ///
 /// Pre-#940 the HTTP handler at
 /// `src/handlers/archive.rs::archive_by_ids` (sqlite branch) called
@@ -6369,7 +6118,8 @@ fn purge_and_tombstone_forget(
             params![id, ns, now, agent_id, signature],
         )?;
         // #1956 [R56] — CRYPTO-ERASE + erasure attestation IN THIS tx, BEFORE
-        // the forget DELETE. For an encrypted per-record (0x03) row this
+        // the forget DELETE. For a crypto-erasable row (0x03 per-record or
+        // 0x05 scope, `crate::encryption::CRYPTO_ERASABLE_ENVELOPE_VERSIONS`) this
         // DESTROYS the per-record envelope key so the ciphertext is
         // cryptographically unrecoverable even by a KEK holder (belt-and-
         // suspenders on top of the row delete); for a plaintext / legacy-0x02
@@ -6688,8 +6438,9 @@ pub fn verify_forget_receipt(
 ///
 /// # Errors
 ///
-/// Never errors on a missing row / NULL (those map to `Ok(None)`);
-/// reserved `Result` for a future hard-SQL surface.
+/// A missing row / NULL map to `Ok(None)`; a query or decode error is
+/// propagated (#9435), never folded into "no genesis". A schema older
+/// than v74 (no column) is a named `Err` carrying the remedy.
 pub fn read_cid_genesis(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
     use rusqlite::OptionalExtension;
     let genesis = conn
@@ -6699,7 +6450,7 @@ pub fn read_cid_genesis(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> 
             |r| r.get::<_, Option<Vec<u8>>>(0),
         )
         .optional()
-        .unwrap_or(None)
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid_genesis"))?
         .flatten();
     Ok(genesis)
 }
@@ -6726,7 +6477,8 @@ pub fn forget_scrub_cid_genesis(conn: &Connection, id: &str) -> Result<()> {
 /// commits to, and the honest crypto-erase-vs-delete boundary.
 ///
 /// * [`KeyDestroyed`](ErasureKind::KeyDestroyed) — the row carried an
-///   encrypted per-record (`0x03`) envelope whose wrapped DEK was DESTROYED
+///   crypto-erasable envelope (`0x03` per-record or `0x05` scope, the SSOT
+///   `crate::encryption::CRYPTO_ERASABLE_ENVELOPE_VERSIONS`) whose wrapped DEK was DESTROYED
 ///   before deletion, so the ciphertext is cryptographically unrecoverable
 ///   even by a holder of the master KEK. This is the ATTESTABLE guarantee
 ///   (conditional on at-rest encryption having been enabled when the row was
@@ -6798,8 +6550,9 @@ pub fn crypto_erase_signable_bytes(
 
 /// #1956 [R56] — CRYPTO-ERASE an encrypted record's per-record envelope key.
 ///
-/// Reads the row's `encrypted_envelope`; when it is a per-record (`0x03`)
-/// envelope, OVERWRITES it with the destroy marker (`crate::encryption::crypto_erase_marker`),
+/// Reads the row's `encrypted_envelope`; when it is a crypto-erasable envelope
+/// (`0x03` per-record or `0x05` scope, the SSOT
+/// `crate::encryption::CRYPTO_ERASABLE_ENVELOPE_VERSIONS`), OVERWRITES it with the destroy marker (`crate::encryption::crypto_erase_marker`),
 /// destroying the embedded wrapped DEK so the ciphertext is permanently
 /// unrecoverable. Returns `true` when a key was destroyed, `false` when the
 /// row is plaintext (NULL envelope) or a legacy `0x02` per-agent envelope
@@ -6860,7 +6613,9 @@ pub fn emit_crypto_erase_attestation(
         erased_at.to_string(),
         None,
     );
-    crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    // #7241 - runs inside the caller's transaction: its owner emits the anchor.
+    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+    escalation_deferral::defer_audit_anchor(conn, anchor);
     Ok(())
 }
 
@@ -8509,7 +8264,10 @@ pub fn apply_token_budget(
     )
 }
 
-/// Recall — fuzzy OR search + touch + auto-promote + TTL extension.
+/// Recall — fuzzy OR search + optional semantic blend. Pure since #1953:
+/// it appends `recall_observations` rows only; the periodic fold job applies
+/// the access count and the per-tier TTL floor-extend, and no recall path
+/// promotes a tier (removed by v1.0.0 Boids item 1, vote 4d3ea1c5).
 /// Task 1.11: after ranking, applies optional `budget_tokens` cap.
 /// Phase P6: returns the full `BudgetOutcome` (tokens_used,
 /// tokens_remaining, memories_dropped, budget_overflow) instead of just
@@ -8899,27 +8657,21 @@ pub(crate) fn build_promotion_clone(
     let now = Utc::now().to_rfc3339();
     let clone_metadata = {
         let mut meta = source.metadata.clone();
-        if let Some(obj) = meta.as_object_mut() {
-            if let Some(actor) = promoted_by.filter(|a| !a.is_empty()) {
-                if let Some(prior) = obj
+        // #8513 — the clone is re-owned (to the acting caller when present):
+        // drop the source attestation, name the source id and owner.
+        crate::identity::attest::reset_for_reowned_row(
+            &mut meta,
+            promoted_by.filter(|a| !a.is_empty()),
+            &crate::identity::attest::ReownProvenance {
+                kind: crate::identity::attest::ReownKind::Promote,
+                source_id: &source.id,
+                source_owner: source
+                    .metadata
                     .get(crate::mcp::param_names::AGENT_ID)
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                {
-                    obj.insert(
-                        "promoted_from_agent_id".to_string(),
-                        serde_json::Value::String(prior),
-                    );
-                }
-                obj.insert(
-                    crate::mcp::param_names::AGENT_ID.to_string(),
-                    serde_json::Value::String(actor.to_string()),
-                );
-            }
-            obj.insert(
-                "promoted_from".to_string(),
-                serde_json::Value::String(source.id.clone()),
-            );
+                    .and_then(serde_json::Value::as_str),
+            },
+        );
+        if let Some(obj) = meta.as_object_mut() {
             obj.insert(
                 "promoted_from_namespace".to_string(),
                 serde_json::Value::String(source.namespace.clone()),
@@ -9383,14 +9135,17 @@ pub fn find_synthesis_candidates(
 
 /// v0.9.0 G13-mem (#1859) — read a memory's schema-v74 content-id
 /// (`memories.cid`), or `None` when the row is absent or carries no cid
-/// (legacy / pre-v74). Used to stamp the lineage-DAG `source_cid` /
+/// (legacy NULL). A schema older than v74 is a named `Err` (#9435). Used to stamp the lineage-DAG `source_cid` /
 /// `target_cid` mirror columns on link write.
-pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
-    conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
+pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let cid = conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
         r.get::<_, Option<String>>(0)
-    })
-    .ok()
-    .flatten()
+    });
+    let cid = cid.optional();
+    Ok(cid
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?
+        .flatten())
 }
 
 /// v0.9.0 G13-mem (#1859) — is a would-be lineage edge FORWARD (i.e. does
@@ -9402,9 +9157,9 @@ pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
 /// COND 4 (#1859): the comparison parses both stamps into chrono
 /// `DateTime` and compares the instants (NOT an rfc3339 string `>=`), so
 /// mixed-offset / mixed-precision timestamps order correctly. An absent
-/// endpoint or an unparseable stamp returns `false`: the FK existence check
-/// downstream owns the missing-row error, and an unparseable legacy stamp
-/// cannot PROVE forwardness.
+/// endpoint returns `false`: the FK existence check downstream owns the
+/// missing-row error. An unparsable stamp is an `Err` (#9484): it cannot
+/// prove the edge is NOT forward, so the link is refused, never admitted.
 ///
 /// #3041 — EQUAL-instant tie-break. A same-batch pair minted under one
 /// `Utc::now()` shares an EXACT instant, so a strict `>` alone would admit
@@ -9418,27 +9173,38 @@ pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
 /// check ([`lineage_would_close_cycle`]): the edge is "forward" (rejected) iff
 /// it would close a cycle, and a clean non-cycle same-instant edge is still
 /// admitted, so legitimate same-batch DAG construction is preserved.
-fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) -> bool {
-    let read_created_at = |id: &str| -> Option<String> {
-        conn.query_row(
-            "SELECT created_at FROM memories WHERE id = ?1",
-            params![id],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
+fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    // #9435 — a query / decode error is an `Err` (the link is stopped), never
+    // "not forward" (which would ADMIT the edge); only an absent row is `None`.
+    let read_created_at = |id: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT created_at FROM memories WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
     };
     let (Some(source_at), Some(target_at)) =
-        (read_created_at(source_id), read_created_at(target_id))
+        (read_created_at(source_id)?, read_created_at(target_id)?)
     else {
-        return false;
+        return Ok(false);
     };
-    let (Ok(source_t), Ok(target_t)) = (
-        chrono::DateTime::parse_from_rfc3339(&source_at),
-        chrono::DateTime::parse_from_rfc3339(&target_at),
-    ) else {
-        return false;
+    // #9484 — an unparsable stamp is an `Err` that stops the link: "cannot
+    // prove forwardness" must not ADMIT the edge (invariant A). The raw value
+    // is not echoed (it is caller-written text).
+    let parse = |id: &str, at: &str| {
+        chrono::DateTime::parse_from_rfc3339(at).with_context(|| {
+            format!(
+                "lineage guard: memory {id}: created_at is not an RFC 3339 timestamp, so the \
+                 edge direction cannot be established; the link is refused"
+            )
+        })
     };
-    match target_t.cmp(&source_t) {
+    let source_t = parse(source_id, &source_at)?;
+    let target_t = parse(target_id, &target_at)?;
+    Ok(match target_t.cmp(&source_t) {
         // Target genuinely newer than source: the forward (older -> newer)
         // direction that would let the graph cycle. Reject.
         std::cmp::Ordering::Greater => true,
@@ -9448,7 +9214,7 @@ fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) 
         // strict `>` fast path would admit BOTH directions. Refuse only the
         // cycle-closing edge; a clean non-cycle same-instant edge is allowed.
         std::cmp::Ordering::Equal => lineage_would_close_cycle(conn, source_id, target_id),
-    }
+    })
 }
 
 /// #3041 — would adding the lineage edge `source_id` -> `target_id` (child ->
@@ -9616,7 +9382,7 @@ pub fn validate_link_pre_create(
         && crate::config::lineage_dag_enabled()
         && crate::models::MemoryLinkRelation::from_str(relation)
             .is_some_and(crate::models::MemoryLinkRelation::is_lineage)
-        && lineage_edge_is_forward(conn, source_id, target_id)
+        && lineage_edge_is_forward(conn, source_id, target_id)?
     {
         // Reuse the LINK_CYCLE_ERR_PREFIX envelope (HTTP 409 CONFLICT).
         return Err(anyhow::Error::new(StorageError::LinkReflectionCycle {
@@ -9638,7 +9404,8 @@ pub fn validate_link_pre_create(
             Ok(Some(m)) => m.namespace,
             _ => crate::DEFAULT_NAMESPACE.to_string(),
         };
-        let max_depth = resolve_governance_policy(conn, &link_ns)
+        // #4043 — unreadable policy refuses; never the default depth cap.
+        let max_depth = resolve_governance_policy(conn, &link_ns)?
             .unwrap_or_default()
             .effective_max_reflection_depth();
         if crate::kg::cycle_check::would_create_reflection_cycle(
@@ -10020,8 +9787,8 @@ pub fn create_link_signed_with_window(
     let (source_cid, target_cid): (Option<String>, Option<String>) =
         if crate::config::lineage_dag_enabled() {
             (
-                read_memory_cid(conn, source_id),
-                read_memory_cid(conn, target_id),
+                read_memory_cid(conn, source_id)?,
+                read_memory_cid(conn, target_id)?,
             )
         } else {
             (None, None)
@@ -10589,6 +10356,46 @@ pub fn consolidate(
     consolidator_agent_id: &str,
     substrate_authored: bool,
 ) -> Result<String> {
+    consolidate_with_expected_versions(
+        conn,
+        ids,
+        title,
+        summary,
+        namespace,
+        tier,
+        source,
+        consolidator_agent_id,
+        substrate_authored,
+        None,
+    )
+}
+
+/// Consolidate only if every source still has the version used to summarize it.
+/// `expected_versions`, when present, must be aligned one-for-one with `ids`.
+/// The comparison and all mutations share the immediate write transaction.
+///
+/// # Errors
+/// Returns a version conflict for stale inputs and propagates storage errors.
+#[allow(clippy::too_many_arguments)]
+pub fn consolidate_with_expected_versions(
+    conn: &Connection,
+    ids: &[String],
+    title: &str,
+    summary: &str,
+    namespace: &str,
+    tier: &Tier,
+    source: &str,
+    consolidator_agent_id: &str,
+    substrate_authored: bool,
+    expected_versions: Option<&[i64]>,
+) -> Result<String> {
+    crate::validate::validate_content(summary)?;
+    if let Some(versions) = expected_versions {
+        anyhow::ensure!(
+            versions.len() == ids.len(),
+            "source version count must match source ids"
+        );
+    }
     // #1955 R45 — record-stop fence for the consolidate funnel.
     crate::storage::record_stop::gate_storage_conn(conn)?;
     // #3014 — a TENANT consolidate is a memory-creating write (it mints a
@@ -10645,9 +10452,19 @@ pub fn consolidate(
         // confidence (which `get` already coalesces to that default) never
         // silently inflates the result.
         let mut min_confidence = crate::models::DEFAULT_CONFIDENCE;
-        for id in ids {
+        for (index, id) in ids.iter().enumerate() {
             match get(conn, id)? {
                 Some(mem) => {
+                    if let Some(versions) = expected_versions
+                        && versions[index] != mem.version
+                    {
+                        return Err(VersionConflict {
+                            id: id.clone(),
+                            expected: versions[index],
+                            current: mem.version,
+                        }
+                        .into());
+                    }
                     source_rows.push((
                         id.clone(),
                         mem.cid.clone(),
@@ -10670,6 +10487,9 @@ pub fn consolidate(
                                 {
                                     source_agent_ids.push(aid.clone());
                                 }
+                                continue;
+                            }
+                            if crate::identity::attest::is_source_attestation_key(&k) {
                                 continue;
                             }
                             if let Some(existing) = merged_metadata.get(&k)
@@ -10718,20 +10538,6 @@ pub fn consolidate(
             "agent_id".to_string(),
             serde_json::Value::String(consolidator_agent_id.to_string()),
         );
-        // #3014/#3018 — stamp `attest_level="claimed"` on the tenant
-        // permissive path so the consolidated row is a truthful `claimed`
-        // write (global-strict already refused above; substrate/curator
-        // consolidates are exempt), exactly like an unsigned `store`.
-        if !substrate_authored {
-            merged_metadata.insert(
-                crate::models::field_names::ATTEST_LEVEL.to_string(),
-                serde_json::Value::String(
-                    crate::identity::verify::AttestLevel::Claimed
-                        .as_str()
-                        .to_string(),
-                ),
-            );
-        }
         if !source_agent_ids.is_empty() {
             merged_metadata.insert(
                 "consolidated_from_agents".to_string(),
@@ -10773,6 +10579,18 @@ pub fn consolidate(
             );
         }
         let mut merged_metadata_value = serde_json::Value::Object(merged_metadata);
+        // #8532 — the consolidated row is re-owned by the consolidator, so it
+        // never keeps a source's attestation: substrate and tenant alike drop
+        // to an honest `claimed` (#3014/#3018 stamp, now unconditional).
+        crate::identity::attest::reset_for_reowned_row(
+            &mut merged_metadata_value,
+            Some(consolidator_agent_id),
+            &crate::identity::attest::ReownProvenance {
+                kind: crate::identity::attest::ReownKind::Consolidate,
+                source_id: ids.first().map_or("", String::as_str),
+                source_owner: None,
+            },
+        );
         // #2121 (supersedes the #2110/#2113 unconditional stamp) — the
         // consolidated summary is VERBATIM caller content on the tenant
         // surfaces (MCP `memory_consolidate` / HTTP / CLI), so the substrate
@@ -10848,6 +10666,12 @@ pub fn consolidate(
         // merged metadata carries a why_trace (caller-supplied or inherited
         // from a source), else it is REFUSED under enforce.
         consult_why_trace_gate(&candidate)?;
+        // #8341 - the ledger projection, inside this write txn.
+        let projected = agent_projection::projected(conn, &candidate)?;
+        let (summary, metadata_json) = match &projected {
+            Some(p) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
+            None => (summary, metadata_json),
+        };
         // v0.9.0 G8 (#1825) — a consolidated memory is a fresh genesis, so
         // it mints its own content-id from the (plaintext) summary + the
         // candidate's genesis identity. Minted BEFORE the #228 seal swap
@@ -10971,10 +10795,8 @@ pub fn consolidate(
             write_txn.commit()?;
             Ok(id)
         }
-        Err(e) => {
-            write_txn.rollback();
-            Err(e)
-        }
+        // #4116 — settle deferred escalations, then report the REAL outcome.
+        Err(e) => Err(write_txn.rollback_resolving(e)),
     }
 }
 
@@ -12876,7 +12698,10 @@ pub fn invalidate_link(
                 // unchecked_transaction which would fail under nesting
                 // (SQLite does not allow nested transactions on a single
                 // connection).
-                if let Err(e) = crate::signed_events::append_signed_event_no_tx(conn, &event) {
+                // #7241 - on success the anchor is emitted when `write_txn` commits.
+                let appended = crate::signed_events::append_signed_event_no_tx(conn, &event)
+                    .map(|anchor| escalation_deferral::defer_audit_anchor(conn, anchor));
+                if let Err(e) = appended {
                     // P2 (#628 agent-3): refuse to commit the UPDATE if
                     // the audit row can't be appended. Otherwise the
                     // signature clearing happens silently and we lose
@@ -13559,14 +13384,16 @@ pub(crate) fn stamp_contaminated_descendants_as(
     };
 
     // ONE transaction over the whole sweep so the taint lands all-or-nothing
-    // (atomicity). `unchecked_transaction` shares the caller's `&Connection`
-    // (the MCP link path holds a shared borrow); the per-row CAS guard in
-    // `contaminate_row` keeps every UPDATE correct even under the DEFERRED
-    // lock upgrade.
-    let tx = conn.unchecked_transaction()?;
+    // (atomicity). `WriteTxn` borrows the caller's `&Connection` (the MCP link
+    // path holds a shared borrow) and opens BEGIN IMMEDIATE (#5084, the #2250
+    // class): the per-row read-then-UPDATE never needs a DEFERRED lock
+    // upgrade, which can fail with SQLITE_BUSY_SNAPSHOT (not retried by
+    // busy_timeout) and fail the whole sweep. The per-row CAS guard in
+    // `contaminate_row` still keeps every UPDATE correct.
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
     {
-        let mut read = tx.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
-        let mut upd = tx.prepare(
+        let mut read = conn.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
+        let mut upd = conn.prepare(
             "UPDATE memories \
                 SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = version + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
@@ -13869,7 +13696,7 @@ pub fn swarm_rewind(
     let contaminated = crate::models::LifecycleState::Contaminated.as_str();
 
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    {
+    let anchor = {
         let mut read = tx.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
         let mut upd = tx.prepare(
             "UPDATE memories \
@@ -14023,10 +13850,11 @@ pub fn swarm_rewind(
             now.clone(),
             None,
         );
-        crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
+        let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
         report.signed_event_id = Some(event.id.clone());
-    }
-    tx.commit()?;
+        anchor
+    };
+    crate::signed_events::commit_and_emit(tx, anchor)?;
 
     Ok(report)
 }
@@ -15571,8 +15399,10 @@ pub fn append_lineage_record(
             timestamp: now.clone(),
             ..crate::signed_events::SignedEvent::default()
         };
-        crate::signed_events::append_signed_event_no_tx(conn, &witness)
+        // #7241 - the anchor is emitted when `write_txn` commits.
+        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &witness)
             .context("append_lineage_record: witness append")?;
+        escalation_deferral::defer_audit_anchor(conn, anchor);
         Ok(())
     })();
 
@@ -17054,6 +16884,17 @@ fn canonical_archived_expiry(conn: &Connection, id: &str) -> Result<Option<Strin
 }
 
 pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
+    restore_archived_impl(conn, id, None)
+}
+
+/// Body of [`restore_archived`] and (#4447) [`restore_archived_authorized`]:
+/// `authorize` is `None` for the unchecked operator restore and `Some` for the
+/// federated `restores[]` lane's in-transaction peer-scope re-check.
+fn restore_archived_impl(
+    conn: &Connection,
+    id: &str,
+    authorize: Option<ByIdNamespaceAuthorizer<'_>>,
+) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     let _erasure_guard = crate::erasure::archive_sync::coordination_lock_if_enabled(conn)?;
@@ -17079,6 +16920,20 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
             {
                 return Ok(false);
             }
+        }
+        // #4447 — re-authorize the ARCHIVED row's stored namespace under this
+        // transaction's write lock (after any cold-tier reconstruction above):
+        // the funnel's scope gate ran on an earlier read, and a broader writer
+        // can have re-keyed the archived row since.
+        if let Some(authorize) = authorize
+            && let Some(stored) = archived_namespace_by_id(conn, id)?
+            && !authorize(id, &stored)
+        {
+            return Err(anyhow::Error::new(InboundByIdNamespaceRefused {
+                lane: crate::federation::receive_auth::LANE_RESTORES,
+                id: id.to_string(),
+                stored_namespace: stored,
+            }));
         }
         // #1848 reconciled to #1771 (5-agent vote 4d3ea1c5, option B): an
         // OPERATOR-initiated restore is an AUTHORIZED un-forget and must
@@ -17153,7 +17008,8 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
         // COALESCE handles legacy already-archived rows where the
         // v49-added columns are NULL.
         conn.execute(
-            "INSERT INTO memories
+            &format!(
+                "INSERT INTO memories
              (id, tier, namespace, title, content, tags, priority, confidence,
               source, access_count, created_at, updated_at, last_accessed_at,
               expires_at, metadata, embedding, embedding_dim, embedding_space,
@@ -17162,9 +17018,9 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
-             SELECT id, COALESCE(original_tier, 'long'), namespace, title, content,
+             SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, metadata,
+                    ?1, last_accessed_at, ?6, {metadata},
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -17232,6 +17088,9 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until
              FROM archived_memories WHERE id = ?2",
+                content = &*agent_projection::RESTORE_CONTENT,
+                metadata = &*agent_projection::RESTORE_METADATA,
+            ),
             params![
                 now,
                 id,
@@ -17267,10 +17126,8 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
             }
             Ok(v)
         }
-        Err(e) => {
-            write_txn.rollback();
-            Err(e)
-        }
+        // #4116 — settle deferred escalations, then report the REAL outcome.
+        Err(e) => Err(write_txn.rollback_resolving(e)),
     }
 }
 
@@ -17279,8 +17136,8 @@ pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
 /// rows whose `metadata->'agent_id'` JSON field matches `caller`
 /// (with the inbox-target carve-out: rows whose
 /// `metadata->'target_agent_id'` matches `caller` are also
-/// restorable by the inbox owner, matching the SAL
-/// [`crate::store::is_visible_to_caller`] visibility predicate).
+/// restorable by the inbox owner, matching the owner/inbox arm of the
+/// [`crate::visibility::is_visible_by_fields`] visibility predicate).
 ///
 /// Pre-#940 the only restore variant was owner-blind; any
 /// authenticated HTTP caller could restore any other owner's
@@ -17403,7 +17260,8 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
         // COALESCE handles legacy already-archived rows where the
         // v49-added columns are NULL.
         conn.execute(
-            "INSERT INTO memories
+            &format!(
+                "INSERT INTO memories
              (id, tier, namespace, title, content, tags, priority, confidence,
               source, access_count, created_at, updated_at, last_accessed_at,
               expires_at, metadata, embedding, embedding_dim, embedding_space,
@@ -17412,9 +17270,9 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
               confidence_source, confidence_signals, confidence_decayed_at,
               mentioned_entity_id, version, lifecycle_state, encrypted_envelope,
               kind_provenance, cid, cid_genesis, valid_from, valid_until)
-             SELECT id, COALESCE(original_tier, 'long'), namespace, title, content,
+             SELECT id, COALESCE(original_tier, 'long'), namespace, title, {content},
                     tags, priority, confidence, source, access_count, created_at,
-                    ?1, last_accessed_at, ?6, metadata,
+                    ?1, last_accessed_at, ?6, {metadata},
                     -- v1.0.0 #2167 (S8) restore/migrate HEAL: keep the
                     -- archived vector ONLY when its space matches the live
                     -- active space (?5). A foreign- or NULL-space vector has
@@ -17482,6 +17340,9 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
                     CASE WHEN cid IS NOT NULL THEN cid_genesis ELSE ?4 END,
                     valid_from, valid_until
              FROM archived_memories WHERE id = ?2",
+                content = &*agent_projection::RESTORE_CONTENT,
+                metadata = &*agent_projection::RESTORE_METADATA,
+            ),
             params![
                 now,
                 id,
@@ -17513,10 +17374,8 @@ pub fn restore_archived_for_caller(conn: &Connection, id: &str, caller: &str) ->
             }
             Ok(v)
         }
-        Err(e) => {
-            write_txn.rollback();
-            Err(e)
-        }
+        // #4116 — settle deferred escalations, then report the REAL outcome.
+        Err(e) => Err(write_txn.rollback_resolving(e)),
     }
 }
 
@@ -17570,6 +17429,9 @@ fn restored_cid_stamp(
         params![id],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)),
     )?;
+    // #8278 (code review r2 I-c): E2 routes a 0x05 row through
+    // `open_content_bound` and refuses instead of falling back to the stored
+    // content; E1 writes no 0x05 rows, so this fallback never sees one.
     let plaintext = match envelope {
         Some(env) => crate::encryption::open_content(&env, &agent_id).unwrap_or(raw_content),
         None => raw_content,
@@ -17774,8 +17636,8 @@ pub fn purge_archive(conn: &Connection, older_than_days: Option<i64>) -> Result<
 /// `metadata->'agent_id'` JSON field matches `caller` (with the
 /// inbox-target carve-out: rows whose `metadata->'target_agent_id'`
 /// matches `caller` are also purgeable by the inbox owner, matching
-/// the SAL [`crate::store::is_visible_to_caller`] visibility
-/// predicate).
+/// the owner/inbox arm of the [`crate::visibility::is_visible_by_fields`]
+/// visibility predicate).
 ///
 /// Pre-#936 the only purge variant was owner-blind; any authenticated
 /// HTTP caller could destroy every owner's archive corpus via
@@ -18222,8 +18084,11 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- UPDATE and never pass can_transition_to, so the replicated
                 -- lifecycle value is NOT uniformly transition-validated -- the
                 -- enforcement gap is deferred to v1.1 per #3750.
-                -- Boids item 3 R2.1: local system-only never replaced, remote
-                -- system-only never adopted, else newer-wins (one shared twin).
+                -- Boids item 3 R2.1 (crdt_merge::merge_lifecycle_local_taint_wins,
+                -- one shared twin): a LOCAL contaminated / quarantined is never
+                -- replaced; a REMOTE contaminated is never adopted; every other
+                -- case, including a remote quarantined or tombstoned, is
+                -- newer-wins.
                 lifecycle_state = {lifecycle_case},
                 -- v1.0.0 #2333 (FBL-03) + v1.0.0 #2394 — the v79 denormalized
                 -- kind_provenance FOLLOWS THE KIND THAT ACTUALLY WON on the
@@ -18322,14 +18187,16 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         mem
     };
 
-    // Federation writes have no identity-binding authority. Keep this at the
-    // shared newer-wins funnel as a final backstop after receive validation.
-    let sanitized = (mem.namespace == AGENTS_NAMESPACE).then(|| {
-        let mut sanitized = mem.clone();
-        strip_unproven_agent_pubkey_binding(&mut sanitized);
-        sanitized
-    });
-    let mem = sanitized.as_ref().unwrap_or(mem);
+    // Federation writes have no identity-binding authority (#8341): strip, then
+    // write the ledger's projection, read under the write txn taken here.
+    let owns_tx = conn.is_autocommit();
+    let write_txn = if owns_tx {
+        Some(connection::WriteTxn::begin(conn)?)
+    } else {
+        None
+    };
+    let projected = agent_projection::sanitized_projected(conn, mem)?;
+    let mem = projected.as_ref().unwrap_or(mem);
 
     let tags_json = serde_json::to_string(&mem.tags)?;
     let metadata_json = serde_json::to_string(&mem.metadata)?;
@@ -18385,22 +18252,27 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // newer-wins pre-image probe cannot race the upsert they bracket. Only taken
     // when this call owns the connection (autocommit) and at least one of the
     // two concerns is live (the federation receive loop wraps batches in its own
-    // tx, whose lock already covers both). Neither concern live ⇒ byte-identical
-    // legacy path.
-    let owns_tx = (crate::encryption::encryption_enabled(None)
-        || crate::config::append_only_enabled())
-        && conn.is_autocommit();
-    let write_txn = if owns_tx {
-        Some(connection::WriteTxn::begin(conn)?)
-    } else {
-        None
-    };
+    // tx, whose lock already covers both).
+    //
+    // #4206 — the pre-merge archive snapshot is a THIRD concern that is live on
+    // EVERY configuration: a newer inbound row that wins the title slot rewrites
+    // the local row's text, and the snapshot of the text it replaces must land
+    // in the same write transaction as that rewrite (probe → snapshot → upsert
+    // atomic, no window in which the text is neither archived nor live). So the
+    // write lock is now taken whenever this call owns the connection (above).
     let sealed_merge = (|| -> Result<String> {
-        // #2954 — armed-only pre-image of the `(title, namespace)` row this
-        // upsert may overwrite. `None` when the spine is OFF (byte-identical) or
-        // no prior row exists. Read under the `BEGIN IMMEDIATE` write lock above
-        // so it cannot race the upsert whose newer-wins verdict it mirrors.
+        // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
+        // may overwrite (`None` when no live row holds the slot). Read under the
+        // `BEGIN IMMEDIATE` write lock above so it cannot race the upsert whose
+        // newer-wins verdict it mirrors.
         let merge_preimage = probe_federation_merge_preimage(conn, &mem.title, &mem.namespace)?;
+        // #4206 — keep the text this upsert is about to overwrite recoverable:
+        // snapshot the pre-merge row into `archived_memories`
+        // (`federation_merge`) BEFORE the in-place rewrite, exactly as the
+        // same-id lane does (#1773 `overwrite_full_row_by_id`). Only when the
+        // inbound row wins AND its plaintext differs (a replay must not replace
+        // the last recoverable preimage).
+        snapshot_title_slot_preimage_if_overwritten(conn, merge_preimage.as_ref(), mem)?;
         let seal = seal_content_for_upsert(conn, mem)?;
         let content_to_store = seal.content_to_store.as_str();
         let encrypted_envelope: Option<&[u8]> = seal.envelope_bytes();
@@ -18479,8 +18351,9 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         // row won the LWW tiebreak. Append ONE identity-only SUPERSEDE leaf in
         // this same tx, gated on that same won-and-changed predicate (evaluated
         // against the write-lock-held pre-image so it cannot diverge from the
-        // live `CASE`). Mirrors the create-funnel #2948 wiring; the superseded
-        // pre-merge content lives only in the row it replaced, never in the leaf.
+        // live `CASE`). Mirrors the create-funnel #2948 wiring; the leaf is
+        // identity-only — the superseded pre-merge text is recoverable from the
+        // #4206 `federation_merge` archive snapshot taken above, never the leaf.
         // #3699 (5-agent vote 4d3ea1c5) — a CROSS-ID title merge (the inbound
         // id was folded into a local row of a different id, and will never
         // exist here) is counted and WARNed, never silent inside a 200: on a
@@ -18600,106 +18473,20 @@ pub fn archived_namespace_by_id(conn: &Connection, id: &str) -> Result<Option<St
 /// Bubbles up rusqlite / serde errors from the read, the merge-write, or
 /// the `insert_if_newer` fall-through. On any error inside the merge
 /// transaction the partial write is rolled back.
+///
+/// **UNCHECKED (#4023).** This wrapper does NOT re-authorize the pushing
+/// peer's namespace scope against the row it locks (it forwards a `None`
+/// authorizer). Tests and the sqlite adapter delegation only; every
+/// production federation caller must use [`merge_inbound_authorized`], and
+/// `tests/merge_inbound_unchecked_ceiling_4023.rs` pins that mechanically.
 pub fn merge_inbound(
     conn: &Connection,
     inbound: &Memory,
     receiver_verified: bool,
 ) -> Result<String> {
-    // Wave-2 B2 — record-stop fence on the same-id overwrite path.
-    // `insert_if_newer` (no-row fall-through) already gated; the existing-row
-    // branch used to bypass via `overwrite_full_row_by_id`. Federation-receive
-    // (`handlers/federation_receive.rs`) calls this free-fn directly, so the
-    // SAL `SqliteStore::merge_inbound` gate is not sufficient (ERRORS-09).
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    // Take the write lock up front so the read-merge-write is atomic
-    // against a concurrent peer push (BEGIN IMMEDIATE — same idiom as
-    // `consolidate` / `size_gc`).
-    let write_txn = connection::WriteTxn::begin(conn)?;
-    let tx_result = (|| -> Result<Option<String>> {
-        // Boids item 3 R2.2 (#3905) — `get_any`, not `get`: `get` hides
-        // system-only rows, so a contaminated local row fell through to the
-        // insert lane instead of reaching `merge_memory` (whose R2.1
-        // predicate keeps the local taint). The postgres twin already reads
-        // the raw row by id (`SQL_SELECT_MEMORY_ROW_BY_ID`).
-        match get_any(conn, &inbound.id)? {
-            Some(existing) => {
-                // #2123 — backend parity with `PostgresStore::merge_inbound`:
-                // the same-`id` field-merge path persists via
-                // `overwrite_full_row_by_id`, which (deliberately) bypasses
-                // the `insert` / `insert_if_newer` chokepoints — so pre-#2123
-                // this funnel consulted NEITHER the pre-write governance hook
-                // NOR the covenant clause-1 inbound why_trace gate NOR the
-                // secret screen, while the postgres twin runs all three.
-                // Screen first (ALWAYS redact, NEVER refuse — a refused
-                // inbound row would diverge replicas, env #95), then consult
-                // governance (refusal rolls the merge back, postgres parity),
-                // then the never-refuse inbound why_trace gate (advisory
-                // WARN + forensic record only — CRDT convergence is the
-                // load-bearing property of the merge primitive).
-                let screened = crate::secret_screen::redact_memory_for_receive(inbound);
-                let inbound = screened.as_ref().unwrap_or(inbound);
-                consult_governance_pre_write(inbound)?;
-                consult_why_trace_gate_inbound(inbound);
-                // #1719 item 3a — NEVER trust a peer's self-asserted
-                // attestation for the merge tiebreak: neutralize the
-                // inbound's `metadata.attest_level` to `claimed` so a
-                // forged remote cannot win the attested-identity LWW
-                // tiebreak by self-asserting `agent_attested`. Only the
-                // receiver's own stored local level can win on attestation.
-                let sanitized = crate::models::sanitize_inbound_attestation(inbound);
-                // #1755 item 3b — cap a relayed row's post-dated
-                // `updated_at` (the primary LWW key) to a freshness ceiling
-                // so an enrolled relay cannot win the merge by stamping a
-                // far-future timestamp. now + the attestation skew window.
-                let prepared = crate::models::clamp_inbound_updated_at(
-                    sanitized,
-                    &chrono::Utc::now().to_rfc3339(),
-                    crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS,
-                );
-                // #224 field-wise merge — the SAME pure reconciler the
-                // postgres adapter calls in Rust (no per-backend drift).
-                let merged = crate::models::merge_memory(&existing, &prepared);
-                // #2863 — re-assert the receiver-VERIFIED `agent_attested` level
-                // ATOMICALLY (inside this BEGIN IMMEDIATE tx, before the
-                // content-sealing `overwrite_full_row_by_id`). `sanitize` above
-                // demoted the inbound level to `claimed` for the LWW tiebreak
-                // (correct — a peer must not self-assert), but that must not
-                // DEMOTE a level THIS node verified over the persisted bytes:
-                // when the merged row's full SignableWrite surface + signature is
-                // byte-identical to the verified inbound, restore `agent_attested`.
-                // No-op when `receiver_verified` is false (every non-receive
-                // caller) — byte-identical legacy merge.
-                let merged = crate::models::reassert_verified_attestation(
-                    merged,
-                    inbound,
-                    receiver_verified,
-                );
-                overwrite_full_row_by_id(conn, &merged)?;
-                Ok(Some(merged.id))
-            }
-            // No row by this id — defer to the (title, namespace) dedup
-            // path OUTSIDE this transaction (signalled by `None`).
-            None => Ok(None),
-        }
-    })();
-
-    match tx_result {
-        Ok(Some(id)) => {
-            write_txn.commit()?;
-            Ok(id)
-        }
-        Ok(None) => {
-            // Nothing was written in the merge transaction; close it
-            // cleanly and fall through to the unchanged LWW path
-            // (handles fresh insert + (title, namespace) dedup-upsert).
-            write_txn.commit()?;
-            insert_if_newer(conn, inbound)
-        }
-        Err(e) => {
-            write_txn.rollback();
-            Err(e)
-        }
-    }
+    // UNCHECKED: no peer-scope re-check (#4023). Tests and the sqlite adapter
+    // delegation only — pinned by `tests/merge_inbound_unchecked_ceiling_4023.rs`.
+    merge_inbound_authorized(conn, inbound, receiver_verified, None)
 }
 
 /// v0.8.0 Pillar-3 (#1709 / #224) — persist a fully-merged [`Memory`] by
@@ -18737,7 +18524,10 @@ fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Result<()> {
     // copy instead of permanently discarding prior local content. INSERT OR
     // REPLACE so a repeated merge of the same id is idempotent; archives the
     // CURRENT row (incl its encrypted_envelope) before the UPDATE below.
-    archive_memory_insert_only(conn, &mem.id, "federation_merge")?;
+    archive_memory_insert_only(conn, &mem.id, field_names::ARCHIVE_REASON_FEDERATION_MERGE)?;
+    // #8341 - federation carries no binding authority: strip, then project.
+    let projected = agent_projection::sanitized_projected(conn, mem)?;
+    let mem = projected.as_ref().unwrap_or(mem);
 
     let tags_json = serde_json::to_string(&mem.tags)?;
     let metadata_json = serde_json::to_string(&mem.metadata)?;
@@ -19155,10 +18945,13 @@ pub fn set_embeddings_batch(
     // dim is immutable within this call's transaction window).
     let mut ns_dim_cache: HashMap<String, Option<usize>> = HashMap::new();
 
-    let tx = conn.transaction()?;
+    // BEGIN IMMEDIATE (#5084, the #2250 class): `namespace_embedding_dim` reads
+    // inside the transaction before the UPDATEs, so a DEFERRED upgrade could
+    // fail with SQLITE_BUSY_SNAPSHOT (not retried by busy_timeout).
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
     {
-        let mut update = tx.prepare(SQL_UPDATE_EMBEDDING_WITH_DIM)?;
-        let mut update_empty = tx.prepare(SQL_UPDATE_EMBEDDING_NULL_DIM)?;
+        let mut update = conn.prepare(SQL_UPDATE_EMBEDDING_WITH_DIM)?;
+        let mut update_empty = conn.prepare(SQL_UPDATE_EMBEDDING_NULL_DIM)?;
 
         let mut rows_updated = 0usize;
         for (id, embedding) in entries {
@@ -19172,7 +18965,7 @@ pub fn set_embeddings_batch(
                 let established = if let Some(cached) = ns_dim_cache.get(ns) {
                     *cached
                 } else {
-                    let resolved = namespace_embedding_dim(&tx, ns)?;
+                    let resolved = namespace_embedding_dim(conn, ns)?;
                     ns_dim_cache.insert(ns.clone(), resolved);
                     resolved
                 };
@@ -19808,11 +19601,13 @@ pub fn set_embeddings_batch_reembed(
     if entries.iter().any(|(_, v)| !v.is_empty()) {
         reject_unattributed_embedding_space("set_embeddings_batch_reembed", space)?;
     }
-    let tx = conn.transaction()?;
+    // BEGIN IMMEDIATE (#5084): write-first (the plan read precedes the
+    // transaction), but one rule for every write path.
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
     let mut rows_updated = 0usize;
     {
-        let mut update = tx.prepare(SQL_UPDATE_EMBEDDING_WITH_DIM)?;
-        let mut update_empty = tx.prepare(SQL_UPDATE_EMBEDDING_NULL_DIM)?;
+        let mut update = conn.prepare(SQL_UPDATE_EMBEDDING_WITH_DIM)?;
+        let mut update_empty = conn.prepare(SQL_UPDATE_EMBEDDING_NULL_DIM)?;
         for (id, embedding) in entries {
             let bytes = crate::embeddings::encode_embedding_blob(embedding);
             if embedding.is_empty() {
@@ -20094,7 +19889,9 @@ pub fn reown(
             now,
             Some(&cause),
         );
-        crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+        // #7241 - the anchor is emitted when `write_txn` commits.
+        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)?;
+        escalation_deferral::defer_audit_anchor(conn, anchor);
         Ok(rewritten)
     })();
     let rewritten = match result {
@@ -22370,13 +22167,17 @@ pub fn set_namespace_standard(
         None => auto_detect_parent(conn, namespace)?,
     };
     let now = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO namespace_meta (namespace, standard_id, updated_at, parent_namespace)
+    // #4492 — the chain-depth admission and the row in ONE write transaction.
+    connection::in_write_txn(conn, || {
+        bind_chain_depth::admit_bind(conn, namespace, resolved_parent.as_deref())?;
+        conn.execute(
+            "INSERT INTO namespace_meta (namespace, standard_id, updated_at, parent_namespace)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(namespace) DO UPDATE SET standard_id = ?2, updated_at = ?3, parent_namespace = ?4",
-        params![namespace, standard_id, now, resolved_parent],
-    )?;
-    Ok(())
+            params![namespace, standard_id, now, resolved_parent],
+        )?;
+        Ok(())
+    })
 }
 
 /// Auto-detect parent namespace by `-` prefix.
@@ -22425,11 +22226,9 @@ fn auto_detect_parent(conn: &Connection, namespace: &str) -> Result<Option<Strin
 #[allow(clippy::unnecessary_wraps)]
 pub fn get_namespace_standard(conn: &Connection, namespace: &str) -> Result<Option<String>> {
     let result = conn
-        .query_row(
-            "SELECT standard_id FROM namespace_meta WHERE namespace = ?1",
-            params![namespace],
-            |r| r.get(0),
-        )
+        .query_row(SQL_SELECT_NAMESPACE_STANDARD_ID, params![namespace], |r| {
+            r.get(0)
+        })
         .ok();
     Ok(result)
 }
@@ -22533,7 +22332,7 @@ pub fn clear_namespace_standard(conn: &Connection, namespace: &str) -> Result<bo
 /// reuse the same walk.
 ///
 /// Properties (preserved from the prior MCP-only implementation):
-/// - cycle-safe (visited set + bounded by `MAX_EXPLICIT_DEPTH = 8`)
+/// - cycle-safe (visited set); complete up to `MAX_NAMESPACE_DEPTH`, refused beyond (#4477)
 /// - includes the global standard `*` as the most-general entry
 /// - prepends explicit `namespace_meta.parent_namespace` ancestors
 ///   before the `/`-derived hierarchy, supporting flat→hierarchical
@@ -22545,6 +22344,7 @@ pub fn clear_namespace_standard(conn: &Connection, namespace: &str) -> Result<bo
 #[must_use]
 pub fn build_namespace_chain(conn: &Connection, namespace: &str) -> Vec<String> {
     build_namespace_chain_view(conn, namespace, ChainView::Lookup)
+        .unwrap_or_else(|e| governance_read::structural_chain_fallback(namespace, &e))
 }
 
 /// #2542 — which VIEW of the namespace chain to build.
@@ -22602,24 +22402,29 @@ enum ChainView {
 /// severed / dangling, or the standard is UNOWNED (empty / exact `system` /
 /// [`crate::identity::sentinels::SYSTEM_PRINCIPAL`]). The unowned-set mirrors the
 /// bind gate [`crate::mcp::authorize_namespace_standard_bind`] exactly.
-fn namespace_standard_owner(conn: &Connection, namespace: &str) -> Option<String> {
-    let owner = get_namespace_standard(conn, namespace)
-        .ok()
-        .flatten()
-        .and_then(|sid| get(conn, &sid).ok().flatten())
-        .and_then(|mem| {
-            mem.metadata
-                .get("agent_id")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        })?;
+/// #4043 — a read fault is an `Err`, never "unowned".
+fn namespace_standard_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
+    let Some(sid) = try_get_namespace_standard(conn, namespace)? else {
+        return Ok(None);
+    };
+    let Some(mem) = get(conn, &sid).context("governance: read namespace standard (owner)")? else {
+        return Ok(None);
+    };
+    let Some(owner) = mem
+        .metadata
+        .get("agent_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
     if owner.is_empty()
         || owner == "system"
         || owner == crate::identity::sentinels::SYSTEM_PRINCIPAL
     {
-        None
+        Ok(None)
     } else {
-        Some(owner)
+        Ok(Some(owner))
     }
 }
 
@@ -22642,11 +22447,11 @@ fn parent_link_governance_entitled(
     conn: &Connection,
     declarer_owner: Option<&str>,
     parent: &str,
-) -> bool {
-    match namespace_standard_owner(conn, parent) {
+) -> Result<bool> {
+    Ok(match namespace_standard_owner(conn, parent)? {
         None => true, // unowned parent — no cross-tenant authority to graft
         Some(parent_owner) => declarer_owner == Some(parent_owner.as_str()),
-    }
+    })
 }
 
 /// #2542 — one structured WARN per governance resolution that dropped a
@@ -22667,13 +22472,18 @@ fn warn_governance_graft_excluded(resolving_for: &str, child: &str, parent: &str
     );
 }
 
-fn build_namespace_chain_view(conn: &Connection, namespace: &str, view: ChainView) -> Vec<String> {
-    const MAX_EXPLICIT_DEPTH: usize = 8;
+/// #4043 — FALLIBLE in the GOVERNANCE view (a dropped ancestor is a dropped
+/// policy layer); the LOOKUP view keeps its lenient reads.
+fn build_namespace_chain_view(
+    conn: &Connection,
+    namespace: &str,
+    view: ChainView,
+) -> Result<Vec<String>> {
     let mut chain: Vec<String> = Vec::new();
 
     if namespace == "*" {
         chain.push("*".to_string());
-        return chain;
+        return Ok(chain);
     }
 
     // Always start with the global standard — most general.
@@ -22681,13 +22491,13 @@ fn build_namespace_chain_view(conn: &Connection, namespace: &str, view: ChainVie
 
     // 1. /-derived ancestors. `namespace_ancestors` returns most-specific-first;
     //    reverse for top-down (root ancestor first, then namespace itself last).
-    let mut hierarchy_chain: Vec<String> = crate::models::namespace_ancestors(namespace)
-        .into_iter()
-        .rev()
-        .collect();
+    //    #4477 — complete, bounded by MAX_NAMESPACE_DEPTH with a fail-closed
+    //    refusal (`governance::chain_depth`, shared with postgres).
+    let mut hierarchy_chain: Vec<String> = crate::governance::chain_depth::slash_chain(namespace)?;
 
     // 2. If the ROOTmost of the /-chain has an explicit `namespace_meta` parent,
-    //    prepend that chain (bounded by MAX_EXPLICIT_DEPTH + cycle-safe).
+    //    prepend that chain (cycle-safe; #4477: every entitled parent is kept
+    //    and a walk past MAX_NAMESPACE_DEPTH hops REFUSES, never truncates).
     //    Supports legacy flat namespaces (e.g. `ai-memory` → `ai-memory-mcp`).
     //
     //    #2542 — the GOVERNANCE view STOPS at the first UNENTITLED (cross-tenant)
@@ -22702,20 +22512,25 @@ fn build_namespace_chain_view(conn: &Connection, namespace: &str, view: ChainVie
     if let Some(root) = hierarchy_chain.first().cloned() {
         let mut explicit_above: Vec<String> = Vec::new();
         let mut current = root;
-        for _ in 0..MAX_EXPLICIT_DEPTH {
-            let Some(p) = get_namespace_parent(conn, &current) else {
+        loop {
+            let parent = match view {
+                ChainView::Lookup => get_namespace_parent(conn, &current),
+                ChainView::Governance => try_get_namespace_parent(conn, &current)?,
+            };
+            let Some(p) = parent else {
                 break;
             };
             if p == "*" || explicit_above.contains(&p) || hierarchy_chain.contains(&p) {
                 break;
             }
             if view == ChainView::Governance {
-                let declarer_owner = namespace_standard_owner(conn, &current);
-                if !parent_link_governance_entitled(conn, declarer_owner.as_deref(), &p) {
+                let declarer_owner = namespace_standard_owner(conn, &current)?;
+                if !parent_link_governance_entitled(conn, declarer_owner.as_deref(), &p)? {
                     warn_governance_graft_excluded(namespace, &current, &p);
                     break;
                 }
             }
+            crate::governance::chain_depth::admit_explicit_parent(&explicit_above)?;
             explicit_above.push(p.clone());
             current = p;
         }
@@ -22733,7 +22548,7 @@ fn build_namespace_chain_view(conn: &Connection, namespace: &str, view: ChainVie
         }
     }
 
-    chain
+    Ok(chain)
 }
 
 /// #2542 — the GOVERNANCE view of [`build_namespace_chain`]: identical, except a
@@ -22745,7 +22560,14 @@ fn build_namespace_chain_view(conn: &Connection, namespace: &str, view: ChainVie
 /// [`resolve_require_approval_above_depth`], [`resolve_skill_promotion_min_depth`],
 /// [`namespace_owner`]) walks THIS chain; LOOKUP / display paths keep using
 /// [`build_namespace_chain`].
-fn build_namespace_governance_chain(conn: &Connection, namespace: &str) -> Vec<String> {
+///
+/// # Errors
+///
+/// #4043 — any `namespace_meta` / standard read fault on the walk.
+pub(crate) fn build_namespace_governance_chain(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<Vec<String>> {
     build_namespace_chain_view(conn, namespace, ChainView::Governance)
 }
 
@@ -22768,8 +22590,10 @@ enum NamespaceLevel {
     /// `standard_id IS NULL` (severed by a reap, see
     /// [`sever_namespace_standards`]) or non-NULL but naming a memory that no
     /// longer exists (a legacy dangle predating #2503, or one produced by a
-    /// raw out-of-band `DELETE`). Both mean the same thing: an operator
-    /// deliberately governed this namespace and the policy is gone.
+    /// raw out-of-band `DELETE`) — OR (#4285, reverses #1384) resolves to a
+    /// standard whose `metadata.governance` fails the typed deserialise. All
+    /// mean the same thing: an operator deliberately governed this namespace
+    /// and the policy is gone.
     Severed,
     /// A resolved, parsed policy. Most-specific wins; the walk stops here.
     Policy(Box<GovernancePolicy>),
@@ -22781,84 +22605,46 @@ enum NamespaceLevel {
 /// [`get_namespace_standard`], whose contract collapses a NULL `standard_id`
 /// into `None` ("no standard bound") — correct for its own callers and for the
 /// #1642 observable, but exactly the distinction this function exists to make.
-fn read_namespace_level(conn: &Connection, namespace: &str) -> NamespaceLevel {
+///
+/// # Errors
+///
+/// #4043 — a `namespace_meta` / standard read fault (incl. a fail-closed
+/// decrypt) is an `Err`: pre-#4043 it was `NoPolicy` (allow-on-silence).
+fn read_namespace_level(conn: &Connection, namespace: &str) -> Result<NamespaceLevel> {
     use rusqlite::OptionalExtension;
     // `Option<Option<String>>`: outer = row present?, inner = standard bound?
     let row: Option<Option<String>> = conn
-        .query_row(
-            "SELECT standard_id FROM namespace_meta WHERE namespace = ?1",
-            params![namespace],
-            |r| r.get::<_, Option<String>>(0),
-        )
+        .query_row(SQL_SELECT_NAMESPACE_STANDARD_ID, params![namespace], |r| {
+            r.get::<_, Option<String>>(0)
+        })
         .optional()
-        .unwrap_or(None);
+        .context("governance: read namespace_meta level")?;
     let Some(bound) = row else {
-        return NamespaceLevel::NoPolicy; // no row — never configured
+        return Ok(NamespaceLevel::NoPolicy); // no row — never configured
     };
     let Some(standard_id) = bound else {
-        return NamespaceLevel::Severed; // row survives, pointer severed
+        return Ok(NamespaceLevel::Severed); // row survives, pointer severed
     };
-    match get(conn, &standard_id) {
-        Ok(Some(mem)) => match read_policy_from_standard(namespace, &standard_id, &mem) {
-            Some(p) => NamespaceLevel::Policy(Box::new(p)),
-            None => NamespaceLevel::NoPolicy,
-        },
+    // `get` keeps the #4043 fail-closed decrypt / read-fault contract and detects
+    // a dangling pointer; the metadata is then classified from the RAW column
+    // (#4285) because the lenient row mapper defaults an unparseable cell to
+    // `{}`, which would read as NoPolicy — fail OPEN.
+    if get(conn, &standard_id)
+        .context(CTX_READ_NAMESPACE_STANDARD)?
+        .is_none()
+    {
         // The row names a memory that is not there: a dangling pointer. Same
         // meaning as an explicit severance — governed, policy gone.
-        Ok(None) => NamespaceLevel::Severed,
-        // A read fault is NOT evidence that the standard is gone, so it must
-        // not be reported as `Severed` (that would fail closed on a transient
-        // I/O error). Falling through as `NoPolicy` preserves the pre-#2503
-        // behaviour of this arm exactly.
-        Err(_) => NamespaceLevel::NoPolicy,
+        return Ok(NamespaceLevel::Severed);
     }
-}
-
-/// Parse the policy out of an already-resolved standard memory.
-///
-/// #2503 — extracted verbatim from the former `read_namespace_policy` so the
-/// severed-aware [`read_namespace_level`] reuses the SAME #1384 parse-drift
-/// observability instead of forking a second copy of it. The parse semantics
-/// (including the WARN and the `None` fall-through) are byte-identical.
-fn read_policy_from_standard(
-    namespace: &str,
-    standard_id: &str,
-    mem: &crate::models::Memory,
-) -> Option<GovernancePolicy> {
-    match GovernancePolicy::from_metadata(&mem.metadata) {
-        Some(Ok(p)) => Some(p),
-        // #1384 — observability for stored-corruption. The write path
-        // (`memory_namespace_set_standard` → typed `GovernancePolicy`
-        // deserialise) rejects unknown enum variants and malformed
-        // structures (verified live against alice: `write: "approval"`
-        // returns a typed 400 error). A parse error here therefore
-        // means the stored JSON drifted out-of-band: direct SQL update,
-        // migration corruption, older binary writing newer schema,
-        // etc. Pre-#1384 this arm silently returned `None` and the
-        // inheritance walk continued to the parent — which may be
-        // totally permissive, silently downgrading the operator's
-        // intent. Surface the drift via tracing WARN so operators
-        // can grep `ai_memory::governance::policy_read` for the lag.
-        // We still return `None` (don't fail-CLOSED at the read site
-        // — that could lock callers out of unrelated namespaces) but
-        // operators now have a structured signal to investigate.
-        Some(Err(parse_err)) => {
-            tracing::warn!(
-                target: "ai_memory::governance::policy_read",
-                namespace = %namespace,
-                standard_id = %standard_id,
-                error = %parse_err,
-                "stored metadata.governance failed typed deserialise — \
-                 inheritance walk will continue past this namespace as \
-                 if no policy were set. Likely cause: direct SQL update, \
-                 older binary, or corrupted migration. Operator should \
-                 re-run `memory_namespace_set_standard` to restore the \
-                 typed shape."
-            );
-            None
-        }
-        None => None,
-    }
+    Ok(
+        match governance_read::classify_bound_standard(conn, namespace, &standard_id)? {
+            Some(StandardMetadata::Policy(p, _)) => NamespaceLevel::Policy(p),
+            Some(StandardMetadata::NoGovernance) => NamespaceLevel::NoPolicy,
+            // #4285 — corrupt metadata (incl. non-object) is `Severed`.
+            Some(StandardMetadata::Corrupt(_)) | None => NamespaceLevel::Severed,
+        },
+    )
 }
 
 /// Resolve the governance policy that gates actions in `namespace`.
@@ -22903,7 +22689,7 @@ fn read_policy_from_standard(
 /// a parent.
 ///
 /// Cycle-safety is inherited from `build_namespace_chain`
-/// (`MAX_EXPLICIT_DEPTH = 8` + visited set). No new cache is
+/// (`MAX_NAMESPACE_DEPTH` bound + visited set, #4477). No new cache is
 /// introduced — profile-driven optimization is a v0.7 item.
 /// **#2503 — the SEVERED FLOOR.** A level whose `namespace_meta` row EXISTS
 /// but whose standard cannot be resolved (severed by a reap, or a legacy
@@ -22929,7 +22715,15 @@ fn read_policy_from_standard(
 ///    own policy, an ancestor severance is irrelevant because that ancestor
 ///    would never have been consulted. Tracking severance only until the first
 ///    policy is found is therefore precise, not an approximation.
-pub fn resolve_governance_policy(conn: &Connection, namespace: &str) -> Option<GovernancePolicy> {
+///
+/// # Errors
+///
+/// #4043 — any read fault on the chain walk. Callers MUST refuse on it;
+/// mapping it to `None` / the default policy is the fail-open this fixes.
+pub fn resolve_governance_policy(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<Option<GovernancePolicy>> {
     // build_namespace_chain returns top-down (`["*", root, ..., leaf]`).
     // Governance resolution wants leaf-first (most specific first), so
     // we reverse before walking.
@@ -22937,10 +22731,10 @@ pub fn resolve_governance_policy(conn: &Connection, namespace: &str) -> Option<G
     // #2542 — the GOVERNANCE chain excludes `-`-inferred parent links so an
     // inferred ancestor (a naming coincidence, possibly a different tenant's
     // namespace) cannot layer its governance/approver policy onto this write.
-    let chain = build_namespace_governance_chain(conn, namespace);
+    let chain = build_namespace_governance_chain(conn, namespace)?;
     let mut severed_level: Option<String> = None;
     for level in chain.into_iter().rev() {
-        match read_namespace_level(conn, &level) {
+        match read_namespace_level(conn, &level)? {
             // Most-specific match wins. Returning here means an explicit
             // policy at the leaf (or any descendant level with a policy)
             // authoritatively overrides anything above — precisely the
@@ -22949,13 +22743,13 @@ pub fn resolve_governance_policy(conn: &Connection, namespace: &str) -> Option<G
             // pending_action approver resolver) don't re-walk to a parent.
             NamespaceLevel::Policy(policy) => {
                 let policy = *policy;
-                return Some(match severed_level {
+                return Ok(Some(match severed_level {
                     None => policy,
                     Some(ns) => {
                         warn_severed_floor_applied(&ns, namespace);
                         policy.with_severed_standard_floor()
                     }
-                });
+                }));
             }
             // #2503 — governed, but the policy is gone. Remember it and keep
             // walking so an intact ancestor policy is still found and honoured.
@@ -22975,13 +22769,13 @@ pub fn resolve_governance_policy(conn: &Connection, namespace: &str) -> Option<G
     // level WAS severed, returning `None` is what handed the attacker
     // allow-on-silence over a namespace an operator had deliberately governed;
     // the floor is returned instead.
-    match severed_level {
+    Ok(match severed_level {
         None => None,
         Some(ns) => {
             warn_severed_floor_applied(&ns, namespace);
             Some(GovernancePolicy::default().with_severed_standard_floor())
         }
-    }
+    })
 }
 
 /// #2503 — one structured line per resolution that had to fall back to the
@@ -23000,139 +22794,82 @@ fn warn_severed_floor_applied(severed_namespace: &str, resolving_for: &str) {
     );
 }
 
-/// v0.7.0 L1-8 — read `governance.require_approval_above_depth` from the
-/// namespace's most-specific governance metadata blob, leaf-first.
-///
-/// This is intentionally a free function (not a field on
-/// [`GovernancePolicy`]) to avoid introducing a new required struct field
-/// that would need updating at every `GovernancePolicy { … }` literal
-/// in the codebase. The existing `GovernancePolicy` struct represents
-/// the resolved enforcement policy; this field is a pre-write interception
-/// threshold that lives beside it, not inside it.
-///
-/// Returns `None` when:
-/// - no namespace standard is configured at any level of the chain, OR
-/// - the standard's `metadata.governance` blob is absent or null, OR
-/// - the blob does not contain a `require_approval_above_depth` key, OR
-/// - the key is present but `null`.
-///
-/// Returns `Some(threshold)` when the key is a non-null unsigned integer.
-/// Callers in `memory_reflect` compare `proposed_depth > threshold` and
-/// queue a `pending_actions` row when the condition is true.
-pub fn resolve_require_approval_above_depth(conn: &Connection, namespace: &str) -> Option<u32> {
-    // #2542 — governance/approver LAYERING follows only explicitly-declared
-    // parents; a `-`-inferred ancestor must not inject an approval threshold.
-    let chain = build_namespace_governance_chain(conn, namespace);
-    for level in chain.into_iter().rev() {
-        let standard_id = match get_namespace_standard(conn, &level) {
-            Ok(Some(id)) => id,
-            _ => continue,
-        };
-        let mem = match get(conn, &standard_id) {
-            Ok(Some(m)) => m,
-            _ => continue,
-        };
-        // Governance blob must exist and not be null.
-        let gov = match mem.metadata.get(crate::META_KEY_GOVERNANCE) {
-            Some(g) if !g.is_null() => g,
-            _ => continue,
-        };
-        // The field is optional inside the blob — `None` means skip this
-        // level and keep walking (inherit semantics: an ancestor that sets
-        // the field governs if the leaf does not override it).
-        if let Some(threshold) = gov.get("require_approval_above_depth") {
-            if let Some(n) = threshold.as_u64() {
-                // QUAL-3 (FX-5): operator-controlled metadata. Reject the
-                // silent `n as u32` truncation that would let an operator
-                // who sets `require_approval_above_depth = 2^32` (which
-                // would silently land as 0) DISABLE the approval gate
-                // entirely (depth > 0 was the original intent, but
-                // `low_32(2^32) == 0` makes `depth > 0` the actual gate;
-                // any value ≥ 2^32 whose low-32 bits are also high turns
-                // off the gate). Fail-CLOSED on overflow: saturate to 0
-                // so EVERY depth triggers approval — this is the
-                // conservative posture per CLAUDE.md K3/K9 governance
-                // discipline. The companion regression test at
-                // `tests/governance_metadata_no_silent_truncation.rs`
-                // pins this behaviour.
-                return Some(u32::try_from(n).unwrap_or(0));
-            }
-            // Key present but null → no gate at this level; keep walking.
-        }
-        // Policy found at this level but no require_approval_above_depth
-        // key → no gate; stop walking (same leaf-first-wins semantics as
-        // the main resolve_governance_policy walker: a leaf policy that
-        // doesn't set the field takes precedence over a parent that does).
-        if GovernancePolicy::from_metadata(&mem.metadata).is_some() {
-            return None;
-        }
-    }
-    None
-}
-
 /// v0.7.0 L2-6 — read `governance.skill_promotion_min_depth` from the
 /// namespace's most-specific governance metadata blob, leaf-first.
 ///
-/// Mirrors [`resolve_require_approval_above_depth`] in shape and walk
-/// semantics: it's a free function (not a [`GovernancePolicy`] field)
-/// so it can land without churning every `GovernancePolicy { … }`
-/// literal in the codebase, and it's a per-namespace threshold rather
-/// than part of the resolved enforcement policy.
+/// Mirrors [`resolve_require_approval_above_depth`] (GOD final ruling,
+/// leaf-first-wins #2542): an explicit integer decides (overflow saturates to
+/// `u32::MAX`); an explicit `null` or a missing standard keeps walking; a
+/// well-formed policy that OMITS the key stops the walk; a corrupt or
+/// non-integer level keeps walking and, if the walk ends with nothing explicit
+/// after passing one, the floor is `u32::MAX` (no promotion). It's a free
+/// function (not a [`GovernancePolicy`] field) so it can land without churning
+/// every `GovernancePolicy { … }` literal, and it's a per-namespace threshold
+/// rather than part of the resolved enforcement policy.
 ///
-/// Returns `None` when:
-/// - no namespace standard is configured at any level of the chain, OR
-/// - the standard's `metadata.governance` blob is absent or null, OR
-/// - the blob does not contain a `skill_promotion_min_depth` key, OR
-/// - the key is present but `null`.
+/// Returns `None` when no level states a floor (no standard anywhere, or a
+/// well-formed policy that omits the key ended the walk) and no corrupt level
+/// was passed.
 ///
-/// Returns `Some(threshold)` when the key is a non-null unsigned integer.
+/// Returns `Some(threshold)` when a level's key is an unsigned integer.
 /// The `memory_skill_promote_from_reflection` MCP tool falls back to the
 /// compiled-in default of `1` when this returns `None` — a reflection
 /// must have at least one level of synthesised insight (depth ≥ 1)
 /// before it can be promoted to a reusable skill.
-pub fn resolve_skill_promotion_min_depth(conn: &Connection, namespace: &str) -> Option<u32> {
+///
+/// # Errors
+///
+/// #4043 — any read fault on the governance chain walk.
+pub fn resolve_skill_promotion_min_depth(
+    conn: &Connection,
+    namespace: &str,
+) -> Result<Option<u32>> {
     // #2542 — governance LAYERING follows only explicitly-declared parents; a
     // `-`-inferred ancestor must not inject a promotion threshold.
-    let chain = build_namespace_governance_chain(conn, namespace);
+    let chain = build_namespace_governance_chain(conn, namespace)?;
+    let mut passed_corrupt = false;
     for level in chain.into_iter().rev() {
-        let standard_id = match get_namespace_standard(conn, &level) {
-            Ok(Some(id)) => id,
-            _ => continue,
+        let Some(standard_id) = try_get_namespace_standard(conn, &level)? else {
+            continue;
         };
-        let mem = match get(conn, &standard_id) {
-            Ok(Some(m)) => m,
-            _ => continue,
-        };
-        let gov = match mem.metadata.get(crate::META_KEY_GOVERNANCE) {
-            Some(g) if !g.is_null() => g,
-            _ => continue,
-        };
-        if let Some(threshold) = gov.get("skill_promotion_min_depth") {
-            if let Some(n) = threshold.as_u64() {
-                // QUAL-3 (FX-5): operator-controlled metadata. Reject the
-                // silent `n as u32` truncation that would let an operator
-                // who sets `skill_promotion_min_depth = 2^32 + k` silently
-                // land as `k` after truncation — including the
-                // catastrophic `k == 0` case which would mean "every
-                // reflection can be promoted to a skill regardless of
-                // depth". Fail-CLOSED on overflow: saturate to `u32::MAX`
-                // so NO reflection can be promoted (the
-                // `actual_depth_u32 < min_depth` check at
-                // `src/mcp/tools/skill_promote.rs:174` becomes
-                // permanently true). The companion regression test at
-                // `tests/governance_metadata_no_silent_truncation.rs`
-                // pins this behaviour.
-                return Some(u32::try_from(n).unwrap_or(u32::MAX));
-            }
-            // Key present but null → no override at this level; keep walking.
+        if get(conn, &standard_id)
+            .context(CTX_READ_NAMESPACE_STANDARD)?
+            .is_none()
+        {
+            continue;
         }
-        // Policy found at this level but no skill_promotion_min_depth
-        // key → no override; stop walking (leaf-first-wins semantics).
-        if GovernancePolicy::from_metadata(&mem.metadata).is_some() {
-            return None;
+        // #4285 — classify the RAW column. A corrupt or non-object level is
+        // SEVERED: it never contributes a raw key and the walk continues.
+        let gov = match governance_read::classify_bound_standard(conn, &level, &standard_id)? {
+            Some(StandardMetadata::Policy(_, raw)) => raw,
+            Some(StandardMetadata::Corrupt(_)) => {
+                passed_corrupt = true;
+                continue;
+            }
+            Some(StandardMetadata::NoGovernance) | None => continue,
+        };
+        match gov.get("skill_promotion_min_depth") {
+            // A well-formed policy that omits the knob: no override here and the
+            // walk STOPS (leaf-first-wins, #2542; GOD final ruling), mirroring
+            // the approval-depth walk. The result is the passed-corrupt rule.
+            None => break,
+            // An explicit null keeps walking (the explicit opt-in to inherit).
+            Some(serde_json::Value::Null) => {}
+            Some(v) => match v.as_u64() {
+                // QUAL-3 (FX-5): operator-controlled metadata. Fail-CLOSED on
+                // overflow: saturate to `u32::MAX` so NO reflection can be
+                // promoted (pinned by
+                // `tests/governance_metadata_no_silent_truncation.rs`).
+                Some(n) => return Ok(Some(u32::try_from(n).unwrap_or(u32::MAX))),
+                // A non-integer value is corrupt: keep walking, fail closed.
+                None => passed_corrupt = true,
+            },
         }
     }
-    None
+    // #4285 — a configured level that could not be read as a policy is not
+    // silence: with no explicit ancestor value, fail closed (no promotion)
+    // until the standard is repaired. An unconfigured chain keeps the default.
+    Ok(passed_corrupt.then_some(u32::MAX))
 }
 
 /// Return true if `agent_id` matches a registered agent in `_agents`.
@@ -23295,7 +23032,10 @@ fn evaluate_level(
 /// Without this walk, deep children with no standard of their own
 /// triggered `governance: owner-level action has no resolvable owner`
 /// despite the parent's policy being correctly inherited.
-fn namespace_owner(conn: &Connection, namespace: &str) -> Option<String> {
+///
+/// #4043 — a read fault is an `Err`, never "no owner" (an Owner gate evaluated
+/// against a missing owner must not be reached on evidence nobody read).
+fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
     // build_namespace_chain returns top-down (`["*", root, ..., leaf]`).
     // We want leaf-first so the most-specific owner wins, matching how
     // resolve_governance_policy picks up the most-specific policy.
@@ -23303,12 +23043,12 @@ fn namespace_owner(conn: &Connection, namespace: &str) -> Option<String> {
     // #2542 — resolve the Owner authority over the GOVERNANCE chain so a
     // `-`-inferred ancestor cannot become the effective owner (an Owner-level
     // policy check would otherwise resolve to a foreign tenant's standard owner).
-    let chain = build_namespace_governance_chain(conn, namespace);
+    let chain = build_namespace_governance_chain(conn, namespace)?;
     for level in chain.into_iter().rev() {
-        let Some(standard_id) = get_namespace_standard(conn, &level).ok().flatten() else {
+        let Some(standard_id) = try_get_namespace_standard(conn, &level)? else {
             continue;
         };
-        let Some(mem) = get(conn, &standard_id).ok().flatten() else {
+        let Some(mem) = get(conn, &standard_id).context("governance: read namespace owner")? else {
             continue;
         };
         if let Some(owner) = mem
@@ -23317,10 +23057,10 @@ fn namespace_owner(conn: &Connection, namespace: &str) -> Option<String> {
             .and_then(|v| v.as_str())
             .map(str::to_string)
         {
-            return Some(owner);
+            return Ok(Some(owner));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Decide a `Store`/`Delete`/`Promote` whose namespace chain resolves NO
@@ -23436,7 +23176,18 @@ pub fn enforce_governance(
     //   `governance::ENV_REQUIRE_GOVERNED_NAMESPACE` for the full rationale.
     // The refusal returns EARLY, so it never reaches the capability-grant
     // joiner below — see `governance::ungoverned_namespace_refusal` for why.
-    let Some(policy) = resolve_governance_policy(conn, namespace) else {
+    //
+    // #4043 — an UNREADABLE policy is not an ungoverned one: `Err` under
+    // Enforce (callers refuse); Advisory logs and allows by contract.
+    let resolved = match resolve_governance_policy(conn, namespace) {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            return governance_read::unreadable_policy_decision(
+                mode, action, namespace, agent_id, e,
+            );
+        }
+    };
+    let Some(policy) = resolved else {
         return Ok(ungoverned_namespace_decision(
             mode, action, namespace, agent_id,
         ));
@@ -23456,7 +23207,7 @@ pub fn enforce_governance(
     };
     // Always resolve the namespace-standard owner: Owner-level Store
     // uses it, and Approve uses it for every action (B15).
-    let ns_owner = namespace_owner(conn, namespace);
+    let ns_owner = namespace_owner(conn, namespace)?;
 
     let mut decision = evaluate_level(
         conn,
@@ -23546,23 +23297,15 @@ pub fn queue_pending_action(
     requested_by: &str,
     payload: &serde_json::Value,
 ) -> Result<String> {
-    // Wave-2 B7 — sibling of gated `upsert_pending_action` (ERRORS-09).
-    crate::storage::record_stop::gate_storage_conn(conn)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-    let payload_json = serde_json::to_string(payload)?;
-    conn.execute(
-        "INSERT INTO pending_actions (id, action_type, memory_id, namespace, payload, requested_by, requested_at, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
-        params![
-            id,
-            action.as_str(),
-            memory_id,
-            namespace,
-            payload_json,
-            requested_by,
-            now,
-        ],
+    escalation_deferral::insert_pending_action_row(
+        conn,
+        &id,
+        action,
+        namespace,
+        memory_id,
+        requested_by,
+        payload,
     )?;
     Ok(id)
 }
@@ -24100,7 +23843,8 @@ pub fn reject_with_approver_type(
     if pa.status != "pending" {
         return Ok(RejectOutcome::NotFound);
     }
-    let approver = resolve_governance_policy(conn, &pa.namespace)
+    // #4043 — unreadable policy refuses; never the `Human` default.
+    let approver = resolve_governance_policy(conn, &pa.namespace)?
         .map_or(ApproverType::Human, |p| p.core.approver);
     if let ApproverEligibility::Refused(reason) = evaluate_approver_eligibility(
         conn,
@@ -24136,6 +23880,26 @@ pub fn approve_with_approver_type(
     approver_agent_id: &str,
     surface: ApproveSurface,
 ) -> Result<ApproveOutcome> {
+    approve_with_approver_type_gated(conn, pending_id, approver_agent_id, surface, None)
+}
+
+/// #8577 — a precondition run on the pending row AFTER the eligibility
+/// refusals and BEFORE the approval vote is written.
+pub type ApprovePrecondition<'a> = &'a dyn Fn(&Connection, &PendingAction) -> Result<()>;
+
+/// [`approve_with_approver_type`] with an optional [`ApprovePrecondition`]
+/// (#8577): its refusal leaves the pending row `pending`.
+///
+/// # Errors
+///
+/// Everything [`approve_with_approver_type`] returns, plus the precondition's.
+pub fn approve_with_approver_type_gated(
+    conn: &Connection,
+    pending_id: &str,
+    approver_agent_id: &str,
+    surface: ApproveSurface,
+    precondition: Option<ApprovePrecondition<'_>>,
+) -> Result<ApproveOutcome> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let Some(pa) = get_pending_action(conn, pending_id)? else {
         // #1620 — typed NotFound (was Rejected → 403; postgres 404'd).
@@ -24151,7 +23915,8 @@ pub fn approve_with_approver_type(
     // which accepts any approval (back-compat with 1.9 callers).
     // #880 — `approver` lives on `policy.core` after the governance
     // decomposition.
-    let approver = resolve_governance_policy(conn, &pa.namespace)
+    // #4043 — unreadable policy refuses; never the `Human` default.
+    let approver = resolve_governance_policy(conn, &pa.namespace)?
         .map_or(ApproverType::Human, |p| p.core.approver);
 
     // v1.0.0 #3388 — the eligibility half of this gate is now ONE predicate
@@ -24166,6 +23931,9 @@ pub fn approve_with_approver_type(
         surface,
     )? {
         return Ok(ApproveOutcome::Rejected(reason));
+    }
+    if let Some(precondition) = precondition {
+        precondition(conn, &pa)?;
     }
 
     match approver {
@@ -24331,9 +24099,9 @@ fn refuse_unapproved_destination_store(
     if mode == PermissionsMode::Off {
         return Ok(());
     }
-    let decision = match resolve_governance_policy(conn, to_ns) {
+    let decision = match resolve_governance_policy(conn, to_ns)? {
         Some(policy) => {
-            let ns_owner = namespace_owner(conn, to_ns);
+            let ns_owner = namespace_owner(conn, to_ns)?;
             evaluate_level(
                 conn,
                 GovernedAction::Store,
@@ -24369,6 +24137,37 @@ fn refuse_unapproved_destination_store(
 }
 
 pub fn execute_pending_action(conn: &Connection, pending_id: &str) -> Result<Option<String>> {
+    execute_pending_action_gated(conn, pending_id, None)
+}
+
+/// #8564 — the execute arm an [`ExecuteOwnerGate`] is asked to admit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecuteArm {
+    /// The approved `delete` arm (removes the target row).
+    Delete,
+    /// The approved tier-bump `promote` arm (target row to `long`).
+    TierBump,
+}
+
+/// #8564 — an owner gate run on the target row of the delete and the
+/// tier-bump arms, inside the arm's write transaction and before the
+/// mutation, so the refusal and the write see the same row. Arguments:
+/// the connection, the approved row, the target memory id and the arm.
+pub type ExecuteOwnerGate<'a> =
+    &'a dyn Fn(&Connection, &PendingAction, &str, ExecuteArm) -> Result<()>;
+
+/// [`execute_pending_action`] with an optional owner gate on the delete
+/// and tier-bump arms (#8564). `None` is the ungated primitive.
+///
+/// # Errors
+///
+/// Everything [`execute_pending_action`] returns, plus the gate's own
+/// refusal, which leaves the target row untouched.
+pub fn execute_pending_action_gated(
+    conn: &Connection,
+    pending_id: &str,
+    owner_gate: Option<ExecuteOwnerGate<'_>>,
+) -> Result<Option<String>> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let Some(pa) = get_pending_action(conn, pending_id)? else {
         // #962 typed envelope — 404 NOT_FOUND.
@@ -24452,7 +24251,13 @@ pub fn execute_pending_action(conn: &Connection, pending_id: &str) -> Result<Opt
         }
         "delete" => {
             if let Some(mid) = pa.memory_id.clone() {
-                delete(conn, &mid)?;
+                // #8564: the gate and the delete share one transaction.
+                connection::in_write_txn(conn, || {
+                    if let Some(gate) = owner_gate {
+                        gate(conn, &pa, &mid, ExecuteArm::Delete)?;
+                    }
+                    delete(conn, &mid)
+                })?;
                 Some(mid)
             } else {
                 None
@@ -24475,20 +24280,26 @@ pub fn execute_pending_action(conn: &Connection, pending_id: &str) -> Result<Opt
                         promote_to_namespace(conn, &mid, to_ns, Some(pa.requested_by.as_str()))?;
                     Some(clone_id)
                 } else {
-                    // Tier bump to long + clear expiry.
-                    let (_found, _changed) = update(
-                        conn,
-                        &mid,
-                        None,
-                        None,
-                        Some(&Tier::Long),
-                        None,
-                        None,
-                        None,
-                        None,
-                        Some(""),
-                        None,
-                    )?;
+                    // Tier bump to long + clear expiry; #8564: the gate
+                    // and the update share one transaction.
+                    connection::in_write_txn(conn, || {
+                        if let Some(gate) = owner_gate {
+                            gate(conn, &pa, &mid, ExecuteArm::TierBump)?;
+                        }
+                        update(
+                            conn,
+                            &mid,
+                            None,
+                            None,
+                            Some(&Tier::Long),
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(""),
+                            None,
+                        )
+                    })?;
                     Some(mid)
                 }
             } else {
@@ -24544,6 +24355,26 @@ pub fn execute_pending_action(conn: &Connection, pending_id: &str) -> Result<Opt
 /// (the substrate validator rejects empty values, so missing keys
 /// surface as a `Validation` error rather than a panic).
 fn execute_reflect_from_payload(conn: &Connection, pa: &PendingAction) -> Result<Option<String>> {
+    let input = reflect_input_from_pending(pa)?;
+    let outcome = crate::storage::reflect::reflect(conn, &input)
+        .map_err(|e| anyhow::anyhow!("reflect execute failed: {e}"))?;
+    Ok(Some(outcome.id))
+}
+
+/// Rebuild the [`crate::storage::reflect::ReflectInput`] a queued `reflect`
+/// pending action (see [`execute_reflect_from_payload`] for the payload shape)
+/// stands for. Shared by the SQLite executor above and the PostgreSQL
+/// `execute_pending_action` `reflect` arm (#4357): ONE payload decoder, so an
+/// approved reflection replays identically on both backends and a malformed
+/// payload is refused (never defaulted into a write) on both.
+///
+/// # Errors
+///
+/// A typed [`StorageError::InvalidArgument`] when `source_ids`, `title` or
+/// `content` is missing or the `tier` is present but unrecognised.
+pub fn reflect_input_from_pending(
+    pa: &PendingAction,
+) -> Result<crate::storage::reflect::ReflectInput> {
     let payload = &pa.payload;
     let source_ids: Vec<String> = payload
         .get(field_names::SOURCE_IDS)
@@ -24627,12 +24458,19 @@ fn execute_reflect_from_payload(conn: &Connection, pa: &PendingAction) -> Result
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| pa.requested_by.clone());
-    let metadata = payload
+    let mut metadata = payload
         .get("metadata")
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
+    // #4357 — `attest_level` is a substrate-stamped system key, never
+    // caller-authoritative: a value that rode the queued payload (a payload
+    // queued before this scrub existed, or by any other funnel) must not
+    // survive the replay onto the durable row.
+    if let Some(obj) = metadata.as_object_mut() {
+        obj.remove(field_names::ATTEST_LEVEL);
+    }
 
-    let input = crate::storage::reflect::ReflectInput {
+    Ok(crate::storage::reflect::ReflectInput {
         source_ids,
         title,
         content,
@@ -24648,14 +24486,21 @@ fn execute_reflect_from_payload(conn: &Connection, pa: &PendingAction) -> Result
         source: crate::validate::DEFAULT_NHI_SOURCE.to_string(),
         agent_id,
         metadata,
-    };
-    let outcome = crate::storage::reflect::reflect(conn, &input)
-        .map_err(|e| anyhow::anyhow!("reflect execute failed: {e}"))?;
-    Ok(Some(outcome.id))
+    })
 }
 
 #[cfg(test)]
 mod forensic_ident_namespace_3774_tests;
+#[cfg(test)]
+mod governance_read_fault_4043_tests;
+#[cfg(all(test, unix))]
+mod snapshot_mode_8679_tests;
+#[cfg(all(test, unix))]
+mod snapshot_nofollow_8950_r1_tests;
+#[cfg(test)]
+mod snapshot_nofollow_8950_tests;
+#[cfg(test)]
+pub(crate) mod txn_immediate_5084_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30795,6 +30640,7 @@ mod tests {
         set_namespace_standard(&conn, "ns/locked", &standard_id, None).unwrap();
 
         let resolved = resolve_governance_policy(&conn, "ns/locked")
+            .expect("policy read must succeed")
             .expect("policy must resolve when explicitly set");
         assert_eq!(resolved.core.write, crate::models::GovernanceLevel::Owner);
     }
@@ -34480,12 +34326,11 @@ mod tests {
             params![&keys[0], &keys[1], &keys[2]],
         )
         .unwrap();
-        conn.execute(
-            "UPDATE memories SET metadata = json_set(metadata, '$.agent_pubkey', ?3)
-             WHERE namespace = ?1 AND title = ?2",
-            params![AGENTS_NAMESPACE, title, &keys[2]],
-        )
-        .unwrap();
+        // v102 guard (#8341): seed the flat mirrors (keys[2]) as the projection.
+        use agent_projection::{CONTENT_BODY as C, META_BODY as M, with_row};
+        let (m, c) = (with_row(M, "memories."), with_row(C, "memories."));
+        let sql = format!("UPDATE memories SET metadata = {m}, content = {c} WHERE title = ?1");
+        conn.execute(&sql, params![title]).unwrap();
 
         let old = agent_pubkey_for_attestation_at(&conn, "ai:curator", "2026-01-15T00:00:00+00:00")
             .unwrap();

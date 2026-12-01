@@ -26,14 +26,14 @@ schema_version = 2
 
 # Top-level operational settings.
 tier = "autonomous"
-db   = "/Users/fate/.claude/ai-memory.db"
+db   = "<home>/.claude/ai-memory.db"
 
 # ---------------------------------------------------------------------
 # [llm] — chat-completion LLM configuration.
 # ---------------------------------------------------------------------
 [llm]
 backend     = "xai"           # ollama | openai | xai | anthropic | gemini |
-                              # kimi | qwen | mistral | groq |
+                              # mistral | groq |
                               # together | cerebras | openrouter |
                               # fireworks | lmstudio | vllm | openai-compatible
 model       = "grok-4.3"      # vendor-specific identifier
@@ -157,7 +157,13 @@ archive_on_gc     = true         # archive expired memories into
                                  # `ai-memory doctor` reports the effective
                                  # value and its source.
 archive_max_days  = 90
-max_memory_mb     = 4096
+max_memory_mb     = 4096        # PARSED BUT NOT ENFORCED (FBL-13): caps
+                                # neither memory nor storage, and is not
+                                # an auto-tier-selection input on any live
+                                # path. Setting it emits a one-shot WARN.
+                                # Use [limits].max_storage_bytes for a
+                                # real per-agent storage ceiling; nothing
+                                # caps process RAM.
 db_mmap_size_bytes = 268435456  # sqlite PRAGMA mmap_size (#1579 B7).
                                 # 256 MiB compiled default; 0 disables
                                 # memory-mapped I/O. Env override:
@@ -196,7 +202,7 @@ vector_index_hard_fail_at_cap = false  # #1005 G2 opt-in: reject inserts AT cap
                                    # Env: AI_MEMORY_VECTOR_INDEX_HARD_FAIL.
 
 # ---------------------------------------------------------------------
-# Existing sections at v0.7.x — see env-var table in CLAUDE.md.
+# Existing sections at v0.7.x — see env-var table in docs/reference/ARCHITECTURE_REFERENCE.md.
 # ---------------------------------------------------------------------
 [mcp]
 profile = "full"
@@ -218,14 +224,14 @@ to certify a stack whose probed versions drift from the pins below).
 |---|---|---|
 | PostgreSQL | **18.6** | `PG_APT_VERSION=18.6-1.pgdg13+2`, `EXPECTED_PG_VERSION=18.6` |
 | Apache AGE | **1.8.0** | `AGE_APT_VERSION=1.8.0~rc0-2.pgdg13+1` (overlaid via pgdg apt on base `AGE_BASE_IMAGE=apache/age:release_PG18_1.7.0`; `CREATE EXTENSION age` reports extversion 1.8.0), `EXPECTED_AGE_VERSION=1.8.0` |
-| pgvector (server extension) | **0.8.6** | `PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1` |
+| pgvector (server extension) | **0.8.7** | `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1` |
 | pgvector (Rust binding crate) | **0.4** | `Cargo.toml` → `pgvector = "0.4"` |
-| ai-memory postgres schema | **v93** | postgres ladder pinned in lockstep with SQLite `CURRENT_SCHEMA_VERSION = 100` (`src/storage/migrations.rs`). NOTE: the `deploy/docker-1461` / `deploy/do-1461` provisioning configs are reproducibility anchors **pinned to the v0.7.0 release** (`EXPECTED_VERSION=0.7.0`, `EXPECTED_SCHEMA=57`, golden SHA), so their `57` is correct *for that pinned release* — it is not a stale copy of the current tip (`CURRENT_SCHEMA_VERSION = 91`). A deployment-validation anchor at the current schema would be a separate config. |
+| ai-memory postgres schema | **v102** | postgres ladder pinned in lockstep with SQLite `CURRENT_SCHEMA_VERSION = 102` (`src/storage/migrations.rs`). NOTE: the `deploy/docker-1461` / `deploy/do-1461` provisioning configs are reproducibility anchors **pinned to the v0.7.0 release** (`EXPECTED_VERSION=0.7.0`, `EXPECTED_SCHEMA=57`, golden SHA), so their `57` is correct *for that pinned release* — it is not a stale copy of the current tip (`CURRENT_SCHEMA_VERSION = 102`). A deployment-validation anchor at the current schema would be a separate config. |
 
 The bundled stacked image at
 [`deploy/docker-1461/Dockerfile.pg-age-vector`](../deploy/docker-1461/Dockerfile.pg-age-vector)
 (`ARG AGE_BASE_IMAGE=apache/age:release_PG18_1.7.0`, `ARG PG_MAJOR=18`)
-layers pgvector 0.8.6 onto the AGE base so K8s / ECS / Cloud Run
+layers pgvector 0.8.7 onto the AGE base so K8s / ECS / Cloud Run
 operators do not build AGE from source. See
 [`postgres-age-guide.md`](postgres-age-guide.md) for the from-source
 install recipe and the Docker layering rationale (#1065).
@@ -261,14 +267,16 @@ the SSOT struct declares them.
 > `[reranker].score_floor`, and the `[storage]` data-integrity switches
 > `append_only` / `lineage_dag` / `consolidate_tombstone_sources` /
 > `age_projection_mode`. Every one of them IS documented per-knob in the
-> CLAUDE.md environment-variable table (each names its `[section].field`
+> docs/reference/ARCHITECTURE_REFERENCE.md environment-variable table (each names its `[section].field`
 > twin); treat that table as the exhaustive index until these sections
 > land here.
 
 ### Top-level operational fields
 
 ```toml
-schema_version = 2          # None/1 = legacy flat parse; >=2 = sectioned parse
+schema_version = 2          # shape MARKER, not a parser selector: omitted/1 =
+                            # legacy shape, >=2 = sectioned shape + enables the
+                            # mixed-legacy-field warning (see below)
 
 # Postgres connection-pool + query bounds (resolved by AppConfig::resolve_pg_pool).
 postgres_pool_max_connections   = 16    # env: AI_MEMORY_PG_POOL_MAX
@@ -286,7 +294,7 @@ mcp_federation_forward_url = "https://localhost:9077"
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
-| `schema_version` | `u32?` | `1` (legacy) | `>= 2` selects the sectioned parse path; warns if legacy flat fields coexist. |
+| `schema_version` | `u32?` | `None` (omitted — DENOTES the legacy shape; not stored as `1`) | Advisory shape marker; `>= 2` enables the mixed-legacy-field warning. Does NOT select a parser — see the note below this table. |
 | `postgres_pool_max_connections` | `u32?` | `DEFAULT_MAX_CONNECTIONS` | sqlx `max_connections`; non-positive falls through to default. |
 | `postgres_pool_min_connections` | `u32?` | `DEFAULT_MIN_CONNECTIONS` | sqlx `min_connections` (warm floor). |
 | `postgres_acquire_timeout_secs` | `u64?` | derived from `DEFAULT_ACQUIRE_TIMEOUT` | sqlx `acquire_timeout`, whole seconds. |
@@ -294,6 +302,27 @@ mcp_federation_forward_url = "https://localhost:9077"
 | `request_timeout_secs` | `u64?` | `60` | per-HTTP-request wall-clock cap (H7). |
 | `llm_call_timeout_secs` | `u64?` | `30` | per-LLM-call timeout; on timeout falls back to the LLM-absent path (H8). |
 | `mcp_federation_forward_url` | `String?` | unset (direct SQLite) | when set, MCP-stdio write tools POST to this daemon so federation fanout runs (#318). |
+
+**`schema_version` is an advisory marker, not a parser selector (#4241).**
+
+```text
+schema_version is an optional configuration-shape marker. Omitted/1 denotes
+the legacy shape; values >=2 denote the sectioned shape and enable the
+mixed-legacy-field warning. The loader accepts known flat and sectioned
+fields through the same AppConfig parser, and the resolver precedence
+applies regardless of this marker. It does not by itself select a separate
+parser or prove a future schema is supported.
+```
+
+There is exactly one deserialization on this path: `AppConfig::from_toml_contents`
+runs the deprecation and unknown-key validation
+(`src/config.rs::refuse_unknown_keys`) and then a single
+`toml::from_str` (`src/config.rs:8605`) for every marker value. The
+inspected version predicate (`src/config.rs:8664`) selects only the drift
+WARN, and `AppConfig::resolve_llm` (`src/config.rs:9450`) resolves sectioned
+`[llm]` values without consulting the marker at all. The field is
+`Option<u32>` (`src/config.rs:3533`), so omitting it is not the same as
+storing the integer `1`.
 
 ### `[identity]` — identity-resolution fallback (#198)
 
@@ -319,7 +348,12 @@ path                        = "~/.local/state/ai-memory/audit/"   # dir or file
 schema_version              = 1       # reserved; must equal the binary's emitted version
 redact_content              = true    # v1 only supports true (no content field on the wire)
 hash_chain                  = true    # per-line hash chain (load-bearing tamper evidence)
-attestation_cadence_minutes = 60      # periodic CHECKPOINT.sig marker; 0 disables
+attestation_cadence_minutes = 60      # reserved: v1.0.0 emits no periodic CHECKPOINT.sig marker;
+                                      # a nonzero effective cadence warns when audit is enabled,
+                                      # and an effective 0 suppresses that warning. Compliance
+                                      # cadence overrides only change the reserved value.
+                                      # Anti-truncation evidence uses the separate signed_events
+                                      # witness/watermark mechanism.
 append_only                 = true    # best-effort platform append-only file flag
 retention_days              = 90      # purge/verify horizon; compliance presets override
 
@@ -340,7 +374,7 @@ retention_days              = 90      # purge/verify horizon; compliance presets
   # pseudonymize_actors       = true
   [audit.compliance.fedramp]
   applied                     = false
-  attestation_cadence_minutes = 15
+  attestation_cadence_minutes = 15   # reserved: changes only the warned value; no marker is emitted
 ```
 
 Each `[audit.compliance.<preset>]` table is a `CompliancePreset`:
@@ -376,7 +410,10 @@ claimed compliance control. This is the operator cutline ruling
 (2026-08-01, §1-condition-2: a compliance defaults-lie is a hard boot
 ERROR); a compliance surface must fail closed, not serve while lying.
 Only `retention_days` and `attestation_cadence_minutes` are actually
-consumed by the preset resolver today.
+consumed by the preset resolver today — and the resolved cadence is
+consumed only by the one-shot reserved-feature WARN (`src/audit.rs`
+`warn_attestation_reserved_once`); no `CHECKPOINT.sig` marker is
+emitted at v1.0.0.
 
 ### `[transcripts]` — transcript lifecycle sweeper (I3)
 
@@ -495,7 +532,13 @@ consumes the corresponding `Resolved*` struct produced by these
 methods:
 
 - `AppConfig::resolve_llm(cli_backend, cli_model, cli_base_url)`
-- `AppConfig::resolve_llm_auto_tag()`
+- `AppConfig::resolve_llm_auto_tag()` — the one EXCEPTION to the sentence
+  above: at v1.0.0 it has no production caller (test-only, `src/config.rs:14055`
+  / `:14067` / `:14083`, all inside the `#[cfg(test)] mod tests` block at
+  `src/config.rs:10681`). Production consumes only `[llm.auto_tag].model`,
+  threaded through the PRIMARY `[llm]` client; its `backend` / `base_url` /
+  `api_key_env` / `api_key_file` are parsed, WARNed about at boot, and
+  otherwise ignored (#3808, #3902).
 - `AppConfig::resolve_embeddings()` — #1598: full per-field ladder
   (`AI_MEMORY_EMBED_*` env > `[embeddings]` section > legacy flat
   `embed_url`/`embedding_model`/`ollama_url` > compiled default), embed
@@ -528,7 +571,7 @@ methods:
 CLI flag  >  AI_MEMORY_LLM_* env  >  [llm] section  >  legacy flat fields  >  compiled default
 ```
 
-**The ONE documented inversion — the store-URL channel (#1927 / CWE-214).**
+**Precedence exception 1 — the store-URL inversion (#1927 / CWE-214).**
 `AppConfig::resolve_store_url` (`src/store_url.rs`) deliberately
 INVERTS the ladder above: `AI_MEMORY_STORE_URL_FILE` (env #158) >
 `AI_MEMORY_STORE_URL` (env #157) > the `--store-url` CLI flag. Here
@@ -541,6 +584,13 @@ Postgres DSN password) must NOT be able to override the safer ones
 slot; passing a password-bearing `--store-url` while an env channel is
 set logs a WARN naming both. Source:
 `src/store_url.rs::{STORE_URL_FILE_ENV, STORE_URL_ENV, resolve_store_url}`.
+
+**Precedence exception 2 — additive encryption enabling.** Application
+content encryption is enabled by a true `[encryption].at_rest` config/seed
+OR a truthy `AI_MEMORY_ENCRYPT_AT_REST` value
+(`src/encryption/mod.rs::encryption_enabled`); a falsy env value does not
+override an enabled config. This is an OR, not an env-over-config
+override.
 
 Resolvers are pure (no network I/O). File reads for `api_key_file`
 happen at resolve time; permission-bit enforcement is non-fatal and
@@ -602,7 +652,8 @@ resolver's `Legacy` arm. Loading a legacy config emits a one-shot
 stderr WARN pointing operators at the migration tool. **These fields
 remain parseable at v1.0.0.**
 
-A legacy field is the lowest-precedence **fallback**, not inert: the
+**Most** legacy flat fields remain lower-precedence **fallbacks** to
+their sectioned replacements, not inert: the
 sectioned value wins where it is set, and the flat field still decides
 any key the sections leave unset. For `archive_on_gc` that difference
 governs whether TTL expiry is reversible, so [#3385](https://github.com/alphaonedev/ai-memory-mcp/issues/3385)
@@ -615,15 +666,26 @@ attribute in `src/config.rs` still says so), but that hard removal
 has not yet shipped — migrate off them with `ai-memory config
 migrate` rather than relying on the stale target.
 
+`max_memory_mb` is the **exception** to that fallback rule. Both its
+flat and its `[storage]` form are parsed and carried for compatibility
+but enforce **no memory or storage limit** and emit a warning: the
+resolver carries the value and fires a one-shot WARN on `target:
+config.max_memory_mb` whenever it is set (`src/config.rs:213`, fired
+from `src/config.rs:10109`), and the deprecated-key ledger records the
+same exception (`src/config/deprecated_keys.rs:103`). Use
+`[limits].max_storage_bytes` / `AI_MEMORY_MAX_STORAGE_BYTES` for a
+per-agent storage quota; it is **not** a process RAM limit. Nothing
+caps process RAM at v1.0.0.
+
 To migrate in place:
 
+The first command writes `<file>.bak.<ts>` and rewrites the file; with `--dry-run` it prints the diff and writes nothing. With `--also-clean-claude-json` it additionally removes `mcpServers.<*>.env` from `~/.claude.json`.
+
 ```bash
-ai-memory config migrate              # write <file>.bak.<ts> + rewrite
-ai-memory config migrate --dry-run    # print diff, write nothing
+ai-memory config migrate
+ai-memory config migrate --dry-run
 ai-memory config migrate \
-    --also-clean-claude-json          # additionally remove
-                                      # mcpServers.<*>.env from
-                                      # ~/.claude.json
+    --also-clean-claude-json
 ```
 
 The migrator is **idempotent** — running against an already-v2 file
@@ -664,8 +726,6 @@ order:
    - `openai` → `OPENAI_API_KEY`
    - `anthropic` → `ANTHROPIC_API_KEY`
    - `gemini` → `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
-   - `kimi` / `moonshot` → `MOONSHOT_API_KEY` (or `KIMI_API_KEY`)
-   - `qwen` / `dashscope` → `DASHSCOPE_API_KEY` (or `QWEN_API_KEY`)
    - `mistral` → `MISTRAL_API_KEY`
    - `groq` → `GROQ_API_KEY`
    - `together` → `TOGETHER_API_KEY`
@@ -691,8 +751,6 @@ operator does not override:
 | `xai`            | `https://api.x.ai/v1`                             | `grok-4.3`                                      |
 | `anthropic`      | `https://api.anthropic.com/v1`                    | `claude-opus-4.7`                               |
 | `gemini`         | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.0-flash`                      |
-| `kimi`/`moonshot`| `https://api.moonshot.cn/v1`                      | `moonshot-v1-8k`                                |
-| `qwen`/`dashscope`| `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-max`                                |
 | `mistral`        | `https://api.mistral.ai/v1`                       | `mistral-large-latest`                          |
 | `groq`           | `https://api.groq.com/openai/v1`                  | `llama-3.3-70b-versatile`                       |
 | `together`       | `https://api.together.xyz/v1`                     | `meta-llama/Llama-3.3-70B-Instruct-Turbo`       |
@@ -703,8 +761,17 @@ operator does not override:
 | `vllm`           | `http://localhost:8000/v1`                        | `local-model`                                   |
 | `openai-compatible` | _(no meaningful default — operator must set `base_url`; the env-var path errors without it)_ | `gemma3:4b` (legacy fallthrough)                |
 
-Alias URLs for both `[llm]` and `[llm.auto_tag]` are resolved from the same
-canonical table as the environment-based client. Only `ollama` defaults to
+Alias URLs for `[llm]` are resolved from the same canonical table as the
+environment-based client. At v1.0.0 that resolution reaches production for
+`[llm]` ONLY: `AppConfig::resolve_llm_auto_tag` (`src/config.rs:9546`) does
+resolve an alias URL from the same canonical table for `[llm.auto_tag]`, but
+it has no production caller — its only callers are test cells inside the
+`#[cfg(test)] mod tests` block that begins at `src/config.rs:10681`
+(`src/config.rs:14055`, `:14067`, `:14083`). Production threads only the
+`[llm.auto_tag].model` string through the PRIMARY `[llm]` client, so setting
+`[llm.auto_tag].base_url` — or an aliased `[llm.auto_tag].backend` — does NOT
+point auto-tagging at a different endpoint, and the daemon WARNs at boot that
+the key is ignored (#3808, #3811, #3902). Only `ollama` defaults to
 port 11434; `vllm` defaults to port 8000 with `/v1`. `openai-compatible`
 requires an explicit `base_url`. An unknown or misspelled backend has no
 default URL and is refused by client construction and the LLM reachability
@@ -745,8 +812,10 @@ outside the Rust dependency graph:
    `.dll` is fetched by the repo's helper script rather than a package
    manager:
 
+   The helper writes the library to `/opt/ai-memory/vectorlite.{so|dylib|dll}`:
+
    ```bash
-   scripts/fetch-vectorlite.sh /opt/ai-memory   # -> /opt/ai-memory/vectorlite.{so|dylib|dll}
+   scripts/fetch-vectorlite.sh /opt/ai-memory
    ```
 
    The helper downloads the correct per-platform artefact (from the
@@ -763,7 +832,7 @@ outside the Rust dependency graph:
    export AI_MEMORY_VECTORLITE_EXTENSION=/opt/ai-memory/vectorlite.so
    ```
 
-   (env-var row #145 in the CLAUDE.md environment-variable table.)
+   (env-var row #145 in the docs/reference/ARCHITECTURE_REFERENCE.md environment-variable table.)
 
 **Fail-closed-to-pure-Rust-HNSW behaviour.** This is the data-integrity
 guarantee: when the feature is compiled AND the path is set, the
@@ -1013,6 +1082,6 @@ source, not a config section.
 - [#1055](https://github.com/alphaonedev/ai-memory-mcp/issues/1055) —
   the `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS` escape hatch
   reused by `api_key_file`.
-- CLAUDE.md `### Environment Variables` — full env-var table with
+- docs/reference/ARCHITECTURE_REFERENCE.md `### Environment Variables` — full env-var table with
   precedence ladder and classification (`secret` / `config` /
   `test-only`).

@@ -11,7 +11,7 @@
 //! | Variant                    | Wire shape                                        | Auth                              | Vendors                                                                                                                                                                                                                       |
 //! |----------------------------|---------------------------------------------------|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | [`LlmProvider::Ollama`]    | `POST /api/chat`, `POST /api/embed`               | none                              | Ollama (native)                                                                                                                                                                                                                |
-//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), Kimi (Moonshot), Qwen (Alibaba), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
+//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
 //!
 //! ## Operator configuration
 //!
@@ -19,7 +19,7 @@
 //!     - `ollama` (default; backward compat)
 //!     - `openai-compatible` — generic; requires `AI_MEMORY_LLM_BASE_URL` set explicitly
 //!     - alias values that pre-fill `AI_MEMORY_LLM_BASE_URL` for known vendors:
-//!       `xai`, `openai`, `anthropic`, `gemini`, `kimi`, `qwen`,
+//!       `xai`, `openai`, `anthropic`, `gemini`,
 //!       `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
 //!       `fireworks`, `lmstudio`, `vllm`
 //!     - any other value is REFUSED (#3627) — no silent fallback
@@ -30,7 +30,7 @@
 //!   if backend=`openai`, `ANTHROPIC_API_KEY` if backend=`anthropic`,
 //!   `GEMINI_API_KEY` if backend=`gemini`, etc.).
 //! - `AI_MEMORY_LLM_MODEL` — model name passed through verbatim. The
-//!   selection is vendor-specific (e.g. `grok-4` for xAI, `qwen-max` for Qwen).
+//!   selection is vendor-specific (e.g. `grok-4` for xAI).
 //! - Legacy `OLLAMA_BASE_URL` is still honored when backend=ollama.
 //!
 //! # Function / tool calling (#1866, §11.5 B7-FC)
@@ -371,8 +371,6 @@ pub(crate) fn default_base_url_for_alias(alias: &str) -> Option<&'static str> {
         "xai" => Some("https://api.x.ai/v1"),
         "anthropic" => Some("https://api.anthropic.com/v1"),
         "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-        "kimi" | "moonshot" => Some("https://api.moonshot.cn/v1"),
-        "qwen" | "dashscope" => Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
         "mistral" => Some("https://api.mistral.ai/v1"),
         "groq" => Some("https://api.groq.com/openai/v1"),
         "together" => Some("https://api.together.xyz/v1"),
@@ -405,8 +403,6 @@ fn alias_api_key_env_vars(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -442,7 +438,7 @@ pub enum LlmProvider {
     /// OpenAI-compatible API: `POST /v1/chat/completions`, `POST
     /// /v1/embeddings`. `Authorization: Bearer <api_key>` header.
     /// Covers xAI Grok, OpenAI, Anthropic (via OpenAI shim), Google
-    /// Gemini, Kimi, Qwen, Mistral, Groq, Together, Cerebras,
+    /// Gemini, Mistral, Groq, Together, Cerebras,
     /// OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, and any
     /// other vendor following the spec.
     OpenAiCompatible { api_key: String },
@@ -700,6 +696,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// v0.7.0 F6 — health-probe timeout. Quick check at /api/tags.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// #4193 — the one posture-aware reqwest builder every inference client
+/// starts from (proxies refused + redirects disabled outside `allow`).
+mod egress_policy;
+
 /// v1.0.0 #3140 — multiplier applied to the largest *inner* reqwest
 /// timeout of a call to derive that call's **bridge budget**, the outer
 /// wall-clock ceiling enforced by [`block_on_local_bounded`].
@@ -866,13 +866,30 @@ pub(crate) fn parse_classified_kind(text: &str) -> Option<crate::models::MemoryK
         .find_map(|tok| crate::models::MemoryKind::from_str(&tok.to_ascii_lowercase()))
 }
 
+/// #4341 — convert one embedding array to `f32`, refusing the WHOLE vector
+/// when any element is not a JSON number or does not fit a finite `f32` (an
+/// `as` cast saturates an out-of-range value to +/-inf). Dropping a bad
+/// element instead would return a vector shorter than the model's dimension
+/// as a success. `None` means the envelope is malformed.
+fn embedding_floats(values: &[Value]) -> Option<Vec<f32>> {
+    values
+        .iter()
+        .map(|v| {
+            #[allow(clippy::cast_possible_truncation)]
+            let f = v.as_f64()? as f32;
+            f.is_finite().then_some(f)
+        })
+        .collect()
+}
+
 /// #1603 — parse a batched OpenAI-compatible `/embeddings` response
 /// (`{"data": [{"index": i, "embedding": [...]}, ...]}`) into one
 /// vector per input, in INPUT order. The spec allows providers to
 /// reorder `data`, so each element's `index` field places its vector;
 /// elements without an `index` fall back to positional order. Errors on
 /// a missing/short `data` array, a missing `embedding`, an
-/// out-of-range/duplicate `index`, an empty vector, or a final count
+/// out-of-range/duplicate `index`, an empty vector, a non-numeric or
+/// non-finite element (#4341), or a final count
 /// that does not match `expected_len` — a misaligned batch must fail
 /// loudly rather than pair texts with the wrong vectors.
 fn parse_openai_embeddings_batch(body: &Value, expected_len: usize) -> Result<Vec<Vec<f32>>> {
@@ -903,11 +920,9 @@ fn parse_openai_embeddings_batch(body: &Value, expected_len: usize) -> Result<Ve
         let arr = item["embedding"].as_array().ok_or_else(|| {
             anyhow!("Missing 'data[{pos}].embedding' in OpenAI-compatible embed response")
         })?;
-        #[allow(clippy::cast_possible_truncation)]
-        let floats: Vec<f32> = arr
-            .iter()
-            .filter_map(|v| v.as_f64().map(|f| f as f32))
-            .collect();
+        let floats = embedding_floats(arr).ok_or_else(|| {
+            anyhow!("Non-numeric or non-finite element at index {idx} in embed response")
+        })?;
         if floats.is_empty() {
             return Err(anyhow!("Empty embedding at index {idx} in embed response"));
         }
@@ -1074,7 +1089,7 @@ impl BreakerState {
 pub struct OllamaClient {
     /// #1066 (2026-05-21) — LLM provider wire shape. `Ollama` for the
     /// historical native API path; `OpenAiCompatible` for xAI, OpenAI,
-    /// Anthropic (OpenAI shim), Google Gemini, Kimi, Qwen, Mistral,
+    /// Anthropic (OpenAI shim), Google Gemini, Mistral,
     /// Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM,
     /// llama.cpp server, and any other vendor that follows the OpenAI
     /// chat-completions spec. The legacy struct
@@ -1186,16 +1201,16 @@ impl OllamaClient {
     /// Reads:
     /// - `AI_MEMORY_LLM_BACKEND` — `ollama` (default) | `openai-compatible`
     ///   | one of the per-vendor aliases (`xai`, `openai`, `anthropic`,
-    ///   `gemini`, `kimi`, `qwen`, `mistral`, `groq`, `together`,
+    ///   `gemini`, `mistral`, `groq`, `together`,
     ///   `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`).
     /// - `AI_MEMORY_LLM_BASE_URL` — overrides the default per-alias URL.
     /// - `AI_MEMORY_LLM_API_KEY` — Bearer auth secret for the
     ///   OpenAI-compatible path. Per-alias fallback env vars are also
     ///   consulted (`XAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-    ///   `GEMINI_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`,
+    ///   `GEMINI_API_KEY`, `MISTRAL_API_KEY`,
     ///   etc.).
     /// - `AI_MEMORY_LLM_MODEL` — model name (`grok-4`, `gpt-5`,
-    ///   `claude-opus-4.7`, `gemini-2.0-flash`, `qwen-max`, etc.).
+    ///   `claude-opus-4.7`, `gemini-2.0-flash`, etc.).
     /// - Legacy `OLLAMA_BASE_URL` is still honored when backend is
     ///   `ollama` (or unset).
     ///
@@ -1223,8 +1238,6 @@ impl OllamaClient {
                 "openai" => "gpt-5".to_string(),
                 "anthropic" => "claude-opus-4.7".to_string(),
                 "gemini" => "gemini-2.0-flash".to_string(),
-                "kimi" | "moonshot" => "moonshot-v1-8k".to_string(),
-                "qwen" | "dashscope" => "qwen-max".to_string(),
                 "mistral" => "mistral-large-latest".to_string(),
                 "groq" => "llama-3.3-70b-versatile".to_string(),
                 "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string(),
@@ -1476,7 +1489,7 @@ impl OllamaClient {
 
     /// #1066 — Construct an OpenAI-compatible client for any vendor whose
     /// `/v1/chat/completions` endpoint follows the OpenAI spec (xAI Grok,
-    /// OpenAI, Anthropic via OpenAI shim, Google Gemini, Kimi, Qwen,
+    /// OpenAI, Anthropic via OpenAI shim, Google Gemini,
     /// Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
     /// LMStudio, vLLM, llama.cpp server, …).
     ///
@@ -1484,9 +1497,9 @@ impl OllamaClient {
     ///
     /// Returns an error if the HTTP client fails to build.
     pub fn new_openai_compatible(base_url: &str, model: &str, api_key: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
         Ok(Self {
@@ -1572,9 +1585,9 @@ impl OllamaClient {
     /// time validation is required (e.g. CLI commands that fail
     /// fast on bring-up).
     pub fn new_with_url_no_health_check(base_url: &str, model: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
 
@@ -1623,15 +1636,10 @@ impl OllamaClient {
         host: &str,
         addrs: &[std::net::SocketAddr],
     ) -> Result<Self> {
-        let client = Self::apply_internal_egress_pin(
-            reqwest::Client::builder()
-                .timeout(GENERATE_TIMEOUT)
-                .connect_timeout(CONNECT_TIMEOUT),
-            host,
-            addrs,
-        )
-        .build()
-        .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
         Ok(Self {
             provider: LlmProvider::OpenAiCompatible {
                 api_key: api_key.to_string(),
@@ -1654,15 +1662,10 @@ impl OllamaClient {
         host: &str,
         addrs: &[std::net::SocketAddr],
     ) -> Result<Self> {
-        let client = Self::apply_internal_egress_pin(
-            reqwest::Client::builder()
-                .timeout(GENERATE_TIMEOUT)
-                .connect_timeout(CONNECT_TIMEOUT),
-            host,
-            addrs,
-        )
-        .build()
-        .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
         Ok(Self {
             provider: LlmProvider::Ollama,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -1949,13 +1952,14 @@ impl OllamaClient {
         );
 
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-
-        let resp = pull_client
+        // #4193 / #3822 — the pull reuses this client (posture policy and,
+        // when pinned, the internal-only address pin); a fresh builder would
+        // honour env proxies, follow redirects and resolve the host again.
+        // The per-request timeout overrides the client's GENERATE_TIMEOUT.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": self.model }))
             .send()
             .await
@@ -1979,8 +1983,8 @@ impl OllamaClient {
     /// Returns the response text.
     ///
     /// v0.7.0 F6 — the call is guarded by a circuit breaker. After
-    /// [`CIRCUIT_BREAKER_THRESHOLD`] consecutive failures the call
-    /// fast-fails for [`CIRCUIT_BREAKER_COOLDOWN`] instead of waiting
+    /// [`CIRCUIT_BREAKER_THRESHOLD`] consecutive provider failures (transport,
+    /// HTTP 5xx, or unusable response envelopes) the call fast-fails for [`CIRCUIT_BREAKER_COOLDOWN`] instead of waiting
     /// the full HTTP timeout each time. This is the key defence
     /// against the Round-2 F6 deadlock where a dead ollama caused
     /// every chat-backed MCP tool to hang the daemon for 30s+.
@@ -2092,6 +2096,7 @@ impl OllamaClient {
             LlmProvider::Ollama => body["message"]["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider
                         .invalid_response("Missing 'message.content' field in chat output")
                 })?
@@ -2099,6 +2104,7 @@ impl OllamaClient {
             LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider.invalid_response(
                         "Missing 'choices[0].message.content' field in OpenAI-compatible \
                          chat response",
@@ -2258,6 +2264,7 @@ impl OllamaClient {
             LlmProvider::Ollama => message["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider
                         .invalid_response("Missing 'message.content' field in chat output")
                 })?
@@ -2265,6 +2272,7 @@ impl OllamaClient {
             LlmProvider::OpenAiCompatible { .. } => message["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider.invalid_response(
                         "Missing 'choices[0].message.content' field in OpenAI-compatible \
                          chat response",
@@ -2328,6 +2336,7 @@ impl OllamaClient {
         let prompt = SUMMARIZE_PROMPT.replace("{memories}", &formatted);
         let response = self.generate_async(&prompt, None).await?;
 
+        crate::validate::validate_content(&response)?;
         Ok(response.trim().to_string())
     }
 
@@ -2507,6 +2516,7 @@ impl OllamaClient {
             LlmProvider::Ollama => body["message"]["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider
                         .invalid_response("Missing 'message.content' in chat response")
                 })?
@@ -2514,6 +2524,7 @@ impl OllamaClient {
             LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
                 .as_str()
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider.invalid_response(
                         "Missing 'choices[0].message.content' in OpenAI-compatible \
                          chat response",
@@ -2556,7 +2567,7 @@ impl OllamaClient {
         let url = reqwest::Url::parse(&self.base_url).ok();
         let host = url
             .as_ref()
-            .and_then(|u| u.host_str().map(str::to_string))
+            .and_then(crate::governance::host::egress_host)
             .unwrap_or_else(|| crate::url_display::url_origin(&self.base_url));
         let scheme = url
             .as_ref()
@@ -2575,7 +2586,7 @@ impl OllamaClient {
     /// through [`Self::generate`] or [`Self::generate_with_model_override`]
     /// (the chat-shape `/v1/chat/completions`-compatible path) which
     /// works across Ollama AND every OpenAI-compatible vendor (xAI
-    /// Grok, OpenAI, Kimi, Qwen, etc.).
+    /// Grok, OpenAI, etc.).
     ///
     /// Retained as a private helper for tests that exercise the
     /// legacy code path (wire_check_sole_path_pin verifies the
@@ -2648,6 +2659,7 @@ impl OllamaClient {
         let response_text = parsed["response"]
             .as_str()
             .ok_or_else(|| {
+                self.note_failure();
                 self.provider
                     .invalid_response("Missing 'response' field in generate output")
             })?
@@ -2745,8 +2757,11 @@ impl OllamaClient {
     /// governance gate refuses the outbound, the HTTP send fails, the
     /// response is non-2xx, the body is not valid JSON, the
     /// expected `embeddings[0]` (Ollama) /
-    /// `data[0].embedding` (OpenAI-compatible) field is missing, or
-    /// the parsed embedding vector is empty.
+    /// `data[0].embedding` (OpenAI-compatible) field is missing, the
+    /// vector holds a non-numeric element or a number that does not fit
+    /// a finite `f32` (#4341; the whole vector is refused), or the parsed
+    /// embedding vector is empty. Every malformed-envelope refusal counts
+    /// once toward the circuit breaker.
     pub async fn embed_text_async(&self, text: &str, embed_model: &str) -> Result<Vec<f32>> {
         if self.breaker_is_open() {
             return Err(anyhow!(
@@ -2834,11 +2849,13 @@ impl OllamaClient {
                 .and_then(|arr| arr.first())
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| {
+                    self.note_failure();
                     self.provider
                         .invalid_response("Missing 'embeddings[0]' in Ollama embed response")
                 })?,
             LlmProvider::OpenAiCompatible { .. } => {
                 body["data"][0]["embedding"].as_array().ok_or_else(|| {
+                    self.note_failure();
                     self.provider.invalid_response(
                         "Missing 'data[0].embedding' in OpenAI-compatible embed response",
                     )
@@ -2846,13 +2863,16 @@ impl OllamaClient {
             }
         };
 
-        #[allow(clippy::cast_possible_truncation)]
-        let floats: Vec<f32> = embedding_array
-            .iter()
-            .filter_map(|v| v.as_f64().map(|f| f as f32))
-            .collect();
-
+        // #4341 — a malformed vector is an invalid envelope: error and count
+        // it toward the breaker, never return a short / non-finite success.
+        let Some(floats) = embedding_floats(embedding_array) else {
+            self.note_failure();
+            return Err(self
+                .provider
+                .invalid_response("Non-numeric or non-finite element in embed response"));
+        };
         if floats.is_empty() {
+            self.note_failure();
             return Err(anyhow!("Empty embedding returned from LLM"));
         }
 
@@ -2942,7 +2962,7 @@ impl OllamaClient {
                     // text still fails individually, propagate THAT
                     // error (more precise than the batch-level one).
                     tracing::warn!(
-                        "batched embed of {} text(s) failed ({batch_err}); \
+                        "batched embed of {} text(s) failed ({batch_err:#}); \
                          falling back to per-text requests",
                         chunk.len()
                     );
@@ -3031,8 +3051,14 @@ impl OllamaClient {
             }
         };
 
-        let parsed = parse_openai_embeddings_batch(&body, chunk.len())
-            .map_err(|_| self.provider.failure(ProviderFailure::InvalidResponse))?;
+        // #4341 — a malformed batch envelope counts toward the breaker
+        // exactly once, and keeps the parser's structural cause (which
+        // element / index failed; never provider body text) under the
+        // sanitized `invalid_response` classification (ERRORS-15).
+        let parsed = parse_openai_embeddings_batch(&body, chunk.len()).map_err(|cause| {
+            self.note_failure();
+            cause.context(self.provider.failure(ProviderFailure::InvalidResponse))
+        })?;
         self.note_success();
         Ok(parsed)
     }
@@ -3088,12 +3114,12 @@ impl OllamaClient {
 
         tracing::info!("Pulling Ollama embedding model '{}'...", model);
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-        let resp = pull_client
+        // #4193 / #3822 — reuse this client (posture policy + pin), see
+        // `ensure_model_async`; the per-request timeout overrides the client's.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": model }))
             .send()
             .await
@@ -3338,10 +3364,10 @@ mod tests {
 
     /// v0.7.0 #1067 + #1113 — per-alias default base URL pin. Walks
     /// every vendor alias the LLM client advertises and asserts
-    /// `default_base_url_for_alias` returns the documented host. v0.8.0
-    /// #1709 §11.4.C added the 16th; #3627 retired one, leaving 15.
+    /// `default_base_url_for_alias` returns the documented host: 12
+    /// vendor aliases (vLLM included) plus two unrecognised controls.
     #[test]
-    fn default_base_url_for_alias_covers_all_15_aliases_1067() {
+    fn default_base_url_for_alias_covers_all_12_aliases_1067() {
         let cases: &[(&str, Option<&str>)] = &[
             ("openai", Some("https://api.openai.com/v1")),
             ("xai", Some("https://api.x.ai/v1")),
@@ -3349,16 +3375,6 @@ mod tests {
             (
                 "gemini",
                 Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-            ),
-            ("kimi", Some("https://api.moonshot.cn/v1")),
-            ("moonshot", Some("https://api.moonshot.cn/v1")),
-            (
-                "qwen",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            ),
-            (
-                "dashscope",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
             ),
             ("mistral", Some("https://api.mistral.ai/v1")),
             ("groq", Some("https://api.groq.com/openai/v1")),
@@ -3388,10 +3404,6 @@ mod tests {
             ("xai", &["XAI_API_KEY"]),
             ("anthropic", &["ANTHROPIC_API_KEY"]),
             ("gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
-            ("kimi", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("qwen", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
-            ("dashscope", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
             ("mistral", &["MISTRAL_API_KEY"]),
             ("groq", &["GROQ_API_KEY"]),
             ("together", &["TOGETHER_API_KEY"]),
@@ -7084,6 +7096,9 @@ mod bridge_budget_tests_3140 {
 }
 
 #[cfg(test)]
+mod embed_envelope_4341_tests;
+
+#[cfg(test)]
 mod classify_kind_parse_tests {
     use super::parse_classified_kind;
     use crate::models::MemoryKind;
@@ -7126,3 +7141,9 @@ mod classify_kind_parse_tests {
         assert_eq!(parse_classified_kind("42!!"), None);
     }
 }
+
+#[cfg(test)]
+mod issue_4047_regression_tests;
+
+#[cfg(test)]
+mod issue_4046_http_regression_tests;

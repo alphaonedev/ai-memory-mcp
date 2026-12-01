@@ -26,12 +26,12 @@ isolated namespace / DB so phases do not cross-contaminate. Every phase records
 its PASS/FAIL tally + evidence (row ids, SQL confirmations, error strings).
 
 **v1.0.0 SSOT values used below** (from `CLAUDE.md` / the canonical Rust consts):
-schema **v100**; MCP tools **103** at `--profile full` (102 callable + the
+schema **v102**; MCP tools **103** at `--profile full` (102 callable + the
 always-on `memory_capabilities` bootstrap), **7** at `--profile core`
 per `Profile::core().expected_tool_count()` — which `tools/list` renders as
 **8** entries, the same 7 callable tools plus that always-on bootstrap;
 capabilities envelope `schema_version` **"3"**; `Memory` **30 fields**;
-`MemoryLinkRelation::COUNT` **9**; HTTP **103** route registrations / **89**
+`MemoryLinkRelation::COUNT` **9**; HTTP **105** route registrations / **89**
 unique paths; CLI **90** default / **92** sal subcommands; `HookEvent`
 variants **22**. Because these are SSOT-derived, a phase asserts "matches the
 compiled SSOT" rather than a frozen literal — a mismatch is itself a finding.
@@ -83,14 +83,15 @@ Form-4 provenance wire-schema fields (`source_uri`, `expected_version`,
 
 ## P2 — Lifecycle (tier transitions, archive-on-forget)
 
-**Verifies:** TTL tiers, auto-promotion, explicit promotion, scoped forget, and
+**Verifies:** TTL tiers, no access-driven promotion, explicit promotion, scoped forget, and
 the archive-on-forget data-integrity contract. At v1.0.0 recall is PURE
 (#1869/#1953) — access ladders are applied by the FOLD job, not synchronously —
-so promotion is asserted after a fold, not inline.
+so the unchanged tier is asserted after a fold, not inline.
 
 **Pass assertion:**
-- Default tier = mid (7d TTL); 5 accesses drive `access_count` to 5 and the row
-  auto-promotes **mid→long** at `PROMOTION_THRESHOLD` after the fold; `expires_at` clears on long.
+- Default tier = mid (7d TTL); 5 accesses drive `access_count` to 5 after the fold and the row
+  STAYS **mid** with its priority unchanged (v1.0.0 Boids item 1 removed the access-driven
+  mid→long promotion; `storage::tests::g10_3_touch_no_longer_auto_promotes`).
 - `memory_promote` explicitly jumps mid→long (single call by default; optional `target_tier` stops at mid).
 - `memory_forget` by namespace is EXACT-scoped (a sub-namespace survives a parent-namespace forget).
 - **Archive-on-forget:** `memory_forget` writes an `archived_memories` row

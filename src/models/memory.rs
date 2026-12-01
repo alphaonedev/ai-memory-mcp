@@ -29,7 +29,7 @@ const KIND_PROVENANCE_LLM: &str = "llm";
 ///
 /// `Observation` and `Reflection` exist since v0.7.0. `Persona`
 /// landed in v0.7.0 QW-2 (schema v36) as the substrate-native
-/// Tencent-pattern L3 persona artefact.
+/// System Y-pattern L3 persona artefact.
 ///
 /// v0.7.x Form 6 (issue #759) — Batman taxonomy extension. The
 /// `Concept | Entity | Claim | Relation | Event | Conversation |
@@ -1028,8 +1028,9 @@ impl Default for ConfidenceSignals {
 
 /// Memory-lifecycle tier — short (6h TTL) / mid (7d TTL) / long
 /// (permanent). Drives the create-time backstop, the touch-time
-/// sliding window, the auto-promotion at 5 accesses (mid → long),
-/// the GC sweep, and the recall ranker's per-tier bonus.
+/// TTL floor-extend, explicit promotion via `memory_promote` (recall
+/// never auto-promotes since v1.0.0 Boids item 1), the GC sweep, and
+/// the recall ranker's per-tier bonus.
 ///
 /// # Disambiguation (issue #970)
 ///

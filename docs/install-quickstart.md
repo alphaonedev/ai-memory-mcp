@@ -28,8 +28,8 @@ Cursor, ChatGPT, Grok, Gemini, Continue.dev, Aider, Cody, Windsurf,
 Zed, Goose — anything that speaks the Model Context Protocol (MCP) —
 can plug into it. It stores what your AI learns in a local SQLite
 database on your machine, ranks those memories by relevance when the
-AI asks to recall them, and auto-promotes important ones to permanent
-storage. **It runs entirely locally and never phones home.** No
+AI asks to recall them, and lets the AI promote important ones to permanent
+storage with `memory_promote`. **It runs entirely locally and never phones home.** No
 cloud account, no telemetry, no outbound network calls (except when
 *you* deliberately enable peer-federation or a hosted LLM provider).
 The same database is shared across every AI client you wire up, so
@@ -56,6 +56,7 @@ Pick the row that matches your machine. If you're not sure, the
 
 > **Behind a corporate proxy?** Set `HTTPS_PROXY` before running the
 > curl one-liner or any `cargo install` command.
+> This applies to installation downloads; webhook delivery ignores environment proxies.
 
 ## 3. Verify the install
 
@@ -159,14 +160,14 @@ might want to set once and forget:
 |---|---|---|
 | Database path | `export AI_MEMORY_DB=/path/to/db` | Move the SQLite file anywhere on disk. |
 | Default agent ID | `export AI_MEMORY_AGENT_ID=alice` | Stamps every memory `alice` wrote with that ID (instead of the `host:<hostname>` fallback (still exposes the hostname)). Recommended on shared machines. |
-| LLM backend | **Recommended:** `[llm]` section in `~/.config/ai-memory/config.toml` (see below). **Override:** `export AI_MEMORY_LLM_BACKEND=xai` etc. | Picks which LLM the `smart` and `autonomous` tiers talk to. Aliases for `ollama`, `openai`, `xai`, `anthropic`, `gemini`, `kimi`, `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio` are recognized. Pair with `api_key_env = "<NAME>"` (config-file path) or `AI_MEMORY_LLM_API_KEY=…` / per-vendor env (override path) for hosted providers; `ollama` and `lmstudio` need no key. See [`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html) for the canonical `[llm]` schema, [`integrations/llm-backends.md`](integrations/llm-backends.html) for per-backend MCP env-block recipes, and [#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144) → [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) for the operator paper-cut history + retirement. |
+| LLM backend | **Recommended:** `[llm]` section in `~/.config/ai-memory/config.toml` (see below). **Override:** `export AI_MEMORY_LLM_BACKEND=xai` etc. | Picks which LLM the `smart` and `autonomous` tiers talk to. Aliases for `ollama`, `openai`, `xai`, `anthropic`, `gemini`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm` are recognized. Pair with `api_key_env = "<NAME>"` (config-file path) or `AI_MEMORY_LLM_API_KEY=…` / per-vendor env (override path) for hosted providers; `ollama` and `lmstudio` need no key. See [`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html) for the canonical `[llm]` schema, [`integrations/llm-backends.md`](integrations/llm-backends.html) for per-backend MCP env-block recipes, and [#1144](https://github.com/alphaonedev/ai-memory-mcp/issues/1144) → [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) for the operator paper-cut history + retirement. |
 | Permissions mode | `export AI_MEMORY_PERMISSIONS_MODE=advisory` | Loosens v0.7.0's enforced governance gate to the v0.6.x permissive posture. Default is `enforce` and you should leave it on unless you're debugging. |
 | Encrypted DB | `export AI_MEMORY_ENCRYPT_AT_REST=1` | Requires a sqlcipher build + `--db-passphrase-file`. See [`docs/INSTALL.md`](INSTALL.html) § encrypted-at-rest. |
 
 Put any of those in `~/.bashrc` / `~/.zshrc` (or `~/.config/fish/config.fish`)
 and every new shell session picks them up. For
 the full env-var ladder, see the **Environment Variables** section
-of the project [`CLAUDE.md`](../CLAUDE.md).
+of [`docs/reference/ARCHITECTURE_REFERENCE.md`](reference/ARCHITECTURE_REFERENCE.md).
 
 You can also put settings in `~/.config/ai-memory/config.toml`
 instead of env vars — useful when you want one config for both
@@ -349,7 +350,7 @@ The Path-B doc set, in reading order:
 7. **[`integrations/llm-backends.md`](integrations/llm-backends.html)** —
    MCP env-block recipes for every supported LLM provider (Ollama /
    LMStudio / vLLM / llama.cpp server / xAI / OpenAI / Anthropic /
-   Gemini / Kimi / Qwen / Mistral / Groq / Together /
+   Gemini / Mistral / Groq / Together /
    Cerebras / OpenRouter / Fireworks). Includes a fleet / multi-agent
    / multi-DC considerations section.
 8. **[`batman-active-mode.md`](batman-active-mode.html)** — multi-agent

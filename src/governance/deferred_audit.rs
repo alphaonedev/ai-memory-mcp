@@ -1898,9 +1898,9 @@ fn append_occurrence_serialized(
             .context("deferred-audit occurrence append: commit residence check")?;
         return Ok(outcome);
     }
-    append_signed_event_no_tx(&tx, event)
+    let anchor = append_signed_event_no_tx(&tx, event)
         .context("deferred-audit occurrence append: append signed event")?;
-    tx.commit()
+    crate::signed_events::commit_and_emit(tx, anchor)
         .context("deferred-audit occurrence append: commit signed event")?;
     Ok(AppendOutcome::Appended)
 }
@@ -4122,16 +4122,87 @@ mod tests {
     // lands.
     // -----------------------------------------------------------------
 
+    /// #7281 (TEST-01): the first ancestor of `start` (itself included) that the
+    /// production spool guard would reject, with its mode. Uses
+    /// `spool_ancestor_permissions_trusted`, the production predicate, so the
+    /// fixture and the guard cannot drift apart.
+    #[cfg(unix)]
+    fn first_untrusted_ancestor(start: &Path) -> Option<(PathBuf, u32)> {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        // SAFETY: geteuid has no preconditions and only reads credentials.
+        let effective_uid = unsafe { libc::geteuid() };
+        start.ancestors().find_map(|ancestor| {
+            let metadata = std::fs::metadata(ancestor).ok()?;
+            let mode = metadata.permissions().mode();
+            (!spool_ancestor_permissions_trusted(metadata.uid(), mode, effective_uid))
+                .then(|| (ancestor.to_path_buf(), mode))
+        })
+    }
+
+    /// Octal mask kept when reporting a mode (permission and sticky bits).
+    #[cfg(unix)]
+    const REPORTED_MODE_MASK: u32 = 0o7777;
+
+    /// #7281: the checkout itself is an ancestor of every fixture spool and
+    /// the production guard (correctly) rejects a group- or world-writable
+    /// one, which used to surface as dozens of opaque `unwrap` failures.
+    /// Fail once, naming the path, its mode and the fix.
+    #[cfg(unix)]
+    fn assert_checkout_ancestors_trusted() {
+        let manifest =
+            std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("resolve the checkout root");
+        if let Some((path, mode)) = first_untrusted_ancestor(&manifest) {
+            panic!(
+                "checkout ancestor {} is group/world-writable or not owned by this user \
+                 (mode {:o}); the #2271 spool guard rejects it. Run `chmod g-w {}` \
+                 or clone the checkout under umask 022 (docs/DEVELOPER_SETUP_NOTES.md)",
+                path.display(),
+                mode & REPORTED_MODE_MASK,
+                path.display()
+            );
+        }
+    }
+
+    /// #7281 - a group-writable ancestor is reported, a private one is not.
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_checkout_ancestor_is_named_with_its_mode_7281() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const GROUP_WRITABLE: u32 = 0o775;
+        const PRIVATE: u32 = 0o700;
+        let dir = fresh_tempdir();
+        let loose = dir.path().join("loose");
+        let child = loose.join("child");
+        std::fs::create_dir_all(&child).expect("create nested dirs");
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(GROUP_WRITABLE))
+            .expect("loosen");
+        let (path, mode) = first_untrusted_ancestor(&child).expect("loose ancestor reported");
+        assert_eq!(path, loose);
+        assert_eq!(mode & REPORTED_MODE_MASK, GROUP_WRITABLE);
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(PRIVATE))
+            .expect("tighten");
+        assert!(
+            first_untrusted_ancestor(&child).is_none_or(|(p, _)| p != loose && p != child),
+            "a private ancestor must not be reported"
+        );
+    }
+
     fn fresh_tempdir() -> tempfile::TempDir {
-        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join("test-tmp");
+        #[cfg(unix)]
+        assert_checkout_ancestors_trusted();
+        let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let scratch = runs.join("test-tmp");
         std::fs::create_dir_all(&scratch).expect("create repository-owned test scratch");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700))
-                .expect("secure repository-owned test scratch");
+            // #7241 (G4): the spool ancestor check rejects a group-writable
+            // ancestor, and `.local-runs` is created by the fixtures (mode
+            // 0775 under umask 002), so the fixture owns and secures it too.
+            for owned in [&runs, &scratch] {
+                std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700))
+                    .expect("secure repository-owned test scratch");
+            }
         }
         let dir = tempfile::Builder::new()
             .prefix("deferred-audit-")
@@ -4483,7 +4554,7 @@ mod tests {
         let tx_a =
             rusqlite::Transaction::new_unchecked(&conn_a, rusqlite::TransactionBehavior::Immediate)
                 .unwrap();
-        append_signed_event_no_tx(&tx_a, &signed).unwrap();
+        let anchor_a = append_signed_event_no_tx(&tx_a, &signed).unwrap();
 
         let signed_for_b = signed.clone();
         let (busy_seen_tx, busy_seen_rx) = sync_channel(0);
@@ -4496,7 +4567,7 @@ mod tests {
         });
 
         busy_seen_rx.recv().unwrap();
-        tx_a.commit().unwrap();
+        crate::signed_events::commit_and_emit(tx_a, anchor_a).unwrap();
         peer_committed_tx.send(()).unwrap();
         let (outcome, freshly_landed) = writer_b.join().unwrap().unwrap();
         assert_eq!(outcome, AppendOutcome::Appended);
@@ -5396,22 +5467,48 @@ mod tests {
         std::fs::set_permissions(&exposed_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    /// #4443 — an extended ACL a cell adds, removed again (`chmod -N`) when the
+    /// guard drops: at the end of the cell, on a panic, and BEFORE the cell's
+    /// `TempDir` (declared earlier, so dropped later). An `everyone deny delete`
+    /// entry left in place made the tempdir undeletable: `TempDir`'s drop
+    /// ignores the error, so every macOS run leaked one directory that a plain
+    /// `rm -rf` could not remove.
+    #[cfg(target_os = "macos")]
+    struct AclGuard(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for AclGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("chmod")
+                .arg("-N")
+                .arg(&self.0)
+                .status();
+        }
+    }
+
+    /// Add one extended ACL entry to `path` (asserting `chmod +a` succeeded)
+    /// and return the guard that removes it.
+    #[cfg(target_os = "macos")]
+    fn add_acl(path: &Path, entry: &str) -> AclGuard {
+        let status = std::process::Command::new("chmod")
+            .args(["+a", entry])
+            .arg(path)
+            .status()
+            .expect("run chmod +a");
+        assert!(status.success(), "chmod +a {entry:?} {}", path.display());
+        AclGuard(path.to_path_buf())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn journal_macos_rejects_extended_acl_ancestor_despite_private_mode() {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::Command;
 
         let dir = fresh_tempdir();
         let exposed_parent = dir.path().join("extended-acl-parent");
         std::fs::create_dir(&exposed_parent).unwrap();
         std::fs::set_permissions(&exposed_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow add_file,delete_child"])
-            .arg(&exposed_parent)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&exposed_parent, "everyone allow add_file,delete_child");
         let journal_path = exposed_parent.join("audit.journal");
 
         let error = DeferredAuditJournal::open(&journal_path)
@@ -5429,41 +5526,33 @@ mod tests {
     #[test]
     fn journal_macos_accepts_deny_only_extended_acl_ancestor() {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::Command;
 
         let dir = fresh_tempdir();
         let protected_parent = dir.path().join("deny-only-acl-parent");
         std::fs::create_dir(&protected_parent).unwrap();
         std::fs::set_permissions(&protected_parent, std::fs::Permissions::from_mode(0o700))
             .unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone deny delete"])
-            .arg(&protected_parent)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&protected_parent, "everyone deny delete");
 
         let journal_path = protected_parent.join("audit.journal");
         let journal = DeferredAuditJournal::open(&journal_path)
             .expect("a deny-only ancestor ACL cannot grant rename authority");
         assert!(journal_path.exists());
         assert!(journal.spool_dir.exists());
+        // #4443 — once the guard drops, the tempdir is removable again.
+        drop(journal);
+        drop(_acl);
+        dir.close()
+            .expect("the tempdir is removable after the ACL guard drops (#4443)");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn journal_macos_rejects_extended_acl_on_existing_journal_without_repair() {
-        use std::process::Command;
-
         let dir = fresh_tempdir();
         let journal_path = dir.path().join("extended-acl.journal");
         drop(DeferredAuditJournal::open(&journal_path).unwrap());
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow write,delete"])
-            .arg(&journal_path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&journal_path, "everyone allow write,delete");
 
         let error = DeferredAuditJournal::open(&journal_path)
             .err()
@@ -5479,8 +5568,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn journal_macos_rejects_extended_acl_on_existing_spool_without_mutation() {
-        use std::process::Command;
-
         let dir = fresh_tempdir();
         let journal_path = dir.path().join("extended-spool.journal");
         let journal = DeferredAuditJournal::open(&journal_path).unwrap();
@@ -5488,12 +5575,7 @@ mod tests {
         let sentinel = spool_dir.join("preserve.pending");
         drop(journal);
         std::fs::write(&sentinel, b"untrusted evidence").unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow add_file,delete_child"])
-            .arg(&spool_dir)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&spool_dir, "everyone allow add_file,delete_child");
 
         let error = DeferredAuditJournal::open(&journal_path)
             .err()
@@ -5515,7 +5597,6 @@ mod tests {
     #[test]
     fn journal_macos_rejects_extended_acl_pending_frame_without_deleting_it() {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::Command;
 
         let dir = fresh_tempdir();
         let journal_path = dir.path().join("extended-pending.journal");
@@ -5524,12 +5605,7 @@ mod tests {
         drop(journal);
         std::fs::write(&pending, b"torn").unwrap();
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow write,delete"])
-            .arg(&pending)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&pending, "everyone allow write,delete");
 
         let error = DeferredAuditJournal::open(&journal_path)
             .err()
@@ -5549,7 +5625,6 @@ mod tests {
     #[test]
     fn journal_macos_rejects_extended_acl_probe_without_deleting_it() {
         use std::os::unix::fs::PermissionsExt as _;
-        use std::process::Command;
 
         let dir = fresh_tempdir();
         let journal_path = dir.path().join("extended-probe.journal");
@@ -5560,12 +5635,7 @@ mod tests {
         drop(journal);
         std::fs::write(&probe, []).unwrap();
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let status = Command::new("chmod")
-            .args(["+a", "everyone allow write,delete"])
-            .arg(&probe)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let _acl = add_acl(&probe, "everyone allow write,delete");
 
         let error = DeferredAuditJournal::open(&journal_path)
             .err()

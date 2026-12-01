@@ -82,7 +82,8 @@
 //! | `AI_MEMORY_FED_CERT_PEER_BINDING` | `enforce` | mTLS cert↔`X-Peer-Id` cross-check mode is `enforce`; `off`/`warn` refuse boot. Inert without `AI_MEMORY_FED_CERT_PEER_BINDING_MAP`. The documented `standard` unset default stays `warn` (#3201 / #3289) |
 //! | `AI_MEMORY_UNSTAMPED_MUTATION` | `refuse` | a caller-scoped mutation of an UNSTAMPED (legacy-unowned) row is refused on every funnel of both backends; `warn` refuses boot. The documented `standard` default stays `warn` (#3124) |
 //! | `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the store-url file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_STORE_URL_FILE` is never silently accepted (#1927/#3813) |
-//! | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE` is never silently accepted (#3781/#3813) |
+//! | `AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS` | *(unset)* | PERMISSIVE-shaped: the per-agent api-key file lax-perms hatch is refused — a group/world-readable `AI_MEMORY_AGENT_API_KEY_FILE` is never silently accepted (#3781/#3813); the MCP forwarder's read of the same file (#9367) never honours the hatch |
+//! | `AI_MEMORY_REQUIRE_FORENSIC_SINK` | `1` | a forensic log whose chain tail cannot be established refuses boot instead of running without the forensic sink (#4199) |
 //!
 //! In addition, `asi-hard` forces the config-backed governance knob
 //! `[governance].require_operator_pubkey` to `true` (see
@@ -560,6 +561,15 @@ const KNOBS: &[KnobSpec] = &[
         hard_value: "",
         meets_floor: lax_perms_hatch_meets_floor,
     },
+    // #4199 (5-agent vote 4d3ea1c5) — a forensic log whose chain tail cannot
+    // be established REFUSES boot instead of running without the forensic
+    // sink. `standard` degrades (no sink, ERROR, metric, doctor Critical, a
+    // signed outage row); `asi-hard` does not run without its forensic trail.
+    KnobSpec {
+        env: crate::governance::audit::REQUIRE_FORENSIC_SINK_ENV,
+        hard_value: "1",
+        meets_floor: is_truthy,
+    },
 ];
 
 /// The number of env knobs `asi-hard` pins — ONE named SSOT for a count that
@@ -611,7 +621,7 @@ pub fn pinned_knobs() -> Vec<(&'static str, &'static str)> {
 /// [`enforce_at_boot`], which may only run in the synchronous
 /// pre-runtime phase of `fn main()` (#2386), this is safe to call from
 /// any live process (e.g. `ai-memory doctor --posture
-/// enterprise-federation`, which reuses this as ONE SSOT for the 30
+/// enterprise-federation`, which reuses this as ONE SSOT for the 31
 /// `asi-hard` pinned knobs rather than re-deriving the KNOBS table).
 ///
 /// Returns `(env, current_value, hard_value)` triples.
@@ -1176,7 +1186,7 @@ mod tests {
     fn performance_md_pinned_knobs_table_matches_the_knobs_ssot_exactly() {
         // #3113 — the SECOND documented pinned-knob table, pinned the same way
         // as the module doc table above. `PERFORMANCE.md`'s §"Hardened
-        // `asi-hard` security posture" table is what CLAUDE.md env row #130
+        // `asi-hard` security posture" table is what ARCHITECTURE_REFERENCE.md env row #130
         // sends an operator to by name, and it had fallen SEVEN rows behind
         // `KNOBS` (no row for the four #3033 outer-transport gates, neither
         // PERMISSIVE-shaped pin, nor the #3113 schema-integrity pin) with
@@ -1619,7 +1629,7 @@ mod tests {
             return;
         }
         // v1.0.0 §5.3 cutline ruling — `enterprise_federation_posture`
-        // reuses this accessor as the SSOT for the 30-knob asi-hard set
+        // reuses this accessor as the SSOT for the 31-knob asi-hard set
         // rather than re-deriving KNOBS; pin its own read-only contract
         // directly (in addition to the exhaustive coverage the
         // `enterprise_federation_posture::tests` module gives it

@@ -31,8 +31,10 @@
 //! SAFE direction (a revoke NARROWS it before anything else can fail, a bind
 //! WIDENS it only after the durable row exists), and a full authoritative
 //! re-read follows through
-//! [`crate::handlers::identity_binding::apply_agent_key_refresh`], whose
-//! keep-last-known degrade rule applies unchanged.
+//! [`crate::handlers::identity_binding::refresh_agent_keys`], whose
+//! keep-last-known degrade rule applies unchanged. Every registry change is an
+//! atomic transform that also supersedes any refresh whose store read began
+//! before it, so a stale read can never re-arm a revoked key (#4066).
 //!
 //! # The controls, and what each one is actually for
 //!
@@ -213,6 +215,22 @@ pub const MINT_ENDPOINT: &str = "agent_api_key_mint";
 
 /// `require_admin` endpoint tag + audit action for the revoke surface.
 pub const REVOKE_ENDPOINT: &str = "agent_api_key_revoke";
+
+/// #8535 — mint's refusal vocabulary for the shared verified-principal gate.
+const MINT_PRINCIPAL_GATE: crate::handlers::admin_role::PrincipalGate =
+    crate::handlers::admin_role::PrincipalGate {
+        action: MINT_ENDPOINT,
+        issue_label: "#8535",
+        required_msg: "minting an api key requires a key-authenticated admin (enrolled per-agent api key)",
+    };
+
+/// #8535 — revoke's refusal vocabulary for the shared verified-principal gate.
+const REVOKE_PRINCIPAL_GATE: crate::handlers::admin_role::PrincipalGate =
+    crate::handlers::admin_role::PrincipalGate {
+        action: REVOKE_ENDPOINT,
+        issue_label: "#8535",
+        required_msg: "revoking an api key requires a key-authenticated admin (enrolled per-agent api key)",
+    };
 
 /// Namespace the queued approval rows are filed under. The agent registry's
 /// own reserved namespace, so an operator who governs `_agents` governs
@@ -561,29 +579,46 @@ fn parse_body<T: serde::de::DeserializeOwned + Default>(bytes: &Bytes) -> Result
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/// Separator between the pending id and the approver in the signed approval
-/// subject. `@` cannot occur in a UUID pending id, so the split is
-/// unambiguous, and it is already legal in an `agent_id`
-/// (`crate::validate::validate_agent_id`), which is why the approver goes
-/// SECOND.
+/// Separator between the length-prefixed pending id and the length-prefixed
+/// approver in the signed approval subject. The separator alone does not make
+/// the subject unambiguous: `crate::validate::validate_id` admits `@` in a
+/// pending id, `crate::validate::validate_agent_id` admits `.` in an agent
+/// id, and the K10 canonical joins subject and body with `.`. The byte-length
+/// prefixes do (#8546).
 pub const APPROVAL_SUBJECT_SEPARATOR: &str = "@";
 
-/// The subject the K10 approval signature commits to on this route:
-/// `<pending_id>@<approver_agent_id>`.
+/// Separator between a decimal byte length and the field it prefixes in the
+/// signed approval subject (#8546).
+pub const APPROVAL_SUBJECT_LENGTH_SEPARATOR: &str = ":";
+
+/// Forensic `endpoint` label of a refused api-key approval signature (#8547).
+pub const API_KEY_APPROVAL_ENDPOINT: &str = "agent_api_key_approval";
+
+/// The subject the K10 approval signature commits to (signature layout 2):
+/// `<n>:<pending_id>@<m>:<approver_agent_id>`, where `<n>` and `<m>` are the
+/// decimal byte lengths of the two ids.
 ///
 /// See the call site in [`apply_approved`] for why the approver is in here at
 /// all; in one line, a signature that does not name its signer is a signature
-/// somebody else can present.
+/// somebody else can present. #8546: the lengths make the subject injective,
+/// so the canonical `<ts>.<METHOD>.<subject>.<body>` has exactly one
+/// `(pending_id, approver, body)` reading; without them two different triples
+/// could sign the same bytes.
 #[must_use]
 pub fn approval_subject(pending_id: &str, approver_agent_id: &str) -> String {
-    format!("{pending_id}{APPROVAL_SUBJECT_SEPARATOR}{approver_agent_id}")
+    format!(
+        "{}{APPROVAL_SUBJECT_LENGTH_SEPARATOR}{pending_id}{APPROVAL_SUBJECT_SEPARATOR}{}{APPROVAL_SUBJECT_LENGTH_SEPARATOR}{approver_agent_id}",
+        pending_id.len(),
+        approver_agent_id.len(),
+    )
 }
 
 /// Operator-facing description of the signature this route requires. Named so
 /// the refusal and the docs cannot drift apart.
 pub const APPROVAL_SIGNATURE_HINT: &str = "approving a queued api-key action requires the K10 HMAC headers \
      X-AI-Memory-Signature: sha256=<HMAC-SHA256(SHA256(secret), \
-     \"<ts>.POST.<pending_id>@<approver-agent-id>.<body>\")> and \
+     \"<ts>.POST.<n>:<pending_id>@<m>:<approver-agent-id>.<body>\")> (<n>, <m> = \
+     the decimal byte lengths of the two ids) and \
      X-AI-Memory-Timestamp: <unix-epoch-secs>. The approver is inside the \
      signed subject so a captured signature cannot be presented by a \
      different principal.";
@@ -747,7 +782,7 @@ fn no_store(status: StatusCode, body: serde_json::Value) -> Response {
 // ---------------------------------------------------------------------------
 
 /// Enumerate every enrolled `(token_sha256, agent_id)` pair.
-async fn load_enrolled(app: &AppState) -> Result<Vec<(String, String)>, String> {
+pub(crate) async fn load_enrolled(app: &AppState) -> Result<Vec<(String, String)>, String> {
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         return app
@@ -912,7 +947,17 @@ async fn resolve_level(app: &AppState, delete_class: bool) -> Result<GovernanceL
         return Ok(level_of(policy.as_ref(), delete_class));
     }
     let lock = app.db.lock().await;
-    let policy = db::resolve_governance_policy(&lock.0, IDENTITY_NAMESPACE);
+    // #4043 — a read fault refuses (postgres parity above); never "no policy".
+    let policy = db::resolve_governance_policy(&lock.0, IDENTITY_NAMESPACE).map_err(|e| {
+        tracing::error!(error = %e, "identity-namespace governance policy unreadable; refusing (#4043)");
+        no_store(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": crate::errors::error_codes::STORE_BACKEND_UNAVAILABLE,
+                "message": "identity-namespace governance policy could not be read; refusing",
+            }),
+        )
+    })?;
     Ok(level_of(policy.as_ref(), delete_class))
 }
 
@@ -1041,35 +1086,78 @@ async fn store_approve(app: &AppState, id: &str, approver: &str) -> Result<Appro
 // Live-registry maintenance
 // ---------------------------------------------------------------------------
 
+/// How the LIVE registry moves after a durable credential write.
+///
+/// Not `Copy`/`Clone`: a `Bind` owns its one-shot ticket (#9302 r1).
+#[derive(Debug)]
+enum RegistryChange<'a> {
+    /// A bind of `digest` to `agent`. `ticket` MUST have been taken BEFORE the
+    /// durable bind was written (#4066): the optimistic insert is only safe if
+    /// no revoke was published in between.
+    Bind {
+        ticket: crate::handlers::identity_binding::LoadTicket,
+        digest: &'a str,
+        agent: &'a str,
+    },
+    /// Every key bound to this agent was durably revoked.
+    RevokeAgent(&'a str),
+}
+
+/// Bounded re-reads when an authoritative load keeps being overtaken by other
+/// credential writes. Past it the background refresh converges; the map the
+/// mutations published is already correct for every write they reflect.
+const REFRESH_ATTEMPTS: usize = 3;
+
 /// Move the LIVE registry after a durable write, then re-read authoritatively.
 ///
-/// The two steps are ordered so the SAFE direction lands first and cannot be
-/// lost to a read failure:
+/// The steps are ordered so the SAFE direction lands first and cannot be lost
+/// to a read failure or a concurrent refresh:
 ///
-/// * `remove_agent` (a revoke) NARROWS the snapshot before anything else runs,
-///   so the revoked credential stops authenticating on the very next request
-///   even if the store is then unreachable;
-/// * `add` (a bind) WIDENS it only after the durable row exists, so the
-///   in-memory map can never claim a binding the store does not have.
+/// * a revoke NARROWS the published map with an atomic transform
+///   ([`crate::handlers::identity_binding::EnrolledAgentKeys::mutate`]) before
+///   anything else runs, so the revoked credential stops authenticating on
+///   the very next request even if the store is then unreachable. The
+///   transform bumps the registry's mutation epoch, so any refresh whose read
+///   began before it — the background loop's or another handler's — is
+///   discarded instead of re-publishing the revoked key (#4066);
+/// * a bind WIDENS it only after the durable row exists, and only if no other
+///   mutation was published since the bind's pre-write ticket — otherwise
+///   the insert could re-arm a key a racing revoke already removed, so it is
+///   skipped and the authoritative re-read below decides.
 ///
-/// The authoritative re-read follows through
-/// [`crate::handlers::identity_binding::apply_agent_key_refresh`], which keeps
-/// the last known snapshot on a failed read rather than installing an empty
-/// map — installing empty would silently disarm the identity gate ([#3418]).
-async fn refresh_registry(app: &AppState, add: Option<(&str, &str)>, remove_agent: Option<&str>) {
+/// The authoritative re-read goes through
+/// [`crate::handlers::identity_binding::refresh_agent_keys`], which keeps the
+/// last known snapshot on a failed read rather than installing an empty map —
+/// installing empty would silently disarm the identity gate ([#3418]).
+async fn refresh_registry(app: &AppState, change: RegistryChange<'_>) {
     let registry = &app.enrolled_agent_keys;
-    if add.is_some() || remove_agent.is_some() {
-        let mut map = (*registry.snapshot()).clone();
-        if let Some(agent) = remove_agent {
-            map.retain(|_, bound| bound != agent);
+    match change {
+        RegistryChange::RevokeAgent(agent) => {
+            registry.mutate(|map| map.retain(|_, bound| bound != agent));
         }
-        if let Some((digest, agent)) = add {
-            map.insert(digest.to_string(), agent.to_string());
+        RegistryChange::Bind {
+            ticket,
+            digest,
+            agent,
+        } => {
+            // `None` means a mutation landed since the pre-write ticket; the
+            // authoritative re-read below then decides (#4066).
+            let _ = registry.mutate_if_current(ticket, |map| {
+                map.insert(digest.to_string(), agent.to_string());
+            });
         }
-        registry.install(map);
     }
-    let loaded = load_enrolled(app).await;
-    let _ = crate::handlers::identity_binding::apply_agent_key_refresh(registry, loaded);
+    for _ in 0..REFRESH_ATTEMPTS {
+        let outcome =
+            crate::handlers::identity_binding::refresh_agent_keys(registry, || load_enrolled(app))
+                .await;
+        if !matches!(
+            outcome,
+            crate::handlers::identity_binding::AgentKeyRefresh::Superseded(_)
+        ) {
+            break;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,6 +1197,19 @@ pub async fn mint_agent_api_key(
             Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
         )
             .into_response();
+    }
+    // #8535 — a header-claimed admin is not a verified principal. Runs AFTER
+    // the id validation above (validate before audit, #3529 / #8536).
+    if let Err(resp) = crate::handlers::admin_role::require_key_bound_admin(
+        &app,
+        &headers,
+        &caller,
+        &agent_id,
+        &MINT_PRINCIPAL_GATE,
+    )
+    .await
+    {
+        return resp;
     }
     if !credential_transport_confidential() {
         audit(
@@ -1282,6 +1383,8 @@ pub async fn mint_agent_api_key(
         };
     }
 
+    // #4066 — the ticket precedes the durable write; see `RegistryChange::Bind`.
+    let bind_ticket = app.enrolled_agent_keys.begin_load();
     match store_bind(&app, &caller, &agent_id, &digest).await {
         // v1.0.0 #3535 — a fresh bind and an idempotent re-assertion of the
         // SAME (agent, digest) pair are one answer on the wire; the second is
@@ -1305,7 +1408,15 @@ pub async fn mint_agent_api_key(
             return resp;
         }
     }
-    refresh_registry(&app, Some((&digest, &agent_id)), None).await;
+    refresh_registry(
+        &app,
+        RegistryChange::Bind {
+            ticket: bind_ticket,
+            digest: &digest,
+            agent: &agent_id,
+        },
+    )
+    .await;
     audit(
         &caller,
         "allow",
@@ -1335,6 +1446,19 @@ pub async fn revoke_agent_api_key(
             Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
         )
             .into_response();
+    }
+    // #8535 — a header-claimed admin is not a verified principal. Runs AFTER
+    // the id validation above (validate before audit, #3529 / #8536).
+    if let Err(resp) = crate::handlers::admin_role::require_key_bound_admin(
+        &app,
+        &headers,
+        &caller,
+        &agent_id,
+        &REVOKE_PRINCIPAL_GATE,
+    )
+    .await
+    {
+        return resp;
     }
     let parsed: RevokeApiKeyBody = match parse_body(&body) {
         Ok(b) => b,
@@ -1386,7 +1510,7 @@ pub async fn revoke_agent_api_key(
 
     match store_revoke_unless_last(&app, &caller, &agent_id).await {
         Ok(crate::storage::RevokeUnlessLastOutcome::Revoked { bindings_removed }) => {
-            refresh_registry(&app, None, Some(&agent_id)).await;
+            refresh_registry(&app, RegistryChange::RevokeAgent(&agent_id)).await;
             audit(
                 &caller,
                 "allow",
@@ -1572,6 +1696,13 @@ async fn apply_approved(
     // first and dissolves the second.
     let subject = approval_subject(pending_id, caller);
     if let Err(status) = super::verify_approval_hmac(headers, body, "POST", &subject) {
+        // #8547: a refused approval signature is recorded, never silent.
+        super::approvals::audit_signature_refusal(
+            headers,
+            pending_id,
+            API_KEY_APPROVAL_ENDPOINT,
+            super::approvals::SIGNATURE_REFUSAL_INVALID,
+        );
         return (
             status,
             Json(json!({
@@ -1701,6 +1832,8 @@ async fn apply_approved(
             (Some(token), digest)
         }
     };
+    // #4066 — the ticket precedes the durable write; see `RegistryChange::Bind`.
+    let bind_ticket = app.enrolled_agent_keys.begin_load();
     match store_bind(app, caller, agent_id, &digest).await {
         Ok(
             crate::storage::BindApiKeyOutcome::Bound
@@ -1727,7 +1860,15 @@ async fn apply_approved(
             return resp;
         }
     }
-    refresh_registry(app, Some((&digest, agent_id)), None).await;
+    refresh_registry(
+        app,
+        RegistryChange::Bind {
+            ticket: bind_ticket,
+            digest: &digest,
+            agent: agent_id,
+        },
+    )
+    .await;
     audit(
         caller,
         "allow",
@@ -1821,7 +1962,7 @@ async fn apply_approved_revoke(
             Err(resp) => return resp,
         }
     };
-    refresh_registry(app, None, Some(agent_id)).await;
+    refresh_registry(app, RegistryChange::RevokeAgent(agent_id)).await;
     audit(
         caller,
         "allow",

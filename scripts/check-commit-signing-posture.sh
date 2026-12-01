@@ -149,7 +149,9 @@ GPG_PUBKEY_FILE_DEFAULT="$REPO_ROOT/scripts/qc-allowlists/enrolled-gpg-commit-si
 # One per-process scratch root, under the project-local .local-runs/ (project
 # HARD RULE: never /tmp, never any tmpfs), removed by a single EXIT trap so
 # neither the hermetic keyring nor the self-test fixtures can outlive the run.
-GATE_SCRATCH_ROOT="$REPO_ROOT/.local-runs/check-commit-signing-posture.$$"
+mkdir -p "$REPO_ROOT/.local-runs"
+GATE_SCRATCH_ROOT="$(mktemp -d "$REPO_ROOT/.local-runs/check-commit-signing-posture.XXXXXX")"
+chmod 700 "$GATE_SCRATCH_ROOT"
 cleanup_gate_scratch() {
   if [ -n "${GATE_SCRATCH_ROOT:-}" ] && [ -d "$GATE_SCRATCH_ROOT" ]; then
     rm -rf "$GATE_SCRATCH_ROOT"
@@ -167,7 +169,7 @@ trap cleanup_gate_scratch EXIT
 # not the attack this gate defends against).
 enrolled_principals() {
   local signers_file="$1"
-  awk '/^[[:space:]]*(#|$)/ { next } { print tolower($1) }' "$signers_file" | sort -u
+  awk '/^[[:space:]]*(#|$)/ { next } { print tolower($1) }' "$signers_file" | LC_ALL=C sort -u
 }
 
 # enrolled_ssh_fingerprints SIGNERS_FILE — the `SHA256:<base64>` fingerprint
@@ -186,7 +188,7 @@ enrolled_ssh_fingerprints() {
     awk '/^[[:space:]]*(#|$)/ { next }
          { $1 = ""; sub(/^[[:space:]]+/, ""); print }' "$signers_file" \
       | ssh-keygen -lf - 2>/dev/null || true
-  } | awk '$2 ~ /^SHA256:/ { print $2 }' | sort -u
+  } | awk '$2 ~ /^SHA256:/ { print $2 }' | LC_ALL=C sort -u
 }
 
 # enrolled_gpg_fingerprints GPG_SIGNERS_FILE — column 1 of every non-comment,
@@ -197,7 +199,7 @@ enrolled_gpg_fingerprints() {
   local gpg_signers_file="$1"
   awk '/^[[:space:]]*(#|$)/ { next }
        { fpr = toupper($1); if (fpr ~ /^[0-9A-F]{40}$/) print fpr }' \
-    "$gpg_signers_file" | sort -u
+    "$gpg_signers_file" | LC_ALL=C sort -u
 }
 
 # pinned_fingerprints SIGNERS_FILE GPG_SIGNERS_FILE — the ONE accept set:
@@ -210,7 +212,7 @@ pinned_fingerprints() {
   {
     enrolled_ssh_fingerprints "$signers_file"
     enrolled_gpg_fingerprints "$gpg_signers_file"
-  } | sort -u
+  } | LC_ALL=C sort -u
 }
 
 # assert_registry_usable SIGNERS_FILE — EXPLICIT fail-closed guard for a

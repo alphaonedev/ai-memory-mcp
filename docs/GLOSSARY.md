@@ -15,12 +15,24 @@ stored memory carries `metadata.agent_id` for attribution. See
 
 ## Agent Identity (NHI)
 
-Non-Human Identity marker stamped on every memory. A **claimed**
-identity (not attested). Follows the regex
-`^[A-Za-z0-9_\-:@./]{1,128}$`. Resolution precedence: explicit flag →
-env var → MCP client info → process-stable host fallback →
-anonymous. Once stored, immutable across update / upsert / import /
-sync / consolidate. See `CLAUDE.md` § "Agent Identity (NHI)".
+Non-Human Identity attribution stored as `metadata.agent_id`. The caller's
+authority separately records how that principal is bound to the request.
+[`identity::authority::Binding`](../src/identity/authority.rs) has six variants:
+
+| Variant (wire tag) | Meaning |
+|---|---|
+| `Env` (`env`) | MCP launcher's configured `AI_MEMORY_AGENT_ID`; reads enforce this owner. |
+| `LocalOperator` (`local_operator`) | MCP without a configured identity; durable local attribution and single-tenant trust-all reads. |
+| `Claimed` (`claimed`) | HTTP header claim or anonymous caller; a shared transport key does not prove possession of that principal. |
+| `ApiKey` (`api_key`) | An enrolled per-agent API key proves possession of the principal. |
+| `ClientCert` (`client_cert`) | An mTLS certificate fingerprint bound by `AI_MEMORY_MTLS_AGENT_BINDING_MAP` proves the principal. |
+| `Attested` (`attested`) | Reserved request binding, not produced at v1.0.0 dispatch; write signatures are verified separately per row. |
+
+In MCP enforced multi-agent mode, authorization subjects bind to the configured
+caller: a disagreeing explicit `agent_id` is refused with `agent_id mismatch`.
+The attribution fallback for an unconfigured local operator does not override
+that authorization rule. Empty or invalid configured identities refuse.
+See [SECURITY.md, Caller authority](../SECURITY.md) for the authority boundary.
 
 ## Archive
 
@@ -132,8 +144,10 @@ OpenAI, Anthropic, Gemini, etc.). Set per-invocation (`--tier` on
 
 Opt-in multi-agent replication layer (v0.7, PR #282). Configured via
 `ai-memory serve --quorum-writes N --quorum-peers URL,URL`. Every HTTP
-write fans out to peers; returns 201 only on `W-1` peer acks within
-`--quorum-timeout-ms`. Otherwise returns 503 `quorum_not_met`.
+write fans out to peers; returns success once `W-1` peer acks land within
+`--quorum-timeout-ms`. After a local commit, a shortfall returns
+`202 Accepted` with `quorum_met:false`, `acks`, `needed`, `reason` and
+`durability:"local"` (locally committed, under-replicated, not rejected).
 
 ## FTS5
 
@@ -168,8 +182,8 @@ embeddings lose information on long text.
 ## MCP (Model Context Protocol)
 
 Anthropic's JSON-RPC protocol for AI-tool integration. ai-memory ships
-an MCP server via `ai-memory mcp` exposing **103 advertised entries at
-`--profile full`** (102 callable "memory tools" + the always-on
+an MCP server via `ai-memory mcp` exposing **104 advertised entries at
+`--profile full`** (103 callable "memory tools" + the always-on
 `memory_capabilities` bootstrap — both numbers are intentional; see
 issue [#862](https://github.com/alphaonedev/ai-memory-mcp/issues/862))
 plus 2 prompts over stdio. Default `--profile core` exposes 7 tools (the
@@ -234,8 +248,9 @@ context. Semantics: semantic + keyword + priority/confidence/recency
 blend. **Pure read** (#1953): writes zero rows to `memories` on the
 recall path — no `access_count` bump, no TTL extension, no promotion.
 It appends one row to the append-only `recall_observations` ledger; the
-access ladders (increment `access_count`, extend TTL, promote mid→long
-at 5 accesses, nudge priority every 10) are applied out of band by the
+access bookkeeping (increment `access_count`, update `last_accessed_at`,
+extend the TTL floor; never tier or priority, v1.0.0 Boids item 1) is
+applied out of band by the
 periodic fold job (`db::fold_recall_accesses`) from that ledger.
 
 ## SAL — Storage Abstraction Layer (v0.7)

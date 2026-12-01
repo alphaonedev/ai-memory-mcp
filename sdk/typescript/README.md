@@ -172,7 +172,10 @@ you override `agentId`, pass an `AbortSignal`, or add custom headers.
 `grant()`, `revoke()` and `cluster()` are gone. They posted to
 `/api/v1/memories/:id/grant`, `/api/v1/memories/:id/revoke` and
 `/api/v1/cluster`, none of which the daemon registers — every call 404'd, in
-every release that shipped them. Replacements:
+every release that shipped them. Their request/response types (`GrantRequest`,
+`RevokeRequest`, `ClusterPeer`, `ClusterRequest`, `ClusterResponse`) are marked
+`@deprecated` and stay exported for one release; they will then be removed.
+Replacements:
 
 - **Per-memory access control** — set `metadata.scope` (`"private"` |
   `"collective"`) on the write, and attach a namespace governance standard for
@@ -212,7 +215,7 @@ await memory.store(
 #### Write attestation
 
 `POST /api/v1/memories` is `WriteSurface::HttpDirect`, which fails **closed**
-by default (`src/identity/attest.rs:130-136`). A store without a valid
+by default ([`resolve_require_agent_attestation`](../../src/identity/attest.rs)). A store without a valid
 Ed25519 attestation is `403 ATTESTATION_FAILED`.
 
 ```ts
@@ -372,7 +375,7 @@ if (h.status !== "ok") throw new Error("memory daemon unhealthy");
 
 ## Agent identity (NHI)
 
-`agent_id` precedence (from `docs/CLAUDE.md` §Agent Identity):
+`agent_id` precedence (from `docs/reference/ARCHITECTURE_REFERENCE.md` §Agent Identity):
 
 1. Explicit body-level `agent_id` on `.store()` / `.registerAgent()` etc.
 2. `X-Agent-Id` HTTP header — set via `new AiMemoryClient({ agentId })` or
@@ -591,6 +594,6 @@ AI_MEMORY_TEST_DAEMON=1 npm test   # integration tests against a live daemon
 ## Links
 
 - Main repo: <https://github.com/alphaone/ai-memory>
-- Architecture notes: [`docs/CLAUDE.md`](../../CLAUDE.md)
+- Architecture notes: [`docs/reference/ARCHITECTURE_REFERENCE.md`](../../docs/reference/ARCHITECTURE_REFERENCE.md)
 - HTTP API handlers: [`src/handlers.rs`](../../src/handlers.rs)
 - Validation rules: [`src/validate.rs`](../../src/validate.rs)

@@ -69,6 +69,25 @@
 #[cfg(feature = "sal-postgres")]
 pub mod postgres_env;
 
+// #6383 — per-binary Postgres database isolation (`AI_MEMORY_TEST_PG_ISOLATE=1`,
+// default off). Gated like `postgres_env`: it pulls sqlx, which the default
+// feature set must not link into every test binary.
+#[cfg(feature = "sal-postgres")]
+pub mod pg_isolate;
+
+// #6569 — the ONE declaration of `pg_barrier.rs` for every crate that has
+// `mod common;`. `pg_isolate` reaches it as `super::pg_barrier`, and a test file
+// that also needs it writes `use common::pg_barrier;`. A second `#[path]` load
+// in the same crate trips `clippy::duplicate_mod` (`-D clippy::all`).
+#[cfg(feature = "sal-postgres")]
+pub mod pg_barrier;
+
+// #8734 — the ONE declaration of `child_stdin_report.rs` for every crate that has
+// `mod common;`. A test file there writes `use common::child_stdin_report;`; a
+// crate without `mod common;` loads it through `#[path]` (std-only leaf, same
+// idiom as `mcp_wait`); `mcp_stdio_child` reaches it as `super::child_stdin_report`.
+pub mod child_stdin_report;
+
 // #3777 — the ONE lane-database predicate every guarded postgres cell calls.
 pub mod lane_db;
 
@@ -76,6 +95,8 @@ pub mod lane_db;
 // daemon-spawning suite uses (the daemon refuses every plaintext bind).
 pub mod tls;
 pub mod tls_receiver;
+/// Shared TLS serve startup, readiness, and child ownership (#8293).
+pub mod tls_serve;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -101,7 +122,7 @@ pub const PG_TEST_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::fro
 /// The HTTP daemon (`POST /api/v1/*`) is multi-tenant and resolves the
 /// caller's identity via, in order: the request body's `agent_id`
 /// field, the `X-Agent-Id` header, or a per-request anonymous
-/// fallback `anonymous:req-<uuid8>` (see `CLAUDE.md` §"Agent Identity").
+/// fallback `anonymous:req-<uuid8>` (see `docs/reference/ARCHITECTURE_REFERENCE.md` §"Agent Identity").
 ///
 /// The #910 SAL-level visibility filter (path-traversal flavour in
 /// `PostgresStore::find_paths`, and the parallel guards on `recall`,
@@ -145,6 +166,22 @@ pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
 /// lock for its lifetime so a panicking assertion still restores prior
 /// env state on unwind.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// #4166: the environment every test that boots the real `ai-memory serve`
+/// must give the child, so the boot never waits on an embedder.
+///
+/// With a cleared environment and an empty `HOME` the semantic tier tries a
+/// model download (180 s timeout) before `/health` answers. On a loaded runner
+/// that outlasts any fixed boot deadline and the test fails although nothing
+/// is wrong (PR #8602 linux-fed, PR #8705 macos-fed). Offline the daemon
+/// serves keyword recall, which is the boot path these tests assert on.
+/// `tests/serve_spawn_boot_wait_4166.rs` scans the tree and fails for a serve
+/// spawn that neither calls this helper nor sets `AI_MEMORY_EMBED_OFFLINE`.
+#[allow(dead_code)] // Not every test binary that includes `common` boots serve.
+pub fn serve_test_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    cmd.env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .env("HF_HUB_OFFLINE", "1")
+}
 
 /// FX-C6 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test
 /// process before any in-process integration test transitively calls
@@ -396,7 +433,16 @@ pub fn sign_rule(mut rule: Rule, signing: &SigningKey) -> Rule {
 /// files with bit-identical bodies before this consolidation.
 #[must_use]
 pub fn postgres_url() -> Option<String> {
-    std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
+    // #6383: with `AI_MEMORY_TEST_PG_ISOLATE=1` this binary's own cloned
+    // database; flag off it is exactly the raw env value.
+    #[cfg(feature = "sal-postgres")]
+    {
+        pg_isolate::isolated_url()
+    }
+    #[cfg(not(feature = "sal-postgres"))]
+    {
+        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
+    }
 }
 
 /// Read the `AI_MEMORY_TEST_AGE_URL` env var, returning `None` when
@@ -404,6 +450,9 @@ pub fn postgres_url() -> Option<String> {
 /// tests. Mirrored here for symmetry with `postgres_url`.
 #[must_use]
 pub fn age_url() -> Option<String> {
+    // #6383: mint first so the AGE URL is rewritten to the same clone.
+    #[cfg(feature = "sal-postgres")]
+    let _ = pg_isolate::isolated_url();
     std::env::var("AI_MEMORY_TEST_AGE_URL").ok()
 }
 

@@ -66,8 +66,12 @@ on:
   # scripts/check-required-contexts.sh, which runs in this very workflow.
   push:
     branches: [main, develop, "release/**"]
+  # #5447: rehearsal/** is a PR BASE here (the batch landing line). It is added to
+  # pull_request.branches ONLY, never to push.branches: #2506 (both lists edited
+  # together), #2523 and #2508 (push must not overlap a PR head such as
+  # rehearsal/audit-wip, the head of the promotion PR).
   pull_request:
-    branches: [main, develop, "release/**"]
+    branches: [main, develop, "release/**", "rehearsal/**", "chain/**"]
   # Merge Queue (#3089) — this workflow carries several REQUIRED gate contexts,
   # so it MUST report on the `merge_group` ref or the queue wedges. Its jobs
   # have no docs-only/event `if:` gating (the two event-scoped gates —
@@ -97,6 +101,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run C8 precheck
         run: bash scripts/qc-codegraph-precheck.sh
 
@@ -106,6 +112,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run vendor-literal gate
         run: bash scripts/check-vendor-literals.sh
       - name: Self-test the gate (regression evidence)
@@ -126,6 +134,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run truthy-grammar gate
         # #3200 — HARD-BLOCK the narrow 2-term truthy/falsy env grammar
         # (`== "1" || eq_ignore_ascii_case("true")` and the falsy twin) that
@@ -165,6 +175,8 @@ jobs:
     # is the record of what renaming it costs.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run L3-boundary perma-ban gate
         run: bash scripts/check-l3-boundary.sh
       - name: Self-test the gate (regression evidence)
@@ -209,6 +221,8 @@ jobs:
     # shrinks). See ai-memory `no-hardcoded-literals-enforcement`.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run hardcoded-literal gate
         run: bash scripts/check-hardcoded-literals.sh
       - name: Self-test the gate (regression evidence)
@@ -219,13 +233,15 @@ jobs:
   const-name-literal-gate:
     # #3122 follow-up: the companion name-literal gate was script-only
     # and unwired. Mirror hardcoded-literals (run + --self-test). NOT
-    # required at introduction (mirror-first; see
-    # required-contexts-not-required.txt).
+    # required at introduction (ledgered in
+    # required-contexts-not-required.txt; promotion is the #3554 lockstep).
     name: Const-name-literal identifier gate (#3121)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run const-name-literal gate
         run: bash scripts/check-const-name-literals.sh
       - name: Self-test the gate (regression evidence)
@@ -246,14 +262,30 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run docs-vs-SSOT drift gate
         run: bash scripts/check-docs-vs-ssot.sh
+      - name: Reject private home paths in documentation (#8493)
+        run: python3 scripts/ci/check_docs_private_paths.py
+      - name: Vendor-neutral provider wording in documentation
+        run: python3 scripts/ci/check_no_cn_ai_vendor.py
+      - name: Self-test the vendor-neutral wording gate
+        run: python3 -m unittest scripts/ci/tests/test_check_no_cn_ai_vendor.py
       - name: Self-test the gate (regression evidence)
         # Mirrors the vendor-literal self-test discipline. The
         # --self-test mode stages a contrived stale-claim CLAUDE.md
         # in a tmpdir + invokes the gate against AI_MEMORY_DOCS_GATE_ROOT
         # = tmpdir; the gate must catch the drift.
         run: bash scripts/check-docs-vs-ssot.sh --self-test
+      - name: CLAUDE.md size ceiling (#4507)
+        run: python3 scripts/check-claude-md-size.py
+      - name: Self-test the CLAUDE.md size guard
+        run: python3 scripts/check-claude-md-size.py --self-test
+      - name: Settings deny-rule guard (#6165)
+        run: python3 -I scripts/check-settings-deny-rules.py
+      - name: Self-test the settings deny-rule guard
+        run: python3 -I scripts/check-settings-deny-rules.py --self-test
 
   doc-symbol-anchor-gate:
     # Issue #2629 / 3x7 claims register. `check-docs-vs-ssot.sh` pins
@@ -273,8 +305,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run doc symbol-anchor gate
         run: bash scripts/check-doc-symbol-anchors.sh
+      - name: Check maintained debt-register anchors (#8599)
+        run: python3 scripts/ci/check_debt_doc_anchors.py
+      - name: Test maintained debt-register anchors (#8599)
+        run: python3 -m unittest scripts.ci.tests.test_debt_doc_anchors_8599
       - name: Self-test the gate (regression evidence)
         # Plants the audit's OWN finding (the decorate_memory rename), a
         # pre-modularisation path, a past-EOF file:line anchor, a stale
@@ -304,6 +342,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run SDK-route-path gate
         run: bash scripts/check-sdk-route-paths.sh
       - name: Self-test the gate (regression evidence)
@@ -334,6 +374,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run SDK TLS-scheme gate
         run: bash scripts/check-sdk-tls-scheme.sh
       - name: Self-test the gate (regression evidence)
@@ -364,6 +406,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run MCP transport-isolation gate
         run: python3 scripts/check-mcp-transport-isolation.py
       - name: Self-test the gate (regression evidence)
@@ -397,8 +441,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run CI-job-claims gate
         run: bash scripts/check-ci-job-claims.sh
+      - name: Release feature-set guard (#4480)
+        # The release build, the assert pin, the release-shaped proof job and
+        # the INSTALL "pre-built binaries" claim all follow the one declaration
+        # in scripts/release-features.sh (sal-postgres ships).
+        run: python3 scripts/check_release_features.py
+      - name: Release feature-set guard self-test (a broken declaration must fail the build, #4480)
+        run: python3 scripts/check_release_features.py --self-test
       - name: Self-test the gate (regression evidence)
         # Plants all four historical claims. The C-31 leg is the
         # load-bearing one: the workflow EXISTS and its job EXISTS, so
@@ -432,6 +485,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run doc-surface-completeness gate
         run: bash scripts/check-doc-surface-completeness.sh
       - name: Self-test the gate (regression evidence)
@@ -464,6 +519,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run capacity-claim gate
         run: bash scripts/check-capacity-claims.sh
       - name: Self-test the gate (regression evidence)
@@ -496,6 +553,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run benchmark-claim gate
         run: bash scripts/check-benchmark-claims.sh
       - name: Self-test the gate (regression evidence)
@@ -521,6 +580,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run cloud-init ASCII gate
         run: bash scripts/check-cloud-init-ascii.sh
       - name: Self-test the gate (regression evidence)
@@ -544,6 +605,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Run declaration hash gate
         env:
@@ -575,6 +637,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run test-stdin gate
         run: bash scripts/check-test-stdin-reads.sh
       - name: Self-test the gate (regression evidence)
@@ -595,8 +659,38 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run key-dir mode gate
         run: bash scripts/check-test-keydir-mode.sh
+      - name: Key-dir mode gate self-test (#4502)
+        # The gate shipped with no self-test, so nothing proved it could still
+        # see a violation -- and its predicate was line-based, which a rustfmt
+        # wrap silently defeats (#4501 class). Seventeen cells, fixtures under
+        # .local-runs/ -- never /tmp, and never a host-specific path: the
+        # scratch directory honours TMPDIR only when it exists and otherwise
+        # lives beside the fixtures, so this step cannot depend on the author's
+        # machine (it did, and would have gone red here on every PR).
+        #
+        # NINE pin the predicate. Must be caught: a bare create of the dir
+        # passed as the key dir; the tmp.path().join("keys") form; the
+        # rustfmt-WRAPPED call; and a second bare-created key dir in a file
+        # that also uses the sandbox helper. Must stay clean: mkdir_0700;
+        # from_mode(0o700); a bare create of an unrelated dir while the key dir
+        # is the TempDir root; a file that never mentions a key dir.
+        #
+        # EIGHT pin the enumeration and the interface, in throwaway git repos
+        # the self-test builds: a broken git dir and an empty candidate set are
+        # errors rather than a clean scan; an untracked new test file is scanned
+        # as well as a tracked one; --only cannot exit 1 on a missing path (1
+        # means "violation found") and cannot name a file outside tests/**/*.rs
+        # as a violator; and a TMPDIR that does not exist -- this runner's own
+        # shape -- does not break the run.
+        #
+        # The run also asserts that at least one cell is caught whole-file and
+        # MISSED by the old line-based form, so the coverage this gate gained
+        # cannot quietly regress.
+        run: bash scripts/check-test-keydir-mode.sh --self-test
 
   migration-ladder-gate:
     # v1.0.0 guardrail-D (2x5-vote decision memory b682c76a) — fail-closed
@@ -612,6 +706,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run migration-ladder gate
         run: bash scripts/check-migration-ladder.sh
       - name: Self-test the gate (regression evidence)
@@ -635,6 +731,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run installer checksum gate
         run: bash scripts/check-install-checksum.sh
       - name: Self-test the gate (regression evidence)
@@ -666,6 +764,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # The interpreters are PROVISIONED, not assumed. The gate fails closed
       # when they are missing, so relying on whatever the runner image
       # happens to ship would make a controlled proof depend on an accident.
@@ -684,8 +784,10 @@ jobs:
       # Needed only by the gate's R-203 / before-after evidence, which
       # compiles tests/conformance_readers.rs standalone with `rustc --test`
       # (the harness is deliberately crate-dependency-free — no cargo build).
-      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
       - name: Run conformance-reader gate
         run: bash scripts/check-conformance-readers.sh
       - name: Self-test the gate (regression evidence)
@@ -720,15 +822,35 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run test-env-lock gate
-        run: bash scripts/check-test-env-lock.sh
+        run: python3 scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
       - name: Self-test the gate (regression evidence)
         # --self-test stages a $HOME-mutating fixture with no
         # test_env_lock reference (the plain-omission shape) and a
         # second fixture that hand-rolls its own local lock instead of
         # the shared one (the #1998/#2115/#2127 recurrent shape); the
         # gate must reject both and spare a compliant control fixture.
-        run: bash scripts/check-test-env-lock.sh --self-test
+        run: python3 scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
+      - name: Interrupted gate self-tests leave no probe behind (#4292)
+        # This gate's self-test, like five others, must plant probe files
+        # INSIDE the tree (the gate scans src/ and tests/). One interrupted
+        # run (a full disk, ^C, a CI cancel) used to strand them, and a
+        # stranded src/ probe then failed OTHER gates: it turned the #3838
+        # landing gate's check-cert-removal-proof.sh --self-test red on a
+        # clean change. Each self-test is interrupted with SIGINT (process
+        # group, like ^C) and SIGTERM (like timeout/CI cancel) once a probe
+        # appears; git status must be unchanged and the run must not exit 0.
+        # A file already at any declared probe path must make the self-test
+        # refuse (exit 2) and survive byte-identical.
+        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt
+      - name: The interrupt harness itself never deletes or strands (#4292 r9)
+        # The harness must hold itself to the same rule: a file someone
+        # else creates in the tree mid-run is reported, never deleted, and
+        # a harness killed by SIGTERM in its sentinel phase removes the
+        # sentinel it planted instead of stranding it at a real probe path.
+        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
 
   required-contexts-gate:
     # Issues #2494 / #2496 — required-status-check SOUNDNESS. The required set
@@ -768,6 +890,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0  # #3872 requires complete ancestry, not the merge checkout alone.
       # #3872: the original PR head must contain the pinned release base.
       # The synthetic merge checkout would always hide BEHIND geometry.
@@ -852,6 +975,9 @@ jobs:
         # own frozen-pre-fix-mirror regression leg at
         # scripts/test/fixtures/required-contexts-prefix-2494.txt.
         run: bash scripts/test/test-ci-workflow-invariants.sh
+      - name: Workflow invariants for the AGE self-heal and tier password check (#6161 #6339)
+        # Python port seed of the shell invariants above (the shell file is not edited: python-not-shell).
+        run: python3 -I scripts/test/test_ci_workflow_invariants_6161.py
       - name: Release workflow invariants (#3546)
         # release.yml is workflow_dispatch-only and publishes, so its controls
         # are proven here instead: check-release-workflow.py pins the
@@ -899,6 +1025,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run git-dependency-source gate
         run: bash scripts/check-git-dependency-sources.sh
       - name: Self-test the gate (regression evidence)
@@ -927,6 +1055,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run CREATE EXTENSION allowlist gate
         run: bash scripts/check-create-extension-allowlist.sh
       - name: Self-test the gate (regression evidence)
@@ -1033,6 +1163,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Run commit-signing posture gate
         env:
@@ -1111,11 +1242,22 @@ jobs:
     # change could merge through green CI while the cert kept being cited
     # (the #2444 "reports success while doing nothing" shape).
     #
-    # Diff range is the standard PR diff (merge-base-with-PR-base .. HEAD),
-    # NEVER a diff against the cert's pinned SHA, so unrelated later PRs
-    # do not fail forever. `fetch-depth: 0` is required (default
-    # actions/checkout@v4 is a shallow single-commit checkout of the PR
-    # merge ref, which cannot walk merge-base(base, head)).
+    # Diff range is the standard PR diff, NEVER a diff against the cert's
+    # pinned SHA, so unrelated later PRs do not fail forever. On
+    # pull_request (#6137, #6138) the gate judges the MERGE commit this job
+    # checked out (GITHUB_SHA), not the PR head in isolation and not the
+    # payload's PR_BASE_SHA (report-only; it can be stale). It computes NO
+    # merge-base: the range starts at the merge commit's first parent, which
+    # must be on the live base ref (GITHUB_BASE_REF, fetched explicitly if
+    # absent), and the second parent must be PR_HEAD_SHA, else it fails
+    # closed (push a new commit or sync the branch with the base; a re-run
+    # reuses the same GITHUB_SHA). A branch cut before the carrier's banner
+    # fix is judged on the tree that would actually merge. `fetch-depth: 0`
+    # is required (default actions/checkout@v4 is a shallow single-commit
+    # checkout of the PR merge ref, which cannot walk the history to the base
+    # branch; push and override ranges still need merge-base(base, head)).
+    # The Python runs with `-I` (isolated mode, precedent #5163) so a module in
+    # scripts/ can never shadow the standard library.
     #
     # No `needs:`, no job-level `if:`, no `paths:` filter — always runs.
     # Declared REQUIRED in required-contexts-release.txt and live-required
@@ -1128,14 +1270,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Run enterprise-federation cert-expiry gate
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
-        run: bash scripts/check-cert-expiry.sh
+        run: python3 -I scripts/check_cert_expiry.py
+      # #7988: case_7988_prefix_replay reads the PR 7393 commits the probes were verified against.
+      - name: Fetch the corpus replay objects (#7988)
+        run: python3 -I scripts/ci/tests/test_check_cert_expiry_corpus.py --print-replay-shas | xargs git fetch --no-tags --depth=1 origin
       - name: Self-test the gate (regression evidence)
         # --self-test builds a throwaway repo under .local-runs/ (never a
         # real branch, never /tmp) and asserts: a watched-path violation
@@ -1151,7 +1298,18 @@ jobs:
         # diff (a non-ancestor bind is measured, not waved), a decoy or
         # duplicated banner line fail-closes, deleting the doc alongside a
         # wire change fail-closes, and a pure banner reformat is GREEN.
-        run: bash scripts/check-cert-expiry.sh --self-test
+        # (#6137, #6138) A stale-LIVE head banner is GREEN at the
+        # pull_request merge commit when the live base records EXPIRED, a
+        # head that flips the banner is detected over first-parent..merge-
+        # commit, a stale payload base sha is ignored, a stale branch is not
+        # charged for base-side wire changes (pr5), a base that moved by an
+        # unrelated commit stays GREEN (pr4-moved), a PR wire change without
+        # a banner flip is RED (pr6), and a missing or unresolvable base ref /
+        # head / merge commit, a non-hex sha, reversed parents, a second
+        # parent that is not the PR head, an octopus merge, or a first parent
+        # not on the base fail-close with their reason. (#5970) under GitHub
+        # Actions CERT_EXPIRY_BASE/HEAD overrides are refused.
+        run: python3 -I scripts/check_cert_expiry.py --self-test
 
   foreign-text-to-caller-gate:
     # #3688 gate 7 (Conductor ruling on the reviewer-f2r secret-to-sink sweep,
@@ -1186,13 +1344,16 @@ jobs:
     #
     # No `needs:`, no job-level `if:`, no `paths:` -- always runs. Declared in
     # required-contexts-not-required.txt at introduction (rule (f) of gate 7
-    # of the lint set); REQUIRE it mirror-first when the required set is next
-    # revised (#3554 ORDER rule).
+    # of the lint set); REQUIRE it via the #3554 lockstep (live protection,
+    # --pin-from-live, then the mirror line in the same commit) when the
+    # required set is next revised.
     name: "Foreign-text-to-caller gate (#3688 gate 7)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run foreign-text-to-caller gate
         run: bash scripts/check-foreign-text-to-caller.sh
       - name: Self-test the gate (regression evidence)
@@ -1214,9 +1375,12 @@ jobs:
     # it mechanically.
     #
     # RULE. If the PR author is not OWNER / MEMBER / COLLABORATOR, or the head
-    # is a fork, this job HARD-FAILS unless an APPROVED review by the
-    # accountable operator account (`alphaonedev`) exists for the PR's CURRENT
-    # head SHA. That review is a native GitHub review the biological operator
+    # is a fork, this job HARD-FAILS unless the accountable operator account's
+    # (`alphaonedev`) latest review of the PR's CURRENT head SHA is APPROVED
+    # (#6329: a later CHANGES_REQUESTED or a dismissal fails the next run of
+    # this job; there is no pull_request_review trigger, so a check that
+    # already passed stays green until the job runs again, tracked in #6511).
+    # That review is a native GitHub review the biological operator
     # submits by hand ("Approve" on the PR); it is NOT a label, NOT a comment,
     # and NOT something an AI agent acting under the operator's token may
     # submit (docs/AI_DEVELOPER_GOVERNANCE.md §3.1 — Restricted). A new push
@@ -1224,70 +1388,64 @@ jobs:
     # re-reviews what will actually merge. Team-authored same-repo PRs pass
     # unconditionally: the single-authority merge train is untouched.
     #
+    # EVERY EVENT (#6117 / #6193 / #6227). A push or merge_group run reports
+    # this REQUIRED context on the same sha as the PR run, so it is judged
+    # too: scripts/check_external_pr_approval.py judges the event's own pull
+    # request on pull_request; on merge_group the PR named by the queue ref
+    # (whose sha must equal merge_group.base_sha, the queue commit's
+    # parent; #6325), and only when the base branch's merge_queue rule has
+    # max_entries_to_merge == 1 so no queued PR goes unjudged (#6229); on push
+    # the open PRs whose head is GITHUB_SHA (none: pass). Exit 2 is an
+    # undecidable verdict; any API error fails closed. Residual (#6213): a PR opened LATER
+    # on a sha a push run already judged still sits beside that earlier
+    # run's result.
+    #
     # Commit signing is enforced separately (live `required_signatures`
     # ruleset + `Commit-signing posture gate (#2486)`); this job does not
     # duplicate it. It uses only the default read-scoped GITHUB_TOKEN.
     #
     # Shape: no `needs:`, no job-level `if:`, no `paths:` filter — it ALWAYS
     # runs and always reports (rule (f) of scripts/check-required-contexts.sh).
-    # Declared in scripts/qc-allowlists/required-contexts-release.txt
-    # (mirror-first); the branch-protection API addition follows once this job
-    # has reported green on the base branch.
+    # Declared in scripts/qc-allowlists/required-contexts-release.txt and
+    # held equal to live protection by check-required-contexts-live.sh
+    # (#3554; it was first declared under the pre-#3554 mirror-first order).
     name: "External-PR operator-approval gate (author outside team => @alphaonedev review)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # #3591 — `Evaluate external-PR approval requirement` calls
-    # `gh api repos/$REPO/pulls/$PR_NUMBER/reviews` (read-only). Job-level
+    # `gh api repos/$REPO/pulls/<n>/reviews` and, off pull_request (#6193),
+    # `gh api repos/$REPO/pulls?state=open` and, on merge_group (#6229),
+    # `gh api repos/$REPO/rules/branches/<base>` (all read-only). Job-level
     # permissions replace the workflow default, so contents: read stays listed.
     permissions:
       contents: read
       pull-requests: read
     steps:
+      # #6117 / #6193: the evaluator runs on EVERY event. On pull_request it
+      # judges the event's PR; on merge_group it judges the PR named by
+      # merge_group.head_ref (#6227); on push it judges every OPEN PR whose
+      # head is GITHUB_SHA by the same rule (a push run reports this
+      # REQUIRED context on the same sha as the PR run, so it may never pass
+      # where the PR run fails). Any API error fails closed. The checkout only
+      # supplies the evaluator; it does not keep the token on disk.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Self-test the external-PR approval evaluator (#6193)
+        run: python3 -I scripts/check_external_pr_approval.py --self-test
       - name: Evaluate external-PR approval requirement
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_ASSOC: ${{ github.event.pull_request.author_association }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           OPERATOR_LOGIN: alphaonedev
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "event=$EVENT — not a pull_request; gate not applicable (pass)"; exit 0
-          fi
-          team=false
-          case "$PR_ASSOC" in OWNER|MEMBER|COLLABORATOR) team=true ;; esac
-          if [ "$team" = true ] && [ "$PR_HEAD_REPO" = "$REPO" ]; then
-            echo "author=$PR_AUTHOR ($PR_ASSOC), same-repo head — team PR (pass)"; exit 0
-          fi
-          echo "author=$PR_AUTHOR ($PR_ASSOC) head_repo=$PR_HEAD_REPO — EXTERNAL contribution; operator approval required"
-          # An APPROVED review by the operator account for THIS head SHA.
-          approved=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate             --jq "[.[] | select(.user.login == \"$OPERATOR_LOGIN\" and .state == \"APPROVED\" and .commit_id == \"$PR_HEAD_SHA\")] | length")
-          if [ "${approved:-0}" -ge 1 ]; then
-            echo "APPROVED review by @$OPERATOR_LOGIN found for head $PR_HEAD_SHA (pass)"; exit 0
-          fi
-          cat >&2 <<MSG
-          ::error::External-PR operator-approval gate FAILED.
-          This PR was authored by '$PR_AUTHOR' ($PR_ASSOC) from '$PR_HEAD_REPO'. Per project policy
-          (docs/AI_DEVELOPER_GOVERNANCE.md), contributions from outside the team are welcome but can
-          only merge after the accountable biological operator (@$OPERATOR_LOGIN) has reviewed the
-          exact head commit ($PR_HEAD_SHA) and submitted an APPROVED review on it. After approving,
-          re-run this job. Any new push voids the approval.
-          MSG
-          exit 1
+        run: python3 -I scripts/check_external_pr_approval.py
 
   # ---------------------------------------------------------------------------
   # #3967 — three gates that existed and ran NOWHERE. Rule (g) of
   # check-required-contexts.sh now fails a check-*.sh that no workflow
-  # references, so these jobs are the burn-down half of that finding; the two
-  # gates still unwired (`check-count-assertion-declared.sh`,
-  # `check-shared-namespace-claims.sh`) carry dated entries in
-  # scripts/qc-allowlists/gates-not-wired.txt with the reason each cannot run
-  # on a PR event today. All three jobs are declared in
+  # references, so these jobs are the burn-down half of that finding; the one
+  # gate still unwired (`check-shared-namespace-claims.sh`) carries a dated
+  # entry in scripts/qc-allowlists/gates-not-wired.txt with the reason it
+  # cannot run on a PR event today. All three jobs are declared in
   # required-contexts-not-required.txt (rule (f)) until the branch-protection
   # call + live-pin update promote them together.
   url-sink-redaction-gate:
@@ -1300,6 +1458,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run URL-sink redaction gate
         run: bash scripts/check-url-sink-redaction.sh
       - name: Self-test the gate (regression evidence)
@@ -1316,6 +1476,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Run stale contract-assertion gate over the change range
         env:
@@ -1339,6 +1500,41 @@ jobs:
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-stale-contract-assertions.sh --self-test
 
+  count-assertion-declared-gate:
+    # #5499 / #5517 / #5518 (5-agent vote 4d3ea1c5) -- a commit that moves a
+    # shared .len()/.count() count assertion must declare it (own Count: or a
+    # later Count-Declared: trailer). Enforced over the PR's merge-base..head
+    # range only: carrier-history offenders outside a PR range are not checked.
+    name: "Count-assertion declaration gate (#5499)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run count-assertion declaration gate over the change range
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
+            range="$base..$PR_HEAD_SHA"
+          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
+               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
+            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
+          else
+            range="HEAD~1..HEAD"
+          fi
+          echo "range=$range"
+          bash scripts/check-count-assertion-declared.sh --range "$range"
+      - name: Self-test the gate (regression evidence)
+        run: bash scripts/check-count-assertion-declared.sh --self-test
+
   claude-plugin-gate:
     # The `.claude-plugin/` manifest structural check; existed, ran nowhere.
     name: Claude plugin manifest gate (#3967)
@@ -1346,7 +1542,47 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Run Claude plugin manifest gate
         run: bash scripts/check-claude-plugin.sh
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-claude-plugin.sh --self-test
+
+  docs-no-argv-secrets-gate:
+    # #4577 - a tracked doc, unit, template or script must not put a database
+    # password on the --store-url argv (visible in ps and /proc/<pid>/cmdline).
+    # The store URL has non-argv channels: AI_MEMORY_STORE_URL_FILE, then
+    # AI_MEMORY_STORE_URL, then --store-url (src/store_url.rs:137). The one
+    # allowlisted verb is schema-init, which has no non-argv channel (#4600).
+    name: No-credentials-on-argv gate (#4577)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run no-credentials-on-argv gate
+        run: python3 scripts/check-docs-no-argv-secrets.py
+      - name: Self-test the gate (regression evidence)
+        # Red probes: inline, =, quoted, continuation and curator forms.
+        # Green near-misses: file form, no password, redaction tokens,
+        # shell expansion, the schema-init allowlist.
+        run: python3 scripts/check-docs-no-argv-secrets.py --self-test
+
+  sqlite-write-txn-immediate-gate:
+    # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
+    # fails with SQLITE_BUSY_SNAPSHOT (517), which busy_timeout never retries.
+    # Every SQLite write transaction in src/ must open via WriteTxn::begin
+    # (BEGIN IMMEDIATE). Fails closed on an unknown or unparseable open.
+    name: SQLite write-transaction IMMEDIATE gate (#5084)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run SQLite write-transaction IMMEDIATE gate
+        run: python3 scripts/check-sqlite-write-txn-immediate.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 scripts/check-sqlite-write-txn-immediate.py --self-test
