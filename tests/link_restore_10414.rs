@@ -46,6 +46,7 @@ const NAMESPACE: &str = "link-restore-10414";
 const CREATED_AT: &str = "2026-11-01T00:00:00+00:00";
 const VALID_FROM: &str = "2026-11-02T00:00:00+00:00";
 const VALID_UNTIL: &str = "2026-12-31T00:00:00+00:00";
+const ALT_VALID_UNTIL: &str = "2027-06-30T00:00:00+00:00";
 const ARCHIVED_AT: &str = "2026-11-03T00:00:00+00:00";
 const UNSIGNED: &str = "unsigned";
 const SELF_SIGNED: &str = "self_signed";
@@ -191,6 +192,10 @@ fn signer(agent_id: &str, case: KeyCase) -> AgentKeypair {
 }
 
 fn signed_bytes(kp: &AgentKeypair, src: &str, dst: &str) -> Vec<u8> {
+    signed_bytes_until(kp, src, dst, VALID_UNTIL)
+}
+
+fn signed_bytes_until(kp: &AgentKeypair, src: &str, dst: &str, valid_until: &str) -> Vec<u8> {
     sign::sign(
         kp,
         &SignableLink {
@@ -200,7 +205,7 @@ fn signed_bytes(kp: &AgentKeypair, src: &str, dst: &str) -> Vec<u8> {
             observed_by: Some(kp.agent_id.as_str()),
             created_at: Some(CREATED_AT),
             valid_from: Some(VALID_FROM),
-            valid_until: Some(VALID_UNTIL),
+            valid_until: Some(valid_until),
         },
     )
     .expect("sign link")
@@ -612,6 +617,183 @@ fn a_link_without_created_at_is_refused_with_its_reason_10414() {
     );
 }
 
+/// #10425 (kills M4 + M12 on SQLite): `restore_links_on_conn` must NOT return a
+/// `ConflictKept` link in `landed` (`LinkReceipt::settle` returns `false`), and
+/// `LinkAdmission::accounted()` / `LinkReceipt::accounted()` must include
+/// `relabeled` so every exported link is accounted for exactly once.
+#[test]
+fn conflict_kept_is_not_landed_and_relabeled_is_accounted_sqlite_10425() {
+    use ai_memory::portability::link_restore::{
+        LINK_CONFLICT_PHRASE, LINK_RELABELED_PHRASE, restore_links_on_conn,
+    };
+
+    let _dag = dag_off();
+    let conn = fresh_db("m4-m12-sqlite");
+    let ids: Vec<String> = (0..7).map(|i| uuid(0x1042_5001, i)).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    seed_endpoints(&conn, &refs);
+
+    let own = signer("ai:m4-m12-own-10425", KeyCase::Own);
+    let peer = signer("ai:m4-m12-peer-10425", KeyCase::Peer);
+
+    // Seed an existing row on (ids[0], ids[1]) that a differing link will hit.
+    let seed = live_link(refs[0], refs[1], &own.agent_id, None, Some(UNSIGNED));
+    let (seed_receipt, seed_landed) =
+        restore_links_on_conn(&conn, vec![seed], CALLER, |_| "refused");
+    assert_eq!(
+        (seed_receipt.applied(), seed_landed.len()),
+        (1, 1),
+        "seed row lands cleanly"
+    );
+    let before_conflict = stored_row(&conn, refs[0], refs[1]).expect("seed row stored");
+
+    let mut conflict_link = live_link(
+        refs[0],
+        refs[1],
+        &peer.agent_id,
+        Some(signed_bytes_until(&peer, refs[0], refs[1], ALT_VALID_UNTIL)),
+        Some(PEER_ATTESTED),
+    );
+    conflict_link.valid_until = Some(ALT_VALID_UNTIL.into());
+
+    let relabeled_to_self = live_link(
+        refs[1],
+        refs[2],
+        &own.agent_id,
+        Some(signed_bytes(&own, refs[1], refs[2])),
+        Some(PEER_ATTESTED),
+    );
+    let relabeled_to_peer = live_link(
+        refs[2],
+        refs[3],
+        &peer.agent_id,
+        Some(signed_bytes(&peer, refs[2], refs[3])),
+        Some(SELF_SIGNED),
+    );
+    let clean = live_link(
+        refs[3],
+        refs[4],
+        &own.agent_id,
+        Some(signed_bytes(&own, refs[3], refs[4])),
+        Some(SELF_SIGNED),
+    );
+    let forged_link = live_link(
+        refs[4],
+        refs[5],
+        &peer.agent_id,
+        Some(forged(signed_bytes(&peer, refs[4], refs[5]))),
+        Some(PEER_ATTESTED),
+    );
+    let mut undated = live_link(refs[5], refs[6], &own.agent_id, None, None);
+    undated.created_at = String::new();
+
+    let batch = vec![
+        conflict_link,
+        relabeled_to_self,
+        relabeled_to_peer,
+        clean,
+        forged_link,
+        undated,
+    ];
+    let exported = batch.len();
+    let (receipt, landed) = restore_links_on_conn(&conn, batch, CALLER, |_| "refused");
+
+    // M4: ConflictKept must NOT appear in `landed` (settle returns false).
+    let landed_pairs: Vec<(&str, &str)> = landed
+        .iter()
+        .map(|l| (l.source_id.as_str(), l.target_id.as_str()))
+        .collect();
+    assert_eq!(
+        landed_pairs,
+        vec![(refs[1], refs[2]), (refs[2], refs[3]), (refs[3], refs[4])],
+        "only written/identical links land; ConflictKept, ForgedSkipped, and Refused must not"
+    );
+    assert_eq!(
+        stored_row(&conn, refs[0], refs[1]),
+        Some(before_conflict),
+        "conflicting re-import leaves stored SQLite row byte-identical"
+    );
+    // DB read-back for V-5 (relabeled stored levels) and N-3 (forged/refused absence).
+    assert_eq!(
+        stored_row(&conn, refs[1], refs[2]).and_then(|r| r.attest_level),
+        Some(SELF_SIGNED.to_string()),
+        "V-5 SQLite DB read-back: own-key peer_attested claim persisted as self_signed"
+    );
+    assert_eq!(
+        stored_row(&conn, refs[2], refs[3]).and_then(|r| r.attest_level),
+        Some(PEER_ATTESTED.to_string()),
+        "V-5 SQLite DB read-back: peer-key self_signed claim persisted as peer_attested"
+    );
+    assert_eq!(
+        stored_row(&conn, refs[3], refs[4]).and_then(|r| r.attest_level),
+        Some(SELF_SIGNED.to_string()),
+        "clean own-key link persisted as self_signed"
+    );
+    assert!(
+        stored_row(&conn, refs[4], refs[5]).is_none(),
+        "N-3 SQLite DB read-back: forged link must not be stored"
+    );
+    assert!(
+        stored_row(&conn, refs[5], refs[6]).is_none(),
+        "N-1 SQLite DB read-back: refused undated link must not be stored"
+    );
+
+    // M12: LinkAdmission::accounted() and LinkReceipt::accounted() include relabeled.
+    assert_eq!(
+        (
+            receipt.admission.applied,
+            receipt.admission.lowered,
+            receipt.admission.relabeled,
+            receipt.admission.forged_skipped,
+            receipt.admission.conflict_kept,
+            receipt.refused,
+        ),
+        (1, 0, 2, 1, 1, 1),
+        "exact bucket counts with relabeled == 2: {:?}",
+        receipt.warnings
+    );
+    assert_eq!(
+        receipt.admission.accounted(),
+        5,
+        "LinkAdmission::accounted() must include relabeled (1 applied + 2 relabeled + 1 forged + 1 conflict_kept)"
+    );
+    assert_eq!(
+        receipt.accounted(),
+        exported,
+        "LinkReceipt::accounted() must equal exported count when relabeled > 0"
+    );
+
+    let mut json = serde_json::json!({});
+    receipt.insert_into(&mut json);
+    let json_sum = key(&json, "links_applied")
+        + key(&json, LOWERED)
+        + key(&json, RELABELED)
+        + key(&json, FORGED)
+        + key(&json, CONFLICT_KEPT)
+        + key(&json, "links_refused");
+    assert_eq!(
+        json_sum,
+        u64::try_from(exported).expect("small"),
+        "JSON receipt keys sum to exported count: {json}"
+    );
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains(LINK_CONFLICT_PHRASE)),
+        "conflict warning present: {:?}",
+        receipt.warnings
+    );
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|w| w.contains(LINK_RELABELED_PHRASE)),
+        "relabel warning present: {:?}",
+        receipt.warnings
+    );
+}
+
 // ── F3 (#10420): migrate copies links through the ONE rule ───────────────
 
 /// `ai_memory::migrate` and `ai_memory::store` exist under the `sal` feature
@@ -934,5 +1116,452 @@ mod migrate_cells {
         );
         let conn = ai_memory::db::open(&back_path).expect("open return db");
         assert_f3_levels(&conn, &corpus, "PostgreSQL to SQLite");
+    }
+
+    /// #10425 (kills M4 + M12 on SAL SQLite): `restore_links_via_store` excludes
+    /// `ConflictKept` from `landed` and accounts for `relabeled` links.
+    #[tokio::test]
+    async fn restore_links_via_store_excludes_conflict_and_accounts_relabeled_sqlite_10425() {
+        use ai_memory::portability::link_restore::restore_links_via_store;
+        use ai_memory::store::CallerContext;
+        use ai_memory::store::sqlite::SqliteStore;
+
+        let path = fresh_path("m4-m12-sal-sqlite");
+        let ids: Vec<String> = (0..4).map(|i| uuid(0x1042_5002, i)).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        {
+            let conn = ai_memory::db::open(&path).expect("open db");
+            seed_endpoints(&conn, &refs);
+        }
+        let own = signer("ai:m4-m12-sal-own-10425", KeyCase::Own);
+        let peer = signer("ai:m4-m12-sal-peer-10425", KeyCase::Peer);
+        let store = SqliteStore::open(&path).expect("open SqliteStore");
+        let ctx = CallerContext::for_agent(CALLER);
+
+        let seed = live_link(refs[0], refs[1], &own.agent_id, None, Some(UNSIGNED));
+        let (r0, l0) = restore_links_via_store(&store, &ctx, vec![seed], |_| "refused").await;
+        assert_eq!((r0.applied(), l0.len()), (1, 1));
+        let before_conflict = {
+            let conn = ai_memory::db::open(&path).expect("reopen db before conflict");
+            stored_row(&conn, refs[0], refs[1]).expect("seed row persisted")
+        };
+
+        let mut differing = live_link(refs[0], refs[1], &own.agent_id, None, Some(UNSIGNED));
+        differing.valid_until = Some(ALT_VALID_UNTIL.into());
+        let relabeled = live_link(
+            refs[1],
+            refs[2],
+            &peer.agent_id,
+            Some(signed_bytes(&peer, refs[1], refs[2])),
+            Some(SELF_SIGNED),
+        );
+        let clean = live_link(
+            refs[2],
+            refs[3],
+            &own.agent_id,
+            Some(signed_bytes(&own, refs[2], refs[3])),
+            Some(SELF_SIGNED),
+        );
+
+        let (receipt, landed) = restore_links_via_store(
+            &store,
+            &ctx,
+            vec![differing, relabeled, clean],
+            |_| "refused",
+        )
+        .await;
+        let landed_pairs: Vec<(&str, &str)> = landed
+            .iter()
+            .map(|l| (l.source_id.as_str(), l.target_id.as_str()))
+            .collect();
+        assert_eq!(
+            landed_pairs,
+            vec![(refs[1], refs[2]), (refs[2], refs[3])],
+            "ConflictKept must not land through restore_links_via_store"
+        );
+        assert_eq!(
+            (
+                receipt.admission.applied,
+                receipt.admission.relabeled,
+                receipt.admission.conflict_kept,
+                receipt.admission.accounted(),
+                receipt.accounted(),
+            ),
+            (1, 1, 1, 3, 3),
+            "SAL receipt accounts for relabeled and conflict_kept: {:?}",
+            receipt.warnings
+        );
+        drop(store);
+        let conn = ai_memory::db::open(&path).expect("reopen db after restore");
+        assert_eq!(
+            stored_row(&conn, refs[0], refs[1]),
+            Some(before_conflict),
+            "SAL SQLite DB read-back: conflicting row kept byte-identical"
+        );
+        assert_eq!(
+            stored_row(&conn, refs[1], refs[2]).and_then(|r| r.attest_level),
+            Some(PEER_ATTESTED.to_string()),
+            "V-5 SAL SQLite DB read-back: relabeled row persisted as peer_attested"
+        );
+        assert_eq!(
+            stored_row(&conn, refs[2], refs[3]).and_then(|r| r.attest_level),
+            Some(SELF_SIGNED.to_string()),
+            "SAL SQLite DB read-back: clean row persisted as self_signed"
+        );
+    }
+
+    /// #10425 (kills M15): `SqliteStore::link` (ordinary write) stays on
+    /// `create_link_signed_with_window` and NEVER enters restore mode:
+    /// (a) an undated link gets a fresh `created_at` and lands `unsigned`
+    ///     (restore mode would refuse it with `LINK_NO_CREATED_AT`), and
+    /// (b) a link carrying a valid signature + `self_signed` claim lands
+    ///     `unsigned` with no signature or `observed_by` adopted.
+    #[tokio::test]
+    async fn sqlite_store_ordinary_link_stays_off_restore_mode_10425() {
+        use ai_memory::store::sqlite::SqliteStore;
+        use ai_memory::store::{CallerContext, MemoryStore as _};
+
+        let path = fresh_path("m15-ordinary-link");
+        let ids: Vec<String> = (0..4).map(|i| uuid(0x1042_5003, i)).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        {
+            let conn = ai_memory::db::open(&path).expect("open db");
+            seed_endpoints(&conn, &refs);
+        }
+        let own = signer("ai:m15-own-10425", KeyCase::Own);
+        let store = SqliteStore::open(&path).expect("open SqliteStore");
+        let ctx = CallerContext::for_agent(CALLER);
+
+        // Case A: undated ordinary link must be accepted and stamped with non-empty created_at.
+        let mut undated = live_link(refs[0], refs[1], &own.agent_id, None, None);
+        undated.created_at = String::new();
+        store
+            .link(&ctx, &undated)
+            .await
+            .expect("ordinary SqliteStore::link accepts undated link");
+
+        // Case B: ordinary link carrying a valid signature + self_signed claim must NOT enter restore mode.
+        let carried = live_link(
+            refs[2],
+            refs[3],
+            &own.agent_id,
+            Some(signed_bytes(&own, refs[2], refs[3])),
+            Some(SELF_SIGNED),
+        );
+        store
+            .link(&ctx, &carried)
+            .await
+            .expect("ordinary SqliteStore::link writes unsigned row");
+
+        drop(store);
+        let conn = ai_memory::db::open(&path).expect("reopen db");
+
+        let row_a = stored_row(&conn, refs[0], refs[1])
+            .expect("ordinary undated link must be stored (restore mode would refuse it)");
+        assert!(
+            !row_a.created_at.is_empty(),
+            "ordinary write stamps a non-empty created_at"
+        );
+        assert_eq!(row_a.attest_level.as_deref(), Some(UNSIGNED));
+
+        let row_b = stored_row(&conn, refs[2], refs[3]).expect("ordinary link stored");
+        assert_eq!(
+            row_b.attest_level.as_deref(),
+            Some(UNSIGNED),
+            "ordinary SqliteStore::link must not adopt restore-mode attest_level"
+        );
+        assert_eq!(
+            row_b.signature, None,
+            "ordinary SqliteStore::link must not adopt caller-supplied signature bytes"
+        );
+        assert_eq!(
+            row_b.observed_by, None,
+            "ordinary SqliteStore::link must not adopt caller-supplied observed_by"
+        );
+    }
+
+    /// #10425 (kills M7, M4, M12 on PostgreSQL + PG sibling check for M15):
+    /// (a) Re-importing a differing link over an existing PostgreSQL `memory_links`
+    ///     row keeps EVERY stored column byte-identical (`ON CONFLICT DO NOTHING`,
+    ///     never `DO UPDATE`), counts `links_conflict_kept == 1`, and excludes the
+    ///     conflict from `landed` (`settle` returns `false`).
+    /// (b) A PostgreSQL batch with `relabeled > 0` satisfies
+    ///     `admission.accounted() == exported - refused` and
+    ///     `receipt.accounted() == exported`.
+    /// (c) Ordinary `PostgresStore::link` stays off restore mode (parity with SQLite).
+    #[cfg(feature = "sal-postgres")]
+    #[tokio::test]
+    async fn pg_conflict_kept_is_never_updated_and_relabeled_is_accounted_10425() {
+        use crate::common::postgres_env::PostgresTestEnv;
+        use ai_memory::portability::link_restore::{
+            LINK_CONFLICT_PHRASE, LINK_RELABELED_PHRASE, restore_links_via_store,
+        };
+        use ai_memory::store::postgres::PostgresStore;
+        use ai_memory::store::{CallerContext, MemoryStore as _};
+
+        let Some(env) = PostgresTestEnv::new("link_restore_10425_pg").await else {
+            panic!("AI_MEMORY_TEST_POSTGRES_URL is required for the sal-postgres #10425 cell");
+        };
+        let pg = PostgresStore::connect(env.url()).await.expect("connect pg");
+        let ctx = CallerContext::for_agent(CALLER);
+
+        let ids: Vec<String> = (0..9).map(|i| uuid(0x1042_5004, i)).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        for id in &refs {
+            pg.store(&ctx, &memory(id))
+                .await
+                .expect("seed endpoint on pg");
+        }
+
+        let own = signer("ai:pg-10425-own", KeyCase::Own);
+        let peer = signer("ai:pg-10425-peer", KeyCase::Peer);
+
+        let find_pg_row = |links: &[MemoryLink], src: &str, dst: &str| -> Option<StoredRow> {
+            links
+                .iter()
+                .find(|l| {
+                    l.source_id == src
+                        && l.target_id == dst
+                        && l.relation == MemoryLinkRelation::RelatedTo
+                })
+                .map(|l| StoredRow {
+                    created_at: l.created_at.clone(),
+                    attest_level: l.attest_level.clone(),
+                    signature: l.signature.clone(),
+                    observed_by: l.observed_by.clone(),
+                    valid_from: l.valid_from.clone(),
+                    valid_until: l.valid_until.clone(),
+                    source_cid: l.source_cid.clone(),
+                    target_cid: l.target_cid.clone(),
+                })
+        };
+
+        // 1. Seed signed row on (ids[0], ids[1]) in PostgreSQL.
+        let initial = live_link(
+            refs[0],
+            refs[1],
+            &own.agent_id,
+            Some(signed_bytes(&own, refs[0], refs[1])),
+            Some(SELF_SIGNED),
+        );
+        let (r_init, l_init) =
+            restore_links_via_store(&pg, &ctx, vec![initial.clone()], |_| "refused").await;
+        assert_eq!(
+            (r_init.applied(), l_init.len()),
+            (1, 1),
+            "initial PG restore lands"
+        );
+        let all_before = pg
+            .list_links(Some(NAMESPACE))
+            .await
+            .expect("list PG links before conflict");
+        let before = find_pg_row(&all_before, refs[0], refs[1]).expect("PG row exists");
+        assert_eq!(before.attest_level.as_deref(), Some(SELF_SIGNED));
+
+        // 2. Identical re-import is applied (AlreadyPresent), not a conflict.
+        let (r_ident, l_ident) =
+            restore_links_via_store(&pg, &ctx, vec![initial], |_| "refused").await;
+        assert_eq!(
+            (
+                r_ident.applied(),
+                r_ident.admission.conflict_kept,
+                l_ident.len()
+            ),
+            (1, 0, 1),
+            "identical PG re-import applies cleanly"
+        );
+
+        // 3. Differing re-import on the SAME natural key (kills M7 + M4 on PG).
+        let mut differing = live_link(
+            refs[0],
+            refs[1],
+            &peer.agent_id,
+            Some(signed_bytes_until(&peer, refs[0], refs[1], ALT_VALID_UNTIL)),
+            Some(PEER_ATTESTED),
+        );
+        differing.valid_until = Some(ALT_VALID_UNTIL.into());
+        let (r_conf, l_conf) =
+            restore_links_via_store(&pg, &ctx, vec![differing.clone()], |_| "refused").await;
+        assert!(
+            l_conf.is_empty(),
+            "M4 on PG: ConflictKept must NOT appear in landed: {l_conf:?}"
+        );
+        assert_eq!(
+            (
+                r_conf.applied(),
+                r_conf.admission.conflict_kept,
+                r_conf.accounted()
+            ),
+            (0, 1, 1),
+            "M7 on PG: differing re-import counts links_conflict_kept == 1: {:?}",
+            r_conf.warnings
+        );
+        assert!(
+            r_conf
+                .warnings
+                .iter()
+                .any(|w| w.contains(LINK_CONFLICT_PHRASE)),
+            "PG conflict warning present: {:?}",
+            r_conf.warnings
+        );
+        let all_after = pg
+            .list_links(Some(NAMESPACE))
+            .await
+            .expect("list PG links after conflict");
+        let after = find_pg_row(&all_after, refs[0], refs[1]).expect("PG row still exists");
+        assert_eq!(
+            after, before,
+            "M7 on PG: every stored column must remain byte-identical after conflicting re-import"
+        );
+
+        // 4. Mixed PG batch with relabeled > 0 (kills M12 on PG).
+        let relabeled_to_peer = live_link(
+            refs[1],
+            refs[2],
+            &peer.agent_id,
+            Some(signed_bytes(&peer, refs[1], refs[2])),
+            Some(SELF_SIGNED),
+        );
+        let relabeled_to_self = live_link(
+            refs[2],
+            refs[3],
+            &own.agent_id,
+            Some(signed_bytes(&own, refs[2], refs[3])),
+            Some(PEER_ATTESTED),
+        );
+        let forged_link = live_link(
+            refs[3],
+            refs[4],
+            &peer.agent_id,
+            Some(forged(signed_bytes(&peer, refs[3], refs[4]))),
+            Some(PEER_ATTESTED),
+        );
+        let mixed = vec![differing, relabeled_to_peer, relabeled_to_self, forged_link];
+        let exported = mixed.len();
+        let (r_mix, l_mix) = restore_links_via_store(&pg, &ctx, mixed, |_| "refused").await;
+        let landed_mix_pairs: Vec<(&str, &str)> = l_mix
+            .iter()
+            .map(|l| (l.source_id.as_str(), l.target_id.as_str()))
+            .collect();
+        assert_eq!(
+            landed_mix_pairs,
+            vec![(refs[1], refs[2]), (refs[2], refs[3])],
+            "only the two relabeled links land; conflict and forged do not"
+        );
+        assert_eq!(
+            (
+                r_mix.admission.applied,
+                r_mix.admission.relabeled,
+                r_mix.admission.forged_skipped,
+                r_mix.admission.conflict_kept,
+                r_mix.refused,
+            ),
+            (0, 2, 1, 1, 0),
+            "exact PG receipt buckets with relabeled == 2: {:?}",
+            r_mix.warnings
+        );
+        assert_eq!(
+            r_mix.admission.accounted(),
+            exported,
+            "M12 on PG: LinkAdmission::accounted() must include relabeled"
+        );
+        assert_eq!(
+            r_mix.accounted(),
+            exported,
+            "M12 on PG: LinkReceipt::accounted() must equal exported count"
+        );
+        assert!(
+            r_mix
+                .warnings
+                .iter()
+                .any(|w| w.contains(LINK_RELABELED_PHRASE)),
+            "PG relabel warning present: {:?}",
+            r_mix.warnings
+        );
+        let mut json = serde_json::json!({});
+        r_mix.insert_into(&mut json);
+        let json_sum = key(&json, "links_applied")
+            + key(&json, LOWERED)
+            + key(&json, RELABELED)
+            + key(&json, FORGED)
+            + key(&json, CONFLICT_KEPT)
+            + key(&json, "links_refused");
+        assert_eq!(
+            json_sum,
+            u64::try_from(exported).expect("small"),
+            "PG JSON receipt keys sum to exported count: {json}"
+        );
+        // PG DB read-back for V-5 (relabeled persisted levels), N-3 (forged absence), and V-1 (conflict preserved).
+        let all_after_mix = pg
+            .list_links(Some(NAMESPACE))
+            .await
+            .expect("list PG links after mixed batch");
+        assert_eq!(
+            find_pg_row(&all_after_mix, refs[0], refs[1]),
+            Some(before),
+            "PG DB read-back: conflicting row remains byte-identical after second conflict"
+        );
+        assert_eq!(
+            find_pg_row(&all_after_mix, refs[1], refs[2]).and_then(|r| r.attest_level),
+            Some(PEER_ATTESTED.to_string()),
+            "V-5 PG DB read-back: peer-key self_signed claim persisted as peer_attested"
+        );
+        assert_eq!(
+            find_pg_row(&all_after_mix, refs[2], refs[3]).and_then(|r| r.attest_level),
+            Some(SELF_SIGNED.to_string()),
+            "V-5 PG DB read-back: own-key peer_attested claim persisted as self_signed"
+        );
+        assert!(
+            find_pg_row(&all_after_mix, refs[3], refs[4]).is_none(),
+            "N-3 PG DB read-back: forged link must not be stored in PostgreSQL"
+        );
+
+        // 5. Ordinary PostgresStore::link parity check (stays off restore mode: Case A undated + Case B carried signature).
+        let mut undated = live_link(refs[5], refs[6], &own.agent_id, None, None);
+        undated.created_at = String::new();
+        pg.link(&ctx, &undated)
+            .await
+            .expect("ordinary PostgresStore::link accepts undated link");
+
+        let carried = live_link(
+            refs[7],
+            refs[8],
+            &own.agent_id,
+            Some(signed_bytes(&own, refs[7], refs[8])),
+            Some(SELF_SIGNED),
+        );
+        pg.link(&ctx, &carried)
+            .await
+            .expect("ordinary PostgresStore::link writes unsigned row for carried signature");
+
+        let after_ord = pg
+            .list_links(Some(NAMESPACE))
+            .await
+            .expect("list PG links after ordinary writes");
+        let ord_a =
+            find_pg_row(&after_ord, refs[5], refs[6]).expect("ordinary PG undated link stored");
+        assert_ne!(
+            ord_a.created_at, "",
+            "ordinary PG write stamps a non-empty created_at"
+        );
+        assert_eq!(ord_a.attest_level.as_deref(), Some(UNSIGNED));
+        assert_eq!(ord_a.signature, None);
+        assert_eq!(ord_a.observed_by, None);
+
+        let ord_b =
+            find_pg_row(&after_ord, refs[7], refs[8]).expect("ordinary PG carried link stored");
+        assert_eq!(
+            ord_b.attest_level.as_deref(),
+            Some(UNSIGNED),
+            "ordinary PostgresStore::link must not adopt restore-mode attest_level"
+        );
+        assert_eq!(
+            ord_b.signature, None,
+            "ordinary PostgresStore::link must not adopt caller-supplied signature bytes"
+        );
+        assert_eq!(
+            ord_b.observed_by, None,
+            "ordinary PostgresStore::link must not adopt caller-supplied observed_by"
+        );
     }
 }
