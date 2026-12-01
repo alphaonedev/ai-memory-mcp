@@ -18,14 +18,23 @@ that the named watchdog, not a nameless job-level cancel, is what fires (#6411).
 | Tier / leg | Watchdog (`WATCHDOG_SECS`) | Job `timeout-minutes` | Measured uncontended | Measured contended |
 |---|---|---|---|---|
 | `ubuntu-latest,sqlite` | 2100 s (35 min) | 95 | see #3538 | see #3538 |
-| `macos-fed,sqlite` | 2400 s (40 min) | 80 | about 27 min (#3461) | n/a |
+| `macos-fed,sqlite` | 2400 s (40 min) | 87 (#9852) | about 27 min (#3461) | n/a |
 | `linux-fed,enterprise-fed` | 7800 s (130 min) per shard | 300 (#7914) | longest shard estimate 3,913 s (serial) | not yet measured (first green sharded run) |
 | `macos-fed,enterprise-fed` | 7800 s (130 min) per shard | 160 | n/a | n/a |
 
 Ratio rule: job `timeout-minutes` >= watchdog minutes + 15. On the sharded
 `enterprise-fed` legs the stricter rule applies: job `timeout-minutes` >=
 watchdog minutes + 28 (pre-watchdog compile and database setup) + 2 (teardown)
-= 160 (the linux-fed leg is 300 since #7914: it waits for a host-local semaphore slot, scripts/ci/host_semaphore.py, 2 slots, wait up to 600 s since #9231 (was 3600 s), counted against the cap; no slot ends as the named outcome `infra-no-slot` with exit code 82 (83 `infra-unknown-runner`, also for a `--name` that is not a plain gate name or not a gate of scripts/ci/host_slots.json, a repeated `--name`, a gate without a `serving_runners` list of strings, and a slot configuration that cannot be read or gives one key twice in an object, refused before any slot (#9846, #9851), 84 a command that exited with a reserved code, 85 `infra-wait-refused`: a wait above the 900 s ceiling of scripts/ci/host_slot_limits.py from any source, a repeated flag, or an empty, non-integer, 0 or negative wait, refused before any slot or command), the job and the gate stay red; identity: cap 18000 s >= load-gate wait 1200 + semaphore wait 600 + cold compile 4100 + safety 300 + serial shard 7800 (= 14000 s); the workflow call is a canonical form that scripts/ci/host_slots_check.py checks by allowlist (#9851): the token `host_semaphore` (searched with every character outside the canonical set deleted, so a name split by a quote or a backslash still counts) may appear, apart from the listed `HOST_SEMAPHORE_SLOTS`, `HOST_SEMAPHORE_MAX_WAIT_SECS` and `HOST_SEMAPHORE_HELD` names, only on a content line of a `run: |` literal block of a .yml or .yaml file; that line holds only letters, digits, space and `_ . / = : , -` (any other character, named by its code point, is a finding, so no quote, expansion, glob, comment, operator, escape or non-ASCII character reaches the grammar); its words, split on spaces, are `[exec] python3 [no-argument flags] scripts/ci/host_semaphore.py`, then only `--name`, `--max-wait-secs`, `--slots`, `--label` and `--poll-secs`, each with one word as its value (a next word that starts with `-` is never a value), then ` -- ` and a command; the checker judges what the runner executes (#9847): the parsed YAML `run` values (escapes such as `\x5f`, `\u005f` and `\U0000005f` decoded, block scalars folded, every backslash-newline continuation joined) must hold the same call lines, a joined line that holds the token is a finding, a decoded key or value that holds the token where no raw line does is a finding, and a file the YAML subset parser cannot read is a finding; every spelling of the wrapper path that the runner or the shell resolves first is a finding (#9879): a job is gated when a run value names a wrapper fragment (`ci/host`, `host_sem`, `semaphore.py`) or an env mapping sets `HOST_SEMAPHORE_SLOTS`; B1 a run line that names `ci/host` holds, with quotes removed, only the canonical characters, B2 no run line of a gated job holds a `${{` expression (the check job passes matrix values through env), B3 no line names `host_sem` or `semaphore.py` together with `${{`, a glob character or a dollar-quote. Known limits: a line with no literal wrapper fragment (a path taken wholly from a variable) is not text a scan reads; #9882 closes it at run time in the wrapper. Earlier steps of the gated job that write `$GITHUB_ENV` or `$GITHUB_PATH` set environment keys no `env` mapping shows; #9885 closes that at run time. A composite action's run text is checked by B1 and B3 only; B2 applies to workflow jobs (#9893)). All four rows meet both.
+= 160 (the linux-fed leg is 300 since #7914: it waits for a host-local semaphore slot, scripts/ci/host_semaphore.py, 2 slots, wait up to 600 s since #9231 (was 3600 s), counted against the cap; no slot ends as the named outcome `infra-no-slot` with exit code 82 (83 `infra-unknown-runner`, also for a `--name` that is not a plain gate name or not a gate of scripts/ci/host_slots.json, a repeated `--name`, a gate without a `serving_runners` list of strings, and a slot configuration that cannot be read or gives one key twice in an object, refused before any slot (#9846, #9851), 84 a command that exited with a reserved code, 85 `infra-wait-refused`: a wait above the 900 s ceiling of scripts/ci/host_slot_limits.py from any source, a repeated flag, or an empty, non-integer, 0 or negative wait, refused before any slot or command), the job and the gate stay red; identity: step deadline 17280 s (cap 18000 - post-step margin 720) >= load-gate wait 1200 + semaphore wait 600 + cold compile 4100 + safety 300 + serial shard 7800 (= 14000 s); the workflow call is a canonical form that scripts/ci/host_slots_check.py checks by allowlist (#9851): the token `host_semaphore` (searched with every character outside the canonical set deleted, so a name split by a quote or a backslash still counts) may appear, apart from the listed `HOST_SEMAPHORE_SLOTS`, `HOST_SEMAPHORE_MAX_WAIT_SECS` and `HOST_SEMAPHORE_HELD` names, only on a content line of a `run: |` literal block of a .yml or .yaml file; that line holds only letters, digits, space and `_ . / = : , -` (any other character, named by its code point, is a finding, so no quote, expansion, glob, comment, operator, escape or non-ASCII character reaches the grammar); its words, split on spaces, are `[exec] python3 [no-argument flags] scripts/ci/host_semaphore.py`, then only `--name`, `--max-wait-secs`, `--slots`, `--label` and `--poll-secs`, each with one word as its value (a next word that starts with `-` is never a value), then ` -- ` and a command; the checker judges what the runner executes (#9847): the parsed YAML `run` values (escapes such as `\x5f`, `\u005f` and `\U0000005f` decoded, block scalars folded, every backslash-newline continuation joined) must hold the same call lines, a joined line that holds the token is a finding, a decoded key or value that holds the token where no raw line does is a finding, and a file the YAML subset parser cannot read is a finding; every spelling of the wrapper path that the runner or the shell resolves first is a finding (#9879): a job is gated when a run value names a wrapper fragment (`ci/host`, `host_sem`, `semaphore.py`) or an env mapping sets `HOST_SEMAPHORE_SLOTS`; B1 a run line that names `ci/host` holds, with quotes removed, only the canonical characters, B2 no run line of a gated job holds a `${{` expression (the check job passes matrix values through env), B3 no line names `host_sem` or `semaphore.py` together with `${{`, a glob character or a dollar-quote. Known limits: a line with no literal wrapper fragment (a path taken wholly from a variable) is not text a scan reads; #9882 closes it at run time in the wrapper. Earlier steps of the gated job that write `$GITHUB_ENV` or `$GITHUB_PATH` set environment keys no `env` mapping shows; #9885 closes that at run time. A composite action's run text is checked by B1 and B3 only; B2 applies to workflow jobs (#9893)). All four rows meet both.
+
+Test step deadline (#9852): the step `Test step bound (#9852)` runs `suite_budget.py step-bound` directly before
+`Run tests (impact-aware)` and gives it `timeout-minutes` equal to the whole minutes left to the test step deadline,
+the leg `timeout` minus `POST_STEP_MARGIN_MIN` (12) counted from `JOB_T0`, so the upload and cleanup steps after it
+keep that margin however late the step starts. `suite_budget.test_step_deadline_secs` is the one source: the bound,
+`TEST_STEP_DEADLINE_MIN` (read by `job_left`, the serial shard budget and its notice), the whole-suite plan and the
+#7914 identity all read it. Fewer than 10 minutes left is a named red (exit 3; a `JOB_T0` that is not an epoch second
+is exit 2) of the bound step, so the test step never runs unbounded. The macos-fed sqlite leg is 87 so its 75-minute
+deadline keeps the whole-suite ceiling below with its 20 percent margin.
 
 ## Why enterprise-fed moved from 8100 s to 14400 s (#6202)
 
@@ -76,7 +85,7 @@ once and runs three concurrent shards inside the same `Run tests
 
 | Shard | Holds | Threads |
 |---|---|---|
-| serial | class (a): Postgres, `#[serial]`, `federat*` names, binaries with unknown source, the lib tests matching `scripts/ci/lib_pg_prefixes.txt`, doc tests | 1 |
+| serial | class (a): Postgres, `#[serial]`, binaries with unknown source (a `federat*` name alone is not evidence, #7343), the lib tests matching `scripts/ci/lib_pg_prefixes.txt`, doc tests | 1 |
 | parallel_1 | lib tests with `--skip` of those prefixes, plus a balanced share of self-contained binaries | 3 |
 | parallel_2 | the remaining self-contained binaries | 3 |
 
@@ -105,13 +114,15 @@ PID separately and fails if any shard failed. Each shard's log, list file and
 the partition `manifest.json` are uploaded as the `shard-logs-<node>-<tier>`
 artifact on every outcome, including a cancel or the job cap.
 
-Estimated wall time (from the measured weights, 1,006 executables): serial
-3,913 s (lib Postgres prefixes 84 s, doc tests 16 s, 388 class-(a) binaries),
-parallel about 1,620 s and 1,812 s. The parallel figures divide each binary's
-seconds by min(its test count, 3) threads; the ideal at a flat
-`--test-threads=3` is 1,620 s and 1,515 s, and a single-test binary gets no
-speedup, so the true figure lies between the two. The federation-name rule keeps
-47 binaries (about 437 s) in the serial shard on purpose.
+Estimated wall time (from the measured weights, 1,007 executables, the output of
+`scripts/ci/partition_test_binaries.py` at this commit): serial 3,511 s (lib
+Postgres prefixes 84 s, doc tests 16 s, 349 class-(a) binaries), parallel about
+1,673 s and 1,973 s. The parallel figures divide each binary's seconds by
+min(its test count, 3) threads; the ideal at a flat `--test-threads=3` is
+1,665 s and 1,665 s, and a single-test binary gets no speedup, so the true
+figure lies between the two. A binary is serial only for evidence (Postgres,
+`#[serial]`, unknown source); neither a `federat*` name (#7343) nor a
+helper whose name merely matches a word in the binary (#7352) is evidence.
 
 Budget: `WATCHDOG_SECS` = 7800 s (130 min) per shard and job `timeout-minutes` =
 160 min on both `enterprise-fed` legs (the watchdog plus 28 min of pre-watchdog
@@ -232,9 +243,10 @@ constant hides the growth.
   checked against one constant, `WHOLE_SUITE_CEILING_SECS` (3600 s). Before
   the first invocation `suite_budget.py suite-plan` reads the timeout of job
   `check` for the running leg from `ci.yml` (`timeout-minutes`, or the
-  matrix leg's `timeout`) and requires the ceiling plus the same 20 percent margin
-  to fit it (at most 4560 s of the 95-minute ubuntu-latest leg, 3840 s of the
-  80-minute macos-fed leg); a ceiling that cannot fit is a named red (exit 3)
+  matrix leg's `timeout`), takes its test step deadline (that timeout minus the
+  12-minute post-step margin, #9852) and requires the ceiling plus the same 20 percent
+  margin to fit it (at most 3984 s of the 83-minute deadline of the ubuntu-latest leg,
+  3600 s of the 75-minute deadline of the macos-fed leg); a ceiling that cannot fit is a named red (exit 3)
   before any test runs, never a job kill, and an absent or unreadable timeout
   is exit 2. Each gated invocation appends `<seconds><TAB><label>` to the
   bash array `SUITE_SECONDS` of the step shell (no file: a test process can

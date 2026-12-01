@@ -37,7 +37,7 @@ EXPECTED_STEP_ENV = {
     "TEST_IMPACT_REASON": "",
     "TEST_IMPACT_COUNT": "",
     "TEST_IMPACT_TOTAL": "",
-    "JOB_TIMEOUT_MIN": "",
+    "TEST_STEP_DEADLINE_MIN": "",
     KILL_SWITCH: "",
     "HOST_SEMAPHORE_SLOTS": "",
     "HOST_SEMAPHORE_MAX_WAIT_SECS": "600",
@@ -53,11 +53,11 @@ HARNESS_FILES = {
 }
 # The keys each harness sets itself for its fixture; every other step key keeps the step value.
 FIXTURE_KEYS = {
-    "6795": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "JOB_TIMEOUT_MIN"},
-    "9229": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "JOB_TIMEOUT_MIN"},
-    "9229_integrity_step": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "JOB_TIMEOUT_MIN"},
+    "6795": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "TEST_STEP_DEADLINE_MIN"},
+    "9229": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "TEST_STEP_DEADLINE_MIN"},
+    "9229_integrity_step": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "TEST_STEP_DEADLINE_MIN"},
     "9229_integrity_real_time": set(),
-    "8328_whole": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "DOCS_ONLY", "JOB_TIMEOUT_MIN",
+    "8328_whole": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "DOCS_ONLY", "TEST_STEP_DEADLINE_MIN",
                    "HOST_SEMAPHORE_SLOTS"},
     "8328_boundary": {"TEST_IMPACT", "DOCS_ONLY"},
 }
@@ -82,6 +82,7 @@ NOT_STEP_EXEC = {
     "scripts/ci/tests/test_ci_semaphore_wiring_7914.py": "text pins on the semaphore wiring",
     "scripts/ci/tests/test_ci_tainted_job_boundary.py": "text pins on the job boundary",
     "scripts/ci/tests/test_ci_tainted_job_boundary_open_rows.py": "text pins on the job boundary rows",
+    "scripts/ci/tests/test_ci_test_step_timeout_9852.py": "runs only the shard-log follower snippet under bash, not the Run tests step body",
     "scripts/ci/tests/test_rust_cache_save_scope_9681.py": "reads workflow text and tests cache-scope mirrors, runs no step body",
     "scripts/test/test-ci-workflow-invariants.sh": "grep pins on ci.yml text, runs no step body",
 }

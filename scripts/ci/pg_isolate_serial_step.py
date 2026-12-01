@@ -189,8 +189,8 @@ def parity():
 
 
 def watchdog_secs(env: dict, now: float) -> int:
-    """min(cap, job time left - margin); an absent or malformed timer gives the cap (like ci.yml #6795)."""
-    minutes, t0 = env.get('JOB_TIMEOUT_MIN', ''), env.get('JOB_T0', '')
+    """min(cap, step deadline left - margin); an absent or malformed timer gives the cap (like ci.yml #6795/#9852)."""
+    minutes, t0 = env.get('TEST_STEP_DEADLINE_MIN', ''), env.get('JOB_T0', '')
     if not (DIGITS_RE.match(minutes) and T0_RE.match(t0)):
         return WATCHDOG_CAP_SECS
     left = int(minutes) * 60 - (int(now) - int(t0)) - WATCHDOG_MARGIN_SECS

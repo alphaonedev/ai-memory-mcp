@@ -40,6 +40,7 @@ GATE_ISOLATED_TARGETS = (
 WORKFLOW_TEXT_IMPORTERS = (
     "scripts/ci/tests/test_ci_release_split_9680.py",
     "scripts/ci/tests/test_ci_test_step_exec_6795.py",
+    "scripts/ci/tests/test_ci_test_step_timeout_9852.py",
     CONSUMER_FILE,
     "scripts/ci/tests/test_step_env_9769.py",
     "scripts/ci/tests/test_suite_budget_9229.py",

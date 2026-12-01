@@ -128,7 +128,7 @@ class Base(unittest.TestCase):
         (self.shard / 'iso_residual.txt').write_text(''.join('%s\n' % t for t in RESIDUAL))
         (self.root / 'ci-iso-mode.txt').write_text('deferred\n')
         self.env = {'RUNNER_TEMP': str(self.root), 'AI_MEMORY_TEST_POSTGRES_URL': SECRET_URL,
-                    'AI_MEMORY_TEST_PG_ISOLATE': '1', 'CI_FED_DB': SHARED_DB, 'JOB_TIMEOUT_MIN': '150',
+                    'AI_MEMORY_TEST_PG_ISOLATE': '1', 'CI_FED_DB': SHARED_DB, 'TEST_STEP_DEADLINE_MIN': '150',
                     'JOB_T0': str(JOB_T0), 'PATH': '/usr/bin', 'CI_PG_ISOLATE_OFF': ''}
 
     def step(self, host, **env_over):
@@ -364,14 +364,14 @@ class Inputs(Base):
         self.assertIn('the step env does not set AI_MEMORY_TEST_PG_ISOLATE=1', out)
 
     def test_no_job_time_left_fails_closed(self):
-        rc, out = self.step(FakeHost(self.e), JOB_TIMEOUT_MIN='15')
+        rc, out = self.step(FakeHost(self.e), TEST_STEP_DEADLINE_MIN='15')
         self.assertEqual(rc, 1)
         self.assertIn('no job time left for the serial shard step', out)
 
     def test_watchdog_is_capped(self):
-        self.assertEqual(self.e.watchdog_secs({'JOB_TIMEOUT_MIN': '600', 'JOB_T0': str(JOB_T0)}, NOW),
+        self.assertEqual(self.e.watchdog_secs({'TEST_STEP_DEADLINE_MIN': '600', 'JOB_T0': str(JOB_T0)}, NOW),
                          self.e.WATCHDOG_CAP_SECS)
-        self.assertEqual(self.e.watchdog_secs({'JOB_TIMEOUT_MIN': '60', 'JOB_T0': str(JOB_T0)}, NOW),
+        self.assertEqual(self.e.watchdog_secs({'TEST_STEP_DEADLINE_MIN': '60', 'JOB_T0': str(JOB_T0)}, NOW),
                          60 * 60 - 600 - self.e.WATCHDOG_MARGIN_SECS)
         self.assertEqual(self.e.watchdog_secs({'JOB_T0': '0123'}, NOW), self.e.WATCHDOG_CAP_SECS)
 
