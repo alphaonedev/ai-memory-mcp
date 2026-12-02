@@ -1079,6 +1079,10 @@ WINDOWS = {SELECT_JOB: (SELECT_ALLOW, "Select jobs"),
 # The whole effective environment a pre-trust step may inherit: workflow env + job env + step env.
 WORKFLOW_ENV_VALUES = {"CARGO_TERM_COLOR": "always",
                        "SELF_HOSTED_TARGET_CAP_BYTES": "42949672960",
+                       # #8216: two inert cargo build knobs (debuginfo level); neither reaches a shell,
+                       # a loader or a path, so the pre-trust window stays an exact allow-list.
+                       "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+                       "CARGO_PROFILE_TEST_DEBUG": "line-tables-only",
                        "CARGO_INCREMENTAL": "0"}
 WORKFLOW_ENV_ALLOW = set(WORKFLOW_ENV_VALUES)
 JOB_ENV_VALUES = {SELECT_JOB: {"RUSTUP_TOOLCHAIN": "stable"}, GATE_JOB: {}}
@@ -1313,7 +1317,7 @@ MATERIALISE_CALL_ARGS = {
     "main": [""],
     "materialise": ["derived, dest, names"],
     "print": sorted(["'impact: derived base %s from github.sha %s' % "
-                     "(derived, os.environ.get('CONTEXT_SHA', ''))",
+                     + "(derived, os.environ.get('CONTEXT_SHA', ''))",
                      "'impact: selector files loaded from the base sha'", "line"]),
     "replace_refs_present": [""],
     "report": sorted(["False, 'environment-unusable'", "False, str(exc), gate_absent(derived)",
@@ -2447,6 +2451,12 @@ def pre_trust_problems(text):
     return problems
 
 
+def _match_refusal(ast_diagnostic):
+    """Match fixtures still refuse on Python 3.9, before AST rules can inspect them."""
+    return (ast_diagnostic if sys.version_info >= (3, 10)
+            else "heredoc body is not valid python")
+
+
 class TrustDecisionFirst(unittest.TestCase):
     """S15: the trust decision runs before any checkout file executes.
 
@@ -2585,8 +2595,10 @@ class TrustDecisionFirst(unittest.TestCase):
                          JOB_TIMEOUT_MINUTES)
         for job, minutes in JOB_TIMEOUT_MINUTES.items():
             with self.subTest(job=job):
-                widened = CI_YML.read_text().replace(
-                    "    timeout-minutes: %s\n" % minutes, "    timeout-minutes: 600\n", 1)
+                # Scoped to the job's own block: a step-level `timeout-minutes` of an
+                # earlier job (8 spaces) also contains the 4-space text (#9709).
+                widened = self.mutated(job, "    timeout-minutes: %s\n" % minutes,
+                                       "    timeout-minutes: 600\n")
                 self.assertNotEqual(widened, CI_YML.read_text())
                 again = yaml_subset_load(widened)["jobs"]
                 self.assertNotEqual(again[job].get("timeout-minutes"), minutes)
@@ -2759,16 +2771,17 @@ class TrustDecisionFirst(unittest.TestCase):
         ("c1-environ-copy-store", None, 'cenv = os.environ.copy()\ncenv["A"] = "b"', C13_ENV),
         ("c1-walrus-env-copy", None, '(cenv := dict(os.environ))\ncenv["A"] = "b"', C13_ENV),
         ("c2-match-capture-module", None, "match 1:\n    case subprocess:\n        pass",
-         "match statement"),
+         _match_refusal("match statement")),
         ("c2-match-star", None, "match [1]:\n    case [run, *rest]:\n        pass",
-         "match statement"),
+         _match_refusal("match statement")),
         ("c2-match-mapping-rest", None, "match {}:\n    case {**os}:\n        pass",
-         "match statement"),
-        ("c2-match-as", None, "match 1:\n    case x as run:\n        pass", "match statement"),
+         _match_refusal("match statement")),
+        ("c2-match-as", None, "match 1:\n    case x as run:\n        pass",
+         _match_refusal("match statement")),
         ("c2-match-allowed-name", None, "match 1:\n    case git:\n        pass",
-         "match statement"),
+         _match_refusal("match statement")),
         ("c2-match-class-keyword", None, "match 1:\n    case dict(a=open):\n        pass",
-         "match statement"),
+         _match_refusal("match statement")),
         ("c3-args-assign", C13_ENV_LINE, '    args = ("show", "HEAD")\n', "argv tail"),
         ("c3-args-augassign", C13_ENV_LINE, '    args += ("show",)\n', "argv tail"),
         ("c3-args-annassign", C13_ENV_LINE, '    args: tuple = ("show",)\n', "argv tail"),
@@ -2779,7 +2792,7 @@ class TrustDecisionFirst(unittest.TestCase):
          "argv tail"),
         ("c3-args-comprehension", C13_ENV_LINE, "    [0 for args in ()]\n", "argv tail"),
         ("c3-args-match", C13_ENV_LINE, "    match 1:\n        case args:\n            pass\n",
-         "argv tail"),
+         _match_refusal("argv tail")),
         ("c3-value-reassign", "def rev_parse(spec):\n", '    spec = "HEAD"\n', "git value name"),
         ("c3-value-augassign", "def rev_parse(spec):\n", '    spec += "x"\n', "git value name"),
         ("c3-value-walrus", "def rev_parse(spec):\n", '    (spec := "HEAD")\n',
@@ -2797,6 +2810,18 @@ class TrustDecisionFirst(unittest.TestCase):
         ("c4-statement-inside-guard", 'if __name__ == "__main__":\n', '    print("in")\n',
          "__main__ guard"),
     )
+
+    def test_match_refusal_version_split_8324(self):
+        """Keep syntax rejection below 3.10 and the precise AST diagnostic above it."""
+        for version in ((3, 9), (3, 10), (3, 12)):
+            for diagnostic in ("match statement", "argv tail",
+                               "match statement outside the allow-list"):
+                with self.subTest(version=version, diagnostic=diagnostic):
+                    with unittest.mock.patch.object(sys, "version_info", version):
+                        actual = _match_refusal(diagnostic)
+                    expected = ("heredoc body is not valid python"
+                                if version == (3, 9) else diagnostic)
+                    self.assertEqual(actual, expected)
 
     def test_code_r10_every_environment_match_binding_argv_open_and_guard_form_is_red(self):
         """code r10 C1-C4: with the pin re-pinned to the mutated body, the second layer alone
@@ -3099,7 +3124,7 @@ class TrustDecisionFirst(unittest.TestCase):
         self.assertEqual(self.R15_REGRESSION_PINS,
                          ("r2-print-other-name", "r1-report-call-forged-bootstrap"))
         labels = {row[0] for row in self.R15_SEC_ROWS}
-        self.assertTrue(set(self.R15_REGRESSION_PINS) <= labels)
+        self.assertLessEqual(set(self.R15_REGRESSION_PINS), labels)
 
     def test_sec_r13_s1_the_function_pins_name_every_local_function_of_the_heredoc(self):
         """sec r13 S1: the pinned set is exactly the defined names the allow-list names, and each
@@ -3397,8 +3422,8 @@ _R11_RULES = {
     "c3-class-setitem": (13, "calls os.environ.__class__.__setitem__ outside the allow-list"),
     "c3-vars-os": (13, "calls vars outside the allow-list"),
     "c3-getattr-os": (13, "calls getattr outside the allow-list"),
-    "c4-match-in-def": (13, "match statement outside the allow-list"),
-    "c4-match-in-class": (13, "match statement outside the allow-list"),
+    "c4-match-in-def": (13, _match_refusal("match statement outside the allow-list")),
+    "c4-match-in-class": (13, _match_refusal("match statement outside the allow-list")),
     "c5-call-arg-module": (13, "bare reference to module subprocess"),
     "c5-print-os": (13, "bare reference to module os"),
     "c5-star-list": (13, "bare reference to module subprocess"),
@@ -4268,16 +4293,9 @@ def _workflow_forms():
         "      - uses: actions/checkout@%s # v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      #"
         " decision: on push, schedule" % PIN
     )
-    CO_BLOCK = (
-        "      - uses: actions/checkout@%s # v4\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n" % PIN
-    )
     MODE_NAME = "      - name: Selection mode\n"
     MODE_ENV = "        id: mode\n        env:\n          ENFORCE: ${{ vars.CI_IMPACT_ENFORCE }}\n"
     MODE_RUN = '        run: echo "enforce=${ENFORCE}" >> "$GITHUB_OUTPUT"\n'
-    GATE_IF = (
-        "        id: base\n        if: ${{ github.event_name == 'pull_request' || github.event_name"
-        " == 'merge_group' }}\n        env:\n"
-    )
     SEL_PY_END = "          PY\n\n      - name: Build impact index"
     GATE_PY_END = "          PY\n      # decision: !cancelled() &&"
     WF_ENV = "env:\n  CARGO_TERM_COLOR: always\n"
@@ -5354,7 +5372,7 @@ class WorkflowFormMutants(unittest.TestCase):
         self.assertEqual(sum(len(k) for k in kinds), 180)
         self.assertEqual(set().union(*kinds), set(self.FORMS))
         self.assertEqual((len(WF_FORM_RED), len(WF_FORM_TESTS), len(WF_FORM_GREEN)), (162, 9, 8))
-        self.assertTrue(set(WF_FORM_SAME_AS) <= set(WF_FORM_RED))
+        self.assertLessEqual(set(WF_FORM_SAME_AS), set(WF_FORM_RED))
         self.assertEqual(len(WF_FORM_SAME_AS), 18)
 
     def test_each_red_form_is_refused_by_the_pre_trust_gate_with_its_problem_line(self):

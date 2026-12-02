@@ -302,6 +302,7 @@ ENV_KEYS_BY_WORKFLOW = {
             "SELF_HOSTED_TARGET_CAP_BYTES",
             "CARGO_INCREMENTAL",
             "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_TEST_DEBUG",
         ),
         (),
     ),
@@ -341,7 +342,7 @@ EXPECTED_SKELETON_IGNORED = (
     '    name: "Postgres ignored tests (sal-postgres --ignored)"',
     '    runs-on: [self-hosted, fed]',
     "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
-    '    timeout-minutes: 60',
+    '    timeout-minutes: 120',
     '    steps:',
 )
 EXPECTED_SKELETON_CERT = (
@@ -362,6 +363,7 @@ EXPECTED_SKELETON_CERT = (
     '  SELF_HOSTED_TARGET_CAP_BYTES: 42949672960',
     '  CARGO_INCREMENTAL: "0"',
     '  CARGO_PROFILE_DEV_DEBUG: "0"',
+    '  CARGO_PROFILE_TEST_DEBUG: "0"',
     'jobs:',
     '  cert-postgres-age:',
     '    name: "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"',
@@ -380,15 +382,31 @@ EXPECTED_STEPS_IGNORED = (
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
     '        with:',
     '          persist-credentials: false',
+    '      - name: Prune stale runner TMPDIR (#8634)',
+    "        if: runner.environment == 'self-hosted'",
+    '        uses: ./.github/actions/prune-runner-tmp',
+    '      - name: Docs-only short-circuit (#9683)',
+    '        id: docs',
+    '        uses: ./.github/actions/docs-only-gate',
+    '        with:',
+    '          base-sha: ${{ github.event.pull_request.base.sha }}',
+    '          event-name: ${{ github.event_name }}',
+    '          base-ref: ${{ github.base_ref }}',
     '      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)',
-    "        if: runner.environment != 'github-hosted'",
+    "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
     '        run: |',
-    '      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)',
-    '        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0',
+    '      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
+    '        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable',
+    '        with:',
+    '          toolchain: 1.99.1',
     '      - name: Point at the native enterprise-fed tier (per-job ephemeral db)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: cargo test --features sal-postgres -- --ignored',
+    "        if: steps.docs.outputs.docs_only != 'true'",
+    '        timeout-minutes: 100',
     '        run: |',
     '      - name: Cleanup enterprise-fed ephemeral db',
     '        if: always()',
@@ -401,29 +419,50 @@ EXPECTED_STEPS_CERT = (
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
     '        with:',
     '          persist-credentials: false',
+    '      - name: Prune stale runner TMPDIR (#8634)',
+    "        if: runner.environment == 'self-hosted'",
+    '        uses: ./.github/actions/prune-runner-tmp',
+    '      - name: Docs-only short-circuit (#9683)',
+    '        id: docs',
+    '        uses: ./.github/actions/docs-only-gate',
+    '        with:',
+    '          base-sha: ${{ github.event.pull_request.base.sha }}',
+    '          event-name: ${{ github.event_name }}',
+    '          base-ref: ${{ github.base_ref }}',
     '      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)',
-    "        if: runner.environment != 'github-hosted'",
+    "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
     '        run: |',
-    '      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)',
-    '        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0',
+    '      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
+    '        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable',
     '        with:',
+    '          toolchain: 1.99.1',
     '          components: clippy',
     '      - name: Point at the native enterprise-fed tier (per-job ephemeral db)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2',
-    "        if: runner.environment == 'github-hosted'",
+    "        if: runner.environment == 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
+    '        with:',
+    "          save-if: ${{ github.event_name == 'push' }}",
     '      - name: Resolve certified stack pins from deploy SSOT',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Wait for native tier readiness',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Ensure AGE + vector extensions present (best-effort \u2014 tier is pre-provisioned)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Assert certified stack versions (cert evidence, hard-fail on drift)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Run #[ignore]-gated pg + AGE cells against the certified stack',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Cluster-A cert-posture armability gate (#3061 #3016 #3067)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
     '      - name: Redact cert-bootstrap evidence on failure',
     '        if: failure()',
@@ -458,6 +497,7 @@ EXPECTED_RUN_BODIES_IGNORED = (
     '          }',
     '<run body>',
     '<run body>',
+    "          date -u +'%Y-%m-%dT%H:%M:%SZ ignored-tests start'",
     '          set -euo pipefail',
     '          # #3552 non-vacuity: list first, then run, then FAIL if executed',
     '          # < listed or < the committed ratchet (or if any skip: line',
@@ -473,6 +513,7 @@ EXPECTED_RUN_BODIES_IGNORED = (
     '          set -e',
     '          bash scripts/check-cert-leg-nonvacuity.sh \\',
     '            --leg postgres-ignored --log "$TEST_OUT" --listed "$LISTED"',
+    "          date -u +'%Y-%m-%dT%H:%M:%SZ ignored-tests end'",
     '          exit "$rc"',
     '<run body>',
     '          set -euo pipefail',
@@ -1008,10 +1049,13 @@ def heal_defects(source, workflow="postgres-ignored.yml"):
         if text and not text.startswith("#") and indent_of(lines[i]) == dash + 2:
             hit = KEY_RX.match(text)
             keys.append((i, hit.group(1) if hit else text))
-    defects += ["step has a key other than name and run: " + k for _, k in keys if k not in ("name", "run")]
+    defects += ["step has a key other than name, if and run: " + k for _, k in keys if k not in ("name", "if", "run")]
     names = sum(1 for _, k in keys if k == "name") + 1  # the list item itself is the first name key
     if names > 1:
         defects.append("step has %d name keys, expected exactly 1" % names)
+    ifs = sum(1 for _, k in keys if k == "if")
+    if ifs > 1:
+        defects.append("step has %d if keys, expected at most 1" % ifs)
     runs = [i for i, k in keys if k == "run"]
     inside = range(0)
     if len(runs) != 1:
@@ -1167,16 +1211,16 @@ MUTATIONS = {
         "          [() { return 1; }\n" + GUARD_LINE,
     ),
     "M32 step-level env key added to the step": (
-        STEP_HEAD + "        run: |\n",
-        STEP_HEAD + "        env:\n          RUNNER_OS: macOS\n        run: |\n",
+        STEP_HEAD + "        if: steps.docs.outputs.docs_only != 'true'\n        run: |\n",
+        STEP_HEAD + "        if: steps.docs.outputs.docs_only != 'true'\n        env:\n          RUNNER_OS: macOS\n        run: |\n",
     ),
     "M33 a second step with the same name": (
         STEP_HEAD,
         STEP_HEAD + "        run: |\n          echo decoy\n\n" + STEP_HEAD,
     ),
     "M34 shell key on the step": (
-        STEP_HEAD + "        run: |\n",
-        STEP_HEAD + "        shell: bash -e {0}\n        run: |\n",
+        STEP_HEAD + "        if: steps.docs.outputs.docs_only != 'true'\n        run: |\n",
+        STEP_HEAD + "        if: steps.docs.outputs.docs_only != 'true'\n        shell: bash -e {0}\n        run: |\n",
     ),
     "M35 RUNNER_OS in the workflow-level env block": (
         "env:\n  CARGO_TERM_COLOR: always\n",
@@ -1349,7 +1393,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     def test_m32_step_level_env_key_is_refused(self):
         got = self._row("M32")
-        self.assertIn("step has a key other than name and run: env", got)
+        self.assertIn("step has a key other than name, if and run: env", got)
         self.assertIn("RUNNER_OS outside the Point-at run block: RUNNER_OS: macOS", got)
 
     def test_m33_second_step_with_the_same_name_is_refused(self):
@@ -1359,7 +1403,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     def _key_then_step_list(self, got, key):
         """The step-key defect first, then only step-list defects (the added key line is a step-list line)."""
-        self.assertEqual(got[0], "step has a key other than name and run: " + key, got)
+        self.assertEqual(got[0], "step has a key other than name, if and run: " + key, got)
         self.assertTrue(len(got) == 2 and got[1].startswith("step-list line "), got)
 
     def test_m34_shell_key_on_the_step_is_refused(self):
@@ -1399,8 +1443,9 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
         """postgres-ignored.yml defects with every line of the Point-at run block indented by ``shift``."""
         lines = WORKFLOWS[0].read_text(encoding="utf-8").splitlines(keepends=True)
         at = next(i for i, ln in enumerate(lines) if ln.strip() == "- name: " + STEP_NAME)
-        end = next(i for i in range(at + 1, len(lines)) if lines[i].startswith("      - "))
-        out = lines[: at + 2] + [" " * shift + x if x.strip() else x for x in lines[at + 2 : end]] + lines[end:]
+        run_at = next(i for i in range(at + 1, len(lines)) if lines[i].strip() == "run: |")
+        end = next(i for i in range(run_at + 1, len(lines)) if lines[i].startswith("      - "))
+        out = lines[: run_at + 1] + [" " * shift + x if x.strip() else x for x in lines[run_at + 1 : end]] + lines[end:]
         return heal_defects("".join(out).splitlines(), "postgres-ignored.yml")
 
     def test_noop_run_block_reindent_is_accepted(self):
@@ -1473,7 +1518,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
         idx, where, new, key = ROWS9[name]
         lines = insert_lines(idx, where, new)
         if yaml is not None:
-            self.assertEqual(yaml_step_keys(lines), ["name", "run", key])
+            self.assertEqual(yaml_step_keys(lines), ["name", "if", "run", key])
         self._key_then_step_list(heal_defects(lines, WORKFLOWS[idx].name), key)
 
     def test_m36_key_after_the_indent_6_comment_block_is_refused(self):
@@ -1481,8 +1526,13 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
         self._r9_row("M36")
 
     def test_m37_key_after_a_column_0_comment_is_refused(self):
-        """sec r8 H2 (cert)."""
-        self._r9_row("M37")
+        """sec r8 H2 (cert): a duplicate ``if:`` key after a column-0 comment overrides the docs-only guard."""
+        name = next(n for n in ROWS9 if n.startswith("M37 "))
+        idx, where, new, _key = ROWS9[name]
+        lines = insert_lines(idx, where, new)
+        got = heal_defects(lines, WORKFLOWS[idx].name)
+        self.assertEqual(got[0], "step has 2 if keys, expected at most 1", got)
+        self.assertTrue(len(got) == 2 and got[1].startswith("step-list line "), got)
 
     def test_m38_key_after_a_comment_is_refused_in_the_ignored_workflow(self):
         """sec r8 H3 (ign)."""
@@ -1498,11 +1548,11 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     @unittest.skipIf(yaml is None, "PyYAML absent on this node: the live cross-check is skipped")
     def test_r9_live_truth_yaml_and_the_pin_agree_on_the_step_keys(self):
-        """Cross-check: PyYAML says name+run at head and the pin is clean, in both workflows."""
+        """Cross-check: PyYAML says name+if+run at head and the pin is clean, in both workflows."""
         for path in WORKFLOWS:
             with self.subTest(workflow=path.name):
                 text = path.read_text(encoding="utf-8").splitlines()
-                self.assertEqual(yaml_step_keys(text), ["name", "run"])
+                self.assertEqual(yaml_step_keys(text), ["name", "if", "run"])
                 self.assertEqual(heal_defects(path), [])
 
     def _text_defects(self, idx, old, new):
@@ -1527,7 +1577,12 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     def test_m43_zero_width_space_inside_a_shell_word_is_refused_by_code_point(self):
         """code r8 F1: the named defect quotes the code point, not just a body mismatch."""
-        old = "      - name: " + STEP_NAME + "\n        run: |\n          set -euo pipefail"
+        old = (
+            "      - name: " + STEP_NAME + "\n"
+            "        if: steps.docs.outputs.docs_only != 'true'\n"
+            "        run: |\n"
+            "          set -euo pipefail"
+        )
         got = self._text_defects(1, old, old.replace("pipefail", "pipe\u200bfail"))
         self.assertEqual(len(got), 1, got)
         self.assertIn("U+200B", got[0])
@@ -1545,10 +1600,15 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     def test_m46_step_name_as_data_inside_another_run_block_is_not_a_step(self):
         """code r8 F3 observation: only a dash at exactly 6 spaces is a step; the data line is not."""
         decoy = "          - name: " + STEP_NAME + "\n"
-        old = "      - name: cargo test --features sal-postgres -- --ignored\n        run: |\n"
+        old = (
+            "      - name: cargo test --features sal-postgres -- --ignored\n"
+            "        if: steps.docs.outputs.docs_only != 'true'\n"
+            "        timeout-minutes: 100\n"
+            "        run: |\n"
+        )
         lines = self._text_defects_lines(0, old, old + decoy)
         if yaml is not None:
-            self.assertEqual(yaml_step_keys(lines), ["name", "run"])
+            self.assertEqual(yaml_step_keys(lines), ["name", "if", "run"])
         # r13: the data line is not a second Point-at step (no "occurs 2 times"), but it now changes a pinned run
         # body, so the run-body pin names it (the only defect).
         got = heal_defects(lines, WORKFLOWS[0].name)
@@ -1809,7 +1869,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     # Round 12 rows (code r11 F1 F2 F3, security r11 F1 F2): a deep continuation line above steps:, the whole
     # step list, and the Unicode line breaks YAML honours but the LF split keeps inside one line.
     ASSERT_HEAD = "      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)\n"
-    INSTALL_HEAD = "      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)\n"
+    INSTALL_HEAD = "      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)\n"
     JOB_IF = (
         "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
         " == github.repository\n"
@@ -1912,13 +1972,13 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 base = WORKFLOWS[idx].read_text(encoding="utf-8")
                 got = heal_defects(base.replace(self._install_block(idx), "", 1).split("\n"), WORKFLOWS[idx].name)
                 self.assertTrue(
-                    any(d.startswith("step-list line removed") and "Install Rust 1.98.0" in d for d in got), got
+                    any(d.startswith("step-list line removed") and "Install Rust 1.99.1" in d for d in got), got
                 )
 
     def test_m82_changed_uses_ref_is_refused(self):
         """code r11 F2: the pinned toolchain action moved to another ref."""
         self._r12_each(
-            "@f8be11a05b1d4f3fcebe6410cc16743212b999b0",
+            "@4360b52568e2003a75bf9bc1d59f33a8e3fc893c",
             "@0000000000000000000000000000000000000000",
             "step-list line ",
             "@0000000000000000000000000000000000000000",
@@ -1927,7 +1987,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
     def test_m83_changed_with_entry_of_an_earlier_step_is_refused(self):
         """code r11 F2: a ``with:`` entry of the Install Rust step (changed in cert, added in ignored)."""
         for idx, old, new in (
-            (0, "# 1.98.0\n", "# 1.98.0\n        with:\n          components: rust-src\n"),
+            (0, "          toolchain: 1.99.1\n", "          toolchain: 1.99.1\n          components: rust-src\n"),
             (1, "          components: clippy\n", "          components: clippy, rust-src\n"),
         ):
             with self.subTest(workflow=WORKFLOWS[idx].name):
@@ -1936,7 +1996,7 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     def test_m84_deep_continuation_inside_an_earlier_step_is_refused(self):
         """code r11 F2: a continuation line under the Assert rustup step's ``if:`` value."""
-        old = "        if: runner.environment != 'github-hosted'\n"
+        old = "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'\n"
         self._r12_each(
             old,
             old + "          || true\n",
