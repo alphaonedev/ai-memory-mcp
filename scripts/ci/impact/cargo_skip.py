@@ -10,6 +10,14 @@ GITHUB_OUTPUT:
     git diff --no-renames --name-only <base> HEAD | \\
         python3 -I scripts/ci/impact/cargo_skip.py --stdin
     python3 -I scripts/ci/impact/cargo_skip.py --repo . --base <sha> --head <sha>
+    git diff --no-renames --name-only -z <base> HEAD > paths.z   # the coverage job
+    python3 -I scripts/ci/impact/cargo_skip.py --stdin0 < paths.z
+
+The coverage job (#9263) reads the same verdict. RUN is the default: a list that
+is cut short (--stdin0 data without its final NUL), empty, over MAX_PATHS or
+holding an odd path (a `.`/`..` or empty component, a backslash, a control
+character, bytes that are not UTF-8) gives both verdicts false, and so does any
+path that no skip glob names.
 
 The skip set lives in rules.json under "cargo_skip" and is the ONLY source: the
 workflow reads it through this module and the guard test
@@ -66,12 +74,108 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-# Appended, never first: a scripts/ci module named like a stdlib module must not
-# shadow it (security F1, #8328). The workflow also runs this file from the base
-# tree, so the PR head cannot supply the decider at all.
-sys.path.append(str(Path(__file__).resolve().parents[1]))
+# The sibling loads from this file's own folder by path, never through sys.path (#9399, security F1 #8328).
+# The workflow also runs this file from the base tree, so the PR head cannot supply the decider at all.
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
 
-from impact import common  # noqa: E402
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
+    import os
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "cargo_skip"
+SIBLING_EXIT_LOAD_REFUSED = 3
+
+try:
+    common = _load_sibling("common.py", "impact.common")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "common.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 SECTION = "cargo_skip"
 GIT_TIMEOUT_S = 120
@@ -85,6 +189,12 @@ REASON_RUST = "rust-observable-path"
 REASON_EVENT = "push-event-full-ci"
 REASON_MERGE_GROUP = "merge-group-full-ci"
 REASON_BASE = "protected-base-full-ci"
+REASON_TRUNCATED = "truncated-list-fail-closed"
+REASON_OVER_CAP = "path-count-over-cap-fail-closed"
+REASON_ODD_PATH = "odd-path-fail-closed"
+# A PR diff over this many paths runs in full. The whole-repo run is the safe
+# answer and the scan stays bounded (#9263).
+MAX_PATHS = 5000
 REASON_CI_TREE = "ci-tree-edited-full-ci"
 REASON_SYMLINK = "registered-read-path-is-symlink-full-ci"
 REASON_TRACKED_SYMLINK = "tracked-symlink-full-ci"
@@ -296,19 +406,53 @@ def full_ci_reason(section: dict, event_name: str, base_ref: str) -> Optional[st
     return None
 
 
+def odd_path(path: str) -> bool:
+    """Return True for a path no glob can judge safely (#9263).
+
+    A `.` or `..` component, an empty component (a leading, trailing or doubled
+    slash, or an empty name), a backslash, a control character (C0, DEL, C1) and
+    a character that is not Unicode (a surrogate left by a non-UTF-8 byte) are
+    all odd. The globs match NAMES, so `docs/../src/x.rs` would otherwise pass
+    for a docs path. Cost is linear in the length of the path.
+    """
+    if not path or "\\" in path:
+        return True
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return True
+    return any(ch < " " or "\x7f" <= ch <= "\x9f" or "\ud800" <= ch <= "\udfff"
+               for ch in path)
+
+
 def classify(section: dict, paths: List[str], event_name: str = "",
-             base_ref: str = "", repo: Optional[Path] = None) -> Dict[str, str]:
+             base_ref: str = "", repo: Optional[Path] = None,
+             truncated: bool = False,
+             max_paths: int = MAX_PATHS) -> Dict[str, str]:
     """Return the three output values for the changed `paths`.
 
     With `repo` set, any tracked symlink, any tracked gitlink or a symlinked
     test_read_globs path forces cargo (#8493); a git failure fails closed.
+
+    RUN by default (#9263): a list that was cut short (`truncated`), is empty,
+    is over MAX_PATHS, or holds an odd path never short-circuits. After the
+    forced full runs the order is truncated, empty, over-cap, odd path, symlink
+    scan, CI tree, then the allow-list verdicts. `max_paths` defaults to
+    MAX_PATHS; the docs-only gate (#9683) passes its own, larger, bound.
     """
     version = "cargo_skip-rules-v%s" % section["version"]
     forced = full_ci_reason(section, event_name, base_ref)
     if forced:
         return verdict(FALSE, FALSE, "%s %s" % (forced, version))
+    if truncated:
+        return verdict(FALSE, FALSE, "%s %s" % (REASON_TRUNCATED, version))
     if not paths:
         return verdict(FALSE, FALSE, "%s %s" % (REASON_EMPTY, version))
+    if len(paths) > max_paths:
+        return verdict(FALSE, FALSE, "%s %d>%d %s" % (
+            REASON_OVER_CAP, len(paths), max_paths, version))
+    for path in paths:
+        if odd_path(path):
+            return verdict(FALSE, FALSE, "%s %s %s" % (
+                REASON_ODD_PATH, clean_text(path), version))
     if repo is not None:
         try:
             tracked, top = tracked_symlink(repo)
@@ -357,6 +501,21 @@ def stdin_paths(text: str) -> List[str]:
     return [line for line in text.splitlines() if line]
 
 
+def stdin0_paths(data: bytes) -> Tuple[List[str], bool]:
+    """Return (paths, truncated) for a NUL-terminated list (`git diff -z`).
+
+    Every path must end in a NUL. Data that does not is cut short (a killed
+    writer): the last piece is NOT a path and `truncated` is True. A name with
+    a newline stays one path. Bytes that are not UTF-8 become surrogates, which
+    odd_path refuses. Empty data is an empty list.
+    """
+    if not data:
+        return [], False
+    pieces = data.split(common.NUL.encode())
+    truncated = pieces[-1] != b""
+    return [p.decode("utf-8", "surrogateescape") for p in pieces[:-1]], truncated
+
+
 def emit(values: Dict[str, str]) -> None:
     """Print the output lines in a fixed order."""
     for key in ("docs_only", "cargo_skip", "cargo_skip_reason"):
@@ -372,21 +531,42 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--stdin", action="store_true",
                         help="read newline-separated changed paths from stdin")
+    parser.add_argument("--stdin0", action="store_true",
+                        help="read NUL-terminated changed paths from stdin "
+                             "(git diff -z); a list without its final NUL runs in full")
     parser.add_argument("--event-name", default="",
                         help="github.event_name; a push always runs the full pipeline")
     parser.add_argument("--base-ref", default="",
                         help="github.base_ref; release/*, main and develop run in full")
+    parser.add_argument("--judge-answer", metavar="FILE", default=None,
+                        help="judge the three-line answer FILE byte-wise with answer_shape "
+                             "(exit 0 accept and print it, 1 reject and print one reason "
+                             "token, 2 error) and do nothing else (#9263)")
     args = parser.parse_args(argv)
+    if args.judge_answer is not None:
+        # Loaded here through the checked sibling loader (#9399), not at the top:
+        # docs_only_gate.py and older base trees never need answer_shape.py, and the
+        # workflow keeps this ONE trusted-dir script as the only interpreter operand of
+        # the classify step (the taint boundary pins that operand, #9537).
+        try:
+            answer_shape = _load_sibling("answer_shape.py", "impact.answer_shape")
+        except (Exception, SystemExit) as exc:
+            _sibling_refusal(SIBLING_PROG, "answer_shape.py", exc)
+            return SIBLING_EXIT_LOAD_REFUSED
+        return answer_shape.main(["answer_shape", args.judge_answer])
     try:
         section = load_section(Path(args.rules))
-        if args.stdin:
+        truncated = False
+        if args.stdin0:
+            paths, truncated = stdin0_paths(sys.stdin.buffer.read())
+        elif args.stdin:
             paths = stdin_paths(sys.stdin.read())
         elif args.base:
             paths = diff_paths(Path(args.repo), args.base, args.head)
         else:
-            parser.error("give --stdin or --base")
+            parser.error("give --stdin, --stdin0 or --base")
         emit(classify(section, paths, args.event_name, args.base_ref,
-                      Path(args.repo)))
+                      Path(args.repo), truncated))
     except TypeError as exc:
         # A structurally wrong rules file (null, a non-list glob set): say so
         # and exit 1 with no verdict; the workflow then keeps both outputs false.

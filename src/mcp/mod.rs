@@ -4548,9 +4548,19 @@ pub fn run_mcp_server(
     crate::mcp::stdio_guard::enforce_stdin_is_inherited_channel()?;
 
     // #3356: configured-but-invalid identity aborts boot rather than becoming unresolved.
-    let _ = crate::identity::resolve_mcp_read_visibility_caller()?;
+    let session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
 
     let mut conn = db::open(db_path)?;
+
+    // #9926 — install the stdio session signer when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is set (a no-op when unset). Every
+    // refusal (unsafe key file, drift from the bound key, unbound agent)
+    // aborts boot before the stdio loop opens, under both REQUIRE settings.
+    crate::identity::session_signer::install_from_env(
+        &conn,
+        session_agent.as_deref(),
+        app_config.mcp_federation_forward_url.is_some(),
+    )?;
 
     // #1775 — boot WARN when archive_on_gc is explicitly false (the GC
     // sweep + memory_forget become permanent hard-delete with no archive
@@ -8294,6 +8304,12 @@ mod tests {
     /// reshaped into an object.
     #[test]
     fn mcp_capabilities_v2_backwards_compatible() {
+        // #7450 — `memory_capabilities` resolves the key dir, so it reads the
+        // process-global `AI_MEMORY_KEY_DIR` the `handle_verify_*` tests
+        // rebind; serialise with them.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_capabilities", json!({}));
         let resp = invoke_handle_request(&conn, &req);
@@ -8361,6 +8377,10 @@ mod tests {
     /// already wired through to a real subsystem instead of zero-state.
     #[test]
     fn mcp_capabilities_pending_requests_reflects_db() {
+        // #7450 — same shared `AI_MEMORY_KEY_DIR` read as above.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         // Insert a pending action by hand (the queue path is exercised
         // elsewhere; here we only need the count to bump).
@@ -9321,19 +9341,18 @@ mod tests {
     }
 
     #[test]
-    fn handle_archive_purge_with_older_than_zero() {
-        // older_than_days=0 → purges all entries; on an empty DB this is
-        // a no-op that still hits the success branch.
+    fn handle_archive_purge_with_older_than_zero_refused_9945() {
+        // #9945 — older_than_days=0 is not a bound: refused over the wire
+        // with the exact reason (pre-#9945 it purged every archived row).
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_archive_purge", json!({"older_than_days": 0}));
         let resp = invoke_handle_request(&conn, &req);
-        assert!(resp.error.is_none());
-        let text = resp.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let val: Value = serde_json::from_str(&text).unwrap();
-        assert!(val["purged"].is_u64() || val["purged"].is_i64());
+        let result = resp.result.unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"].as_str(),
+            Some("older_than_days must be at least 1 day (got 0)")
+        );
     }
 
     #[test]
@@ -9692,6 +9711,11 @@ mod tests {
     /// resolved, and the read does not depend on one (#3523 arm (e)).
     #[test]
     fn a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400() {
+        if crate::test_support::run_env_isolated_child_or_spawn(
+            "mcp::tests::a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400",
+        ) {
+            return;
+        }
         let _sink = crate::audit::sink_test_lock();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let _latch = crate::audit::fail_closed_latch_for_test();
@@ -14079,7 +14103,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("AI_MEMORY_KEY_DIR").ok();
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: lock acquired above; env writes are serialised.
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", tmp.path());
@@ -14731,7 +14755,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archdeny-bot",
             }),
         );
@@ -14762,7 +14786,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archask-bot",
             }),
         );

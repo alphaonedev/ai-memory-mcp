@@ -39,16 +39,59 @@ import ast
 import importlib.util
 import inspect
 import io
+import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "test_check_cert_expiry_corpus"
+WA_RELATIVE_PATH = "../workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_check_cert_expiry_corpus refused::test_check_cert_expiry_corpus: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 HARNESS_ROOT = Path(__file__).resolve().parents[3]
 GATE_PATH = HARNESS_ROOT / "scripts" / "check_cert_expiry.py"
@@ -66,6 +109,7 @@ SENTENCE = (
 )
 MOD_RS = "src/federation/mod.rs"
 UNRELATED_RS = "src/unrelated.rs"
+RECV_6124 = "src/handlers/federation_receive.rs"  # second watched path of the #6124 cells
 LIVE_ID = "AI_MEMORY_FED_REQUIRE_SIG"
 
 
@@ -139,9 +183,9 @@ class SelfTest:
         self.failed = False
 
     def fail(self, msg, out=None):
-        print(f"self-test FAILED {msg}", file=sys.stderr)
+        wa.err(f"self-test FAILED {msg}")
         if out:
-            print(out, file=sys.stderr)
+            wa.err(out)
         self.failed = True
 
     def expect_red(self, label, desc, repo, base, head, needles, tip=None):
@@ -182,7 +226,7 @@ class SelfTest:
 
 
 GIT_SHIM = """#!{python} -I
-import os, sys
+import json, os, sys
 real, argv = {real!r}, sys.argv[1:]
 if argv == ["--shim-isolation-probe"]:
     try:
@@ -192,6 +236,12 @@ if argv == ["--shim-isolation-probe"]:
         planted = False
     print(sys.flags.isolated, planted)
     sys.exit(0)
+if {probe!r} in argv:
+    print({marker!r})
+    sys.exit(0)
+if {trace!r}:
+    with open({trace!r}, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(argv) + chr(10))
 if "--version" in argv and {version!r}:
     print({version!r})
     sys.exit(0)
@@ -202,6 +252,25 @@ os.execv(real, [real] + argv)
 """
 
 
+GIT_SHIM_PROBE_ARG = "--gitshim-probe"
+GIT_SHIM_PROBE_TIMEOUT = 60
+
+
+def _require_shim_reachable(path, marker, timeout=GIT_SHIM_PROBE_TIMEOUT):
+    """Positive probe (#6379, #6567, #6651): `git` looked up on `path` must be the shim,
+    answering GIT_SHIM_PROBE_ARG with this run's `marker` plus one newline on stdout only."""
+    try:
+        proc = subprocess.run(["git", GIT_SHIM_PROBE_ARG], capture_output=True,
+                              env=dict(os.environ, PATH=path), timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GateError(f"the git shim is not the git on PATH (probe failed: {exc})") from exc
+    answer = proc.stdout.decode("utf-8", errors="replace")
+    if proc.returncode != 0 or answer != marker + "\n":
+        raise GateError("the git shim is not the git on PATH (the probe "
+                        f"{GIT_SHIM_PROBE_ARG!r} did not reach the shim; check that the "
+                        "scratch directory allows executing files)")
+
+
 SHEBANG_MAX = 255  # Linux truncates the interpreter line at 256 bytes (newline included)
 MKDTEMP_NAME_LEN = len("gitshim-long.") + 8  # tempfile.mkdtemp appends 8 random characters
 # Longest absolute scratch path under which the 255-byte boundary cell still fits:
@@ -209,7 +278,7 @@ MKDTEMP_NAME_LEN = len("gitshim-long.") + 8  # tempfile.mkdtemp appends 8 random
 SCRATCH_PATH_LIMIT = 255 - len("#!") - len(" -I") - (1 + MKDTEMP_NAME_LEN) - 2
 
 
-def write_git_shim(shim_dir, real, version="", fail="", interpreter=None):
+def write_git_shim(shim_dir, real, version="", fail="", interpreter=None, trace="", marker=""):
     """Write the executable `git` PATH shim into shim_dir (#6145: its interpreter
     line is `python3 -I`, like the gate itself in c8-precheck.yml, so the shim's
     own directory is never on its sys.path). Fails closed with GateError when the
@@ -239,7 +308,8 @@ def write_git_shim(shim_dir, real, version="", fail="", interpreter=None):
                         f"{SHEBANG_MAX}; the kernel would truncate it and drop '-I'")
     shim = shim_dir / "git"
     shim.write_text(GIT_SHIM.format(python=python, real=real, version=version,
-                                    fail=fail), encoding="utf-8")
+                                    fail=fail, trace=str(trace),
+                                    probe=GIT_SHIM_PROBE_ARG, marker=marker), encoding="utf-8")
     shim.chmod(0o755)
     return shim
 
@@ -365,7 +435,7 @@ def deep_scratch_violation(tmp):
     try:
         deep_scratch(tmp, 10)
     except OSError:
-        pass
+        pass  # the expected refusal; the else branch reports a missing one
     else:
         return "deep_scratch with a target shorter than its base did not fail"
     left = sorted(p.name for p in tmp.glob("gitshim-deep.*"))
@@ -683,18 +753,28 @@ def shim_isolation_violation(tmp, interpreter=None):
         shutil.rmtree(shim_dir, ignore_errors=True)
 
 
-def run_gate_shimmed(tmp, repo, env, version="", fail=""):
+def run_gate_shimmed(tmp, repo, env, version="", fail="", trace=""):
     """run_gate with a PATH shim `git` that reports `version` for --version
     and exits 128 on any call whose argv contains `fail`, and otherwise
-    delegates to the real git (R2-F2: pins the guarded branches)."""
+    delegates to the real git (R2-F2: pins the guarded branches). One
+    try/finally owns the shim directory from creation, so any exception
+    removes it (#6428), and a per-run random nonce probe verifies the shim
+    is reachable (#6178, #6379, #6567, #6651)."""
     real = shutil.which("git")
     if real is None:
         raise GateError("git is not on PATH")
     shim_dir = Path(tempfile.mkdtemp(prefix="gitshim.", dir=str(tmp)))
-    write_git_shim(shim_dir, real, version, fail)
+    marker = secrets.token_hex(16)
     saved = os.environ.get("PATH")
-    os.environ["PATH"] = f"{shim_dir}{os.pathsep}{saved or ''}"
     try:
+        if os.pathsep in str(shim_dir):
+            raise GateError(f"the scratch path {str(shim_dir)!r} contains the PATH separator "
+                            f"{os.pathsep!r}; the git shim would be unreachable (run the "
+                            f"self-test from a checkout whose path has no {os.pathsep!r})")
+        write_git_shim(shim_dir, real, version, fail, trace=trace, marker=marker)
+        shim_path = f"{shim_dir}{os.pathsep}{saved or ''}"
+        _require_shim_reachable(shim_path, marker)
+        os.environ["PATH"] = shim_path
         return run_gate(repo, dict(env, PATH=os.environ["PATH"]))
     finally:
         if saved is None:
@@ -704,8 +784,139 @@ def run_gate_shimmed(tmp, repo, env, version="", fail=""):
         shutil.rmtree(shim_dir, ignore_errors=True)
 
 
+def shimmed_cell(t, label, tmp, repo, env, **kw):
+    """run_gate_shimmed for a self-test cell; a shim that cannot be installed
+    is a named self-test failure recorded on `t` and returns None (#6178, #6380, #6650)."""
+    try:
+        return run_gate_shimmed(tmp, repo, env, **kw)
+    except GateError as exc:
+        t.fail(f"({label}): the git shim could not be installed: {exc}")
+        return None
+
+
 def _gate_env(**kw):
     return {k: v for k, v in kw.items() if v is not None}
+
+
+SHA_COMMENT_LABELS = ("BOM plus 40-hex", "RLO plus 40-hex", "40-hex plus combining acute",
+                      "64-hex with one Cyrillic a")
+
+
+def sha_comment_violations(block_text, labels):
+    """Violations of the pr4-sha-len comment block (#6649, #6941): each #6463 label is named
+    in SHA_COMMENT_LABELS (never picked by position in the value table), must be a row of
+    the value table `labels`, and must have its own `# <label> : <loosening>` comment row; the
+    two false "only cell" claims must be gone. Returns the list of violations."""
+    out = []
+    if not block_text:
+        return ["the sha_len_values comment block was not found"]
+    for label in SHA_COMMENT_LABELS:
+        if label not in labels:
+            out.append(f"sha_len_values has no row labelled {label!r}")
+        if not re.search(r"^\s*#\s+" + re.escape(label) + r"\s+:\s+\S", block_text, re.M):
+            out.append(f"the comment block has no row naming the loosening of {label!r}")
+    for stale_claim in ("(only this cell)", "only cells for theirs"):
+        if stale_claim in block_text:
+            out.append(f"the comment block still claims {stale_claim!r}")
+    return out
+
+
+SHA_SITE_STMTS = (
+    'head = env_sha(env, "PR_HEAD_SHA")',
+    'tip = env_sha(env, "GITHUB_SHA") if env.get("GITHUB_SHA") else "HEAD"',
+    'stale = env_sha(env, "PR_BASE_SHA") if env.get("PR_BASE_SHA") else ""',
+    'before = env_sha(env, "GITHUB_EVENT_BEFORE")',
+    'after = env_sha(env, "GITHUB_SHA") if env.get("GITHUB_SHA") else "HEAD"',
+)
+SHA_MAIN_CALL = "rc, out, err = run_gate(REPO_ROOT, dict(os.environ))"
+SHA_SITE_BINDINGS = {"head": 1, "tip": 1, "stale": 1, "before": 2, "after": 1}
+
+
+def binds_name(node, name):
+    """True when the ast node binds, rebinds, deletes or imports `name` (#6940)."""
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    if isinstance(node, ast.arg):
+        return node.arg == name
+    if isinstance(node, ast.alias):
+        return (node.asname or node.name).split(".")[0] == name
+    if isinstance(node, ast.ExceptHandler):
+        return node.name == name
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return name in node.names
+    return False
+
+
+def sha_ast_violations(src):
+    """Structural pin of every path by which a CI-supplied sha reaches the validator
+    (#6697, #6940, #6882): the five `env_sha(env, KEY)` read statements of resolve_range
+    whole (so a conditional bypass of the call is a change), no binding of `env`
+    beyond the parameter of resolve_range and run_gate, no mutation of `env` through
+    a method other than .get or a subscript store, the exact resolve_range call in
+    run_gate, the unchanged body of env_sha, the exact ENV_SHA_RE pattern, a single
+    binding of each of env_sha and ENV_SHA_RE in the module (a second one would shadow
+    the pinned one) and the unchanged production env build in main (#6882).
+    Returns the list of violations (empty when the pin holds)."""
+    tree = ast.parse(src)
+    out = []
+    dump = lambda text: ast.dump(ast.parse(text, mode="eval").body)  # noqa: E731
+    top = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    sites = sorted(c.args[1].value for c in ast.walk(tree)
+                   if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "env_sha"
+                   and len(c.args) == 2 and not c.keywords and isinstance(c.args[0], ast.Name)
+                   and c.args[0].id == "env" and isinstance(c.args[1], ast.Constant))
+    n_calls = sum(isinstance(c, ast.Call) and getattr(c.func, "id", "") == "env_sha"
+                  for c in ast.walk(tree))
+    want_sites = ["GITHUB_EVENT_BEFORE", "GITHUB_SHA", "GITHUB_SHA", "PR_BASE_SHA", "PR_HEAD_SHA"]
+    if sites != want_sites or n_calls != len(want_sites):
+        out.append(f"env_sha call sites {sites!r} ({n_calls} calls) are not the five "
+                   f"`env_sha(env, KEY)` sites {want_sites!r}")
+    for name in ("ENV_SHA_RE", "env_sha"):
+        n = sum(binds_name(x, name) for x in ast.walk(tree))
+        if n != 1:
+            out.append(f"`{name}` is bound {n} times in the module, want exactly 1")
+    main_fn = top.get("main")
+    entry = ast.dump(ast.parse(SHA_MAIN_CALL).body[0])
+    if main_fn is None or [ast.dump(n) for n in ast.walk(main_fn) if isinstance(n, ast.Assign)].count(entry) != 1:
+        out.append(f"main does not hold exactly one unchanged `{SHA_MAIN_CALL}`")
+    elif sum(isinstance(n, ast.Attribute) and n.attr == "environ" and isinstance(n.value, ast.Name)
+             and n.value.id == "os" for n in ast.walk(main_fn)) != 1:
+        out.append("main touches os.environ other than in the run_gate call")
+    rr, rg = top.get("resolve_range"), top.get("run_gate")
+    if rr is None or rg is None:
+        return out + ["resolve_range or run_gate is missing"]
+    stmts = [ast.dump(n) for n in ast.walk(rr) if isinstance(n, ast.Assign)]
+    for text in SHA_SITE_STMTS:
+        if stmts.count(ast.dump(ast.parse(text).body[0])) != 1:
+            out.append(f"resolve_range does not hold exactly one unchanged `{text}`")
+    for name, count in SHA_SITE_BINDINGS.items():
+        n = sum(binds_name(x, name) for x in ast.walk(rr))
+        if n != count:
+            out.append(f"resolve_range binds `{name}` {n} times, want {count}")
+    for fn in (rr, rg):
+        if [n for n in ast.walk(fn) if binds_name(n, "env")] != [fn.args.args[-1]] or fn.args.args[-1].arg != "env":
+            out.append(f"{fn.name} binds `env` other than as its parameter")
+        for n in ast.walk(fn):
+            if (isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "env"
+                    and n.attr != "get") or (isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+                                             and n.value.id == "env" and not isinstance(n.ctx, ast.Load)):
+                out.append(f"{fn.name} mutates `env` (line {n.lineno})")
+    call = ast.dump(ast.parse("base, head, tip = resolve_range(repo, env)").body[0])
+    if [ast.dump(n) for n in ast.walk(rg) if isinstance(n, ast.Assign)].count(call) != 1:
+        out.append("run_gate does not call `resolve_range(repo, env)` with the unchanged env")
+    fn = top.get("env_sha")
+    st = fn.body[1:] if fn else []
+    if (len(st) != 3 or not isinstance(st[0], ast.Assign) or ast.dump(st[0].value) != dump('env.get(key, "")')
+            or not isinstance(st[1], ast.If) or ast.dump(st[1].test) != dump("not ENV_SHA_RE.fullmatch(val)")
+            or ast.dump(st[2]) != ast.dump(ast.parse("return val").body[0])):
+        out.append("env_sha does not fullmatch the value read from env.get(key, \"\") unchanged")
+    pat = next((n.value for n in tree.body if isinstance(n, ast.Assign)
+                and [getattr(x, "id", "") for x in n.targets] == ["ENV_SHA_RE"]), None)
+    if pat is None or ast.dump(pat) != dump('re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")'):
+        out.append("ENV_SHA_RE is not the exact 40-or-64 ASCII-hex pattern compiled without flags")
+    return out
 
 
 def guarded(cell, *args, **kwargs):
@@ -731,7 +942,7 @@ def run_cells(t, cells):
             if tag == "path-max-restore" and not res.startswith(PATH_MAX_LEAK_PREFIX):
                 tag = "path-max-fallback"  # the fallback check runs inside the restore cell
             t.fail(f"({tag}, #6145): {res}")
-            print("check-cert-expiry self-test: FAIL", file=sys.stderr)
+            wa.err("check-cert-expiry self-test: FAIL")
             return 2
     return None
 
@@ -1062,6 +1273,107 @@ class Cells(CorpusBase):
         self.t.expect_green("t", "unrelated change over a VOID banner", s.repo, void, over)
         self.settle()
 
+    # #6124: while the cert stays VOID/EXPIRED, a NEW dated amendment record that names
+    # exactly the changed watched paths and FED ids is the only honest pass for rule (B).
+    LEDGER_6124 = "\n## Amendment ledger (rule B, append-only)\n"
+    DAY_6124 = "2026-11-13"
+
+    def ledger_6124(self, *records):
+        out = self.LEDGER_6124
+        for day, names in records:
+            out += f"\n### Amendment {day}\n\n" + "".join(f"- path: {n}\n" for n in sorted(names))
+        return out
+
+    def amend_6124(self, s, status, wire, records):
+        for rel in wire:
+            s.fx.write(rel, "// amended\n", append=True)
+        s.fx.banner(status, s.genesis, extra=self.ledger_6124(*records))
+        return s.fx.commit([*wire, CERT_DOC], "wire change + amendment record")
+
+    @expect(GREEN)
+    def cell_6124_void_amendment_green(self):
+        s = self.scene()
+        void = self.void_commit(s)
+        head = self.amend_6124(s, "VOID", [MOD_RS], [(self.DAY_6124, [MOD_RS])])
+        self.t.expect_green("6124a", "VOID kept + honest amendment record", s.repo, void, head, [
+            ("a new amendment record names every change", "did not report the amendment pass"),
+            ("the certification stays VOID", "did not say the certification stays VOID")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_6124_expired_amendment_green(self):
+        s = self.scene()
+        s.fx.write(MOD_RS, "// mutate\n", append=True)
+        s.fx.banner("EXPIRED", s.genesis)
+        expired = s.fx.commit([MOD_RS, CERT_DOC], "wire change + EXPIRED record")
+        head = self.amend_6124(s, "EXPIRED", [RECV_6124], [(self.DAY_6124, [RECV_6124])])
+        self.t.expect_green("6124b", "EXPIRED kept + honest amendment record", s.repo, expired,
+                            head, [("the certification stays EXPIRED",
+                                    "did not say the certification stays EXPIRED")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_6124_void_amendment_missing_name_red(self):
+        s = self.scene()
+        void = self.void_commit(s)
+        head = self.amend_6124(s, "VOID", [MOD_RS, RECV_6124], [(self.DAY_6124, [MOD_RS])])
+        self.t.expect_red("6124c", "amendment record missing a changed path", s.repo, void, head, [
+            (f"the new amendment records do not name changed {RECV_6124}",
+             "did not name the unrecorded path")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_6124_void_rebind_red(self):
+        s = self.scene()
+        void = self.void_commit(s)
+        wire = s.edit(MOD_RS, "// mutate again\n", "wire change", append=True)
+        s.fx.banner("VOID", wire, extra=self.ledger_6124((self.DAY_6124, [MOD_RS])))
+        head = s.fx.commit([CERT_DOC], "rebind while VOID")
+        # #9303: the Binds-to line is in the frozen pre-marker region, so the rebind is
+        # refused first for the frozen-region reason (it was refused as a rebind before).
+        self.t.expect_red("6124d", "Binds-to changed while STATUS stays VOID", s.repo, void, head, [
+            (self.REGION_6124, "did not refuse the rebind (#6774 option B narrowed)")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_6124_edited_record_red(self):
+        s = self.scene()
+        self.void_commit(s)
+        first = self.amend_6124(s, "VOID", [MOD_RS], [(self.DAY_6124, [MOD_RS])])
+        head = self.amend_6124(s, "VOID", [RECV_6124], [("2026-11-14", [MOD_RS]),
+                                                         ("2026-11-14", [RECV_6124])])
+        self.t.expect_red("6124e", "earlier amendment record edited", s.repo, first, head, [
+            ("record 1 of the base ledger", "did not refuse the edited record")])
+        self.settle()
+
+    # #6124 round 2, 3-agent vote (71472661) v9274-detector option B: while VOID/EXPIRED holds
+    # at both ends the pre-marker region is frozen; any byte change there is refused (D-1).
+    REGION_6124 = "is frozen while the certification is VOID or EXPIRED at both ends"
+
+    @expect(GREEN)
+    def cell_6124_region_edit_red(self):
+        s = self.scene()
+        void = self.void_commit(s)
+        for rel in (MOD_RS,):
+            s.fx.write(rel, "// amended\n", append=True)
+        s.fx.banner("VOID", s.genesis,
+                    extra="Inserted prose.\n" + self.ledger_6124((self.DAY_6124, [MOD_RS])))
+        head = s.fx.commit([MOD_RS, CERT_DOC], "wire change + record + pre-marker edit")
+        self.t.expect_red("6124f", "pre-marker edit beside an exact amendment record", s.repo,
+                          void, head, [(self.REGION_6124, "did not refuse the frozen region"),
+                                       (f"differs at {CERT_DOC}:8", "did not name line 8")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_6124_doc_only_region_edit_red(self):
+        s = self.scene()
+        void = self.void_commit(s)
+        s.fx.banner("VOID", s.genesis, extra="Edited prose, no wire change.\n")
+        head = s.fx.commit([CERT_DOC], "doc-only pre-marker edit")
+        self.t.expect_red("6124g", "doc-only pre-marker edit while VOID", s.repo, void, head, [
+            (self.REGION_6124, "did not refuse the doc-only frozen-region edit")])
+        self.settle()
+
     def stale_live(self, s):
         drifted = s.edit(MOD_RS, "// mutate\n", "earlier: wire change, no re-issue", append=True)
         stale = s.edit(UNRELATED_RS, "// unrelated\n", "later: unrelated over stale LIVE", append=True)
@@ -1137,6 +1449,23 @@ class Cells(CorpusBase):
         self.settle()
 
     @expect(GREEN)
+    def cell_x3_duplicate_status_text_pinned_red(self):
+        # #6124 F7: two strict STATUS lines keep the #3556 duplicate text verbatim; a lone
+        # decoy with no strict line reads UNPARSEABLE (pinned in test_cert_amendment_ledger_6124).
+        s = self.scene()
+        s.fx.write(MOD_RS, "// mutate\n", append=True)
+        s.fx.banner("LIVE", s.genesis)
+        s.fx.prepend(CERT_DOC, "> ## STATUS — **VOID as of 2026-01-02**")
+        decoy = s.fx.commit([MOD_RS, CERT_DOC], "violate: second strict STATUS line + wire change")
+        self.t.expect_red("x3", "a second strict STATUS line", s.repo, s.base, decoy, [
+            (f"{CERT_DOC} at HEAD has two or more STATUS banner lines; the gate reads exactly "
+             "one and will not guess which is the banner (a decoy line above the real banner "
+             "is how a stale LIVE could be read as VOID). Remove the duplicate. Fail-closed, #3556.",
+             "did not quote the #3556 duplicate text"),
+            ("(parsed: DUPLICATE ", "did not parse the banner as DUPLICATE")])
+        self.settle()
+
+    @expect(GREEN)
     def cell_x2_decoy_binds_line_red(self):
         s = self.scene()
         wire = s.edit(MOD_RS, "// mutate\n", "wire change", append=True)
@@ -1146,6 +1475,38 @@ class Cells(CorpusBase):
         self.t.expect_red("x2", "a decoy Binds-to line above the real one", s.repo, s.base,
                           decoy, [("at most one Binds-to line",
                                    "did not name the duplicated Binds-to")])
+        self.settle()
+
+    @expect(GREEN)
+    def cell_x4_binds_to_sha_boundary_6624_6862(self):
+        # (#6624, #6862) the Binds-to sha has a right boundary: exactly 40 or 64 hex is captured
+        # whole; a 41-, 63- or 65-hex run, or a 40/64-hex run followed by any word character (a
+        # non-hex letter, `_`, a Unicode digit), is refused, never cut to its 40- or 64-hex prefix.
+        # A closing backtick or punctuation still ends the value.
+        s = self.scene()
+        fx = s.fx
+        for label, value, want in (
+            ("41-hex", "b" * 41, "-"), ("63-hex", "b" * 63, "-"), ("65-hex", "b" * 65, "-"),
+            ("64-hex", "b" * 64, "b" * 64), ("40-hex", "b" * 40, "b" * 40),
+            ("40-hex plus g", "b" * 40 + "g", "-"), ("40-hex plus z", "b" * 40 + "z", "-"),
+            ("40-hex plus underscore", "b" * 40 + "_", "-"), ("64-hex plus g", "b" * 64 + "g", "-"),
+            ("40-hex plus U+0661", "b" * 40 + "\u0661", "-"), ("40-hex plus U+FF11", "b" * 40 + "\uff11", "-"),
+            ("64-hex plus U+0661", "b" * 64 + "\u0661", "-"),
+            ("40-hex plus period", "b" * 40 + ".", "b" * 40), ("40-hex plus comma", "b" * 40 + ",", "b" * 40),
+        ):
+            fx.banner("LIVE", value)
+            bound = cert_banner(s.repo, fx.commit([CERT_DOC], f"binds {label}"))[1]
+            if bound != want:
+                self.t.fail(f"(x4): a {label} Binds-to parsed as {bound!r}, expected {want!r}")
+            fx.reset(s.base)
+        fx.banner("LIVE", "b" * 41)
+        bind41 = fx.commit([CERT_DOC], "violate: 41-hex Binds-to")
+        ok_b, lines_b = check_banner_consistency(s.repo, bind41)
+        if ok_b or "no parseable Binds-to line" not in "\n".join(lines_b):
+            self.t.fail("(x4): check_banner_consistency did not refuse the 41-hex Binds-to",
+                        "\n".join(lines_b))
+        self.t.expect_red("x4", "a 41-hex Binds-to (truncated to 40 instead of refused)", s.repo,
+                          s.base, bind41, [("(parsed: LIVE -)", "did not parse 41-hex Binds-to as '-'")])
         self.settle()
 
     @expect(GREEN)
@@ -1398,6 +1759,158 @@ class Cells(CorpusBase):
         self.settle()
 
     @expect(GREEN)
+    def cell_pr4_sha_hardening_6144_6463_6697(self):
+        s = self.scene()
+        h = self.pr_history(s)
+        pr_base_env = h.env
+        repo, base, tmp = s.repo, s.base, self.tmp
+        hex_msg = "is not exactly 40 or 64 hex characters"
+        # An all-zero head or merge sha is not a skip: only push-lane GITHUB_EVENT_BEFORE has
+        # that meaning (#6201); non-ASCII digits are refused by the hex validator (#6144).
+        for why, case_env, needle in (
+            ("all-zero PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA="0" * 40),
+             f"PR_HEAD_SHA {'0' * 40} does not resolve to a commit"),
+            ("all-zero GITHUB_SHA", dict(pr_base_env, GITHUB_SHA="0" * 40),
+             f"merge commit {'0' * 40} does not resolve to a commit"),
+            ("non-ASCII-digit PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA="\u0661" * 40), hex_msg),
+        ):
+            self.t.gate("pr4", f"pull_request with {why}", repo, case_env, needle)
+        # (#6144) 64-hex (SHA-256) accepted by validator on pull_request and push lanes.
+        for key in ("PR_HEAD_SHA", "GITHUB_SHA"):
+            out = self.t.gate("pr4-sha256", f"pull_request with a 64-hex {key} (accepted by the validator)",
+                              repo, dict(pr_base_env, **{key: "a" * 64}), "does not resolve to a commit")
+            if hex_msg in out:
+                self.t.fail(f"(pr4-sha256): a 64-hex {key} was refused by the sha validator:", out)
+        push_sha_env = _gate_env(GITHUB_EVENT_NAME="push", GITHUB_EVENT_BEFORE=base, GITHUB_SHA=base,
+                                 PATH=os.environ.get("PATH", ""))
+        for key in ("GITHUB_EVENT_BEFORE", "GITHUB_SHA"):
+            out = self.t.gate("pr4-sha256", f"push with a 64-hex {key} (accepted by the validator)",
+                              repo, dict(push_sha_env, **{key: "a" * 64}), "cannot resolve range")
+            if hex_msg in out:
+                self.t.fail(f"(pr4-sha256): a push 64-hex {key} was refused by the sha validator:", out)
+        # (#6144) Upper-case 40- or 64-hex accepted on every validated key.
+        for n in (40, 64):
+            for key in ("PR_HEAD_SHA", "GITHUB_SHA"):
+                out = self.t.gate("pr4-sha-case", f"pull_request with an upper-case {n}-hex {key}",
+                                  repo, dict(pr_base_env, **{key: "A" * n}), "does not resolve to a commit")
+                if hex_msg in out:
+                    self.t.fail(f"(pr4-sha-case): an upper-case {n}-hex {key} was refused by the sha validator:", out)
+            out = self.t.gate("pr4-sha-case", f"pull_request with an upper-case {n}-hex PR_BASE_SHA",
+                              repo, dict(pr_base_env, PR_BASE_SHA="A" * n))
+            if hex_msg in out:
+                self.t.fail(f"(pr4-sha-case): an upper-case {n}-hex PR_BASE_SHA was refused by the sha validator:", out)
+            for key in ("GITHUB_EVENT_BEFORE", "GITHUB_SHA"):
+                out = self.t.gate("pr4-sha-case", f"push with an upper-case {n}-hex {key}",
+                                  repo, dict(push_sha_env, **{key: "A" * n}), "cannot resolve range")
+                if hex_msg in out:
+                    self.t.fail(f"(pr4-sha-case): a push upper-case {n}-hex {key} was refused by the sha validator:", out)
+        sha_len_cells = (
+            [("pull_request", k, pr_base_env)
+             for k in ("PR_HEAD_SHA", "GITHUB_SHA", "PR_BASE_SHA")]
+            + [("push", k, push_sha_env) for k in ("GITHUB_EVENT_BEFORE", "GITHUB_SHA")]
+        )
+        # Each non-length value below catches at least the loosening named on its row; only the fullwidth
+        # row is the sole killer of its loosening (the whitespace corpus below also covers the newline,
+        # CR and space rows, and the pr4 non-ASCII-digit cell also covers Arabic-Indic):
+        #   Arabic-Indic digit  : a `\d` / `str.isdigit` / any-Unicode-digit class (the pr4 non-ASCII-digit
+        #                         cell also catches these; this row is not their only killer).
+        #   fullwidth digit     : a class widened with the fullwidth digit range U+FF10-U+FF19.
+        #   40-hex plus newline : a `$`-anchored match; a `.strip()` before the match is
+        #                         also caught by the CR row and the whitespace corpus.
+        #   40-hex plus CR      : a `.rstrip('\r')` before the match.
+        #   space plus 40-hex   : a `.strip(' ')` or `.lstrip()` before the match.
+        #   superscript digit   : a translate of superscript digits to ASCII before the match.
+        #   40 non-hex letter   : a `len in (40, 64)` plus `isascii() and isalnum()` check instead of hex.
+        #   BOM plus 40-hex     : a `.strip('\ufeff')` or BOM strip before the match.
+        #   RLO plus 40-hex     : removal of bidi / format (Cf) characters such as U+202E before the match.
+        #   40-hex plus combining acute : a combining-mark drop (NFD, then filter `combining`) before the match.
+        #   64-hex with one Cyrillic a  : a confusable fold of Cyrillic letters to ASCII before the match.
+        # (#6414, #6404)
+        sha_len_values = (("63-hex", "b" * 63), ("65-hex", "b" * 65),
+                          ("40 Arabic-Indic digit", "\u0661" * 40),
+                          ("40 fullwidth digit", "\uff11" * 40),
+                          ("40-hex plus newline", "b" * 40 + "\n"),
+                          ("40-hex plus CR", "b" * 40 + "\r"),
+                          ("space plus 40-hex", " " + "b" * 40),
+                          ("40 superscript digit", "\u00b9" * 40),
+                          ("40 non-hex ASCII letter", "g" * 40),
+                          ("BOM plus 40-hex", "\ufeff" + "b" * 40),
+                          ("RLO plus 40-hex", "\u202e" + "b" * 40),
+                          ("40-hex plus combining acute", "b" * 40 + "\u0301"),
+                          ("64-hex with one Cyrillic a", "b" * 10 + "\u0430" + "b" * 53))
+        _ws = [chr(i) for i in range(0x110000) if chr(i).isspace()]
+        sha_len_values += tuple((f"40-hex plus U+{ord(c):04X}", "b" * 40 + c) for c in _ws)
+        sha_len_values += tuple((f"U+{ord(c):04X} plus 40-hex", c + "b" * 40) for c in _ws)
+        for label, sha_val in sha_len_values:
+            for lane, key, lane_env in sha_len_cells:
+                trace = Path(tmp) / f"git-trace-{lane}-{key}-{len(sha_val)}-{ord(sha_val[0])}.jsonl"
+                trace.unlink(missing_ok=True)
+                rc, out, err = run_gate_shimmed(tmp, repo, dict(lane_env, **{key: sha_val}),
+                                                fail="rev-parse", trace=trace)
+                text = out + err
+                calls = ([json.loads(ln) for ln in trace.read_text(encoding="utf-8").splitlines()]
+                         if trace.exists() else [])
+                if rc != 1 or f"{key} {sha_val!r} {hex_msg}" not in text or "shim refuses" in text:
+                    self.t.fail(f"(pr4-sha-len): a {lane} {label} {key} was not refused by the validator naming the rejected sha:", text)
+                if calls != [["-c", "core.quotePath=false", "-C", str(repo), "--version"]]:
+                    self.t.fail(f"(pr4-sha-len): a {lane} {label} {key} ran git calls other than the "
+                                f"`--version` probe before the validator refused it: {calls!r}", text)
+        # (pr4-sha-comment, #6649, #6941)
+        corpus_src = Path(__file__).read_text(encoding="utf-8")
+        block = re.search(r"# Each non-length value below.*?\(#6414, #6404\)", corpus_src, re.S)
+        block_text = block.group(0) if block else ""
+        for why in sha_comment_violations(block_text, [lb for lb, _ in sha_len_values]):
+            self.t.fail(f"(pr4-sha-comment): {why}")
+        names = [lb for lb, _ in sha_len_values]
+        for label, shaped in (
+            ("a new first row", ["a new first row"] + names),
+            ("the fullwidth row dropped", [lb for lb in names if lb != "40 fullwidth digit"]),
+            ("the rows reversed", names[::-1]),
+        ):
+            if sha_comment_violations(block_text, shaped):
+                self.t.fail(f"(pr4-sha-comment-position): {label} changes the comment-block verdict: "
+                            f"{sha_comment_violations(block_text, shaped)!r}")
+        if not sha_comment_violations(block_text, [lb for lb in names if lb != "BOM plus 40-hex"]):
+            self.t.fail("(pr4-sha-comment-position): a missing #6463 row is not reported")
+        # (pr4-sha-ast & pr4-sha-ast-mutants, #6697, #6940, #6882) over GATE_PATH.
+        gate_src = GATE_PATH.read_text(encoding="utf-8")
+        for why in sha_ast_violations(gate_src):
+            self.t.fail(f"(pr4-sha-ast): {why}")
+        zw = "\\u200b"
+        for label, edits in (
+            ("a conditional at the PR_HEAD_SHA read site that keeps the env_sha call",
+             [('        head = env_sha(env, "PR_HEAD_SHA")\n',
+               '        head = (env_sha(env, "PR_HEAD_SHA") if "' + zw + '" not in env.get("PR_HEAD_SHA", "")\n'
+               '                else ENV_SHA_RE.fullmatch(env["PR_HEAD_SHA"].replace("' + zw + '", "")).group(0))\n')]),
+            ("env rebound to a stripped copy at the top of resolve_range",
+             [('    event = env.get("GITHUB_EVENT_NAME", "")\n',
+               '    env = {k: v.replace("' + zw + '", "") for k, v in env.items()}\n'
+               '    event = env.get("GITHUB_EVENT_NAME", "")\n')]),
+            ("a second module-level ENV_SHA_RE binding after the pinned one",
+             [("\n\ndef env_sha(env, key):",
+               '\nENV_SHA_RE = re.compile(r"[0-9a-fA-F' + zw + ']{40}(?:[0-9a-fA-F' + zw + ']{24})?")\n\n\ndef env_sha(env, key):')]),
+            ("a second def env_sha after the pinned one",
+             [("\n\ndef is_commit(repo, ref):",
+               '\n\ndef env_sha(env, key):\n    return env.get(key, "").replace("' + zw + '", "")\n\n\ndef is_commit(repo, ref):')]),
+            ("a stripped production env built in main",
+             [("    rc, out, err = run_gate(REPO_ROOT, dict(os.environ))\n",
+               '    rc, out, err = run_gate(REPO_ROOT, {k: v.replace("' + zw + '", "") for k, v in os.environ.items()})\n')]),
+            ("run_gate passing a stripped env copy to resolve_range",
+             [('        base, head, tip = resolve_range(repo, env)\n',
+               '        base, head, tip = resolve_range(repo, {k: v.replace("' + zw + '", "") for k, v in env.items()})\n')]),
+        ):
+            msrc = gate_src
+            for old, new in edits:
+                if gate_src.count(old) != 1:
+                    self.t.fail(f"(pr4-sha-ast-mutants): the anchor for {label} occurs {gate_src.count(old)} times, want 1")
+                    break
+                msrc = msrc.replace(old, new, 1)
+            else:
+                if not sha_ast_violations(msrc):
+                    self.t.fail(f"(pr4-sha-ast-mutants): the structural pin did not reject {label}")
+        self.settle()
+
+    @expect(GREEN)
     def cell_k_pull_request_nothing_set_fail_closed(self):
         s = self.scene()
         self.t.gate("k", "pull_request with PR_HEAD_SHA and GITHUB_BASE_REF unset", s.repo,
@@ -1436,6 +1949,133 @@ class Cells(CorpusBase):
         self.settle()
 
     @expect(GREEN)
+    def cell_fed_id_keyed_drift_6370_6427_6652_6720(self):
+        # (#6370, #6427, #6563, #6564, #6652, #6720) Keyed occurrence-line drift for
+        # AI_MEMORY_FED_* identifiers with left word boundary and multiset semantics.
+        s = self.scene()
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        c_alpha = s.fx.commit(["src/alpha.rs"], "two occurrences of AI_MEMORY_FED_ALPHA")
+        s.fx.banner("LIVE", c_alpha)
+        base2 = s.fx.commit([CERT_DOC], "rebind cert to alpha base")
+        # 1. Remove definition while comment survives (#6370): RED with count annotation
+        s.fx.write("src/alpha.rs", '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h1 = s.fx.commit(["src/alpha.rs"], "remove def keep comment")
+        ok, out = check_change(s.repo, base2, h1)
+        self.assertFalse(ok, f"(#6370) removing def while comment survives passed: {out}")
+        self.assertIn("fell 2 -> 1", out)
+        # 2. Offset removal by adding a different mention (#6427): RED (total did not fall)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", '// replaced AI_MEMORY_FED_ALPHA line\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h2 = s.fx.commit(["src/alpha.rs"], "offset count with different line")
+        ok, out = check_change(s.repo, base2, h2)
+        self.assertFalse(ok, f"(#6427) offset removal passed: {out}")
+        self.assertIn("total did not fall: 2 -> 2", out)
+        # 3. Left word boundary (#6427): NOTAI_MEMORY_FED_ALPHA is not AI_MEMORY_FED_ALPHA
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "NOTAI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h3 = s.fx.commit(["src/alpha.rs"], "prefix-extended token")
+        ok, out = check_change(s.repo, base2, h3)
+        self.assertFalse(ok, f"(#6427) left word boundary bypassed: {out}")
+        # 4. Same-line value edit vs next-line value edit (#6563) & whitespace/case/nbsp (#6720)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "AI_MEMORY_FED_ALPHA";  // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h4 = s.fx.commit(["src/alpha.rs"], "internal whitespace edit")
+        ok, _ = check_change(s.repo, base2, h4)
+        self.assertFalse(ok, "(#6720) internal whitespace change on defining line must be RED")
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const a: &str = "AI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h5 = s.fx.commit(["src/alpha.rs"], "case edit")
+        ok, _ = check_change(s.repo, base2, h5)
+        self.assertFalse(ok, "(#6720) case change on defining line must be RED")
+        # 5. Multiset bound (#6652): keeping exact old line in a comment is GREEN
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs",
+                   '/*\npub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n*/\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h6 = s.fx.commit(["src/alpha.rs"], "multiset copy bound")
+        ok, out = check_change(s.repo, base2, h6)
+        self.assertTrue(ok, f"(#6652) multiset copy bound unexpectedly RED: {out}")
+        # 6. Moving exact trimmed line across files with re-indentation is GREEN (#6427)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        s.fx.write("src/moved.rs", '    pub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n')
+        h7 = s.fx.commit(["src/alpha.rs", "src/moved.rs"], "move and re-indent line")
+        ok, out = check_change(s.repo, base2, h7)
+        self.assertTrue(ok, f"(#6427) moving identical trimmed line unexpectedly RED: {out}")
+        self.settle()
+
+    @expect(GREEN)
+    def cell_shim_probe_hardening_6178_6567_6650_6651(self):
+        # (#6178, #6379, #6380, #6381, #6428, #6448, #6567, #6650, #6651)
+        s = self.scene()
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_BEFORE": s.base, "GITHUB_SHA": s.base}
+        # 1. Fresh 32-hex nonce per run (#6567) via shimmed_cell (#6650)
+        seen = []
+        real_probe = _require_shim_reachable
+
+        def spy_probe(path, marker, timeout=GIT_SHIM_PROBE_TIMEOUT):
+            seen.append(marker)
+            return real_probe(path, marker, timeout)
+
+        before_path = os.environ.get("PATH")
+        with unittest.mock.patch.object(sys.modules[__name__], "_require_shim_reachable",
+                                        side_effect=spy_probe):
+            for _ in range(2):
+                res = shimmed_cell(self.t, "shim-probe-exact", self.tmp, s.repo, env,
+                                   version="git version 2.29.9")
+                self.assertIsNotNone(res)
+        self.assertEqual(os.environ.get("PATH"), before_path, "(#6381) PATH must be restored")
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0], seen[1], "(#6567) probe nonce must be fresh per run")
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{32}", m) for m in seen))
+        # 2. Exact stdout-only match refuses CR-padded, upper-case, stderr-only, non-UTF-8 (#6428, #6651)
+        marker = "a" * 32
+        for label, rc, out_b, err_b in (
+            ("CR-padded", 0, (marker + "\r\n").encode(), b""),
+            ("upper-case", 0, (marker.upper() + "\n").encode(), b""),
+            ("stderr-only", 0, b"", (marker + "\n").encode()),
+            ("non-utf8", 0, b"\xff\xfe\n", b""),
+            ("nonzero-rc", 1, (marker + "\n").encode(), b""),
+        ):
+            fake = subprocess.CompletedProcess(["git", GIT_SHIM_PROBE_ARG], rc, out_b, err_b)
+            with unittest.mock.patch.object(subprocess, "run", return_value=fake):
+                with self.assertRaises(GateError, msg=f"(#6651) {label} decoy must be refused"):
+                    _require_shim_reachable("/nonexistent", marker)
+        # 3. OSError during probe raises GateError (#6379)
+        with unittest.mock.patch.object(subprocess, "run", side_effect=OSError("noexec")):
+            with self.assertRaises(GateError):
+                _require_shim_reachable("/nonexistent", marker)
+        # 4. PATH separator in scratch path fails closed with remedy and cleans up (#6178, #6428)
+        sep_dir = self.tmp / f"bad{os.pathsep}dir"
+        sep_dir.mkdir()
+        try:
+            with self.assertRaises(GateError) as cm:
+                run_gate_shimmed(sep_dir, s.repo, env)
+            self.assertIn("checkout whose path has no", str(cm.exception))
+            self.assertEqual(list(sep_dir.iterdir()), [], "(#6428) shim dir must be cleaned on refusal")
+        finally:
+            shutil.rmtree(sep_dir, ignore_errors=True)
+        # 5. shimmed_cell turns unreachable shim into named failure without escaping (#6380, #6650)
+        recorded = []
+
+        class _Rec:
+            def fail(self, msg, out=None):
+                recorded.append(msg)
+
+        with unittest.mock.patch.object(sys.modules[__name__], "_require_shim_reachable",
+                                        side_effect=GateError("unreachable")):
+            got = shimmed_cell(_Rec(), "shim-probe-exact-noexec", self.tmp, s.repo, env)
+        self.assertIsNone(got)
+        self.assertEqual(len(recorded), 1)
+        self.assertIn("shim-probe-exact-noexec", recorded[0])
+        self.settle()
+
+    @expect(GREEN)
     def cell_l_workflow_dispatch_skips(self):
         s = self.scene()
         rc, _o, skip_msg = run_gate(s.repo, {"GITHUB_EVENT_NAME": "workflow_dispatch"})
@@ -1452,6 +2092,33 @@ class Cells(CorpusBase):
                                        "GITHUB_EVENT_BEFORE": "0" * 40})
         if rc != 0:
             self.t.fail("(m): push with zero before-SHA did not skip")
+        self.settle()
+
+    @expect(GREEN)
+    def cell_m2_push_zero_before_len_6201(self):
+        # (#6201) The skip is for exactly 40 (SHA-1) or 64 (SHA-256) zeros only. Any other zero
+        # length, trailing newline, or non-ASCII zero reaches the hex validator; a 40-hex value
+        # starting with 0 and an all-zero push GITHUB_SHA are judged, never skipped.
+        s = self.scene()
+        hex_msg = "is not exactly 40 or 64 hex characters"
+        m2_base = {"GITHUB_EVENT_NAME": "push", "GITHUB_SHA": s.base}
+        rc, _o, _e = run_gate(s.repo, dict(m2_base, GITHUB_EVENT_BEFORE="0" * 64))
+        if rc != 0:
+            self.t.fail("(m2-zero64): push with a 64-zero before-SHA did not skip")
+        for why, value in [(f"{n}-zero", "0" * n) for n in (1, 5, 6, 39, 41, 63, 65)] + [
+                ("40-zero plus newline", "0" * 40 + "\n"), ("64-zero plus newline", "0" * 64 + "\n"),
+                ("40 Arabic-Indic zeros", "\u0660" * 40), ("64 fullwidth zeros", "\uff10" * 64)]:
+            rc, _o, err = run_gate(s.repo, dict(m2_base, GITHUB_EVENT_BEFORE=value))
+            if rc != 1 or hex_msg not in err:
+                self.t.fail(f"(m2-zero-len): a push {why} before-SHA was not refused by the "
+                            "sha validator:", err)
+        rc, _o, err = run_gate(s.repo, dict(m2_base, GITHUB_EVENT_BEFORE="0" + "a" * 39))
+        if rc != 1 or "cannot resolve range" not in err:
+            self.t.fail("(m2-zero-prefix): a 40-hex before-SHA starting with 0 was skipped instead "
+                        "of judged:", err)
+        rc, _o, err = run_gate(s.repo, dict(m2_base, GITHUB_EVENT_BEFORE=s.base, GITHUB_SHA="0" * 40))
+        if rc != 1 or f"cannot resolve range {s.base}..{'0' * 40}" not in err:
+            self.t.fail("(m2-zero-after): a push with an all-zero GITHUB_SHA was not judged:", err)
         self.settle()
 
     @expect(GREEN)
@@ -1475,8 +2142,8 @@ class Cells(CorpusBase):
                 self.t.fail("(o): THIS change trips the cert-expiry gate without touching the "
                             "cert doc:", out)
         else:
-            print("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
-                  "and no @{upstream})", file=sys.stderr)
+            wa.err("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
+                  "and no @{upstream})")
         self.settle()
 
     # ---- the #6145 git-shim and scratch cells ------------------------------
@@ -2072,9 +2739,11 @@ class Corpus(CorpusBase):
         copy = self.tmp / "copy"
         (copy / "scripts" / "ci" / "tests").mkdir(parents=True)
         text = GATE_PATH.read_text(encoding="utf-8")
-        self.assertIn("def cert_banner(", text)
+        # #6124 round 2: the range judge reads both banners through banner_scan (cert_banner
+        # is no longer on that path), so banner_scan is the helper removed here.
+        self.assertIn("def banner_scan(", text)
         (copy / "scripts" / "check_cert_expiry.py").write_text(
-            text.replace("def cert_banner(", "def cert_banner_missing(", 1), encoding="utf-8")
+            text.replace("def banner_scan(", "def banner_scan_missing(", 1), encoding="utf-8")
         shutil.copy(str(Path(__file__).resolve()),
                     str(copy / "scripts" / "ci" / "tests" / Path(__file__).name))
         (copy / "scripts" / "qc-allowlists").mkdir(parents=True)
@@ -2205,7 +2874,7 @@ class Corpus(CorpusBase):
         an unfixed generator also carries. An unreadable object fails the case; the CI step that
         runs this fetches them with --print-replay-shas."""
         lines, wrong, unreadable = prefix_replay_report(HARNESS_ROOT, self.tmp)
-        print("\n".join(lines), file=sys.stderr)
+        wa.err("\n".join(lines))
         self.assertEqual(unreadable, [], "replay objects are missing from this checkout: " + "; ".join(unreadable))
         self.assertEqual(wrong, [], "probes that do not discriminate: " + "; ".join(wrong))
         self.assertGreaterEqual(len(lines), 2 * len(PREFIX_REPLAY))
@@ -2217,7 +2886,7 @@ class Corpus(CorpusBase):
         s.edit("src/doc_mention.rs", f'// mentions {LIVE_ID}\n', "an unwatched second mention")
         return s, s.fx.g("rev-parse", "HEAD")
 
-    @expect(RED, "section 7 reads a set difference: an id still named elsewhere is never reported removed")
+    @expect(GREEN)
     def case_6370_removed_id_named_elsewhere(self):
         s, base2 = self.base_with_second_mention()
         s.fx.write("src/config.rs", "pub const X: &str = \"\";\n")
@@ -2299,7 +2968,7 @@ class Corpus(CorpusBase):
     def case_6838_rust_ws_class(self):
         self.dead_id_rejected('fn read() {\n    return;\u0085 let _ = std::env::var("' + LIVE_ID + '");\n}')
 
-    @expect(RED, REASON_LEXER)
+    @expect(GREEN)
     def case_6839_module_shebang(self):
         text = "#!/usr/bin/env " + LIVE_ID + "\nfn main() {}\n"
         ok, out, _s, _h = self.gate_over({"src/config.rs": text})
@@ -2720,7 +3389,7 @@ class Ratchet(unittest.TestCase):
     def test_manifest_ratchet(self):
         problems, notes = ratchet_decision(HARNESS_ROOT, MANIFEST, read_manifest(MANIFEST_FILE), os.environ)
         for note in notes:
-            print(note, file=sys.stderr)
+            wa.err(note)
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_manifest_never_claims_an_open_issue(self):
@@ -2921,7 +3590,7 @@ def main(argv=None):
     `--self-test` runner (#6445)."""
     args = list(sys.argv[1:] if argv is None else argv)
     if REPLAY_FETCH_FLAG in args:
-        print("\n".join(replay_objects()))
+        wa.out("\n".join(replay_objects()))
         return 0
     machine = "--machine" in args
     suite = load_tests(unittest.defaultTestLoader, None, None)
@@ -2932,10 +3601,10 @@ def main(argv=None):
     bad = list(result.failures) + list(result.errors)
     for case, trace in bad:
         reason = trace.strip().splitlines()[-1] if trace.strip() else "failed"
-        print(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: {reason[:300]}")
+        wa.out(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: {reason[:300]}")
     for case in result.unexpectedSuccesses:
-        print(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: expected to fail (RED) but passed")
-    print(f"CORPUS-SUMMARY ran={result.testsRun} failed={len(bad) + len(result.unexpectedSuccesses)}")
+        wa.out(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: expected to fail (RED) but passed")
+    wa.out(f"CORPUS-SUMMARY ran={result.testsRun} failed={len(bad) + len(result.unexpectedSuccesses)}")
     return 0 if result.wasSuccessful() else 1
 
 

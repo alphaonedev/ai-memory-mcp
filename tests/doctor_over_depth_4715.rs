@@ -8,7 +8,7 @@
 //! NEW bind from making one, but pre-#4477 data and imports can still hold one;
 //! the doctor printed only a depth histogram, so the chain failed closed
 //! silently. The cells plant raw `namespace_meta` rows (the bind path refuses
-//! them) and run the real `ai-memory doctor --json` on SQLite and PG 18.6:
+//! them) and run the real `ai-memory doctor --json` on SQLite and PG 19.0:
 //!
 //! - a 9-hop chain is Critical and the offending root is named, with the
 //!   shortening hint and exit code 2;
@@ -25,6 +25,10 @@ const MAX: usize = 8;
 
 fn ai_memory(db: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").expect("ai-memory binary");
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     let keys = db.parent().expect("db in a tempdir").join("keys-4715");
     std::fs::create_dir_all(&keys).expect("key sandbox");
     #[cfg(unix)]

@@ -707,7 +707,7 @@ pub(crate) fn enqueue_append_for_test(path: PathBuf, line: String) {
 // `src/signed_events.rs:53` documents as defense-in-depth was missing.
 //
 // Closing #1035: stash the daemon's signing key in a lock-free
-// `OnceLock` at `init` time and expose `try_sign_audit_payload` so
+// `OnceLock` at `init` time and expose a signer so
 // the four production audit-row writers can sign without taking the
 // `ForensicSink` mutex on the hot path. The key MUST be the same
 // `SigningKey` the forensic JSONL sink uses (resolved via
@@ -716,41 +716,20 @@ pub(crate) fn enqueue_append_for_test(path: PathBuf, line: String) {
 // gets consistent results.
 //
 // When `init` is called with `signing_key: None`, the OnceLock stays
-// empty and `try_sign_audit_payload` returns `None`; the call sites
+// empty and the signer returns `None`; the call sites
 // fall back to `signature: None, attest_level: "unsigned"` so the
 // chain stays consistent with the legacy posture (cross-row hash
 // chain still pins tamper evidence).
 
-static DAEMON_AUDIT_KEY: OnceLock<SigningKey> = OnceLock::new();
-
-/// Sign `payload_hash` with the daemon's process-wide audit key.
-///
-/// Returns `Some((sig_bytes, "daemon_signed"))` when a key is
-/// installed (i.e. `init` was called with `signing_key: Some(_)`),
-/// `None` otherwise. The caller writes the returned `sig_bytes` to
-/// `signed_events.signature` and the attestation tag to
-/// `signed_events.attest_level`; on `None` the caller writes
-/// `signature: None, attest_level: "unsigned"`.
-///
-/// Lock-free — the underlying `OnceLock` is `Sync` and `.get()` is
-/// non-blocking. The function is called on every governance audit
-/// row write, so contention on this path is load-bearing.
-#[must_use]
-pub fn try_sign_audit_payload(payload_hash: &[u8]) -> Option<(Vec<u8>, &'static str)> {
-    let key = DAEMON_AUDIT_KEY.get()?;
-    let sig: Signature = key.sign(payload_hash);
-    Some((
-        sig.to_bytes().to_vec(),
-        crate::models::AttestLevel::DaemonSigned.as_str(),
-    ))
-}
+// #10074: the key and the only signer live in
+// `crate::governance::daemon_signer`; every signature there is made under a
+// `DaemonDomain` tag. There is no bytes-only signer.
 
 /// `true` when the daemon has installed a process-wide audit-row
-/// signing key via `init` or `init_audit_signers`. Used by tests + diagnostics; production
-/// code paths use `try_sign_audit_payload` directly.
+/// signing key via `init` or `init_audit_signers`.
 #[must_use]
 pub fn audit_key_is_installed() -> bool {
-    DAEMON_AUDIT_KEY.get().is_some()
+    crate::governance::daemon_signer::is_installed()
 }
 
 /// v1.0.0 #3354 — the issue tag every "ledger is unsigned" line carries, so
@@ -769,7 +748,7 @@ pub fn signing_key_provisioning_command(agent_id: &str) -> String {
 /// #3354 — the ONE spelling of the operator-visible warning a process emits
 /// when it will write UNSIGNED `signed_events` rows: no `<agent_id>.priv`
 /// under the key directory matches the resolved agent id, so
-/// [`try_sign_audit_payload`] has nothing to sign with and every row lands
+/// [`crate::governance::daemon_signer::sign`] has nothing to sign with and every row lands
 /// `attest_level=unsigned`. Shared by the boot line, the MCP
 /// `memory_session_start` response and the tests so the spelling cannot
 /// drift.
@@ -1311,7 +1290,27 @@ pub(crate) enum IntegrityRow<'a> {
         snapshot: &'a Path,
         target: &'a Path,
     },
+    /// #10074 (S-3) — the off-table anchor of the single legacy cutoff row
+    /// (see [`crate::signed_events::mint_legacy_cutoff`]). Read back by
+    /// [`legacy_cutoff_anchor`]; its presence refuses a second mint.
+    LegacyCutoff {
+        cutoff_sequence: i64,
+        cutoff_payload_hash: &'a str,
+        db_id: &'a str,
+    },
 }
+
+/// #10074 — `ForensicDecision.kind` of the legacy cutoff anchor.
+pub const LEGACY_CUTOFF_ANCHOR_KIND: &str = "signed_events_legacy_cutoff";
+
+/// #10074 — reserved pseudo-actor of the legacy cutoff anchor.
+const LEGACY_CUTOFF_ANCHOR_ACTOR: &str = "audit:legacy-cutoff";
+
+/// #10074 — `ForensicDecision.decision` of the legacy cutoff anchor.
+const LEGACY_CUTOFF_ANCHOR_DECISION: &str = "legacy_cutoff";
+
+/// #10074 — schema version of the legacy cutoff anchor payload.
+const LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION: i64 = 1;
 
 impl IntegrityRow<'_> {
     /// `(actor, decision, kind, payload)` for the signed row; integrity rows
@@ -1373,7 +1372,205 @@ impl IntegrityRow<'_> {
                     .path("snapshot", snapshot)
                     .path("target", target),
             ),
+            Self::LegacyCutoff {
+                cutoff_sequence,
+                cutoff_payload_hash,
+                db_id,
+            } => (
+                LEGACY_CUTOFF_ANCHOR_ACTOR.to_string(),
+                LEGACY_CUTOFF_ANCHOR_DECISION,
+                LEGACY_CUTOFF_ANCHOR_KIND,
+                ForensicPayload::new()
+                    .number("v", LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION)
+                    .number("cutoff_sequence", cutoff_sequence)
+                    // System-computed hex; written verbatim for the reader.
+                    .push(
+                        "cutoff_payload_hash",
+                        ForensicField::Value(cutoff_payload_hash.into()),
+                    )
+                    .push("db_id", ForensicField::Value(db_id.into())),
+            ),
         }
+    }
+}
+
+/// #10103 — what the forensic log says about the legacy cutoff anchor of one
+/// database. A line is used only after its signature verified under the
+/// daemon key; any anchor line for the database that does not verify, or a
+/// log that cannot be read, is [`LegacyCutoffAnchor::Unverified`] with the
+/// exact defect, never a fallback to another line and never `Absent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyCutoffAnchor {
+    /// The log was read in full and holds no anchor line for the database.
+    Absent,
+    /// Every anchor line for the database verified and they agree.
+    Verified {
+        /// Highest sequence the cutoff covers (the cutoff row is one above).
+        cutoff_sequence: i64,
+        /// Lower-hex `payload_hash` of the cutoff row.
+        cutoff_payload_hash: String,
+    },
+    /// The anchor cannot be trusted; the reason is exact.
+    Unverified(LegacyCutoffAnchorDefect),
+}
+
+/// #10103 — the exact reason a legacy cutoff anchor is not trusted. `line`
+/// is 1-based within `file`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyCutoffAnchorDefect {
+    /// The sink directory, its listing, a file or a line could not be read.
+    Unreadable(String),
+    /// An anchor line for the database carries no signature.
+    Unsigned { file: PathBuf, line: usize },
+    /// The signature of an anchor line for the database does not verify.
+    BadSignature { file: PathBuf, line: usize },
+    /// A line names the anchor kind but is not a well-formed anchor.
+    Malformed { file: PathBuf, line: usize },
+    /// Two verified anchor lines for the database disagree.
+    Conflicting,
+}
+
+impl std::fmt::Display for LegacyCutoffAnchorDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(detail) => write!(f, "the forensic log cannot be read: {detail}"),
+            Self::Unsigned { file, line } => {
+                write!(f, "line {line} of {} is unsigned", file.display())
+            }
+            Self::BadSignature { file, line } => write!(
+                f,
+                "line {line} of {}: its signature does not verify",
+                file.display()
+            ),
+            Self::Malformed { file, line } => {
+                write!(f, "line {line} of {} is a malformed anchor", file.display())
+            }
+            Self::Conflicting => f.write_str("two signed anchors disagree"),
+        }
+    }
+}
+
+/// #10103 — verify the forensic signature of `row` under `vk`.
+fn anchor_signature_verifies(row: &ForensicDecision, vk: &VerifyingKey) -> bool {
+    let Ok(bytes) = B64.decode(row.sig.as_bytes()) else {
+        return false;
+    };
+    let Ok(arr) = <[u8; 64]>::try_from(bytes.as_slice()) else {
+        return false;
+    };
+    vk.verify_strict(&row.canonical_bytes(), &Signature::from_bytes(&arr))
+        .is_ok()
+}
+
+/// #10103 — classify one parsed anchor line of `db_id`: `None` for a line of
+/// another database, else the verified fields or the exact defect.
+fn classify_anchor_line(
+    row: &ForensicDecision,
+    db_id: &str,
+    vk: &VerifyingKey,
+    file: &Path,
+    line: usize,
+) -> Option<Result<(i64, String), LegacyCutoffAnchorDefect>> {
+    let malformed = || LegacyCutoffAnchorDefect::Malformed {
+        file: file.to_path_buf(),
+        line,
+    };
+    let Some(line_db) = row.payload.get("db_id").and_then(serde_json::Value::as_str) else {
+        return Some(Err(malformed()));
+    };
+    if line_db != db_id {
+        return None;
+    }
+    if row.sig.is_empty() {
+        return Some(Err(LegacyCutoffAnchorDefect::Unsigned {
+            file: file.to_path_buf(),
+            line,
+        }));
+    }
+    if !anchor_signature_verifies(row, vk) {
+        return Some(Err(LegacyCutoffAnchorDefect::BadSignature {
+            file: file.to_path_buf(),
+            line,
+        }));
+    }
+    let version = row.payload.get("v").and_then(serde_json::Value::as_i64);
+    let seq = row
+        .payload
+        .get("cutoff_sequence")
+        .and_then(serde_json::Value::as_i64);
+    let hash = row
+        .payload
+        .get("cutoff_payload_hash")
+        .and_then(serde_json::Value::as_str);
+    match (version, seq, hash) {
+        (Some(LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION), Some(seq), Some(hash)) => {
+            Some(Ok((seq, hash.to_string())))
+        }
+        _ => Some(Err(malformed())),
+    }
+}
+
+/// #10074 (S-3), #10103 — the legacy cutoff anchor for `db_id` in ANY
+/// forensic file of the live sink, each line used only after its signature
+/// verified under `vk` (the daemon key, which also signs the sink). Every
+/// file is scanned (not only the newest two) because a cutoff is minted once
+/// per database lifetime and its anchor must refuse a re-mint for as long as
+/// the forensic log keeps it. Fail-closed: a sink that is down or unreadable
+/// is `Unverified(Unreadable)`, never `Absent`.
+#[must_use]
+pub fn legacy_cutoff_anchor(db_id: &str, vk: &VerifyingKey) -> LegacyCutoffAnchor {
+    let unreadable =
+        |d: String| LegacyCutoffAnchor::Unverified(LegacyCutoffAnchorDefect::Unreadable(d));
+    let Some(dir) = live_sink_dir() else {
+        return unreadable("the forensic sink is not running".to_string());
+    };
+    let files = match list_forensic_files(&dir) {
+        Ok(files) => files,
+        Err(e) => return unreadable(format!("{}: {e:#}", dir.display())),
+    };
+    let mut found: Option<(i64, String)> = None;
+    for file in &files {
+        let f = match open_forensic_file_for_read(file) {
+            Ok(f) => f,
+            Err(e) => return unreadable(format!("{}: {e}", file.display())),
+        };
+        for (idx, line) in BufReader::new(f).lines().enumerate() {
+            let line_no = idx + 1;
+            let line = match line {
+                Ok(line) => line,
+                Err(e) => return unreadable(format!("line {line_no} of {}: {e}", file.display())),
+            };
+            let row = match serde_json::from_str::<ForensicDecision>(&line) {
+                Ok(row) if row.kind == LEGACY_CUTOFF_ANCHOR_KIND => row,
+                Ok(_) => continue,
+                Err(_) if line.contains(LEGACY_CUTOFF_ANCHOR_KIND) => {
+                    return LegacyCutoffAnchor::Unverified(LegacyCutoffAnchorDefect::Malformed {
+                        file: file.clone(),
+                        line: line_no,
+                    });
+                }
+                Err(_) => continue,
+            };
+            match classify_anchor_line(&row, db_id, vk, file, line_no) {
+                None => {}
+                Some(Err(defect)) => return LegacyCutoffAnchor::Unverified(defect),
+                Some(Ok(fields)) => match &found {
+                    Some(prev) if *prev != fields => {
+                        return LegacyCutoffAnchor::Unverified(
+                            LegacyCutoffAnchorDefect::Conflicting,
+                        );
+                    }
+                    _ => found = Some(fields),
+                },
+            }
+        }
+    }
+    match found {
+        Some((cutoff_sequence, cutoff_payload_hash)) => LegacyCutoffAnchor::Verified {
+            cutoff_sequence,
+            cutoff_payload_hash,
+        },
+        None => LegacyCutoffAnchor::Absent,
     }
 }
 
@@ -1396,11 +1593,11 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
     // first-installed key, which is the documented v0.7 posture
     // (one daemon == one signing identity per process lifetime).
     if let Some(key) = signing_key {
-        let _ = DAEMON_AUDIT_KEY.set(key.clone());
+        let _ = crate::governance::daemon_signer::install(key);
     }
     // v0.9.0 G9 (#1826) — co-install the process-static RECORDER signer
     // alongside the daemon key so the per-row recorder signature stays off the
-    // key-file I/O path (mirrors DAEMON_AUDIT_KEY). Opt-in: absent recorder key
+    // key-file I/O path (mirrors the daemon key). Opt-in: absent recorder key
     // → RECORDER_KEY stays empty → try_sign_recorder_payload returns None →
     // emit falls back to the daemon signer (byte-identical legacy).
     if let Ok(Some(kp)) = load_recorder_signing_key() {
@@ -1419,6 +1616,23 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
 ///   inside the `anyhow::Error`): the binary runs without the sink, or refuses
 ///   under [`REQUIRE_FORENSIC_SINK_ENV`].
 pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
+    start_sink(dir, signing_key, true)
+}
+
+/// #9562 — start the forensic sink for a process that writes no ledger row
+/// (the non-writer `wake-hub` modes): no key is loaded and no database audit
+/// signer is installed (the recorder key file is never read). The sink
+/// creates the forensic DIRECTORY and its probe file (removed again); no
+/// forensic file is created until a row is appended, and such a process
+/// appends none.
+///
+/// # Errors
+/// The same as [`init`].
+pub fn init_keyless(dir: &Path) -> Result<()> {
+    start_sink(dir, None, false)
+}
+
+fn start_sink(dir: &Path, signing_key: Option<SigningKey>, install_signers: bool) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating forensic audit dir {}", dir.display()))?;
     // #4302 (r1 B2 on #4272) — prove the sink can WRITE before it is up. A
@@ -1431,7 +1645,9 @@ pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
     // #4199 — only a genuinely empty chain starts at genesis; an unavailable
     // tail is an error: no sink, never a fork (see `read_chain_tail`).
     let last_hash = read_chain_tail(dir)?.unwrap_or_else(|| CHAIN_HEAD_PREV_HASH.to_string());
-    init_audit_signers(signing_key.as_ref());
+    if install_signers {
+        init_audit_signers(signing_key.as_ref());
+    }
     let commitment_key = signing_key.as_ref().map(forensic_commitment_key);
     let mut guard = sink()
         .lock()
@@ -2843,7 +3059,7 @@ pub fn load_daemon_verifying_key(agent_id: &str) -> Result<Option<VerifyingKey>>
 
 /// v0.7.0 #1071 (SR-2 #1, HIGH) — resolve the daemon-side verifying
 /// key matching the process-installed audit signer. Mirrors
-/// [`try_sign_audit_payload`]: returns `Some` when a daemon audit
+/// [`crate::governance::daemon_signer::sign`]: returns `Some` when a daemon audit
 /// signing key is installed (via [`init`]) and its public half is
 /// available; `None` otherwise.
 ///
@@ -2855,7 +3071,7 @@ pub fn load_daemon_verifying_key(agent_id: &str) -> Result<Option<VerifyingKey>>
 /// passed the chain check silently.
 #[must_use]
 pub fn resolve_daemon_verifying_key() -> Option<VerifyingKey> {
-    DAEMON_AUDIT_KEY.get().map(SigningKey::verifying_key)
+    crate::governance::daemon_signer::verifying_key()
 }
 
 // ---------------------------------------------------------------------------
@@ -3511,11 +3727,38 @@ pub fn require_cause_binding_enabled() -> bool {
 /// # Errors
 /// The OS did not advertise a config directory (exotic platforms with no
 /// HOME) and no override was set.
+/// Process-wide in-memory sandbox override for [`witness_key_dir`] (#10007).
+/// Armed by test harnesses via [`install_test_witness_key_dir`] so multi-threaded
+/// tests never mutate process env (`UNSAFE-01` / `CONCURRENCY-04`).
+static TEST_WITNESS_KEY_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Arm an in-process sandbox directory for [`witness_key_dir`] (#10007).
+/// First call wins; subsequent calls return the already-installed path.
+#[must_use]
+pub fn install_test_witness_key_dir(dir: PathBuf) -> &'static Path {
+    TEST_WITNESS_KEY_DIR.get_or_init(|| dir).as_path()
+}
+
 pub fn witness_key_dir() -> Result<PathBuf> {
+    if let Some(dir) = TEST_WITNESS_KEY_DIR.get() {
+        return Ok(dir.clone());
+    }
     if let Ok(v) = std::env::var(WITNESS_KEY_DIR_ENV) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
+            return Ok(p);
         }
+    }
+    // #10421 — tests (`cfg(test)`, integration test binaries, and guarded test
+    // children carrying `TEST_KEY_GUARD_ENV` or `TEST_WITNESS_GUARD_ENV`) must
+    // never fall back to the live host's witness directory (`head-anchor.log` /
+    // `restore-sanctions.log`). Unmarked operator CLI binaries return `None`
+    // here and keep unchanged production resolution below (#3516).
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::witness_sandbox_for_test_process() {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir().ok_or_else(|| {
         anyhow!("OS did not advertise a config directory for witness-key storage")
@@ -3804,7 +4047,7 @@ pub const REQUIRE_ROLE_SEPARATION_ENV: &str = "AI_MEMORY_REQUIRE_ROLE_SEPARATION
 pub const DOMAIN_RECORDER: &[u8] = b"ai-memory:gov-recorder:v1\x1f";
 
 /// Process-static RECORDER signing key, installed by [`init_audit_signers`] (co-located
-/// with [`DAEMON_AUDIT_KEY`]) so the per-row recorder signature stays off the
+/// with the daemon key in `daemon_signer`) so the per-row recorder signature stays off the
 /// key-file I/O path. Empty until a recorder key is enrolled (opt-in).
 static RECORDER_KEY: OnceLock<SigningKey> = OnceLock::new();
 
@@ -3820,8 +4063,17 @@ pub fn require_role_separation_enabled() -> bool {
 fn role_key_dir(dir_env: &str, subdir: &str) -> Result<PathBuf> {
     if let Ok(v) = std::env::var(dir_env) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
+            return Ok(p);
         }
+    }
+    // #10421 sibling — keep G9 governance role custody dirs off the live host
+    // config directory during tests, matching `witness_key_dir`.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::role_sandbox_for_test_process(subdir) {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir()
         .ok_or_else(|| anyhow!("OS did not advertise a config directory for role-key storage"))?;
@@ -3970,7 +4222,7 @@ pub(crate) fn recorder_signing_preimage(payload_hash: &[u8], cause_hash: Option<
 /// Sign a governance row's `(payload_hash, cause_hash)` with the process-static
 /// RECORDER key when one is enrolled. Returns `None` when no recorder key is
 /// installed — the caller then falls back to the daemon signer (byte-identical
-/// legacy). Mirrors [`try_sign_audit_payload`] but over the domain-separated
+/// legacy). Mirrors [`crate::governance::daemon_signer::sign`] but over the domain-separated
 /// recorder preimage.
 #[must_use]
 pub fn try_sign_recorder_payload(
@@ -5700,12 +5952,18 @@ mod tests {
         init_audit_signers(Some(&key));
         assert!(!is_enabled());
         let content_hash = Sha256::digest(b"issue-3647-database-audit");
-        let (signature, _) =
-            try_sign_audit_payload(&content_hash).expect("database signer installed");
+        let (signature, _) = crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::Governance,
+            &content_hash,
+        )
+        .expect("database signer installed");
         let verifier = resolve_daemon_verifying_key().expect("installed verifier");
         verifier
             .verify_strict(
-                &content_hash,
+                &crate::governance::daemon_signer::preimage(
+                    crate::governance::daemon_signer::DaemonDomain::Governance,
+                    &content_hash,
+                ),
                 &Signature::from_slice(&signature).expect("signature"),
             )
             .expect("database signature verifies while file sink is disabled");
@@ -7819,5 +8077,127 @@ mod unsigned_ledger_3354_tests {
                 "{json}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod witness_key_dir_isolation_10421_tests {
+    use super::*;
+    use std::process::Command;
+
+    const PROBE_ENV: &str = "AI_MEMORY_WITNESS_LIB_PROBE_10421";
+    const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_LIB_HOME_10421";
+
+    #[test]
+    fn witness_key_dir_lib_probe_10421() {
+        if std::env::var_os(PROBE_ENV).is_none() {
+            return;
+        }
+        let scratch_home =
+            PathBuf::from(std::env::var_os(SCRATCH_HOME_ENV).expect("scratch home env"));
+        let canonical_home = scratch_home
+            .canonicalize()
+            .unwrap_or_else(|_| scratch_home.clone());
+
+        let witness_dir = witness_key_dir().expect("resolve witness_key_dir under cfg(test)");
+        assert!(
+            !witness_dir.starts_with(&scratch_home) && !witness_dir.starts_with(&canonical_home),
+            "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
+            witness_dir.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&witness_dir)
+                .expect("stat witness sandbox")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "#10421 isolated witness sandbox must have mode 0700"
+            );
+        }
+
+        for (env_name, subdir) in [
+            (RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR),
+            (JUDGE_KEY_DIR_ENV, JUDGE_KEY_SUBDIR),
+            (STOPPER_KEY_DIR_ENV, STOPPER_KEY_SUBDIR),
+        ] {
+            let role_dir =
+                role_key_dir(env_name, subdir).expect("resolve role_key_dir under cfg(test)");
+            assert!(
+                !role_dir.starts_with(&scratch_home) && !role_dir.starts_with(&canonical_home),
+                "#10421 cfg(test) role_key_dir({env_name}) fell back under HOME: {}",
+                role_dir.display()
+            );
+        }
+
+        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
+            .expect("append_restore_sanction must target isolated sandbox, not HOME");
+    }
+
+    #[test]
+    fn witness_key_dir_never_falls_back_to_home_config_under_cfg_test_10421() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("witness-lib-10421");
+        std::fs::create_dir_all(&root).expect("create .local-runs scratch root");
+        let scratch_home = tempfile::Builder::new()
+            .prefix("home-")
+            .tempdir_in(&root)
+            .expect("create scratch home");
+
+        let out = Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "--exact",
+                "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env(SCRATCH_HOME_ENV, scratch_home.path())
+            .env("HOME", scratch_home.path())
+            .env("XDG_CONFIG_HOME", scratch_home.path().join(".config"))
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(WITNESS_PUBKEY_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
+            .output()
+            .expect("spawn lib witness probe");
+
+        assert!(
+            out.status.success(),
+            "#10421 lib witness isolation probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join(".config")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 Linux config witness-keys dir must stay absent under HOME"
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join("Library")
+                .join("Application Support")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 macOS Application Support witness-keys dir must stay absent under HOME"
+        );
+        assert_eq!(
+            std::fs::read_dir(scratch_home.path())
+                .expect("read scratch home")
+                .count(),
+            0,
+            "#10421 scratch HOME must stay completely empty"
+        );
     }
 }

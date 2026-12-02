@@ -1421,6 +1421,18 @@ ai-memory agents bind-api-key --agent-id <admin> \
 
 `AI_MEMORY_AGENT_API_KEY_FILE=/etc/ai-memory/admin-key.token` is the equivalent
 environment channel. The admin then presents the file's contents as `X-API-Key`.
+An `ai-memory mcp` process also reads this variable (#9367): with
+`mcp_federation_forward_url` configured it sends the file's key as `X-API-Key` on
+every forwarded write. **Warning:** do not leave an enrolment or admin token
+exported in `AI_MEMORY_AGENT_API_KEY_FILE` in a shell or unit where an MCP process
+starts; point it only at that agent's own per-agent key file.
+Both readers of this file (`bind-api-key` and the MCP forwarder) refuse a file
+that is not a regular file, larger than 4096 bytes, not owned by the current
+user or root, or readable by group or others. A symlink is followed on purpose:
+mounted secrets (a Kubernetes secret volume, for example) are symlinks, so the
+checks apply to the file the link reaches. Keep the key file and every
+directory on its path writable only by its owner, so no other user can swap the
+link target.
 The alternative, **WARN-flagged and weaker**: start the daemon once with
 `AI_MEMORY_ADMIN_HEADER_TRUST=1` (the boot WARN names it), mint the key over
 HTTP, then unset the variable. The opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`) (#8574): once ANY
@@ -1557,13 +1569,16 @@ would otherwise mint a live bearer secret none of those controls can see. The
 fix is one extra call by the same admin:
 
 ```bash
-curl -sS -X POST https://daemon/api/v1/agents \
-  -H "x-api-key: $KEY" -H "X-Agent-Id: $ADMIN" \
+# The key is piped to curl as a config line (printf is a shell builtin), never an argument.
+printf 'header = "x-api-key: %s"\n' "$KEY" |
+  curl -sS -X POST https://daemon/api/v1/agents --config - \
+  -H "X-Agent-Id: $ADMIN" \
   -H 'content-type: application/json' \
   -d '{"agent_id":"svc-indexer","agent_type":"service"}'
 # then enrol its key
-curl -sS -X POST https://daemon/api/v1/agents/svc-indexer/api-key \
-  -H "x-api-key: $KEY" -H "X-Agent-Id: $ADMIN" -d '{}'
+printf 'header = "x-api-key: %s"\n' "$KEY" |
+  curl -sS -X POST https://daemon/api/v1/agents/svc-indexer/api-key --config - \
+  -H "X-Agent-Id: $ADMIN" -d '{}'
 ```
 
 This includes minting a key for **yourself**: the rule is about the target, not

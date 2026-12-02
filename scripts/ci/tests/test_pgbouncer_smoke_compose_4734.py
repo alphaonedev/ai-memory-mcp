@@ -1,6 +1,6 @@
 """Guard the pgbouncer smoke stack against #4734 / #4735 regressions.
 
-Compose is parsed (PyYAML when importable, otherwise a structured stdlib
+Compose is parsed (the standard-library subset reader of workflow_text, #9813: a structured
 parse of services -> ports / environment / network_mode; trailing comments are
 stripped either way): every published port of every service must bind
 127.0.0.1, only the pgbouncer service may publish, network_mode is forbidden,
@@ -52,7 +52,7 @@ extends/include/secrets/configs/env_file and any top-level key besides name and 
 a definition after then/do/else/elif/time/`!` is read as a definition; the group scan tracks do..done
 and case..esac and RAISES on a closer with no opener; a trailing comment holds no heredoc opener; both
 script headers are pinned to the exit codes the script uses (code 1 from its rc=1 site).
-r13: PyYAML is required (the guard fails without it) and the compose scalars are scanned AS DECODED,
+r13: the stdlib reader is required (#9813: the guard fails without it, PyYAML is not used) and the compose scalars are scanned AS DECODED,
 because compose interpolates after decoding; refused in the YAML: a backslash escape in a double-quoted
 scalar, block scalars, a scalar or flow collection over several lines, a `$` inside a quoted scalar
 (one pinned `user:` scalar excepted); every `docker compose` call passes the pinned `-f` and
@@ -102,12 +102,13 @@ import tempfile
 import time
 import types
 import unittest
-
-import yaml  # r13 S14: required (the guard FAILS, never skips, without it); compose is scanned decoded
+import importlib.util
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 PGB = REPO / "infra" / "pgbouncer"
 COMPOSE = PGB / "docker-compose.yml"
+WORKFLOW_TEXT = pathlib.Path(__file__).resolve().parent / "workflow_text.py"
+COMPOSE_LABEL = "docker-compose.yml"
 INI = PGB / "pgbouncer.ini"
 SMOKE = PGB / "smoke-test.sh"
 ENVELOPE = REPO / "infra" / "pillar4-envelope" / "measure-envelope.sh"
@@ -333,7 +334,7 @@ PINNED_CONTENT = {
     "infra/pgbouncer/pgbouncer.ini": "3aaabe9d6c683f0b6d3e47061d0de9543059283ea195b7a380c22de13c628946",
     "infra/pgbouncer/userlist.txt": "c6f9bb4ae05b289be2749dd528075c0dc885a2653578bab9a26c51c59c591e9a",
     "infra/pgbouncer/role-defaults.sql": "1ba2789501d6fbcf245a3cab8cc2811d04f7fb198c10d9edc7e9f8cccc3bac20",
-    "infra/pillar4-envelope/measure-envelope.sh": "0646bcdc60d6afb28126387bf163770226c09cdf9768eb4d51a1bf33c51d22a3",
+    "infra/pillar4-envelope/measure-envelope.sh": "7a3fdce626d7343ad2369705a26526a105d452b0e8f3c29660c33ea36e111f3b",
 }
 PIN_REVIEW = "requires a full code and security review of its diff before the pin moves (#4734)"
 
@@ -439,8 +440,25 @@ def _fallback_parse(text):
     return services
 
 
+def _load_reader():
+    """#9813, #9817: the shared strict stdlib YAML reader (workflow_text.parse_text: the closed grammar, the
+    subset parser and the independent line reader compared in full), loaded from its file. It refuses every
+    form it does not read with WorkflowReadError (file, line, one reason constant, no document text)."""
+    spec = importlib.util.spec_from_file_location("workflow_text_4734_reader", WORKFLOW_TEXT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_READER = _load_reader()
+
+
+def _parse_document(text):
+    return _READER.parse_text(text, COMPOSE_LABEL)
+
+
 def _yaml_parse(text):
-    doc = yaml.safe_load(text)
+    doc = _parse_document(text)
     out = {}
     for name, spec in (doc.get("services") or {}).items():
         env = spec.get("environment") or {}
@@ -529,22 +547,43 @@ def _compose_scan(text):
     extends/include/secrets/configs/env_file and any top-level key besides name and services."""
     names, problems = _interpolations(text)
     if YAML_ANCHOR_ALIAS.search(text):
-        problems.append("YAML anchor or alias")
+        problems.append(COMPOSE_ANCHOR_ALIAS)
     if YAML_MERGE_KEY.search(text):
-        problems.append("YAML merge key")
+        problems.append(COMPOSE_MERGE_KEY)
     for m in COMPOSE_BANNED_KEYS.finditer(text):
-        problems.append("banned key %s" % m.group(0).strip("\"' :"))
+        problems.append(COMPOSE_BANNED_KEY % m.group(0).strip("\"' :"))
     tops = set()
-    for ln in text.splitlines():
+    for number, ln in enumerate(text.splitlines(), 1):
         if ln.strip() and not ln[0].isspace():
             key = COMPOSE_TOP_KEY.match(ln)
             if key is None:
-                problems.append("top-level line that is not a key: %r" % ln[:20])
+                problems.append(COMPOSE_TOP_NOT_KEY % number)  # #9817 L2: the line number, never its text
             else:
                 tops.add(key.group(1))
-    if tops != {"name", "services"}:
-        problems.append("top-level keys %s differ from name, services" % sorted(tops))
+    if tops != COMPOSE_TOP_KEYS:
+        problems.append(COMPOSE_TOP_KEYS_DIFFER % sorted(tops))
     return names, problems
+
+
+# #9817 L2/L4: the refusal texts of the two compose scans, shared by the scans and their selftests. A refusal
+# names the line, never the document text, so a value in the compose file cannot reach a log.
+COMPOSE_TOP_KEYS = {"name", "services"}
+COMPOSE_ANCHOR_ALIAS = "YAML anchor or alias"
+COMPOSE_MERGE_KEY = "YAML merge key"
+COMPOSE_BANNED_KEY = "banned key %s"
+DOLLAR_RUN_REFUSED = "a run of %d dollars (escape plus interpolation)"
+COMPOSE_TOP_NOT_KEY = "line %d: top-level line that is not a key"
+COMPOSE_TOP_KEYS_DIFFER = "top-level keys %s differ from name, services"
+DECODED_TAG = "explicit YAML tag: %s"
+DECODED_UNPARSED = "the compose text does not parse: %s"
+DECODED_BLOCK_SCALAR = "line %d: block scalar"
+DECODED_BACKSLASH = "line %d: backslash escape in a double-quoted scalar"
+DECODED_QUOTED_DOLLAR = "line %d: dollar inside a quoted scalar"
+# The selftest rows go in before the `ports:` key of the head compose file, at this line; a moved file turns
+# test_decoded_scan_selftest red so the expected line numbers are re-checked by hand.
+DECODED_ROW_LINE = 49
+# A value that stands for a secret in a refused compose line; no refusal may carry it (#9817 L2).
+SECRET_CANARY_9817 = "canary9817secretvalue"
 
 
 COMPOSE_QUOTED_DOLLAR_OK = {
@@ -558,49 +597,62 @@ def _interpolations(value):
     names, problems = set(), []
     for m in DOLLAR_RUN.finditer(value):
         if len(m.group(1)) >= 3:
-            problems.append("a run of %d dollars (escape plus interpolation)" % len(m.group(1)))
+            problems.append(DOLLAR_RUN_REFUSED % len(m.group(1)))
         if len(m.group(1)) % 2 == 1 and m.group(2):
             names.add(m.group(2))
     return names, problems
 
 
+BLOCK_SCALAR_HEADER = re.compile(r"(?:^|[:\-])\s+[|>][-+0-9]*\s*(?:#.*)?$")
+DOUBLE_QUOTED_SPAN = re.compile(r'"[^"\n]*"')
+SINGLE_QUOTED_SPAN = re.compile(r"'[^'\n]*'")
+
+
+def _decoded_strings(node):
+    """Every key and every string value of a decoded document, in order."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield from _decoded_strings(key)
+            yield from _decoded_strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _decoded_strings(item)
+    elif isinstance(node, str):
+        yield node
+
+
 def _decoded_scan(text):
-    """r13 K4+S14: (interpolated names, refusals) of the compose file as YAML DECODES it, because
-    compose interpolates the decoded scalar, not the raw text. Needs PyYAML. Every scalar value
-    (keys included) goes through the escape rule; and every construct in which the raw text and the
-    decoded scalar can differ is refused: a backslash escape in a double-quoted scalar, a block
-    scalar (`|`, `>`), a scalar continued over several lines (folded join, escaped line break,
-    comment-looking continuation), a flow collection over several lines, and a `$` inside a quoted
-    scalar except the one pinned `user:` scalar."""
-    names, problems, flow = set(), [], []
+    """r13 K4+S14, #9813: (interpolated names, refusals) of the compose file as the stdlib subset reader
+    decodes it, because compose interpolates the decoded scalar, not the raw text. Every scalar value
+    (keys included) goes through the escape rule; every construct in which the raw text and the decoded
+    scalar can differ is refused: a backslash escape in a double-quoted scalar, a block scalar (`|`, `>`),
+    an explicit tag, and text the reader does not parse (a scalar or flow collection over several lines
+    is one of those), and a `$` inside a quoted scalar except the one pinned `user:` scalar.
+
+    #9817: the reader is workflow_text.parse_text, so a refusal carries `<label>: line N: <reason constant>`
+    and no document text (L2); each refusal text is a named constant pinned row by row in
+    test_decoded_scan_selftest (L4)."""
+    names, problems = set(), []
     try:
-        events = list(yaml.parse(text))
-    except yaml.YAMLError as exc:
-        return names, ["the compose text does not parse: %s" % str(exc).splitlines()[0]]
-    for ev in events:
-        # r14 S18: compose decodes an explicit tag (`!!binary`, `!!str`, a verbatim tag) BEFORE it
-        # interpolates, so the raw text and the scalar the checks below see are not what it renders.
-        if isinstance(ev, (yaml.ScalarEvent, yaml.MappingStartEvent, yaml.SequenceStartEvent)) and ev.tag is not None:
-            problems.append("explicit YAML tag %r" % ev.tag)
-        if isinstance(ev, yaml.ScalarEvent):
-            raw = text[ev.start_mark.index : ev.end_mark.index]
-            if ev.start_mark.line != ev.end_mark.line:
-                problems.append("scalar over several lines: %r" % raw[:30])
-            if ev.style in ("|", ">"):
-                problems.append("block scalar")
-            if ev.style == '"' and "\\" in raw:
-                problems.append("backslash escape in a double-quoted scalar: %r" % raw[:30])
-            if ev.style in ('"', "'") and "$" in raw and raw not in COMPOSE_QUOTED_DOLLAR_OK:
-                problems.append("dollar inside a quoted scalar: %r" % raw[:30])
-            found, bad = _interpolations(ev.value)
-            names |= found
-            problems.extend(bad)
-        elif isinstance(ev, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
-            flow.append((bool(ev.flow_style), ev.start_mark.line))
-        elif isinstance(ev, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
-            is_flow, line = flow.pop()
-            if is_flow and ev.end_mark.line != line:
-                problems.append("flow collection over several lines")
+        document = _parse_document(text)
+    except _READER.WorkflowReadError as exc:
+        if exc.reason == _READER.TAG:
+            return names, [DECODED_TAG % exc]
+        return names, [DECODED_UNPARSED % exc]
+    for number, line in enumerate(text.splitlines(), 1):
+        code = _strip_comment(line)
+        if BLOCK_SCALAR_HEADER.search(code):
+            problems.append(DECODED_BLOCK_SCALAR % number)
+        for span in DOUBLE_QUOTED_SPAN.findall(code):
+            if "\\" in span:
+                problems.append(DECODED_BACKSLASH % number)
+        for span in DOUBLE_QUOTED_SPAN.findall(code) + SINGLE_QUOTED_SPAN.findall(code):
+            if "$" in span and span not in COMPOSE_QUOTED_DOLLAR_OK:
+                problems.append(DECODED_QUOTED_DOLLAR % number)
+    for value in _decoded_strings(document):
+        found, bad = _interpolations(value)
+        names |= found
+        problems.extend(bad)
     return names, problems
 
 
@@ -893,12 +945,17 @@ guard checks, the integer or decimal `case` validation measure-envelope.sh runs 
 self-default line of every name here (ENV_NUMERIC_VALIDATION, asserted by
 test_env_numeric_defaults_are_validated_digits_only_4734_r23), and the content pin of the script
 (PINNED_CONTENT), so neither line can change without a full review of the diff."""
+ENV_NUMERIC_LIMITS = "STEP_DURATION_MAX_DIGITS=6\nDECIMAL_TUNABLE_MAX_CHARS=12\n"
 ENV_NUMERIC_VALIDATION = (
     '{name}="${{{name}:-{default}}}"\n'
     "# The ramp arithmetic reads {name}, so it must be digits only with no leading zero (#4734 r23).\n"
     'case "${name}" in\n'
     "  ''|*[!0-9]*|0[0-9]*) echo \"FATAL: {name} must be digits only\" >&2; exit 65 ;;\n"
     "esac\n"
+    'if [ "${{#{name}}}" -gt "$STEP_DURATION_MAX_DIGITS" ]; then\n'
+    '  echo "FATAL: {name} must be at most $STEP_DURATION_MAX_DIGITS digits" >&2\n'
+    '  exit 65\n'
+    'fi\n'
 )
 ENV_NUMERIC_DEFAULT_VALUES = {"STEP_DURATION_SECS": "20", "P95_BUDGET_MS": "250", "SHED_RATE_KNEE": "0.01"}  # r23 decision 4: the self-default of each name
 ENV_DECIMAL_VALIDATION = (
@@ -906,6 +963,10 @@ ENV_DECIMAL_VALIDATION = (
     'case "${name}" in\n'
     "  ''|*[!0-9.]*|*.*.*|.|0[0-9]*) echo \"FATAL: {name} must be a decimal number\" >&2; exit 65 ;;\n"
     "esac\n"
+    'if [ "${{#{name}}}" -gt "$DECIMAL_TUNABLE_MAX_CHARS" ]; then\n'
+    '  echo "FATAL: {name} must be at most $DECIMAL_TUNABLE_MAX_CHARS characters" >&2\n'
+    '  exit 65\n'
+    'fi\n'
 )
 FUNC_NUMERIC = {"now_ms": "9a85ef3cf712502a8fcbd75f0c7d519cd7f9f2a1b3f74c3821237d615f27df50"}
 """r22 decision 2d: a script-defined function is a numeric source only when its name and the sha256 of its
@@ -2109,15 +2170,15 @@ G_COMPOUND_COMMANDS = (
 )
 G_SQL_PREFIX = ('BEGIN;', "LOAD 'age';", 'SET LOCAL search_path = ag_catalog, "$user", public;')
 G_LITERAL_BLOCKS = (
+    ('numeric-validation-limits', tuple(ENV_NUMERIC_LIMITS.rstrip('\n').split('\n'))),
     ('verifier-case', ('case "$VERIFIER_ROW" in', '\'"ai_memory" "SCRAM-SHA-256$\'*) ;;',
      '*) echo "FATAL: role ai_memory has no SCRAM-SHA-256 verifier" >&2; exit 73 ;;', 'esac')),
     ('run-name-case', ('case "$RUN" in', RUN_CASE_ARM, 'esac')),
     ('password-free-url-case', ('case "${POOLED_URL#*://}" in',
      '*:*@*) echo "FATAL: POOLED_URL must not carry a password in its userinfo" >&2; exit 74 ;;', 'esac')),
-    ('integer-default-validation', (
-     'STEP_DURATION_SECS="${STEP_DURATION_SECS:-20}"',
-     'case "$STEP_DURATION_SECS" in',
-     '\'\'|*[!0-9]*|0[0-9]*) echo "FATAL: STEP_DURATION_SECS must be digits only" >&2; exit 65 ;;', 'esac')),
+    ('integer-default-validation', tuple(line for line in ENV_NUMERIC_VALIDATION.format(
+        name='STEP_DURATION_SECS', default=ENV_NUMERIC_DEFAULT_VALUES['STEP_DURATION_SECS']).rstrip('\n').split('\n')
+        if not line.startswith('#'))),
     *(("decimal-validation-" + name, tuple(ENV_DECIMAL_VALIDATION.format(
         name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name]).rstrip("\n").split("\n")))
       for name in ("P95_BUDGET_MS", "SHED_RATE_KNEE")),
@@ -2245,6 +2306,9 @@ def shell_grammar_problems(text, name='text', trace=None):
             for label, block in G_LITERAL_BLOCKS:
                 if stack and 'validation' in label:
                     continue
+                if ('validation' in label and label != 'numeric-validation-limits'
+                        and 'numeric-validation-limits' not in defined):
+                    continue
                 j, matched = i, []
                 for k, wanted in enumerate(block):
                     if label == 'integer-default-validation':
@@ -2265,7 +2329,9 @@ def shell_grammar_problems(text, name='text', trace=None):
                     j += 1
                 else:
                     production, consumed = label, j - i
-                    if label == 'integer-default-validation':
+                    if label == 'numeric-validation-limits':
+                        defined.add(label)
+                    elif label == 'integer-default-validation':
                         numeric.add('STEP_DURATION_SECS')
                     elif label.startswith('decimal-validation-'):
                         defined.add(label)
@@ -2459,26 +2525,40 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
         self.assertEqual(_compose_scan(base)[1], [])
         legit = base.replace(port, "    environment:\n      SMOKE_NOTE: $$HOME\n" + port, 1)
         self.assertEqual(_compose_scan(legit), (COMPOSE_NAMES, []))
+        # #9817 L4: the exact (names, problems) pair per row, written out by hand; the anchor-only, merge-only,
+        # x-top and not-a-key rows are each caught by one check alone.
+        with_pg = COMPOSE_NAMES | {"PGPASSWORD"}
+        run3 = [DOLLAR_RUN_REFUSED % 3]
         rows = {
-            "R1": "    environment:\n      X: $$$PGPASSWORD\n",
-            "R1b": "    environment:\n      X: $$${PGPASSWORD}\n",
-            "F1": "    environment:\n      - X=$$$PGPASSWORD\n",
-            "F1b": "    labels:\n      - x=$$${PGPASSWORD}\n",
-            "R2": "    x-a: &a ${PGPASSWORD}\n    labels:\n      smoke.copy: *a\n",
-            "R4": "    <<: *a\n",
-            "R7": "    extends:\n      file: other.yml\n      service: s\n",
-            "R3": "    env_file: .smoke.env\n",
+            "R1": ("    environment:\n      X: $$$PGPASSWORD\n", with_pg, run3),
+            "R1b": ("    environment:\n      X: $$${PGPASSWORD}\n", with_pg, run3),
+            "F1": ("    environment:\n      - X=$$$PGPASSWORD\n", with_pg, run3),
+            "F1b": ("    labels:\n      - x=$$${PGPASSWORD}\n", with_pg, run3),
+            "R2": ("    x-a: &a ${PGPASSWORD}\n    labels:\n      smoke.copy: *a\n", with_pg, [COMPOSE_ANCHOR_ALIAS]),
+            "R4": ("    <<: *a\n", COMPOSE_NAMES, [COMPOSE_ANCHOR_ALIAS, COMPOSE_MERGE_KEY]),
+            "R7": ("    extends:\n      file: other.yml\n      service: s\n", COMPOSE_NAMES, [COMPOSE_BANNED_KEY % "extends"]),
+            "R3": ("    env_file: .smoke.env\n", COMPOSE_NAMES, [COMPOSE_BANNED_KEY % "env_file"]),
+            "anchor-only": ("    x-a: &a plain\n", COMPOSE_NAMES, [COMPOSE_ANCHOR_ALIAS]),
+            "merge-only": ("    <<: x\n", COMPOSE_NAMES, [COMPOSE_MERGE_KEY]),
+            "one-dollar-name": ("    environment:\n      X: $PGPASSWORD\n", with_pg, []),
         }
-        for row, extra in rows.items():
-            names, problems = _compose_scan(base.replace(port, extra + port, 1))
-            self.assertTrue(problems or names != COMPOSE_NAMES, "row %s is not refused" % row)
+        for row, (extra, want_names, want_problems) in rows.items():
+            with self.subTest(row=row):
+                self.assertEqual(_compose_scan(base.replace(port, extra + port, 1)), (want_names, want_problems))
+        appended = base.rstrip("\n").count("\n") + 2
         top = {
-            "R12": "include:\n  - other.yml\n",
-            "R5": "secrets:\n  s:\n    environment: PGPASSWORD\n",
-            "R6": "configs:\n  c:\n    environment: PGPASSWORD\n",
+            "R12": ("include:\n  - other.yml\n", [COMPOSE_BANNED_KEY % "include",
+                                                 COMPOSE_TOP_KEYS_DIFFER % ["include", "name", "services"]]),
+            "R5": ("secrets:\n  s:\n    environment: PGPASSWORD\n",
+                   [COMPOSE_BANNED_KEY % "secrets", COMPOSE_TOP_KEYS_DIFFER % ["name", "secrets", "services"]]),
+            "R6": ("configs:\n  c:\n    environment: PGPASSWORD\n",
+                   [COMPOSE_BANNED_KEY % "configs", COMPOSE_TOP_KEYS_DIFFER % ["configs", "name", "services"]]),
+            "x-top": ("x-extra: 1\n", [COMPOSE_TOP_KEYS_DIFFER % ["name", "services", "x-extra"]]),
+            "not-a-key": ("- item\n", [COMPOSE_TOP_NOT_KEY % appended]),
         }
-        for row, extra in top.items():
-            self.assertTrue(_compose_scan(base.rstrip("\n") + "\n" + extra)[1], "row %s is not refused" % row)
+        for row, (extra, want_problems) in top.items():
+            with self.subTest(row=row):
+                self.assertEqual(_compose_scan(base.rstrip("\n") + "\n" + extra), (COMPOSE_NAMES, want_problems))
         # N1 parity alone (no run of three): an odd run is an interpolation, an even run is not.
         self.assertEqual(_compose_scan("a: $$$$HOME\nb: $${HOME}\nc: ${HOME}")[0], {"HOME"})
         self.assertEqual(_compose_scan("a: $$HOME")[0], set())
@@ -2499,42 +2579,89 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
         }
         for row, extra in legit.items():
             self.assertEqual(_decoded_scan(base.replace(port, extra + port, 1)), (COMPOSE_NAMES, []), row)
+        # #9817 L4: every row asserts the exact (names, problems) pair, written out by hand, so switching off any
+        # one check (block scalar, backslash, quoted dollar, the double-quoted span, the parse refusal, the tag
+        # rule) turns at least one row red; the M13-M17 rows are each caught by that one check alone. The
+        # inserted text starts at line ROW_LINE (the line of the ports key in the head compose file).
+        row_line = base[: base.index(port)].count("\n") + 1
+        self.assertEqual(row_line, DECODED_ROW_LINE, "the head compose file moved; re-check the expected lines")
+        first, second, third = row_line, row_line + 1, row_line + 2
+        with_pg = COMPOSE_NAMES | {"PGPASSWORD"}
+
+        def unparsed(line, reason):
+            return [DECODED_UNPARSED % ("%s: line %d: %s" % (COMPOSE_LABEL, line, reason))]
+
+        def tagged(line):
+            return [DECODED_TAG % ("%s: line %d: %s" % (COMPOSE_LABEL, line, _READER.TAG))]
+
         refused = {
-            "hex-escape": '    environment:\n      X: "\\x24{PGPASSWORD}"\n',
-            "unicode-escape": '    environment:\n      X: "\\u0024{PGPASSWORD}"\n',
-            "escaped-line-break": '    environment:\n      X: "$\\\n        {PGPASSWORD}"\n',
-            "block-pipe": "    labels:\n      smoke.copy: |\n        ${PGPASSWORD}\n",
-            "block-fold": "    labels:\n      smoke.copy: >-\n        ${PGPASSWORD}\n",
-            "folded-join": "    labels:\n      smoke.copy: aaa\n        ${PGPASSWORD}\n",
-            "multi-line-flow": "    environment: {A: b,\n      C: ${PGPASSWORD}}\n",
-            "dollar-in-dq": '    environment:\n      X: "$PGPASSWORD"\n',
-            "dollar-in-sq": "    environment:\n      X: '${PGPASSWORD}'\n",
-            "comment-continuation": '    labels:\n      smoke.copy: "a\n# b\n      ${PGPASSWORD}"\n',
-            "plain-second-name": "    environment:\n      X: ${PGPASSWORD}\n",
-            "dollar-run": "    environment:\n      X: $$$PGPASSWORD\n",
+            "hex-escape": ('    environment:\n      X: "\\x24{PGPASSWORD}"\n', with_pg, [DECODED_BACKSLASH % second]),
+            "unicode-escape": ('    environment:\n      X: "\\u0024{PGPASSWORD}"\n', with_pg, [DECODED_BACKSLASH % second]),
+            "escaped-line-break": ('    environment:\n      X: "$\\\n        {PGPASSWORD}"\n', set(),
+                                   unparsed(third, _READER.FLOW_BLOCK)),
+            "block-pipe": ("    labels:\n      smoke.copy: |\n        ${PGPASSWORD}\n", with_pg, [DECODED_BLOCK_SCALAR % second]),
+            "block-fold": ("    labels:\n      smoke.copy: >-\n        ${PGPASSWORD}\n", with_pg, [DECODED_BLOCK_SCALAR % second]),
+            "folded-join": ("    labels:\n      smoke.copy: aaa\n        ${PGPASSWORD}\n", set(), unparsed(third, _READER.INDENT)),
+            "multi-line-flow": ("    environment: {A: b,\n      C: ${PGPASSWORD}}\n", set(), unparsed(first, _READER.FLOW)),
+            "dollar-in-dq": ('    environment:\n      X: "$PGPASSWORD"\n', with_pg, [DECODED_QUOTED_DOLLAR % second]),
+            "dollar-in-sq": ("    environment:\n      X: '${PGPASSWORD}'\n", with_pg, [DECODED_QUOTED_DOLLAR % second]),
+            "comment-continuation": ('    labels:\n      smoke.copy: "a\n# b\n      ${PGPASSWORD}"\n', set(),
+                                     unparsed(second, _READER.QUOTED_SCALAR)),
+            "plain-second-name": ("    environment:\n      X: ${PGPASSWORD}\n", with_pg, []),
+            "dollar-run": ("    environment:\n      X: $$$PGPASSWORD\n", with_pg, [DOLLAR_RUN_REFUSED % 3]),
             # r14 S18: an explicit tag is decoded by compose before it interpolates: X1 `!!binary`
             # under a non-environment key, X2 under environment, X3 `!!str` carrying a dollar, X4 a
             # tagged mapping, plus a tagged sequence and a verbatim tag
-            "X1-binary-hostname": "    hostname: !!binary |\n      JHtQR1BBU1NXT1JEfQ==\n",
-            "X1b-binary-flow": "    hostname: !!binary JHtQR1BBU1NXT1JEfQ==\n",
-            "X2-binary-environment": "    environment:\n      X: !!binary JHtQR1BBU1NXT1JEfQ==\n",
-            "X3-str-tag-dollar": "    hostname: !!str ${PGPASSWORD}\n",
-            "X3b-str-tag-plain": "    hostname: !!str plain\n",
-            "X4-tagged-mapping": "    environment: !!map\n      X: plain\n",
-            "X4b-tagged-sequence": "    dns: !!seq\n      - 1.1.1.1\n",
-            "X4c-verbatim-tag": "    hostname: !<tag:yaml.org,2002:str> plain\n",
-            "X4d-local-tag": "    hostname: !x plain\n",
+            "X1-binary-hostname": ("    hostname: !!binary |\n      JHtQR1BBU1NXT1JEfQ==\n", set(), tagged(first)),
+            "X1b-binary-flow": ("    hostname: !!binary JHtQR1BBU1NXT1JEfQ==\n", set(), tagged(first)),
+            "X2-binary-environment": ("    environment:\n      X: !!binary JHtQR1BBU1NXT1JEfQ==\n", set(), tagged(second)),
+            "X3-str-tag-dollar": ("    hostname: !!str ${PGPASSWORD}\n", set(), tagged(first)),
+            "X3b-str-tag-plain": ("    hostname: !!str plain\n", set(), tagged(first)),
+            "X4-tagged-mapping": ("    environment: !!map\n      X: plain\n", set(), tagged(first)),
+            "X4b-tagged-sequence": ("    dns: !!seq\n      - 1.1.1.1\n", set(), tagged(first)),
+            "X4c-verbatim-tag": ("    hostname: !<tag:yaml.org,2002:str> plain\n", set(), tagged(first)),
+            "X4d-local-tag": ("    hostname: !x plain\n", set(), tagged(first)),
+            # #9817 L4: one row per check that no other layer catches (no interpolated name, the text parses)
+            "M13-block-plain": ("    labels:\n      smoke.copy: |\n        plain\n", COMPOSE_NAMES, [DECODED_BLOCK_SCALAR % second]),
+            "M13-block-keep": ("    labels:\n      smoke.copy: >+\n        plain\n", COMPOSE_NAMES, [DECODED_BLOCK_SCALAR % second]),
+            "M14-dq-tab-escape": ('    environment:\n      X: "a\\tb"\n', COMPOSE_NAMES, [DECODED_BACKSLASH % second]),
+            "M14-dq-quote-escape": ('    environment:\n      X: "a\\"b"\n', COMPOSE_NAMES, [DECODED_BACKSLASH % second]),
+            "M15-M16-dq-even-dollar": ('    environment:\n      X: "$$HOME"\n', COMPOSE_NAMES, [DECODED_QUOTED_DOLLAR % second]),
+            "M15-sq-even-dollar": ("    environment:\n      X: '$$HOME'\n", COMPOSE_NAMES, [DECODED_QUOTED_DOLLAR % second]),
+            "M17-unclosed-flow": ("    environment:\n      X: [a,\n", set(), unparsed(second, _READER.FLOW)),
+            "M17-duplicate-key": ("    environment:\n      X: a\n      X: b\n", set(), unparsed(third, _READER.DUPLICATE_KEY)),
         }
-        for row, extra in refused.items():
-            names, problems = _decoded_scan(base.replace(port, extra + port, 1))
-            self.assertTrue(problems or names != COMPOSE_NAMES, "row %s is not refused" % row)
-            if row.startswith(("X1", "X2", "X3", "X4")):
-                self.assertTrue([p for p in problems if p.startswith("explicit YAML tag")], "row %s: the tag rule did not fire" % row)
+        for row, (extra, want_names, want_problems) in refused.items():
+            with self.subTest(row=row):
+                self.assertEqual(_decoded_scan(base.replace(port, extra + port, 1)), (want_names, want_problems))
+
+    def test_decoded_scan_refusals_never_carry_document_text_9817(self):
+        # #9817 L2: a value in the compose file never reaches a refusal: the parse refusal names the line and a
+        # reason constant, and the block, backslash, quoted-dollar and top-level refusals name the line only.
+        base = COMPOSE.read_text()
+        port = '    ports:\n      - "127.0.0.1:6432:6432"'
+        rows = {
+            "unparsed": "    environment:\n      X: [%s,\n" % SECRET_CANARY_9817,
+            "duplicate": "    environment:\n      %s: a\n      %s: b\n" % (SECRET_CANARY_9817, SECRET_CANARY_9817),
+            "backslash": '    environment:\n      X: "%s\\t"\n' % SECRET_CANARY_9817,
+            "quoted-dollar": "    environment:\n      X: '$$%s'\n" % SECRET_CANARY_9817,
+            "block": "    labels:\n      smoke.copy: |\n        %s\n" % SECRET_CANARY_9817,
+            "tag": "    hostname: !!str %s\n" % SECRET_CANARY_9817,
+            "control": "    hostname: %s\x07\n" % SECRET_CANARY_9817,
+        }
+        for row, extra in rows.items():
+            with self.subTest(row=row):
+                problems = _decoded_scan(base.replace(port, extra + port, 1))[1]
+                self.assertTrue(problems, row)
+                self.assertNotIn(SECRET_CANARY_9817, "\n".join(problems))
+        code = _compose_code()
+        top = code.rstrip("\n") + "\n" + SECRET_CANARY_9817 + "\n"
+        self.assertEqual(_compose_scan(top)[1], [COMPOSE_TOP_NOT_KEY % (code.rstrip("\n").count("\n") + 2)])
 
     def test_decoded_environment_and_labels_are_pinned_on_head(self):
         # r13 S14: the head environment keys, the absence of labels/command/entrypoint and the
         # decoded values are pinned, so an interpolation shows here as well as in the scan.
-        doc = yaml.safe_load(COMPOSE.read_text())
+        doc = _parse_document(COMPOSE.read_text())
         self.assertEqual(set(doc), {"name", "services"})
         env_keys = {name: sorted((spec.get("environment") or {})) for name, spec in doc["services"].items()}
         # A new environment key is allowed (its value is scanned below); the head keys must stay.
@@ -2967,8 +3094,8 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
             codes = [int(c) for ln in code for c in re.findall(r"(?<![\w-])exit\s+(\d+)", ln)]
             big = sorted(c for c in codes if c >= 64)
             # 65 has one meaning (a bad input value) at pinned sites: AI_MEMORY_SMOKE_RUN's character class
-            # and 64-character bound, plus the envelope's integer and decimal numeric checks (#8312).
-            self.assertEqual(big.count(65), 5 if path == ENVELOPE else 2, "%s: exit 65 sites" % path.name)
+            # and 64-character bound, plus the envelope's numeric shape and length checks (#8342).
+            self.assertEqual(big.count(65), 8 if path == ENVELOPE else 2, "%s: exit 65 sites" % path.name)
             big = [c for c in big if c != 65] + [65]
             self.assertEqual(len(big), len(set(big)), "%s: exit code reused: %r" % (path.name, big))
             header = "\n".join(ln for ln in path.read_text().split("\n")[:50] if ln.startswith("#"))
@@ -3384,8 +3511,8 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
     SMOKE_GROUPS_EXPECTED = 34
     SMOKE_FAIL_GROUPS_EXPECTED = 15
     SMOKE_FAIL_CALLS_EXPECTED = 0
-    ENVELOPE_GROUPS_EXPECTED = 61  # #8312: two decimal-threshold validation cases
-    ENVELOPE_FAIL_GROUPS_EXPECTED = 15  # #8312: both threshold cases carry a FATAL exit
+    ENVELOPE_GROUPS_EXPECTED = 64  # #8342: three numeric-length validation groups
+    ENVELOPE_FAIL_GROUPS_EXPECTED = 18  # #8342: each length guard carries a FATAL exit
     ENVELOPE_FAIL_CALLS_EXPECTED = 4
 
     @staticmethod
@@ -4271,10 +4398,12 @@ class PgbouncerSmokeComposeTest(unittest.TestCase):
         # once per name, before any other read of the name.
         text = ENVELOPE.read_text()
         self.assertEqual(sorted(ENV_NUMERIC_DEFAULT_VALUES), sorted(ENV_NUMERIC_DEFAULTS))
+        self.assertEqual(text.count(ENV_NUMERIC_LIMITS), 1)
         for name in sorted(ENV_NUMERIC_DEFAULTS):
             template = ENV_NUMERIC_VALIDATION if name in ENV_INTEGER_DEFAULTS else ENV_DECIMAL_VALIDATION
             block = template.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
             self.assertEqual(text.count(block), 1, name)
+            self.assertLess(text.index(ENV_NUMERIC_LIMITS), text.index(block))
             code_before = "\n".join(ln for ln in text[: text.index(block)].split("\n") if not ln.lstrip().startswith("#"))
             self.assertNotIn(name, code_before, "%s is read before its validation" % name)
             self.assertNotIn("$" + name, next(line for line in block.split("\n") if "FATAL:" in line), "the FATAL line must not echo the value of %s" % name)
@@ -4622,9 +4751,10 @@ class StrictSubsetGrammar8312(unittest.TestCase):
         bash = shutil.which('bash')
         self.assertIsNotNone(bash, 'bash is required for numeric-validation parity')
         for name in ('P95_BUDGET_MS', 'SHED_RATE_KNEE'):
-            block = ENV_DECIMAL_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
+            block = ENV_NUMERIC_LIMITS + ENV_DECIMAL_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
             # Execute only the checked validation production, never a supplied command.
             for value, status in (('0', 0), ('250', 0), ('0.01', 0), ('.5', 0), ('5.', 0),
+                                  ('9' * 12, 0), ('9' * 13, 65), ('9' * 11 + '.9', 65),
                                   ('0250', 65), ('007', 65), ('00', 65), ('007.5', 65), ('01.5', 65),
                                   ('.', 65), ('1.2.3', 65), ('-1', 65), ('1e2', 65), ('bad-value', 65)):
                 with self.subTest(name=name, value=value):
@@ -4640,8 +4770,9 @@ class StrictSubsetGrammar8312(unittest.TestCase):
         bash = shutil.which('bash')
         self.assertIsNotNone(bash, 'bash is required for numeric-validation parity')
         name = 'STEP_DURATION_SECS'
-        block = ENV_NUMERIC_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
-        for value, status in (('0', 0), ('20', 0), ('010', 65), ('08', 65), ('09', 65), ('007', 65)):
+        block = ENV_NUMERIC_LIMITS + ENV_NUMERIC_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
+        for value, status in (('0', 0), ('20', 0), ('9' * 6, 0), ('9' * 7, 65),
+                              ('010', 65), ('08', 65), ('09', 65), ('007', 65)):
             with self.subTest(value=value):
                 proc = subprocess.run([bash, '--norc', '--noprofile', '-c', block],
                                       env={name: value}, capture_output=True, text=True, timeout=10, check=False)
@@ -4651,9 +4782,37 @@ class StrictSubsetGrammar8312(unittest.TestCase):
                     self.assertNotIn(value, proc.stderr)
                     self.assertIn('FATAL: ' + name, proc.stderr)
 
+    def test_oversized_tunables_refuse_before_tools_8342(self):
+        # Exercise the real prelude, stopping before any stack setup. If a
+        # clock or password-generation subprocess runs first, the sentinel
+        # status distinguishes that ordering bug from the required exit 65.
+        prelude = ENVELOPE.read_text().split('RESULTS_DIR=', 1)[0]
+        stubs = "id() { echo 1000; }; date() { exit 97; }; python3() { exit 97; };\n"
+        for name, value in (('STEP_DURATION_SECS', '9' * 7),
+                            ('P95_BUDGET_MS', '9' * 13), ('SHED_RATE_KNEE', '9' * 13)):
+            with self.subTest(name=name):
+                proc = subprocess.run([shutil.which('bash'), '--norc', '--noprofile', '-c',
+                                       stubs + prelude + '\nexit 0\n'],
+                                      env={name: value}, capture_output=True, text=True,
+                                      timeout=10, check=False)
+                self.assertEqual(proc.returncode, 65)
+                self.assertEqual(proc.stdout, '')
+                self.assertIn('FATAL: ' + name, proc.stderr)
+                self.assertNotIn(value, proc.stderr)
+
+    def test_numeric_length_limits_are_literal_and_required_8342(self):
+        for name in sorted(ENV_NUMERIC_DEFAULTS):
+            template = ENV_NUMERIC_VALIDATION if name in ENV_INTEGER_DEFAULTS else ENV_DECIMAL_VALIDATION
+            block = template.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
+            with self.subTest(name=name):
+                self.assertEqual(shell_grammar_problems(ENV_NUMERIC_LIMITS + block), [])
+                self.assertTrue(shell_grammar_problems(block))
+                for old, new in (('=6', '=7'), ('=12', '=13')):
+                    self.assertTrue(shell_grammar_problems(ENV_NUMERIC_LIMITS.replace(old, new) + block))
+
     def test_threshold_use_requires_prior_validation_8312(self):
         for name, call in zip(('P95_BUDGET_MS', 'SHED_RATE_KNEE'), INTERPRETER_SITES[ENVELOPE][-2:]):
-            block = ENV_DECIMAL_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
+            block = ENV_NUMERIC_LIMITS + ENV_DECIMAL_VALIDATION.format(name=name, default=ENV_NUMERIC_DEFAULT_VALUES[name])
             with self.subTest(name=name):
                 self.assertEqual(shell_grammar_problems(block + call), [])
                 self.assertTrue(shell_grammar_problems(call + '\n' + block))

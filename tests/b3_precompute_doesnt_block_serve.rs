@@ -111,6 +111,10 @@ fn b3_precompute_does_not_block_serve_health() {
     let stderr_file = std::fs::File::create(&stderr_log).expect("create serve stderr log");
     let mut child = Command::cargo_bin("ai-memory")
         .expect("locate ai-memory cargo bin")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // `HF_HUB_OFFLINE=1` keeps the candle/hf-hub path from
         // attempting a network download in the spawned task. Even

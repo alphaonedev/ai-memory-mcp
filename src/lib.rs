@@ -109,7 +109,7 @@ pub const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// hoisted here and referenced by name at every site: the sqlite HNSW-size
 /// doctor probe (`src/cli/doctor.rs`), `storage::count_embedded_memories`,
 /// and the #1781 postgres destructive-conversion guard
-/// (`PostgresStore::migrate_embedding_dim`). One spelling, per the pm-v3.1
+/// (`PostgresStore::migrate_embedding_dim_for`). One spelling, per the pm-v3.1
 /// no-hardcoded-literal-duplication discipline.
 pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
     "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
@@ -769,6 +769,9 @@ pub mod build_features;
 // future MCP `memory_checkpoint_*` handlers over a bare rusqlite Connection.
 pub mod checkpoints;
 // v1.0.0 #1836 (TRACT-gap G22) — non-authoritative Claim view + divergence record.
+/// #9367 — the per-agent api-key file: env names and readers shared by the
+/// CLI and the MCP federation forwarder.
+pub(crate) mod agent_key_file;
 pub mod claim;
 pub mod cli;
 pub mod color;
@@ -900,6 +903,9 @@ pub mod export_scope;
 // v1.0.0 #3288 — bounded, keyset-paged admin export: opaque cursor, page
 // ranges, and the pure edge-ownership decision shared by both backends.
 pub mod export_paging;
+// v1.0.0 #10028 / #10032 / #10033 — the export boundary refuses a row sealed
+// at rest (no export format carries the at-rest envelope).
+pub mod export_sealed;
 pub mod hooks;
 pub mod identity;
 // v1.0.0 #3465 — the in-process agent WAKE bus for `memory_notify`.
@@ -942,6 +948,9 @@ pub mod mtls_agent_binding;
 /// for the process-global `LINEAGE_DAG` atomic (#3577).
 #[cfg(test)]
 mod test_support;
+// #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
+#[cfg(test)]
+mod test_resolver;
 // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator. Batman
 // closeout: deterministic helpers run first (Jaccard, cosine, FTS
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
