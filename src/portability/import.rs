@@ -250,6 +250,28 @@ pub struct ImportReport {
     /// keep-destination + WARN + count disposition as
     /// [`Self::archived_memories_skipped_divergent`].
     pub archived_memory_links_skipped_divergent: usize,
+    /// #10388 — link rows (live `links[]` AND `archived_memory_links[]`)
+    /// that landed `unsigned` below the level their bundle claimed, because
+    /// the destination could not prove the claim (no signature, no enrolled
+    /// key for `observed_by`, or a level an imported link cannot hold). Their
+    /// signature and `observed_by` bytes are kept (3-agent vote (71472661)
+    /// L-5); each one is named in `warnings`.
+    pub links_attest_lowered: usize,
+    /// #10388 — link rows (live AND archived) SKIPPED because their signature
+    /// FAILED against the destination-enrolled key for `observed_by`. A forged
+    /// signature is never stored at a lower level (the #1464 invariant); each
+    /// one is named in `warnings`.
+    pub links_attest_forged_skipped: usize,
+    /// #10414 — link rows (live AND archived) stored at the level this
+    /// destination proved, which differs from the level the bundle claimed
+    /// (3-agent vote (71472661) V-5); each one is named in `warnings`.
+    pub links_attest_relabeled: usize,
+    /// #10414 — live link rows NOT applied because a DIFFERENT row already
+    /// holds the natural key at the destination; the destination row is
+    /// kept unchanged (V-1, V-3) and each one is named in `warnings`.
+    /// Archived link rows in that case are counted in
+    /// [`Self::archived_memory_links_skipped_divergent`].
+    pub links_conflict_kept: usize,
     /// v1.0.0 #3151 — `namespace_meta[]` bindings NOT staged because the
     /// destination already governs that namespace with a DIFFERENT binding.
     /// The `ON CONFLICT DO NOTHING` policy itself is DELIBERATE (an import
@@ -1154,6 +1176,7 @@ fn apply_all_classes(
             }
         }
     }
+    let mut link_tally = crate::portability::link_restore::LinkAdmission::default();
     for link in &env.links {
         // Pre-ship 3x7 HIGH-2 (link lane) — L1 parity with the `cli::io`
         // per-link `validate::validate_link` gate: id shape, closed
@@ -1206,72 +1229,54 @@ fn apply_all_classes(
             );
             continue;
         }
-        // #2215 — repopulate the schema-v75 lineage-DAG cid mirror
-        // (`source_cid` / `target_cid`) so an imported edge keeps its
-        // tombstone-resilient node identity (pre-fix the raw INSERT dropped
-        // both columns, so EVERY imported edge landed NULL — a #2006 residual
-        // fidelity gap). Resolution, gated on `lineage_dag_enabled()` for
-        // byte-parity with the native `create_link_signed` write path (COND;
-        // when the DAG is OFF the mirror binds NULL — the legacy shape):
-        //   1. PREFER the value the bundle carried (a fresh exporter round-trips
-        //      the source's real cid via `MemoryLink.source_cid`/`target_cid`);
-        //   2. else BACKFILL by probing the just-staged endpoint's `memories.cid`
-        //      (an older bundle that predates the exporter twin fix carries no
-        //      cids — the memories loop above re-derived them deterministically,
-        //      so the mirror resolves from the live endpoint);
-        //   3. else leave NULL — the pre-v75 legacy state (endpoint has no cid).
-        //      DEGRADE, do not INVENT: a NULL mirror still resolves via the
-        //      query layer's live LEFT JOIN while both endpoints are present.
-        let (source_cid, target_cid): (Option<String>, Option<String>) =
-            if crate::config::lineage_dag_enabled() {
-                (
-                    link.source_cid.clone().map_or_else(
-                        || {
-                            crate::storage::read_memory_cid(conn, &link.source_id)
-                                .with_context(|| link_read_context(link, LINK_END_SOURCE))
-                        },
-                        |c| Ok(Some(c)),
-                    )?,
-                    link.target_cid.clone().map_or_else(
-                        || {
-                            crate::storage::read_memory_cid(conn, &link.target_id)
-                                .with_context(|| link_read_context(link, LINK_END_TARGET))
-                        },
-                        |c| Ok(Some(c)),
-                    )?,
-                )
-            } else {
-                (None, None)
-            };
-        // RAW, byte-preserving (`create_link` would re-derive the signature +
-        // attest_level — a loss). `OR IGNORE` is idempotent on the natural
-        // key (UNIQUE constraint) ONLY — it does NOT cover FK violations
-        // (SQLite ON CONFLICT never applies to FK constraints; the pre-F1
-        // comment here claimed otherwise), which is why the endpoint probe
-        // above must run before this INSERT.
-        let n = conn
-            .execute(
-                "INSERT OR IGNORE INTO memory_links \
-                    (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                     observed_by, signature, attest_level, source_cid, target_cid) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
+        // #9948 / #10386 / #10388 — the ONE link admission and the ONE link
+        // write (`portability::link_restore`). Byte-preserving: valid_from,
+        // valid_until, observed_by, signature and both cids land verbatim
+        // (a carried cid is kept whatever `lineage_dag_enabled()` says; an
+        // uncarried one backfills from the staged endpoint while the DAG is
+        // on, #2215). The level is the one this destination proves by
+        // verifying the signature again, never the bundle's claim. `OR
+        // IGNORE` is idempotent on the natural key ONLY — it does NOT cover
+        // FK violations, which is why the endpoint probe above runs first.
+        // #10414: an ignored insert whose stored row differs is kept and
+        // counted in `links_conflict_kept` (V-1); a link the write refuses
+        // (no `created_at`) or a constraint suppressed fails the import
+        // closed, before its transaction commits.
+        let outcome = crate::portability::link_restore::restore_live_link(
+            conn,
+            link,
+            &mut link_tally,
+            &mut report.warnings,
+        )?;
+        match outcome {
+            crate::portability::link_restore::LinkRestoreOutcome::Refused(reason) => {
+                anyhow::bail!(
+                    "link {}->{} ({}) refused: {reason}",
                     link.source_id,
                     link.target_id,
-                    link.relation.as_str(),
-                    link.created_at,
-                    link.valid_from,
-                    link.valid_until,
-                    link.observed_by,
-                    link.signature,
-                    link.attest_level,
-                    source_cid,
-                    target_cid,
-                ],
-            )
-            .with_context(|| format!("import link {}->{}", link.source_id, link.target_id))?;
-        report.links += n;
+                    link.relation
+                );
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Suppressed => {
+                anyhow::bail!(
+                    "link {}->{} ({}) refused: {}",
+                    link.source_id,
+                    link.target_id,
+                    link.relation,
+                    crate::portability::link_restore::LINK_SUPPRESSED
+                );
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Written
+            | crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent
+            | crate::portability::link_restore::LinkRestoreOutcome::ConflictKept
+            | crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped => {}
+        }
+        report.links += outcome.rows();
     }
+    report.links_attest_lowered += link_tally.lowered;
+    report.links_attest_forged_skipped += link_tally.forged_skipped;
+    report.links_attest_relabeled += link_tally.relabeled;
+    report.links_conflict_kept += link_tally.conflict_kept;
 
     // (2b) archived_memories — v1.0.0 #2571. Byte-preserved for every
     // column EXCEPT content/encrypted_envelope, which are RE-SEALED against
@@ -1633,95 +1638,43 @@ fn apply_all_classes(
     // arm), so a snapshot referencing an id absent at this destination is a
     // harmless inert row, never an FK-abort risk (unlike the live
     // `memory_links` loop above, pre-ship 3x7 F1).
+    let mut archived_tally = crate::portability::link_restore::LinkAdmission::default();
     for link in &env.archived_memory_links {
-        let n = conn
-            .execute(
-                "INSERT OR IGNORE INTO archived_memory_links \
-                    (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                     observed_by, signature, attest_level, archived_at, source_cid, target_cid) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    link.source_id,
-                    link.target_id,
-                    link.relation,
-                    link.created_at,
-                    link.valid_from,
-                    link.valid_until,
-                    link.observed_by,
-                    link.signature.as_ref().map(|h| h.0.as_slice()),
-                    link.attest_level,
-                    link.archived_at,
-                    link.source_cid,
-                    link.target_cid,
-                ],
-            )
-            .with_context(|| {
-                format!(
-                    "import archived_memory_link {}->{}",
-                    link.source_id, link.target_id
-                )
-            })?;
-        // #3151 — same silent-drop class as the `archived_memories` lane
-        // above, and the same keep-destination + WARN + count disposition: an
-        // ignore on the `(source_id, target_id, relation)` PK kept the
-        // destination's edge and discarded the bundle's with no signal. No
-        // re-seal here (the table stores no content), so a straight column
-        // probe is byte-exact. As on the lane above, `INSERT OR IGNORE` also
-        // swallows non-PK constraint failures, so a second probe distinguishes
-        // "a divergent edge is already there" from "nothing landed and nothing
-        // is there" — both were silent pre-fix, and they are different facts.
-        if n == 0 {
-            let identical: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM archived_memory_links \
-                     WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 \
-                       AND created_at = ?4 AND valid_from IS ?5 AND valid_until IS ?6 \
-                       AND observed_by IS ?7 AND signature IS ?8 AND attest_level IS ?9 \
-                       AND archived_at = ?10)",
-                    params![
-                        link.source_id,
-                        link.target_id,
-                        link.relation,
-                        link.created_at,
-                        link.valid_from,
-                        link.valid_until,
-                        link.observed_by,
-                        link.signature.as_ref().map(|h| h.0.as_slice()),
-                        link.attest_level,
-                        link.archived_at,
-                    ],
-                    |r| r.get(0),
-                )
-                .with_context(|| {
-                    format!(
-                        "import: identity probe for archived_memory_link {}->{}",
-                        link.source_id, link.target_id
-                    )
-                })?;
-            if identical {
+        // #10387 / #10388 — the ONE admission and the ONE write. The level
+        // bound is the one this destination proves, never the bundle claim;
+        // a forged archived link is skipped and counted, never stored.
+        let row = crate::portability::link_restore::RestoredLink::of_archived(link);
+        let table = crate::portability::link_restore::LinkTable::Archived {
+            archived_at: &link.archived_at,
+        };
+        // #10414 (3-agent vote (71472661) V-1, V-3): the ONE rule, the ONE
+        // write and the ONE tally, the same call every other lane makes. An
+        // ignored insert is compared column by column with the stored row
+        // (`LinkRowColumns::compare`, `archived_at` included): an identical
+        // row is an idempotent re-import, a differing one is KEPT unchanged
+        // and counted in both `links_conflict_kept` and the #3151
+        // `archived_memory_links_skipped_divergent`, with one warning.
+        let outcome = crate::portability::link_restore::restore_link_row(
+            conn,
+            table,
+            &row,
+            &mut archived_tally,
+            &mut report.warnings,
+        )?;
+        match outcome {
+            crate::portability::link_restore::LinkRestoreOutcome::Written
+            | crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped => {}
+            crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent => {
                 report.idempotent_rows_already_present += 1;
-            } else {
-                let occupied: bool = conn
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM archived_memory_links \
-                         WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3)",
-                        params![link.source_id, link.target_id, link.relation],
-                        |r| r.get(0),
-                    )
-                    .with_context(|| {
-                        format!(
-                            "import: occupancy probe for archived_memory_link {}->{}",
-                            link.source_id, link.target_id
-                        )
-                    })?;
-                let why = if occupied {
-                    "a DIFFERENT archived edge already occupies this \
-                     (source_id, target_id, relation) at the destination, which is KEPT"
-                } else {
-                    "the INSERT was suppressed by a table constraint and NO edge occupies \
-                     this (source_id, target_id, relation) at the destination"
-                };
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::ConflictKept => {
                 report.archived_memory_links_skipped_divergent += 1;
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Suppressed => {
+                // #3151 — `INSERT OR IGNORE` also swallows non-PK constraint
+                // failures; nothing landed and nothing holds the key.
+                report.archived_memory_links_skipped_divergent += 1;
+                let why = crate::portability::link_restore::LINK_SUPPRESSED;
                 report.warnings.push(format!(
                     "archived memory link {}->{} ({}) NOT applied: {why}",
                     link.source_id, link.target_id, link.relation
@@ -1735,9 +1688,21 @@ fn apply_all_classes(
                     "bundle archived link NOT applied"
                 );
             }
+            crate::portability::link_restore::LinkRestoreOutcome::Refused(reason) => {
+                anyhow::bail!(
+                    "archived memory link {}->{} ({}) refused: {reason}",
+                    link.source_id,
+                    link.target_id,
+                    link.relation
+                );
+            }
         }
-        report.archived_memory_links += n;
+        report.archived_memory_links += outcome.rows();
     }
+    report.links_attest_lowered += archived_tally.lowered;
+    report.links_attest_forged_skipped += archived_tally.forged_skipped;
+    report.links_attest_relabeled += archived_tally.relabeled;
+    report.links_conflict_kept += archived_tally.conflict_kept;
 
     // (3) signed_events — RAW (byte-preserve prev_hash/sequence/cause_hash).
     for dto in &env.signed_events {
@@ -2189,22 +2154,6 @@ fn memory_row_exists(conn: &Connection, id: &str) -> Result<bool> {
         |r| r.get(0),
     )
     .with_context(|| format!("import: endpoint-presence probe for memory {id}"))
-}
-
-/// Which endpoint of a bundle link a backfill cid read was for.
-const LINK_END_SOURCE: &str = "source";
-const LINK_END_TARGET: &str = "target";
-
-/// #9435 code r1 — the context of a failed backfill cid read names the link
-/// (source id, target id, relation) and the endpoint, so the operator can
-/// find the row that stopped the import.
-fn link_read_context(link: &crate::models::MemoryLink, end: &str) -> String {
-    format!(
-        "import link {}->{} ({}): read {end} cid",
-        link.source_id,
-        link.target_id,
-        link.relation.as_str()
-    )
 }
 
 /// Pre-ship 3x7 HIGH-1 — re-derive a staged memory's attestation from what
