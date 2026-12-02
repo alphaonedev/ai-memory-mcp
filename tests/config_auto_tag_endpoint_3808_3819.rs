@@ -59,10 +59,9 @@ fn ignored_endpoint_keys_empty_for_model_only_3808() {
         model_only.ignored_endpoint_keys().is_empty(),
         "#3808: model-only is silent"
     );
-    assert!(
-        LlmAutoTagSection::default()
-            .ignored_endpoint_keys()
-            .is_empty()
+    assert_eq!(
+        LlmAutoTagSection::default().ignored_endpoint_keys(),
+        [] as [&str; 0]
     );
     let blank = LlmAutoTagSection {
         base_url: Some("   ".into()),
@@ -105,6 +104,14 @@ fn config_load_warns_on_dead_auto_tag_endpoint_key_3808() {
         let out = assert_cmd::Command::cargo_bin("ai-memory")
             .expect("bin")
             .env("HOME", dir.path())
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("XDG_CONFIG_HOME", dir.path().join(".config"))
             .env_remove("AI_MEMORY_NO_CONFIG")
             .args(["--db", db.to_str().unwrap(), "doctor", "--json"])
@@ -190,6 +197,14 @@ fn config_migrate_preserves_the_auto_tag_model_override_3819() {
     let assert = assert_cmd::Command::cargo_bin("ai-memory")
         .expect("bin")
         .env("HOME", dir.path())
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("XDG_CONFIG_HOME", dir.path().join(".config"))
         .env_remove("AI_MEMORY_NO_CONFIG")
         .args(["--db", db.to_str().unwrap(), "config", "migrate"])

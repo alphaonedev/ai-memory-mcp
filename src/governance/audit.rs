@@ -1419,6 +1419,23 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
 ///   inside the `anyhow::Error`): the binary runs without the sink, or refuses
 ///   under [`REQUIRE_FORENSIC_SINK_ENV`].
 pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
+    start_sink(dir, signing_key, true)
+}
+
+/// #9562 — start the forensic sink for a process that writes no ledger row
+/// (the non-writer `wake-hub` modes): no key is loaded and no database audit
+/// signer is installed (the recorder key file is never read). The sink
+/// creates the forensic DIRECTORY and its probe file (removed again); no
+/// forensic file is created until a row is appended, and such a process
+/// appends none.
+///
+/// # Errors
+/// The same as [`init`].
+pub fn init_keyless(dir: &Path) -> Result<()> {
+    start_sink(dir, None, false)
+}
+
+fn start_sink(dir: &Path, signing_key: Option<SigningKey>, install_signers: bool) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating forensic audit dir {}", dir.display()))?;
     // #4302 (r1 B2 on #4272) — prove the sink can WRITE before it is up. A
@@ -1431,7 +1448,9 @@ pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
     // #4199 — only a genuinely empty chain starts at genesis; an unavailable
     // tail is an error: no sink, never a fork (see `read_chain_tail`).
     let last_hash = read_chain_tail(dir)?.unwrap_or_else(|| CHAIN_HEAD_PREV_HASH.to_string());
-    init_audit_signers(signing_key.as_ref());
+    if install_signers {
+        init_audit_signers(signing_key.as_ref());
+    }
     let commitment_key = signing_key.as_ref().map(forensic_commitment_key);
     let mut guard = sink()
         .lock()
@@ -2985,6 +3004,115 @@ pub fn maybe_record_audit_watermark(head_sequence: i64, head_canonical_hash: &st
     record_audit_watermark(head_sequence, head_canonical_hash, Some(db_id));
 }
 
+/// #7241 - one off-table audit watermark that a signed-events append computed
+/// in its transaction, waiting for that transaction to commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingWatermark {
+    head_sequence: i64,
+    head_canonical_hash: String,
+    db_id: String,
+}
+
+/// #7241 - the OFF-TABLE audit anchors a signed-events append produced, held
+/// until the appending transaction COMMITS.
+///
+/// Both append chokepoints (the sqlite `append_signed_event_no_tx` and the
+/// postgres `pg_append_signed_event_with_chain_in_tx`) run inside a caller's
+/// transaction they do not commit. Writing the #1850 forensic watermark (and
+/// claiming its process-wide throttle) or the #1946 head-anchor mirror there
+/// recorded a head that a later ROLLBACK discards: the verifier then saw an
+/// anchor above the surviving head (a false truncation verdict), and the next
+/// append reused the sequence with a different row whose anchor the burned
+/// throttle suppressed (a false head-hash mismatch). The chokepoints therefore
+/// RETURN this value and the committing owner calls
+/// [`emit_after_commit`](Self::emit_after_commit) only once `COMMIT` succeeded,
+/// mirroring the `run_bulk_post_commit` (#2724) post-commit side-effect pattern.
+///
+/// `#[must_use]`: dropping it silently leaves that write path un-anchored (fail
+/// open), so every commit site either emits it after commit, folds it into an
+/// outer pending anchor with [`merge`](Self::merge), or states a rollback with
+/// [`discard`](Self::discard).
+#[must_use = "emit the pending audit anchor after the appending transaction commits (#7241)"]
+#[derive(Debug, Clone, Default)]
+pub struct PendingAuditAnchor {
+    watermark: Option<PendingWatermark>,
+    head_anchors: Vec<crate::models::Checkpoint>,
+}
+
+impl PendingAuditAnchor {
+    /// No anchor is due (the common 63-of-64 append).
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// A watermark for `head_sequence` / `head_canonical_hash` of the database
+    /// identified by `db_id`, to be recorded after commit.
+    pub fn watermark(head_sequence: i64, head_canonical_hash: &str, db_id: &str) -> Self {
+        Self {
+            watermark: Some(PendingWatermark {
+                head_sequence,
+                head_canonical_hash: head_canonical_hash.to_string(),
+                db_id: db_id.to_string(),
+            }),
+            head_anchors: Vec::new(),
+        }
+    }
+
+    /// Add a signed witness checkpoint whose OFF-TABLE head-anchor mirror
+    /// (#1946 B) is written after commit. The checkpoint row itself is
+    /// inserted in the transaction, so a rollback discards both.
+    pub fn with_head_anchor(mut self, cp: crate::models::Checkpoint) -> Self {
+        self.head_anchors.push(cp);
+        self
+    }
+
+    /// Fold the anchor of a LATER append in the same transaction into this one.
+    /// The watermark keeps the highest head (the latest committed state); the
+    /// head-anchor mirrors keep their emission order.
+    pub fn merge(mut self, later: Self) -> Self {
+        self.watermark = match (self.watermark.take(), later.watermark) {
+            (Some(a), Some(b)) => Some(if b.head_sequence >= a.head_sequence {
+                b
+            } else {
+                a
+            }),
+            (a, b) => b.or(a),
+        };
+        self.head_anchors.extend(later.head_anchors);
+        self
+    }
+
+    /// `true` when nothing is pending.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.watermark.is_none() && self.head_anchors.is_empty()
+    }
+
+    /// Head sequence of the pending watermark, if one is pending.
+    #[must_use]
+    pub fn watermark_head(&self) -> Option<i64> {
+        self.watermark.as_ref().map(|w| w.head_sequence)
+    }
+
+    /// Record the pending anchors. Call ONLY after the appending transaction
+    /// committed: the watermark claims the throttle here (never in the
+    /// transaction), so a rolled-back append neither anchors nor burns it.
+    pub fn emit_after_commit(self) {
+        if let Some(w) = self.watermark {
+            maybe_record_audit_watermark(w.head_sequence, &w.head_canonical_hash, &w.db_id);
+        }
+        for cp in &self.head_anchors {
+            append_head_anchor(cp);
+        }
+    }
+
+    /// The appending transaction rolled back (or never committed): the anchors
+    /// describe rows that do not exist, so they are dropped unrecorded.
+    pub fn discard(self) {
+        drop(self);
+    }
+}
+
 /// Set once the "no genesis row, watermark skipped" warning has been logged.
 static WATERMARK_SKIP_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -3405,8 +3533,20 @@ pub fn require_cause_binding_enabled() -> bool {
 pub fn witness_key_dir() -> Result<PathBuf> {
     if let Ok(v) = std::env::var(WITNESS_KEY_DIR_ENV) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
+            return Ok(p);
         }
+    }
+    // #10421 — tests (`cfg(test)`, integration test binaries, and guarded test
+    // children carrying `TEST_KEY_GUARD_ENV` or `TEST_WITNESS_GUARD_ENV`) must
+    // never fall back to the live host's witness directory (`head-anchor.log` /
+    // `restore-sanctions.log`). Unmarked operator CLI binaries return `None`
+    // here and keep unchanged production resolution below (#3516).
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::witness_sandbox_for_test_process() {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir().ok_or_else(|| {
         anyhow!("OS did not advertise a config directory for witness-key storage")
@@ -3711,8 +3851,17 @@ pub fn require_role_separation_enabled() -> bool {
 fn role_key_dir(dir_env: &str, subdir: &str) -> Result<PathBuf> {
     if let Ok(v) = std::env::var(dir_env) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
+            return Ok(p);
         }
+    }
+    // #10421 sibling — keep G9 governance role custody dirs off the live host
+    // config directory during tests, matching `witness_key_dir`.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::role_sandbox_for_test_process(subdir) {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir()
         .ok_or_else(|| anyhow!("OS did not advertise a config directory for role-key storage"))?;
@@ -7710,5 +7859,127 @@ mod unsigned_ledger_3354_tests {
                 "{json}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod witness_key_dir_isolation_10421_tests {
+    use super::*;
+    use std::process::Command;
+
+    const PROBE_ENV: &str = "AI_MEMORY_WITNESS_LIB_PROBE_10421";
+    const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_LIB_HOME_10421";
+
+    #[test]
+    fn witness_key_dir_lib_probe_10421() {
+        if std::env::var_os(PROBE_ENV).is_none() {
+            return;
+        }
+        let scratch_home =
+            PathBuf::from(std::env::var_os(SCRATCH_HOME_ENV).expect("scratch home env"));
+        let canonical_home = scratch_home
+            .canonicalize()
+            .unwrap_or_else(|_| scratch_home.clone());
+
+        let witness_dir = witness_key_dir().expect("resolve witness_key_dir under cfg(test)");
+        assert!(
+            !witness_dir.starts_with(&scratch_home) && !witness_dir.starts_with(&canonical_home),
+            "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
+            witness_dir.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&witness_dir)
+                .expect("stat witness sandbox")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "#10421 isolated witness sandbox must have mode 0700"
+            );
+        }
+
+        for (env_name, subdir) in [
+            (RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR),
+            (JUDGE_KEY_DIR_ENV, JUDGE_KEY_SUBDIR),
+            (STOPPER_KEY_DIR_ENV, STOPPER_KEY_SUBDIR),
+        ] {
+            let role_dir =
+                role_key_dir(env_name, subdir).expect("resolve role_key_dir under cfg(test)");
+            assert!(
+                !role_dir.starts_with(&scratch_home) && !role_dir.starts_with(&canonical_home),
+                "#10421 cfg(test) role_key_dir({env_name}) fell back under HOME: {}",
+                role_dir.display()
+            );
+        }
+
+        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
+            .expect("append_restore_sanction must target isolated sandbox, not HOME");
+    }
+
+    #[test]
+    fn witness_key_dir_never_falls_back_to_home_config_under_cfg_test_10421() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("witness-lib-10421");
+        std::fs::create_dir_all(&root).expect("create .local-runs scratch root");
+        let scratch_home = tempfile::Builder::new()
+            .prefix("home-")
+            .tempdir_in(&root)
+            .expect("create scratch home");
+
+        let out = Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "--exact",
+                "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env(SCRATCH_HOME_ENV, scratch_home.path())
+            .env("HOME", scratch_home.path())
+            .env("XDG_CONFIG_HOME", scratch_home.path().join(".config"))
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(WITNESS_PUBKEY_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
+            .output()
+            .expect("spawn lib witness probe");
+
+        assert!(
+            out.status.success(),
+            "#10421 lib witness isolation probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join(".config")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 Linux config witness-keys dir must stay absent under HOME"
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join("Library")
+                .join("Application Support")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 macOS Application Support witness-keys dir must stay absent under HOME"
+        );
+        assert_eq!(
+            std::fs::read_dir(scratch_home.path())
+                .expect("read scratch home")
+                .count(),
+            0,
+            "#10421 scratch HOME must stay completely empty"
+        );
     }
 }

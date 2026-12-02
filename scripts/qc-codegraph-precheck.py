@@ -46,8 +46,65 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).resolve().parent / 'ci'))
-import pathpin  # noqa: E402  (path set above)
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "qc-codegraph-precheck"
+WA_RELATIVE_PATH = "ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=qc-codegraph-precheck refused::qc-codegraph-precheck: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
+
+def _load_pathpin():
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "ci", "pathpin.py"))
+    loaded = sys.modules.get("pathpin")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        return loaded
+    spec = importlib.util.spec_from_file_location("pathpin", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load pathpin from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if loaded is None:
+        sys.modules["pathpin"] = module
+    return module
+
+
+pathpin = _load_pathpin()
 
 EXIT_OK = 0
 EXIT_VIOLATION = 1
@@ -259,20 +316,20 @@ def check_diff(label: str, current: List[str], allow: List[str]) -> int:
     violation = 0
     new_sites = sorted(set(current) - set(allow))
     if new_sites:
-        print(f'C8 HARD-BLOCK: new {label} site(s) not in allowlist:', file=sys.stderr)
+        wa.err(f'C8 HARD-BLOCK: new {label} site(s) not in allowlist:')
         for site in new_sites:
-            print(f'  {site}', file=sys.stderr)
-        print('', file=sys.stderr)
-        print('If these are deliberate exceptions, run:', file=sys.stderr)
-        print(f'  {SELF} --update', file=sys.stderr)
-        print(f'and review the diff to {str(ALLOW_DIR).rstrip("/")}/*.txt before committing.', file=sys.stderr)
+            wa.err(f'  {site}')
+        wa.err('')
+        wa.err('If these are deliberate exceptions, run:')
+        wa.err(f'  {SELF} --update')
+        wa.err(f'and review the diff to {str(ALLOW_DIR).rstrip("/")}/*.txt before committing.')
         violation = 1
     stale = sorted(set(allow) - set(current))
     if stale:
-        print(f'C8 WARN: stale {label} allowlist entries (no longer present in source):', file=sys.stderr)
+        wa.err(f'C8 WARN: stale {label} allowlist entries (no longer present in source):')
         for site in stale:
-            print(f'  {site}', file=sys.stderr)
-        print(f'  → run `{SELF} --update` to prune.', file=sys.stderr)
+            wa.err(f'  {site}')
+        wa.err(f'  → run `{SELF} --update` to prune.')
     return violation
 
 
@@ -284,7 +341,7 @@ def checked_literal_hits(root: Path) -> List[str]:
         if 'for_admin_checked(' not in text:
             continue
         production = '\n'.join(production_lines(str(path), text)) + '\n'
-        run = subprocess.run([sys.executable, str(CHECKED_LITERAL_SCRIPT), path.relative_to(root).as_posix()],
+        run = subprocess.run([sys.executable, '-I', str(CHECKED_LITERAL_SCRIPT), path.relative_to(root).as_posix()],
                              input=production, capture_output=True, text=True, check=False)
         hits.extend(line for line in run.stdout.split('\n') if line)
     return hits
@@ -292,7 +349,7 @@ def checked_literal_hits(root: Path) -> List[str]:
 
 def run_check(update: bool) -> int:
     if not ALLOW_DIR.is_dir():
-        print(f'ERROR: allowlist dir missing: {ALLOW_DIR}', file=sys.stderr)
+        wa.err(f'ERROR: allowlist dir missing: {ALLOW_DIR}')
         return EXIT_SETUP
     try:
         pin_scan_root(ROOT)
@@ -301,7 +358,7 @@ def run_check(update: bool) -> int:
         if real_checkout:
             pathpin.pin_path(ROOT, WRITE_TXN_HOME)
     except (SetupError, pathpin.PinError) as err:
-        print(str(err), file=sys.stderr)
+        wa.err(str(err))
         return EXIT_SETUP
     for_agent = strip_line(collect_sites(ROOT, FOR_AGENT, MODE_LITERAL, exempt_lineno))
     for_admin = strip_line(collect_sites(ROOT, FOR_ADMIN, MODE_ANY_ARG, exempt_lineno))
@@ -309,51 +366,53 @@ def run_check(update: bool) -> int:
         write_allowlist(ALLOW_FOR_AGENT, for_agent, 'CallerContext::for_agent("<literal>") allowlist (C8 safeguard).')
         write_allowlist(ALLOW_FOR_ADMIN, for_admin,
                         'CallerContext::for_admin("<literal>") privacy-bypass allowlist (C8 safeguard).')
-        print('Allowlists regenerated:')
-        print(f'  {ALLOW_FOR_AGENT}')
-        print(f'  {ALLOW_FOR_ADMIN}')
+        wa.out('Allowlists regenerated:')
+        wa.out(f'  {ALLOW_FOR_AGENT}')
+        wa.out(f'  {ALLOW_FOR_ADMIN}')
         return EXIT_OK
     if not ALLOW_FOR_AGENT.is_file() or not ALLOW_FOR_ADMIN.is_file():
-        print(f'ERROR: allowlist file(s) missing. Run `{SELF} --update` to seed.', file=sys.stderr)
+        wa.err(f'ERROR: allowlist file(s) missing. Run `{SELF} --update` to seed.')
         return EXIT_SETUP
 
     violations = 0
     if exempt_err:
-        print(f'C8 HARD-BLOCK (#5884): {exempt_err}; the GOVERNANCE_INTERNAL site is not exempt.', file=sys.stderr)
+        wa.err(f'C8 HARD-BLOCK (#5884): {exempt_err}; the GOVERNANCE_INTERNAL site is not exempt.')
         violations += 1
     violations += check_diff('CallerContext::for_agent', for_agent, allowlist_body(ALLOW_FOR_AGENT))
     violations += check_diff('CallerContext::for_admin', for_admin, allowlist_body(ALLOW_FOR_ADMIN))
 
     hits = checked_literal_hits(ROOT)
     if hits:
-        print('C8 HARD-BLOCK (#3943): for_admin_checked(.., <literal bool>) in production.', file=sys.stderr)
-        print('  The second argument must be threaded from the admin gate (require_admin Ok', file=sys.stderr)
-        print('  arm), never a literal — a literal still compiles after the gate is removed.', file=sys.stderr)
+        wa.err('C8 HARD-BLOCK (#3943): for_admin_checked(.., <literal bool>) in production.')
+        wa.err('  The second argument must be threaded from the admin gate (require_admin Ok')
+        wa.err('  arm), never a literal — a literal still compiles after the gate is removed.')
         for hit in hits:
-            print(f'    {hit}', file=sys.stderr)
+            wa.err(f'    {hit}')
         violations += 1
 
     # #5084 / #5241 — every SQLite write transaction must open BEGIN IMMEDIATE (WriteTxn::begin).
     # The #3623 scenario harness runs this precheck in a fixture tree (no Cargo.toml) with a
     # synthetic src/; a real checkout always has the WriteTxn home, and pinned above.
     if real_checkout:
-        run = subprocess.run([sys.executable, str(WRITE_TXN_SCRIPT)], capture_output=True, text=True, check=False)
-        sys.stderr.write(run.stdout + run.stderr)
+        run = subprocess.run([sys.executable, '-I', str(WRITE_TXN_SCRIPT)], capture_output=True, text=True, check=False)
+        combined = run.stdout + run.stderr
+        if combined:
+            wa.err(combined, end='')
         if run.returncode != 0:
-            print('C8 HARD-BLOCK (#5084): a SQLite transaction opened without BEGIN IMMEDIATE.', file=sys.stderr)
+            wa.err('C8 HARD-BLOCK (#5084): a SQLite transaction opened without BEGIN IMMEDIATE.')
             violations += 1
 
     if violations > 0:
-        print('', file=sys.stderr)
-        print(f'C8 precheck FAILED with {violations} category/categories of violation.', file=sys.stderr)
+        wa.err('')
+        wa.err(f'C8 precheck FAILED with {violations} category/categories of violation.')
         return EXIT_VIOLATION
-    print(f'C8 precheck OK (for_agent: {len(for_agent)} sites, for_admin: {len(for_admin)} sites).')
+    wa.out(f'C8 precheck OK (for_agent: {len(for_agent)} sites, for_admin: {len(for_admin)} sites).')
     return EXIT_OK
 
 
 def gate_fails(args: Optional[List[str]] = None) -> bool:
     """Run this gate as a child; True when it exits non-zero."""
-    run = subprocess.run([sys.executable, str(Path(__file__).resolve())] + (args or []),
+    run = subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())] + (args or []),
                          capture_output=True, text=True, check=False)
     return run.returncode != 0
 
@@ -401,15 +460,14 @@ def run_self_test() -> int:
     try:
         probe_1651.write_text(PROBE_1651, encoding='utf-8')
         if not gate_fails():
-            print('C8 SELF-TEST FAIL: sentinel-form for_admin injection was NOT detected', file=sys.stderr)
+            wa.err('C8 SELF-TEST FAIL: sentinel-form for_admin injection was NOT detected')
             return EXIT_VIOLATION
-        print('C8 SELF-TEST PASS: sentinel-form for_admin injection HARD-BLOCKed as expected')
+        wa.out('C8 SELF-TEST PASS: sentinel-form for_admin injection HARD-BLOCKed as expected')
         probe_1651.unlink()
 
         probe_3943.write_text(PROBE_3943_POSITIVE, encoding='utf-8')
         if not gate_fails():
-            print('C8 SELF-TEST FAIL (#3943): production for_admin_checked(.., true) was NOT detected',
-                  file=sys.stderr)
+            wa.err('C8 SELF-TEST FAIL (#3943): production for_admin_checked(.., true) was NOT detected')
             return EXIT_VIOLATION
         negatives = (
             (PROBE_3943_THREADED, 'threaded for_admin_checked(caller, is_admin) was flagged'),
@@ -419,17 +477,23 @@ def run_self_test() -> int:
         for text, failure in negatives:
             probe_3943.write_text(text, encoding='utf-8')
             if gate_fails():
-                print(f'C8 SELF-TEST FAIL (#3943): {failure}', file=sys.stderr)
+                wa.err(f'C8 SELF-TEST FAIL (#3943): {failure}')
                 return EXIT_VIOLATION
         probe_3943.unlink()
-        print('C8 SELF-TEST PASS (#3943): production literal second-arg HARD-BLOCKed;'
-              ' threaded / #[cfg(test)] / comment forms accepted')
+        wa.out('C8 SELF-TEST PASS (#3943): production literal second-arg HARD-BLOCKed;'
+               ' threaded / #[cfg(test)] / comment forms accepted')
     finally:
         for probe in (probe_1651, probe_3943):
             if probe.exists():
                 probe.unlink()
     pathpin.pin_path(ROOT, 'scripts/tests/gate-production-3623.py')
-    return subprocess.run([sys.executable, str(HARNESS_SCRIPT), Path(__file__).name], check=False).returncode
+    run = subprocess.run([sys.executable, '-I', str(HARNESS_SCRIPT), Path(__file__).name],
+                         capture_output=True, text=True, check=False)
+    if run.stdout:
+        wa.out(run.stdout, end='')
+    if run.stderr:
+        wa.err(run.stderr, end='')
+    return run.returncode
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -443,7 +507,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return run_self_test()
         return run_check(args.update)
     except (SetupError, pathpin.PinError) as err:
-        print(str(err), file=sys.stderr)
+        wa.err(str(err))
         return EXIT_SETUP
 
 

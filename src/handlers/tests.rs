@@ -76,14 +76,51 @@ fn install_security_bypass_for_legacy_tests() {
     });
 }
 
+/// #1751 / #9730 — the one site of this file that pins the lib-test binary to
+/// the explicit permissive attestation opt-out, so the unsigned HTTP create
+/// fixtures keep exercising their actual subject matter (required-default
+/// rejection is covered by `tests/agent_attestation_integrity.rs`). Both
+/// `test_state` and `test_app_state` go through it: one helper-routed
+/// environment mutation in this file, not one per caller
+/// (`scripts/check-test-env-lock.sh` arm (e), #3523).
+fn pin_permissive_attestation() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+}
+
 fn test_state() -> Db {
     install_security_bypass_for_legacy_tests();
     // #3498 battery: isolated handler slices must install the network gate
     // before fanout, just as the federation test fixtures do (#3515).
     crate::governance::wire_check::ensure_installed_for_test();
+    // #9730 — a hand-built `AppState` (no `test_app_state`) over this handle
+    // reaches the HTTP-direct attestation gate, whose default is "required"
+    // (403). `test_app_state` pins the permissive posture for the process;
+    // pin it here too so a test that skips it does not depend on a sibling
+    // having run first (nextest runs each test in its own process).
+    pin_permissive_attestation();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let path = std::path::PathBuf::from(":memory:");
     Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)))
+}
+
+/// #9730 — class guard: every handler test obtains its handle through
+/// `test_state`, so the wire-action hook and the permissive attestation pin
+/// must both be in place afterwards, in a fresh process (nextest) as well as
+/// in the shared `cargo test` process.
+#[test]
+fn test_state_seeds_process_wide_state_9730() {
+    let _db = test_state();
+    assert!(
+        crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+            .get()
+            .is_some(),
+        "test_state must install the wire-action hook (#9730)"
+    );
+    assert_eq!(
+        std::env::var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION").as_deref(),
+        Ok("0"),
+        "test_state must pin the permissive attestation posture (#9730)"
+    );
 }
 
 /// S5-C1 fix campaign (2026-05-13): tests that hit
@@ -147,7 +184,8 @@ impl Drop for PermissiveFedEnv {
 }
 
 /// S5-C1 fix campaign (2026-05-13): synthesise a K7-style
-/// `(timestamp, signature)` pair for an inbound approve/reject body.
+/// `(timestamp, signature)` pair for an inbound approve/reject body, signed
+/// over the #8495 v2 subject `<pending_id>@<approver>`.
 /// Mirrors the reference helper in `tests/k10_approval_http.rs::sign`
 /// but uses the in-crate `pub(crate)` helpers so we don't redeclare
 /// the HMAC primitive in two places.
@@ -155,11 +193,13 @@ pub(super) fn sign_approve_body(
     secret: &str,
     method: &str,
     pending_id: &str,
+    approver: &str,
     body: &[u8],
 ) -> (String, String) {
     let ts = chrono::Utc::now().timestamp().to_string();
     let body_str = std::str::from_utf8(body).unwrap_or("");
-    let canonical = format!("{ts}.{method}.{pending_id}.{body_str}");
+    let subject = crate::handlers::agent_api_key::approval_subject(pending_id, approver);
+    let canonical = format!("{ts}.{method}.{subject}.{body_str}");
     let key_hash = crate::subscriptions::sha256_hex(secret);
     let sig = crate::subscriptions::hmac_sha256_hex(&key_hash, &canonical);
     (ts, format!("sha256={sig}"))
@@ -385,12 +425,12 @@ async fn create_and_update_with_metadata() {
 use axum::{Router, body::Body, routing::get as axum_get, routing::post as axum_post};
 use tower::ServiceExt as _;
 
-fn test_app_state(db: Db) -> AppState {
+pub(super) fn test_app_state(db: Db) -> AppState {
     // #1751 — pin the lib-test binary to the explicit permissive
     // attestation opt-out so the unsigned HTTP create fixtures below
     // keep exercising their actual subject matter (required-default
     // rejection is covered by `tests/agent_attestation_integrity.rs`).
-    crate::identity::attest::permissive_attestation_for_lib_tests();
+    pin_permissive_attestation();
     // v0.7.0 Wave-3 — test helper. Test fixtures use `:memory:`
     // SQLite for the legacy `db` field (no on-disk path) so the
     // trait-routed `store` field is set to a separate SqliteStore
@@ -926,6 +966,8 @@ mod tests_3582_legacy_push {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("TMPDIR", std::env::temp_dir())
             .env("AI_MEMORY_NO_CONFIG", "1")
+            // The audit latch mutators accept only an isolated child (#7321).
+            .env(crate::test_support::TEST_ENV_ISOLATION_ROLE_ENV, "child")
             .env(REQUIRE_SCOPE, "0")
             .output()
             .expect("isolated legacy push test child");
@@ -1386,12 +1428,6 @@ async fn http_bulk_create_uses_appstate_and_persists() {
 
 #[tokio::test]
 async fn http_bulk_create_fans_out_with_federation() {
-    // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
-    // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
-    crate::governance::wire_check::ensure_installed_for_test();
-    // #7259 — bulk_create requires row attestation by default (#1919/#1985); a fresh process
-    // has no sibling that opted the lib-test binary out (#1751), so do it here.
-    crate::identity::attest::permissive_attestation_for_lib_tests();
     // S40 — with federation configured, each successfully-inserted row
     // in a bulk call must fan out to every peer. We spin up an axum
     // mock peer that records sync_push POSTs and bulk-create N rows;
@@ -3877,9 +3913,9 @@ async fn http_restore_archive_double_restore_returns_404() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all() {
-    // older_than_days=0 means "older than 0 days ago" — purges
-    // every archive row whose archived_at < now (i.e., everything).
+async fn http_purge_archive_zero_days_refused_9945() {
+    // #9945 — older_than_days=0 is not a bound: it is refused with 400 and
+    // the exact reason, and the archived row survives (pre-fix it purged all).
     let state = test_state();
     let id = insert_test_memory(&state, "purge-zero", "x").await;
     {
@@ -3899,20 +3935,21 @@ async fn http_purge_archive_zero_days_purges_all() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // older_than_days=0 with a freshly archived row may or may not
-    // include it depending on clock resolution; either way the call
-    // must succeed and the response must report a usize count.
-    assert!(v["purged"].as_u64().is_some());
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused purge deletes nothing");
 }
 
 #[tokio::test]
-async fn http_purge_archive_negative_days_returns_500() {
-    // db::purge_archive bails on negative days; handler maps to 500.
+async fn http_purge_archive_negative_days_refused_9945() {
+    // #9945 — a negative bound is refused at the edge with 400 and the
+    // exact reason (pre-fix it reached db::purge_archive and mapped to 500).
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/archive/purge", axum_post(purge_archive))
@@ -3927,7 +3964,15 @@ async fn http_purge_archive_negative_days_returns_500() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v["error"],
+        "older_than_days must be at least 1 day (got -1)"
+    );
 }
 
 #[tokio::test]
@@ -4293,7 +4338,7 @@ async fn http_approve_pending_unknown_id_returns_404_1620() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4331,7 +4376,7 @@ async fn http_approve_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4361,7 +4406,7 @@ async fn http_reject_pending_unknown_id_returns_404() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4392,7 +4437,7 @@ async fn http_reject_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -7173,13 +7218,9 @@ async fn http_purge_archive_unfiltered_purges_everything() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all_archived() {
-    // older_than_days=0 → cutoff is "now", so every archived row is
-    // older than the cutoff and gets purged.
-    //
-    // #936 (security-critical, 2026-05-20) — uses the admin path so
-    // the cross-tenant wipe still runs. Owner-scoped semantics covered
-    // by `tests/archive_purge_owner_gate_936.rs`.
+async fn http_purge_archive_zero_days_admin_refused_9945() {
+    // #9945 — older_than_days=0 is refused on the admin path too: the
+    // cross-tenant wipe is only the explicit no-bound call, never a zero.
     let state = test_state();
     let id = insert_test_memory(&state, "h8a-purge-zero", "row").await;
     {
@@ -7200,13 +7241,15 @@ async fn http_purge_archive_zero_days_purges_all_archived() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // count of purged rows ≥ 1 (the recent archive is older than `now`).
-    assert!(v["purged"].as_u64().unwrap() >= 1);
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused admin purge deletes nothing");
 }
 
 #[tokio::test]
@@ -7364,7 +7407,7 @@ async fn http_restore_archive_after_purge_returns_404() {
         let lock = state.lock().await;
         db::archive_memory(&lock.0, &id, Some("test")).unwrap();
         // Purge unconditionally.
-        db::purge_archive(&lock.0, None).unwrap();
+        db::purge_archive(&lock.0, crate::validate::ArchivePurgeBound::AllRows).unwrap();
     }
     let app = Router::new()
         .route("/api/v1/archive/{id}/restore", axum_post(restore_archive))
@@ -9647,7 +9690,7 @@ async fn http_approve_pending_happy_path_executes_store() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, "approver-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9695,7 +9738,7 @@ async fn http_approve_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9748,7 +9791,7 @@ async fn http_approve_pending_already_approved_is_rejected() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9819,7 +9862,7 @@ async fn http_approve_pending_executor_records_decided_by() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "executor-claude", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9885,7 +9928,7 @@ async fn http_approve_pending_returns_memory_id_for_store_payload() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     crate::config::set_active_hooks_hmac_secret(Some("a1-test-secret".to_string()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "approver-store", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9953,7 +9996,7 @@ async fn http_reject_pending_happy_path_marks_rejected_no_execution() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "rejector-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10037,7 +10080,7 @@ async fn http_reject_pending_refuses_requester_self_veto_3448() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "self-vetoer-3448", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10108,7 +10151,7 @@ async fn http_reject_pending_refuses_unregistered_approver_3448() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "mallory-3448", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10182,7 +10225,7 @@ async fn http_reject_pending_already_rejected_returns_404() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10213,7 +10256,7 @@ async fn http_reject_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -14864,7 +14907,7 @@ async fn http_approve_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -14897,7 +14940,7 @@ async fn http_reject_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()

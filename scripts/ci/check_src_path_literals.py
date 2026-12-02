@@ -19,8 +19,64 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pathpin  # noqa: E402  (path set above)
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check_src_path_literals"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check_src_path_literals refused::check_src_path_literals: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
+
+def _load_pathpin():
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "pathpin.py"))
+    loaded = sys.modules.get("pathpin")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        return loaded
+    spec = importlib.util.spec_from_file_location("pathpin", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load pathpin from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if loaded is None:
+        sys.modules["pathpin"] = module
+    return module
+
+
+pathpin = _load_pathpin()
 
 EXIT_OK = 0
 EXIT_VIOLATION = 1
@@ -141,23 +197,23 @@ def run(args: argparse.Namespace) -> int:
         try:
             lowered = lowered_baseline(current, baseline)
         except RatchetError as err:
-            print(f'src-path-literals: {err}', file=sys.stderr)
+            wa.err(f'src-path-literals: {err}')
             return EXIT_VIOLATION
         baseline_path.write_text(render_baseline(lowered))
-        print(f'src-path-literals: baseline written, {len(lowered)} file(s), '
-              f'{sum(lowered.values())} literal(s)')
+        wa.out(f'src-path-literals: baseline written, {len(lowered)} file(s), '
+               f'{sum(lowered.values())} literal(s)')
         return EXIT_OK
     violations, shrinkable = compare(current, baseline)
     for line in violations:
-        print(f'src-path-literals: RED {line}', file=sys.stderr)
+        wa.err(f'src-path-literals: RED {line}')
     if violations:
-        print('src-path-literals: use pathpin (tests/common/pathpin.rs, scripts/ci/pathpin.py) '
-              'or a named constant instead of a new src/ literal', file=sys.stderr)
+        wa.err('src-path-literals: use pathpin (tests/common/pathpin.rs, scripts/ci/pathpin.py) '
+               'or a named constant instead of a new src/ literal')
         return EXIT_VIOLATION
     for line in shrinkable:
-        print(f'src-path-literals: shrinkable {line} (run --update-baseline)')
-    print(f'src-path-literals: OK files={len(current)} literals={sum(current.values())} '
-          f'baseline_files={len(baseline)}')
+        wa.out(f'src-path-literals: shrinkable {line} (run --update-baseline)')
+    wa.out(f'src-path-literals: OK files={len(current)} literals={sum(current.values())} '
+           f'baseline_files={len(baseline)}')
     return EXIT_OK
 
 
@@ -166,7 +222,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         return run(args)
     except RatchetError as err:
-        print(f'src-path-literals: {err}', file=sys.stderr)
+        wa.err(f'src-path-literals: {err}')
         return EXIT_RED
 
 

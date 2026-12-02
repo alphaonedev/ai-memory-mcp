@@ -90,6 +90,13 @@ use tokio::task::JoinHandle;
 use crate::governance::agent_action::{AgentAction, Decision};
 use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
 
+/// #6106 — every path this module renders (the spool, staging and journal
+/// paths sit next to the database, so they carry the `db =` value) goes
+/// through the db-path display funnel, never `Path::display`.
+fn shown(path: &Path) -> String {
+    crate::url_display::db_path_display(path)
+}
+
 /// Cluster-C SEC-3 (issue #767) — maximum number of times a sink will
 /// retry a single audit append after a `SQLITE_CONSTRAINT_UNIQUE` race
 /// (concurrent writer beat us to the same `sequence` value on the
@@ -796,7 +803,7 @@ impl DeferredAuditJournal {
             }
         }
         if overflow_markers > 0 {
-            tracing::error!(overflow_markers, path = %spool_dir.display(), "deferred-audit spool contains durable overflow evidence; prior refusals were blocked because audit admission was unavailable");
+            tracing::error!(overflow_markers, path = %shown(&spool_dir), "deferred-audit spool contains durable overflow evidence; prior refusals were blocked because audit admission was unavailable");
         }
         sync_directory(&spool_dir).context("fsync reconciled deferred-audit spool")?;
         validate_atomic_publication(&spool_dir)?;
@@ -846,7 +853,7 @@ impl DeferredAuditJournal {
                 }
                 anyhow::bail!(
                     "journal spool occurrence-id collision at {}",
-                    spool_path.display()
+                    shown(&spool_path)
                 );
             }
             let frame_len = u64::try_from(frame.len()).context("journal spool frame length")?;
@@ -883,7 +890,7 @@ impl DeferredAuditJournal {
                     Err(error) => {
                         usage.entries += 1;
                         usage.bytes += frame_len;
-                        tracing::error!(%error, path = %staging_path.display(), "deferred-audit staging cleanup failed; artifact remains quota-accounted");
+                        tracing::error!(%error, path = %shown(&staging_path), "deferred-audit staging cleanup failed; artifact remains quota-accounted");
                         Ok(())
                     }
                 }
@@ -934,7 +941,7 @@ impl DeferredAuditJournal {
         let mut sequences = std::collections::HashSet::new();
         let mut occurrence_hashes = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&self.spool_dir)
-            .with_context(|| format!("journal replay: read spool {}", self.spool_dir.display()))?
+            .with_context(|| format!("journal replay: read spool {}", shown(&self.spool_dir)))?
         {
             let path = entry.context("journal replay: read spool entry")?.path();
             if path.extension().is_some_and(|ext| ext == "event") {
@@ -962,10 +969,9 @@ impl DeferredAuditJournal {
         });
         for (path, _, occurrence_hash) in spool_entries {
             let frame = read_journal_frame_bounded(&path)
-                .with_context(|| format!("journal replay: read {}", path.display()))?;
-            let event = parse_complete_journal_frame(&frame).with_context(|| {
-                format!("journal replay: corrupt spool frame {}", path.display())
-            })?;
+                .with_context(|| format!("journal replay: read {}", shown(&path)))?;
+            let event = parse_complete_journal_frame(&frame)
+                .with_context(|| format!("journal replay: corrupt spool frame {}", shown(&path)))?;
             let occurrence_id = event
                 .occurrence_id
                 .as_deref()
@@ -1027,7 +1033,7 @@ impl DeferredAuditJournal {
         if existing != expected {
             anyhow::bail!(
                 "journal acknowledge occurrence-id/payload collision at {}",
-                spool_path.display()
+                shown(&spool_path)
             );
         }
         std::fs::remove_file(&spool_path).context("journal acknowledge: remove occurrence")?;
@@ -1049,7 +1055,7 @@ impl DeferredAuditJournal {
         let hash = hex::encode(payload_hash(occurrence_id.as_bytes()));
         let mut found = None;
         for entry in std::fs::read_dir(&self.spool_dir)
-            .with_context(|| format!("scan deferred-audit spool {}", self.spool_dir.display()))?
+            .with_context(|| format!("scan deferred-audit spool {}", shown(&self.spool_dir)))?
         {
             let path = entry.context("scan deferred-audit spool entry")?.path();
             if !path
@@ -1071,7 +1077,7 @@ impl DeferredAuditJournal {
         let mut sequences = std::collections::HashSet::new();
         let mut occurrence_hashes = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&self.spool_dir)
-            .with_context(|| format!("scan deferred-audit spool {}", self.spool_dir.display()))?
+            .with_context(|| format!("scan deferred-audit spool {}", shown(&self.spool_dir)))?
         {
             let path = entry.context("scan deferred-audit spool entry")?.path();
             if path
@@ -1187,7 +1193,7 @@ fn create_or_validate_spool_dir(spool_dir: &Path) -> Result<(bool, File, Vec<Fil
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("create deferred-audit spool {}", spool_dir.display())
+                        format!("create deferred-audit spool {}", shown(&spool_dir))
                     });
                 }
             }
@@ -1199,7 +1205,7 @@ fn create_or_validate_spool_dir(spool_dir: &Path) -> Result<(bool, File, Vec<Fil
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
                 Err(error) => {
                     return Err(error).with_context(|| {
-                        format!("create deferred-audit spool {}", spool_dir.display())
+                        format!("create deferred-audit spool {}", shown(&spool_dir))
                     });
                 }
             }
@@ -1275,26 +1281,23 @@ fn validate_spool_ancestors_at(path: &Path) -> Result<()> {
         let link_metadata = std::fs::symlink_metadata(ancestor).with_context(|| {
             format!(
                 "inspect deferred-audit spool ancestor link {}",
-                ancestor.display()
+                shown(&ancestor)
             )
         })?;
         if link_metadata.file_type().is_symlink() {
             anyhow::bail!(
                 "deferred-audit spool ancestor is a symlink: {}",
-                ancestor.display()
+                shown(&ancestor)
             );
         }
         let directory = open_directory_handle(ancestor).with_context(|| {
             format!(
                 "open deferred-audit spool ancestor safely {}",
-                ancestor.display()
+                shown(&ancestor)
             )
         })?;
         let metadata = directory.metadata().with_context(|| {
-            format!(
-                "inspect deferred-audit spool ancestor {}",
-                ancestor.display()
-            )
+            format!("inspect deferred-audit spool ancestor {}", shown(&ancestor))
         })?;
         let mode = metadata.permissions().mode();
         // SAFETY: geteuid has no preconditions and only reads credentials.
@@ -1302,13 +1305,13 @@ fn validate_spool_ancestors_at(path: &Path) -> Result<()> {
         if !spool_ancestor_permissions_trusted(metadata.uid(), mode, effective_uid) {
             anyhow::bail!(
                 "deferred-audit spool ancestor permits untrusted rename: {}",
-                ancestor.display()
+                shown(&ancestor)
             );
         }
         if !metadata.is_dir() {
             anyhow::bail!(
                 "deferred-audit spool ancestor is not a directory: {}",
-                ancestor.display()
+                shown(&ancestor)
             );
         }
         #[cfg(target_os = "macos")]
@@ -1627,10 +1630,10 @@ fn open_or_create_private_file(path: &Path, label: &str) -> Result<File> {
     let file = match open(true) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            open(false).with_context(|| format!("open existing {label} {}", path.display()))?
+            open(false).with_context(|| format!("open existing {label} {}", shown(&path)))?
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("create {label} {}", path.display()));
+            return Err(error).with_context(|| format!("create {label} {}", shown(&path)));
         }
     };
     ensure_regular_file(&file, label)?;
@@ -1650,7 +1653,7 @@ fn create_new_private_file(path: &Path, label: &str) -> Result<File> {
     apply_no_follow(&mut options);
     let file = options
         .open(path)
-        .with_context(|| format!("create private {label} {}", path.display()))?;
+        .with_context(|| format!("create private {label} {}", shown(&path)))?;
     ensure_regular_file(&file, label)?;
     #[cfg(unix)]
     validate_unix_private_file(&file, label)?;
@@ -1898,9 +1901,9 @@ fn append_occurrence_serialized(
             .context("deferred-audit occurrence append: commit residence check")?;
         return Ok(outcome);
     }
-    append_signed_event_no_tx(&tx, event)
+    let anchor = append_signed_event_no_tx(&tx, event)
         .context("deferred-audit occurrence append: append signed event")?;
-    tx.commit()
+    crate::signed_events::commit_and_emit(tx, anchor)
         .context("deferred-audit occurrence append: commit signed event")?;
     Ok(AppendOutcome::Appended)
 }
@@ -2065,7 +2068,7 @@ pub fn recover_deferred_audit(journal_path: &Path, db_path: &Path) -> Result<usi
     }
     if unresolved {
         tracing::warn!(
-            path = %journal_path.display(),
+            path = %shown(&journal_path),
             "recover_deferred_audit: one or more records remain unresolved; journal retained"
         );
     } else {
@@ -2408,7 +2411,7 @@ impl SqliteSignedEventsSink {
             let conn = crate::db::open(&self.db_path).with_context(|| {
                 format!(
                     "SqliteSignedEventsSink: open {} for deferred-audit drainer",
-                    self.db_path.display()
+                    shown(&self.db_path)
                 )
             })?;
             self.conn = Some(conn);
@@ -2546,7 +2549,7 @@ impl SqliteSignedEventsSink {
                         self.bump_race_retry();
                         tracing::warn!(
                             attempt = attempt + 1,
-                            db = %conn_path.display(),
+                            db = %shown(&conn_path),
                             "deferred_audit sink: SQLITE_CONSTRAINT_UNIQUE on signed_events.sequence — \
                              chain-head race; retrying (budget {APPEND_UNIQUE_RACE_MAX_RETRIES})"
                         );
@@ -3074,7 +3077,7 @@ pub fn install_deferred_audit_drainer_with_journal(
     if let Err(e) = recover_deferred_audit(&journal_path, db_path) {
         tracing::error!(
             "deferred-audit boot recovery failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-            journal_path.display()
+            shown(&journal_path)
         );
         let (queue, receiver) = DeferredAuditQueue::new();
         drop(receiver);
@@ -3085,7 +3088,7 @@ pub fn install_deferred_audit_drainer_with_journal(
         Err(e) => {
             tracing::error!(
                 "deferred-audit journal open failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-                journal_path.display()
+                shown(&journal_path)
             );
             let (queue, receiver) = DeferredAuditQueue::new();
             drop(receiver);
@@ -3123,7 +3126,7 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown(
     if let Err(e) = recover_deferred_audit(&journal_path, db_path) {
         tracing::error!(
             "deferred-audit boot recovery failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-            journal_path.display()
+            shown(&journal_path)
         );
         let (queue, receiver) = DeferredAuditQueue::new();
         drop(receiver);
@@ -3140,7 +3143,7 @@ pub(crate) fn install_deferred_audit_drainer_with_shutdown(
         Err(e) => {
             tracing::error!(
                 "deferred-audit journal open failed for {}; audit delivery is FAIL-CLOSED: {e:#}",
-                journal_path.display()
+                shown(&journal_path)
             );
             let (queue, receiver) = DeferredAuditQueue::new();
             drop(receiver);
@@ -4122,16 +4125,87 @@ mod tests {
     // lands.
     // -----------------------------------------------------------------
 
+    /// #7281 (TEST-01): the first ancestor of `start` (itself included) that the
+    /// production spool guard would reject, with its mode. Uses
+    /// `spool_ancestor_permissions_trusted`, the production predicate, so the
+    /// fixture and the guard cannot drift apart.
+    #[cfg(unix)]
+    fn first_untrusted_ancestor(start: &Path) -> Option<(PathBuf, u32)> {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        // SAFETY: geteuid has no preconditions and only reads credentials.
+        let effective_uid = unsafe { libc::geteuid() };
+        start.ancestors().find_map(|ancestor| {
+            let metadata = std::fs::metadata(ancestor).ok()?;
+            let mode = metadata.permissions().mode();
+            (!spool_ancestor_permissions_trusted(metadata.uid(), mode, effective_uid))
+                .then(|| (ancestor.to_path_buf(), mode))
+        })
+    }
+
+    /// Octal mask kept when reporting a mode (permission and sticky bits).
+    #[cfg(unix)]
+    const REPORTED_MODE_MASK: u32 = 0o7777;
+
+    /// #7281: the checkout itself is an ancestor of every fixture spool and
+    /// the production guard (correctly) rejects a group- or world-writable
+    /// one, which used to surface as dozens of opaque `unwrap` failures.
+    /// Fail once, naming the path, its mode and the fix.
+    #[cfg(unix)]
+    fn assert_checkout_ancestors_trusted() {
+        let manifest =
+            std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).expect("resolve the checkout root");
+        if let Some((path, mode)) = first_untrusted_ancestor(&manifest) {
+            panic!(
+                "checkout ancestor {} is group/world-writable or not owned by this user \
+                 (mode {:o}); the #2271 spool guard rejects it. Run `chmod g-w {}` \
+                 or clone the checkout under umask 022 (docs/DEVELOPER_SETUP_NOTES.md)",
+                path.display(),
+                mode & REPORTED_MODE_MASK,
+                path.display()
+            );
+        }
+    }
+
+    /// #7281 - a group-writable ancestor is reported, a private one is not.
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_checkout_ancestor_is_named_with_its_mode_7281() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const GROUP_WRITABLE: u32 = 0o775;
+        const PRIVATE: u32 = 0o700;
+        let dir = fresh_tempdir();
+        let loose = dir.path().join("loose");
+        let child = loose.join("child");
+        std::fs::create_dir_all(&child).expect("create nested dirs");
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(GROUP_WRITABLE))
+            .expect("loosen");
+        let (path, mode) = first_untrusted_ancestor(&child).expect("loose ancestor reported");
+        assert_eq!(path, loose);
+        assert_eq!(mode & REPORTED_MODE_MASK, GROUP_WRITABLE);
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(PRIVATE))
+            .expect("tighten");
+        assert!(
+            first_untrusted_ancestor(&child).is_none_or(|(p, _)| p != loose && p != child),
+            "a private ancestor must not be reported"
+        );
+    }
+
     fn fresh_tempdir() -> tempfile::TempDir {
-        let scratch = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join("test-tmp");
+        #[cfg(unix)]
+        assert_checkout_ancestors_trusted();
+        let runs = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        let scratch = runs.join("test-tmp");
         std::fs::create_dir_all(&scratch).expect("create repository-owned test scratch");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700))
-                .expect("secure repository-owned test scratch");
+            // #7241 (G4): the spool ancestor check rejects a group-writable
+            // ancestor, and `.local-runs` is created by the fixtures (mode
+            // 0775 under umask 002), so the fixture owns and secures it too.
+            for owned in [&runs, &scratch] {
+                std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700))
+                    .expect("secure repository-owned test scratch");
+            }
         }
         let dir = tempfile::Builder::new()
             .prefix("deferred-audit-")
@@ -4483,7 +4557,7 @@ mod tests {
         let tx_a =
             rusqlite::Transaction::new_unchecked(&conn_a, rusqlite::TransactionBehavior::Immediate)
                 .unwrap();
-        append_signed_event_no_tx(&tx_a, &signed).unwrap();
+        let anchor_a = append_signed_event_no_tx(&tx_a, &signed).unwrap();
 
         let signed_for_b = signed.clone();
         let (busy_seen_tx, busy_seen_rx) = sync_channel(0);
@@ -4496,7 +4570,7 @@ mod tests {
         });
 
         busy_seen_rx.recv().unwrap();
-        tx_a.commit().unwrap();
+        crate::signed_events::commit_and_emit(tx_a, anchor_a).unwrap();
         peer_committed_tx.send(()).unwrap();
         let (outcome, freshly_landed) = writer_b.join().unwrap().unwrap();
         assert_eq!(outcome, AppendOutcome::Appended);
