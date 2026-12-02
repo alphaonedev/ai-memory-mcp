@@ -224,6 +224,8 @@ async fn seed_owned_memory(db: &Db, namespace: &str, agent_id: &str) -> String {
         confidence: 1.0,
         priority: 5,
         metadata: json!({ "agent_id": agent_id }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     ai_memory::db::insert(&lock.0, &mem).expect("insert seed memory")
@@ -723,6 +725,8 @@ async fn seed_pending(db: &Db, namespace: &str, requested_by: &str) -> String {
         source: "test".into(),
         confidence: 1.0,
         priority: 5,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     let mem_id = ai_memory::db::insert(&lock.0, &mem).expect("insert");

@@ -27,6 +27,27 @@ Rules (each has a mutant in ``--self-test``):
 
   R6  ``.savepoint()`` / ``savepoint_with_name`` / a raw ``SAVEPOINT`` open a
       DEFERRED transaction when no transaction is open.
+  R7  (#5235) ``PRAGMA query_only`` may only be READ or set ON.  The runtime
+      read-snapshot guard in ``with_read_snapshot`` sets it ON for the scope
+      of the closure; source text that could turn it off would let a closure
+      switch the guard off.  Positive rule: a string literal that names
+      ``query_only`` (any case) passes only as the read ``PRAGMA query_only``,
+      the set ``PRAGMA query_only = ON|1|TRUE|YES``, or the bare pragma name
+      as the name argument of ``pragma_query_value`` / ``pragma_query`` (read)
+      or of ``pragma_update`` whose value is ``"ON"`` / ``true`` / ``1``.  Any
+      other spelling (OFF, 0, a variable value, a format string, a const
+      holding the name) is refused unless its (file, fn) is in
+      ``QUERY_ONLY_ALLOWLIST``; the one entry is the guard's own setter
+      (``set_query_only``), which restores the PRIOR value.  Prose that
+      mentions query_only without ``PRAGMA`` (an error message) is not SQL
+      and is not checked.
+  R8  an allowlisted fn listed in ``REQUIRES_AUTOCOMMIT_GUARD`` (a nested
+      savepoint that is safe only because it refuses in autocommit) must have,
+      at the top level of its body and BEFORE the first SAVEPOINT statement, an
+      ``if <conn>.is_autocommit() { .. }`` block whose body refuses (``bail!`` or
+      ``return Err``).  An inverted ``!is_autocommit()``, a guard after the
+      SAVEPOINT, a commented-out or nested guard, or a block that does not
+      refuse all fail.  The requirement is data, not a spelling list.
 
 SQL text rules (R3 literals, R6 literals) read EVERY string literal of a SQLite
 source file, in any case, in batches ("BEGIN; ...") and format strings
@@ -58,7 +79,14 @@ path (#6154).  No file is skipped by name and no file is cut short, so
 production code after a test module is scanned.
 
 Known limit (R5): it reads SQL literals in the allowlisted fn body only; a
-write through a helper call or a caller-supplied closure is not seen.
+write through a helper call or a caller-supplied closure is not seen by this
+static check.  ``with_read_snapshot`` refuses such a write at runtime instead:
+it runs the closure under ``PRAGMA query_only = ON`` (#5235), and R7 refuses
+source text that could turn that pragma off.  Known limit (R7): it reads
+literals; a pragma name built at runtime (escapes, ``concat!``, text read from
+a file) is not seen.  The runtime guard's post-scope check refuses a scope in
+which ``query_only`` was turned off and left off, or in which the change
+counter, a schema cookie, ``user_version`` or ``application_id`` moved.
 
 Python 3.9 stdlib only.  Exit 0 = clean, 1 = violation, 2 = usage error.
 """
@@ -71,7 +99,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# (relative file, enclosing fn) -> reason.  Read-only snapshots only.
+# (relative file, enclosing fn) -> reason.  Read-only snapshots, plus a nested
+# savepoint that refuses in autocommit (it can never open DEFERRED itself).
 ALLOWLIST = {
     ("src/governance/policy_version.rs", "with_read_snapshot"): (
         "read-only snapshot: two reads must share one view; it never writes, "
@@ -81,7 +110,29 @@ ALLOWLIST = {
         "preview arm only: opens read-only (open_read_only) and issues plain "
         "BEGIN for a consistent read; the delete arm is BEGIN IMMEDIATE"
     ),
+    ("src/portability/atom_columns.rs", "in_row_savepoint"): (
+        "nested savepoint only: it refuses in autocommit (is_autocommit check "
+        "before the SAVEPOINT), so it never opens a DEFERRED transaction; every "
+        "caller holds WriteTxn::begin (BEGIN IMMEDIATE) and the row writes run in "
+        "the caller's closure (#10029)"
+    ),
 }
+
+# R7 (#5235): (relative file, enclosing fn) allowed to name ``query_only`` in a
+# form other than read / set ON.  Kept apart from ALLOWLIST: a site here is not
+# a read-only transaction and R5 does not apply to it.
+QUERY_ONLY_ALLOWLIST = {
+    ("src/governance/policy_version.rs", "set_query_only"): (
+        "the read-snapshot guard's own setter: sets ON for the scope and "
+        "restores the PRIOR value (OFF only when it was OFF before)"
+    ),
+}
+
+# Allowlisted (file, fn) sites whose safety rests on an is_autocommit() refusal
+# before the first SAVEPOINT (R8).  Each key must also be in ALLOWLIST.
+REQUIRES_AUTOCOMMIT_GUARD = frozenset(
+    {("src/portability/atom_columns.rs", "in_row_savepoint")}
+)
 
 FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)")
 RULES = [
@@ -115,7 +166,21 @@ BEGIN_SQL = re.compile(
 )
 SAVEPOINT_SQL = re.compile(r"(?:^|;)\s*SAVEPOINT\b", re.IGNORECASE)
 LIT_RULES = [("R3", BEGIN_SQL), ("R6", SAVEPOINT_SQL)]
-
+# R7 (SQLite files only): a literal that names query_only passes only in the
+# forms below; everything else (OFF, 0, a variable, a format string, a const
+# holding the name) is refused outside QUERY_ONLY_ALLOWLIST.
+QO_PRAGMA_SQL = re.compile(r"\bPRAGMA\s+(?:\w+\.)?query_only\b", re.IGNORECASE)
+QO_READ_SQL = re.compile(r"^\s*PRAGMA\s+(?:\w+\.)?query_only\s*;?\s*$", re.IGNORECASE)
+QO_ON_SQL = re.compile(
+    r"^\s*PRAGMA\s+(?:\w+\.)?query_only\s*=\s*(?:ON|1|TRUE|YES)\s*;?\s*$", re.IGNORECASE
+)
+QO_READ_CALL = re.compile(
+    r"\bpragma_query(?:_value)?\s*\(\s*(?:[^,()]|\([^()]*\))*,\s*\"query_only\"\s*,"
+)
+QO_ON_CALL = re.compile(
+    r"\bpragma_update\s*\(\s*(?:[^,()]|\([^()]*\))*,\s*\"query_only\"\s*,\s*(?:\"ON\"|\"on\"|true|1)\s*\)"
+)
+STRING_LIT = re.compile(r'r#*"(?:[^"]|"(?!#))*"#*|"(?:[^"\\]|\\.)*"')
 NONLITERAL_EXEC = re.compile(r"\.execute(?:_batch)?\s*\(\s*(?!\"|r#*\"|if\b)\S")
 WRITE_SQL = re.compile(r"\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b", re.IGNORECASE)
 # A test-only cfg: cfg(test) or cfg(all(test, ...)).  cfg(any(test, ...)) also
@@ -511,9 +576,69 @@ def scan(files, srcs=None):
                     if rx.search(body):
                         note(lit.line, len(RULES) + off, rule)
                         break
+            if R7_ON:
+                lits_by_line = {}
+                for lit in src.lits:
+                    lits_by_line.setdefault(lit.line, []).append(lit.body if lit.raw else unescape(lit.body))
+                for n, bodies in lits_by_line.items():
+                    if n not in skip and n not in cands and query_only_refused(src.raw, n, bodies):
+                        note(n, len(RULES) + len(LIT_RULES), "R7")
         for n in sorted(cands):
             hits.append((rel, n, fns[n - 1], cands[n][1], src.raw[n - 1].strip()))
     return sorted(hits, key=lambda h: (h[0], h[1], h[3]))
+
+
+# Mutant switch for the self-test (dropping R7 must go silent).
+R7_ON = True
+
+
+def _strip_line_comment(raw):
+    in_str = False
+    esc = False
+    for i, ch in enumerate(raw):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "/" and i + 1 < len(raw) and raw[i + 1] == "/":
+                return raw[:i]
+    return raw
+
+
+def query_only_refused(lines, n, bodies):
+    """True when line ``n`` (1-based) holds a string literal naming query_only
+    that is not a read or a set-ON form."""
+    # SQL that names the pragma, or the bare pragma name (any case).  Prose
+    # that merely mentions query_only (an error message) is neither.
+    sql = [b for b in bodies if QO_PRAGMA_SQL.search(b)]
+    bare = [b for b in bodies if b.strip().lower() == "query_only"]
+    if any(not (QO_READ_SQL.match(b) or QO_ON_SQL.match(b)) for b in sql):
+        return True
+    if any(b != "query_only" for b in bare):
+        return True
+    if not bare:
+        return False
+    # A bare "query_only" passes only as the name argument of a read call or
+    # a set-ON call, and that call must cover THIS line's literal (a read
+    # call on a neighbouring line cannot excuse it).  rustfmt may split the
+    # call: read it from 3 lines above to 2 below.
+    code = _strip_line_comment(lines[n - 1])
+    before = [_strip_line_comment(l).strip() for l in lines[max(0, n - 4) : n - 1]]
+    after = [_strip_line_comment(l).strip() for l in lines[n : n + 2]]
+    head = " ".join(before + [""]) if before else ""
+    window = head + code.strip() + " " + " ".join(after)
+    lo, hi = len(head), len(head) + len(code.strip())
+    calls = [m.span() for rx in (QO_READ_CALL, QO_ON_CALL) for m in rx.finditer(window)]
+    for occ in re.finditer(r'"query_only"', window):
+        if lo <= occ.start() < hi and not any(s <= occ.start() and occ.end() <= e for s, e in calls):
+            return True
+    return False
 
 
 def fn_span(lines, name):
@@ -532,12 +657,99 @@ def fn_span(lines, name):
     return None
 
 
-def evaluate(files, allowlist):
+STRING_LIT = re.compile(r'r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"')
+
+
+def _mask(text):
+    """Same-length copy of ``text`` with string-literal contents and block
+    comments blanked, so brace and keyword scans only see code."""
+    out = list(text)
+    for m in STRING_LIT.finditer(text):
+        for k in range(m.start() + 1, m.end() - 1):
+            if out[k] != "\n":
+                out[k] = "_"
+    masked = "".join(out)
+    for m in re.finditer(r"/\*.*?\*/", masked, re.DOTALL):
+        for k in range(m.start(), m.end()):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+GUARD_IF = re.compile(r"\bif\s+(?:&?\*?\w+\s*\.\s*)+is_autocommit\s*\(\s*\)\s*\{")
+REFUSAL = re.compile(r"\bbail\s*!|\breturn\s+Err\s*\(")
+
+
+def _strip_line_comment(line):
+    in_str = False
+    esc = False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                return line[:i]
+    return line
+
+
+def autocommit_guard_error(body_lines):
+    """None when the fn body refuses in autocommit before its first SAVEPOINT,
+    else a short reason.  ``body_lines`` is the fn's raw source lines."""
+    text = "\n".join(_strip_line_comment(l) for l in body_lines)
+    masked = _mask(text)
+    positions = [
+        m.start()
+        for m in STRING_LIT.finditer(text)
+        if SAVEPOINT_SQL.search(re.sub(r'^r#*"|"#*$|^"|"$', "", m.group(0)))
+    ]
+    positions += [
+        m.start()
+        for m in re.finditer(r"\.savepoint\s*\(|\bsavepoint_with_name\s*\(", masked)
+    ]
+    if not positions:
+        return "no SAVEPOINT statement found in the fn body"
+    first = min(positions)
+    start = masked.find("{")
+    for g in GUARD_IF.finditer(masked, 0, first):
+        depth = masked.count("{", start, g.start()) - masked.count("}", start, g.start())
+        if depth != 1:
+            continue  # not at the top level of the fn body
+        d, k = 1, g.end()
+        while k < len(masked) and d:
+            d += (masked[k] == "{") - (masked[k] == "}")
+            k += 1
+        if k > first:
+            continue  # the block does not end before the SAVEPOINT
+        if REFUSAL.search(masked, g.end(), k):
+            return None
+    return (
+        "missing top-level `if <conn>.is_autocommit() { bail!/return Err }` "
+        "guard before the first SAVEPOINT"
+    )
+
+
+def evaluate(files, allowlist, qo_allowlist=None, guarded=frozenset()):
+    qo_allowlist = qo_allowlist or {}
     srcs = {rel: Src(text) for rel, text in files.items()}
     hits = scan(files, srcs)
-    used, bad = set(), []
+    used, qo_used, bad = set(), set(), []
     for rel, n, fn, rule, text in hits:
         key = (rel, fn)
+        if rule == "R7":
+            # R7 has its own allowlist; ALLOWLIST never excuses it.
+            if key in qo_allowlist:
+                qo_used.add(key)
+            else:
+                bad.append((rel, n, fn, rule, text))
+            continue
         if key in allowlist:
             used.add(key)
         else:
@@ -563,7 +775,21 @@ def evaluate(files, allowlist):
                     rows.add(lit.line)
         for n in sorted(rows):
             bad.append((rel, 0, fn, "R5", src.raw[n - 1].strip()))
+    for rel, fn in sorted(qo_used):
+        src = srcs[rel]
+        defs = [l for l in src.lines if re.search(r"\bfn\s+" + re.escape(fn) + r"\b", l)]
+        if len(defs) != 1:
+            bad.append((rel, 0, fn, "R7", "allowlisted fn name defined %d times in file" % len(defs)))
+    for rel, fn in sorted(used & set(guarded)):
+        span = fn_span(srcs[rel].lines, fn)
+        body_lines = srcs[rel].raw[span[0] : span[1] + 1] if span is not None else []
+        err = autocommit_guard_error(body_lines)
+        if err:
+            bad.append((rel, 0, fn, "R8", "%s fn %s: %s" % (rel, fn, err)))
+    for key in sorted(set(guarded) - set(allowlist)):
+        bad.append((key[0], 0, key[1], "R8", "guarded fn %s is not in ALLOWLIST" % (key,)))
     stale = sorted(k for k in allowlist if k not in used)
+    stale += sorted(k for k in qo_allowlist if k not in qo_used)
     return bad, stale, len(hits)
 
 
@@ -749,6 +975,95 @@ def _probes():
     for name in ("src/identity/attest.rs", "src/storage/model_attest.rs", "src/peer_attestation.rs"):
         bad, _, _ = run("fn f(c: &Connection) {\n c.unchecked_transaction();\n}\n", name)
         expect("red:" + name + " is scanned", len(bad) == 1)
+    # --- R8: autocommit guard before the first SAVEPOINT (#10413 F6) ---
+    gkey = ("src/sp.rs", "sp")
+    gallow = {gkey: "probe"}
+
+    def run8(text, guarded=frozenset({gkey})):
+        return evaluate({"src/sp.rs": text}, gallow, guarded=guarded)[0]
+
+    def fixture(guard):
+        return (
+            "pub fn sp(conn: &Connection) -> Result<()> {\n" + guard
+            + '    conn.execute_batch("SAVEPOINT s")?;\n    Ok(())\n}\n'
+        )
+
+    bail = '        anyhow::bail!("refused");\n'
+    g_ok = "    if conn.is_autocommit() {\n" + bail + "    }\n"
+    reason = (
+        "src/sp.rs fn sp: missing top-level `if <conn>.is_autocommit() "
+        "{ bail!/return Err }` guard before the first SAVEPOINT"
+    )
+    real_rel = "src/portability/atom_columns.rs"
+    real_key = (real_rel, "in_row_savepoint")
+    real_path = ROOT / real_rel
+    if real_path.is_file():
+        real = real_path.read_text(encoding="utf-8")
+        real_guard = (
+            "    if conn.is_autocommit() {\n"
+            '        anyhow::bail!("row savepoint refused: no BEGIN IMMEDIATE transaction is open (#5084)");\n'
+            "    }\n"
+        )
+        rd = {real_key: "probe"}
+        gg = frozenset({real_key})
+        bad, _, _ = evaluate({real_rel: real}, rd, guarded=gg)
+        expect("green:R8 real in_row_savepoint carries its guard", not bad)
+        if real_guard in real:
+            no_guard = real.replace(real_guard, "", 1)
+            bad, _, _ = evaluate({real_rel: no_guard}, rd, guarded=gg)
+            expect(
+                "red:R8 real fn with the guard deleted",
+                [(b[2], b[3], b[4]) for b in bad]
+                == [
+                    (
+                        "in_row_savepoint",
+                        "R8",
+                        real_rel + " fn in_row_savepoint: " + reason.split(": ", 1)[1],
+                    )
+                ],
+            )
+            bad, _, _ = evaluate({real_rel: no_guard}, rd, guarded=frozenset())
+            expect("mutant:R8 data dropped goes silent (requirement is load-bearing)", not bad)
+            inv = real_guard.replace("if conn", "if !conn")
+            bad, _, _ = evaluate({real_rel: real.replace(real_guard, inv, 1)}, rd, guarded=gg)
+            expect("red:R8 real fn with the guard inverted", [b[3] for b in bad] == ["R8"])
+            sav = '    conn.execute_batch("SAVEPOINT import_row")?;\n'
+            moved = no_guard.replace(sav, sav + real_guard, 1)
+            bad, _, _ = evaluate({real_rel: moved}, rd, guarded=gg)
+            expect("red:R8 real fn with the guard after the SAVEPOINT", [b[3] for b in bad] == ["R8"])
+        else:
+            expect("red:R8 real guard text not found in " + real_rel, False)
+    else:
+        expect("red:R8 real file missing: " + real_rel, False)
+    expect("green:R8 guard before SAVEPOINT", not run8(fixture(g_ok)))
+    expect(
+        "green:R8 return Err(anyhow::anyhow!(..)) form",
+        not run8(fixture('    if conn.is_autocommit() {\n        return Err(anyhow::anyhow!("refused"));\n    }\n')),
+    )
+    expect(
+        "green:R8 multi-line guard",
+        not run8(fixture('    if conn\n        .is_autocommit()\n    {\n        bail!("refused");\n    }\n')),
+    )
+    for label, guard in (
+        ("guard removed", ""),
+        ("guard inverted", "    if !conn.is_autocommit() {\n" + bail + "    }\n"),
+        ("guard block does not refuse", "    if conn.is_autocommit() {\n        log();\n    }\n"),
+        ("guard commented out", "    // if conn.is_autocommit() {\n    //" + bail.strip() + "\n    // }\n"),
+        ("guard in block comment", "    /* if conn.is_autocommit() {\n" + bail + "    } */\n"),
+        ("guard nested one level down", "    if cond {\n" + g_ok.replace("\n    ", "\n        ") + "    }\n"),
+        ("guard only in a string", '    let _ = "if conn.is_autocommit() { bail!(1) }";\n'),
+    ):
+        bad = run8(fixture(guard))
+        expect("red:R8 " + label, [(b[3], b[4]) for b in bad] == [("R8", reason)])
+    after = (
+        "pub fn sp(conn: &Connection) -> Result<()> {\n"
+        '    conn.execute_batch("SAVEPOINT s")?;\n' + g_ok + "    Ok(())\n}\n"
+    )
+    bad = run8(after)
+    expect("red:R8 guard after the SAVEPOINT", [(b[3], b[4]) for b in bad] == [("R8", reason)])
+    bad = run8(fixture(g_ok), frozenset({gkey, ("src/gone.rs", "g")}))
+    expect("red:R8 guarded key missing from ALLOWLIST", [b[3] for b in bad] == ["R8"])
+    expect("green:R8 fn not listed in the data is unchanged", not run8(fixture(""), frozenset()))
     # --- #6152: the BEGIN literal rule reads SQL argument positions only ---
     for label, text in (
         ("expect(\"begin\")", 'fn f(c: &Connection) {\n let t = WriteTxn::begin(c).expect("begin");\n}\n'),
@@ -1002,6 +1317,54 @@ def _probes():
         {"src/ok.rs": "fn other(c: &Connection) {\n c.unchecked_transaction();\n}\n"}, allow
     )
     expect("red:allowlist scoped to fn", len(bad) == 1)
+    # --- R7 (#5235): query_only may only be read or set ON ---
+    qo_green = {
+        "read sql": 'fn f(c: &Connection) {\n let q: i64 = c.query_row("PRAGMA query_only", [], |r| r.get(0))?;\n}\n',
+        "read call": 'fn f(c: &Connection) {\n c.pragma_query_value(None, "query_only", |r| r.get::<_, i64>(0))?;\n}\n',
+        "read call db name": 'fn f(c: &Connection) {\n c.pragma_query_value(Some(DatabaseName::Main), "query_only", |r| r.get::<_, i64>(0))?;\n}\n',
+        "read call split": 'fn f(c: &Connection) {\n c.pragma_query_value(\n None,\n "query_only",\n |r| r.get::<_, i64>(0),\n )?;\n}\n',
+        "set ON call": 'fn f(c: &Connection) {\n c.pragma_update(None, "query_only", "ON")?;\n}\n',
+        "set ON call db name": 'fn f(c: &Connection) {\n c.pragma_update(Some(DatabaseName::Main), "query_only", "ON")?;\n}\n',
+        "set true call": 'fn f(c: &Connection) {\n c.pragma_update(None, "query_only", true)?;\n}\n',
+        "set ON sql": 'fn f(c: &Connection) {\n c.execute_batch("PRAGMA query_only = ON")?;\n}\n',
+        "comment": "fn f() {\n // PRAGMA query_only = OFF is refused\n}\n",
+        "prose message": 'fn f() {\n let e = "could not restore query_only; left read-only";\n}\n',
+    }
+    for label, text in qo_green.items():
+        bad, _, _ = run(text)
+        expect("green:R7 " + label, not bad)
+    qo_red = {
+        "set OFF call": 'fn f(c: &Connection) {\n c.pragma_update(None, "query_only", false)?;\n}\n',
+        "set \"OFF\" call": 'fn f(c: &Connection) {\n c.pragma_update(None, "query_only", "OFF")?;\n}\n',
+        "set variable": 'fn f(c: &Connection, v: bool) {\n c.pragma_update(None, "query_only", v)?;\n}\n',
+        "OFF sql": 'fn f(c: &Connection) {\n c.execute_batch("PRAGMA query_only = OFF")?;\n}\n',
+        "0 sql lowercase": 'fn f(c: &Connection) {\n c.execute_batch("pragma QUERY_ONLY=0")?;\n}\n',
+        "format string": 'fn f(c: &Connection) {\n c.execute_batch(&format!("PRAGMA query_only = {v}"))?;\n}\n',
+        "const name": 'const Q: &str = "query_only";\nfn f(c: &Connection) {\n c.pragma_update(None, Q, false)?;\n}\n',
+        "OFF next to a read": (
+            'fn f(c: &Connection) {\n let v = c.pragma_query_value(None, "query_only", |r| r.get::<_, i64>(0))?;\n'
+            ' c.pragma_update(None, "query_only", 0)?;\n}\n'
+        ),
+        "bare name upper case": 'fn f(c: &Connection) {\n c.pragma_update(None, "QUERY_ONLY", false)?;\n}\n',
+        "batch ON then OFF": 'fn f(c: &Connection) {\n c.execute_batch("PRAGMA query_only = ON; PRAGMA query_only = OFF")?;\n}\n',
+    }
+    for label, text in qo_red.items():
+        bad, _, _ = run(text)
+        expect("red:R7 " + label, len(bad) == 1 and bad[0][3] == "R7")
+    qo_allow = {("src/ok.rs", "setter"): "probe"}
+    setter = 'fn setter(c: &Connection, v: bool) {\n c.pragma_update(None, "query_only", v)?;\n}\n'
+    bad, stale, _ = evaluate({"src/ok.rs": setter}, {}, qo_allow)
+    expect("green:R7 allowlisted setter", not bad and not stale)
+    bad, _, _ = evaluate({"src/ok.rs": setter}, {("src/ok.rs", "setter"): "probe"})
+    expect("red:R7 not excused by the transaction ALLOWLIST", [b[3] for b in bad] == ["R7"])
+    _, stale, _ = evaluate({"src/ok.rs": "fn f() {}\n"}, {}, qo_allow)
+    expect("red:R7 stale allowlist", stale == [("src/ok.rs", "setter")])
+    twice = setter + "mod m {\n fn setter(c: &Connection) {\n c.pragma_update(None, \"query_only\", false)?;\n }\n}\n"
+    bad, _, _ = evaluate({"src/ok.rs": twice}, {}, qo_allow)
+    expect("red:R7 allowlisted name defined twice",
+           [(b[3], b[1]) for b in bad] == [("R7", 0)])
+    bad, _, _ = run(qo_red["set OFF call"], "src/store/postgres.rs")
+    expect("green:R7 postgres adapter not scanned", not bad)
     return failures, counts
 
 
@@ -1035,6 +1398,7 @@ def self_test():
     mutants += [
         ("R5 write-keyword scan removed", lambda: g.update(WRITE_SQL=re.compile(r"(?!)"))),
         ("R5 SQL-by-name check removed", lambda: g.update(NONLITERAL_EXEC=re.compile(r"(?!)"))),
+        ("R7 query_only guard removed", lambda: g.update(R7_ON=False)),
         ("sink-skip removed (every literal scanned)", lambda: g.update(message_sink=_never)),
         ("sink-skip widened (every literal skipped)", lambda: g.update(message_sink=_always)),
         ("escape decoding removed", lambda: g.update(unescape=_identity)),
@@ -1046,7 +1410,7 @@ def self_test():
         ("ambiguous-mod guard removed (brace balance)", lambda: g.update(block_balanced=_always)),
     ]
     saved = {k: g[k] for k in (
-        "RULES", "LIT_RULES", "WRITE_SQL", "NONLITERAL_EXEC", "message_sink",
+        "RULES", "LIT_RULES", "WRITE_SQL", "NONLITERAL_EXEC", "R7_ON", "message_sink",
         "_blank_lit", "_blank_block", "unescape", "TOKEN", "CHAR_LIT", "mod_inside", "block_balanced",
     )}
     killed = 0
@@ -1069,7 +1433,7 @@ def self_test():
         return 1
     print(
         "self-test ok: %d green, %d red probes, %d/%d mutants killed, %d rules"
-        % (counts["green"], counts["red"], killed, len(mutants), len(RULES) + 1)
+        % (counts["green"], counts["red"], killed, len(mutants), len(RULES) + 2)
     )
     return 0
 
@@ -1085,7 +1449,7 @@ def main(argv=None):
     if not (root / "src").is_dir():
         print("check-sqlite-write-txn-immediate: no src/ under %s" % root, file=sys.stderr)
         return 2
-    bad, stale, total = evaluate(load_tree(root), ALLOWLIST)
+    bad, stale, total = evaluate(load_tree(root), ALLOWLIST, QUERY_ONLY_ALLOWLIST, REQUIRES_AUTOCOMMIT_GUARD)
     for rel, n, fn, rule, text in bad:
         if rule == "R0":
             print("%s:%d: [R0] layout or lexing cannot be resolved with certainty: %s" % (rel, n, text))
@@ -1093,6 +1457,10 @@ def main(argv=None):
         why = (
             "allowlisted read-only fn contains a write"
             if rule == "R5"
+            else "query_only may only be read or set ON (#5235 read-snapshot guard)"
+            if rule == "R7"
+            else "allowlisted savepoint fn lacks its autocommit refusal"
+            if rule == "R8"
             else (
                 "DEFERRED transaction (use WriteTxn::begin, or "
                 "Transaction::new_unchecked(.., TransactionBehavior::Immediate) "

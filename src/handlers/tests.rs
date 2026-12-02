@@ -12735,6 +12735,8 @@ async fn http_delete_reports_archived_for_inbox_rows_and_erased_otherwise_3730()
                 title: "row".into(),
                 content: "content".into(),
                 metadata: meta,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Memory::default()
             };
             db::insert(&lock.0, &mem).unwrap();
@@ -16700,6 +16702,26 @@ impl B17B2FaultStore {
 #[cfg(feature = "sal")]
 #[async_trait::async_trait]
 impl crate::store::MemoryStore for B17B2FaultStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _ids: &[String],
+    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
     fn capabilities(&self) -> crate::store::Capabilities {
         crate::store::Capabilities::empty()
     }

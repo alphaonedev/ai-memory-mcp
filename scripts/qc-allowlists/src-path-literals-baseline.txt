@@ -475,6 +475,7 @@
 2 tests/subscription_dispatch_truncation_2592.rs
 2 tests/subscriptions_no_thread_spawn_per_subscriber.rs
 1 tests/swarm_rewind_route_item3_3266.rs
+1 tests/sync_exempt_enforce_9766.rs
 1 tests/sync_since_visibility_gate_948.rs
 2 tests/test_key_dir_isolated_temp_root_3859.rs
 20 tests/title_slot_conflict_targets_3690.rs
