@@ -809,9 +809,14 @@ fn secret_pair(w0: &str, w1: &str) -> bool {
 fn is_secret_name(rel: &str, id: &str) -> bool {
     if is_constant_name(id)
         || NON_SECRET_WHOLE_NAMES.iter().any(|(name, _)| *name == id)
-        || NON_SECRET_SCOPED_NAMES
-            .iter()
-            .any(|(root, name, _)| *name == id && rel.starts_with(root))
+        || NON_SECRET_SCOPED_NAMES.iter().any(|(root, name, _)| {
+            *name == id
+                && (rel == *root
+                    || (root.ends_with('/') && rel.starts_with(root))
+                    || rel
+                        .strip_prefix(root)
+                        .is_some_and(|rest| rest.starts_with('/')))
+        })
     {
         return false;
     }
@@ -2466,7 +2471,7 @@ fn cleartext_msgs_scanner_linear_on_adversarial_chains() {
         let expr = unit.repeat(ADVERSARIAL_CHAIN_BYTES / unit.len() + 1);
         assert!(expr.len() >= ADVERSARIAL_CHAIN_BYTES, "{what}");
         let started = Instant::now();
-        let got = rendered_secret("x.rs", &expr);
+        let matched = rendered_secret("x.rs", &expr).is_some();
         let elapsed = started.elapsed();
         eprintln!(
             "E-d {what}: {} bytes {elapsed:?} (ceiling {SCAN_100K_TIME_CEILING:?})",
@@ -2474,7 +2479,7 @@ fn cleartext_msgs_scanner_linear_on_adversarial_chains() {
         );
         assert!(
             elapsed < SCAN_100K_TIME_CEILING,
-            "{what}: {} bytes took {elapsed:?}, ceiling {SCAN_100K_TIME_CEILING:?} (got {got:?})",
+            "{what}: {} bytes took {elapsed:?}, ceiling {SCAN_100K_TIME_CEILING:?} (matched={matched})",
             expr.len()
         );
     }

@@ -49,6 +49,8 @@ fn inbox_ns() -> String {
 fn seed_inbox(conn: &rusqlite::Connection, touched: usize) {
     let ns = inbox_ns();
     let mut older = Memory::default();
+    older.created_at = chrono::Utc::now().to_rfc3339();
+    older.updated_at = chrono::Utc::now().to_rfc3339();
     older.id = "m3463-untouched".to_string();
     older.namespace.clone_from(&ns);
     older.title = "older untouched".to_string();
@@ -59,6 +61,8 @@ fn seed_inbox(conn: &rusqlite::Connection, touched: usize) {
 
     for n in 0..touched {
         let mut m = Memory::default();
+        m.created_at = chrono::Utc::now().to_rfc3339();
+        m.updated_at = chrono::Utc::now().to_rfc3339();
         m.id = format!("m3463-touched-{n}");
         m.namespace.clone_from(&ns);
         m.title = format!("newer touched {n}");

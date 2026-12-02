@@ -63,7 +63,7 @@ mTLS-enforced `/sync` lane are not counted.
 > After (v1.0.0):
 >
 > ```bash
-> curl -H "x-api-key: $KEY" https://127.0.0.1:9077/api/v1/memories
+> printf 'header = "x-api-key: %s"\n' "$KEY" | curl --config - https://127.0.0.1:9077/api/v1/memories
 > ```
 >
 > **Diagnosing it.** The daemon emits a once-per-process WARN under the
@@ -699,8 +699,9 @@ with `_`: that prefix is reserved for substrate-owned funnels such as
 - **400 / 403 / 500** per validation / governance / server error.
 
 ```bash
-curl -X POST https://127.0.0.1:9077/api/v1/memories \
-  -H "X-API-Key: KEY" -H "X-Agent-Id: alice" \
+printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
+  curl -X POST https://127.0.0.1:9077/api/v1/memories --config - \
+  -H "X-Agent-Id: alice" \
   -H "Content-Type: application/json" \
   -d '{"title":"Meeting notes","content":"Q2 roadmap","tier":"mid"}'
 ```
@@ -1413,8 +1414,10 @@ Equivalent MCP tool: `memory_archive_restore` (`src/mcp/tools/archive.rs`).
 
 ### `DELETE /api/v1/archive?older_than_days=30` — purge archived memories
 
-Query: `older_than_days` (optional, `0..=36500`). Without the query param, all
-archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
+Query: `older_than_days` (optional, `1..=36500`). A zero, negative or
+over-cap value is refused with 400 and the reason (for example
+`older_than_days must be at least 1 day (got 0)`) and deletes nothing
+(#9945). Without the query param, all archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
 tool: `memory_archive_purge` (`src/mcp/tools/archive.rs`).
 
 ### `GET /api/v1/archive/stats` — archive counters
@@ -1564,6 +1567,18 @@ across the walk. Refusals: `400 EXPORT_LIMIT_OUT_OF_RANGE` (with `max`) and
 `400 EXPORT_CURSOR_INVALID`. The Python SDK's `export_pages()` performs the
 walk.
 
+**Sealed rows refuse the export (#10028, #10033).** No export body has a
+field for a row's at-rest envelope (`encrypted_envelope`), so a row that is
+sealed at rest is never exported as plaintext and never silently skipped:
+the export answers `409 {"code":"SEALED_EXPORT_REFUSED","error":…}` on
+both backends, naming the table, the count and the least sealed id (never
+content). A paged walk refuses on its first page when the scope holds a
+sealed row at that time. A row sealed later refuses on the page that reads
+it, after earlier pages were delivered, so a client discards a walk that
+ends in `SEALED_EXPORT_REFUSED`. Move an encrypted store with `backup` /
+`restore`. The CLI
+`export` and `export --full` refuse the same way and write nothing.
+
 **Namespace scope (`?namespace=<ns>`, #3427).** Restricts the export — the
 unpaged body and every page — to one namespace, as a `WHERE` predicate on the
 same ordered query (never a post-filter, so the page bound holds and the
@@ -1683,24 +1698,37 @@ returns the appropriate error status.
 
 ## Curl recipes
 
-```bash
-# Health
-curl https://127.0.0.1:9077/api/v1/health
+Health:
 
-# Store a memory
+```bash
+curl https://127.0.0.1:9077/api/v1/health
+```
+
+Store a memory:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/memories \
   -d '{"title":"hi","content":"there","tier":"mid"}'
+```
 
-# Recall
+Recall:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/recall \
   -d '{"context":"what did I store","limit":5}'
+```
 
-# Incremental sync pull since a timestamp
+Incremental sync pull since a timestamp:
+
+```bash
 curl 'https://127.0.0.1:9077/api/v1/sync/since?since=2026-04-01T00:00:00Z&limit=1000'
+```
 
-# Prometheus scrape
+Prometheus scrape:
+
+```bash
 curl https://127.0.0.1:9077/metrics
 ```
 

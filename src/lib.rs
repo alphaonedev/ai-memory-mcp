@@ -109,7 +109,7 @@ pub const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// hoisted here and referenced by name at every site: the sqlite HNSW-size
 /// doctor probe (`src/cli/doctor.rs`), `storage::count_embedded_memories`,
 /// and the #1781 postgres destructive-conversion guard
-/// (`PostgresStore::migrate_embedding_dim`). One spelling, per the pm-v3.1
+/// (`PostgresStore::migrate_embedding_dim_for`). One spelling, per the pm-v3.1
 /// no-hardcoded-literal-duplication discipline.
 pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
     "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
@@ -769,6 +769,9 @@ pub mod build_features;
 // future MCP `memory_checkpoint_*` handlers over a bare rusqlite Connection.
 pub mod checkpoints;
 // v1.0.0 #1836 (TRACT-gap G22) — non-authoritative Claim view + divergence record.
+/// #9367 — the per-agent api-key file: env names and readers shared by the
+/// CLI and the MCP federation forwarder.
+pub(crate) mod agent_key_file;
 pub mod claim;
 pub mod cli;
 pub mod color;
@@ -900,6 +903,9 @@ pub mod export_scope;
 // v1.0.0 #3288 — bounded, keyset-paged admin export: opaque cursor, page
 // ranges, and the pure edge-ownership decision shared by both backends.
 pub mod export_paging;
+// v1.0.0 #10028 / #10032 / #10033 — the export boundary refuses a row sealed
+// at rest (no export format carries the at-rest envelope).
+pub mod export_sealed;
 pub mod hooks;
 pub mod identity;
 // v1.0.0 #3465 — the in-process agent WAKE bus for `memory_notify`.
@@ -942,6 +948,9 @@ pub mod mtls_agent_binding;
 /// for the process-global `LINEAGE_DAG` atomic (#3577).
 #[cfg(test)]
 mod test_support;
+// #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
+#[cfg(test)]
+mod test_resolver;
 // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator. Batman
 // closeout: deterministic helpers run first (Jaccard, cosine, FTS
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
@@ -1075,9 +1084,10 @@ pub mod visibility;
 /// `notify` kinds at all. Holds no durable truth and never touches the store:
 /// the ai-memory inbox row is the record, the wake is a hint, and the <=60 s
 /// backstop poll stays the guarantee, so losing the hub degrades wake LATENCY
-/// and nothing else. Identity verification is a trait boundary whose shipped
-/// default REFUSES every hello until the scoped `a2a-hub/join/v1` delegation
-/// lands in #3468.
+/// and nothing else. Identity verification is a trait boundary: the live hub
+/// wires the scoped `a2a-hub/join/v1` delegation verifier (#3468) when an
+/// allowlist is configured; `DenyAllVerifier` is the fallback otherwise and in
+/// tests.
 /// v1.0.0 #3470 (EPIC #3466) — the wake-hub CLIENT half: bundle loading,
 /// one authenticated UDS session, and the state machine that turns a hint
 /// into exactly ONE catch-up inbox read. Loads the scoped delegation
@@ -1719,6 +1729,11 @@ pub fn build_router_with_timeout(
         // `issue_1579_b4_*` router tests.
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(CorsLayer::new())
+        // #9864 — a response to a request that can mutate waits for its
+        // forensic audit rows to be durable (bounded; inside the timeout).
+        .layer(axum::middleware::from_fn(
+            handlers::ack_barrier::ack_barrier_layer,
+        ))
         // H7 (v0.7.0 round-2) — per-request wall-clock timeout.
         // Applied outermost (last in the layer stack) so it bounds
         // every other middleware: the API-key auth, the postgres

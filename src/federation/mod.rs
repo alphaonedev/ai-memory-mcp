@@ -356,7 +356,9 @@ pub fn causal_apply_order(
 ) -> Vec<(usize, &crate::models::Memory)> {
     let mut ordered: Vec<(usize, &crate::models::Memory)> = memories.iter().enumerate().collect();
     ordered.sort_by(|(_, a), (_, b)| {
-        (a.updated_at.as_str(), a.id.as_str()).cmp(&(b.updated_at.as_str(), b.id.as_str()))
+        // #10403 — by instant (the one `models::write_clock` key), then id.
+        use crate::models::write_clock::clock_key;
+        (clock_key(&a.updated_at), a.id.as_str()).cmp(&(clock_key(&b.updated_at), b.id.as_str()))
     });
     ordered
 }
@@ -561,6 +563,10 @@ mod tests {
     }
 
     async fn spawn_mock_peer(behaviour: MockBehaviour) -> (String, Arc<AtomicUsize>) {
+        // #7259 — see `spawn_envelope_peer`: seed the one-shot governance hook
+        // so a test that reaches the peer POST without `build_config` does not
+        // depend on a sibling test having installed it (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         let call_count = Arc::new(AtomicUsize::new(0));
         let state = MockState {
             behaviour,
@@ -2507,11 +2513,34 @@ mod tests {
     /// #3654 — `post_once` / `post_and_classify` take the whole peer so every
     /// attempt is recorded against its freshness; the direct tests below wrap
     /// a bare URL in a throwaway endpoint.
+    ///
+    /// #9730 — `post_once` reaches the `check_governed` outbound sink, which
+    /// fails closed while no wire-action hook is installed. Under `cargo test`
+    /// a sibling that went through `build_config` installed it for the whole
+    /// process; under nextest (one process per test) a direct caller sees an
+    /// empty hook. This is the only way the direct tests obtain a peer, so it
+    /// seeds the hook itself (the same call `build_config` makes, #3515).
     fn test_peer(url: &str) -> PeerEndpoint {
+        crate::governance::wire_check::ensure_installed_for_test();
         PeerEndpoint {
             id: format!("peer-test-{}", uuid::Uuid::new_v4()),
             sync_push_url: url.to_string(),
         }
+    }
+
+    /// #9730 — the class guard: obtaining a direct-test peer installs the
+    /// wire-action hook, so a test that sends through `test_peer` cannot
+    /// depend on a sibling having installed it. Red alone in a fresh process
+    /// (nextest) when `test_peer` skips the install.
+    #[test]
+    fn test_peer_seeds_the_wire_action_gate_9730() {
+        let _peer = test_peer("http://127.0.0.1:1/api/v1/sync/push");
+        assert!(
+            crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+                .get()
+                .is_some(),
+            "test_peer must install the wire-action hook (#9730)"
+        );
     }
 
     /// W12-G #1: `post_and_classify` returns `Fail` after retry also fails,
@@ -2564,6 +2593,9 @@ mod tests {
     /// dispatch) — distinct from the `Fail` arm that performs the retry.
     #[tokio::test]
     async fn post_and_classify_id_drift_does_not_retry() {
+        // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+        // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         // Hand-rolled mock that always 200's with a divergent id.
         let count = Arc::new(AtomicUsize::new(0));
         let cnt_clone = count.clone();
@@ -2611,6 +2643,10 @@ mod tests {
 
     /// Spawn a mock peer that always 200s with the given response envelope.
     async fn spawn_envelope_peer(envelope: serde_json::Value) -> String {
+        // #7259 — every peer POST fails closed while the one-shot governance
+        // hook is unset; under cargo-nextest (one process per test) no sibling
+        // test installs it, so seed it here like `build_config` does (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         let app = Router::new().route(
             "/api/v1/sync/push",
             post(move |AxumJson(_b): AxumJson<serde_json::Value>| {

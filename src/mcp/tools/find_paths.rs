@@ -183,6 +183,8 @@ mod d1_4_985_tests {
             id: source_id.to_string(),
             title: "private source".to_string(),
             content: "secret".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         src.metadata = json!({ "agent_id": "alice" });

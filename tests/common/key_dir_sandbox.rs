@@ -20,6 +20,7 @@
 
 /// Shared process-wide sandbox. Pass this path explicitly to child commands.
 pub fn pin() -> &'static std::path::Path {
+    let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
     ai_memory::identity::test_key_dir::install()
 }
 

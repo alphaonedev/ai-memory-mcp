@@ -55,12 +55,12 @@ mtls_curl() {
   local ip="$1" host="$2" method="$3" path="$4" data="${5:-}"
   local base="--max-time 8 --resolve $host:$FEDERATION_PORT:127.0.0.1 \
     --cacert $REMOTE_TLS/ca.pem --cert $REMOTE_TLS/client.pem --key $REMOTE_TLS/client.key"
-  local keyhdr=""; [ -n "$API_KEY" ] && keyhdr="-H 'x-api-key: $API_KEY'"
+  local cfgarg=""; [ -n "$API_KEY" ] && cfgarg="--config -"
   if [ "$method" = "POST" ]; then
-    ssh_node "$ip" "curl -fsS $base $keyhdr -X POST -H 'content-type: application/json' \
+    ssh_node_keyed "$ip" "curl -fsS $base $cfgarg -X POST -H 'content-type: application/json' \
       --data '$data' https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
   else
-    ssh_node "$ip" "curl -fsS $base $keyhdr -X $method https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
+    ssh_node_keyed "$ip" "curl -fsS $base $cfgarg -X $method https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
   fi
 }
 
@@ -72,13 +72,13 @@ mtls_curl_as() {
   local ip="$1" host="$2" method="$3" path="$4" data="${5:-}" aid="${6:-}"
   local base="--max-time 8 --resolve $host:$FEDERATION_PORT:127.0.0.1 \
     --cacert $REMOTE_TLS/ca.pem --cert $REMOTE_TLS/client.pem --key $REMOTE_TLS/client.key"
-  local keyhdr=""; [ -n "$API_KEY" ] && keyhdr="-H 'x-api-key: $API_KEY'"
+  local cfgarg=""; [ -n "$API_KEY" ] && cfgarg="--config -"
   local aidhdr=""; [ -n "$aid" ] && aidhdr="-H 'x-agent-id: $aid'"
   if [ "$method" = "POST" ]; then
-    ssh_node "$ip" "curl -fsS $base $keyhdr $aidhdr -X POST -H 'content-type: application/json' \
+    ssh_node_keyed "$ip" "curl -fsS $base $cfgarg $aidhdr -X POST -H 'content-type: application/json' \
       --data '$data' https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
   else
-    ssh_node "$ip" "curl -fsS $base $keyhdr $aidhdr -X $method https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
+    ssh_node_keyed "$ip" "curl -fsS $base $cfgarg $aidhdr -X $method https://$host:$FEDERATION_PORT$path" 2>/dev/null || true
   fi
 }
 
@@ -140,13 +140,13 @@ inv_all | while IFS="$(printf '\t')" read -r host role region pub priv; do
                      || record "$host" "single_instance" 1 "${nproc:-0}" FAIL
 done
 
-# ---- pg nodes: pinned upstream stack (PG 18.6 + AGE 1.8.0 + pgvector 0.8.7) --
+# ---- pg nodes: pinned upstream stack (PG 19.0 + AGE 1.7.0 + pgvector 0.8.7) --
 # ONE regional PG droplet per region runs the pinned NATIVE stack (no container
 # anywhere on the DO fleet). Every published result must be peer-verifiable
 # against the EXACT upstream stack, so assert the LIVE server reports those
 # versions on EVERY region's pg. `current_setting('server_version')` returns the
-# bare minor + distro build suffix ("18.4 (Ubuntu 18.4-1.pgdg24.04+1)"); split on
-# the first space to recover the bare upstream minor (18.4). AGE + pgvector
+# bare minor + distro build suffix ("19.0 (Ubuntu 19.0-2.pgdg24.04+1)"); split on
+# the first space to recover the bare upstream minor (19.0). AGE + pgvector
 # versions come from pg_extension.extversion. Probed over SSH via the local
 # `postgres` peer (sudo -u postgres psql, unix-socket — no TLS needed for the
 # probe itself; the daemon->PG TLS leg is asserted separately below). bash-3.2:
