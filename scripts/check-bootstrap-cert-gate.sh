@@ -100,13 +100,28 @@ cd "$REPO_ROOT"
 export TMPDIR="$REPO_ROOT/.local-runs/tmp"
 mkdir -p "$TMPDIR"; chmod 700 "$TMPDIR"
 
-python3 -c 'import json,sys' 2>/dev/null \
+python3 -I -c 'import json,sys' 2>/dev/null \
   || { echo "INSTRUMENT ERROR: python3 is required to parse the feature probe and posture rows (#4434 #2676)"; exit 3; }
+
+# #7182 - HERMETIC config for EVERY binary invocation in the gate (certified env
+# block, LEG A, LEG B, D, E, self-test). Without these the binary reads the host
+# user config (`~/.config/ai-memory/config.toml`), which on a dev or runner host
+# can name a LIVE database. AI_MEMORY_NO_CONFIG=1 is the config fence: it makes
+# config loading return before any file is read. On Linux an empty
+# XDG_CONFIG_HOME does NOT block it, because the binary falls back to
+# `~/.config/ai-memory`. The per-run XDG_CONFIG_HOME under the gate's own scratch
+# only keeps `dirs::config_dir()` consumers (default key dir) off the user
+# profile. The dir is created after the python3 check so that early exit cannot
+# leak it; the self-test trap and the main cleanup-list both remove it.
+export AI_MEMORY_NO_CONFIG=1
+XDG_CONFIG_HOME="$(mktemp -d "$TMPDIR/xdg-config-XXXXXX")"
+chmod 700 "$XDG_CONFIG_HOME"
+export XDG_CONFIG_HOME
 
 # ── --self-test: STUB binaries only, writes only inside its own temp dir ────
 if [[ $SELF_TEST -eq 1 ]]; then
   ST="$(mktemp -d)"
-  trap 'rm -rf "$ST"' EXIT
+  trap 'rm -rf -- "$ST" "${XDG_CONFIG_HOME:?}"' EXIT
   ST_FAIL=0
   git_state() { git -C "$REPO_ROOT" status --porcelain 2>/dev/null | sha256sum; }
   TREE_BEFORE="$(git_state)"
@@ -214,7 +229,8 @@ mkdir -p "$EVIDENCE_DIR"
 # the EXIT trap is ONE program invocation (it keeps the gate's exit status).
 STATE_DIR="$(mktemp -d)"
 PHASE=A
-trap 'python3 "$REPO_ROOT/scripts/cert_gate_evidence.py" --evidence-dir "$EVIDENCE_DIR" --tail 200 --finalize "$STATE_DIR"' EXIT
+printf '%s\n' "$XDG_CONFIG_HOME" >> "$STATE_DIR/cleanup-list"
+trap 'python3 -I "$REPO_ROOT/scripts/cert_gate_evidence.py" --evidence-dir "$EVIDENCE_DIR" --tail 200 --finalize "$STATE_DIR"' EXIT
 
 FAILED=0
 note() { printf '  %s\n' "$*"; }
@@ -233,14 +249,14 @@ instrument_error() {
 BIN_PG="${AI_MEMORY_BIN_PG:-}"
 if [[ -z "$BIN_PG" ]]; then
   echo "building ai-memory (--features sal,sal-postgres) for LEG A-pg…"
-  cargo build --quiet --bin ai-memory --features sal,sal-postgres \
+  cargo build --locked --quiet --bin ai-memory --features sal,sal-postgres \
     --target-dir "$REPO_ROOT/target/cert-gate-pg" || { echo "build failed (A-pg)"; exit 3; }
   BIN_PG="$REPO_ROOT/target/cert-gate-pg/debug/ai-memory"
 fi
 BIN_ND="${AI_MEMORY_BIN:-}"
 if [[ -z "$BIN_ND" ]]; then
   echo "building ai-memory (default features, no sal-postgres) for LEG A-driverless…"
-  cargo build --quiet --bin ai-memory \
+  cargo build --locked --quiet --bin ai-memory \
     --target-dir "$REPO_ROOT/target/cert-gate-driverless" || { echo "build failed (A-driverless)"; exit 3; }
   BIN_ND="$REPO_ROOT/target/cert-gate-driverless/debug/ai-memory"
 fi
@@ -256,7 +272,7 @@ probe_features() {
   local bin="$1" raw
   raw="$(AI_MEMORY_NO_CONFIG=1 "$bin" features --json 2>/dev/null)" \
     || instrument_error "'$bin features --json' failed (probe missing/erroring)"
-  printf '%s' "$raw" | python3 -c '
+  printf '%s' "$raw" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 f = d["features"]
@@ -282,7 +298,7 @@ PG_DSN_REQUIRE_ONLY="postgres://u@db.internal:5432/mem?sslmode=require"
 
 # Failing posture rows (control names), one per line, parsed from the JSON.
 failing_rows() {
-  python3 -c '
+  python3 -I -c '
 import json, sys
 def walk(x):
     if isinstance(x, dict):
@@ -340,17 +356,27 @@ leg_a_setup() {
 #        to strip it entirely (the #2991 check-#20 negative control).
 posture_env() {
   local bin="$1"
+  # Optional assignments are built as arrays so no parameter expansion sits in command position.
+  local attest_assignment=() approver_assignment=()
+  [[ -n "${2:-}" ]] && attest_assignment=("AI_MEMORY_PG_AT_REST_ATTESTED=$2")
+  if [[ $# -ge 4 ]]; then
+    [[ -n "$4" ]] && approver_assignment=("$4")
+  else
+    approver_assignment=("AI_MEMORY_APPROVER_PUBKEYS=$APPROVER_PUBKEY_A")
+  fi
   env \
     AI_MEMORY_SECURITY_PROFILE=asi-hard \
     AI_MEMORY_FED_TRUST_DOMAIN=test-fleet \
     AI_MEMORY_FED_PEER_FINGERPRINTS="$FPFILE_A" \
     AI_MEMORY_FED_PEER_ATTESTATION='{"peer-1":{"allowed_namespaces":["public/*"]}}' \
+    AI_MEMORY_FED_QUORUM_PEERS='https://peer-1.example.org:9077' \
+    AI_MEMORY_FED_PEER_OUTBOUND_SCOPE='{"https://peer-1.example.org:9077":{"allowed_namespaces":["public/*"]}}' \
     AI_MEMORY_STORE_URL="$3" \
-    ${2:+AI_MEMORY_PG_AT_REST_ATTESTED=$2} \
+    "${attest_assignment[@]}" \
     AI_MEMORY_APPEND_ONLY=1 \
     AI_MEMORY_KEY_DIR="$KEYDIR_A" \
     AI_MEMORY_AGENT_ID="$AGENT_A" \
-    ${4-AI_MEMORY_APPROVER_PUBKEYS=$APPROVER_PUBKEY_A} \
+    "${approver_assignment[@]}" \
     AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1 \
     "$bin" doctor --posture enterprise-federation --json
 }

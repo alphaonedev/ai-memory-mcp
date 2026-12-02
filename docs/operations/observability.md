@@ -88,6 +88,7 @@ appear on `/api/v1/monitoring/metrics`.
 | `ai_memory_age_projection_pending_depth` | gauge | — | Current depth of the kg_projection_outbox (pending deferred AGE projections, projected_at IS NULL), refreshed each cold-drainer tick. Sustained non-zero = AGE graph lagging the relational memory_links truth (Pillar-4 4.C, #1735). Non-zero in SYNC mode too: an inline projection failure records a pending row here and the drainer reconciles it, so this is NOT always 0 in sync mode (#3883). |
 | `ai_memory_age_projection_quarantined_total` | counter | — | Monotonic count of kg_projection_outbox rows that hit the drain attempt ceiling and were quarantined (relational edge exists but never reached the AGE graph). Pillar-4 4.C (#1735). |
 | `ai_memory_audit_anchor_frameless_drop_total` | counter | — | Monotonic count of audit anchors dropped unrecorded because the append ran in a raw transaction with no `WriteTxn` frame (#7281). Under-emission only, never a false verdict; the next due append re-anchors the head. Non-zero names a caller to move onto `WriteTxn`. |
+| `ai_memory_audit_watermark_genesis_read_skips_total` | counter | — | Monotonic count of audit watermark emissions skipped because the genesis db-id could not be read (#7604, #7676). The append succeeded without a truncation anchor; the retry is backed off to the next emission-due append, so the WARN and this counter advance once per due window. Non-zero means the chain is unanchored: check the `signed_events` genesis row and the database id. |
 | `ai_memory_atomise_applied_total` | counter | — | Monotonic counter of auto-atomise passes that landed atoms — the synchronous MCP path or a drained background job (#2986). |
 | `ai_memory_atomise_degraded_total` | counter | — | Monotonic counter of auto-atomise passes that FAILED (curator error, db-open failure) (#2986). A DEGRADE, never data loss — the durable source row is untouched on every failure arm. |
 | `ai_memory_atomise_dropped_total` | counter | — | Monotonic counter of auto-atomise jobs DROPPED because the bounded queue (AI_MEMORY_ATOMISE_QUEUE_CAPACITY) was full or no worker was wired (#2986). The durable write always succeeds regardless — a DEGRADE (no atoms; `memory_atomise` recovers it), never a write failure. Alert on a sustained increment rate. |
@@ -127,6 +128,7 @@ appear on `/api/v1/monitoring/metrics`.
 | `ai_memory_federation_peer_last_success_timestamp_seconds` | gauge | peer, direction | Unix seconds (local clock) of the last successful exchange with a peer; a push counts only when the peer applied it. direction=pull\|push. Absent until the first success (#3654). |
 | `ai_memory_federation_peer_push_dlq_depth` | gauge | peer | Pending federation_push_dlq rows per peer, refreshed each replay tick (#3654). |
 | `ai_memory_federation_peer_push_dlq_oldest_failed_timestamp_seconds` | gauge | peer | Unix seconds of the oldest pending federation_push_dlq failure per peer; absent when the peer's backlog is empty (#3654). |
+| `ai_memory_federation_pull_rows_refused_total` | counter | reason | Delivered `/sync/since` rows the receiver refused and recorded (WARN log, ERROR for hold_stalled); the pull cursor passes them so the rows after a refused row still arrive. reason=unparseable_ts\|unparseable_body\|invalid_memory\|namespace_scope\|content_attestation\|hold_stalled. A row is counted at least once (at most twice when it is the newest row of a full page). Non-zero means peer rows were not applied: inspect the WARN lines by memory_id. #8788/#8789. |
 | `ai_memory_federation_push_dlq_depth` | gauge | — | Current count of pending federation_push_dlq rows (replayed_at IS NULL). Refreshed on every replay tick. Non-zero sustained depth indicates one or more peers are persistently unreachable; healthy meshes drain back to 0 within one replay interval after peer recovery. |
 | `ai_memory_federation_push_dlq_legacy_positional_total` | counter | — | Federation push-DLQ rows skipped because their durable routing key is a pre-#2442 POSITIONAL peer id (the --quorum-peers flag index) that resolves to no configured peer. Written by binaries older than #2442. These rows are NEVER auto-remapped — `peer-N` -> peers[N] is only correct if the peer list never changed, and guessing would deliver the write to the wrong host. Payloads are retained, not deleted. Non-zero after an upgrade means legacy rows remain; see docs/TROUBLESHOOTING.md §federation-push-DLQ for the operator-gated re-key. #2442. |
 | `ai_memory_federation_push_dlq_quarantined_by_cause_total` | counter | cause | Federation push-DLQ rows quarantined, labeled by the classified cause (quota\|unenrolled_peer\|unenrolled_author_strict\|namespace_probe_unresolvable\|id_drift\|permanent\|peer_removed\|other). `quota` is operator-actionable; `permanent` is a broken row needing a manual drain. #1544. |
@@ -200,7 +202,9 @@ periodic `ai-memory doctor --remote <url> --json` sweep (exit 2 = critical).
 
 - **Prefer read-only tools.** `ai-memory doctor` (local or `--remote`),
   `/api/v1/health`, `/api/v1/monitoring/status` and
-  `ai-memory verify-audit-trail` read; they do not change the store.
+  `ai-memory verify-audit-trail` read; they do not change a memory or the
+  schema. The one doctor write is the signed refusal row of a probe the
+  inference-egress posture refuses (#4121).
 - **Raise log verbosity narrowly and briefly.** `RUST_LOG=ai_memory=debug`
   (the postgres adapter logs under `store::postgres`, which an `ai_memory=…`
   filter does not match). Treat any debug or trace capture as sensitive: do
@@ -209,8 +213,7 @@ periodic `ai-memory doctor --remote <url> --json` sweep (exit 2 = critical).
 - **Never paste configuration or environment dumps.** Several knobs are
   secrets (API keys, store URLs with passwords, passphrases); see the
   classification column of the environment-variable table in `docs/reference/ARCHITECTURE_REFERENCE.md`.
-- **Do not enable test-only knobs** (`AI_MEMORY_TEST_*`,
-  `AI_MEMORY_AUTO_EXPORT_INJECT_PANIC`) on a production process.
+- **Do not enable test-only knobs** (`AI_MEMORY_TEST_*`) on a production process.
 - **Do not "fix" the store while diagnosing it.** Take an
   `ai-memory backup` first; `backup` and `export` keep working even when the
   daemon refuses to boot on a newer schema or an unknown config key.

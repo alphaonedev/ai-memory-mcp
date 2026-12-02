@@ -24,6 +24,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::Memory;
 use crate::models::field_names;
 use axum::{
@@ -72,6 +74,57 @@ pub struct EntityByAliasQuery {
     pub namespace: Option<String>,
 }
 
+/// #8497 - the typed 403 for a claimed entity owner that is not the verified
+/// caller (`code: AGENT_ID_MISMATCH`, the create-family shape).
+fn entity_owner_forbidden(message: &str) -> axum::response::Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "code": crate::errors::error_codes::AGENT_ID_MISMATCH,
+            "error": message,
+        })),
+    )
+        .into_response()
+}
+
+/// #8741 (#9153) — the entity row a registration created or alias-merged
+/// is delivered to the peers through the ONE funnel on both backends
+/// (`memories[]`, insert-if-newer), then the unchanged receipt is returned
+/// with the quorum fields, or the exact `202 quorum_met false`.
+async fn entity_register_delivered(
+    app: &AppState,
+    reg: &crate::models::EntityRegistration,
+    written: Option<&crate::models::Memory>,
+) -> axum::response::Response {
+    let mut receipt = json!({
+        "entity_id": reg.entity_id,
+        (field_names::CANONICAL_NAME): reg.canonical_name,
+        "namespace": reg.namespace,
+        "aliases": reg.aliases,
+        "created": reg.created,
+    });
+    let delivered = match written {
+        Some(mem) => {
+            super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::Store(mem),
+                &mut receipt,
+            )
+            .await
+        }
+        None => super::fed_fanout::readback_failed(app, &reg.entity_id),
+    };
+    let status = if reg.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    match delivered {
+        Ok(()) => (status, Json(receipt)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
 /// `POST /api/v1/entities` — REST mirror of the MCP
 /// `memory_entity_register` tool. Idempotent on
 /// `(canonical_name, namespace)`; merges aliases on re-registration.
@@ -95,32 +148,61 @@ pub async fn entity_register(
             .into_response();
     }
 
-    let agent_id = body
-        .agent_id
-        .as_deref()
-        .or_else(|| {
-            headers
-                .get(crate::HEADER_AGENT_ID)
-                .and_then(|v| v.to_str().ok())
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let Some(aid) = agent_id.as_deref()
-        && let Err(e) = validate::validate_agent_id(aid)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-        )
-            .into_response();
-    }
+    // #8497 - the entity owner is the VERIFIED caller: the `X-Agent-Id`
+    // header (or the anonymous fallback), never the body. A body `agent_id`
+    // that disagrees with it is a 403 `AGENT_ID_MISMATCH` plus an audit row;
+    // before #8497 the body won, so a caller could register an entity as
+    // anyone.
+    let resolved_owner =
+        match super::parity::resolve_caller_agent_id(body.agent_id.as_deref(), &headers, None) {
+            Ok(id) => id,
+            Err(msg) if msg.contains("agent_id_body_header_mismatch") => {
+                let claimed = body.agent_id.clone().unwrap_or_default();
+                // A mismatch means the header itself resolved (#9616: an
+                // unusable header is refused before any comparison).
+                let subject = crate::handlers::caller_identity::header_agent_id(&headers)
+                    .ok()
+                    .flatten()
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string();
+                crate::identity::entity_owner::audit_entity_owner_refusal(
+                    &crate::identity::entity_owner::EntityOwnerMismatch {
+                        field: "agent_id",
+                        subject,
+                        claimed,
+                    },
+                    &body.namespace,
+                    &body.canonical_name,
+                    crate::audit::synthesis_sources::HTTP_HEADER,
+                );
+                return entity_owner_forbidden(crate::errors::msg::AGENT_ID_BODY_MISMATCH);
+            }
+            Err(msg) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response();
+            }
+        };
+    let agent_id = Some(resolved_owner.clone());
 
     let extra_metadata = if body.metadata.is_object() {
         body.metadata.clone()
     } else {
         json!({})
     };
+    // #8497 - an inline `metadata.agent_id` that is not the verified owner is
+    // refused too (the owner stamp is forced to the subject on both backends).
+    if crate::identity::entity_owner::enforce_entity_owner(
+        &resolved_owner,
+        None,
+        &extra_metadata,
+        &body.namespace,
+        &body.canonical_name,
+        crate::audit::synthesis_sources::HTTP_HEADER,
+    )
+    .is_err()
+    {
+        return entity_owner_forbidden(crate::handlers::create::METADATA_AGENT_ID_MISMATCH);
+    }
 
     // v0.7.0 Wave-3 Continuation — postgres-backed daemons register
     // the entity as a regular memory (title = canonical_name,
@@ -145,9 +227,7 @@ pub async fn entity_register(
     // must consult the namespace policy before the underlying upsert.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let aid = agent_id
-            .clone()
-            .unwrap_or_else(|| "anonymous:entity-register".to_string());
+        let aid = resolved_owner.clone();
         // v0.9.0 G10.1 (#1827) — edge-parse the optional
         // `X-AI-Memory-Capability` header ONCE into the caller context;
         // inert unless `[capabilities].enabled`.
@@ -239,21 +319,10 @@ pub async fn entity_register(
             )
             .await
         {
-            Ok(reg) => (
-                if reg.created {
-                    StatusCode::CREATED
-                } else {
-                    StatusCode::OK
-                },
-                Json(json!({
-                    "entity_id": reg.entity_id,
-                    (field_names::CANONICAL_NAME): reg.canonical_name,
-                    "namespace": reg.namespace,
-                    "aliases": reg.aliases,
-                    "created": reg.created,
-                })),
-            )
-                .into_response(),
+            Ok(reg) => {
+                let written = app.store.get(&ctx, &reg.entity_id).await.ok();
+                entity_register_delivered(&app, &reg, written.as_ref()).await
+            }
             // #3014 — 403 ATTESTATION_FAILED under global-strict (parity with
             // the store path); otherwise the typed StoreError mapping.
             Err(e) => crate::handlers::errors::attestation_refused_response(&e.to_string())
@@ -271,27 +340,22 @@ pub async fn entity_register(
         agent_id.as_deref(),
     ) {
         Ok(reg) => {
-            let status = if reg.created {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            };
-            (
-                status,
-                Json(json!({
-                    "entity_id": reg.entity_id,
-                    (field_names::CANONICAL_NAME): reg.canonical_name,
-                    "namespace": reg.namespace,
-                    "aliases": reg.aliases,
-                    "created": reg.created,
-                })),
-            )
-                .into_response()
+            let written = db::get(&lock.0, &reg.entity_id).ok().flatten();
+            drop(lock);
+            entity_register_delivered(&app, &reg, written.as_ref()).await
         }
         Err(e) => {
             // Title-collision errors carry a stable, recognisable
             // substring; surface them as 409 Conflict so callers can
             // distinguish a genuine name clash from internal failure.
+            // #8557 — a non-owner merging aliases gets the ONE owner refusal.
+            if crate::identity::object_owner::is_owner_refusal(&e) {
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT,
+                    None,
+                    crate::handlers::parity::RefusedResource::Namespace(&body.namespace),
+                );
+            }
             let msg = e.to_string();
             // #3014 — 403 ATTESTATION_FAILED under global-strict (parity with
             // the store path).
@@ -313,7 +377,7 @@ pub async fn entity_register(
 /// "no match" from a server error.
 pub async fn entity_get_by_alias(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<EntityByAliasQuery>,
 ) -> impl IntoResponse {
     let alias = p.alias.trim();
@@ -370,12 +434,9 @@ pub async fn entity_get_by_alias(
             Ok(Some(rec)) => {
                 // Apply the post-fix visibility mask: hide the entity
                 // if the caller cannot see the underlying memory row.
-                let caller = {
-                    let header_agent_id = headers
-                        .get(crate::HEADER_AGENT_ID)
-                        .and_then(|v| v.to_str().ok());
-                    crate::identity::resolve_http_agent_id(None, header_agent_id)
-                        .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+                let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+                    Ok(caller) => caller,
+                    Err(refusal) => return refusal,
                 };
                 let caller_is_admin =
                     crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
@@ -415,7 +476,10 @@ pub async fn entity_get_by_alias(
         // 2. Fallback walk: legacy SAL `list` so the title-eq-alias
         //    branch and `metadata.aliases` array case-insensitive
         //    match stay functional.
-        let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
+        let ctx = match crate::handlers::parity::http_caller_ctx(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
         let filter = crate::store::Filter {
             namespace: namespace.map(str::to_string),
             limit: 1000,
@@ -476,12 +540,9 @@ pub async fn entity_get_by_alias(
     // caller for the visibility post-filter on entity aliases. Pre-fix
     // any caller could resolve a private entity by alias in the sqlite
     // branch. Admin bypasses the filter.
-    let caller = {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     let caller_is_admin =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
@@ -549,12 +610,41 @@ pub struct KgTimelineQuery {
     pub limit: Option<usize>,
 }
 
+/// #8994 — the `kg_timeline` source lookup shared by both backends: an
+/// unreadable SUBSTRATE row folds into "absent" (`None`, pre-existing); any
+/// other row yields its owner, link target and the caller's visibility of
+/// it, so the owner gate can answer an unreadable refused row exactly like
+/// an absent one.
+fn kg_timeline_source(
+    mem: &Memory,
+    caller: &str,
+) -> Option<(String, String, super::RowVisibility)> {
+    let visibility = super::RowVisibility::of(mem, caller);
+    if crate::visibility::is_substrate_namespace(&mem.namespace)
+        && visibility == super::RowVisibility::NotVisible
+    {
+        return None;
+    }
+    let field = |key: &str| {
+        mem.metadata
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    Some((
+        field("agent_id"),
+        field(field_names::TARGET_AGENT_ID),
+        visibility,
+    ))
+}
+
 /// `GET /api/v1/kg/timeline?source_id=<>&since=<>&until=<>&limit=<>` —
 /// REST mirror of the MCP `memory_kg_timeline` tool. Returns outbound
 /// link assertions from `source_id` ordered by `valid_from ASC`.
 pub async fn kg_timeline(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<KgTimelineQuery>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::validate_id(&p.source_id) {
@@ -626,22 +716,7 @@ pub async fn kg_timeline(
     // SQLite scratch connection (which made every postgres-backed
     // kg_timeline call return 404 regardless of the actual memory's
     // existence in the live store).
-    let extract_owner_target = |mem: &Memory| -> (String, String) {
-        let owner = mem
-            .metadata
-            .get("agent_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let target = mem
-            .metadata
-            .get(field_names::TARGET_AGENT_ID)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        (owner, target)
-    };
-    let source_owner: Option<(String, String)> = {
+    let source_owner: Option<(String, String, super::RowVisibility)> = {
         #[cfg(feature = "sal")]
         if matches!(app.storage_backend, StorageBackend::Postgres) {
             // #3498/#944: inspect the anchor before the handler's owner gate;
@@ -649,13 +724,7 @@ pub async fn kg_timeline(
             // This context is confined to this lookup, never to the traversal.
             let ctx = crate::store::CallerContext::for_admin(&caller);
             match app.store.get(&ctx, &p.source_id).await {
-                Ok(mem) => (!crate::visibility::is_substrate_namespace(&mem.namespace)
-                    || crate::visibility::is_readable_on_query(
-                        &mem,
-                        (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
-                        Some(&mem.namespace),
-                    ))
-                .then(|| extract_owner_target(&mem)),
+                Ok(mem) => kg_timeline_source(&mem, &caller),
                 Err(e) => {
                     let msg = format!("{e:?}");
                     if msg.contains("NotFound") || msg.contains("not found") {
@@ -673,13 +742,7 @@ pub async fn kg_timeline(
         } else {
             let lock = app.db.lock().await;
             match db::get(&lock.0, &p.source_id) {
-                Ok(Some(mem)) => (!crate::visibility::is_substrate_namespace(&mem.namespace)
-                    || crate::visibility::is_readable_on_query(
-                        &mem,
-                        (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
-                        Some(&mem.namespace),
-                    ))
-                .then(|| extract_owner_target(&mem)),
+                Ok(Some(mem)) => kg_timeline_source(&mem, &caller),
                 Ok(None) => None,
                 Err(e) => {
                     tracing::error!("kg_timeline: source lookup failed: {e}");
@@ -695,13 +758,7 @@ pub async fn kg_timeline(
         {
             let lock = app.db.lock().await;
             match db::get(&lock.0, &p.source_id) {
-                Ok(Some(mem)) => (!crate::visibility::is_substrate_namespace(&mem.namespace)
-                    || crate::visibility::is_readable_on_query(
-                        &mem,
-                        (caller != sentinels::DAEMON_PRINCIPAL).then_some(caller.as_str()),
-                        Some(&mem.namespace),
-                    ))
-                .then(|| extract_owner_target(&mem)),
+                Ok(Some(mem)) => kg_timeline_source(&mem, &caller),
                 Ok(None) => None,
                 Err(e) => {
                     tracing::error!("kg_timeline: source lookup failed: {e}");
@@ -714,8 +771,8 @@ pub async fn kg_timeline(
             }
         }
     };
-    let Some((owner, target)) = source_owner else {
-        return (
+    let not_found = || {
+        (
             StatusCode::NOT_FOUND,
             Json(json!({
                 "found": false,
@@ -723,14 +780,31 @@ pub async fn kg_timeline(
                 "error": crate::errors::msg::SOURCE_MEMORY_NOT_FOUND,
             })),
         )
-            .into_response();
+            .into_response()
+    };
+    let Some((owner, target, visibility)) = source_owner else {
+        return not_found();
     };
     let is_unowned_legacy = owner.is_empty();
+    // PR 9390 M1 — an unowned (unstamped) source the caller cannot read
+    // answers like an absent one; pre-fix the unowned carve-out skipped the
+    // visibility verdict and served the hidden row's timeline.
+    if is_unowned_legacy
+        && visibility == super::RowVisibility::NotVisible
+        && caller != sentinels::DAEMON_PRINCIPAL
+    {
+        return not_found();
+    }
     if !is_unowned_legacy
         && owner != caller
         && target != caller
         && caller != sentinels::DAEMON_PRINCIPAL
     {
+        // #8994 — a refused caller who cannot even read the source gets the
+        // absent-source answer, never the 403 that would confirm the row.
+        if visibility == super::RowVisibility::NotVisible {
+            return not_found();
+        }
         tracing::warn!(
             target: super::AUTHZ_TRACE_TARGET,
             "GET /api/v1/kg/timeline 403: caller {caller} != owner {owner} (source_id={})",
@@ -870,7 +944,7 @@ pub struct KgInvalidateBody {
 /// existed; 404 with `{found: false}` when no link matches the triple.
 pub async fn kg_invalidate(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<KgInvalidateBody>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::RequestValidator::validate_link_triple(
@@ -987,8 +1061,18 @@ pub async fn kg_invalidate(
             }
         } else {
             let lock = app.db.lock().await;
+            // #8994 — a source the caller cannot read AND may not mutate
+            // folds into the SAME not-found answer as an absent one; pre-fix
+            // it reached the 403 owner gate below, an existence oracle. A
+            // source the owner gate admits (an inbox target outside a team
+            // subtree) keeps the answer it had before the fix.
             match db::get(&lock.0, &body.source_id) {
-                Ok(Some(mem)) => Some(extract_owner_target(&mem)),
+                Ok(Some(mem)) => {
+                    let verdict = extract_owner_target(&mem);
+                    (verdict.2
+                        || super::RowVisibility::of(&mem, &caller) == super::RowVisibility::Visible)
+                        .then_some(verdict)
+                }
                 Ok(None) => None,
                 Err(e) => {
                     tracing::error!("kg_invalidate: source lookup failed: {e}");
@@ -1003,8 +1087,18 @@ pub async fn kg_invalidate(
         #[cfg(not(feature = "sal"))]
         {
             let lock = app.db.lock().await;
+            // #8994 — a source the caller cannot read AND may not mutate
+            // folds into the SAME not-found answer as an absent one; pre-fix
+            // it reached the 403 owner gate below, an existence oracle. A
+            // source the owner gate admits (an inbox target outside a team
+            // subtree) keeps the answer it had before the fix.
             match db::get(&lock.0, &body.source_id) {
-                Ok(Some(mem)) => Some(extract_owner_target(&mem)),
+                Ok(Some(mem)) => {
+                    let verdict = extract_owner_target(&mem);
+                    (verdict.2
+                        || super::RowVisibility::of(&mem, &caller) == super::RowVisibility::Visible)
+                        .then_some(verdict)
+                }
                 Ok(None) => None,
                 Err(e) => {
                     tracing::error!("kg_invalidate: source lookup failed: {e}");
@@ -1162,7 +1256,7 @@ pub struct FindPathsBody {
 /// inclusive.
 pub async fn kg_find_paths(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<FindPathsBody>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::validate_id(&body.source_id) {
@@ -1198,18 +1292,9 @@ pub async fn kg_find_paths(
     // visibility filter (path-traversal flavour) sees the right
     // principal. Header-only authentication on this POST surface;
     // anonymous callers get a per-request `anonymous:req-…` id.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     #[cfg(feature = "sal")]
@@ -1427,7 +1512,7 @@ fn kg_row_to_node(r: &crate::store::KgQueryRow) -> crate::models::KgQueryNode {
 /// internal error).
 pub async fn kg_query(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<KgQueryBody>,
 ) -> impl IntoResponse {
     // #2133 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -1452,18 +1537,9 @@ pub async fn kg_query(
     // agents by walking from a public source row. Anonymous callers
     // get a per-request `anonymous:req-…` id and see only
     // non-private targets.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // Astra cross-file review (2026-09-09): normalise ONCE at ingress exactly

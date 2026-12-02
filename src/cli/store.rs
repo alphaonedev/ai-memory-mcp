@@ -1265,11 +1265,31 @@ mod tests {
         }
     }
 
+    /// #9730 — point `AI_MEMORY_KEY_DIR` at `dir` for one test, robustly.
+    ///
+    /// The process-wide key-dir sandbox binds `AI_MEMORY_KEY_DIR` to itself on
+    /// its FIRST `install()`, overwriting whatever a test set earlier. Under
+    /// `cargo test` a sibling had already triggered that; under nextest (one
+    /// process per test) the first `default_key_dir()` call inside `run` did,
+    /// redirecting the signing load to the sandbox where the test's key is
+    /// absent. Install the sandbox FIRST (idempotent), then set the override,
+    /// so the test's own value is the one that stays in force. The caller
+    /// holds [`locked_env`]. Every sign test goes through this helper; the
+    /// structural guard for that invariant is tracked under issues #9730 and
+    /// #9786 and is not in the tree at this commit.
+    fn bind_key_dir(dir: &std::path::Path) -> EnvVarGuard {
+        let _ = crate::identity::test_key_dir::install();
+        EnvVarGuard::set("AI_MEMORY_KEY_DIR", dir.as_os_str())
+    }
+
     #[test]
     fn test_store_sign_with_bound_key_stamps_agent_attested() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear): clearing would open a strict
         // required-default window that leaks into concurrent unsigned
         // store tests in this parallel lib-test binary.
@@ -1314,8 +1334,11 @@ mod tests {
     #[test]
     fn store_sign_without_bound_key_refuses_3409() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1361,8 +1384,11 @@ mod tests {
     #[test]
     fn store_sign_with_allow_claimed_stores_claimed_and_warns_3409() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1393,8 +1419,11 @@ mod tests {
     #[test]
     fn store_sign_with_bound_key_is_agent_attested_3409() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1438,9 +1467,12 @@ mod tests {
     #[test]
     fn test_store_sign_without_local_keypair_errors() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         // Empty key dir — no `<agent_id>.priv` to load.
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear); see the sibling test above.
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
@@ -1481,6 +1513,9 @@ mod tests {
     #[test]
     fn env_var_guard_restores_previous_value_on_drop() {
         let _lock = locked_env();
+        // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
+        // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
+        crate::cli::test_utils::ensure_no_config_env();
         let prior = tempfile::tempdir().unwrap();
         unsafe { std::env::set_var("AI_MEMORY_KEY_DIR", prior.path().as_os_str()) };
         {
@@ -1820,8 +1855,7 @@ mod tests {
         assert!(env.stdout_str().starts_with("stored: "));
         assert!(
             !env.stderr_str().contains("auto_atomise:"),
-            "an opted-out namespace must not gain a new stderr line: {}",
-            env.stderr_str()
+            "an opted-out namespace must not gain a new stderr line"
         );
     }
 

@@ -360,12 +360,59 @@ pub fn reflect_with_hooks(
 ///
 /// Same variants as [`reflect_with_hooks`]; a source the caller cannot see
 /// surfaces as [`ReflectError::SourceNotFound`].
+/// #9953 F2 (CBC-02) — whether `reflect_with_hooks_inner` enforces
+/// `gate_unsigned_surface_attestation` when no stdio session signer covers the
+/// reflection's agent. Every public entry point uses [`Self::Enforce`]; only
+/// the internal substrate curator pass (`SqliteStore::reflect` under
+/// `CallerContext::bypass_visibility`) uses [`Self::BypassInternal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReflectAttestationPolicy {
+    Enforce,
+    #[cfg(feature = "sal")]
+    BypassInternal,
+}
+
+/// #9953 F2 — internal substrate reflect entry point for `bypass_visibility`
+/// curator passes (`SqliteStore::reflect`), mirroring `PostgresStore::reflect`'s
+/// `if !ctx.bypass_visibility` attestation gate.
+#[cfg(feature = "sal")]
+pub(crate) fn reflect_with_hooks_internal(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_hooks_inner(
+        conn,
+        input,
+        hooks,
+        None,
+        ReflectAttestationPolicy::BypassInternal,
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn reflect_with_hooks_for_caller(
     conn: &Connection,
     input: &ReflectInput,
     hooks: &ReflectHooks<'_>,
     caller: Option<&str>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_hooks_inner(
+        conn,
+        input,
+        hooks,
+        caller,
+        ReflectAttestationPolicy::Enforce,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn reflect_with_hooks_inner(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    caller: Option<&str>,
+    attestation_policy: ReflectAttestationPolicy,
 ) -> std::result::Result<ReflectOutcome, ReflectError> {
     use crate::validate;
     // ─── 1. Validate inputs ──────────────────────────────────────────
@@ -558,7 +605,14 @@ pub fn reflect_with_hooks_for_caller(
     // Build the system-generated reflection_metadata block. The caller-
     // supplied object wins on key collisions — if `reflection_metadata`
     // is already set, we leave it alone.
-    let now = Utc::now().to_rfc3339();
+    // #9926 — a reflection the stdio session signer will seal needs the
+    // canonical storage-stable `created_at` the signature covers.
+    let session_sealed = crate::identity::session_signer::covers(&input.agent_id);
+    let now = if session_sealed {
+        crate::identity::attest::now_attestable_rfc3339()
+    } else {
+        Utc::now().to_rfc3339()
+    };
     let mut metadata = match input.metadata.clone() {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -589,17 +643,15 @@ pub fn reflect_with_hooks_for_caller(
     // land `attest_level` on the durable row — closing the census hole a
     // gated (pending-approval) reflection would otherwise re-open now that the
     // stamp is kept OUT of the pending payload (#1176 caller-intent purity).
-    // A reflection is never cryptographically signed, so `claimed` is its
-    // only legitimate level; insert-if-absent (never overwrite) preserves an
-    // upstream `claimed` (the SAL reflect gate already stamped it on its
-    // clone) and structurally cannot downgrade an `agent_attested` value.
+    // A reflection presents no caller signature, so `claimed` is its level
+    // unless the stdio session signer seals it below (#9926), which
+    // OVERWRITES the stamp with `agent_attested` after verifying its own
+    // signature; insert-if-absent (never overwrite) preserves an upstream
+    // `claimed` (the SAL reflect gate already stamped it on its clone) and
+    // structurally cannot downgrade an `agent_attested` value.
     crate::identity::attest::stamp_claimed_if_absent(&mut metadata_value);
-    // Re-validate the merged metadata so an oversized splice surfaces
-    // here (vs. a confusing DB constraint error later).
-    validate::validate_metadata(&metadata_value)
-        .map_err(|e| ReflectError::Validation(e.to_string()))?;
 
-    let new_mem = Memory {
+    let mut new_mem = Memory {
         cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
         valid_from: None,
         valid_until: None,
@@ -636,14 +688,51 @@ pub fn reflect_with_hooks_for_caller(
         lifecycle_state: crate::models::LifecycleState::Open,
     };
 
-    // Atomic boundary: insert the reflection row + N `reflects_on`
-    // links inside a single BEGIN IMMEDIATE ... COMMIT block. If any
-    // link insert fails, ROLLBACK undoes the reflection row too.
+    // Atomic boundary: seal (admitting to `attested_write_ledger`), enforce
+    // unsigned attestation policy when no signer covers the agent (#9953 F2),
+    // re-validate the merged metadata, and insert the reflection row + N
+    // `reflects_on` links inside a single BEGIN IMMEDIATE ... COMMIT block.
+    // If any post-seal validation, title conflict, link insert, or commit
+    // fails, ROLLBACK undoes the replay-ledger admission and the reflection
+    // row together (#10408).
     // Matches the `consolidate` pattern earlier in this file.
     let write_txn = super::connection::WriteTxn::begin(conn)
         .map_err(|e| ReflectError::Database(e.to_string()))?;
 
     let txn_result = (|| -> std::result::Result<String, ReflectError> {
+        // #9926 / #9953 F2 / #10408 — the stdio session signer seals a
+        // reflection of its own agent INSIDE this write transaction (sign,
+        // verify against the bound key, stamp `agent_attested`, admit to the
+        // replay ledger, persist the signature), so any post-seal validation,
+        // conflict, link, or commit failure rolls back the ledger admission
+        // atomically. A refusal refuses the reflection; there is no fallback
+        // to `claimed`. When no signer covers the agent (including an approved
+        // `pending_actions` replay on CLI/HTTP), enforce
+        // `gate_unsigned_surface_attestation` unless the caller is an exempt
+        // internal substrate pass (`BypassInternal`), so an unsigned
+        // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
+        {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            match seal_sync(conn, &mut new_mem, &input.agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => match attestation_policy {
+                    ReflectAttestationPolicy::Enforce => {
+                        crate::identity::attest::gate_unsigned_surface_attestation(
+                            &mut new_mem.metadata,
+                        )
+                        .map_err(|e| ReflectError::Validation(e.to_string()))?;
+                    }
+                    #[cfg(feature = "sal")]
+                    ReflectAttestationPolicy::BypassInternal => {}
+                },
+                SealOutcome::Refused(reason) => return Err(ReflectError::Validation(reason)),
+            }
+        }
+        // Re-validate the merged metadata so an oversized splice surfaces
+        // here (vs. a confusing DB constraint error later) and rolls back any
+        // replay-ledger admission from `seal_sync` above.
+        validate::validate_metadata(&new_mem.metadata)
+            .map_err(|e| ReflectError::Validation(e.to_string()))?;
         // v0.7.0 fix campaign R1-M3 (#690) — substrate-side reflections
         // must NOT silently merge into an existing (title, namespace).
         // If a row with the same title is already present in the
@@ -1299,3 +1388,7 @@ mod l2_2_audit_tests {
         assert_eq!(no_peer, no_peer2);
     }
 }
+
+#[cfg(test)]
+#[path = "reflect_seal_txn_10408_tests.rs"]
+mod seal_txn_10408_tests;

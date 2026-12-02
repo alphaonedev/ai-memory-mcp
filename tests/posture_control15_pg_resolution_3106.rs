@@ -33,10 +33,11 @@
 //!    failing below that), and the byte-identical sqlcipher predicate
 //!    otherwise. Asserted INDEPENDENTLY of every other control, so a future
 //!    control addition can never again masquerade as a #15 failure.
-//! 2. The certified pg config is SATISFIABLE end-to-end: with the certified
-//!    env complete, `doctor --posture` exits 0 with all
-//!    `ENTERPRISE_FEDERATION_CHECK_COUNT` controls green. A control added
-//!    without extending the certified env turns THIS red, in the adding PR.
+//! 2. The certified pg config satisfies every control a `doctor` process can
+//!    judge: every one of the `ENTERPRISE_FEDERATION_CHECK_COUNT` rows passes,
+//!    check #23 included (it judges the shared peer-list source the daemon is
+//!    bound to, #10059), and the exit is 0. A control added without extending
+//!    the certified env turns THIS red, in the adding PR.
 //!
 //! Driven through the real binary (`CARGO_BIN_EXE_ai-memory`) so the
 //! assertions are over the same rendered `--json` payload the cert gate
@@ -103,6 +104,10 @@ fn run_bin(key_dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         }
     }
     cmd.env("AI_MEMORY_NO_CONFIG", "1");
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env(ai_memory::identity::keypair::KEY_DIR_ENV, key_dir);
     for (k, v) in envs {
         cmd.env(k, v);
@@ -266,8 +271,11 @@ fn sqlite_control_15_is_still_the_sqlcipher_predicate() {
     );
 }
 
-/// LEG 4 (the #3106 regression guard) — the certified pg config is
-/// SATISFIABLE: every control green, `doctor --posture` exit 0.
+/// LEG 4 (the #3106 regression guard) — the certified pg config satisfies
+/// every control a `doctor` process can judge, check #23 (outbound scope)
+/// included: it judges the shared peer-list source
+/// (`AI_MEMORY_FED_QUORUM_PEERS`) the daemon is bound to under the posture
+/// (#10059), so every row passes and the exit is 0.
 ///
 /// The in-tree twin of `scripts/check-bootstrap-cert-gate.sh` LEG A, and the
 /// assertion that actually broke. A control added to `evaluate()` without
@@ -351,6 +359,18 @@ fn certified_pg_config_reaches_all_pass() {
                 ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
                 r#"{"peer-1":{"allowed_namespaces":["public/*"]}}"#,
             ),
+            // #9996 check #23 — a narrowed outbound scope for the one peer.
+            (
+                ai_memory::federation::outbound_scope::OUTBOUND_SCOPE_ENV,
+                r#"{"https://peer-1.example.org:9077":{"allowed_namespaces":["public/*"]}}"#,
+            ),
+            // #10059 check #23 — the shared peer-list source the daemon binds
+            // to under the posture (the exact `serve --quorum-peers` /
+            // `sync-daemon --peers` value).
+            (
+                ai_memory::federation::shared_source::PEERS_ENV,
+                "https://peer-1.example.org:9077",
+            ),
             (ai_memory::store_url::STORE_URL_ENV, PG_DSN_VERIFY_FULL),
             (PG_AT_REST_ENV, "1"),
             (ai_memory::config::ENV_APPEND_ONLY, "1"),
@@ -359,16 +379,30 @@ fn certified_pg_config_reaches_all_pass() {
                 ai_memory::approvals::signed::APPROVER_PUBKEYS_ENV,
                 &approver_pubkey,
             ),
+            // #10021 check #22 — backup manifest signing requires an operator
+            // public key on PostgreSQL under `--features sal,sal-postgres`.
+            ("AI_MEMORY_OPERATOR_PUBKEY", &approver_pubkey),
             (REQUIRE_POSTURE_ENV, "1"),
         ],
     );
 
     let rows = control_rows(&out);
-    let failing: Vec<&(String, bool)> = rows.iter().filter(|(_, pass)| !*pass).collect();
+    // #10059: check #23 judges the shared source the daemon is bound to, so
+    // the certified env satisfies EVERY control — a control added without
+    // extending the certified env shows up here.
+    let failing: Vec<&String> = rows
+        .iter()
+        .filter(|(_, pass)| !*pass)
+        .map(|(name, _)| name)
+        .collect();
     assert!(
         failing.is_empty(),
-        "the certified pg config must satisfy EVERY control — a control added \
-         without extending the certified env shows up here. failing={failing:?}"
+        "the certified pg config must satisfy every control; failing={failing:?}"
+    );
+    let actual = check_actual(&out, OUTBOUND_SCOPE_CONTROL);
+    assert!(
+        actual.contains(OUTBOUND_SCOPE_DIGEST) && actual.contains(OUTBOUND_SCOPE_PROVES),
+        "check #23 passes with the source digest and what it proves: {actual}"
     );
     assert_eq!(
         rows.len(),
@@ -383,7 +417,37 @@ fn certified_pg_config_reaches_all_pass() {
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the certified pg config must exit 0 (#3061 armable); stderr={}",
+        "an all-pass posture must exit 0; stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Control label of check #23 (#9996).
+#[cfg(feature = "sal-postgres")]
+const OUTBOUND_SCOPE_CONTROL: &str = "federation outbound scope";
+
+/// The digest prefix a passing fresh-process check #23 names (#10059 C-6).
+#[cfg(feature = "sal-postgres")]
+const OUTBOUND_SCOPE_DIGEST: &str = "; digest sha256:";
+
+/// What a passing fresh-process check #23 says it proves (#10059 C-6).
+#[cfg(feature = "sal-postgres")]
+const OUTBOUND_SCOPE_PROVES: &str = "proves the boot configuration the daemon is bound to";
+
+/// The `actual` text of the one row named exactly `control`.
+#[cfg(feature = "sal-postgres")]
+fn check_actual(out: &Output, control: &str) -> String {
+    let payload: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("`doctor --posture --json` stdout is JSON");
+    let matches: Vec<&serde_json::Value> = payload["checks"]
+        .as_array()
+        .expect("`checks` must be an array")
+        .iter()
+        .filter(|c| c["control"].as_str() == Some(control))
+        .collect();
+    assert_eq!(matches.len(), 1, "exactly one {control:?} row");
+    matches[0]["actual"]
+        .as_str()
+        .expect("`actual` is a string")
+        .to_string()
 }

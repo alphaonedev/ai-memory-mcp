@@ -82,6 +82,12 @@ pub mod pg_isolate;
 #[cfg(feature = "sal-postgres")]
 pub mod pg_barrier;
 
+// #8734 — the ONE declaration of `child_stdin_report.rs` for every crate that has
+// `mod common;`. A test file there writes `use common::child_stdin_report;`; a
+// crate without `mod common;` loads it through `#[path]` (std-only leaf, same
+// idiom as `mcp_wait`); `mcp_stdio_child` reaches it as `super::child_stdin_report`.
+pub mod child_stdin_report;
+
 // #3777 — the ONE lane-database predicate every guarded postgres cell calls.
 pub mod lane_db;
 
@@ -137,6 +143,7 @@ pub const PG_TEST_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::fro
 #[allow(dead_code)]
 pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
     use reqwest::header::{HeaderMap, HeaderValue};
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -160,6 +167,91 @@ pub fn pg_test_client(agent_id: &str) -> reqwest::Client {
 /// lock for its lifetime so a panicking assertion still restores prior
 /// env state on unwind.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// #10421 — ensure the per-binary private `0o700` off-HOME witness sandbox is
+/// initialized and return the effective witness directory (honouring any
+/// explicit non-empty `AI_MEMORY_WITNESS_KEY_DIR` already set by the test).
+/// Performs zero `std::env::set_var` writes so it is race-free under parallel
+/// test threads and multi-threaded Tokio runtimes.
+#[allow(dead_code)]
+#[must_use]
+pub fn ensure_witness_key_dir_isolated() -> PathBuf {
+    ai_memory::identity::test_key_dir::install_witness_sandbox()
+}
+
+fn cmd_explicit_env_value(cmd: &std::process::Command, key: &str) -> Option<PathBuf> {
+    cmd.get_envs().find_map(|(k, v)| {
+        (k == key)
+            .then_some(v)
+            .flatten()
+            .filter(|val| !val.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn cmd_has_explicit_env(cmd: &std::process::Command, key: &str) -> bool {
+    cmd_explicit_env_value(cmd, key).is_some()
+}
+
+/// #4166: the environment every test that boots the real `ai-memory serve`
+/// must give the child, so the boot never waits on an embedder.
+///
+/// With a cleared environment and an empty `HOME` the semantic tier tries a
+/// model download (180 s timeout) before `/health` answers. On a loaded runner
+/// that outlasts any fixed boot deadline and the test fails although nothing
+/// is wrong (PR #8602 linux-fed, PR #8705 macos-fed). Offline the daemon
+/// serves keyword recall, which is the boot path these tests assert on.
+/// `tests/serve_spawn_boot_wait_4166.rs` scans the tree and fails for a serve
+/// spawn that neither calls this helper nor sets `AI_MEMORY_EMBED_OFFLINE`.
+///
+/// #10421: also binds `AI_MEMORY_WITNESS_KEY_DIR`, the sibling governance role
+/// key dir env vars (`RECORDER`, `JUDGE`, `STOPPER`), and
+/// `TEST_WITNESS_GUARD_ENV=1` on the child command (preserving any explicit
+/// non-empty pre-configured `cmd` or parent env override, after checking it is
+/// not the live host default custody dir) so a spawned `ai-memory` child never
+/// reads or writes the host's live custody dirs.
+#[allow(dead_code)] // Not every test binary that includes `common` boots serve.
+pub fn serve_test_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use ai_memory::governance::audit::{
+        JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+    };
+    use ai_memory::identity::test_key_dir::{
+        TEST_WITNESS_GUARD_ENV, assert_role_dir_not_host_default, role_sandbox_dir_for_child,
+    };
+    let witness_dir = ensure_witness_key_dir_isolated();
+    cmd.env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .env("HF_HUB_OFFLINE", "1");
+    if !cmd_has_explicit_env(cmd, TEST_WITNESS_GUARD_ENV) {
+        cmd.env(TEST_WITNESS_GUARD_ENV, "1");
+    }
+    if let Some(pre) = cmd_explicit_env_value(cmd, WITNESS_KEY_DIR_ENV) {
+        assert_role_dir_not_host_default(&pre, "witness-keys");
+    } else {
+        cmd.env(WITNESS_KEY_DIR_ENV, witness_dir);
+    }
+    for (env_name, subdir) in [
+        (RECORDER_KEY_DIR_ENV, "recorder-keys"),
+        (JUDGE_KEY_DIR_ENV, "judge-keys"),
+        (STOPPER_KEY_DIR_ENV, "stopper-keys"),
+    ] {
+        if let Some(pre) = cmd_explicit_env_value(cmd, env_name) {
+            assert_role_dir_not_host_default(&pre, subdir);
+            continue;
+        }
+        let dir = std::env::var_os(env_name)
+            .filter(|v| !v.is_empty())
+            .map_or_else(
+                || role_sandbox_dir_for_child(subdir),
+                |explicit| {
+                    let p = PathBuf::from(explicit);
+                    assert_role_dir_not_host_default(&p, subdir);
+                    p
+                },
+            );
+        cmd.env(env_name, dir);
+    }
+    cmd
+}
 
 /// FX-C6 — Pin `AI_MEMORY_NO_CONFIG=1` for the lifetime of the test
 /// process before any in-process integration test transitively calls
@@ -201,6 +293,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 pub fn ensure_no_config_env() {
     static INIT: std::sync::Once = std::sync::Once::new();
     let _ = ai_memory::identity::test_key_dir::install();
+    let _ = ensure_witness_key_dir_isolated();
     INIT.call_once(|| {
         // SAFETY: `std::env::set_var` is `unsafe` on the 2024 edition
         // because env mutation is process-global. We gate it through
@@ -411,6 +504,7 @@ pub fn sign_rule(mut rule: Rule, signing: &SigningKey) -> Rule {
 /// files with bit-identical bodies before this consolidation.
 #[must_use]
 pub fn postgres_url() -> Option<String> {
+    let _ = ensure_witness_key_dir_isolated();
     // #6383: with `AI_MEMORY_TEST_PG_ISOLATE=1` this binary's own cloned
     // database; flag off it is exactly the raw env value.
     #[cfg(feature = "sal-postgres")]
@@ -428,6 +522,7 @@ pub fn postgres_url() -> Option<String> {
 /// tests. Mirrored here for symmetry with `postgres_url`.
 #[must_use]
 pub fn age_url() -> Option<String> {
+    let _ = ensure_witness_key_dir_isolated();
     // #6383: mint first so the AGE URL is rewritten to the same clone.
     #[cfg(feature = "sal-postgres")]
     let _ = pg_isolate::isolated_url();
@@ -446,6 +541,7 @@ pub fn free_port() -> u16 {
     // #1751 — daemon-spawning suites grab a port first; pin the
     // permissive attestation opt-out here so the spawned child (which
     // inherits this process env) accepts the suite's unsigned stores.
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral 127.0.0.1:0");
     listener.local_addr().expect("local_addr").port()
@@ -461,6 +557,7 @@ pub fn free_port() -> u16 {
 /// `db::open`'s migration ladder.
 #[must_use]
 pub fn fresh_conn() -> Connection {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     ai_memory::db::open(std::path::Path::new(":memory:")).expect("open in-memory db")
 }
@@ -496,6 +593,7 @@ pub fn describe_counts(profile: &ai_memory::profile::Profile) -> (usize, usize) 
 /// handlers that take `&Path`.
 #[must_use]
 pub fn fresh_db_tempfile_path() -> (NamedTempFile, PathBuf) {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let f = NamedTempFile::new().expect("tempfile");
     let p = f.path().to_path_buf();
@@ -509,6 +607,7 @@ pub fn fresh_db_tempfile_path() -> (NamedTempFile, PathBuf) {
 /// connection and the tempfile guard.
 #[must_use]
 pub fn fresh_db_tempfile_conn() -> (NamedTempFile, Connection) {
+    let _ = ensure_witness_key_dir_isolated();
     permissive_attestation_for_tests();
     let tmp = NamedTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(tmp.path()).expect("db::open");

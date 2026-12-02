@@ -81,7 +81,9 @@ pub enum ConfigAction {
     /// failure refuses `exec` (EX_CONFIG) instead of
     /// `AppConfig::load_from` fail-opening to a keyless daemon.
     ///
-    /// Exit 0 = valid TOML with no unknown keys; 2 = file missing; 3 =
+    /// Exit 0 = valid TOML with no unknown keys, or no `--file` and no
+    /// file at the default path (the daemon starts on compiled defaults,
+    /// #9620); 2 = the `--file` path is missing; 3 =
     /// not valid TOML; 4 = unreadable; 5 = valid TOML carrying keys the
     /// daemon refuses to boot on (#3715 — run this BEFORE upgrading; it
     /// never refuses, it reports). The toml crate's `Display` is deliberately
@@ -403,13 +405,49 @@ fn check_toml(file: Option<&Path>, out: &mut CliOutput) -> Result<i32> {
         resolved = p;
         &resolved
     };
-    if !path.exists() {
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: no config file at {} — nothing to check.",
-            path.display()
-        );
-        return Ok(2);
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symlink reports NotFound on `metadata` while
+            // `symlink_metadata` succeeds; surface that as exit 4 rather than
+            // pretending no config file exists.
+            if std::fs::symlink_metadata(path).is_ok() {
+                let _ = writeln!(
+                    out.stderr,
+                    "ERROR: could not stat {} (dangling symbolic link): {}",
+                    path.display(),
+                    e
+                );
+                return Ok(4);
+            }
+            // #9620: a missing file at the resolved default path is the state
+            // the daemon boots from (compiled defaults), so there is nothing
+            // wrong to report: exit 0, as before read-only verbs stopped
+            // seeding the file. A missing explicit `--file` stays exit 2.
+            if file.is_none() {
+                let _ = writeln!(
+                    out.stderr,
+                    "OK: no config file at {}; the daemon starts on compiled defaults (nothing to check)",
+                    path.display()
+                );
+                return Ok(0);
+            }
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: no config file at {} — nothing to check.",
+                path.display()
+            );
+            return Ok(2);
+        }
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not stat {}: {}",
+                path.display(),
+                e
+            );
+            return Ok(4);
+        }
     }
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
@@ -485,13 +523,34 @@ fn migrate(dry_run: bool, also_clean_claude_json: bool, out: &mut CliOutput) -> 
         return Ok(2);
     };
 
-    if !path.exists() {
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: no config file at {} — nothing to migrate.",
-            path.display()
-        );
-        return Ok(2);
+    match std::fs::metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&path).is_ok() {
+                let _ = writeln!(
+                    out.stderr,
+                    "ERROR: could not stat {} (dangling symbolic link): {}",
+                    path.display(),
+                    e
+                );
+                return Ok(4);
+            }
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: no config file at {} — nothing to migrate.",
+                path.display()
+            );
+            return Ok(2);
+        }
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not stat {}: {}",
+                path.display(),
+                e
+            );
+            return Ok(4);
+        }
     }
 
     let contents = match std::fs::read_to_string(&path) {
@@ -633,18 +692,27 @@ fn migrate(dry_run: bool, also_clean_claude_json: bool, out: &mut CliOutput) -> 
         }
     }
 
-    // Write backup.
+    // Write backup. v1.0.0 #8950 — a new owner-only file that never follows
+    // or replaces a symlink planted at the timestamped name.
     let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let backup_path = path.with_extension(format!("toml.bak.{timestamp}"));
-    if let Err(e) = std::fs::write(&backup_path, &contents) {
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: could not write backup {}: {}",
-            backup_path.display(),
-            e
-        );
-        return Ok(4);
-    }
+    // A backup already taken in the same second keeps its copy; this one
+    // takes the next numbered name.
+    let wanted = path.with_extension(format!("toml.bak.{timestamp}"));
+    let backup_path = match crate::storage::snapshot_file::write_new_private_unique(
+        &wanted,
+        "config backup",
+        contents.as_bytes(),
+    ) {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not write backup {}: {e:#}",
+                wanted.display(),
+            );
+            return Ok(4);
+        }
+    };
 
     // Write migrated file.
     if let Err(e) = std::fs::write(&path, &migrated_text) {
@@ -851,8 +919,20 @@ fn build_migrated_table(
 fn clean_claude_json(timestamp: &str) -> Result<Option<String>> {
     let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("$HOME not set"))?;
     let path = PathBuf::from(&home).join(".claude.json");
-    if !path.exists() {
-        return Ok(None);
+    match std::fs::metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&path).is_ok() {
+                anyhow::bail!(
+                    "could not stat {} (dangling symbolic link): {e}",
+                    path.display()
+                );
+            }
+            return Ok(None);
+        }
+        Err(e) => {
+            anyhow::bail!("could not stat {}: {e}", path.display());
+        }
     }
 
     let contents = std::fs::read_to_string(&path)?;
@@ -884,11 +964,17 @@ fn clean_claude_json(timestamp: &str) -> Result<Option<String>> {
         return Ok(None);
     }
 
-    let backup_path = format!("{}.bak.{}", path.display(), timestamp);
-    std::fs::write(&backup_path, &contents)?;
+    let wanted = format!("{}.bak.{}", path.display(), timestamp);
+    // v1.0.0 #8950 — never follows or replaces a link at the backup name;
+    // a backup already taken in the same second keeps its copy.
+    let written = crate::storage::snapshot_file::write_new_private_unique(
+        Path::new(&wanted),
+        "config backup",
+        contents.as_bytes(),
+    )?;
     std::fs::write(&path, serde_json::to_string_pretty(&value)?)?;
 
-    Ok(Some(backup_path))
+    Ok(Some(written.display().to_string()))
 }
 
 #[cfg(test)]
@@ -1175,8 +1261,8 @@ mod tests {
         let body = format!("api_key = \"{S_LEGACY_TOP}\"unclosed\n");
         let (code, stdout, stderr, on_disk) = run_migrate_capture(&body, true);
         assert_eq!(code, 3, "stderr: {stderr}");
-        assert!(!stdout.contains(S_LEGACY_TOP), "leaked on stdout: {stdout}");
-        assert!(!stderr.contains(S_LEGACY_TOP), "leaked on stderr: {stderr}");
+        assert!(!stdout.contains(S_LEGACY_TOP), "leaked on");
+        assert!(!stderr.contains(S_LEGACY_TOP), "leaked on");
         assert!(stderr.contains("not valid TOML"), "{stderr}");
         assert_eq!(on_disk, body, "a parse failure must write nothing");
     }
@@ -1201,7 +1287,10 @@ mod tests {
         };
         assert_eq!(code, 3);
         let err = String::from_utf8(stderr).unwrap();
-        assert!(!err.contains(S_LEGACY_TOP), "leaked: {err}");
+        assert!(
+            !err.contains(S_LEGACY_TOP),
+            "the output must not contain the forbidden text"
+        );
         assert!(err.contains("not valid TOML"), "{err}");
         assert!(
             err.contains("line"),
@@ -1322,10 +1411,7 @@ mod tests {
             stderr.contains("does not parse") && stderr.contains("refusing to write"),
             "expected a loud parse-refusal, got: {stderr}"
         );
-        assert!(
-            !stderr.contains("OK: migrated"),
-            "must NOT claim success, got: {stderr}"
-        );
+        assert!(!stderr.contains("OK: migrated"), "must NOT claim success");
         // The original config is byte-identical (nothing was written).
         assert_eq!(
             std::fs::read_to_string(&cfg_path).unwrap(),
@@ -1554,7 +1640,7 @@ model = "grok-4.3"
         assert!(err.contains("not valid TOML"), "got: {err}");
         assert!(
             !err.contains("sekrit-must-not-leak"),
-            "toml error Display must not leak the secret, got: {err}"
+            "toml error Display must not leak the secret"
         );
     }
 
@@ -1604,10 +1690,7 @@ model = "grok-4.3"
         assert!(err.contains("`storage.db_mmap_size_byte`"), "got: {err}");
         assert!(err.contains("db_mmap_size_bytes"), "nearest sibling: {err}");
         assert!(err.contains("config check --file"), "repair hint: {err}");
-        assert!(
-            !err.contains("sekrit-must-not-leak"),
-            "secret echoed: {err}"
-        );
+        assert!(!err.contains("sekrit-must-not-leak"), "secret echoed");
         // The file is untouched — a detector never repairs.
         assert!(std::fs::read_to_string(&path).unwrap().contains("[memory]"));
     }
@@ -1779,7 +1862,7 @@ model = "grok-4.3"
         let file_origin = format!("# file {}", path.display());
         assert!(
             !text.contains("AKIAEXAMPLE3715AAAAB"),
-            "the funnel masks a credential-shaped value: {text}"
+            "the funnel masks a credential-shaped value"
         );
         assert!(
             text.contains(&format!(
@@ -1821,7 +1904,10 @@ model = "grok-4.3"
             "{text}"
         );
         // The credential: key present, bytes absent.
-        assert!(!text.contains("sk-PLAINTEXT-CREDENTIAL-3715"), "{text}");
+        assert!(
+            !text.contains("sk-PLAINTEXT-CREDENTIAL-3715"),
+            "the output must not contain the forbidden text"
+        );
         assert!(
             text.contains(&format!(
                 "api_key = {:?}  {file_origin}",
@@ -1882,7 +1968,7 @@ model = "grok-4.3"
             "{text}"
         );
         // A replacement key carries no deprecation note (absence, same manifest).
-        assert!(!text.contains("llm.model = (unset: the compiled default applies at use)  # compiled-default  # DEPRECATED"), "{text}");
+        assert!(!text.contains("llm.model = (unset: the compiled default applies at use)  # compiled-default  # DEPRECATED"), "the output must not contain the forbidden text");
 
         let bad = dir.path().join("typo.toml");
         std::fs::write(&bad, "[storage]\ndefault_namespac = \"x\"\n").unwrap();
@@ -1892,7 +1978,7 @@ model = "grok-4.3"
         assert!(err.contains("default_namespac"), "{err}");
         assert!(
             !text.contains("default_namespac"),
-            "nothing printed on refusal: {text}"
+            "nothing printed on refusal"
         );
     }
 }

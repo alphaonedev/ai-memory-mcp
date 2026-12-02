@@ -41,6 +41,8 @@
 //! `X-Agent-Id` header semantics apply across the existing 60 routes
 //! and these 14 new ones.
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 #[cfg(feature = "sal")]
 use crate::models::field_names;
 use axum::{
@@ -255,14 +257,15 @@ async fn reflect_depth_approval_gate_pg(
 /// where receivers land it unsigned until `export_links` reconciliation pulls
 /// the signed row).
 ///
-/// Returns `Some(response)` when the memory quorum is NOT met (a typed 503 the
-/// caller must return verbatim), or `None` on success / when federation is
+/// Returns `Some(response)` when the memory quorum is NOT met (a `202 Accepted` +
+/// `quorum_met:false` the caller must return verbatim), or `None` on success / when federation is
 /// disabled (the single-node no-op path) so the caller proceeds to its 200
 /// envelope.
 async fn reflect_fanout(
     fed: Option<&crate::federation::FederationConfig>,
     mem: &crate::models::Memory,
     links: &[crate::models::MemoryLink],
+    link_namespaces: &crate::federation::outbound_scope::ItemNamespaces,
 ) -> Option<axum::response::Response> {
     let fed = fed?;
     match crate::federation::broadcast_store_quorum(fed, mem).await {
@@ -279,7 +282,10 @@ async fn reflect_fanout(
     for link in links.iter().filter(|l| {
         l.relation == crate::models::MemoryLinkRelation::ReflectsOn && l.source_id == mem.id
     }) {
-        if let Err(e) = crate::federation::broadcast_link_quorum(fed, link).await {
+        // #9996 — the edge is admitted against both endpoint namespaces.
+        let mut ns = link_namespaces.subset([link.source_id.as_str(), link.target_id.as_str()]);
+        ns.insert(&mem.id, &mem.namespace);
+        if let Err(e) = crate::federation::broadcast_link_quorum(fed, link, &ns).await {
             tracing::warn!("reflect edge fanout error (local committed): {e:?}");
         }
     }
@@ -293,7 +299,7 @@ async fn reflect_fanout(
 /// dispatch uses.
 pub async fn handle_smart_load_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2137 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -313,10 +319,12 @@ pub async fn handle_smart_load_http(
     // applies the scope=private visibility filter (the always-on intent loader
     // must not surface another tenant's private family-tagged rows). Reuses the
     // shared `resolve_caller_agent_id` helper (non-sal-safe, anonymous-fallback
-    // handling lives inside it, not duplicated here); the empty principal owns
-    // no private row.
-    let caller =
-        crate::handlers::parity::resolve_caller_agent_id(None, &headers, None).unwrap_or_default();
+    // handling lives inside it, not duplicated here). #9616 — a resolution
+    // error is the named 400, never the empty principal.
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     // #3064 lane L-PGP family F2 — postgres SAL dispatch. The family PICK is
     // pure Rust (`mcp::tools::load_family::pick_family_for_intent`) and the
     // family-tagged READ rides the SAME `app.store.list` path
@@ -445,7 +453,8 @@ async fn smart_load_http_via_store(
 /// has a daemon keypair on disk (matching the MCP behaviour).
 pub async fn handle_reflect_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
+    authority: Option<axum::Extension<crate::identity::authority::Authority>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2140 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate. Under
@@ -479,17 +488,40 @@ pub async fn handle_reflect_http(
     // deployment) and the PR's inert-out-of-the-box guarantee. Under an
     // enrolled posture the binding stays ACTIVE and still refuses the #2140
     // no-header + body-`agent_id:<victim>` forge vector.
+    //
+    // #9341 B-1 (3-agent vote (71472661)), moved onto the shared helper by
+    // PR 9390 H1: under Enforce (any key count) a body name is the same claim
+    // as a header name. It must name the PROVEN principal, else the funnel's
+    // 403; the reflection is then authored as `authority.principal()`.
     let mut body = body;
-    if !app.enrolled_agent_keys.is_empty() {
-        let body_agent = body.get("agent_id").and_then(Value::as_str);
-        let caller =
+    let bound = match crate::handlers::authority::bind_request_named_principal(
+        app.http_identity_mode,
+        authority.as_ref().map(|e| &e.0),
+        headers
+            .get(crate::HEADER_API_KEY)
+            .and_then(|v| v.to_str().ok()),
+        body.get("agent_id").and_then(Value::as_str),
+        crate::handlers::routes::MEMORY_REFLECT,
+    ) {
+        crate::handlers::authority::RequestPrincipal::Funnel(p) => Some(p),
+        crate::handlers::authority::RequestPrincipal::Refused(resp) => return resp,
+        // #2156 — Off / Advisory with keys enrolled keep the header-
+        // authoritative resolver binding; zero keys keep the body as is.
+        crate::handlers::authority::RequestPrincipal::Unchanged
+            if !app.enrolled_agent_keys.is_empty() =>
+        {
+            let body_agent = body.get("agent_id").and_then(Value::as_str);
             match crate::handlers::parity::resolve_caller_agent_id(body_agent, &headers, None) {
-                Ok(id) => id,
+                Ok(id) => Some(id),
                 Err(e) => return err_response(e),
-            };
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("agent_id".to_string(), Value::String(caller));
+            }
         }
+        crate::handlers::authority::RequestPrincipal::Unchanged => None,
+    };
+    if let Some(caller) = bound
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("agent_id".to_string(), Value::String(caller));
     }
     // #3423 — resolve the AUTHENTICATED caller ONCE, here, for BOTH backends.
     //
@@ -509,15 +541,20 @@ pub async fn handle_reflect_http(
     // present the shipped #1317 body-only zero-config contract stands: `None`
     // here leaves both branches on their pre-#3423 body-derived path, so a
     // legitimate body-only caller is not 403'd.
-    let authenticated_caller: Option<String> = if headers.contains_key(crate::HEADER_AGENT_ID) {
-        let body_agent = body.get("agent_id").and_then(Value::as_str);
-        match crate::handlers::parity::resolve_caller_agent_id(body_agent, &headers, None) {
-            Ok(id) => Some(id),
-            Err(e) => return err_response(e),
-        }
-    } else {
-        None
-    };
+    // #9616 — presence is read through the one header funnel, so a repeated
+    // or non-UTF-8 header is its named 400 here too, never a presence bit.
+    let authenticated_caller: Option<String> =
+        match crate::handlers::caller_identity::header_agent_id(&headers) {
+            Err(refusal) => return refusal.into_response(),
+            Ok(None) => None,
+            Ok(Some(_)) => {
+                let body_agent = body.get("agent_id").and_then(Value::as_str);
+                match crate::handlers::parity::resolve_caller_agent_id(body_agent, &headers, None) {
+                    Ok(id) => Some(id),
+                    Err(e) => return err_response(e),
+                }
+            }
+        };
     // #1924 (CWE-288) — consult the PRE-REFLECT enforcement gate before the
     // reflection write (HTTP parity with the MCP gate). INERT by default.
     // #2390 (N9) — a reflection lands in `namespace` when supplied, else in the
@@ -641,8 +678,23 @@ pub async fn handle_reflect_http(
                     .get_links_for_anchor(&outcome.id)
                     .await
                     .unwrap_or_default();
+                let mut link_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+                for l in &links {
+                    let ends = super::fed_fanout::link_namespaces_store(
+                        &app,
+                        &caller,
+                        &l.source_id,
+                        &l.target_id,
+                    )
+                    .await;
+                    for id in [l.source_id.as_str(), l.target_id.as_str()] {
+                        if let Some(ns) = ends.get(id) {
+                            link_ns.insert(id, ns);
+                        }
+                    }
+                }
                 if let Some(resp) =
-                    reflect_fanout(app.federation.as_ref().as_ref(), &mem, &links).await
+                    reflect_fanout(app.federation.as_ref().as_ref(), &mem, &links, &link_ns).await
                 {
                     return resp;
                 }
@@ -748,13 +800,26 @@ pub async fn handle_reflect_http(
         Ok(v) => v.get("id").and_then(|x| x.as_str()).and_then(|id| {
             let mem = crate::db::get(&lock.0, id).ok().flatten();
             let links = crate::db::get_links(&lock.0, id).unwrap_or_default();
-            mem.map(|m| (m, links))
+            // #9996 — the edges' endpoint namespaces, read under the lock.
+            let mut link_ns = crate::federation::outbound_scope::ItemNamespaces::new();
+            for l in &links {
+                let ends =
+                    super::fed_fanout::link_namespaces_sqlite(&lock.0, &l.source_id, &l.target_id);
+                for end in [l.source_id.as_str(), l.target_id.as_str()] {
+                    if let Some(ns) = ends.get(end) {
+                        link_ns.insert(end, ns);
+                    }
+                }
+            }
+            mem.map(|m| (m, links, link_ns))
         }),
         Err(_) => None,
     };
     drop(lock);
-    if let Some((mem, links)) = fanout.as_ref() {
-        if let Some(resp) = reflect_fanout(app.federation.as_ref().as_ref(), mem, links).await {
+    if let Some((mem, links, link_ns)) = fanout.as_ref() {
+        if let Some(resp) =
+            reflect_fanout(app.federation.as_ref().as_ref(), mem, links, link_ns).await
+        {
             return resp;
         }
     }
@@ -766,13 +831,24 @@ pub async fn handle_reflect_http(
 
 /// `POST /api/v1/memory_recall_observations` — Provenance Gap 3
 /// recall-consumption observation read. Read-only over the
-/// `recall_observations` table; no caller-ownership gate (already
-/// scoped per-row by `agent_id`).
+/// `recall_observations` table. #9366: a row is returned only to the
+/// principal whose `agent_id` it carries, or to an enrolled admin; the
+/// scope is the request authority's (an anonymous principal owns no row).
 pub async fn handle_recall_observations_http(
     State(app): State<AppState>,
+    authority: Option<axum::Extension<crate::identity::authority::Authority>>,
     _headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    // Fail closed without the authority layer (a scaffold router): a fresh
+    // anonymous principal, which owns no row, never the whole ledger.
+    let anonymous;
+    let scope = if let Some(axum::Extension(a)) = &authority {
+        crate::observations::ObservationScope::for_authority(a)
+    } else {
+        anonymous = crate::identity::anonymous_request_id();
+        crate::observations::ObservationScope::Agent(&anonymous)
+    };
     // Postgres SAL path (#1549): read the recall-consumption ledger
     // through `MemoryStore::list_recall_observations`. Mirrors the
     // sqlite MCP path's filter parsing + `{observations, count}` shape.
@@ -803,7 +879,7 @@ pub async fn handle_recall_observations_http(
             });
         return match app
             .store
-            .list_recall_observations(recall_id, consumed, since, until, limit)
+            .list_recall_observations(scope, recall_id, consumed, since, until, limit)
             .await
         {
             Ok(rows) => {
@@ -823,7 +899,7 @@ pub async fn handle_recall_observations_http(
         };
     }
     let lock = app.db.lock().await;
-    let result = crate::mcp::handle_recall_observations(&lock.0, &body);
+    let result = crate::mcp::handle_recall_observations(&lock.0, &body, scope);
     drop(lock);
     match result {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
@@ -836,16 +912,18 @@ pub async fn handle_recall_observations_http(
 /// #3232 HTTP disposition (the header-asserted id, anonymous when absent —
 /// the #3549 authority layer has already refused a malformed assertion
 /// before this runs), with an enrolled admin reading trust-all (`None`).
-fn http_read_caller(app: &AppState, headers: &HeaderMap) -> Option<String> {
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+///
+/// # Errors
+/// The #9616 named `400` when the `X-Agent-Id` header is unusable.
+fn http_read_caller(
+    app: &AppState,
+    headers: &IdentityHeaders,
+) -> Result<Option<String>, axum::response::Response> {
+    let caller = crate::handlers::caller_identity::http_caller(headers)?;
     if crate::handlers::admin_role::is_admin_caller_trusted(app, headers, &caller) {
-        None
+        Ok(None)
     } else {
-        Some(caller)
+        Ok(Some(caller))
     }
 }
 
@@ -899,12 +977,15 @@ async fn pg_row_readable(app: &AppState, caller: Option<&str>, id: &str) -> bool
 /// observation set. Read-only.
 pub async fn handle_reflection_origin_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3600 — the same caller gate the MCP handler applies (sqlite arm) /
     // its postgres twin below.
-    let caller = http_read_caller(&app, &headers);
+    let caller = match http_read_caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     // Postgres SAL path (#1549): walk reflection origin metadata through
     // `MemoryStore::get_reflection_origin`. Mirrors the sqlite MCP path's
     // `memory_id` validation + response shape + "memory not found" 4xx.
@@ -953,11 +1034,14 @@ pub async fn handle_reflection_origin_http(
 /// L2-3 / #668 substrate. Read-only.
 pub async fn handle_dependents_of_invalidated_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3599 — the same caller gate the MCP handler applies.
-    let caller = http_read_caller(&app, &headers);
+    let caller = match http_read_caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     // #3064 batch B — postgres SAL dispatch. Direct list is
     // `MemoryStore::list_dependents_of_invalidated`; opt-in
     // `transitive` reuses `lineage_descendants` (sqlite
@@ -1064,7 +1148,7 @@ async fn dependents_http_via_store(
 /// The reflection and every linked source must be readable before rendering.
 pub async fn handle_export_reflection_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     if let Some(response) = super::identity_binding::enforce_idor_identity(
@@ -1238,12 +1322,28 @@ pub async fn handle_atomise_http(
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         return atomise_http_via_store(&app, &body);
     }
-    let lock = app.db.lock().await;
-    let tier = app.tier_config.tier;
-    let result = crate::mcp::tools::handle_atomise(&lock.0, &body, None, tier, None);
-    drop(lock);
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+    // #8753 — the sqlite arm is storage-free too: with no engine on this
+    // surface the answer is the DB-free precheck (tier-locked envelope or a
+    // validation error), so no source row is ever loaded and no store text
+    // can reach the HTTP body.
+    match crate::mcp::tools::atomise_precheck(&body, app.tier_config.tier, false) {
+        Ok(crate::mcp::tools::AtomisePrecheck::TierLocked(envelope)) => {
+            (StatusCode::OK, Json(envelope)).into_response()
+        }
+        Ok(crate::mcp::tools::AtomisePrecheck::EngineRequired(_)) => {
+            // Unreachable while `handler_present = false`; fail CLOSED rather
+            // than dispatching an engine this surface does not own.
+            tracing::error!(
+                "handle_atomise_http reached EngineRequired with no engine on the HTTP surface; refusing"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error": "memory_atomise engine is not available on the HTTP surface"}),
+                ),
+            )
+                .into_response()
+        }
         Err(e) => err_response(e),
     }
 }
@@ -1321,11 +1421,11 @@ struct CalibrateHttpCaller {
 /// 4. Everyone else is scoped to their own principal.
 fn resolve_calibrate_http_caller(
     app: &AppState,
-    headers: &HeaderMap,
+    headers: &IdentityHeaders,
 ) -> Result<CalibrateHttpCaller, axum::response::Response> {
-    let header_present = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|value| value.to_str().ok())
+    // #9616 — a non-UTF-8 or repeated header is the named 400, not "absent".
+    let header_present = crate::handlers::caller_identity::header_agent_id(headers)
+        .map_err(axum::response::IntoResponse::into_response)?
         .is_some_and(|value| !value.trim().is_empty());
     if !header_present {
         return Err(forbidden_calibrate_caller());
@@ -1373,7 +1473,7 @@ fn forbidden_calibrate_caller() -> axum::response::Response {
 /// cross-namespace global sweep to an ordinary caller.
 pub async fn handle_calibrate_confidence_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let caller = match resolve_calibrate_http_caller(&app, &headers) {
@@ -1459,12 +1559,15 @@ async fn calibrate_confidence_http_via_store(
 /// Read-only.
 pub async fn handle_verify_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3601 — both endpoints must be readable by the caller (the MCP
     // handler's gate on the sqlite arm; its postgres twin below).
-    let caller = http_read_caller(&app, &headers);
+    let caller = match http_read_caller(&app, &headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     // #3064 — postgres SAL dispatch. `PostgresStore::verify_link` already
     // exists; the gate used to 501 this route so the sqlite MCP handler
     // never ran against the empty scratch db.
@@ -1586,7 +1689,7 @@ async fn verify_http_via_store(
 /// [`crate::mcp::handle_replay`] (issue #1075 SR-1 #1 HIGH).
 pub async fn handle_replay_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -1787,7 +1890,7 @@ async fn replay_http_via_store(
 /// #1115 SR-1 #5 HIGH): only the subscription's owner can replay it.
 pub async fn handle_subscription_replay_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -1825,7 +1928,7 @@ pub async fn handle_subscription_replay_http(
 /// subscriptions.
 pub async fn handle_subscription_dlq_list_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE

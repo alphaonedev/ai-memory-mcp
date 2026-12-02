@@ -135,31 +135,18 @@ impl PostgresStore {
         self.apply_remote_restore_pg_with(ctx, id, None).await
     }
 
-    /// #4447 — [`Self::apply_remote_restore_pg`] with the optional in-transaction
-    /// peer-scope re-check (`Some` from the `*_authorized` trait arm).
+    /// #4447 + #4029 — [`Self::apply_remote_restore_pg`] with BOTH the
+    /// in-transaction peer-scope re-check (`Some` from the `*_authorized` trait
+    /// arm) AND the in-transaction G30 forget-tombstone gate (`federated=true`).
     pub(super) async fn apply_remote_restore_pg_with(
         &self,
         ctx: &CallerContext,
         id: &str,
         authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
-        let tombstoned: bool = sqlx::query_scalar(SQL_FORGET_TOMBSTONE_EXISTS)
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| to_store_err("apply_remote_restore tombstone check", e))?;
-        if tombstoned {
-            tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
-                memory_id = %id,
-                "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
-            );
-            return Ok(false);
-        }
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
-        self.archive_restore_inner(&op_ctx, id, authorize_stored)
+        self.archive_restore_inner(&op_ctx, id, authorize_stored, true)
             .await
     }
 }
@@ -330,18 +317,24 @@ impl PostgresStore {
 
 /// Whether a `StoreError` carries a postgres UNIQUE / PRIMARY-KEY violation —
 /// the shape a losing concurrent INSERT of the same checkpoint id takes
-/// (`checkpoints.id` is the PRIMARY KEY). The sqlite twin asks the same
-/// question of `rusqlite::ErrorCode::ConstraintViolation`; both turn a lost
-/// insert race into the documented first-resolution-wins disposition instead of
-/// a hard error.
+/// (`checkpoints.id` is the PRIMARY KEY, and the table has no other unique
+/// index, so SQLSTATE `23505` from the single `checkpoint_create` INSERT can
+/// only be that key). The sqlite twin asks the same question of
+/// `rusqlite::ErrorCode::ConstraintViolation`; both turn a lost insert race
+/// into the documented first-resolution-wins disposition instead of a hard
+/// error.
+///
+/// #4370 — classified on the STRUCTURED SQLSTATE `to_store_err` preserves on
+/// `BackendUnavailable`. The previous body matched only `StoreError::Backend`
+/// and searched its rendered message, but this adapter never builds that
+/// variant for a database error, so the arm was unreachable and a lost race
+/// surfaced as a hard error (counted `skipped`).
 fn is_unique_violation(err: &super::StoreError) -> bool {
-    let super::StoreError::Backend(source) = err else {
-        return false;
-    };
-    // sqlx surfaces the SQLSTATE in the rendered message; the class is
-    // `23505 unique_violation`. Matching the CODE (not prose) keeps this
-    // independent of the server's locale and of sqlx's wrapper wording.
-    source.to_string().contains(PG_UNIQUE_VIOLATION_SQLSTATE)
+    matches!(
+        err,
+        super::StoreError::BackendUnavailable { sqlstate: Some(code), .. }
+            if code == PG_UNIQUE_VIOLATION_SQLSTATE
+    )
 }
 
 /// SQLSTATE `23505` — `unique_violation`.
@@ -360,7 +353,8 @@ const PG_UNIQUE_VIOLATION_SQLSTATE: &str = "23505";
 ///   so a peer replay cannot clobber a decision this node already made;
 /// * and only when `requested_by` matches, so one peer cannot rewrite another
 ///   requester's queued action by id.
-const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = "INSERT INTO pending_actions \
+const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = concat!(
+    "INSERT INTO pending_actions \
         (id, action_type, memory_id, namespace, payload, requested_by, \
          requested_at, status, decided_by, decided_at, approvals) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, '[]'::jsonb) \
@@ -368,11 +362,17 @@ const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = "INSERT INTO pending_actions \
         action_type  = EXCLUDED.action_type, \
         memory_id    = EXCLUDED.memory_id, \
         namespace    = EXCLUDED.namespace, \
-        payload      = EXCLUDED.payload, \
+        payload      = CASE WHEN ",
+    crate::storage::marker_present_pg!("pending_actions.payload"),
+    " \
+            THEN jsonb_set(EXCLUDED.payload, '{__effect_applied_at}', \
+                           pending_actions.payload -> '__effect_applied_at') \
+            ELSE EXCLUDED.payload END, \
         requested_by = EXCLUDED.requested_by, \
         requested_at = EXCLUDED.requested_at \
      WHERE pending_actions.status = 'pending' \
-       AND pending_actions.requested_by = EXCLUDED.requested_by";
+       AND pending_actions.requested_by = EXCLUDED.requested_by"
+);
 
 impl PostgresStore {
     /// #3075 — see [`crate::store::MemoryStore::apply_remote_pending_action`].
@@ -397,12 +397,15 @@ impl PostgresStore {
                     pa.id, pa.requested_at
                 ),
             })?;
+        // #4416 — the wire never carries the server-only execution marker.
+        let mut payload = pa.payload.clone();
+        crate::storage::strip_reserved_payload_keys(&mut payload);
         sqlx::query(SQL_UPSERT_REMOTE_PENDING_ACTION)
             .bind(&pa.id)
             .bind(&pa.action_type)
             .bind(&pa.memory_id)
             .bind(&pa.namespace)
-            .bind(&pa.payload)
+            .bind(&payload)
             .bind(&pa.requested_by)
             .bind(requested_at)
             .execute(&self.pool)

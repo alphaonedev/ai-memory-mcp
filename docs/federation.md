@@ -312,6 +312,8 @@ Pinned by [`tests/federation_b2_hardening.rs`](../tests/federation_b2_hardening.
 
 | Var | Default | Effect |
 |---|---|---|
+| `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` | unset → every peer denied | Sender-side per-peer namespace scope (#9996): JSON keyed by peer URL, `{"allowed_namespaces":[...]}` per peer. A peer with no key is sent nothing on any outbound path; `["**"]` is the explicit all-scope and fails `doctor --posture enterprise-federation`. Malformed or unknown keys refuse boot. |
+| `AI_MEMORY_FED_QUORUM_PEERS` | unset | The one shared source of the peer list under the enterprise-federation posture (#10059): comma-separated https peer URLs, the exact `--quorum-peers` / `--peers` value. With the posture armed, `serve` and `sync-daemon` refuse boot when it is absent or names a different peer set than the flag, and `doctor --posture enterprise-federation` check #23 judges the outbound scope against it. Outside the posture it is not read. |
 | `AI_MEMORY_FED_PEER_ATTESTATION` | unset → empty allowlist | When set to JSON, populates the per-peer `PeerScope` allowlist. Unset = absent authorization: default-deny on `/sync/since` and default-required inbound writes. With configured peers, Standard warns and `asi-hard` refuses boot. Key enrollment is separate. |
 | `AI_MEMORY_FED_SYNC_TRUST_PEER` | unset (deny) | When set to `"1"`, widens "no scope row" cases on `/sync/since` to legacy full-dump behavior. Once a scope row exists for a peer, its namespace list is the authoritative gate and the bypass is ignored. |
 | `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` | unset (deny) | When set to `"1"`, the substrate trusts the wire body's `agent_id` claim instead of the authenticated peer-id. Default: header wins. |
@@ -546,6 +548,84 @@ leaves all three at their secure defaults:
   the map is configured. Distinct from the OUTBOUND server-cert pinning
   `AI_MEMORY_FED_PEER_FINGERPRINTS` above — this binds the peer's CLIENT
   cert to its claimed identity.
+
+### Outbound namespace scope (#9996)
+
+**`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`** (unset → every peer is sent
+nothing) is the sender-side twin of `AI_MEMORY_FED_PEER_ATTESTATION`. It
+uses the same entry shape and the same glob matcher:
+
+```bash
+export AI_MEMORY_FED_PEER_OUTBOUND_SCOPE='{
+  "https://peer-a.example:9077": {"allowed_namespaces": ["team-x/*"]},
+  "https://peer-b.example:9077": {"allowed_namespaces": ["shared", "ops/*"]}
+}'
+```
+
+- Each key is a configured `--quorum-peers` (or `sync-daemon --peers`)
+  URL; it is keyed internally by the stable hashed peer id. A key that
+  names no configured peer, two keys for one peer, a malformed value or
+  an over-long pattern refuses boot.
+- A peer with no key, or an empty list, is **denied**: no memory, link,
+  deletion, archive, namespace-meta or checkpoint item is sent to it on
+  any path (fan-out, quorum write, bulk catch-up, DLQ replay, the
+  sync-daemon push, erasure outbox). `["**"]` is the explicit all-scope.
+- Every path re-admits the body at send time, so a row queued before a
+  scope was narrowed is never sent outside the current scope. A refused
+  DLQ row is quarantined (cause label `outbound_scope` in
+  `ai_memory_federation_push_dlq_quarantined_by_cause_total`); it is never
+  deleted. The replay worker re-drives those rows once at each start, so
+  widening the scope and restarting the daemon delivers the rows the new
+  scope admits; the rest return to quarantine.
+- The quorum denominator is the set of peers whose scope admits the
+  write; when that set is smaller than the quorum minimum the write fails
+  with the typed `outbound_scope` error, distinct from a timeout.
+- Boot logs one WARN per unscoped peer. `doctor` shows a failing
+  `outbound_scope.<peer id>` row per unscoped peer under every posture,
+  and `doctor --posture enterprise-federation` check #23 fails on an
+  unscoped peer or an explicit `**` scope.
+- Under the enterprise-federation posture the peer list comes from ONE
+  shared source, `AI_MEMORY_FED_QUORUM_PEERS` (#10059), which `serve`,
+  `sync-daemon` and a fresh `doctor --posture` parse with the same
+  function. The daemon refuses boot when the key is absent, malformed or
+  names a different peer set than `--quorum-peers` / `--peers`, or when a
+  scope key names no peer of it. A bound boot prints
+  `federation shared source bound: <n> peer(s), digest sha256:<hex>`, and
+  check #23 prints the same digest: the row proves the boot configuration
+  the daemon is bound to, and an edit applies only after a restart. The
+  digest carries no credential. A fresh doctor without the posture signal
+  FAILs check #23.
+- The flag matches the key, and the digest is taken, over the binding
+  key (#10065): per peer, the URL the daemon dials (the peer URL with
+  trailing slashes trimmed plus `/api/v1/sync/push`, with the scheme and
+  host lowercased and a default port dropped; the path and userinfo keep
+  their case), its outbound patterns as a sorted set without repeats (or
+  deny) and its `peer_ids` as a sorted set. A flag that differs only in
+  path or userinfo case, or that lists a peer twice, is a different peer
+  set; reordered or repeated patterns give the same digest; a `peer_ids`
+  change gives a different one. A divergence refusal names the flag of
+  the entry point: `--quorum-peers` for `serve`, `--peers` for
+  `sync-daemon`.
+- **Upgrade note (#10059).** A deployment that ran under the
+  enterprise-federation posture with `--quorum-peers` alone must set
+  `AI_MEMORY_FED_QUORUM_PEERS` to the same comma-separated value before
+  upgrading, or the daemon refuses boot with a message that names the key
+  and the fix. Outside the posture nothing changes.
+- Items left out are counted per peer and namespace in
+  `ai_memory_federation_outbound_scope_filtered_total{peer_id,namespace}`
+  (Prometheus `/metrics`) and in the capabilities `federation_security`
+  report. The `/sync/since` serve-side filter counts into the same
+  series, under the configured peer id of the entry that scoped the pull.
+- `/sync/since` (the pull) is scoped the same way (#10037). An entry may
+  name `"peer_ids": ["ai:peer-b"]`, the authenticated ids that pull under
+  it. The pulling peer is the id bound to its mTLS client certificate,
+  else an `X-Peer-Id` whose `X-Memory-Sig` verified against its enrolled
+  key (`AI_MEMORY_FED_REQUIRE_SIG`, default on); a bare header selects
+  nothing. An unauthenticated pull or an id no entry names gets an empty
+  page with `scope_status: "outbound_scope_deny"`. A served row must pass
+  both this scope and `AI_MEMORY_FED_PEER_ATTESTATION`;
+  `AI_MEMORY_FED_SYNC_TRUST_PEER=1` never widens the outbound scope. Peer labels are hashed ids, never URLs; namespace labels are
+  cut at 128 bytes and the series set is capped at 1024 (`_overflow`).
 
 ## Federation subcollection coverage on a PostgreSQL receiver
 

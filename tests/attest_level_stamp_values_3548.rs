@@ -107,6 +107,8 @@ fn identity_write_path_stamps_a_member_3548() {
         namespace: "stamp-3548".into(),
         title: "unsigned store".into(),
         content: "a plain store with no signature".into(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     ai_memory::db::insert(&conn, &mem).expect("insert");

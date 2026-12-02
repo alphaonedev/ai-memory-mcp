@@ -77,6 +77,7 @@ use crate::validate;
 // submodule so this file stays focused on `agent_id` resolution. H2+
 // will plumb the loaded `AgentKeypair` through `AppState` for outbound
 // link signing.
+pub mod entity_owner;
 pub mod key_inventory;
 pub mod keypair;
 #[cfg(any(test, feature = "test-support"))]
@@ -112,6 +113,9 @@ pub mod attest;
 /// v1.0.0 #3549 — the ONE caller-authority resolver beneath every handler
 /// (MCP `tools/call` dispatch + HTTP `authority_layer`).
 pub mod authority;
+/// #9926 — the stdio MCP session signer: a process-global key, installed
+/// only by the `mcp` boot, that signs covered stdio writes server-side.
+pub mod session_signer;
 // v1.0.0 crypto-core stage 3 (#1942/#1941) — live v2 write-attestation
 // path: composes the stage-1 cbor_array encoder + stage-2 SubkeyCert chain
 // + suite binding into the store-path `write_v2` presentation gate. Additive
@@ -185,9 +189,13 @@ pub mod pubkey_bind;
 // governing caller-scoped mutations of such rows.
 pub mod owner_stamp;
 
+// #8771 / #8772 / #8774 / #8775 — the ONE owner gate for mutations of stored
+// non-memory objects (skill lineages, routines, agent roster entries).
+pub mod object_owner;
+
 /// Environment variable override for `agent_id` (used by CLI via clap's
 /// `env = "AI_MEMORY_AGENT_ID"`; read directly for MCP fallback).
-const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";
+pub(crate) const ENV_AGENT_ID: &str = "AI_MEMORY_AGENT_ID";
 
 /// v1.0.0 #3523 — the ONE read of [`ENV_AGENT_ID`] on the caller-resolution
 /// path, and the only place the test-only injection seam is consulted.

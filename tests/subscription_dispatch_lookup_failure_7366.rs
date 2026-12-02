@@ -407,6 +407,28 @@ mod postgres_funnel {
 
     #[async_trait::async_trait]
     impl MemoryStore for LookupFaultStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &ai_memory::store::CallerContext,
+            _ids: &[String],
+        ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>>
+        {
+            Err(ai_memory::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &ai_memory::store::CallerContext,
+            _entries: &[ai_memory::portability::dto::AtomColumnsDto],
+        ) -> ai_memory::store::StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(ai_memory::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }
@@ -459,6 +481,18 @@ mod postgres_funnel {
         }
         async fn link(&self, ctx: &CallerContext, link: &MemoryLink) -> StoreResult<()> {
             self.inner.link(ctx, link).await
+        }
+        async fn restore_link(
+            &self,
+            ctx: &CallerContext,
+            link: &MemoryLink,
+            gates: ai_memory::portability::link_restore::LinkRestoreGates,
+            tally: &mut ai_memory::portability::link_restore::LinkAdmission,
+            warnings: &mut Vec<String>,
+        ) -> StoreResult<ai_memory::portability::link_restore::LinkRestoreOutcome> {
+            self.inner
+                .restore_link(ctx, link, gates, tally, warnings)
+                .await
         }
         async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
             self.inner.list_links(namespace).await

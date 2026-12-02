@@ -9,10 +9,14 @@
 //! Gated behind the K7 server-wide HMAC: caller MUST present
 //! `X-AI-Memory-Signature: sha256=<hex>` keyed on
 //! `SHA256([hooks.subscription].hmac_secret)` over the canonical
-//! `<timestamp>.<METHOD>.<pending_id>.<body>` string (the method and the
-//! pending-row id are bound so a signature cannot be replayed against a
-//! different row; see `verify_approval_hmac`). Missing or invalid
-//! signature → 401.
+//! `<timestamp>.<METHOD>.<n>:<pending_id>@<m>:<X-Agent-Id>.<body>` string
+//! (signature layout v2, #8495; `<n>`, `<m>` = decimal byte lengths, #8546):
+//! the method, the pending-row id and the
+//! approver are all bound, so a signature cannot be replayed against a
+//! different row or re-attributed to a different approver; see
+//! `verify_approver_bound_hmac`. Missing or invalid signature → 401; a v1
+//! signature (`<pending_id>` without the approver) → 401
+//! `legacy_unbound_approver`.
 //!
 //! `GET /api/v1/approvals/stream` — long-lived SSE stream that fans out
 //! every `approval_requested` and `approval_decided` event from the
@@ -27,6 +31,8 @@
 //! Extracted from `src/handlers/mod.rs` as part of the issue #650
 //! file-architecture cleanup.
 
+use super::fed_fanout::Produced;
+use crate::handlers::identity_binding::IdentityHeaders;
 use crate::models::field_names;
 use axum::{
     Json,
@@ -126,23 +132,273 @@ pub(crate) const APPROVAL_HMAC_MAX_SKEW_SECS: i64 = 60;
 /// that previously signed `<ts>.<body>` will now hard-fail (401), so
 /// any in-tree test fixture or external client must be updated in
 /// lockstep with this change.
+///
+/// This is the subject-generic verifier: the caller chooses `subject`.
+/// The agent api-key approval route passes `approval_subject` (`<n>:<pending_id>@<m>:<approver>`); the
+/// K10 decide surfaces go through [`verify_approver_bound_hmac`] (#8495),
+/// which builds that subject from `X-Agent-Id` itself.
 pub(crate) fn verify_approval_hmac(
     headers: &HeaderMap,
     body: &[u8],
     method: &str,
     pending_id: &str,
 ) -> Result<(), StatusCode> {
-    let secret = match crate::config::active_hooks_hmac_secret() {
-        Some(s) => s,
-        None => {
-            // No server-wide HMAC configured → the K10 contract is
-            // strict by default: reject every inbound approval. This
-            // is the safe posture (better to refuse a write than to
-            // accept an unauthenticated one) and matches the spec
-            // header "HMAC signing per K7's pattern".
-            tracing::warn!("K10 approval rejected: no [hooks.subscription].hmac_secret configured");
+    let envelope = parse_signed_envelope(headers, body)?;
+    // P1 (#628 agent-4): bind method + pending_id so a captured
+    // signature can't be redirected to a different approval row.
+    if !envelope.signs(method, pending_id) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    envelope.consume_nonce()
+}
+
+/// #8495 — version of the signed-subject layout the decide surfaces
+/// (`POST /api/v1/approvals/{id}`, `POST /api/v1/pending/{id}/approve|reject`)
+/// require.
+///
+/// * v1 (`<ts>.<METHOD>.<pending_id>.<body>`) committed to the row but not
+///   to the approver: `X-Agent-Id` sat beside the signed bytes, so a signed
+///   decide could be re-attributed and one secret holder could vote under N
+///   names.
+/// * v2 (`<ts>.<METHOD>.<n>:<pending_id>@<m>:<approver>.<body>`, `<n>` and
+///   `<m>` the decimal byte lengths of the two ids, #8546) puts the approver
+///   inside the signed subject, the layout
+///   [`super::agent_api_key::approval_subject`] already uses. The lengths
+///   make the subject injective: a pending id may hold `@` and an approver
+///   may hold `.`, so without them two different `(pending_id, approver,
+///   body)` triples could sign the same bytes.
+///
+/// A v1 signature that still verifies is reported as
+/// [`LEGACY_UNBOUND_APPROVER`] and refused; it is never counted as a bound
+/// approval.
+pub const APPROVAL_SIGNATURE_LAYOUT_VERSION: u32 = 2;
+
+/// #8495 — wire error for a decide signed under the v1 layout (approver
+/// outside the signed bytes).
+pub const LEGACY_UNBOUND_APPROVER: &str = "legacy_unbound_approver";
+
+/// #8495 — operator-facing description of the v2 decide signature. Named so
+/// the refusal and the docs cannot drift apart.
+pub const APPROVER_BOUND_SIGNATURE_HINT: &str = "approval decides require signature layout v2: \
+     X-AI-Memory-Signature: sha256=<HMAC-SHA256(SHA256(secret), \
+     \"<ts>.<METHOD>.<n>:<pending_id>@<m>:<X-Agent-Id>.<body>\")> (<n>, <m> = \
+     the decimal byte lengths of the two ids) with \
+     X-AI-Memory-Timestamp: <unix-epoch-secs>. The approver named by \
+     X-Agent-Id is inside the signed subject; a v1 signature over \
+     <ts>.<METHOD>.<pending_id>.<body> does not bind the approver and is refused.";
+
+/// Why [`verify_approver_bound_hmac`] refused a decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApproverHmacRefusal {
+    /// Missing, malformed, stale, replayed or non-matching signature.
+    Invalid,
+    /// The signature verifies only under the v1 layout, which does not name
+    /// the approver.
+    LegacyUnboundApprover,
+}
+
+impl ApproverHmacRefusal {
+    /// The 401 response for this refusal, shared by every decide surface so
+    /// the wire shape cannot drift between them.
+    pub(crate) fn into_response(self) -> axum::response::Response {
+        let error = match self {
+            Self::Invalid => crate::errors::msg::INVALID_OR_MISSING_SIGNATURE,
+            Self::LegacyUnboundApprover => LEGACY_UNBOUND_APPROVER,
+        };
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": error,
+                "hint": APPROVER_BOUND_SIGNATURE_HINT,
+                "signature_layout_version": APPROVAL_SIGNATURE_LAYOUT_VERSION,
+            })),
+        )
+            .into_response()
+    }
+
+    /// The forensic `reason` label of this refusal (#8547). It names only the
+    /// refusal class, never the signature or the secret.
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Invalid => SIGNATURE_REFUSAL_INVALID,
+            Self::LegacyUnboundApprover => LEGACY_UNBOUND_APPROVER,
+        }
+    }
+
+    /// #8547 — write one `refuse` row on the signed forensic chain for this
+    /// refusal, then return the shared 401. Every decide surface calls this
+    /// one function, so a refused signature is never silent on any of them.
+    pub(crate) fn refuse(
+        self,
+        headers: &HeaderMap,
+        pending_id: &str,
+        endpoint: &'static str,
+    ) -> axum::response::Response {
+        audit_signature_refusal(headers, pending_id, endpoint, self.reason());
+        self.into_response()
+    }
+}
+
+/// Forensic `kind` of a refused decide signature (#8547).
+pub const APPROVAL_DECIDE_SIGNATURE_KIND: &str = "approval_decide_signature";
+/// Forensic `reason` of a missing, malformed, stale, replayed or
+/// non-matching decide signature (#8547).
+pub const SIGNATURE_REFUSAL_INVALID: &str = "invalid_signature";
+/// Forensic `reason` of a non-empty governance decide body that is not JSON
+/// (#8563).
+pub const NON_JSON_BODY_REFUSAL: &str = "non_json_body";
+/// Forensic `endpoint` label of `POST /api/v1/approvals/{id}/decide`.
+pub const APPROVAL_DECIDE_ENDPOINT: &str = "approval_decide";
+/// Forensic `endpoint` label of `POST /api/v1/pending/{id}/approve`.
+pub const APPROVE_PENDING_ENDPOINT: &str = "approve_pending";
+/// Forensic `endpoint` label of `POST /api/v1/pending/{id}/reject`.
+pub const REJECT_PENDING_ENDPOINT: &str = "reject_pending";
+
+/// #8547 — record one refused decide signature on the forensic chain.
+///
+/// The actor is the presented `X-Agent-Id` (the anonymous sentinel when it
+/// is absent or invalid); the payload names the pending row, the endpoint
+/// and the refusal class. The signature, the timestamp and the secret are
+/// not parameters here, so they cannot reach the audit spine.
+pub(crate) fn audit_signature_refusal(
+    headers: &HeaderMap,
+    pending_id: &str,
+    endpoint: &'static str,
+    reason: &'static str,
+) {
+    let actor = crate::handlers::caller_identity::audit_actor(headers);
+    crate::governance::audit::record_decision(
+        &actor,
+        "refuse",
+        APPROVAL_DECIDE_SIGNATURE_KIND,
+        "",
+        crate::governance::audit::ForensicPayload::new()
+            .ident_or_commit(field_names::PENDING_ID, pending_id)
+            .label("endpoint", endpoint)
+            .label("reason", reason),
+    );
+}
+
+/// #8546 — refuse a non-empty decide body that is not JSON with `400`.
+///
+/// The governance decide verbs read their body best-effort, so before #8546
+/// a body that was not JSON was read as "nothing presented" AFTER its
+/// signature had been checked and spent. Called BEFORE the HMAC check, so a
+/// malformed body never consumes a nonce and never reaches the verifier.
+///
+/// #8563 — the refusal writes one forensic `refuse` row through
+/// [`audit_signature_refusal`] (reason [`NON_JSON_BODY_REFUSAL`]), like every
+/// other decide refusal, so a malformed-body probe is never silent. The body
+/// bytes are not passed to the audit helper, so they cannot reach the chain.
+pub(crate) fn refuse_non_json_body(
+    headers: &HeaderMap,
+    body: &[u8],
+    pending_id: &str,
+    endpoint: &'static str,
+) -> Option<axum::response::Response> {
+    if body.trim_ascii().is_empty() {
+        return None;
+    }
+    let e = serde_json::from_slice::<serde::de::IgnoredAny>(body).err()?;
+    audit_signature_refusal(headers, pending_id, endpoint, NON_JSON_BODY_REFUSAL);
+    Some(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": crate::errors::msg::invalid("body", e)})),
+        )
+            .into_response(),
+    )
+}
+
+/// #8495 — HMAC-verify a decide under the approver-bound v2 layout.
+///
+/// `approver` is the raw `X-Agent-Id` the handler will record as the
+/// decider (after the api-key middleware has rebound it for an enrolled
+/// per-agent key). The signature must commit to exactly that value. With no
+/// approver there is nothing to bind, so only the v1 probe runs and the
+/// decide is refused either way (fail closed, per ERRORS-02).
+///
+/// A v1 match is refused as [`ApproverHmacRefusal::LegacyUnboundApprover`]
+/// WITHOUT consuming the nonce: the request did nothing, and the legacy
+/// signer gets an actionable refusal instead of a replay 401.
+pub(crate) fn verify_approver_bound_hmac(
+    headers: &HeaderMap,
+    body: &[u8],
+    method: &str,
+    pending_id: &str,
+    approver: Option<&str>,
+) -> Result<(), ApproverHmacRefusal> {
+    let envelope =
+        parse_signed_envelope(headers, body).map_err(|_| ApproverHmacRefusal::Invalid)?;
+    if let Some(approver) = approver.filter(|a| !a.is_empty()) {
+        let subject = super::agent_api_key::approval_subject(pending_id, approver);
+        if envelope.signs(method, &subject) {
+            return envelope
+                .consume_nonce()
+                .map_err(|_| ApproverHmacRefusal::Invalid);
+        }
+    }
+    if envelope.signs(method, pending_id) {
+        tracing::warn!(
+            "K10 approval rejected: signature layout v1 does not bind the approver \
+             ({LEGACY_UNBOUND_APPROVER}); re-sign under layout v{APPROVAL_SIGNATURE_LAYOUT_VERSION}"
+        );
+        return Err(ApproverHmacRefusal::LegacyUnboundApprover);
+    }
+    Err(ApproverHmacRefusal::Invalid)
+}
+
+/// The parsed, time-checked K10 signature headers of one request.
+struct SignedEnvelope<'a> {
+    key_hash: String,
+    sig_hex: &'a str,
+    timestamp: &'a str,
+    ts_secs: i64,
+    body_str: &'a str,
+}
+
+impl SignedEnvelope<'_> {
+    /// Constant-time check that the presented signature is the HMAC of
+    /// `<ts>.<METHOD>.<subject>.<body>`.
+    fn signs(&self, method: &str, subject: &str) -> bool {
+        let canonical = format!("{}.{method}.{subject}.{}", self.timestamp, self.body_str);
+        let expected = crate::subscriptions::hmac_sha256_hex(&self.key_hash, &canonical);
+        constant_time_eq(expected.as_bytes(), self.sig_hex.as_bytes())
+    }
+
+    /// P2 (#628 agent-4): nonce-cache enforces single-use within the
+    /// 300s window. Without this, a captured signature could be
+    /// replayed N times against the same row before the timestamp
+    /// staled out — rendering the row-already-decided check the only
+    /// line of defence. The cache keys on the signature hex itself
+    /// (which already commits to ts + method + path + body + secret),
+    /// so any change to any field produces a new key.
+    fn consume_nonce(&self) -> Result<(), StatusCode> {
+        if !record_hmac_nonce(self.sig_hex, self.ts_secs) {
+            tracing::warn!(
+                "K10 approval rejected: signature replay (sig={}…)",
+                &self.sig_hex[..16.min(self.sig_hex.len())]
+            );
             return Err(StatusCode::UNAUTHORIZED);
         }
+        Ok(())
+    }
+}
+
+/// Parse the K10 signature headers and enforce the replay window. Every
+/// failure is a 401.
+fn parse_signed_envelope<'a>(
+    headers: &'a HeaderMap,
+    body: &'a [u8],
+) -> Result<SignedEnvelope<'a>, StatusCode> {
+    let Some(secret) = crate::config::active_hooks_hmac_secret() else {
+        // No server-wide HMAC configured → the K10 contract is
+        // strict by default: reject every inbound approval. This
+        // is the safe posture (better to refuse a write than to
+        // accept an unauthenticated one) and matches the spec
+        // header "HMAC signing per K7's pattern".
+        tracing::warn!("K10 approval rejected: no [hooks.subscription].hmac_secret configured");
+        return Err(StatusCode::UNAUTHORIZED);
     };
     let sig_header = headers
         .get(crate::HEADER_AI_MEMORY_SIGNATURE)
@@ -166,7 +422,7 @@ pub(crate) fn verify_approval_hmac(
         StatusCode::UNAUTHORIZED
     })?;
     let now_secs = Utc::now().timestamp();
-    let delta = now_secs - ts_secs;
+    let delta = now_secs.saturating_sub(ts_secs);
     if delta > APPROVAL_HMAC_MAX_AGE_SECS {
         tracing::warn!(
             "K10 approval rejected: stale signature (age {delta}s > {APPROVAL_HMAC_MAX_AGE_SECS}s window)"
@@ -176,34 +432,18 @@ pub(crate) fn verify_approval_hmac(
     if delta < -APPROVAL_HMAC_MAX_SKEW_SECS {
         tracing::warn!(
             "K10 approval rejected: future-dated signature (skew {}s > {APPROVAL_HMAC_MAX_SKEW_SECS}s tolerance)",
-            -delta
+            delta.saturating_neg()
         );
         return Err(StatusCode::UNAUTHORIZED);
     }
     let body_str = std::str::from_utf8(body).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    // P1 (#628 agent-4): bind method + pending_id so a captured
-    // signature can't be redirected to a different approval row.
-    let canonical = format!("{timestamp}.{method}.{pending_id}.{body_str}");
-    let key_hash = crate::subscriptions::sha256_hex(&secret);
-    let expected = crate::subscriptions::hmac_sha256_hex(&key_hash, &canonical);
-    if !constant_time_eq(expected.as_bytes(), sig_hex.as_bytes()) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    // P2 (#628 agent-4): nonce-cache enforces single-use within the
-    // 300s window. Without this, a captured signature could be
-    // replayed N times against the same row before the timestamp
-    // staled out — rendering the row-already-decided check the only
-    // line of defence. The cache keys on the signature hex itself
-    // (which already commits to ts + method + path + body + secret),
-    // so any change to any field produces a new key.
-    if !record_hmac_nonce(sig_hex, ts_secs) {
-        tracing::warn!(
-            "K10 approval rejected: signature replay (sig={}…)",
-            &sig_hex[..16.min(sig_hex.len())]
-        );
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    Ok(())
+    Ok(SignedEnvelope {
+        key_hash: crate::subscriptions::sha256_hex(&secret),
+        sig_hex,
+        timestamp,
+        ts_secs,
+        body_str,
+    })
 }
 
 /// Process-wide replay cache for verified K10 HMAC signatures. Entries
@@ -331,16 +571,31 @@ pub(crate) fn run_http_signed_gate<F: Fn(&str)>(
 #[allow(clippy::too_many_lines)]
 pub async fn approval_decide(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body_bytes: axum::body::Bytes,
 ) -> impl IntoResponse {
-    if let Err(status) = verify_approval_hmac(&headers, &body_bytes, "POST", &id) {
-        return (
-            status,
-            Json(json!({"error": crate::errors::msg::INVALID_OR_MISSING_SIGNATURE})),
-        )
-            .into_response();
+    // #9616 — the approver header through the one reader: a non-UTF-8
+    // or repeated header is the named 400, never "no approver".
+    let approver_header = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if let Err(refusal) =
+        verify_approver_bound_hmac(&headers, &body_bytes, "POST", &id, approver_header)
+    {
+        return refusal.refuse(&headers, &id, APPROVAL_DECIDE_ENDPOINT);
+    }
+    // #8495: under `identity_mode = enforce` the approver the signature
+    // names must also be the principal the credential is bound to, so one
+    // shared secret cannot cast every vote of a consensus quorum.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "approval_decide",
+    ) {
+        return resp;
     }
     let body: ApprovalRequestBody = match serde_json::from_slice(&body_bytes) {
         Ok(b) => b,
@@ -359,18 +614,9 @@ pub async fn approval_decide(
         )
             .into_response();
     }
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(a) => a,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     // #3394 — refuse `remember='forever'` before any sqlite/postgres work
     // so a false-success cannot land a decision (or a synthetic rule).
@@ -411,6 +657,9 @@ pub async fn approval_decide(
     // Snapshot the pending row before deciding so we can synthesise a
     // permission rule even after the row transitions.
     let pending_snapshot = db::get_pending_action(&lock.0, &id).ok().flatten();
+    // #8741 (#9152) — the finalised decision (approved?, produced memory)
+    // this request must deliver to the peers after the lock drops.
+    let mut decided: Option<(bool, Produced)> = None;
     let outcome = match body.decision {
         crate::approvals::Decision::Approve => {
             // #2355 — R40 signed-approval chokepoint, strictly ABOVE the
@@ -446,14 +695,25 @@ pub async fn approval_decide(
                     audit_decide_verdict(&agent_id, &id, body.decision, "allow");
                     let executed = db::execute_pending_action(&lock.0, &id);
                     match executed {
-                        Ok(memory_id) => json!({
+                        Ok(memory_id) => {
+                            // #8741 round 1 (F3) — a failed read-back is
+                            // Unread (the exact 202), never "nothing produced".
+                            let produced = memory_id
+                                .as_deref()
+                                .filter(|_| Produced::leaves_row(pending_snapshot.as_ref()))
+                                .map_or(Produced::Nothing, |mid| {
+                                    Produced::from_read(mid, db::get(&lock.0, mid))
+                                });
+                            decided = Some((true, produced));
+                            json!({
                             "approved": true,
                             "id": id,
                             (field_names::DECIDED_BY): agent_id,
                             "executed": true,
                             "memory_id": memory_id,
                             "remember": format!("{:?}", body.remember).to_lowercase(),
-                        }),
+                            })
+                        }
                         Err(e) => {
                             tracing::error!("execute pending error: {e}");
                             return (
@@ -511,6 +771,7 @@ pub async fn approval_decide(
                 Ok(db::RejectOutcome::Rejected) => {
                     // #2634 — explicit deny chains "refuse".
                     audit_decide_verdict(&agent_id, &id, body.decision, "refuse");
+                    decided = Some((false, Produced::Nothing));
                     json!({
                         "rejected": true,
                         "id": id,
@@ -543,6 +804,11 @@ pub async fn approval_decide(
     };
     drop(lock);
 
+    // #9996 — the decision is admitted against the pending action's namespace.
+    let pending_ns = pending_snapshot
+        .as_ref()
+        .map(|p| p.namespace.clone())
+        .unwrap_or_default();
     publish_decision_event(
         &id,
         &agent_id,
@@ -550,6 +816,36 @@ pub async fn approval_decide(
         body.remember,
         pending_snapshot,
     );
+    deliver_decision(&app, &id, &agent_id, &pending_ns, decided, outcome).await
+}
+
+/// #8741 (#9152) — the K10 decide route finalises the same decision as
+/// `approve_pending` / `reject_pending`, so it delivers the same effects
+/// through the ONE funnel on both backends: `200` with the quorum fields,
+/// or the exact `202 quorum_met false`. A vote still awaiting consensus
+/// (`decided == None`) finalises nothing and fans out nothing, as on the
+/// governance route.
+async fn deliver_decision(
+    app: &AppState,
+    id: &str,
+    agent_id: &str,
+    namespace: &str,
+    decided: Option<(bool, Produced)>,
+    mut outcome: serde_json::Value,
+) -> axum::response::Response {
+    if let Some((approved, produced)) = decided {
+        let decision = crate::models::PendingDecision {
+            id: id.to_string(),
+            approved,
+            decider: agent_id.to_string(),
+        };
+        if let Err(resp) =
+            super::fed_fanout::fanout_decision(app, &decision, namespace, &produced, &mut outcome)
+                .await
+        {
+            return resp;
+        }
+    }
     Json(outcome).into_response()
 }
 
@@ -578,6 +874,7 @@ async fn approval_decide_postgres(
     // as the sqlite branch).
     let pending_snapshot = app.store.get_pending(&ctx, id).await.ok().flatten();
     let remember_label = format!("{:?}", body.remember).to_lowercase();
+    let mut decided: Option<(bool, Produced)> = None;
     let outcome = match body.decision {
         crate::approvals::Decision::Approve => {
             // #2355 — R40 signed-approval chokepoint, strictly ABOVE the pg
@@ -604,14 +901,30 @@ async fn approval_decide_postgres(
                     // #2634 — record "allow" BEFORE the execute write below.
                     audit_decide_verdict(agent_id, id, body.decision, "allow");
                     match app.store.execute_pending_action(&ctx, id).await {
-                        Ok(memory_id) => json!({
-                            "approved": true,
-                            "id": id,
-                            (field_names::DECIDED_BY): agent_id,
-                            "executed": true,
-                            "memory_id": memory_id,
-                            "remember": remember_label,
-                        }),
+                        Ok(memory_id) => {
+                            // #8741 round 1 (F3 / sec-F2) — unfiltered read
+                            // (not the approver's visibility), failure is Unread.
+                            let produced = match memory_id
+                                .as_deref()
+                                .filter(|_| Produced::leaves_row(pending_snapshot.as_ref()))
+                            {
+                                Some(mid) => Produced::from_read(
+                                    mid,
+                                    super::consolidate_federation::store_get_any(&*app.store, mid)
+                                        .await,
+                                ),
+                                None => Produced::Nothing,
+                            };
+                            decided = Some((true, produced));
+                            json!({
+                                "approved": true,
+                                "id": id,
+                                (field_names::DECIDED_BY): agent_id,
+                                "executed": true,
+                                "memory_id": memory_id,
+                                "remember": remember_label,
+                            })
+                        }
                         Err(e) => {
                             tracing::error!("approval_decide(postgres): execute pending: {e}");
                             return (
@@ -660,6 +973,7 @@ async fn approval_decide_postgres(
                 Ok(crate::store::RejectOutcome::Rejected) => {
                     // #2634 — explicit deny chains "refuse".
                     audit_decide_verdict(agent_id, id, body.decision, "refuse");
+                    decided = Some((false, Produced::Nothing));
                     json!({
                         "rejected": true,
                         "id": id,
@@ -689,8 +1003,12 @@ async fn approval_decide_postgres(
             }
         }
     };
+    let pending_ns = pending_snapshot
+        .as_ref()
+        .map(|p| p.namespace.clone())
+        .unwrap_or_default();
     publish_decision_event(id, agent_id, body.decision, body.remember, pending_snapshot);
-    Json(outcome).into_response()
+    deliver_decision(app, id, agent_id, &pending_ns, decided, outcome).await
 }
 
 /// Shared post-decision fan-out for both storage-backend branches of
@@ -812,9 +1130,12 @@ pub fn sse_event_visible_to(
         return false;
     }
     let rules = crate::permissions::active_permission_rules();
+    // #8760: the same agent matcher as `Permissions::evaluate`, so an
+    // unclassifiable subscriber id or pattern never widens visibility.
+    let principal = crate::governance::agent_match::AgentPrincipal::classify(subscriber_agent);
     rules.iter().any(|r| {
         matches!(r.decision, crate::permissions::RuleDecision::Allow)
-            && crate::permissions::glob_matches(&r.agent_pattern, subscriber_agent)
+            && principal.matches(&r.agent_pattern, r.decision)
             && crate::permissions::glob_matches(&r.namespace_pattern, event_namespace)
     })
 }
@@ -837,7 +1158,7 @@ pub fn sse_event_visible_to(
 /// rows in namespaces an active K9 `Allow` rule grants them.
 pub async fn approvals_sse(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
 ) -> axum::response::Response {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use futures_core::Stream;
@@ -892,13 +1213,15 @@ pub async fn approvals_sse(
     // the historical `host:` bypass in `sse_event_visible_to`). A
     // client passing `X-Agent-Id: host:…` is treated as anonymous
     // (empty subscriber_agent → fail-closed).
-    let subscriber_agent = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.starts_with("host:"))
-        .unwrap_or("")
-        .to_string();
+    // #9616 — a non-UTF-8 or repeated header is the named 400.
+    let subscriber_agent = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    }
+    .map(str::trim)
+    .filter(|s| !s.starts_with("host:"))
+    .unwrap_or("")
+    .to_string();
 
     /// Bridges a `BroadcastStream<ApprovalEvent>` into the
     /// `Stream<Item = Result<Event, Infallible>>` axum's `Sse` requires.

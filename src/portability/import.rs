@@ -250,6 +250,28 @@ pub struct ImportReport {
     /// keep-destination + WARN + count disposition as
     /// [`Self::archived_memories_skipped_divergent`].
     pub archived_memory_links_skipped_divergent: usize,
+    /// #10388 — link rows (live `links[]` AND `archived_memory_links[]`)
+    /// that landed `unsigned` below the level their bundle claimed, because
+    /// the destination could not prove the claim (no signature, no enrolled
+    /// key for `observed_by`, or a level an imported link cannot hold). Their
+    /// signature and `observed_by` bytes are kept (3-agent vote (71472661)
+    /// L-5); each one is named in `warnings`.
+    pub links_attest_lowered: usize,
+    /// #10388 — link rows (live AND archived) SKIPPED because their signature
+    /// FAILED against the destination-enrolled key for `observed_by`. A forged
+    /// signature is never stored at a lower level (the #1464 invariant); each
+    /// one is named in `warnings`.
+    pub links_attest_forged_skipped: usize,
+    /// #10414 — link rows (live AND archived) stored at the level this
+    /// destination proved, which differs from the level the bundle claimed
+    /// (3-agent vote (71472661) V-5); each one is named in `warnings`.
+    pub links_attest_relabeled: usize,
+    /// #10414 — live link rows NOT applied because a DIFFERENT row already
+    /// holds the natural key at the destination; the destination row is
+    /// kept unchanged (V-1, V-3) and each one is named in `warnings`.
+    /// Archived link rows in that case are counted in
+    /// [`Self::archived_memory_links_skipped_divergent`].
+    pub links_conflict_kept: usize,
     /// v1.0.0 #3151 — `namespace_meta[]` bindings NOT staged because the
     /// destination already governs that namespace with a DIFFERENT binding.
     /// The `ON CONFLICT DO NOTHING` policy itself is DELIBERATE (an import
@@ -279,6 +301,14 @@ pub struct ImportReport {
     pub committed: bool,
     /// Human-readable non-fatal notes (dropped governance rules).
     pub warnings: Vec<String>,
+    /// #10411 F1 (3-agent vote (71472661) A-2) — the exact number of atoms
+    /// restored with `atom_of` NULL because their parent was absent from the
+    /// bundle and the destination (or quarantined or tombstoned there).
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    pub atom_parents_absent_warnings: Vec<String>,
 }
 
 /// Import the full v2 envelope into `conn`, FAIL-CLOSED and ALL-OR-NOTHING.
@@ -374,7 +404,28 @@ pub fn import_full_envelope(
     // acquires the reservation before any trust read or returns retriable busy
     // without applying any rows.
     let tx = begin_atomic_import(conn)?;
+    // #10027 (V-3) — read the destination's prior identity state for every
+    // agent the bundle carries a lineage for BEFORE any bundle row is staged,
+    // and refuse a bundle that would overwrite it.
+    let prior_lineage = destination_prior_state(&tx, env)?;
+    // #10031 — the `memory_atom_columns[]` sidecar is checked against the
+    // bundle before any write, and the rows it names that the destination
+    // already holds are noted so the apply touches only the rows THIS
+    // import writes.
+    let atom_present = check_atom_columns(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
+    // #10027 (V-1/V-2) — the bundle's own key-binding claim was stripped by
+    // both lanes above (#3464); rebind ONLY the key a verified walk of the
+    // staged chain proves, through the ledger, before the verdict below.
+    let rebound = rebind_from_verified_lineage(&tx, env, &prior_lineage, &mut report)?;
+    // #10031 — after every live insert, inside the same transaction: any
+    // refusal here rolls the whole import back. #10411 F1 — an atom whose
+    // parent is absent is restored with atom_of NULL and counted.
+    let atoms = crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
+        !atom_present.contains(id)
+    })?;
+    report.atom_parents_absent = atoms.parents_absent.total();
+    report.atom_parents_absent_warnings = atoms.parents_absent.warnings();
 
     // ── FAIL-CLOSED spine gate ──
     // Re-verify the STAGED audit spine with the substrate's own authoritative
@@ -439,6 +490,19 @@ pub fn import_full_envelope(
             audit.lineage
         );
     }
+    // #10027 (V-1) — a rebind is kept only on a VERIFIED verdict: every
+    // enrolled chain walked genesis to head with no failure (`NotDetected`,
+    // or `Revoked`, which a revocation or recovery record's signed
+    // compromise window raises over a chain that still verifies to its head),
+    // never on `Unknown` or `Missing`.
+    if rebound > 0 && !rebind_kept(&audit.lineage) {
+        anyhow::bail!(
+            "portability import REJECTED (fail-closed): an agent_pubkey binding was rebound from \
+             the bundle's agent_lineage but the staged lineage verdict is {:?}, not verified — \
+             a binding is restored only from a verified chain; NO rows were applied",
+            audit.lineage
+        );
+    }
 
     tx.commit()
         .context("portability import: transaction commit failed")?;
@@ -446,9 +510,346 @@ pub fn import_full_envelope(
     Ok(report)
 }
 
+/// #10031 — refuse a sidecar entry whose id is not a row of the bundle's
+/// `memories[]` (vote A-3), and return the sidecar ids the destination
+/// already holds (read inside the import transaction, before the inserts).
+fn check_atom_columns(
+    conn: &Connection,
+    env: &ExportEnvelope,
+) -> Result<std::collections::HashSet<String>> {
+    let bundle_ids: std::collections::HashSet<&str> =
+        env.memories.iter().map(|m| m.id.as_str()).collect();
+    crate::portability::atom_columns::check_bundle(&env.memory_atom_columns, &bundle_ids)?;
+    let bundle_rows: std::collections::HashMap<&str, (&str, &str)> = env
+        .memories
+        .iter()
+        .map(|m| (m.id.as_str(), (m.title.as_str(), m.content.as_str())))
+        .collect();
+    crate::portability::atom_columns::keeps_own_ids(conn, &env.memory_atom_columns, &bundle_rows)
+}
+
 fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {
     rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .context("portability import: could not open the atomic BEGIN IMMEDIATE transaction")
+}
+
+/// #10027 (F6, CBC-04) — a rebind is kept only on a VERIFIED lineage verdict:
+/// every enrolled chain walked genesis to head with no failure
+/// (`NotDetected`, or `Revoked`, which a revocation or recovery record's
+/// signed compromise window raises over a chain that still verifies to its
+/// head). `Unknown`, `Missing` and `Forged` never keep a rebind. The match
+/// names every variant with no wildcard, so a new verdict breaks the build
+/// here instead of silently keeping (or dropping) a binding.
+#[must_use]
+fn rebind_kept(verdict: &LineageCheck) -> bool {
+    match verdict {
+        LineageCheck::NotDetected | LineageCheck::Revoked { .. } => true,
+        LineageCheck::Unknown | LineageCheck::Forged { .. } | LineageCheck::Missing => false,
+    }
+}
+
+/// #10027 — one agent the bundle carries an `agent_lineage` chain for, with
+/// the number of lineage records the destination already held for it.
+struct PriorLineage {
+    agent_id: String,
+    prior_records: usize,
+}
+
+/// #10027 (F1) — every destination table [`destination_prior_state`] reads,
+/// in probe order. A missing one is a refusal, never "empty".
+const PRIOR_STATE_TABLES: [&str; 5] = [
+    "memories",
+    "archived_memories",
+    "agent_pubkey_history",
+    "agent_lineage",
+    crate::storage::schema_integrity::TABLE_SIGNED_EVENTS,
+];
+
+/// #10027 (F1) — whether `table` exists. A failed probe propagates (an
+/// unreadable catalogue is never read as "absent", and never as "present").
+fn prior_state_table_present(conn: &Connection, table: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        params![table],
+        |r| r.get(0),
+    )
+    .with_context(|| format!("portability import: could not probe destination table '{table}'"))
+}
+
+/// #10027 (3-agent vote 71472661, F1/V-3) — THE single reader of the
+/// destination's prior identity state, and the rebind's only input. It runs
+/// inside the import transaction BEFORE any bundle row is staged, for every
+/// agent the bundle carries a lineage for, and reads every source a binding
+/// can come from: the live registration, the archived registration, the
+/// `agent_pubkey_history` ledger, the `agent_lineage` rows and their
+/// `signed_events` witnesses. The import proceeds for an agent only when
+/// that state is empty in every source, or is a byte-identical prefix of the
+/// bundle's chain (each held record and signature equal to the bundle's at
+/// the same epoch, epochs contiguous from genesis, one witness per held
+/// record with the record's own payload hash, no archived registration, and
+/// the open ledger entry and flat binding on the held head). Anything else
+/// refuses with the exact reason; a source that cannot be read refuses too.
+fn destination_prior_state(conn: &Connection, env: &ExportEnvelope) -> Result<Vec<PriorLineage>> {
+    use std::collections::{BTreeSet, HashMap};
+    let ids: BTreeSet<&str> = env
+        .agent_lineage
+        .iter()
+        .map(|r| r.agent_id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    for table in PRIOR_STATE_TABLES {
+        if !prior_state_table_present(conn, table)? {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): the destination's prior identity \
+                 state cannot be read (table '{table}' is missing) — a source that cannot be \
+                 read is never treated as empty; NO rows were applied"
+            );
+        }
+    }
+    // Index the bundle chain once by (agent, epoch); only the destination-
+    // length prefix is ever converted (linear in the bundle, PERF-16).
+    let mut bundle: HashMap<(&str, u64), &crate::portability::dto::LineageDto> =
+        HashMap::with_capacity(env.agent_lineage.len());
+    let mut bundle_len: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+    for dto in &env.agent_lineage {
+        bundle.insert((dto.agent_id.as_str(), dto.epoch), dto);
+        *bundle_len.entry(dto.agent_id.as_str()).or_insert(0) += 1;
+    }
+    let mut prior = Vec::with_capacity(ids.len());
+    for id in ids {
+        let refuse = || {
+            anyhow::anyhow!(
+                "portability import REJECTED (fail-closed): agent '{id}' already holds a \
+                 registration, key binding or lineage in this destination that is not a prefix \
+                 of the bundle's agent_lineage chain — a restore never overwrites an existing \
+                 binding; NO rows were applied"
+            )
+        };
+        let title = crate::models::agent_registration_title(id);
+        let registered: i64 = conn.query_row(
+            crate::storage::SQL_COUNT_MEMORY_BY_NS_TITLE,
+            params![crate::models::AGENTS_NAMESPACE, title],
+            |r| r.get(0),
+        )?;
+        let archived: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM archived_memories WHERE namespace = ?1 AND title = ?2",
+            params![crate::models::AGENTS_NAMESPACE, title],
+            |r| r.get(0),
+        )?;
+        let ledger: Vec<(String, Option<String>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT pubkey_b64, superseded_at FROM agent_pubkey_history
+                  WHERE agent_id = ?1 ORDER BY version",
+            )?;
+            stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let records = crate::storage::read_lineage(conn, id)?;
+        let witnesses = crate::storage::lineage_witness_hashes(conn, id)?;
+        let Some((head, _)) = records.last() else {
+            if registered > 0 || archived > 0 || !ledger.is_empty() || !witnesses.is_empty() {
+                return Err(refuse());
+            }
+            prior.push(PriorLineage {
+                agent_id: id.to_string(),
+                prior_records: 0,
+            });
+            continue;
+        };
+        if archived > 0
+            || records.len() > bundle_len.get(id).copied().unwrap_or(0)
+            || witnesses.len() != records.len()
+        {
+            return Err(refuse());
+        }
+        let mut held_hashes = Vec::with_capacity(records.len());
+        for (index, (record, signature)) in records.iter().enumerate() {
+            let in_place = u64::try_from(index).is_ok_and(|e| e == record.epoch);
+            let matches_bundle = bundle
+                .get(&(id, record.epoch))
+                .and_then(|dto| (*dto).clone().try_into_domain().ok())
+                .is_some_and(|export| export.record == *record && export.signature == *signature);
+            if !in_place || !matches_bundle {
+                return Err(refuse());
+            }
+            held_hashes.push(record.witness_payload_hash().map_err(|_| refuse())?);
+        }
+        let mut held_witnesses = witnesses;
+        held_witnesses.sort_unstable();
+        held_hashes.sort_unstable();
+        if held_witnesses != held_hashes {
+            return Err(refuse());
+        }
+        let head_key =
+            crate::identity::keypair::canonical_public_base64(&head.successor_pubkey_b64)?;
+        let open_on_head = matches!(ledger.last(), Some((k, None)) if *k == head_key);
+        let flat = crate::storage::agent_pubkey(conn, id)?;
+        if !open_on_head || flat.as_deref() != Some(&head_key) {
+            return Err(refuse());
+        }
+        prior.push(PriorLineage {
+            agent_id: id.to_string(),
+            prior_records: records.len(),
+        });
+    }
+    Ok(prior)
+}
+
+/// #10027 (3-agent vote 71472661, F2 R-1..R-3) — the destination recovery
+/// bar, an additive gate that only RAISES the committed one. A recovery or
+/// revocation record on the staged chain needs a destination recovery policy
+/// with guardians AND a threshold (never a default of 1); a recovery record
+/// also needs at least `max(committed threshold, destination threshold)`
+/// distinct valid enrolled guardian signers. `verify_recovery_record` and the
+/// chain walk stay byte-unchanged; this gate only reads their signer count.
+/// A revocation is signed by its predecessor key alone and commits no
+/// threshold, so it takes the policy gate only.
+fn destination_recovery_gate(
+    id: &str,
+    records: &[(crate::identity::lineage::LineageRecord, Vec<u8>)],
+    policy: Option<&crate::identity::lineage::RecoveryPolicy>,
+) -> Result<()> {
+    use crate::identity::lineage::{LineageError, LineageReason};
+    for (record, quorum) in records {
+        let epoch = record.epoch;
+        let needs_policy = match record.reason {
+            LineageReason::Recovery | LineageReason::Revocation => true,
+            LineageReason::Genesis | LineageReason::Rotation => false,
+        };
+        if !needs_policy {
+            continue;
+        }
+        let (Some(policy), Some(dest)) = (policy, policy.and_then(|p| p.threshold)) else {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage holds a recovery \
+                 or revocation record at epoch {epoch} but this destination has no recovery \
+                 policy — set {} and {} before import; NO rows were applied",
+                crate::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+                crate::identity::lineage::RECOVERY_THRESHOLD_ENV
+            );
+        };
+        if record.reason != LineageReason::Recovery {
+            continue;
+        }
+        let signers = match crate::identity::lineage::verify_recovery_record(record, quorum, policy)
+        {
+            Ok(verified) => verified.distinct_signers,
+            Err(LineageError::RecoveryQuorumNotMet { distinct, .. }) => distinct,
+            Err(e) => anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage recovery record \
+                 at epoch {epoch} does not verify ({e}) — NO rows were applied"
+            ),
+        };
+        let committed = record
+            .recovery_threshold
+            .and_then(|t| usize::try_from(t).ok())
+            .unwrap_or(usize::MAX);
+        let need = committed.max(dest);
+        if signers < need {
+            anyhow::bail!(
+                "portability import REJECTED (fail-closed): agent '{id}' lineage record at epoch \
+                 {epoch} carries {signers} distinct valid signer(s) but needs at least {need} \
+                 (committed threshold {committed}, destination threshold {dest}) — NO rows were \
+                 applied"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #10027 (3-agent vote 71472661, V-1/V-2/V-4/V-6) — THE rebind: restore an
+/// `_agents` key binding the strip (#3464) removed, but ONLY to the key a
+/// verified walk of the staged `agent_lineage` chain proves, and only when
+/// the bundle's own claim names exactly that key. The claim is never the
+/// authority: it is checked against the verified head and otherwise ignored
+/// (the stripped row then fails the lineage gate with its existing reason).
+/// The hand-offs the destination does not yet hold are replayed through the
+/// ledger's bind family in the import transaction, and every rebind is named
+/// in the report by agent id and key fingerprint. Returns the rebind count;
+/// the caller keeps a rebind only on a verified lineage verdict.
+fn rebind_from_verified_lineage(
+    conn: &Connection,
+    env: &ExportEnvelope,
+    prior: &[PriorLineage],
+    report: &mut ImportReport,
+) -> Result<usize> {
+    use crate::identity::lineage::LineageReason;
+    use crate::identity::pubkey_bind::PossessionProof;
+    use sha2::{Digest, Sha256};
+    let policy = crate::identity::lineage::RecoveryPolicy::from_env();
+    let mut rebound = 0;
+    for PriorLineage {
+        agent_id: id,
+        prior_records,
+    } in prior
+    {
+        let records = crate::storage::read_lineage(conn, id)?;
+        destination_recovery_gate(id, &records, policy.as_ref())?;
+        let title = crate::models::agent_registration_title(id);
+        let Some(claim) = env
+            .memories
+            .iter()
+            .find(|m| m.namespace == crate::models::AGENTS_NAMESPACE && m.title == title)
+        else {
+            continue;
+        };
+        let field = |name: &str| claim.metadata.get(name).and_then(serde_json::Value::as_str);
+        let (Some(key), Some(bound_at)) = (
+            field(crate::models::field_names::AGENT_PUBKEY),
+            field(crate::models::field_names::PUBKEY_BOUND_AT),
+        ) else {
+            continue;
+        };
+        let Ok(key) = crate::identity::keypair::canonical_public_base64(key) else {
+            continue;
+        };
+        if chrono::DateTime::parse_from_rfc3339(bound_at).is_err() {
+            continue;
+        }
+        let witnesses = crate::storage::lineage_witness_hashes(conn, id)?;
+        let Ok(verified) = crate::identity::lineage::verify_lineage_with_recovery(
+            &records,
+            &witnesses,
+            Some(&key),
+            policy.as_ref(),
+        ) else {
+            continue;
+        };
+        let head = crate::identity::keypair::encode_public_base64(&verified.head_key);
+        if head != key || records.len() <= *prior_records {
+            continue;
+        }
+        let last = records.len() - 1;
+        let mut steps = Vec::with_capacity(records.len() - prior_records);
+        for (index, (record, _)) in records.iter().enumerate().skip(*prior_records) {
+            let (pred, succ) = (&record.predecessor_pubkey_b64, &record.successor_pubkey_b64);
+            let proof = if record.reason == LineageReason::Recovery {
+                PossessionProof::from_verified_guardian_recovery(id, pred, succ)?
+            } else {
+                PossessionProof::from_verified_lineage_succession(id, pred, succ)?
+            };
+            steps.push(crate::storage::LineageRebindStep {
+                pubkey_b64: crate::identity::keypair::canonical_public_base64(succ)?,
+                proof,
+                bound_at: if index == last {
+                    bound_at.to_string()
+                } else {
+                    record.not_before.clone()
+                },
+            });
+        }
+        crate::storage::restore_lineage_bindings_no_tx(conn, id, &steps)?;
+        let digest = Sha256::digest(verified.head_key.to_bytes());
+        let fingerprint: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        report.warnings.push(format!(
+            "agent '{id}': _agents key binding rebound from verified agent_lineage \
+             (sha256:{fingerprint})"
+        ));
+        rebound += 1;
+    }
+    Ok(rebound)
 }
 
 /// Stage every class into `conn` (a live transaction). Any `?` here aborts the
@@ -775,6 +1176,7 @@ fn apply_all_classes(
             }
         }
     }
+    let mut link_tally = crate::portability::link_restore::LinkAdmission::default();
     for link in &env.links {
         // Pre-ship 3x7 HIGH-2 (link lane) — L1 parity with the `cli::io`
         // per-link `validate::validate_link` gate: id shape, closed
@@ -827,64 +1229,54 @@ fn apply_all_classes(
             );
             continue;
         }
-        // #2215 — repopulate the schema-v75 lineage-DAG cid mirror
-        // (`source_cid` / `target_cid`) so an imported edge keeps its
-        // tombstone-resilient node identity (pre-fix the raw INSERT dropped
-        // both columns, so EVERY imported edge landed NULL — a #2006 residual
-        // fidelity gap). Resolution, gated on `lineage_dag_enabled()` for
-        // byte-parity with the native `create_link_signed` write path (COND;
-        // when the DAG is OFF the mirror binds NULL — the legacy shape):
-        //   1. PREFER the value the bundle carried (a fresh exporter round-trips
-        //      the source's real cid via `MemoryLink.source_cid`/`target_cid`);
-        //   2. else BACKFILL by probing the just-staged endpoint's `memories.cid`
-        //      (an older bundle that predates the exporter twin fix carries no
-        //      cids — the memories loop above re-derived them deterministically,
-        //      so the mirror resolves from the live endpoint);
-        //   3. else leave NULL — the pre-v75 legacy state (endpoint has no cid).
-        //      DEGRADE, do not INVENT: a NULL mirror still resolves via the
-        //      query layer's live LEFT JOIN while both endpoints are present.
-        let (source_cid, target_cid): (Option<String>, Option<String>) =
-            if crate::config::lineage_dag_enabled() {
-                (
-                    link.source_cid
-                        .clone()
-                        .or_else(|| crate::storage::read_memory_cid(conn, &link.source_id)),
-                    link.target_cid
-                        .clone()
-                        .or_else(|| crate::storage::read_memory_cid(conn, &link.target_id)),
-                )
-            } else {
-                (None, None)
-            };
-        // RAW, byte-preserving (`create_link` would re-derive the signature +
-        // attest_level — a loss). `OR IGNORE` is idempotent on the natural
-        // key (UNIQUE constraint) ONLY — it does NOT cover FK violations
-        // (SQLite ON CONFLICT never applies to FK constraints; the pre-F1
-        // comment here claimed otherwise), which is why the endpoint probe
-        // above must run before this INSERT.
-        let n = conn
-            .execute(
-                "INSERT OR IGNORE INTO memory_links \
-                    (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                     observed_by, signature, attest_level, source_cid, target_cid) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
+        // #9948 / #10386 / #10388 — the ONE link admission and the ONE link
+        // write (`portability::link_restore`). Byte-preserving: valid_from,
+        // valid_until, observed_by, signature and both cids land verbatim
+        // (a carried cid is kept whatever `lineage_dag_enabled()` says; an
+        // uncarried one backfills from the staged endpoint while the DAG is
+        // on, #2215). The level is the one this destination proves by
+        // verifying the signature again, never the bundle's claim. `OR
+        // IGNORE` is idempotent on the natural key ONLY — it does NOT cover
+        // FK violations, which is why the endpoint probe above runs first.
+        // #10414: an ignored insert whose stored row differs is kept and
+        // counted in `links_conflict_kept` (V-1); a link the write refuses
+        // (no `created_at`) or a constraint suppressed fails the import
+        // closed, before its transaction commits.
+        let outcome = crate::portability::link_restore::restore_live_link(
+            conn,
+            link,
+            &mut link_tally,
+            &mut report.warnings,
+        )?;
+        match outcome {
+            crate::portability::link_restore::LinkRestoreOutcome::Refused(reason) => {
+                anyhow::bail!(
+                    "link {}->{} ({}) refused: {reason}",
                     link.source_id,
                     link.target_id,
-                    link.relation.as_str(),
-                    link.created_at,
-                    link.valid_from,
-                    link.valid_until,
-                    link.observed_by,
-                    link.signature,
-                    link.attest_level,
-                    source_cid,
-                    target_cid,
-                ],
-            )
-            .with_context(|| format!("import link {}->{}", link.source_id, link.target_id))?;
-        report.links += n;
+                    link.relation
+                );
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Suppressed => {
+                anyhow::bail!(
+                    "link {}->{} ({}) refused: {}",
+                    link.source_id,
+                    link.target_id,
+                    link.relation,
+                    crate::portability::link_restore::LINK_SUPPRESSED
+                );
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Written
+            | crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent
+            | crate::portability::link_restore::LinkRestoreOutcome::ConflictKept
+            | crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped => {}
+        }
+        report.links += outcome.rows();
     }
+    report.links_attest_lowered += link_tally.lowered;
+    report.links_attest_forged_skipped += link_tally.forged_skipped;
+    report.links_attest_relabeled += link_tally.relabeled;
+    report.links_conflict_kept += link_tally.conflict_kept;
 
     // (2b) archived_memories — v1.0.0 #2571. Byte-preserved for every
     // column EXCEPT content/encrypted_envelope, which are RE-SEALED against
@@ -1067,7 +1459,11 @@ fn apply_all_classes(
                         .transpose()?,
                     mem.confidence_decayed_at,
                     row.mentioned_entity_id,
-                    mem.version,
+                    // #4390 — a bundle's `version` is remote-asserted: clamp it
+                    // exactly as the federation merge funnels do, so a restored
+                    // row's next honest edit still passes every peer's receive
+                    // validation (the #4373 divergence through this lane).
+                    crate::models::replicated_version::bounded_inbound_version(mem.version, None),
                     mem.lifecycle_state.as_str(),
                     encrypted_envelope,
                     row.kind_provenance,
@@ -1242,95 +1638,43 @@ fn apply_all_classes(
     // arm), so a snapshot referencing an id absent at this destination is a
     // harmless inert row, never an FK-abort risk (unlike the live
     // `memory_links` loop above, pre-ship 3x7 F1).
+    let mut archived_tally = crate::portability::link_restore::LinkAdmission::default();
     for link in &env.archived_memory_links {
-        let n = conn
-            .execute(
-                "INSERT OR IGNORE INTO archived_memory_links \
-                    (source_id, target_id, relation, created_at, valid_from, valid_until, \
-                     observed_by, signature, attest_level, archived_at, source_cid, target_cid) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    link.source_id,
-                    link.target_id,
-                    link.relation,
-                    link.created_at,
-                    link.valid_from,
-                    link.valid_until,
-                    link.observed_by,
-                    link.signature.as_ref().map(|h| h.0.as_slice()),
-                    link.attest_level,
-                    link.archived_at,
-                    link.source_cid,
-                    link.target_cid,
-                ],
-            )
-            .with_context(|| {
-                format!(
-                    "import archived_memory_link {}->{}",
-                    link.source_id, link.target_id
-                )
-            })?;
-        // #3151 — same silent-drop class as the `archived_memories` lane
-        // above, and the same keep-destination + WARN + count disposition: an
-        // ignore on the `(source_id, target_id, relation)` PK kept the
-        // destination's edge and discarded the bundle's with no signal. No
-        // re-seal here (the table stores no content), so a straight column
-        // probe is byte-exact. As on the lane above, `INSERT OR IGNORE` also
-        // swallows non-PK constraint failures, so a second probe distinguishes
-        // "a divergent edge is already there" from "nothing landed and nothing
-        // is there" — both were silent pre-fix, and they are different facts.
-        if n == 0 {
-            let identical: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM archived_memory_links \
-                     WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3 \
-                       AND created_at = ?4 AND valid_from IS ?5 AND valid_until IS ?6 \
-                       AND observed_by IS ?7 AND signature IS ?8 AND attest_level IS ?9 \
-                       AND archived_at = ?10)",
-                    params![
-                        link.source_id,
-                        link.target_id,
-                        link.relation,
-                        link.created_at,
-                        link.valid_from,
-                        link.valid_until,
-                        link.observed_by,
-                        link.signature.as_ref().map(|h| h.0.as_slice()),
-                        link.attest_level,
-                        link.archived_at,
-                    ],
-                    |r| r.get(0),
-                )
-                .with_context(|| {
-                    format!(
-                        "import: identity probe for archived_memory_link {}->{}",
-                        link.source_id, link.target_id
-                    )
-                })?;
-            if identical {
+        // #10387 / #10388 — the ONE admission and the ONE write. The level
+        // bound is the one this destination proves, never the bundle claim;
+        // a forged archived link is skipped and counted, never stored.
+        let row = crate::portability::link_restore::RestoredLink::of_archived(link);
+        let table = crate::portability::link_restore::LinkTable::Archived {
+            archived_at: &link.archived_at,
+        };
+        // #10414 (3-agent vote (71472661) V-1, V-3): the ONE rule, the ONE
+        // write and the ONE tally, the same call every other lane makes. An
+        // ignored insert is compared column by column with the stored row
+        // (`LinkRowColumns::compare`, `archived_at` included): an identical
+        // row is an idempotent re-import, a differing one is KEPT unchanged
+        // and counted in both `links_conflict_kept` and the #3151
+        // `archived_memory_links_skipped_divergent`, with one warning.
+        let outcome = crate::portability::link_restore::restore_link_row(
+            conn,
+            table,
+            &row,
+            &mut archived_tally,
+            &mut report.warnings,
+        )?;
+        match outcome {
+            crate::portability::link_restore::LinkRestoreOutcome::Written
+            | crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped => {}
+            crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent => {
                 report.idempotent_rows_already_present += 1;
-            } else {
-                let occupied: bool = conn
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM archived_memory_links \
-                         WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3)",
-                        params![link.source_id, link.target_id, link.relation],
-                        |r| r.get(0),
-                    )
-                    .with_context(|| {
-                        format!(
-                            "import: occupancy probe for archived_memory_link {}->{}",
-                            link.source_id, link.target_id
-                        )
-                    })?;
-                let why = if occupied {
-                    "a DIFFERENT archived edge already occupies this \
-                     (source_id, target_id, relation) at the destination, which is KEPT"
-                } else {
-                    "the INSERT was suppressed by a table constraint and NO edge occupies \
-                     this (source_id, target_id, relation) at the destination"
-                };
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::ConflictKept => {
                 report.archived_memory_links_skipped_divergent += 1;
+            }
+            crate::portability::link_restore::LinkRestoreOutcome::Suppressed => {
+                // #3151 — `INSERT OR IGNORE` also swallows non-PK constraint
+                // failures; nothing landed and nothing holds the key.
+                report.archived_memory_links_skipped_divergent += 1;
+                let why = crate::portability::link_restore::LINK_SUPPRESSED;
                 report.warnings.push(format!(
                     "archived memory link {}->{} ({}) NOT applied: {why}",
                     link.source_id, link.target_id, link.relation
@@ -1344,13 +1688,45 @@ fn apply_all_classes(
                     "bundle archived link NOT applied"
                 );
             }
+            crate::portability::link_restore::LinkRestoreOutcome::Refused(reason) => {
+                anyhow::bail!(
+                    "archived memory link {}->{} ({}) refused: {reason}",
+                    link.source_id,
+                    link.target_id,
+                    link.relation
+                );
+            }
         }
-        report.archived_memory_links += n;
+        report.archived_memory_links += outcome.rows();
     }
+    report.links_attest_lowered += archived_tally.lowered;
+    report.links_attest_forged_skipped += archived_tally.forged_skipped;
+    report.links_attest_relabeled += archived_tally.relabeled;
+    report.links_conflict_kept += archived_tally.conflict_kept;
 
     // (3) signed_events — RAW (byte-preserve prev_hash/sequence/cause_hash).
     for dto in &env.signed_events {
         let ev: crate::signed_events::SignedEvent = dto.clone().into();
+        // #10074 (S-2) — a restore carries its one cutoff row byte-for-byte
+        // (standard 4), but never a SECOND cutoff row next to a different one.
+        if ev.event_type == crate::signed_events::LEGACY_CUTOFF_EVENT_TYPE {
+            let other: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM signed_events \
+                     WHERE event_type = ?1 AND id <> ?2)",
+                    params![crate::signed_events::LEGACY_CUTOFF_EVENT_TYPE, ev.id],
+                    |r| r.get(0),
+                )
+                .with_context(|| format!("import: cutoff probe for signed_event {}", ev.id))?;
+            if other {
+                anyhow::bail!(
+                    "import signed_event {} (sequence {}): a different legacy cutoff row \
+                     already exists; refusing a second cutoff",
+                    ev.id,
+                    ev.sequence
+                );
+            }
+        }
         let n = conn
             .execute(
                 "INSERT OR IGNORE INTO signed_events \
@@ -1978,6 +2354,10 @@ fn verify_staged_revision_chain(conn: &Connection) -> Result<Option<String>> {
     }
     Ok(None)
 }
+
+#[cfg(test)]
+#[path = "import_lineage_rebind_10027_tests.rs"]
+mod lineage_rebind_10027_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3065,6 +3445,65 @@ mod tests {
             serde_json::from_str(&got.content).expect("registration content JSON");
         assert!(mirrored.get(field_names::AGENT_PUBKEY).is_none());
         assert!(mirrored.get(field_names::PUBKEY_BOUND_AT).is_none());
+    }
+
+    /// #8341 (voter condition 5): a `--trust-source` restore of a bundle whose
+    /// `_agents` registration row disagrees with the DESTINATION's ledger (the
+    /// agent is bound to another key there) neither aborts the whole restore
+    /// nor rewrites the destination binding: the ledger stays authoritative,
+    /// the destination row still carries its projection and `memories_fts`
+    /// stays in step.
+    #[test]
+    fn trust_source_restore_of_mismatched_registration_keeps_ledger_8341() {
+        use crate::models::field_names;
+        let agent = "ai:trusted-restore-mismatch-8341";
+        let bind = |conn: &Connection| {
+            crate::db::register_agent(conn, agent, "test", &[]).expect("register");
+            let kp = crate::identity::keypair::generate(agent).expect("keypair");
+            crate::db::bind_agent_pubkey_with_keypair(conn, agent, &kp).expect("bind");
+        };
+        let src = fresh_conn("restore-mismatch-src-8341");
+        bind(&src);
+        let env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+        let dst = fresh_conn("restore-mismatch-dst-8341");
+        bind(&dst);
+        let ledger_before = crate::storage::agent_pubkey_versions(&dst, agent).expect("history");
+
+        let report =
+            import_full_envelope(&dst, &env, &opts_trusted()).expect("trusted restore commits");
+        assert!(report.committed, "no silent whole-restore rollback");
+        assert_eq!(
+            crate::storage::agent_pubkey_versions(&dst, agent).expect("history"),
+            ledger_before,
+            "a restore never moves the destination binding"
+        );
+        let (key, bound_at): (String, String) = dst
+            .query_row(
+                "SELECT pubkey_b64, bound_at FROM agent_pubkey_history
+                  WHERE agent_id = ?1 AND superseded_at IS NULL",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("open history row");
+        let (meta, content): (String, String) = dst
+            .query_row(
+                "SELECT metadata, content FROM memories WHERE namespace = ?1 AND title = ?2",
+                rusqlite::params![
+                    crate::models::AGENTS_NAMESPACE,
+                    crate::models::agent_registration_title(agent)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("one registration row");
+        for mirror in [meta, content] {
+            let v: serde_json::Value = serde_json::from_str(&mirror).expect("JSON mirror");
+            assert_eq!(v[field_names::AGENT_PUBKEY], serde_json::json!(key));
+            assert_eq!(v[field_names::PUBKEY_BOUND_AT], serde_json::json!(bound_at));
+        }
+        dst.execute_batch(
+            "INSERT INTO memories_fts(memories_fts, rank) VALUES('integrity-check', 1)",
+        )
+        .expect("memories_fts in step after a trusted restore");
     }
 
     /// ★ HIGH-2: rows violating the write invariants (over-MAX_CONTENT_SIZE,

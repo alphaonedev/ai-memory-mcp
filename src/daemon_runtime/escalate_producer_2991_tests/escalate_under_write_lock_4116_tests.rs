@@ -34,6 +34,8 @@ fn memory(title: &str, ns: &str) -> Memory {
         content: format!("body of {title} — long enough to be a real memory"),
         tier: Tier::Long,
         metadata: serde_json::json!({ "agent_id": "ai:worker-4116" }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..Memory::default()
     }
 }
@@ -161,7 +163,7 @@ fn assert_escalation_queued<T: std::fmt::Debug>(
     );
     assert!(
         !msg.to_ascii_lowercase().contains("busy") && !msg.contains("locked"),
-        "{funnel}: must not fail on its own writer lock, got: {msg}"
+        "{funnel}: must not fail on its own writer lock"
     );
     assert!(
         elapsed < UNDER_BUSY_TIMEOUT,
@@ -365,7 +367,7 @@ fn deferred_queue_failure_never_reports_a_phantom_pending_id() {
     // Caller-owned transaction: the deferred wording, which never claims the
     // row exists, and the named id is indeed absent.
     let err = {
-        let txn = crate::storage::connection::WriteTxn::begin(&conn).expect("open write txn");
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).expect("begin");
         let out = crate::storage::update_with_expected_version(
             &conn,
             &target.id,

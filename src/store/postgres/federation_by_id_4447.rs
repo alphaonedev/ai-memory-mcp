@@ -144,15 +144,13 @@ impl PostgresStore {
             // edge carries `valid_until`; project it onto the AGE edge so the
             // receiver's current-view Cypher reads exclude it exactly as the
             // relational reads do (else the relayed retraction is lost graph-side).
-            let vf_str = valid_from.map(|t| t.to_rfc3339());
-            let vu_str = valid_until.map(|t| t.to_rfc3339());
             match project_link_into_age(
                 &mut tx,
                 &link.source_id,
                 &link.target_id,
                 link.relation.as_str(),
-                vf_str.as_deref(),
-                vu_str.as_deref(),
+                valid_from,
+                valid_until,
             )
             .await
             {
@@ -521,6 +519,7 @@ impl PostgresStore {
         ctx: &CallerContext,
         id: &str,
         authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
+        federated: bool,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
         // v1.0.0 #3520 — routed through the shared bounded-retry funnel. Restore
@@ -538,6 +537,18 @@ impl PostgresStore {
                     .begin()
                     .await
                     .map_err(|e| to_store_err("begin archive_restore tx", e))?;
+                // v1.0.0 #4029 — the federated `restores[]` apply: the G30
+                // tombstone gate runs INSIDE this transaction, after the
+                // admission advisory locks (`tombstone_serial_4029`), so a
+                // forget committing between a separate probe and this restore
+                // can no longer leave a restored live row beside its tombstone.
+                if federated
+                    && tombstone_serial_4029::admit_or_tombstoned(&mut tx, id)
+                        .await
+                        .map_err(|e| to_store_err("archive_restore tombstone gate", e))?
+                {
+                    return Ok(false);
+                }
 
                 // v1.0.0 #3271 (SECURITY-high) — SAL-side caller-owns gate, the
                 // archive-RESTORE sibling of the #3193 `archive_by_ids` gate. Pre-fix
@@ -939,15 +950,13 @@ impl PostgresStore {
                                 .await
                                 .map_err(|e| to_store_err("savepoint age_restore_projection", e))?;
                             // #2377 (FIX #9) — carry the restored edge's validity.
-                            let vf_str = valid_from.map(|t| t.to_rfc3339());
-                            let vu_str = valid_until.map(|t| t.to_rfc3339());
                             match project_link_into_age(
                                 &mut tx,
                                 src,
                                 dst,
                                 rel,
-                                vf_str.as_deref(),
-                                vu_str.as_deref(),
+                                *valid_from,
+                                *valid_until,
                             )
                             .await
                             {

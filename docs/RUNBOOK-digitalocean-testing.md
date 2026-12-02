@@ -18,7 +18,7 @@ The reproducible, versioned, CI-driven implementation of everything in
 this runbook lives at
 [`alphaonedev/ai-memory-ship-gate`](https://github.com/alphaonedev/ai-memory-ship-gate).
 That repo's `terraform/`, `scripts/phase{1,2,3,4}_*.sh`, and
-`.github/workflows/campaign.yml` are the **executable** forms of the
+`workflows/campaign.yml` under that repo's `.github/` are the **executable** forms of the
 commands below. This document describes the methodology; the other
 repo runs it.
 
@@ -241,11 +241,12 @@ for i in $(seq 1 1000); do
 done
 wait
 
-# Migrate to Postgres
+# Migrate to Postgres; the URL carries the password, so it goes in a 0600 file, never on argv (#4600)
+(umask 077; printf '%s\n' "postgres://ai_memory:${DB_PASS}@${DB_HOST}:25060/defaultdb?sslmode=verify-full&sslrootcert=/etc/ai-memory/do-ca.crt" > /etc/ai-memory/store-url)
+# (#3705: sslmode=require is refused at connect — download the managed-database CA from the DO console to /etc/ai-memory/do-ca.crt)
 ai-memory migrate \
   --from sqlite:///var/lib/ai-memory/ai-memory.db \
-  --to "postgres://ai_memory:${DB_PASS}@${DB_HOST}:25060/defaultdb?sslmode=verify-full&sslrootcert=/etc/ai-memory/do-ca.crt" \
-  # (#3705: sslmode=require is refused at connect — download the managed-database CA from the DO console to /etc/ai-memory/do-ca.crt)
+  --to-url-file /etc/ai-memory/store-url \
   --batch 500 --json > /tmp/migrate-report.json
 
 # Verify
@@ -293,7 +294,7 @@ v0.6.0.0 tags **only** when:
 - [ ] All per-phase JSON reports are attached to the release PR.
 
 On pass: cut the tag, archive the droplets, publish the aggregated
-report as `docs/CAMPAIGN-v0.6.0.0.md` on the release.
+report on the release (the report is not published in this repository).
 
 ## Not included (deliberate)
 

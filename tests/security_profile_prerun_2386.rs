@@ -89,6 +89,10 @@ fn below_floor_abort_still_fires_after_relocation_2386() {
     let db = dir.path().join("ai-memory.db");
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .arg("--db")
         .arg(&db)
         .args(["stats", "--json"])

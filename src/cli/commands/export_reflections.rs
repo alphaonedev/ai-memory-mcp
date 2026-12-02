@@ -22,7 +22,7 @@
 //! the file on disk is a derived artefact. Operators may freely
 //! delete / regenerate the directory at any time.
 
-use std::fs;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -33,10 +33,40 @@ use serde::Serialize;
 use crate::cli::CliOutput;
 use crate::db;
 use crate::models::{Memory, MemoryKind};
+use crate::yaml_frontmatter::{YamlScalarKind, yaml_scalar};
+
+pub(crate) mod private_file;
+use private_file::PrivateExportDir;
 
 /// Reflection-export subdirectory under `~/.ai-memory` — shared with the
 /// post-reflect auto-export hook (#1558 batch 6).
 pub(crate) const REFLECTIONS_SUBDIR: &str = "reflections";
+
+/// Maximum input characters included per stored value in export messages.
+const EXPORT_DIAGNOSTIC_MAX_CHARS: usize = 128;
+
+/// Bound allocation before Debug escaping, preserving UTF-8 boundaries.
+fn export_diagnostic(value: &str) -> String {
+    let prefix: String = value.chars().take(EXPORT_DIAGNOSTIC_MAX_CHARS).collect();
+    if prefix.len() < value.len() {
+        format!("{prefix:?} [truncated; original_bytes={}]", value.len())
+    } else {
+        format!("{prefix:?}")
+    }
+}
+
+/// Refuse an invalid durable ID before a filesystem export creates anything.
+/// ERRORS-02/15: retain the validation cause; OWNERSHIP-05/15: borrow inputs
+/// and reuse the bounded, character-safe diagnostic formatter from #8605.
+pub(crate) fn validate_export_id(id: &str, namespace: &str) -> Result<()> {
+    crate::validate::validate_id(id).with_context(|| {
+        format!(
+            "memory {} namespace {}: refusing export id",
+            export_diagnostic(id),
+            export_diagnostic(namespace)
+        )
+    })
+}
 
 /// CLI args for `ai-memory export-reflections`.
 #[derive(Args, Debug, Clone)]
@@ -48,7 +78,7 @@ pub struct ExportReflectionsArgs {
     pub namespace: Option<String>,
 
     /// Output directory root. Defaults to `~/.ai-memory/reflections/`.
-    /// The directory is created if it does not exist.
+    /// Created with mode 0700; existing directories must already be private.
     #[arg(long, value_name = "PATH")]
     pub out_dir: Option<PathBuf>,
 
@@ -104,27 +134,69 @@ struct JsonEnvelope<'a> {
 pub fn run(db_path: &Path, args: &ExportReflectionsArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     let format = parse_format(&args.format)?;
     let out_dir = resolve_out_dir(args.out_dir.as_deref())?;
-    fs::create_dir_all(&out_dir)
-        .with_context(|| format!("creating out-dir {}", out_dir.display()))?;
-
     let conn = db::open(db_path)?;
     let mut summary = ExportSummary::default();
 
     let reflections = collect_reflections(&conn, args.namespace.as_deref(), args.since.as_deref())?;
+    // ERRORS-02: validate the whole batch before creating directories or files.
+    // OWNERSHIP-05: borrow each row and retain its validated namespace path.
+    let mut relatives = HashMap::with_capacity(reflections.len());
     for mem in &reflections {
+        validate_export_id(&mem.id, &mem.namespace)?;
+        let relative = sanitise_namespace_for_path(&mem.namespace).with_context(|| {
+            format!(
+                "memory {} namespace {}: refusing export path",
+                export_diagnostic(&mem.id),
+                export_diagnostic(&mem.namespace)
+            )
+        })?;
+        relatives.insert(mem.id.clone(), relative);
+    }
+    // #9606 — the export taxonomy screen (forbidden-class drop + signed
+    // refusal, then secret redaction) runs BEFORE any path is opened, so a
+    // dropped row never reaches render or the filesystem.
+    let (screened, ledger) =
+        crate::export_taxonomy::screen_memories_for_export_audited(reflections, Some(&conn));
+    let private_root = PrivateExportDir::open(&out_dir)
+        .with_context(|| format!("opening private out-dir {}", out_dir.display()))?;
+    let mut swept_directories = HashSet::new();
+    for mem in &screened {
+        // The screen only drops and redacts rows; ids are unchanged.
+        let relative = relatives.remove(&mem.id).with_context(|| {
+            format!(
+                "memory {}: screened row has no validated path",
+                export_diagnostic(&mem.id)
+            )
+        })?;
         let edges = collect_outbound_reflects_on(&conn, &mem.id)?;
         let attest_level = summarise_attest_level(&edges);
         let payload = render_payload(mem, &edges, attest_level, format);
 
-        let ns_dir = out_dir.join(sanitise_namespace_for_path(&mem.namespace));
-        fs::create_dir_all(&ns_dir)
-            .with_context(|| format!("creating namespace dir {}", ns_dir.display()))?;
+        let namespace = private_root
+            .namespace(&relative)
+            .with_context(|| private_file::namespace_context(&out_dir.join(&relative)))?;
+        if swept_directories.insert(relative.clone()) {
+            namespace.sweep_stale_staging();
+        }
+        let ns_dir = out_dir.join(relative);
         let filename = format!("{}.{}", mem.id, format.extension());
-        let path = ns_dir.join(&filename);
-        fs::write(&path, payload).with_context(|| crate::errors::msg::writing(path.display()))?;
+        let escaped_id = export_diagnostic(&mem.id);
+        // OWNERSHIP-05/15: compare borrowed, bounded output; keep clean paths exact.
+        let unquoted = escaped_id
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'));
+        let printed_id = if unquoted == Some(mem.id.as_str()) {
+            mem.id.as_str()
+        } else {
+            &escaped_id
+        };
+        let diagnostic_path = ns_dir.join(format!("{printed_id}.{}", format.extension()));
+        namespace
+            .write(&filename, payload.as_bytes())
+            .with_context(|| crate::errors::msg::writing(diagnostic_path.display()))?;
         summary.written += 1;
         if !args.quiet {
-            writeln!(out.stdout, "wrote {}", path.display())?;
+            writeln!(out.stdout, "wrote {}", diagnostic_path.display())?;
         }
     }
     writeln!(
@@ -134,7 +206,39 @@ pub fn run(db_path: &Path, args: &ExportReflectionsArgs, out: &mut CliOutput<'_>
         out_dir.display()
     )?;
     let _ = summary.skipped; // reserved for future "skip-existing" mode.
-    Ok(0)
+    finish_screen_report(&ledger, db_path, summary.written, out)
+}
+
+/// #9606 — report what the export taxonomy screen withheld or redacted on
+/// the operator channel, copying the `export` precedent
+/// (`cli::io::finish_export_report`): the structured `export_report` line
+/// whenever the run is partial or redacted, and exit
+/// [`crate::export_scope::EXIT_EXPORT_INCOMPLETE`] when a row was withheld,
+/// so a scripted export cannot mistake a partial tree for a complete one.
+fn finish_screen_report(
+    ledger: &crate::export_scope::ExportWithholdLedger,
+    source_db: &Path,
+    exported: usize,
+    out: &mut CliOutput<'_>,
+) -> Result<i32> {
+    if ledger.is_partial() || ledger.redacted_total() > 0 {
+        writeln!(
+            out.stderr,
+            "{}",
+            ledger.stderr_report_line(&source_db.to_string_lossy(), exported)
+        )?;
+    }
+    let withheld = ledger.withheld_total();
+    if withheld == 0 {
+        return Ok(0);
+    }
+    writeln!(
+        out.stderr,
+        "ERROR: export-reflections is INCOMPLETE — {withheld} reflection(s) withheld by the \
+         export confidentiality boundary; the other files WERE written. Exiting {} (#9606).",
+        crate::export_scope::EXIT_EXPORT_INCOMPLETE
+    )?;
+    Ok(crate::export_scope::EXIT_EXPORT_INCOMPLETE)
 }
 
 /// One outbound `reflects_on` edge — the substrate-side projection that
@@ -194,12 +298,21 @@ pub(crate) fn resolve_out_dir(explicit: Option<&Path>) -> Result<PathBuf> {
 
 /// Namespace → safe filesystem path component. Slashes are preserved
 /// (so `team/alpha` becomes nested subdirs), every other "weird"
-/// character is replaced with `_`. The substrate already validates
-/// namespace strings on the write path, so the universe of inputs is
-/// already constrained — this is defence-in-depth.
-pub(crate) fn sanitise_namespace_for_path(ns: &str) -> PathBuf {
+/// character is replaced with `_`. Dot-only components are refused before
+/// joining, never rewritten. This is deliberately stricter than
+/// `validate_namespace`, which rejects only exact `.` and `..` components.
+/// The broader refusal is defence in depth against Windows trailing-dot
+/// normalisation and other platform-specific handling, as required by #8591.
+///
+/// # Errors
+///
+/// Returns an error for any non-empty component consisting only of dots.
+pub(crate) fn sanitise_namespace_for_path(ns: &str) -> Result<PathBuf> {
     let mut buf = PathBuf::new();
     for component in ns.split('/') {
+        if !component.is_empty() && component.chars().all(|c| c == '.') {
+            anyhow::bail!("namespace path cannot contain dot-only components");
+        }
         let cleaned: String = component
             .chars()
             .map(|c| {
@@ -217,42 +330,93 @@ pub(crate) fn sanitise_namespace_for_path(ns: &str) -> PathBuf {
     if buf.as_os_str().is_empty() {
         buf.push("_unnamed");
     }
-    buf
+    Ok(buf)
+}
+
+/// #10061 — the exact error a reflection export gives when the classified
+/// read and the independent count of the same scope disagree.
+pub(crate) fn reflection_count_mismatch(collected: usize, counted: i64) -> String {
+    format!(
+        "incomplete reflection export: read {collected} reflection(s) but the \
+         independent count of the same scope is {counted}; refusing to write"
+    )
+}
+
+/// One row of the reflection scan: a row of another kind is passed over
+/// without being projected (so never decrypted); a reflection row is
+/// classified on its at-rest envelope before any projection.
+enum ReflectionScan {
+    OtherKind,
+    Reflection(crate::export_sealed::ExportRow<Memory>),
 }
 
 /// Read every reflection-kind memory matching the supplied filters.
 ///
-/// The query is namespace-scoped on the SQL side (cheap) and
-/// memory-kind / since-filtered in Rust (correct over `Memory`'s
-/// model-level fields rather than column-level oddities).
+/// The query is the substrate's `list` shape (namespace, since, expiry and
+/// lifecycle filters from [`crate::storage::build_list_query`]), but each row
+/// is CLASSIFIED before it is projected (#10061): a reflection sealed at
+/// rest refuses the whole export with `SEALED_EXPORT_REFUSED` (no format
+/// carries the envelope) instead of being decrypted into a plaintext file
+/// or silently skipped. The rows read are then checked against an
+/// independent `COUNT(*)` of the same scope.
 fn collect_reflections(
     conn: &rusqlite::Connection,
     namespace: Option<&str>,
     since: Option<&str>,
 ) -> Result<Vec<Memory>> {
-    // The substrate's `db::list` already understands the namespace +
-    // since filters; we layer the memory_kind filter on top in Rust so
-    // we don't need to thread a new column-filter into the substrate
-    // signature for a CLI-side cosmetic export.
     let now = Utc::now().to_rfc3339();
-    let _ = now; // future: time-bounded resume
-    let rows = db::list(
-        conn,
+    let (sql, params_vec) = crate::storage::build_list_query(
         namespace,
         None,
-        i32::MAX as usize,
-        0,
         None,
+        &now,
         since,
         None,
         None,
         None,
         None, // #1834 valid_at (no as-of)
+        None,
+        i32::MAX as usize,
+        0,
+    );
+    let params_refs: Vec<&dyn rusqlite::types::ToSql> =
+        params_vec.iter().map(std::convert::AsRef::as_ref).collect();
+    let reflection = MemoryKind::Reflection.as_str();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_refs.as_slice(), |row| {
+        let kind: Option<String> = row.get(crate::models::field_names::MEMORY_KIND)?;
+        if kind.as_deref() != Some(reflection) {
+            return Ok(ReflectionScan::OtherKind);
+        }
+        crate::export_sealed::classify_sqlite_row(row, crate::storage::row_to_memory)
+            .map(ReflectionScan::Reflection)
+    })?;
+    let mut guard =
+        crate::export_sealed::SealedRowGuard::new(crate::export_sealed::tables::MEMORIES);
+    let mut reflections = Vec::new();
+    for row in rows {
+        if let ReflectionScan::Reflection(classified) = row?
+            && let Some(mem) = guard.take(classified)
+        {
+            reflections.push(mem);
+        }
+    }
+    guard.finish().map_err(anyhow::Error::new)?;
+    // The independent count runs the same scope as a second query.
+    let counted: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM ({sql}) WHERE memory_kind = ?"),
+        rusqlite::params_from_iter(
+            params_refs
+                .iter()
+                .copied()
+                .chain(std::iter::once(&reflection as &dyn rusqlite::types::ToSql)),
+        ),
+        |r| r.get(0),
     )?;
-    Ok(rows
-        .into_iter()
-        .filter(|m| matches!(m.memory_kind, MemoryKind::Reflection))
-        .collect())
+    if i64::try_from(reflections.len()).ok() != Some(counted) {
+        anyhow::bail!(reflection_count_mismatch(reflections.len(), counted));
+    }
+    Ok(reflections)
 }
 
 /// Read all `reflects_on` outbound edges (this memory → its sources)
@@ -325,21 +489,43 @@ pub(crate) fn render_payload(
 }
 
 /// Render the YAML-frontmatter markdown body. Frontmatter fields are
-/// emitted in a stable order (memory_id, namespace, reflection_depth,
+/// emitted in a stable order (memory_id, namespace, title, reflection_depth,
 /// attest_level, created_at, agent_id) followed by a sequence of
-/// `reflects_on` edges. The body of the reflection follows after a
+/// `reflects_on` edges. Every stored string uses the shared YAML encoder.
+/// Both `created_at` fields retain reader-safe plain RFC3339 timestamp scalars;
+/// `reflection_depth` remains an integer, matching its schema.
+/// The body of the reflection follows after a
 /// blank line, exactly as it was stored.
 fn render_markdown(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -> String {
+    use YamlScalarKind::{StoredString, Timestamp};
     let agent_id = agent_id_of(mem);
     let mut out = String::with_capacity(256 + mem.content.len());
     out.push_str("---\n");
-    out.push_str(&format!("memory_id: {}\n", mem.id));
-    out.push_str(&format!("namespace: {}\n", yaml_scalar(&mem.namespace)));
-    out.push_str(&format!("title: {}\n", yaml_scalar(&mem.title)));
+    out.push_str(&format!(
+        "memory_id: {}\n",
+        yaml_scalar(&mem.id, StoredString)
+    ));
+    out.push_str(&format!(
+        "namespace: {}\n",
+        yaml_scalar(&mem.namespace, StoredString)
+    ));
+    out.push_str(&format!(
+        "title: {}\n",
+        yaml_scalar(&mem.title, StoredString)
+    ));
     out.push_str(&format!("reflection_depth: {}\n", mem.reflection_depth));
-    out.push_str(&format!("attest_level: {attest_level}\n"));
-    out.push_str(&format!("created_at: {}\n", mem.created_at));
-    out.push_str(&format!("agent_id: {}\n", yaml_scalar(agent_id)));
+    out.push_str(&format!(
+        "attest_level: {}\n",
+        yaml_scalar(attest_level, StoredString)
+    ));
+    out.push_str(&format!(
+        "created_at: {}\n",
+        yaml_scalar(&mem.created_at, Timestamp)
+    ));
+    out.push_str(&format!(
+        "agent_id: {}\n",
+        yaml_scalar(agent_id, StoredString)
+    ));
     out.push_str("reflects_on:\n");
     if edges.is_empty() {
         out.push_str("  []\n");
@@ -347,7 +533,9 @@ fn render_markdown(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -
         for e in edges {
             out.push_str(&format!(
                 "  - target_id: {}\n    attest_level: {}\n    created_at: {}\n",
-                e.target_id, e.attest_level, e.created_at,
+                yaml_scalar(&e.target_id, StoredString),
+                yaml_scalar(&e.attest_level, StoredString),
+                yaml_scalar(&e.created_at, Timestamp),
             ));
         }
     }
@@ -379,30 +567,11 @@ fn render_json(mem: &Memory, edges: &[ReflectsOnEdge], attest_level: &str) -> St
     serde_json::to_string_pretty(&env).unwrap_or_else(|e| format!("{{\"error\": \"{e}\"}}"))
 }
 
-/// Conservatively quote a YAML scalar. We escape only the obviously
-/// dangerous shapes (containing `:` `#` `"` `'` or starting with `-`
-/// `?` `*` `&`); everything else is emitted bare. The shape is
-/// deliberately simple — operators read these files; we never
-/// round-trip them back through a YAML parser, so over-engineering
-/// the escape is dead weight.
-fn yaml_scalar(s: &str) -> String {
-    let needs_quote = s.is_empty()
-        || s.starts_with(['-', '?', '*', '&', '!', '|', '>', '\'', '"', '%', '@', '`'])
-        || s.contains(':')
-        || s.contains('#')
-        || s.contains('\n');
-    if needs_quote {
-        let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
-    } else {
-        s.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Tier;
+    use crate::yaml_frontmatter::YAML_SCHEMA_FORMS_8605_R7;
     use chrono::Utc;
     use tempfile::TempDir;
 
@@ -449,6 +618,65 @@ mod tests {
         }
     }
 
+    const YAML_ORACLE_PREFIX_8605_R7: &str = "YAML_ORACLE_8605_R7 ";
+
+    #[test]
+    fn yaml_schema_table_8605_r7() {
+        let mut failures = Vec::new();
+        for &(value, plain_string, timestamp) in YAML_SCHEMA_FORMS_8605_R7 {
+            let mut mem = make_reflection(value, 0, value, "body\n", value);
+            mem.id = value.into();
+            mem.created_at = value.into();
+            let edges = [ReflectsOnEdge {
+                target_id: value.into(),
+                attest_level: value.into(),
+                created_at: value.into(),
+            }];
+            let document = render_markdown(&mem, &edges, value);
+            let header = document
+                .strip_prefix("---\n")
+                .unwrap()
+                .split_once("\n---\n")
+                .unwrap()
+                .0;
+            // The YAML 1.1 proof consumes these exact renderer bytes, not a second encoder.
+            println!(
+                "{YAML_ORACLE_PREFIX_8605_R7}{}",
+                serde_json::json!({
+                    "value": value, "plain_string": plain_string,
+                    "timestamp": timestamp, "header": header,
+                })
+            );
+            let Ok(parsed) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(header) else {
+                failures.push(format!("parser rejected {value:?}"));
+                continue;
+            };
+            let edge = &parsed["reflects_on"][0];
+            for (prefix, stored, timestamp_site) in [
+                ("memory_id: ", &parsed["memory_id"], false),
+                ("namespace: ", &parsed["namespace"], false),
+                ("title: ", &parsed["title"], false),
+                ("attest_level: ", &parsed["attest_level"], false),
+                ("created_at: ", &parsed["created_at"], true),
+                ("agent_id: ", &parsed["agent_id"], false),
+                ("  - target_id: ", &edge["target_id"], false),
+                ("    attest_level: ", &edge["attest_level"], false),
+                ("    created_at: ", &edge["created_at"], true),
+            ] {
+                let scalar = header
+                    .lines()
+                    .find_map(|line| line.strip_prefix(prefix))
+                    .unwrap();
+                let expected_plain = plain_string || (timestamp && timestamp_site);
+                if stored.as_str() != Some(value) || scalar.starts_with('"') == expected_plain {
+                    failures.push(format!("{prefix}{value:?}"));
+                }
+            }
+            assert_eq!(parsed["reflection_depth"].as_i64(), Some(0));
+        }
+        assert!(failures.is_empty(), "YAML schema table: {failures:?}");
+    }
+
     #[test]
     fn parse_format_accepts_md_and_json() {
         assert_eq!(parse_format("md").unwrap(), ExportFormat::Markdown);
@@ -460,12 +688,48 @@ mod tests {
 
     #[test]
     fn sanitise_namespace_handles_slashes_and_weird_chars() {
-        let p = sanitise_namespace_for_path("team/alpha");
+        let p = sanitise_namespace_for_path("team/alpha").unwrap();
         assert_eq!(p, PathBuf::from("team").join("alpha"));
-        let p2 = sanitise_namespace_for_path("evil:ns?with*bits");
+        let p2 = sanitise_namespace_for_path("evil:ns?with*bits").unwrap();
         assert_eq!(p2, PathBuf::from("evil_ns_with_bits"));
-        let p3 = sanitise_namespace_for_path("");
+        let p3 = sanitise_namespace_for_path("").unwrap();
         assert_eq!(p3, PathBuf::from("_unnamed"));
+    }
+
+    #[test]
+    fn sanitise_namespace_path_8591_refuses_every_dot_only_component() {
+        for namespace in [
+            ".",
+            "..",
+            "...",
+            "....",
+            "team/./member",
+            "team/../member",
+            "team/.../member",
+            "team/../../escaped",
+        ] {
+            let error = sanitise_namespace_for_path(namespace).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "namespace path cannot contain dot-only components"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitise_namespace_path_8591_preserves_dotted_names_and_empty_fallback() {
+        for (namespace, expected) in [
+            ("team.v1/member.name", "team.v1/member.name"),
+            (".hidden/team..name", ".hidden/team..name"),
+            ("...named/trailing.", "...named/trailing."),
+            ("team//member/", "team/member"),
+            ("/", "_unnamed"),
+        ] {
+            assert_eq!(
+                sanitise_namespace_for_path(namespace).unwrap(),
+                PathBuf::from(expected)
+            );
+        }
     }
 
     #[test]
@@ -496,13 +760,15 @@ mod tests {
 
     #[test]
     fn render_markdown_carries_frontmatter_and_edges() {
-        let mem = make_reflection(
+        let mut mem = make_reflection(
             "team/alpha",
             2,
-            "lesson learned",
+            "What's next?",
             "Body line.\n",
             "agent-without-colon",
         );
+        mem.id = "123e4567-e89b-42d3-a456-426614174000".into();
+        mem.created_at = "2026-01-03T00:00:00Z".into();
         let edges = vec![
             ReflectsOnEdge {
                 target_id: "src-1".into(),
@@ -516,16 +782,28 @@ mod tests {
             },
         ];
         let s = render_markdown(&mem, &edges, "signed");
-        assert!(s.starts_with("---\n"));
-        assert!(s.contains(&format!("memory_id: {}\n", mem.id)));
-        assert!(s.contains("namespace: team/alpha\n"));
-        assert!(s.contains("reflection_depth: 2\n"));
-        assert!(s.contains("attest_level: signed\n"));
-        // Bare scalar (no quotes) when value has no YAML-unsafe chars.
-        assert!(s.contains("agent_id: agent-without-colon\n"));
-        assert!(s.contains("  - target_id: src-1\n"));
-        assert!(s.contains("    attest_level: signed\n"));
-        assert!(s.ends_with("Body line.\n"));
+        // TEST-02: pin real identifier bytes and the approved free-text quoting.
+        assert_eq!(
+            s,
+            concat!(
+                "---\n",
+                "memory_id: 123e4567-e89b-42d3-a456-426614174000\n",
+                "namespace: team/alpha\n",
+                "title: \"What's next?\"\n",
+                "reflection_depth: 2\n",
+                "attest_level: signed\n",
+                "created_at: 2026-01-03T00:00:00Z\n",
+                "agent_id: agent-without-colon\n",
+                "reflects_on:\n",
+                "  - target_id: src-1\n",
+                "    attest_level: unsigned\n",
+                "    created_at: 2026-01-01T00:00:00Z\n",
+                "  - target_id: src-2\n",
+                "    attest_level: signed\n",
+                "    created_at: 2026-01-02T00:00:00Z\n",
+                "---\n\nBody line.\n",
+            )
+        );
     }
 
     #[test]
@@ -603,5 +881,17 @@ mod tests {
         let mut mem = make_reflection("n", 1, "t", "c", "");
         mem.metadata = serde_json::json!({});
         assert_eq!(agent_id_of(&mem), "");
+    }
+
+    /// #10061 — the independent-count mismatch refusal is a contract string:
+    /// pin its exact text (the walk and the count run on one connection, so
+    /// the injected behaviour cell is the migrate census twin).
+    #[test]
+    fn reflection_count_mismatch_text_is_exact_10061() {
+        assert_eq!(
+            reflection_count_mismatch(2, 3),
+            "incomplete reflection export: read 2 reflection(s) but the independent count of \
+             the same scope is 3; refusing to write"
+        );
     }
 }

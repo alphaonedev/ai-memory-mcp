@@ -666,25 +666,64 @@ pub fn lease_acquire(
     // DIFFERENT holder fails the guard, the update is a no-op, and
     // `changes()` is 0 — the same disposition the old `exp > now && h != holder`
     // branch produced, now evaluated atomically inside the single statement.
-    let changed = conn.execute(
-        "INSERT INTO leases \
-            (action_id, holder, acquired_at, expires_at, heartbeat_at) \
-         VALUES (?1, ?2, ?3, ?4, ?3) \
-         ON CONFLICT(action_id) DO UPDATE SET \
-            holder = excluded.holder, \
-            acquired_at = excluded.acquired_at, \
-            expires_at = excluded.expires_at, \
-            heartbeat_at = excluded.heartbeat_at \
-         WHERE leases.expires_at <= ?3 OR leases.holder = ?2",
-        params![action_id, holder, now, expires_at],
-    )?;
-    if changed == 0 {
-        // A non-expired lease is held by a different holder: the `DO UPDATE`
-        // guard rejected the acquire (no row inserted, no row updated).
-        return Ok(LeaseAcquire::Conflict);
+    // #7098 - one write transaction: the upsert and its audit row commit or
+    // roll back together (`in_write_txn` joins a caller's transaction).
+    in_lease_txn(conn, || {
+        let changed = conn.execute(
+            "INSERT INTO leases \
+                (action_id, holder, acquired_at, expires_at, heartbeat_at) \
+             VALUES (?1, ?2, ?3, ?4, ?3) \
+             ON CONFLICT(action_id) DO UPDATE SET \
+                holder = excluded.holder, \
+                acquired_at = excluded.acquired_at, \
+                expires_at = excluded.expires_at, \
+                heartbeat_at = excluded.heartbeat_at \
+             WHERE leases.expires_at <= ?3 OR leases.holder = ?2",
+            params![action_id, holder, now, expires_at],
+        )?;
+        if changed == 0 {
+            // A non-expired lease is held by a different holder: the `DO UPDATE`
+            // guard rejected the acquire (no row inserted, no row updated).
+            return Ok(LeaseAcquire::Conflict);
+        }
+        let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_ACQUIRE,
+            action_id,
+            holder,
+        )?;
+        Ok(LeaseAcquire::Acquired(lease))
+    })
+}
+
+/// #7098 - run one lease mutation and its audit row in a single write
+/// transaction. Opens `BEGIN IMMEDIATE` when the connection is in autocommit;
+/// joins the caller's transaction otherwise (sqlite has no nested
+/// transactions). An `Err` from `unit` drops the guard, which rolls back.
+fn in_lease_txn<T>(
+    conn: &Connection,
+    unit: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if !conn.is_autocommit() {
+        return unit();
     }
-    let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
-    Ok(LeaseAcquire::Acquired(lease))
+    let tx = crate::storage::connection::WriteTxn::begin(conn)?;
+    let out = unit()?;
+    tx.commit()?;
+    Ok(out)
+}
+
+/// #7098 - append the lease-lifecycle audit row inside the open lease
+/// transaction, failing closed: an append error rolls the lease mutation back.
+fn lease_audit_in_tx(
+    conn: &Connection,
+    event_type: &str,
+    action_id: &str,
+    holder: &str,
+) -> rusqlite::Result<()> {
+    crate::coordination_audit::emit_in_tx(conn, event_type, holder, &[action_id, holder])
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
 }
 
 /// Heartbeat-renew an owned lease (`expires_at` + `heartbeat_at` bump). Returns
@@ -701,16 +740,24 @@ pub fn lease_renew(
     expires_at: i64,
 ) -> rusqlite::Result<Option<crate::models::Lease>> {
     gate_record_stop_actions(conn)?;
-    let n = conn.execute(
-        "UPDATE leases SET expires_at = ?1, heartbeat_at = ?2 \
-          WHERE action_id = ?3 AND holder = ?4",
-        params![expires_at, now, action_id, holder],
-    )?;
-    if n == 0 {
-        return Ok(None);
-    }
-    let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
-    Ok(Some(lease))
+    in_lease_txn(conn, || {
+        let n = conn.execute(
+            "UPDATE leases SET expires_at = ?1, heartbeat_at = ?2 \
+              WHERE action_id = ?3 AND holder = ?4",
+            params![expires_at, now, action_id, holder],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let lease = conn.query_row(LEASE_SELECT_BY_ID_SQL, params![action_id], row_to_lease)?;
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_RENEW,
+            action_id,
+            holder,
+        )?;
+        Ok(Some(lease))
+    })
 }
 
 /// Release an owned lease. Returns `true` when a row was deleted, `false` when
@@ -720,11 +767,22 @@ pub fn lease_renew(
 /// Propagates the `rusqlite` delete error.
 pub fn lease_release(conn: &Connection, action_id: &str, holder: &str) -> rusqlite::Result<bool> {
     gate_record_stop_actions(conn)?;
-    let n = conn.execute(
-        "DELETE FROM leases WHERE action_id = ?1 AND holder = ?2",
-        params![action_id, holder],
-    )?;
-    Ok(n > 0)
+    in_lease_txn(conn, || {
+        let n = conn.execute(
+            "DELETE FROM leases WHERE action_id = ?1 AND holder = ?2",
+            params![action_id, holder],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_RELEASE,
+            action_id,
+            holder,
+        )?;
+        Ok(true)
+    })
 }
 
 /// Read the lease on an action. `None` when no lease row exists.
@@ -755,8 +813,11 @@ pub fn lease_get(
 ///
 /// Dispositions:
 /// - `claimed_by = Some(cb)`: `cb` is shape-validated (audit log-injection
-///   guard) and must equal the holder of a live (non-expired) lease, so two
-///   agents cannot each believe they own the action.
+///   guard), must equal the authenticated `principal` (#8759, via
+///   [`crate::coordination_guard::bind_claimed_identity`]; the single-operator
+///   posture names any worker) and must equal the holder of a live
+///   (non-expired) lease, so two agents cannot each believe they own the
+///   action.
 /// - `claimed_by = None` with a LIVE lease: REFUSED. Leases are the
 ///   ownership primitive, so a transition on a leased action must name its
 ///   holder.
@@ -766,10 +827,12 @@ pub fn lease_get(
 ///   internal path, so a dead holder never wedges the action here.
 ///
 /// # Errors
-/// Returns a caller-facing string on a shape mismatch, a holder mismatch, or
-/// an unbound transition attempted against a live lease.
+/// Returns a caller-facing string on a shape mismatch, an acting-identity
+/// mismatch, a holder mismatch, or an unbound transition attempted against a
+/// live lease.
 pub fn authorize_claimed_by(
     claimed_by: Option<&str>,
+    principal: crate::coordination_guard::ActingPrincipal<'_>,
     lease: Option<&crate::models::Lease>,
     now: i64,
     action_id: &str,
@@ -787,6 +850,16 @@ pub fn authorize_claimed_by(
         };
     };
     crate::validate::validate_agent_id(claimed_by).map_err(|e| e.to_string())?;
+    // #8759 — the acting identity is the authenticated principal, never the
+    // request field: a `claimed_by` naming anyone else is refused BEFORE the
+    // lease bind, so naming the live holder no longer lets a non-holder drive
+    // the holder's action (and be audited as the holder).
+    crate::coordination_guard::bind_claimed_identity(
+        crate::mcp::param_names::CLAIMED_BY,
+        claimed_by,
+        principal,
+        crate::coordination_guard::TRANSITION_ACTION_OP,
+    )?;
     if let Some(holder) = live_holder
         && holder != claimed_by
     {
@@ -888,6 +961,23 @@ fn sweep_expired_leases_reclaim(
     let mut out = Vec::with_capacity(expired.len());
     for (action_id, holder) in expired {
         let requeued = requeue_claimed_after_lease_expiry(conn, &action_id, now)?;
+        // #7098 - the FORCED-revocation audit rows ride the same transaction
+        // as the DELETE and the requeue, failing closed: an append error
+        // returns `Err` here and the guard rolls the whole sweep back.
+        lease_audit_in_tx(
+            conn,
+            crate::coordination_audit::LEASE_SWEEP_RECLAIM,
+            &action_id,
+            &holder,
+        )?;
+        if requeued {
+            lease_audit_in_tx(
+                conn,
+                crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
+                &action_id,
+                &holder,
+            )?;
+        }
         out.push((action_id, holder, requeued));
     }
     tx.commit()?;
@@ -925,9 +1015,10 @@ pub fn sweep_expired_leases(
 /// ([`crate::coordination_audit::LEASE_SWEEP_RECLAIM`]), attributed to the
 /// reclaimed `holder` (the entity losing coordination authority) with the same
 /// `[action_id, holder]` identity the voluntary lease ops use. Returns the
-/// reclaimed count. The audit append is best-effort (#1722): the DELETE has
-/// already committed, so a rare append failure is WARN-logged inside
-/// [`crate::coordination_audit::emit`], never propagated.
+/// reclaimed count. Since #7098 the audit append is FAIL-CLOSED: the rows are
+/// written inside the reclaim transaction, so an append failure rolls the
+/// DELETE and the requeue back and the error is propagated (the lease stays
+/// reclaimable on the next sweep).
 ///
 /// #2419 — an action that the reclaim also requeued `claimed -> pending`
 /// additionally emits [`crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE`].
@@ -946,24 +1037,11 @@ pub fn sweep_expired_leases_audited(conn: &Connection, now: i64) -> rusqlite::Re
     // ungated lease-reclaim DELETE). ERRORS-09.
     gate_record_stop_actions(conn)?;
     let reclaimed = sweep_expired_leases_reclaim(conn, now)?;
-    let mut requeued_count = 0usize;
-    for (action_id, holder, requeued) in &reclaimed {
-        crate::coordination_audit::emit(
-            conn,
-            crate::coordination_audit::LEASE_SWEEP_RECLAIM,
-            holder,
-            &[action_id.as_str(), holder.as_str()],
-        );
-        if *requeued {
-            requeued_count += 1;
-            crate::coordination_audit::emit(
-                conn,
-                crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
-                holder,
-                &[action_id.as_str(), holder.as_str()],
-            );
-        }
-    }
+    // #7098 - the audit rows were appended inside the reclaim transaction.
+    let requeued_count = reclaimed
+        .iter()
+        .filter(|(_, _, requeued)| *requeued)
+        .count();
     if requeued_count > 0 {
         // obs-structured-fields: the count is a discrete queryable field, not
         // text baked into the message, so a fleet aggregator can alert on a
@@ -981,6 +1059,12 @@ pub fn sweep_expired_leases_audited(conn: &Connection, now: i64) -> rusqlite::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #8759 — the pre-#8759 lease-bind unit cells run under the MCP
+    /// single-operator posture, where the principal bind accepts any named
+    /// worker, so they keep pinning the lease disposition alone.
+    const SINGLE_OP: crate::coordination_guard::ActingPrincipal<'static> =
+        crate::coordination_guard::ActingPrincipal::SingleOperator;
     use crate::models::ActionState;
 
     fn fresh() -> Connection {
@@ -1694,8 +1778,8 @@ mod tests {
             expires_at: 1_000,
             heartbeat_at: 1,
         };
-        assert!(authorize_claimed_by(Some("ai:w1"), Some(&live), 10, "act-1").is_ok());
-        let err = authorize_claimed_by(Some("ai:w2"), Some(&live), 10, "act-1")
+        assert!(authorize_claimed_by(Some("ai:w1"), SINGLE_OP, Some(&live), 10, "act-1").is_ok());
+        let err = authorize_claimed_by(Some("ai:w2"), SINGLE_OP, Some(&live), 10, "act-1")
             .expect_err("non-holder must be refused");
         assert!(
             err.contains("not the live lease holder"),
@@ -1706,11 +1790,13 @@ mod tests {
             expires_at: 5,
             ..live.clone()
         };
-        assert!(authorize_claimed_by(Some("ai:w2"), Some(&expired), 10, "act-1").is_ok());
+        assert!(
+            authorize_claimed_by(Some("ai:w2"), SINGLE_OP, Some(&expired), 10, "act-1").is_ok()
+        );
         // No lease is unbound.
-        assert!(authorize_claimed_by(Some("ai:w2"), None, 10, "act-1").is_ok());
+        assert!(authorize_claimed_by(Some("ai:w2"), SINGLE_OP, None, 10, "act-1").is_ok());
         // Control-char claimed_by is refused even with no lease.
-        assert!(authorize_claimed_by(Some("bad\nid"), None, 10, "act-1").is_err());
+        assert!(authorize_claimed_by(Some("bad\nid"), SINGLE_OP, None, 10, "act-1").is_err());
     }
 
     /// #3360 — the lease bind must NOT be opt-in. An OMITTED `claimed_by`
@@ -1730,7 +1816,7 @@ mod tests {
         };
 
         // DENIED: no claimed_by while alice holds a live lease.
-        let err = authorize_claimed_by(None, Some(&live), 10, "act-2")
+        let err = authorize_claimed_by(None, SINGLE_OP, Some(&live), 10, "act-2")
             .expect_err("an unbound transition on a leased action must be refused");
         assert!(
             err.contains("is held by lease holder 'ai:alice'"),
@@ -1742,7 +1828,9 @@ mod tests {
         );
 
         // ALLOWED: the holder itself still transitions its own action.
-        assert!(authorize_claimed_by(Some("ai:alice"), Some(&live), 10, "act-2").is_ok());
+        assert!(
+            authorize_claimed_by(Some("ai:alice"), SINGLE_OP, Some(&live), 10, "act-2").is_ok()
+        );
 
         // ALLOWED: once the lease has EXPIRED the action is unbound again, so
         // a dead holder can never wedge it (the sweep reclaims + requeues).
@@ -1750,9 +1838,9 @@ mod tests {
             expires_at: 5,
             ..live.clone()
         };
-        assert!(authorize_claimed_by(None, Some(&expired), 10, "act-2").is_ok());
+        assert!(authorize_claimed_by(None, SINGLE_OP, Some(&expired), 10, "act-2").is_ok());
 
         // ALLOWED: the lease-free flow is untouched.
-        assert!(authorize_claimed_by(None, None, 10, "act-2").is_ok());
+        assert!(authorize_claimed_by(None, SINGLE_OP, None, 10, "act-2").is_ok());
     }
 }

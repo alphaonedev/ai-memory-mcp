@@ -40,8 +40,9 @@
 //! inbox now", never to "a message was lost" — the durable row is the
 //! record, the wake is only the prompt to go look at it.
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use axum::extract::State;
-use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 
 use super::transport::AppState;
@@ -86,7 +87,7 @@ pub fn inbox_wake_visible_to(
 /// wake metadata.
 pub async fn inbox_sse(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
 ) -> axum::response::Response {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use futures_core::Stream;
@@ -118,13 +119,15 @@ pub async fn inbox_sse(
     // principal, so the value reaching the filter is the BOUND
     // principal. A `host:`-prefixed value is treated as anonymous and,
     // like an absent header, yields a stream that never emits.
-    let subscriber_agent = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.starts_with("host:"))
-        .unwrap_or("")
-        .to_string();
+    // #9616 — a non-UTF-8 or repeated header is the named 400.
+    let subscriber_agent = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    }
+    .map(str::trim)
+    .filter(|s| !s.starts_with("host:"))
+    .unwrap_or("")
+    .to_string();
 
     /// Bridges a `BroadcastStream<InboxEvent>` into the
     /// `Stream<Item = Result<Event, Infallible>>` axum's `Sse`
@@ -256,7 +259,13 @@ mod tests {
     fn frame_carries_no_body_3465() {
         let json = serde_json::to_string(&wake_for("bob")).expect("serialise");
         assert!(json.contains("content_digest"), "{json}");
-        assert!(!json.contains("payload"), "{json}");
-        assert!(!json.contains("content\":"), "{json}");
+        assert!(
+            !json.contains("payload"),
+            "the output must not contain the forbidden text"
+        );
+        assert!(
+            !json.contains("content\":"),
+            "the output must not contain the forbidden text"
+        );
     }
 }

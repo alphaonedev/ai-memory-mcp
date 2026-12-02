@@ -127,6 +127,7 @@ arguments.
 """
 import argparse
 import base64
+import collections
 import contextlib
 import datetime
 import errno
@@ -145,19 +146,24 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(os.path.abspath(__file__)).parent.parent  # logical path, like `cd .. && pwd`
-OUT = ROOT / "docs" / "compliance" / "evidence" / "cert-3607"
-FIX = ROOT / ".local-runs" / "cert-3607-fixtures"
+EVIDENCE_DIR = ROOT / "docs" / "compliance" / "evidence"
+FIXTURE_PARENT = ROOT / ".local-runs"
+OUT = EVIDENCE_DIR / "cert-3607"
+FIX = FIXTURE_PARENT / "cert-3607-fixtures"
 DEFAULT_BIN_FALLBACK = str(ROOT / "target" / "release" / "ai-memory")
 SQLCIPHER_BIN_FALLBACK = str(ROOT / "target-sqlcipher" / "release" / "ai-memory")
 HOME = os.environ.get("HOME", "")
 CHILD_PATH = "/usr/bin:/bin:" + HOME + "/.cargo/bin"
-SANITIZED_FIXTURE_LABEL = "<repo-root>/.local-runs/cert-3607-fixtures"
+LADDER_GATE = "check-posture-ladder.py"
+SANITIZED_FIXTURE_LABEL = "<repo-root>/.local-runs/<cert-fixtures>"
 EXEC_NOT_FOUND = 127
 EXEC_FAILED = 126
+EXIT_PASSPHRASE = 70  # EX_SOFTWARE: the secret could not be read, the child never ran
+DEFAULT_CERT = "3607"
 EXIT_CODES_FILE = "posture-legs-exit-codes.txt"
 HEADER_TEMPLATE = (
     "# posture-legs transcript — recorded exit codes "
-    "({date} #3607 re-issue recapture (22 checks) @ {sha})"
+    "({date} {label} @ {sha})"
 )
 HEADER_RE = re.compile(r"^# posture-legs transcript — recorded exit codes \((\d{4}-\d{2}-\d{2}) ")
 POSTURE_ARGS = ["doctor", "--posture", "enterprise-federation"]
@@ -165,6 +171,12 @@ PEER_FINGERPRINT = "111111111111111111111111111111111111111111111111111111111111
 PEER_ATTESTATION = (
     '{"peer-a":{"allowed_sender_agent_ids":["agent-a"],'
     '"allowed_namespaces":["team-x/ops","team-x/shared"]}}\n'
+)
+# #10059: the one peer of the shared source (`AI_MEMORY_FED_QUORUM_PEERS`) and
+# its narrowed outbound scope, so check #23 can pass in the certified leg.
+CERT_PEER_URL = "https://peer-a.example:9077"
+CERT_OUTBOUND_SCOPE = (
+    '{"https://peer-a.example:9077":{"allowed_namespaces":["team-x/ops","team-x/shared"]}}'
 )
 SQLCIPHER_OUT_FILE = "posture-sqlcipher-pass.out"
 SUMMARY_FILES = ("posture-bare-env.out", "posture-hardened-env.out", "posture-sqlcipher-pass.out")
@@ -193,6 +205,47 @@ BUNDLE_FILES = ("posture-bare-env.out", "posture-hardened-env.out",
 MANIFEST_LINE_RE = re.compile(r"^([0-9a-f]{64})  (.+)$")
 DIR_MODE = 0o700
 FILE_MODE = 0o600  # every file the script creates: local operator evidence (#7568)
+
+# Per-cert facts (#4829 #4830 #4882 #4886). `rev22` marks the 22-check generation:
+# keygen for check #22 (#3199), DB_SYNCHRONOUS for check #21 (#3553), the encrypted
+# leg-4 store with its passphrase, and the ladder assertion (#5036).
+CertProfile = collections.namedtuple("CertProfile", "cert_dir header_label rev22")
+CERT_PROFILES = {
+    "3607": CertProfile("cert-3607", "#3607 re-issue recapture (22 checks)", True),
+    "92209ad91": CertProfile("cert-92209ad91", "92209ad91 re-issue recapture (22 checks)", True),
+    "eba96b307": CertProfile("cert-eba96b307", "#3607 re-issue recapture (22 checks)", True),
+    "f32c18dad": CertProfile("cert-f32c18dad", "f32c18dad re-issue recapture (22 checks)", True),
+    "55": CertProfile("cert-55", "recapture", False),
+}
+# The shell scripts' file-name tokens, accepted so old commands keep working.
+CERT_ALIASES = {"9220": "92209ad91", "f32c": "f32c18dad"}
+
+
+class CertRun(object):
+    """The paths and flags of one cert recapture, derived from the repository root."""
+
+    def __init__(self, cert_id):
+        profile = CERT_PROFILES[CERT_ALIASES.get(cert_id, cert_id)]
+        self.cert_dir = profile.cert_dir
+        self.out = EVIDENCE_DIR / profile.cert_dir
+        self.fix = FIXTURE_PARENT / (profile.cert_dir + "-fixtures")
+        self.header_label = profile.header_label
+        self.rev22 = profile.rev22
+
+
+CURRENT_RUN = CertRun(DEFAULT_CERT)
+
+
+def select_cert(cert_id):
+    """Bind module paths and flags to the selected --cert bundle."""
+    global CURRENT_RUN, OUT, FIX, WORK, SANDBOX, MANIFEST_REL
+    CURRENT_RUN = CertRun(cert_id)
+    OUT = CURRENT_RUN.out
+    FIX = CURRENT_RUN.fix
+    WORK = LOCAL_RUNS / (CURRENT_RUN.cert_dir + "-work")
+    SANDBOX = LOCAL_RUNS / (CURRENT_RUN.cert_dir + "-sandbox")
+    MANIFEST_REL = OUT.relative_to(ROOT).as_posix() + "/" + MANIFEST_NAME
+    return CURRENT_RUN
 USAGE_EPILOG = (
     "Environment overrides: DEFAULT_BIN (default <repo>/target/release/ai-memory, must be "
     "an executable file; a value with a slash is relative to the repo root, a bare name is "
@@ -212,9 +265,10 @@ def utc_run_date():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
-def header_line(run_date, sha):
+def header_line(run_date, sha, label=None):
     """First line of the exit-code transcript."""
-    return HEADER_TEMPLATE.format(date=run_date, sha=sha)
+    effective_label = CURRENT_RUN.header_label if label is None else label
+    return HEADER_TEMPLATE.format(date=run_date, label=effective_label, sha=sha)
 
 
 def check_header_date(transcript_path, run_date):
@@ -228,7 +282,17 @@ def check_header_date(transcript_path, run_date):
     return None
 
 
-def sanitize(raw):
+def previous_fixture_label(cert_dir):
+    """The label the existing bundles carry: it was the fixture directory name."""
+    return "<repo-root>/.local-runs/" + cert_dir + "-fixtures"
+
+
+def relabel_fixture_label(data, old_label, new_label):
+    """Swap one fixture label for another in sanitized bytes (re-issue byte-identity check)."""
+    return data.replace(old_label.encode(), new_label.encode())
+
+
+def sanitize(raw, run=None):
     """Replace every occurrence of each sensitive value, longest value first.
 
     The sensitive values are the per-child homes (labelled `<home>`), the fixtures root, the
@@ -256,7 +320,7 @@ def sanitize(raw):
     including CRLF and a missing final newline, are preserved exactly (#7510, #7538, #7571,
     #7572, #7573, #7612, #7651, #7698)."""
     replacements = {}
-    for value, label in sensitive_values():
+    for value, label in sensitive_values(run.fix if run is not None else None):
         for form in value_forms(value):
             replacements.setdefault(form.encode("utf-8"), label)
     for form in sorted(replacements, key=len, reverse=True):  # longest first; ties keep order
@@ -341,12 +405,12 @@ def leak_problem(name, data):
     return None
 
 
-def sensitive_values():
+def sensitive_values(fix=None):
     """(text, label) of every sensitive value: the per-child homes, the fixtures root, the repo
     root and HOME, each as given and as its realpath. Trailing slashes are dropped; an empty
     value is skipped."""
     pairs = [(home, b"<home>") for home in CHILD_HOMES]
-    pairs.append((FIX, SANITIZED_FIXTURE_LABEL.encode()))
+    pairs.append((FIX if fix is None else fix, SANITIZED_FIXTURE_LABEL.encode()))
     pairs.append((ROOT, b"<repo-root>"))
     if HOME:
         pairs.append((HOME, b"<home>"))
@@ -567,9 +631,12 @@ def parse_args(argv):
     """Parse the command line; --help and unknown arguments have no side effects."""
     parser = argparse.ArgumentParser(
         prog="recapture-cert-3607-posture.py",
-        description="Recapture the #3607 four-leg `doctor --posture enterprise-federation` "
-                    "evidence into docs/compliance/evidence/cert-3607 (docs/evidence only).",
+        description="Recapture the four-leg `doctor --posture enterprise-federation` "
+                    "evidence of one cert bundle (docs/evidence only).",
         epilog=USAGE_EPILOG)
+    parser.add_argument("--cert", default=DEFAULT_CERT,
+                        choices=sorted(CERT_PROFILES) + sorted(CERT_ALIASES),
+                        help="cert bundle to recapture (default %(default)s)")
     return parser.parse_args(argv)
 
 
@@ -1079,9 +1146,25 @@ def is_executable_file(candidate):
     return os.path.isfile(candidate) and os.access(candidate, os.X_OK)
 
 
+def assert_ladder(default_bin, sqlcipher_bin):
+    """Assert the recorded ladder (#5036); return the gate's exit status.
+
+    The evidence written above is kept whatever the verdict, so a red run can be
+    diagnosed. Both binaries are handed to the gate only when leg 4 could run: a
+    skipped leg 4 (`missing` in the transcript) is itself a violation.
+    """
+    sys.stdout.flush()  # the gate writes to the same stream: keep the order when piped
+    gate_args = [sys.executable, str(ROOT / "scripts" / LADDER_GATE), str(OUT)]
+    if sqlcipher_bin is not None and is_executable_file(sqlcipher_bin):
+        gate_args += ["--default-bin", default_bin, "--sqlcipher-bin", sqlcipher_bin]
+    ladder_cwd, _ = child_dir("ladder")
+    return subprocess.run(gate_args, cwd=str(ladder_cwd), check=False).returncode
+
+
 def main(argv=None):
     """Run the recapture; an OS error from a refused write (a symlink) is exit 1, not a traceback."""
-    parse_args(sys.argv[1:] if argv is None else argv)
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    select_cert(args.cert)
     try:
         return recapture()
     except SensitiveValueRemains as error:
@@ -1203,45 +1286,48 @@ def build_and_publish(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run
         if isinstance(legs, int):
             return legs
         publish_bundle(stage, suffix)
+        report(*legs)
+        if not CURRENT_RUN.rev22:
+            return 0
+        return assert_ladder(default_bin, sqlcipher_bin)
     finally:
         remove_tree(stage)
         remove_tree(raw_dir)
         remove_tree(SANDBOX)
-    report(*legs)
-    return 0
 
 
 def capture_legs(out, raw_dir, tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting,
                  run_date):
     """Write the fixtures and the four legs into out (raw captures in raw_dir, never in out);
-    the exit codes (e1, e2, e3, e4), or 1."""
+    the exit codes (e1, e2, e3, e4), or an error exit code."""
     write_fixtures()
 
-    # #3199 check #22 (backup-manifest signing): the certified configuration
-    # carries the operator key pair in the key dir.
-    if not (FIX / "keys" / "operator.key").is_file():
-        keygen_out = FIX / "keygen.out"
-        keygen_cwd, keygen_home = child_dir("keygen")
-        keygen_env = child_env(tmpdir, {}, keygen_home)
-        keygen_env.pop("AI_MEMORY_AGENT_ID")
-        try:
-            with os.fdopen(open_new(keygen_out), "wb") as sink:
-                keygen_status = subprocess.run(
-                    [default_bin, "rules", "keygen"], env=keygen_env, cwd=str(keygen_cwd),
-                    stdout=sink, stderr=subprocess.STDOUT, check=False).returncode
-        except OSError as error:
-            print("operator keygen failed: %s: %s" % (default_bin, error.strerror or error),
-                  file=sys.stderr)
+    op_pub_file = FIX / "operator.pub.b64"
+    if CURRENT_RUN.rev22:
+        # #3199 check #22 (backup-manifest signing): the certified configuration
+        # carries the operator key pair in the key dir.
+        if not (FIX / "keys" / "operator.key").is_file():
+            keygen_out = FIX / "keygen.out"
+            keygen_cwd, keygen_home = child_dir("keygen")
+            keygen_env = child_env(tmpdir, {}, keygen_home)
+            keygen_env.pop("AI_MEMORY_AGENT_ID")
+            try:
+                with os.fdopen(open_new(keygen_out), "wb") as sink:
+                    keygen_status = subprocess.run(
+                        [default_bin, "rules", "keygen"], env=keygen_env, cwd=str(keygen_cwd),
+                        stdout=sink, stderr=subprocess.STDOUT, check=False).returncode
+            except OSError as error:
+                print("operator keygen failed: %s: %s" % (default_bin, error.strerror or error),
+                      file=sys.stderr)
+                return 1
+            if keygen_status != 0:
+                print("operator keygen failed: "
+                      + read_file(keygen_out).decode(errors="replace").rstrip("\n"), file=sys.stderr)
+                return 1
+        if not fixtures_clean():  # keygen ran with the key dir: nothing may have been swapped (#7509)
             return 1
-        if keygen_status != 0:
-            print("operator keygen failed: "
-                  + read_file(keygen_out).decode(errors="replace").rstrip("\n"), file=sys.stderr)
-            return 1
-    if not fixtures_clean():  # keygen ran with the key dir: nothing may have been swapped (#7509)
-        return 1
-    op_pub_file = FIX / "keys" / "operator.key.pub"
-    if not op_pub_file.is_file():
-        op_pub_file = FIX / "operator.pub.b64"
+        if (FIX / "keys" / "operator.key.pub").is_file():
+            op_pub_file = FIX / "keys" / "operator.key.pub"
     op_pub = read_file(op_pub_file).decode().replace("\n", "")
     attest = read_file(FIX / "peer-attestation.json").decode().rstrip("\n")
 
@@ -1258,11 +1344,15 @@ def capture_legs(out, raw_dir, tmpdir, default_bin, sqlcipher_bin, sqlcipher_set
         "AI_MEMORY_FED_TRUST_DOMAIN": "cert-fleet-01",
         "AI_MEMORY_FED_PEER_FINGERPRINTS": str(FIX / "peer-fingerprints.txt"),
         "AI_MEMORY_FED_PEER_ATTESTATION": attest,
+        # #10059: the shared peer-list source check #23 judges, and its scope.
+        "AI_MEMORY_FED_QUORUM_PEERS": CERT_PEER_URL,
+        "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE": CERT_OUTBOUND_SCOPE,
         "AI_MEMORY_ENCRYPT_AT_REST": "1",
         "AI_MEMORY_APPEND_ONLY": "1",
         "AI_MEMORY_OPERATOR_PUBKEY": op_pub,
-        "AI_MEMORY_DB_SYNCHRONOUS": "FULL",
     }
+    if CURRENT_RUN.rev22:
+        hard["AI_MEMORY_DB_SYNCHRONOUS"] = "FULL"
     # --- leg 2: hardened non-sqlcipher, boot gate NOT armed ---
     cwd, home = child_dir("leg2")
     e2 = run_capture(default_bin, POSTURE_ARGS, child_env(tmpdir, hard, home),
@@ -1290,31 +1380,40 @@ def capture_legs(out, raw_dir, tmpdir, default_bin, sqlcipher_bin, sqlcipher_set
     else:
         if not fixtures_clean():  # the three legs above ran binaries in the fixture tree
             return 1
-        # #3553 check #21 observes the LIVE pragma on the store the sqlcipher
-        # build can open only with a passphrase.
-        passphrase_file = FIX / "db-passphrase"
-        try:
-            passphrase = read_file(passphrase_file).decode().replace("\n", "")
-        except FileNotFoundError:
-            passphrase = secrets.token_hex(PASSPHRASE_BYTES)
-            write_file(passphrase_file, passphrase.encode(), replace=False)
-        store = FIX / "leg4-sqlcipher.db"
-        leg4_env = {"AI_MEMORY_DB": str(store), "AI_MEMORY_DB_PASSPHRASE": passphrase}
-        if not store.is_file():
-            # doctor opens the store read-only and refuses to create it: seed
-            # the encrypted fixture store first (schema-init). Failure tolerated.
-            seed_cwd, seed_home = child_dir("seed")
-            seed_env = child_env(tmpdir, leg4_env, seed_home)
-            for name in ("AI_MEMORY_AGENT_ID", "AI_MEMORY_KEY_DIR"):
-                seed_env.pop(name)
-            try:
-                subprocess.run([sqlcipher_bin, "stats", "--json"], env=seed_env,
-                               cwd=str(seed_cwd), stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, check=False)
-            except OSError:
-                pass  # seeding failure is tolerated; the leg records its own exec status
         leg4 = dict(armed)
-        leg4.update(leg4_env)
+        if CURRENT_RUN.rev22:
+            # #3553 check #21 observes the LIVE pragma on the store the sqlcipher
+            # build can open only with a passphrase.
+            passphrase_file = FIX / "db-passphrase"
+            try:
+                passphrase = read_file(passphrase_file).decode().replace("\n", "")
+            except FileNotFoundError:
+                passphrase = secrets.token_hex(PASSPHRASE_BYTES)
+                write_file(passphrase_file, passphrase.encode(), replace=False)
+            except OSError:
+                print("cannot read the leg-4 passphrase file: " + str(passphrase_file),
+                      file=sys.stderr)
+                return EXIT_PASSPHRASE
+            if not passphrase:
+                print("cannot read the leg-4 passphrase file: " + str(passphrase_file),
+                      file=sys.stderr)
+                return EXIT_PASSPHRASE
+            store = FIX / "leg4-sqlcipher.db"
+            leg4_env = {"AI_MEMORY_DB": str(store), "AI_MEMORY_DB_PASSPHRASE": passphrase}
+            if not store.is_file():
+                # doctor opens the store read-only and refuses to create it: seed
+                # the encrypted fixture store first (schema-init). Failure tolerated.
+                seed_cwd, seed_home = child_dir("seed")
+                seed_env = child_env(tmpdir, leg4_env, seed_home)
+                for name in ("AI_MEMORY_AGENT_ID", "AI_MEMORY_KEY_DIR"):
+                    seed_env.pop(name)
+                try:
+                    subprocess.run([sqlcipher_bin, "stats", "--json"], env=seed_env,
+                                   cwd=str(seed_cwd), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, check=False)
+                except OSError:
+                    pass  # seeding failure is tolerated; the leg records its own exec status
+            leg4.update(leg4_env)
         cwd, home = child_dir("leg4")
         e4 = run_capture(sqlcipher_bin, POSTURE_ARGS, child_env(tmpdir, leg4, home),
                          raw_dir / "posture-sqlcipher-pass.out.raw",

@@ -12,11 +12,13 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::json;
@@ -47,8 +49,9 @@ pub struct ConsolidateBody {
     /// daemon to materialize the summary via the LLM (matching
     /// `handle_consolidate` at `crate::mcp::handle_consolidate` (LLM-wired branch)). Now optional;
     /// when absent the handler asks `app.llm.summarize_memories` to
-    /// produce a real summary, otherwise (no LLM wired) we synthesise
-    /// a deterministic concat fallback so the row still lands.
+    /// produce a real summary. #9018 — with no LLM wired, or an LLM reply
+    /// that is not a complete summary, the request is REFUSED before any
+    /// write (see [`resolve_consolidate_summary`]); no placeholder lands.
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default = "default_ns")]
@@ -75,71 +78,85 @@ fn default_ns() -> String {
 
 /// v0.7.0 L7 — resolve the consolidation `summary` field when the
 /// caller omits it. Mirrors the MCP `handle_consolidate` auto-summary
-/// path at `crate::mcp::handle_consolidate` (LLM-wired branch): when an LLM is wired and the source
-/// memories can be fetched, run `summarize_memories` on `(title,
-/// content)` pairs. When no LLM is wired (keyword / semantic tiers, or
-/// Ollama unreachable at boot), fall back to a deterministic
-/// title-concat string so the consolidation still succeeds — S51 only
-/// gates on `summary_len >= 20`, and the fallback is comfortably above
-/// that for any 2-id call with non-trivial titles.
+/// path at `crate::mcp::handle_consolidate`: when an LLM is wired, run
+/// `summarize_memories` on the gated `(title, content)` pairs.
 ///
-/// The blocking Ollama call is wrapped in `tokio::task::spawn_blocking`
-/// to keep the async runtime healthy under load — same pattern as
-/// `maybe_auto_tag`.
+/// #9018 — every path that cannot produce a complete LLM summary REFUSES,
+/// before any write: no LLM wired (400, the MCP refusal text), the LLM
+/// call timing out (504), or the call failing, including a truncated,
+/// empty or malformed reply (502). Pre-fix each of these answered `Ok`
+/// with a titles-only placeholder that was then stored as the
+/// consolidated memory while the sources were tombstoned or deleted.
 async fn resolve_consolidate_summary(
     app: &AppState,
     pairs: Vec<(String, String)>,
 ) -> Result<String, Response> {
     // v1.0.0 #3380 — the `(title, content)` pairs are supplied by the CALLER of
-    // this helper, which obtained them from [`gate_consolidate_sources`].
-    // Pre-#3380 this function re-fetched the sources itself through an
-    // ungated read, so the rows the model saw were not necessarily the rows any
-    // gate had admitted. Fetching once and threading the result makes
-    // "gated" and "summarised" the same set by construction.
-
-    // No LLM available — deterministic concat fallback. Titles only
-    // (not full content) so the result stays a "summary" rather than a
-    // verbatim concat that S51's `is_verbatim_concat` heuristic would
-    // flag.
+    // this helper, which obtained them from [`gate_consolidate_sources`], so
+    // "gated" and "summarised" are the same set by construction.
+    let refuse = |status: StatusCode, error: String| {
+        Err((status, Json(json!({ "error": error }))).into_response())
+    };
     let llm_arc = app.llm.current();
     if llm_arc.is_none() || pairs.is_empty() {
-        let titles: Vec<String> = pairs.iter().map(|(t, _)| t.clone()).collect();
-        return Ok(format!(
-            "Consolidated summary of {} memories: {}",
-            titles.len(),
-            titles.join("; ")
-        ));
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED.to_string(),
+        );
     }
 
+    // H8 (v0.7.0 round-2) — bound the summarize call by the configured
+    // per-LLM-call timeout (default 30s).
     let llm_timeout = app.llm_call_timeout;
-    // H8 (v0.7.0 round-2) — bound the Ollama summarize call by the
-    // configured per-LLM-call timeout (default 30s). On timeout we
-    // degrade to the deterministic concat fallback below (already the
-    // L7 LLM-absent path).
-    // PERF-9 (v0.7.0 FX-C1) — direct async summarize. No spawn_blocking
-    // hop now that OllamaClient is async-`reqwest::Client`.
     let join = tokio::time::timeout(llm_timeout, async move {
-        let Some(llm) = llm_arc.as_ref() else {
-            return Ok::<String, anyhow::Error>(String::new());
-        };
-        llm.summarize_memories_async(&pairs).await
+        match llm_arc.as_ref() {
+            Some(llm) => llm.summarize_memories_async(&pairs).await,
+            None => Err(anyhow::anyhow!(
+                crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED
+            )),
+        }
     })
     .await;
 
     match join {
         Ok(Ok(s)) if !s.trim().is_empty() => Ok(s),
+        Ok(Ok(_)) => refuse(
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "{}: {}",
+                crate::errors::msg::CONSOLIDATE_LLM_SUMMARY_FAILED,
+                crate::llm::ERR_REPLY_EMPTY
+            ),
+        ),
+        Ok(Err(e)) => {
+            tracing::warn!(
+                target: crate::mcp::error_text::TRACE_TARGET,
+                error = %format_args!("{e:#}"),
+                "#9018: consolidate summarize_memories failed; refusing"
+            );
+            refuse(
+                StatusCode::BAD_GATEWAY,
+                // Top-level cause only on the wire: the full chain (logged
+                // above) can name the provider endpoint.
+                format!(
+                    "{}: {e}",
+                    crate::errors::msg::CONSOLIDATE_LLM_SUMMARY_FAILED
+                ),
+            )
+        }
         Err(_) => {
             tracing::warn!(
-                "H8: LLM call (summarize_memories) exceeded {}s timeout — falling back to \
-                 deterministic concat",
+                "H8: LLM call (summarize_memories) exceeded {}s timeout; refusing consolidate",
                 llm_timeout.as_secs()
             );
-            Ok("Consolidated summary (LLM timeout; deterministic fallback)".to_string())
-        }
-        Ok(_) => {
-            // LLM returned an empty body or errored — fall back to a
-            // deterministic concat-of-titles fallback.
-            Ok("Consolidated summary (LLM unavailable; deterministic fallback)".to_string())
+            refuse(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!(
+                    "{}: timed out after {}s",
+                    crate::errors::msg::CONSOLIDATE_LLM_SUMMARY_FAILED,
+                    llm_timeout.as_secs()
+                ),
+            )
         }
     }
 }
@@ -266,60 +283,74 @@ async fn gate_consolidate_sources(
 /// disposition (#2860) — so peers converge the consolidation, the source state,
 /// AND the lineage DAG synchronously instead of waiting on async catch-up.
 ///
-/// Returns `Some(response)` when the quorum is NOT met (a typed 503 the caller
-/// must return verbatim), or `None` on success / when federation is disabled
-/// (the single-node no-op path) so the caller proceeds to its 201 envelope.
+/// #9057 / #8741 — the consolidate arm of the fan-out funnel
+/// (`super::fed_fanout`). No federation: `Ok(())`, the receipt untouched.
+/// Quorum met: the receipt is stamped with the real `quorum_acks` /
+/// `quorum_n` / `quorum_required`. Quorum missed OR the broadcast itself
+/// errored: `Err` carrying the id-bearing consolidate 202 (pre-fix a
+/// broadcast `Err` only logged and the caller returned a bare 201).
 async fn consolidate_fanout(
     fed: Option<&crate::federation::FederationConfig>,
     mem: &crate::models::Memory,
-    deletions: &[String],
-    tombstoned_sources: &[crate::models::Memory],
-    derived_edges: &[crate::models::MemoryLink],
-) -> Option<axum::response::Response> {
-    let fed = fed?;
-    match crate::federation::broadcast_consolidate_quorum(
+    disp: &crate::handlers::consolidate_federation::FanoutDisposition,
+    receipt: &mut serde_json::Value,
+) -> Result<(), axum::response::Response> {
+    let Some(fed) = fed else {
+        return Ok(());
+    };
+    let outcome = crate::federation::broadcast_consolidate_quorum(
         fed,
         mem,
-        deletions,
-        tombstoned_sources,
-        derived_edges,
+        &disp.deletions,
+        &disp.tombstoned_sources,
+        &disp.derived_edges,
     )
     .await
-    {
-        Ok(tracker) => {
-            if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                // #2856/#2861 loud floor + #2860 convergence composed. #2860
-                // authors the consolidation as the daemon federation identity so
-                // the quorum normally SUCCEEDS (self-relay past strict write-sig)
-                // and this miss path is now the RESIDUAL peer-down / partition
-                // case. When it does miss, keep #2861's id-bearing under-
-                // replication 202 (`under_replicated_consolidate_response`, was
-                // the bare `under_replicated_response` that omitted the created
-                // `id`) so the caller can DISCOVER + reconcile the local-only row
-                // instead of seeing a success-shaped 2xx with nothing to act on
-                // (5-agent vote `4d3ea1c5`). Exactly one of `deletions` /
-                // `tombstoned_sources` is populated (legacy hard-delete vs the
-                // v1.0.0-default tombstone disposition), so their sum is the
-                // original consolidated-source count the 202 body reports.
-                let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                let source_count = deletions.len() + tombstoned_sources.len();
-                return Some(super::under_replicated_consolidate_response(
-                    &payload,
-                    mem,
-                    source_count,
-                ));
-            }
+    .and_then(|tracker| crate::federation::finalise_quorum(&tracker));
+    match outcome {
+        Ok(acks) => {
+            super::fed_fanout::stamp_quorum(receipt, fed, acks);
+            Ok(())
         }
-        Err(e) => {
-            tracing::warn!("consolidate fanout error (local committed): {e:?}");
+        Err(err) => {
+            // #2856/#2861 — keep the id-bearing under-replication 202 so the
+            // caller can discover + reconcile the local-only row.
+            tracing::warn!("consolidate fanout under-replicated (local committed): {err}");
+            Err(consolidate_not_delivered(receipt.clone(), &err))
         }
     }
-    None
+}
+
+/// #9057 — the consolidate committed locally but nothing (or not enough)
+/// reached the peers: the 201 receipt becomes the id-bearing `202` with the
+/// exact `quorum_not_met` payload merged into the full 201 receipt (so the
+/// caller can discover the local-only row; it replaces the narrower
+/// `under_replicated_consolidate_response` helper). A finalize or read-back
+/// failure arrives as `QuorumError::LocalWriteFailed` naming the exact code
+/// (`CONSOLIDATE_TOMBSTONE_MISSING`, `FANOUT_READBACK_FAILED`) and fans
+/// out NOTHING — never the pre-fix hard-delete fallback.
+fn consolidate_not_delivered(
+    mut receipt: serde_json::Value,
+    err: &crate::replication::QuorumError,
+) -> axum::response::Response {
+    let payload = crate::federation::QuorumNotMetPayload::from_err(err);
+    if let Some(obj) = receipt.as_object_mut() {
+        obj.insert("quorum_met".to_string(), json!(false));
+        obj.insert("acks".to_string(), json!(payload.got));
+        obj.insert("needed".to_string(), json!(payload.needed));
+        obj.insert("reason".to_string(), json!(payload.reason));
+        obj.insert("durability".to_string(), json!("local"));
+    }
+    (StatusCode::ACCEPTED, Json(receipt)).into_response()
+}
+
+fn local_write_failed(detail: String) -> crate::replication::QuorumError {
+    crate::replication::QuorumError::LocalWriteFailed { detail }
 }
 
 pub async fn consolidate_memories(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<ConsolidateBody>,
 ) -> impl IntoResponse {
     // #1924 (CWE-288) — consult the PRE-CONSOLIDATE enforcement gate before the
@@ -370,9 +401,13 @@ pub async fn consolidate_memories(
     // The helper takes `&str` (agent id) rather than the typed
     // `CallerContext` so non-sal builds compile without conditional
     // gating.
-    let consolidate_caller_principal =
-        crate::handlers::parity::resolve_caller_agent_id(None, &headers, None)
-            .unwrap_or_else(|_| crate::identity::sentinels::ANONYMOUS_INVALID.to_string());
+    // #9616 — an unusable header is the named 400, never the
+    // `anonymous:invalid` sentinel principal.
+    let consolidate_caller_principal = match crate::handlers::caller_identity::http_caller(&headers)
+    {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     // v1.0.0 #3380 — the #905 body-vs-header `agent_id` spoof guard is hoisted
     // to HERE, ahead of the request-shape validation and the source gate below.
     // It is an AUTHENTICATION check: a caller presenting a body principal that
@@ -394,19 +429,9 @@ pub async fn consolidate_memories(
     // breaks the cross-tenant tracking the K9 governance walk leans
     // on. Header-only authentication now; body.agent_id (if present)
     // must match the authenticated caller else 403.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let consolidator_agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id)
-    {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let consolidator_agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     if let Some(claimed) = body.agent_id.as_deref()
         && claimed != consolidator_agent_id
@@ -539,97 +564,80 @@ pub async fn consolidate_memories(
         // source disposition + `derived_from` lineage — the postgres twin of the
         // sqlite branch below. A read-back failure logs + falls through to the
         // success envelope (catch-up reconciles peers).
+        let mut receipt = json!({
+            "id": new_id,
+            (field_names::CONSOLIDATED): body.ids.len(),
+            "summary": summary,
+            // v0.7.0 L7-followup — also emit the materialised summary
+            // as `content` and inside a nested `memory` object so the
+            // S51 scenario reader (which falls through
+            // `cbody.get("summary") or cbody.get("content") or
+            // (cbody.get("memory") or {}).get("content")` under a
+            // ternary that requires `memory` to be a dict) sees a
+            // non-empty string regardless of which branch its
+            // operator precedence resolves to. Without the `memory`
+            // dict the whole expression collapses to `""` even
+            // though `summary` is set — see
+            // `scenarios/51_autonomous_tier_suite.py:140-145`.
+            "content": summary,
+            "memory": {
+                "id": new_id,
+                "title": body.title,
+                "content": summary,
+                "namespace": body.namespace,
+            },
+            (field_names::STORAGE_BACKEND): "postgres",
+        });
         if app.federation.is_some() {
             // #2860 — the consolidated row is now owned by `pg_author_id` (the
             // substrate sender), so read it back AS the author: the `for_agent`
             // tenant `ctx` would visibility-filter the sender-owned row to
-            // NotFound and silently skip the fanout. The source reads below stay
-            // on the tenant `ctx` (the tenant owns the sources).
+            // NotFound. The source reads stay on the tenant `ctx`.
             let author_ctx = crate::store::CallerContext::for_agent(&pg_author_id);
-            if let Ok(mut mem) = app.store.get(&author_ctx, &new_id).await {
-                // Shared, unit-tested finalize+disposition (SAL twin of the sqlite
-                // branch's `sqlite_finalize_and_disposition`). Source reads stay on
-                // the tenant `ctx` (the tenant owns the sources); `set_row_metadata`
-                // is by-id and ctx-agnostic.
-                let disp =
-                    match crate::handlers::consolidate_federation::store_finalize_and_disposition(
-                        app.store.as_ref(),
-                        &ctx,
-                        &mut mem,
-                        &source_ids,
-                        &pg_author_id,
-                        &consolidator_agent_id,
-                        body.summary.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(d) => d,
-                        Err(e) => {
-                            // #3238 — fail-closed: do NOT fanout a row whose
-                            // origin persist / tombstone read failed.
-                            tracing::error!(
-                                "consolidate(pg): finalize failed (skipping fanout): {e}"
-                            );
-                            return (
-                                StatusCode::CREATED,
-                                Json(json!({
-                                    "id": new_id,
-                                    (field_names::CONSOLIDATED): body.ids.len(),
-                                    "summary": summary,
-                                    "content": summary,
-                                    "memory": {
-                                        "id": new_id,
-                                        "title": body.title,
-                                        "content": summary,
-                                        "namespace": body.namespace,
-                                    },
-                                    (field_names::STORAGE_BACKEND): "postgres",
-                                })),
-                            )
-                                .into_response();
-                        }
-                    };
-                if let Some(resp) = consolidate_fanout(
-                    app.federation.as_ref().as_ref(),
-                    &mem,
-                    &disp.deletions,
-                    &disp.tombstoned_sources,
-                    &disp.derived_edges,
+            // #9057 — a read-back failure is the exact 202 naming
+            // FANOUT_READBACK_FAILED (pre-fix it fell through to a bare 201).
+            let mut mem = match app.store.get(&author_ctx, &new_id).await {
+                Ok(mem) => mem,
+                Err(e) => {
+                    // #8741 round 1 (sec-F4) — stable code only on the wire.
+                    tracing::error!("consolidate(pg): read-back of {new_id} failed: {e}");
+                    let detail = format!("{}: {new_id}", super::fed_fanout::FANOUT_READBACK_FAILED);
+                    return consolidate_not_delivered(receipt, &local_write_failed(detail));
+                }
+            };
+            // Shared, unit-tested finalize+disposition (SAL twin of the sqlite
+            // branch's `sqlite_finalize_and_disposition`).
+            let disp =
+                match crate::handlers::consolidate_federation::store_finalize_and_disposition(
+                    app.store.as_ref(),
+                    &ctx,
+                    &mut mem,
+                    &source_ids,
+                    &pg_author_id,
+                    &consolidator_agent_id,
+                    body.summary.as_deref(),
                 )
                 .await
                 {
-                    return resp;
-                }
+                    Ok(d) => d,
+                    Err(e) => {
+                        // #3238 / #9057 — fail-closed: no peer effect, and the
+                        // exact code (e.g. CONSOLIDATE_TOMBSTONE_MISSING) on a 202
+                        // instead of a success-shaped 201.
+                        tracing::error!("consolidate(pg): finalize failed (no fanout): {e}");
+                        let detail =
+                            crate::handlers::consolidate_federation::finalize_detail(&e, &mem.id);
+                        return consolidate_not_delivered(receipt, &local_write_failed(detail));
+                    }
+                };
+            if let Err(resp) =
+                consolidate_fanout(app.federation.as_ref().as_ref(), &mem, &disp, &mut receipt)
+                    .await
+            {
+                return resp;
             }
         }
-        return (
-            StatusCode::CREATED,
-            Json(json!({
-                "id": new_id,
-                (field_names::CONSOLIDATED): body.ids.len(),
-                "summary": summary,
-                // v0.7.0 L7-followup — also emit the materialised summary
-                // as `content` and inside a nested `memory` object so the
-                // S51 scenario reader (which falls through
-                // `cbody.get("summary") or cbody.get("content") or
-                // (cbody.get("memory") or {}).get("content")` under a
-                // ternary that requires `memory` to be a dict) sees a
-                // non-empty string regardless of which branch its
-                // operator precedence resolves to. Without the `memory`
-                // dict the whole expression collapses to `""` even
-                // though `summary` is set — see
-                // `scenarios/51_autonomous_tier_suite.py:140-145`.
-                "content": summary,
-                "memory": {
-                    "id": new_id,
-                    "title": body.title,
-                    "content": summary,
-                    "namespace": body.namespace,
-                },
-                (field_names::STORAGE_BACKEND): "postgres",
-            })),
-        )
-            .into_response();
+        return (StatusCode::CREATED, Json(receipt)).into_response();
     }
 
     let lock = app.db.lock().await;
@@ -743,30 +751,34 @@ pub async fn consolidate_memories(
     // The finalize+disposition logic is the shared, unit-tested helper (its
     // postgres twin `store_finalize_and_disposition` runs the identical body
     // through the SAL trait, so the two backends cannot drift).
-    let disposition = if fed_enabled {
-        match new_mem.as_mut() {
-            Some(mem) => {
-                match crate::handlers::consolidate_federation::sqlite_finalize_and_disposition(
-                    &lock.0,
-                    mem,
-                    &source_ids,
-                    &author_id,
-                    &consolidator_agent_id,
-                    body.summary.as_deref(),
-                ) {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        // #3238 — fail-closed: do NOT fanout a row whose
-                        // origin persist / tombstone read failed.
-                        tracing::error!("consolidate: finalize failed (skipping fanout): {e}");
-                        None
-                    }
-                }
-            }
-            None => None,
+    // #9057 — `Err(detail)` carries the exact code of a federated finalize
+    // or read-back failure; it fans out NOTHING (the pre-fix fallback fanned
+    // out hard deletions of the sources the origin had only tombstoned).
+    let disposition: Result<
+        Option<crate::handlers::consolidate_federation::FanoutDisposition>,
+        String,
+    > = match (fed_enabled, &consolidate_result, new_mem.as_mut()) {
+        (false, _, _) | (true, Err(_), _) => Ok(None),
+        (true, Ok(_), Some(mem)) => {
+            crate::handlers::consolidate_federation::sqlite_finalize_and_disposition(
+                &lock.0,
+                mem,
+                &source_ids,
+                &author_id,
+                &consolidator_agent_id,
+                body.summary.as_deref(),
+            )
+            .map(Some)
+            .inspect_err(|e| {
+                // #3238 — fail-closed: do NOT fanout a row whose origin
+                // persist / tombstone read failed.
+                tracing::error!("consolidate: finalize failed (no fanout): {e}");
+            })
         }
-    } else {
-        None
+        (true, Ok(new_id), None) => Err(format!(
+            "{}: {new_id}",
+            super::fed_fanout::FANOUT_READBACK_FAILED
+        )),
     };
     // Drop DB lock before fanning out — peers POST back to our sync_push
     // and we'd deadlock on the shared Mutex if we held it.
@@ -776,47 +788,44 @@ pub async fn consolidate_memories(
             // v0.6.2 (#326) / #1552 / #2860: propagate the consolidation + its
             // source disposition + `derived_from` lineage to peers so the mesh
             // reaches the same terminal state (shared `consolidate_fanout`).
-            if let Some(mem) = new_mem {
-                let disp = disposition.unwrap_or_else(|| {
-                    crate::handlers::consolidate_federation::FanoutDisposition {
-                        deletions: source_ids.clone(),
-                        tombstoned_sources: Vec::new(),
-                        derived_edges: Vec::new(),
-                    }
-                });
-                if let Some(resp) = consolidate_fanout(
-                    app.federation.as_ref().as_ref(),
-                    &mem,
-                    &disp.deletions,
-                    &disp.tombstoned_sources,
-                    &disp.derived_edges,
-                )
-                .await
-                {
-                    return resp;
-                }
-            }
-            (
-                StatusCode::CREATED,
-                Json(json!({
+            let mut receipt = json!({
+                "id": new_id,
+                (field_names::CONSOLIDATED): body.ids.len(),
+                "summary": summary,
+                // v0.7.0 L7-followup — see postgres branch above for
+                // the rationale. Mirroring `content` and a nested
+                // `memory` dict here keeps both backends emitting the
+                // same wire shape so S51 passes regardless of whether
+                // the daemon is sqlite- or postgres-backed.
+                "content": summary,
+                "memory": {
                     "id": new_id,
-                    (field_names::CONSOLIDATED): body.ids.len(),
-                    "summary": summary,
-                    // v0.7.0 L7-followup — see postgres branch above for
-                    // the rationale. Mirroring `content` and a nested
-                    // `memory` dict here keeps both backends emitting the
-                    // same wire shape so S51 passes regardless of whether
-                    // the daemon is sqlite- or postgres-backed.
+                    "title": body.title,
                     "content": summary,
-                    "memory": {
-                        "id": new_id,
-                        "title": body.title,
-                        "content": summary,
-                        "namespace": body.namespace,
-                    },
-                })),
-            )
-                .into_response()
+                    "namespace": body.namespace,
+                },
+            });
+            match (disposition, new_mem) {
+                (Ok(Some(disp)), Some(mem)) => {
+                    if let Err(resp) = consolidate_fanout(
+                        app.federation.as_ref().as_ref(),
+                        &mem,
+                        &disp,
+                        &mut receipt,
+                    )
+                    .await
+                    {
+                        return resp;
+                    }
+                }
+                (Err(detail), _) => {
+                    return consolidate_not_delivered(receipt, &local_write_failed(detail));
+                }
+                // Federation off (or Ok(Some) with no row, unreachable by
+                // the match above): the local 201.
+                _ => {}
+            }
+            (StatusCode::CREATED, Json(receipt)).into_response()
         }
         // #3014 — 403 ATTESTATION_FAILED under global-strict (parity with the
         // store path); otherwise the sanitized 500.
@@ -865,7 +874,7 @@ pub struct AutoTagBody {
 /// the model is slow.
 pub async fn auto_tag_handler(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<AutoTagBody>,
 ) -> impl IntoResponse {
     if app.llm.is_none() {
@@ -1164,7 +1173,7 @@ pub struct LoadFamilyBody {
 /// - response 400: unknown family / bad namespace
 pub async fn load_family_handler(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<LoadFamilyBody>,
 ) -> impl IntoResponse {
     use std::str::FromStr;
@@ -1281,11 +1290,12 @@ pub async fn load_family_handler(
     // rows in a shared namespace. Reuses the shared `resolve_caller_agent_id`
     // helper (non-sal-safe; the postgres branch's `http_caller_ctx` is sal-gated
     // and unavailable on this default-backend path) — the anonymous-fallback
-    // handling lives inside it, not duplicated here. On the rare resolution
-    // error the empty principal owns no private row, so it sees only
-    // scope=shared/public rows.
-    let caller =
-        crate::handlers::parity::resolve_caller_agent_id(None, &headers, None).unwrap_or_default();
+    // handling lives inside it, not duplicated here. #9616 — a resolution
+    // error is the named 400, never the empty principal.
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     let lock = app.db.lock().await;
     let params = json!({
         "family": family_name,
@@ -1342,7 +1352,7 @@ pub async fn load_family_handler(
 #[cfg(feature = "sal")]
 pub(crate) async fn load_family_rows_via_store(
     app: &AppState,
-    headers: &HeaderMap,
+    headers: &axum::http::HeaderMap,
     family_name: &str,
     namespace: Option<&str>,
     k: usize,
@@ -1370,7 +1380,7 @@ pub(crate) async fn load_family_rows_via_store(
 
         ..Default::default()
     };
-    let ctx = crate::handlers::parity::http_caller_ctx(headers, None);
+    let ctx = crate::handlers::parity::http_caller_ctx_checked(headers, None)?;
     let narrow = |rows: Vec<Memory>| -> Vec<Memory> {
         let mut kept: Vec<Memory> = rows
             .into_iter()

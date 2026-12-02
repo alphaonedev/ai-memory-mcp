@@ -616,6 +616,7 @@ mod bring_up_remaining_tests {
             witness: WitnessCheck::NotDetected,
             cause_binding: CauseBinding::NotDetected,
             signature_failures: vec![],
+            agent_signed_rows_not_verified: 0,
             role_separation: RoleSeparationCheck::NotDetected,
             lineage: LineageCheck::NotDetected,
             rollback: RollbackCheck::NotDetected,
@@ -2231,7 +2232,7 @@ mod tests {
         assert!(s.contains("audit_log"), "got: {s}");
         assert!(
             !s.contains("alice"),
-            "#3429: show must read the RESOLVED --db, not the config store: {s}"
+            "#3429: show must read the RESOLVED --db, not the config store"
         );
         assert!(
             resolved.exists(),

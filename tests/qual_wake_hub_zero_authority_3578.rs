@@ -27,6 +27,9 @@ const ALLOWED_EDGES: &[&str] = &[
     "visibility::NAMESPACE_READ_SCOPE_DEPTH",
 ];
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 #[path = "support/wake_source_3578.rs"]
 mod wake_source;
 use wake_source::{group_end, production_tokens, tokens};
@@ -204,7 +207,10 @@ fn walk(dir: &Path, sources: &mut Vec<std::path::PathBuf>) {
 fn hub_production_has_only_reviewed_edges() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    walk(&root.join("src/wake_hub"), &mut sources);
+    walk(
+        &pathpin::pin_rs_root(root.join("src/wake_hub"), 15),
+        &mut sources,
+    );
     assert!(sources.len() >= 15, "empty or truncated source walk");
     let mut seen = BTreeSet::new();
     let mut errors = Vec::new();
@@ -364,22 +370,20 @@ fn allowed_imports_and_public_decoder_aliases_remain_allowed() {
 #[test]
 fn production_after_inline_tests_is_still_checked() {
     let prefix = "#[cfg(test)] mod tests { fn fixture() { crate::identity::keypair::load(); let s = r###\"} /*\"###; } }";
-    assert!(
-        violations(prefix, &["wake_hub", "delegation_verifier"])
-            .0
-            .is_empty()
+    assert_eq!(
+        violations(prefix, &["wake_hub", "delegation_verifier"]).0,
+        [] as [std::string::String; 0]
     );
     let denied = format!("{prefix} fn production() {{ crate::identity::keypair::load(); }}");
-    assert!(
-        !violations(&denied, &["wake_hub", "delegation_verifier"])
-            .0
-            .is_empty()
+    assert_ne!(
+        violations(&denied, &["wake_hub", "delegation_verifier"]).0,
+        [] as [std::string::String; 0]
     );
     let allowed = format!(
         "{prefix} fn production() {{ crate::identity::keypair::decode_public_base64(s); }}"
     );
     let (bad, edges) = violations(&allowed, &["wake_hub", "delegation_verifier"]);
-    assert!(bad.is_empty());
+    assert_eq!(bad, [] as [std::string::String; 0]);
     assert!(edges.contains("identity::keypair::decode_public_base64"));
 }
 
@@ -397,10 +401,9 @@ fn database_and_api_configuration_is_refused() {
             "missed {source}"
         );
     }
-    assert!(
-        violations("fn f() { read(\"hub-allowlist.json\"); }", &["wake_hub"])
-            .0
-            .is_empty()
+    assert_eq!(
+        violations("fn f() { read(\"hub-allowlist.json\"); }", &["wake_hub"]).0,
+        [] as [std::string::String; 0]
     );
 }
 
@@ -441,5 +444,8 @@ fn literals_cannot_hide_following_production_edges() {
         );
     }
     let text = r####"fn f() { let _ = br###"crate::db::open(); /* }"###; }"####;
-    assert!(violations(text, &["wake_hub"]).0.is_empty());
+    assert_eq!(
+        violations(text, &["wake_hub"]).0,
+        [] as [std::string::String; 0]
+    );
 }

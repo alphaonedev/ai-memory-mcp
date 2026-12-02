@@ -11,11 +11,13 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use serde_json::json;
@@ -36,7 +38,7 @@ use crate::visibility::is_readable_on_query;
 
 pub async fn list_memories(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<ListQuery>,
 ) -> impl IntoResponse {
     // #197: validate agent_id filter values
@@ -59,18 +61,9 @@ pub async fn list_memories(
     // agents by listing their namespace. Header-only authentication
     // (no body field on this GET path); anonymous callers get a
     // per-request `anonymous:req-…` id and see only non-private rows.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // #2044 (#2032-A / H1 IDOR) — per-agent-key identity gate on the BULK read
@@ -245,7 +238,7 @@ pub async fn list_memories(
 
 pub async fn search_memories(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(mut p): Query<SearchQuery>,
 ) -> impl IntoResponse {
     // #891: source_uri-only queries are valid (Gap 6 #889 reciprocal
@@ -313,11 +306,10 @@ pub async fn search_memories(
     // MUST equal the header-resolved caller id, else 403. This fails
     // closed for anonymous callers too (a synthesized `anonymous:req-…`
     // id never matches an attacker-chosen namespace).
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let resolved_caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+    let resolved_caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     if let Some(claimed) = p.as_agent.as_deref()
         && claimed != resolved_caller
     {
@@ -427,11 +419,10 @@ pub async fn search_memories(
         // as the same synthetic principal, so the visibility filter
         // only filtered out rows owned by other-than-"ai:http" —
         // effectively no filter for tenant-facing reads.
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id());
+        let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
+        };
         let ctx = crate::store::CallerContext {
             agent_id: caller,
             as_agent: p.as_agent.clone(),
@@ -473,13 +464,14 @@ pub async fn search_memories(
     // (agent_id IS the agent's namespace prefix per
     // src/identity/mod.rs); `compute_visibility_prefixes` walks
     // ancestors from there.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let effective_as_agent: Option<String> = p
-        .as_agent
-        .clone()
-        .or_else(|| crate::identity::resolve_http_agent_id(None, header_agent_id).ok());
+    // #9616 — ONE resolution of the header-side caller; an unusable header
+    // is the named 400, never "no caller".
+    let header_caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
+    let effective_as_agent: Option<String> =
+        p.as_agent.clone().or_else(|| Some(header_caller.clone()));
 
     // v0.8.0 #1720 A3 — owner-keyed scope=private visibility caller for
     // the sqlite `db::search` / `db::list_by_source_uri` paths. This is
@@ -488,8 +480,7 @@ pub async fn search_memories(
     // team/unit/org subtree arms). Threaded to the owner-keyed
     // `visibility_clause` private arm. `None` would be fail-closed, but
     // the header resolver always synthesizes a principal here.
-    let visibility_caller: Option<String> =
-        crate::identity::resolve_http_agent_id(None, header_agent_id).ok();
+    let visibility_caller: Option<String> = Some(header_caller);
 
     // v0.6.2 (S40): mirror the `list_memories` ceiling raise so search
     // over a bulk-populated namespace isn't also capped at 200.
@@ -617,9 +608,56 @@ pub async fn search_memories(
     }
 }
 
+/// #9023 — detail on the `quorum_not_met` 202 when the forget committed but
+/// the exact erased id set could not be established, so no tombstone was
+/// sent (a guessed set could delete rows the origin kept).
+const FORGET_IDS_UNAVAILABLE: &str = "FORGET_IDS_UNAVAILABLE";
+
+/// #9023 — run the SAL forget and return `(count, erased ids)`. The
+/// PostgreSQL store returns its exact `DELETE .. RETURNING id` set through
+/// the concrete-type hatch (#2587 precedent); any other store returns the
+/// count with `None` (ids unknown), which the caller reports as the exact
+/// 202 when federation is on.
+#[cfg(feature = "sal")]
+async fn store_forget_ids(
+    app: &AppState,
+    ctx: &crate::store::CallerContext,
+    body: &ForgetQuery,
+    archive: bool,
+) -> crate::store::StoreResult<(usize, Option<Vec<(String, String)>>)> {
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = app
+        .store
+        .as_any()
+        .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        let ids = pg
+            .forget_returning_ids(
+                ctx,
+                body.namespace.as_deref(),
+                body.pattern.as_deref(),
+                body.tier.as_ref(),
+                archive,
+            )
+            .await?;
+        return Ok((ids.len(), Some(ids)));
+    }
+    let n = app
+        .store
+        .forget(
+            ctx,
+            body.namespace.as_deref(),
+            body.pattern.as_deref(),
+            body.tier.as_ref(),
+            archive,
+        )
+        .await?;
+    Ok((n, None))
+}
+
 pub async fn forget_memories(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<ForgetQuery>,
 ) -> impl IntoResponse {
     // #942 SECURITY-high (Track A QC sweep, 2026-05-20) — admin-only
@@ -728,19 +766,46 @@ pub async fn forget_memories(
         // hardcoded `for_agent("http")` would have let any caller
         // delete memories that matched the namespace/pattern filter
         // regardless of ownership — a destructive privacy bug.
-        let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
-        return match app
-            .store
-            .forget(
-                &ctx,
-                body.namespace.as_deref(),
-                body.pattern.as_deref(),
-                body.tier.as_ref(),
-                archive_flag,
-            )
-            .await
-        {
-            Ok(n) => Json(json!({"deleted": n})).into_response(),
+        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
+        return match store_forget_ids(&app, &ctx, &body, archive_flag).await {
+            Ok((n, erased)) => {
+                // #9996 — split the erased (id, namespace) pairs: the ids
+                // travel, the namespaces admit each peer's outbound scope.
+                let erased = erased.map(|pairs| {
+                    let mut ns = crate::federation::outbound_scope::ItemNamespaces::new();
+                    for (id, namespace) in &pairs {
+                        ns.insert(id, namespace);
+                    }
+                    (
+                        pairs.into_iter().map(|(id, _)| id).collect::<Vec<String>>(),
+                        ns,
+                    )
+                });
+                // #9023 (p2-siblings-06) — the erasure travels to the peers
+                // as chunked tombstones through the bulk funnel before the
+                // response (pre-fix the PG forget never fanned out).
+                let mut receipt = json!({"deleted": n});
+                let fanned = match erased {
+                    Some((ids, ns)) => {
+                        super::fed_fanout::fanout_bulk_into(
+                            &app,
+                            super::fed_fanout::BulkEffect::Delete,
+                            &ids,
+                            &ns,
+                            &mut receipt,
+                        )
+                        .await
+                    }
+                    None => super::fed_fanout::readback_failed(&app, FORGET_IDS_UNAVAILABLE),
+                };
+                if let Err(resp) = fanned {
+                    return resp;
+                }
+                Json(receipt).into_response()
+            }
             Err(e) => store_err_to_response(e),
         };
     }
@@ -755,15 +820,27 @@ pub async fn forget_memories(
     // and the forget, so no concurrent writer can diverge it. (postgres uses
     // pgvector / DB-side ANN, so its recall drops the row on DELETE — no
     // in-memory eviction needed there.)
-    let victim_ids: Vec<String> = db::forget_matches(
+    // #9023 — a failed match collect is kept (not flattened to empty) so the
+    // federation fan-out below can refuse a silent success.
+    let victims = db::forget_matches(
         &lock.0,
         body.namespace.as_deref(),
         body.pattern.as_deref(),
         body.tier.as_ref(),
         usize::MAX,
     )
-    .map(|rows| rows.into_iter().map(|m| m.id).collect())
-    .unwrap_or_default();
+    .map(|rows| {
+        // #9996 — each victim's namespace, so the erasure is admitted
+        // against each peer's outbound scope.
+        let mut ns = crate::federation::outbound_scope::ItemNamespaces::new();
+        for m in &rows {
+            ns.insert(&m.id, &m.namespace);
+        }
+        (rows.into_iter().map(|m| m.id).collect::<Vec<String>>(), ns)
+    });
+    let victim_ids: Vec<String> = victims
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |(ids, _)| ids.clone());
     let forget_result = db::forget(
         &lock.0,
         body.namespace.as_deref(),
@@ -771,6 +848,18 @@ pub async fn forget_memories(
         body.tier.as_ref(),
         lock.3, // archive_on_gc
     );
+    // #9023 — peers apply exactly what the origin applied: under the same
+    // lock, keep only the victims the forget actually removed (an
+    // unfiltered by-id read that still finds a row means it was not
+    // erased). Any read fault makes the erased set unknown.
+    // #8741 round 1 (sec-F1) — one chunked id-only `IN` probe per
+    // FORGET_SURVIVOR_PROBE_CHUNK victims instead of a full-row read per id.
+    let erased: Option<Vec<String>> = match (&forget_result, &victims) {
+        (Ok(_), Ok((ids, _))) => erased_ids(&lock.0, ids)
+            .inspect_err(|e| tracing::warn!("forget: survivor probe failed: {e}"))
+            .ok(),
+        _ => None,
+    };
     // Drop the DB lock BEFORE taking the vector-index lock (the locking
     // discipline pinned at handlers/memories.rs — never hold both).
     drop(lock);
@@ -784,7 +873,28 @@ pub async fn forget_memories(
                     }
                 }
             }
-            Json(json!({"deleted": n})).into_response()
+            // #9023 (p2-siblings-06) — the erasure travels to the peers as
+            // chunked tombstones through the bulk funnel (pre-fix the HTTP
+            // forget never fanned out on either backend).
+            let mut receipt = json!({"deleted": n});
+            let victim_ns = victims.map(|(_, ns)| ns).unwrap_or_default();
+            let fanned = match erased {
+                Some(ids) => {
+                    super::fed_fanout::fanout_bulk_into(
+                        &app,
+                        super::fed_fanout::BulkEffect::Delete,
+                        &ids,
+                        &victim_ns,
+                        &mut receipt,
+                    )
+                    .await
+                }
+                None => super::fed_fanout::readback_failed(&app, FORGET_IDS_UNAVAILABLE),
+            };
+            if let Err(resp) = fanned {
+                return resp;
+            }
+            Json(receipt).into_response()
         }
         // #3707 — `db::forget` mixes TWO error populations on one arm, and my
         // first cut flattened both. `StorageError::InvalidArgument` is OUR OWN
@@ -873,3 +983,32 @@ pub async fn forget_memories(
 //   - validate_create early-return (1) empty title ⇒ 400
 //   - GovernanceRefusal downcast (1) → 403 + GOVERNANCE_REFUSED code
 // ===========================================================================
+
+/// #8741 round 1 (sec-F1) — victims per survivor probe statement (well under
+/// SQLite's bound-parameter limit).
+const FORGET_SURVIVOR_PROBE_CHUNK: usize = 500;
+
+/// #9023 / #8741 round 1 — the victims the forget actually removed: every
+/// id of `victims` that no longer has a `memories` row (an unfiltered
+/// id-only probe, so a row the forget kept for any reason is not reported
+/// as erased). One `SELECT id ... WHERE id IN (..)` per
+/// [`FORGET_SURVIVOR_PROBE_CHUNK`] ids. Any probe error is an error: the
+/// erased set is then unknown and the caller refuses a silent success.
+fn erased_ids(conn: &rusqlite::Connection, victims: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut survivors = std::collections::HashSet::new();
+    for chunk in victims.chunks(FORGET_SURVIVOR_PROBE_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let mut stmt = conn.prepare(&format!("SELECT id FROM memories WHERE id IN ({marks})"))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            r.get::<_, String>(0)
+        })?;
+        for row in rows {
+            survivors.insert(row?);
+        }
+    }
+    Ok(victims
+        .iter()
+        .filter(|id| !survivors.contains(id.as_str()))
+        .cloned()
+        .collect())
+}

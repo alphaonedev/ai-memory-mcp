@@ -248,11 +248,20 @@ pub struct ArchivedMemoryRow {
 pub fn read_all_archived_memories(conn: &Connection) -> Result<Vec<ArchivedMemoryRow>> {
     let mut stmt =
         conn.prepare("SELECT * FROM archived_memories ORDER BY archived_at ASC, id ASC")?;
-    let rows = stmt.query_map([], row_to_archived_memory)?;
+    // #10032 — a sealed archived row refuses the export before any decrypt
+    // (the v2 envelope has no field for the at-rest envelope).
+    let rows = stmt.query_map([], |r| {
+        crate::export_sealed::classify_sqlite_row(r, row_to_archived_memory)
+    })?;
+    let mut guard =
+        crate::export_sealed::SealedRowGuard::new(crate::export_sealed::tables::ARCHIVED_MEMORIES);
     let mut out = Vec::new();
     for row in rows {
-        out.push(row?);
+        if let Some(a) = guard.take(row?) {
+            out.push(a);
+        }
     }
+    guard.finish().map_err(anyhow::Error::new)?;
     Ok(out)
 }
 
@@ -278,12 +287,20 @@ pub fn read_archived_memory(conn: &Connection, id: &str) -> Result<Option<Archiv
     }
 }
 
+/// Column name for `archived_memories.original_tier` (shared across SQLite/PG archive migration).
+pub(crate) const COL_ORIGINAL_TIER: &str = "original_tier";
+/// Column name for `archived_memories.original_expires_at` (shared across SQLite/PG archive migration).
+pub(crate) const COL_ORIGINAL_EXPIRES_AT: &str = "original_expires_at";
+
 /// The shared `archived_memories` row mapper (one SSOT for the read-all
-/// export path and the #3151 single-row divergence probe).
-fn row_to_archived_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedMemoryRow> {
+/// export path, the #3151 single-row divergence probe, and the #9946 SAL
+/// paged archive export).
+pub(crate) fn row_to_archived_memory(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ArchivedMemoryRow> {
     let memory = crate::storage::row_to_memory(row)?;
     let original_tier = row
-        .get::<_, Option<String>>("original_tier")
+        .get::<_, Option<String>>(COL_ORIGINAL_TIER)
         .unwrap_or(None)
         .and_then(|s| Tier::from_str(&s));
     Ok(ArchivedMemoryRow {
@@ -294,14 +311,14 @@ fn row_to_archived_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedM
             .unwrap_or_else(|_| "ttl_expired".to_string()),
         original_tier,
         original_expires_at: row
-            .get::<_, Option<String>>("original_expires_at")
+            .get::<_, Option<String>>(COL_ORIGINAL_EXPIRES_AT)
             .unwrap_or(None),
         embedding: row.get::<_, Option<Vec<u8>>>("embedding").unwrap_or(None),
         embedding_dim: row
             .get::<_, Option<i32>>(field_names::EMBEDDING_DIM)
             .unwrap_or(None),
         embedding_space: row
-            .get::<_, Option<String>>("embedding_space")
+            .get::<_, Option<String>>(field_names::EMBEDDING_SPACE)
             .unwrap_or(None),
         atomised_into: row
             .get::<_, Option<i64>>(field_names::ATOMISED_INTO)
@@ -498,6 +515,8 @@ mod tests {
                 title: "t".into(),
                 content: "c".into(),
                 namespace: "ns".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Default::default()
             },
         )
@@ -539,6 +558,8 @@ mod tests {
                 title: "standard".into(),
                 content: "policy".into(),
                 namespace: "team/eng".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Default::default()
             },
         )

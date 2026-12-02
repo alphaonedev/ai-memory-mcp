@@ -719,6 +719,23 @@ pub(super) fn resolve_inbound_decider(
     sender_agent_id.to_string()
 }
 
+/// #1718 / #4027 — the ONE forged-signature predicate for a federated signal,
+/// evaluated on the ORIGINAL wire bytes on BOTH receive funnels, BEFORE the
+/// #3049 secret screen.
+///
+/// A present-but-invalid signature (including one whose `sender_pubkey` is
+/// empty, which can never verify) is forged and refused unconditionally —
+/// regardless of the `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG` staged-rollout knob,
+/// which only governs whether a genuinely UNSIGNED signal is accepted. The
+/// ordering is load-bearing: the screen CLEARS `signature`/`sender_pubkey`
+/// when it redacts a signed field, and the store-side check in
+/// `MemoryStore::apply_remote_signal` only fires on a non-empty signature, so
+/// a check left until after the screen let a forged signal through as an
+/// accepted unsigned one (#4027, postgres funnel).
+pub(super) fn signal_wire_signature_forged(sig: &crate::models::Signal) -> bool {
+    !sig.signature.is_empty() && !crate::signals::verify(sig)
+}
+
 /// #1843 (v0.8.1, security-high) — author-binding authorization for an inbound
 /// relayed signal, shared verbatim by the sqlite (`sync_push`) and postgres
 /// (`sync_push_via_store`) receive loops so both backends behave identically.
@@ -2642,18 +2659,9 @@ async fn sync_push_write(
     }
     // Receiver's local identity — default to the caller-supplied header,
     // fall back to the anonymous placeholder. Recorded in sync_state rows.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let local_agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("invalid x-agent-id: {e}")})),
-            )
-                .into_response();
-        }
+    let local_agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // v0.7.0 S6-LOW2 — observability-only sender_clock skew detection.
@@ -2767,12 +2775,7 @@ async fn sync_push_write(
             skipped += 1;
             continue;
         }
-        if latest_seen
-            .as_deref()
-            .is_none_or(|current| mem.updated_at.as_str() > current)
-        {
-            latest_seen = Some(mem.updated_at.clone());
-        }
+        crate::models::write_clock::advance_clock_watermark(&mut latest_seen, &mem.updated_at);
         if body.dry_run {
             noop += 1;
             continue;
@@ -3107,8 +3110,11 @@ async fn sync_push_write(
                 // #3901 — only when the row written IS the inbound row: a
                 // cross-id title-slot merge returns a DIFFERENT local row's id,
                 // whose quarantine the attestation never covered.
+                // #4208 — and only when the row PERSISTED is the verified signed
+                // unit: a verified inbound that lost the newer-wins merge leaves
+                // never-attested local content on the row, so it releases nothing.
                 if let Some(target) = attest_dequarantine_target(&to_insert, &actual_id)
-                    && let Err(e) = db::dequarantine(&lock.0, target)
+                    && let Err(e) = db::dequarantine_if_verified_unit(&lock.0, target, &to_insert)
                 {
                     // The merge is committed; the row simply stays
                     // quarantined (fail closed) — surface it, never swallow.
@@ -3531,21 +3537,17 @@ async fn sync_push_write(
                 }
             }
         }
-        match db::memory_is_tombstoned(&lock.0, res_id) {
-            Ok(true) => {
-                noop += 1;
-                continue;
-            }
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!("sync_push: tombstone check failed for {res_id}: {e}");
-                skipped += 1;
-                continue;
-            }
-        }
-        match db::restore_archived_authorized(&lock.0, res_id, &|id: &str, stored: &str| {
-            by_id_verdict(crate::federation::receive_auth::LANE_RESTORES, id, stored)
-        }) {
+        // #4029 + #4447 — BOTH the G30 forget-tombstone gate and the in-txn
+        // peer-scope re-check run INSIDE the restore's write transaction
+        // (`restore_archived_authorized_unless_tombstoned`): a tombstoned id is
+        // the lane's no-op (`Ok(false)`).
+        match db::restore_archived_authorized_unless_tombstoned(
+            &lock.0,
+            res_id,
+            &|id: &str, stored: &str| {
+                by_id_verdict(crate::federation::receive_auth::LANE_RESTORES, id, stored)
+            },
+        ) {
             Ok(true) => restored += 1,
             Ok(false) => noop += 1,
             Err(e) => {
@@ -3985,61 +3987,68 @@ async fn sync_push_write(
                     && pa.memory_id.as_deref().is_some_and(|mid| {
                         matches!(db::namespace_by_id(&lock.0, mid), Ok(Some(_)))
                     });
-            match db::approve_with_approver_type(
+            // #4025 — ONE approve-then-effect unit: the approval becomes
+            // durable only after the effect landed. Pre-fix the approval
+            // committed first, so a failed (or interrupted) execution left an
+            // `approved` row with no effect and every redelivery was refused as
+            // "already decided" — the effect could never be completed.
+            match db::approve_execute_pending_action(
                 &lock.0,
                 &dec.id,
                 &bound_decider,
                 db::ApproveSurface::Http,
             ) {
-                Ok(db::ApproveOutcome::Approved) => {
+                Ok(db::FederatedApproveOutcome::Executed(_)) => {
                     pending_decisions_applied += 1;
-                    // Replay the pending payload so the target write lands
-                    // on this peer — matches the originator's post-approve
-                    // state.
-                    match db::execute_pending_action(&lock.0, &dec.id) {
-                        Ok(_) => {
-                            // #2478 — a pending-executed hard DELETE was
-                            // previously invisible in the 200: it incremented no
-                            // destructive counter at all, so an operator reading
-                            // the envelope could not tell that rows had been
-                            // erased by this push.
-                            if delete_target_existed {
-                                deleted += 1;
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "sync_push: execute_pending_action failed for {}: {e}",
-                                dec.id
-                            );
-                            // #2478 — without this the decision counted APPLIED
-                            // while its side effect never landed and `skipped`
-                            // stayed 0, so `success_report_non_ack_reason` saw a
-                            // clean report and the sender ACKed a write that does
-                            // not exist here.
-                            skipped += 1;
-                        }
+                    // #2478 — a pending-executed hard DELETE was previously
+                    // invisible in the 200: report rows actually destroyed.
+                    if delete_target_existed {
+                        deleted += 1;
                     }
                 }
                 // Consensus-gated: the relayed vote was recorded but quorum
                 // is not yet met on this peer — nothing to execute.
-                Ok(db::ApproveOutcome::Pending { .. }) => pending_decisions_applied += 1,
-                // Already decided / unknown pending — converged / no-op.
-                Ok(db::ApproveOutcome::NotFound) => noop += 1,
-                Ok(db::ApproveOutcome::Rejected(reason)) => {
+                Ok(db::FederatedApproveOutcome::VotePending { .. }) => {
+                    pending_decisions_applied += 1;
+                }
+                // #4025 — `approved` here means its effect landed (this unit
+                // commits the approval only after the effect): a redelivery,
+                // e.g. after a lost response, is the converged no-op, not a
+                // refusal that would keep the sender from ever acknowledging.
+                // An unknown pending is the same converged no-op.
+                Ok(
+                    db::FederatedApproveOutcome::AlreadyApproved
+                    | db::FederatedApproveOutcome::NotFound,
+                ) => noop += 1,
+                // #4345 — approved WITHOUT an execution marker: acknowledged (a
+                // retry cannot change it) but never reported as a verified
+                // converge; `doctor` counts these rows.
+                Ok(db::FederatedApproveOutcome::AlreadyApprovedUnmarked) => {
+                    tracing::warn!(
+                        pending_id = %dec.id,
+                        "sync_push: pending action is approved but carries no execution \
+                         marker; its effect cannot be proven landed (#4345)"
+                    );
+                    noop += 1;
+                }
+                Ok(db::FederatedApproveOutcome::Refused(reason)) => {
                     tracing::warn!(
                         target: ATTESTATION_TRACE_TARGET,
                         pending_id = %dec.id,
                         decider = %dec.decider,
                         bound_decider = %bound_decider,
-                        "sync_push: refusing forged / unauthorized federated approval (#1920): \
-                         {reason}"
+                        "sync_push: refusing forged / unauthorized / conflicting federated \
+                         approval (#1920): {reason}"
                     );
                     skipped += 1;
                 }
                 Err(e) => {
+                    // #4025 — nothing about the decision was committed (the row
+                    // stays `pending`), so the sender's retry re-runs the unit.
+                    // #2478 — counted `skipped` so the sender never ACKs a write
+                    // that does not exist here.
                     tracing::warn!(
-                        "sync_push: approve_with_approver_type failed for {}: {e}",
+                        "sync_push: approve_execute_pending_action failed for {}: {e}",
                         dec.id
                     );
                     skipped += 1;
@@ -4142,7 +4151,7 @@ async fn sync_push_write(
             skipped += 1;
             continue;
         }
-        if !sig.signature.is_empty() && !crate::signals::verify(sig) {
+        if signal_wire_signature_forged(sig) {
             tracing::warn!(
                 "sync_push: signal {} has an invalid signature — skipping (forged)",
                 sig.id
@@ -4227,6 +4236,18 @@ async fn sync_push_write(
         match crate::signals::insert(&lock.0, sig) {
             Ok(_) => signals_applied += 1,
             Err(e) => {
+                // #4026 — the charge above bought no storage (a single INSERT
+                // fails atomically, e.g. a same-UUID row another connection
+                // stored after the probe fails the primary key): compensate it
+                // exactly, postgres-twin parity.
+                if let Err(re) = crate::quotas::refund_storage_only(
+                    &lock.0,
+                    &sig.from_agent,
+                    &sig.namespace,
+                    bytes,
+                ) {
+                    crate::quotas::log_refund_op_failed(&sig.from_agent, &re);
+                }
                 tracing::warn!("sync_push: signal insert failed for {}: {e}", sig.id);
                 skipped += 1;
             }
@@ -5497,25 +5518,16 @@ mod tests {
             "bare-base64 signature must survive receive"
         );
         let leaked = mem.metadata.to_string();
-        assert!(
-            !leaked.contains(sk),
-            "sk- under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(ghp),
-            "ghp_ under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(akia),
-            "AKIA under *_b64 must not persist; got {leaked}"
-        );
+        assert!(!leaked.contains(sk), "sk- under *_b64 must not persist");
+        assert!(!leaked.contains(ghp), "ghp_ under *_b64 must not persist");
+        assert!(!leaked.contains(akia), "AKIA under *_b64 must not persist");
         assert!(
             !leaked.contains("7f3a9c2e1b8d4f6a0c5e9b2d7a1f4c8e3b"),
-            "Bearer token under *_b64 must not persist; got {leaked}"
+            "Bearer token under *_b64 must not persist"
         );
         assert!(
             !leaked.contains("MIIEbody"),
-            "PEM under *_b64 must not persist; got {leaked}"
+            "PEM under *_b64 must not persist"
         );
         assert!(
             leaked.contains(crate::secret_screen::REDACTION_PLACEHOLDER),

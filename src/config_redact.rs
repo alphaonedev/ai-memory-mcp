@@ -146,6 +146,15 @@ fn redact_in(value: &mut toml::Value, under_secret_key: bool) {
         toml::Value::Table(table) => {
             for (key, child) in table.iter_mut() {
                 let secret = under_secret_key || is_secret_value_key(key);
+                // #6102 — a `db` value is a database PATH or store URL, with
+                // or without `://`: it renders through the db-path funnel,
+                // never verbatim.
+                if !secret && is_db_path_key(key) {
+                    if let toml::Value::String(s) = child {
+                        *s = display_db_value(s);
+                        continue;
+                    }
+                }
                 redact_in(child, secret);
             }
         }
@@ -177,7 +186,10 @@ fn redact_in(value: &mut toml::Value, under_secret_key: bool) {
 }
 
 /// The display form of a string setting that is a URL, or `None` when the
-/// value is not URL-shaped (no `scheme://`). Store URLs (`sqlite://`,
+/// value is not URL-shaped: no `scheme://`, no [`SLASHLESS_URL_SCHEMES`]
+/// prefix, and no `scheme:` + userinfo `@` of ANY scheme (#6102: an unknown
+/// scheme such as `ftp:svc:pw@h` fails closed into the funnel instead of
+/// printing verbatim, ERRORS-01). Store URLs (`sqlite://`,
 /// `postgres://`, `postgresql://`) render through
 /// [`crate::url_display::store_url_display`] so the database name survives;
 /// every other URL renders as its origin through
@@ -185,19 +197,67 @@ fn redact_in(value: &mut toml::Value, under_secret_key: bool) {
 /// in the PATH, #3684, so the path is not shown either).
 fn display_url_value(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if !trimmed.contains("://") {
+    if !trimmed.contains("://")
+        && !has_slashless_url_scheme(trimmed)
+        && !crate::url_display::has_scheme_and_userinfo(trimmed)
+    {
         return None;
     }
     // #6102: the scheme is case-insensitive (RFC 3986 section 3.1), so
     // `POSTGRES://` is a store URL too; routing it to `url_origin` printed
     // the credential bytes of an ambiguous DSN.
     let folded = trimmed.to_ascii_lowercase();
-    if folded.starts_with(crate::store_url::SQLITE_URL_SCHEME)
-        || crate::store_url::is_postgres_url(&folded)
+    if crate::url_display::strip_sqlite_scheme(trimmed).is_some()
+        || folded.starts_with(SLASHLESS_SQLITE)
+        || folded.starts_with(SLASHLESS_POSTGRES)
     {
         return Some(crate::url_display::store_url_display(trimmed));
     }
     Some(crate::url_display::url_origin(trimmed))
+}
+
+/// Config keys whose value is a database path or store URL (#6102).
+const DB_PATH_KEYS: &[&str] = &["db"];
+
+/// Does `key` name a database path setting? Case-insensitive.
+fn is_db_path_key(key: &str) -> bool {
+    let key = key.trim();
+    DB_PATH_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+}
+
+/// The display form of a `db` value (#6102): the db-path funnel, then the
+/// value-shape backstop.
+fn display_db_value(value: &str) -> String {
+    let rendered = crate::url_display::db_path_display(std::path::Path::new(value.trim()));
+    crate::secret_screen::redact_for_storage(&rendered).unwrap_or(rendered)
+}
+
+/// URL schemes the WHATWG parser accepts with no `//` (`https:host`,
+/// `postgres:/user:pw@host`). A value starting with one of them is a URL
+/// even without `://`, so it renders through the funnel (#6102).
+const SLASHLESS_URL_SCHEMES: &[&str] = &[
+    "http:",
+    "https:",
+    "ws:",
+    "wss:",
+    "postgres:",
+    "postgresql:",
+    "sqlite:",
+];
+/// `sqlite:` written without its `//`.
+const SLASHLESS_SQLITE: &str = "sqlite:";
+/// `postgres:` / `postgresql:` written without the `//` (`postgres` is a
+/// prefix of `postgresql`).
+const SLASHLESS_POSTGRES: &str = "postgres";
+
+/// `true` when `value` starts with a [`SLASHLESS_URL_SCHEMES`] entry, any
+/// case. `get` keeps the slice on a char boundary (OWNERSHIP-15).
+fn has_slashless_url_scheme(value: &str) -> bool {
+    SLASHLESS_URL_SCHEMES.iter().any(|scheme| {
+        value
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
 }
 
 /// Render a config table for HUMAN DISPLAY, redacted.
@@ -484,14 +544,20 @@ peers = ["https://u:PEER_CANARY@peer.internal:8443/m"]
         .expect("fixture parses");
         redact_toml_value(&mut value);
         let rendered = toml::to_string_pretty(&value).expect("render");
-        for secret in [
+        for (case_idx, secret) in [
             "DB_CANARY",
             "Q_CANARY",
             "LLM_CANARY",
             "T_CANARY",
             "PEER_CANARY",
-        ] {
-            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                !rendered.contains(secret),
+                "canary #{case_idx} leaked into the rendered config"
+            );
         }
         assert!(
             rendered.contains("postgres://db.internal:5432/ai"),
@@ -503,10 +569,125 @@ peers = ["https://u:PEER_CANARY@peer.internal:8443/m"]
             rendered.contains("https://peer.internal:8443"),
             "{rendered}"
         );
-        assert!(
-            !rendered.contains("sslmode"),
-            "the query is never rendered: {rendered}"
-        );
+        assert!(!rendered.contains("sslmode"), "the query is never rendered");
+    }
+
+    /// #6102 — a `db` value renders through the db-path funnel with or
+    /// without `://`; a slashless URL (`https:` / `postgres:`) in any other
+    /// key renders through the URL funnel; an agent id `ai:x@host` (not a
+    /// URL scheme) is left as written. `(toml, must_contain)`.
+    #[test]
+    fn db_and_slashless_url_values_never_render_a_credential_6102() {
+        const CANARY: &str = "SLASH_CANARY";
+        // F6: the exact marker, reason included.
+        const REDACTED_DB_PATH: &str = "<redacted-db-path: '@' or '=' may delimit a credential>";
+        for (doc, want) in [
+            (
+                format!("db = \"postgres:/svc:{CANARY}@db.example/mem\""),
+                REDACTED_DB_PATH,
+            ),
+            (
+                format!("db = \"host=db.example password={CANARY}\""),
+                REDACTED_DB_PATH,
+            ),
+            (
+                format!("DB = \"svc:{CANARY}@db.example/mem\""),
+                REDACTED_DB_PATH,
+            ),
+            (
+                format!("db = \"SQLITE://svc:{CANARY}@x/db\""),
+                "sqlite://<redacted-authority>",
+            ),
+            (
+                "db = \"/var/lib/ai-memory/a.db\"".to_string(),
+                "/var/lib/ai-memory/a.db",
+            ),
+            (
+                format!("[llm]\nbase_url = \"HTTPS:svc:a@{CANARY}/x@llm.example/v1\""),
+                "https://<redacted-authority>",
+            ),
+            (
+                format!("[llm]\nbase_url = \"https:svc:{CANARY}@llm.example/v1\""),
+                "https://llm.example",
+            ),
+            (
+                format!("[federation]\nstore = \"Postgres:svc:{CANARY}@db/m\""),
+                "postgres://<redacted-authority>",
+            ),
+            // LOW-3: a scheme outside SLASHLESS_URL_SCHEMES fails closed.
+            (
+                format!("[llm]\nbase_url = \"ftp:svc:{CANARY}@llm.example/v1\""),
+                "ftp://llm.example",
+            ),
+            (
+                format!("[llm]\nbase_url = \"gopher:svc:{CANARY}@llm.example/x\""),
+                "gopher://<redacted-authority>",
+            ),
+            (
+                format!("[llm]\nbase_url = \"x-vendor+v1.2:svc:{CANARY}@llm.example\""),
+                "x-vendor+v1.2://<redacted-authority>",
+            ),
+        ] {
+            let mut value: toml::Value = toml::from_str(&doc).expect("fixture parses");
+            redact_toml_value(&mut value);
+            let rendered = toml::to_string_pretty(&value).expect("render");
+            assert!(!rendered.contains(CANARY), "canary leaked for want={want}");
+            assert!(rendered.contains(want), "{doc:?} rendered {rendered}");
+        }
+        let mut value: toml::Value =
+            toml::from_str("agent_id = \"ai:claude@host-1\"").expect("fixture parses");
+        redact_toml_value(&mut value);
+        let rendered = toml::to_string_pretty(&value).expect("render");
+        assert!(rendered.contains("ai:claude@host-1"), "{rendered}");
+    }
+
+    /// LOW-3 (#6102): `scheme:` + userinfo of ANY RFC 3986 scheme renders
+    /// through the URL funnel, so no scheme list decides whether a
+    /// credential is printed. Generative over schemes, case and shapes.
+    #[test]
+    fn any_scheme_with_userinfo_never_renders_a_credential_6102() {
+        const CANARY: &str = "GEN_CANARY";
+        const SCHEMES: &[&str] = &[
+            "http", "https", "ftp", "ws", "wss", "gopher", "ldap", "redis", "mysql", "amqp",
+            "mongodb", "smb", "x-vendor", "a+b.c-d", "z",
+        ];
+        const SHAPES: &[&str] = &[
+            "svc:{C}@host.example/v1",
+            "/svc:{C}@host.example/v1",
+            "svc:a@{C}/x@host.example",
+            "{C}@host.example",
+            "svc:{C}@host.example:8080/p?q=1",
+        ];
+        for scheme in SCHEMES {
+            for case in [scheme.to_string(), scheme.to_ascii_uppercase()] {
+                for shape in SHAPES {
+                    let raw = format!("{case}:{}", shape.replace("{C}", CANARY));
+                    for key in ["base_url", "endpoint", "store"] {
+                        let doc = format!("[section]\n{key} = \"{raw}\"");
+                        let mut value: toml::Value = toml::from_str(&doc).expect("fixture parses");
+                        redact_toml_value(&mut value);
+                        let rendered = toml::to_string_pretty(&value).expect("render");
+                        assert!(
+                            !rendered.contains(CANARY),
+                            "canary leaked for {case}:{key} ({shape})"
+                        );
+                    }
+                }
+            }
+        }
+        // Not URLs: left as written.
+        for plain in [
+            "llama3:8b",
+            "ai:claude@host-1",
+            "no-at-sign:here",
+            "plain text",
+        ] {
+            let doc = format!("[section]\nmodel = \"{plain}\"");
+            let mut value: toml::Value = toml::from_str(&doc).expect("fixture parses");
+            redact_toml_value(&mut value);
+            let rendered = toml::to_string_pretty(&value).expect("render");
+            assert!(rendered.contains(plain), "{plain:?} rendered {rendered}");
+        }
     }
 
     #[test]
@@ -604,7 +785,10 @@ hmac_secret = "hmac-secret-must-not-leak"
             toml::from_str("api_key = 1234567890\n").expect("fixture parses");
         redact_toml_value(&mut value);
         let rendered = toml::to_string_pretty(&value).expect("render");
-        assert!(!rendered.contains("1234567890"), "{rendered}");
+        assert!(
+            !rendered.contains("1234567890"),
+            "the output must not contain the forbidden text"
+        );
     }
 
     #[test]
@@ -614,7 +798,10 @@ hmac_secret = "hmac-secret-must-not-leak"
             format!("api_key = \"{CONFIG_REDACTION_MASK}\"")
         );
         let json = redact_config_line("+      \"ANTHROPIC_API_KEY\": \"sk-must-not-leak\",");
-        assert!(!json.contains("sk-must-not-leak"), "{json}");
+        assert!(
+            !json.contains("sk-must-not-leak"),
+            "the output must not contain the forbidden text"
+        );
         assert!(json.ends_with(','), "the JSON comma must survive: {json}");
         // Pointer + ordinary values pass through untouched.
         assert_eq!(
@@ -640,8 +827,14 @@ hmac_secret = "hmac-secret-must-not-leak"
             r#"{"ANTHROPIC_API_KEY":"plain-value-3432","HMAC_SECRET":"other-plain-3432"}}}}"#
         );
         let got = redact_config_line(line);
-        assert!(!got.contains("plain-value-3432"), "leaked: {got}");
-        assert!(!got.contains("other-plain-3432"), "leaked: {got}");
+        assert!(
+            !got.contains("plain-value-3432"),
+            "the output must not contain the forbidden text"
+        );
+        assert!(
+            !got.contains("other-plain-3432"),
+            "the output must not contain the forbidden text"
+        );
         // ALLOWED: the structure and the non-secret values still read.
         assert!(got.contains(r#""ANTHROPIC_API_KEY""#), "{got}");
         assert!(got.contains(r#""HMAC_SECRET""#), "{got}");
@@ -659,7 +852,10 @@ hmac_secret = "hmac-secret-must-not-leak"
     #[test]
     fn toml_inline_table_masks_the_nested_secret_3432() {
         let got = redact_config_line(r#"auth = { user = "alice", token = "plain-inline-3432" }"#);
-        assert!(!got.contains("plain-inline-3432"), "leaked: {got}");
+        assert!(
+            !got.contains("plain-inline-3432"),
+            "the output must not contain the forbidden text"
+        );
         assert!(got.contains(r#"user = "alice""#), "{got}");
         assert!(got.contains("token = "), "{got}");
     }
@@ -695,7 +891,7 @@ hmac_secret = "hmac-secret-must-not-leak"
         let redacted = redact_parse_error(&err);
         assert!(
             !redacted.contains("987654321321"),
-            "the message body leaked the value: {redacted}"
+            "the message body leaked the value"
         );
         // ALLOWED: the class and the `expected …` tail survive.
         assert!(redacted.contains("invalid type"), "{redacted}");
@@ -707,7 +903,10 @@ hmac_secret = "hmac-secret-must-not-leak"
     #[test]
     fn unterminated_quote_masks_to_end_of_string_3432() {
         let got = mask_quoted_payloads("invalid value `dangling-secret-3432");
-        assert!(!got.contains("dangling-secret-3432"), "{got}");
+        assert!(
+            !got.contains("dangling-secret-3432"),
+            "the output must not contain the forbidden text"
+        );
         assert!(got.contains(CONFIG_REDACTION_MASK), "{got}");
     }
 
@@ -718,14 +917,14 @@ hmac_secret = "hmac-secret-must-not-leak"
         let redacted = redact_parse_error(&err);
         assert!(
             !redacted.contains("sekrit-must-not-leak"),
-            "the echoed source line leaked: {redacted}"
+            "redact_parse_error must drop the source line the TOML parser echoes"
         );
         // ALLOWED: the position survives, so the operator can still fix it.
         assert!(
             redacted.contains("line") || redacted.contains("TOML parse error"),
             "the position must survive: {redacted}"
         );
-        assert!(!redacted.contains('\n'), "must be one line: {redacted}");
+        assert!(!redacted.contains('\n'), "must be one line");
     }
 
     #[test]
