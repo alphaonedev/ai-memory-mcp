@@ -89,6 +89,9 @@
 
 use crate::config::{AppConfig, PermissionsMode};
 use crate::federation::peer_attestation::{PEER_ATTESTATION_ENV, PeerScope};
+// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive, trimmed),
+// shared crate-wide (#3200, #2967); this module keeps no private copy.
+use crate::security_profile::is_truthy;
 use std::collections::HashMap;
 
 /// #3553 — the `PRAGMA synchronous` posture row (check #21) and its test.
@@ -96,6 +99,9 @@ mod synchronous;
 
 /// #3199 — the backup-manifest-signing posture row (check #22) and its test.
 mod backup_signing;
+
+/// #9954 — the peer server-cert pin-file posture row (check #10) and its tests.
+mod peer_pins;
 
 /// The one certified posture name this module (and `doctor --posture`)
 /// recognises. Additional certified postures would each get their own
@@ -187,15 +193,6 @@ fn check(
             remediation.to_string()
         },
     }
-}
-
-/// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive,
-/// trimmed) shared by every `AI_MEMORY_*` boolean knob in this crate.
-fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
 }
 
 /// #3061 — best-effort machine check that a `postgres://` DSN pins libpq's
@@ -453,22 +450,7 @@ pub fn evaluate_with_live(
     ));
 
     // ---- 10. AI_MEMORY_FED_PEER_FINGERPRINTS=<set> -----------------
-    let fp_path = std::env::var(crate::tls::FED_PEER_FINGERPRINTS_ENV).unwrap_or_default();
-    let fp_set = !fp_path.trim().is_empty();
-    let fp_readable = fp_set && std::path::Path::new(fp_path.trim()).is_file();
-    out.push(check(
-        crate::tls::FED_PEER_FINGERPRINTS_ENV,
-        "<set> to a readable peer server-cert pin file",
-        if !fp_set {
-            "(unset)".to_string()
-        } else if fp_readable {
-            fp_path.clone()
-        } else {
-            format!("{fp_path} (not a readable file)")
-        },
-        fp_readable,
-        "set AI_MEMORY_FED_PEER_FINGERPRINTS to a `<host> <sha256-hex>` pin file (#1678)",
-    ));
+    out.push(peer_pins::check_peer_fingerprints());
 
     // ---- 11 + 12. AI_MEMORY_FED_PEER_ATTESTATION -------------------
     let attestation_raw = std::env::var(PEER_ATTESTATION_ENV).unwrap_or_default();
@@ -521,8 +503,8 @@ pub fn evaluate_with_live(
 
     // ---- 13. AI_MEMORY_FED_SYNC_TRUST_PEER — MUST BE UNSET ---------
     // NB1 fix — call the REAL reader (`peer_attestation::sync_trust_peer_bypass`,
-    // exact-literal `"1"` match, `src/federation/peer_attestation.rs:366`)
-    // instead of the broader local `is_truthy` grammar (`1`/`true`/`yes`/`on`).
+    // exact-literal `"1"` match, `src/federation/peer_attestation.rs`)
+    // instead of the broader shared `security_profile::is_truthy` grammar (`1`/`true`/`yes`/`on`).
     // The real gate trips ONLY on the literal `1`, so e.g. `=true` never
     // opens the bypass in production but `must_be_unset_env`'s truthy
     // grammar would have false-FAILED this check against a compliant env.
@@ -988,7 +970,8 @@ mod tests {
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly from a clean env");
 
         let fp_file = tempfile::NamedTempFile::new().expect("tempfile");
-        std::fs::write(fp_file.path(), "example.org abc123\n").expect("write fp file");
+        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())
+            .expect("write fp");
 
         unsafe {
             std::env::set_var(TRUST_DOMAIN_ENV_FOR_TEST, "test-fleet");
