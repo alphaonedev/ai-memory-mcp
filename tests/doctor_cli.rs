@@ -45,6 +45,10 @@ fn spawn_timeout_is_sixty_seconds_8287() {
 /// `AI_MEMORY_NO_CONFIG=1` set.
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     // #3198 — the doctor Identity section stats the default key dir. Pin a
     // 0700 sibling of the test DB so the child never sees the host 0o775
     // `~/.config/ai-memory/keys` (self-hosted umask 0002).

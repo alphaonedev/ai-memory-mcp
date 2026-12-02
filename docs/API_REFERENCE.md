@@ -63,7 +63,7 @@ mTLS-enforced `/sync` lane are not counted.
 > After (v1.0.0):
 >
 > ```bash
-> curl -H "x-api-key: $KEY" https://127.0.0.1:9077/api/v1/memories
+> printf 'header = "x-api-key: %s"\n' "$KEY" | curl --config - https://127.0.0.1:9077/api/v1/memories
 > ```
 >
 > **Diagnosing it.** The daemon emits a once-per-process WARN under the
@@ -699,8 +699,9 @@ with `_`: that prefix is reserved for substrate-owned funnels such as
 - **400 / 403 / 500** per validation / governance / server error.
 
 ```bash
-curl -X POST https://127.0.0.1:9077/api/v1/memories \
-  -H "X-API-Key: KEY" -H "X-Agent-Id: alice" \
+printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
+  curl -X POST https://127.0.0.1:9077/api/v1/memories --config - \
+  -H "X-Agent-Id: alice" \
   -H "Content-Type: application/json" \
   -d '{"title":"Meeting notes","content":"Q2 roadmap","tier":"mid"}'
 ```
@@ -1413,8 +1414,10 @@ Equivalent MCP tool: `memory_archive_restore` (`src/mcp/tools/archive.rs`).
 
 ### `DELETE /api/v1/archive?older_than_days=30` — purge archived memories
 
-Query: `older_than_days` (optional, `0..=36500`). Without the query param, all
-archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
+Query: `older_than_days` (optional, `1..=36500`). A zero, negative or
+over-cap value is refused with 400 and the reason (for example
+`older_than_days must be at least 1 day (got 0)`) and deletes nothing
+(#9945). Without the query param, all archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
 tool: `memory_archive_purge` (`src/mcp/tools/archive.rs`).
 
 ### `GET /api/v1/archive/stats` — archive counters
@@ -1683,24 +1686,37 @@ returns the appropriate error status.
 
 ## Curl recipes
 
-```bash
-# Health
-curl https://127.0.0.1:9077/api/v1/health
+Health:
 
-# Store a memory
+```bash
+curl https://127.0.0.1:9077/api/v1/health
+```
+
+Store a memory:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/memories \
   -d '{"title":"hi","content":"there","tier":"mid"}'
+```
 
-# Recall
+Recall:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/recall \
   -d '{"context":"what did I store","limit":5}'
+```
 
-# Incremental sync pull since a timestamp
+Incremental sync pull since a timestamp:
+
+```bash
 curl 'https://127.0.0.1:9077/api/v1/sync/since?since=2026-04-01T00:00:00Z&limit=1000'
+```
 
-# Prometheus scrape
+Prometheus scrape:
+
+```bash
 curl https://127.0.0.1:9077/metrics
 ```
 
@@ -1785,6 +1801,27 @@ which retains its admin-only admission and records the resolved actor in
 or hidden sources refuse before bundle/resource registration or promotion audit.
 PostgreSQL promotion remains 501 (#3183); its allowed path is not applicable until
 #2804. Unscoped substrate namespaces remain excluded.
+
+`GET /api/v1/skill/{id}`, `GET /api/v1/skill/{id}/resource`,
+`POST /api/v1/skill/{id}/export` and `POST /api/v1/skill/{id}/compose` verify the
+skill digest, every resource digest and the stored signature on each read
+(#8834) and render one closed vocabulary: `404` for `skill not found: <id>`
+(a missing skill and a skill the caller may not read alike)
+or `resource not found: skill_id=<id> path=<path>`, `400` for a verify-on-read
+failure (`skill integrity check failed: ...`, including a signer named without
+a signature; see
+[`agent-skills.md`](agent-skills.html#ed25519-attestation)) or a reference-only
+resource, and the sanitized `500` for a store or decode failure and anything
+else (#1261). Export additionally answers `400` with its own target-folder
+refusals (#3762). `signing_agent` appears in a read payload only for a
+signature that verified. `GET /api/v1/skill/list` returns at most 1000 rows
+with `truncated: true` when more matched, and answers the sanitized `500`
+when the store fails rather than an empty list. `POST /api/v1/skill` refuses
+caller-supplied metadata keys beginning with `_` with `400` (#8832), except a
+top-level `_visibility` binding in exactly the shape promote stamps for the
+authenticated admin caller; a binding naming another principal is refused
+with a message naming the remedy (see
+[`agent-skills.md`](agent-skills.html#round-trip-semantics)).
 
 
 HTTP `POST /api/v1/capture_turn` uses the HTTP-direct attestation posture (#3406): unsigned requests are refused with `403 ATTESTATION_FAILED` by default; `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` or `false` explicitly permits them and emits an audit admission event. A presented host signature must verify against the L4 host-key allowlist **and** the resolved caller's bound public key, on both SQLite and PostgreSQL; the opt-out never relaxes these checks. The legacy envelope signs only `host_session_id`, `host_turn_index`, `role`, and `content` (NUL-separated), so it remains `signed_by_peer`, never `agent_attested`: identity, namespace, and timestamp are not signed fields. Durable `(session, turn)` deduplication makes repeats idempotent (`200`, the original memory ID, no new write); the 600-second `SignableWrite` replay ledger does not apply. MCP capture behavior is unchanged. A fully bound capture envelope is tracked separately in #3575.

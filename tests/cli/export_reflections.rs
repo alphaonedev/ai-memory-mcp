@@ -184,6 +184,10 @@ fn cli_namespace_refusal_escapes_stored_id_8605() {
     let out_dir = tmp.path().join("exports");
     let assert = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -235,6 +239,10 @@ fn cli_namespace_refusal_bounds_stored_values_8605() {
         drop(conn);
         let output = assert_cmd::Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .arg("--db")
             .arg(&db_path)
@@ -278,6 +286,10 @@ fn export_output_with_stored_id_8605(stored_id: &str) -> std::process::Output {
     let out_dir = tmp.path().join("exports");
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -382,6 +394,10 @@ fn plain_export_output_8605(
     }
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -900,6 +916,10 @@ fn test_memory_export_reflection_mcp_tool() {
     );
 
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     let assert = cmd
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([

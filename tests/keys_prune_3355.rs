@@ -9,6 +9,8 @@ mod key_dir_sandbox;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -56,6 +58,14 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.env("HOME", &self.home)
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("AI_MEMORY_KEY_DIR", &self.keys)
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env_remove("AI_MEMORY_STORE_URL")
@@ -386,7 +396,6 @@ async fn postgres_registry_controls_doctor_preview_delete_and_refusal() {
 /// orphans, and this cell finds the signing key gone after `--yes`.
 #[test]
 fn resolved_ledger_signing_key_survives_prune_3354() {
-    use std::io::Write as _;
     let f = Fixture::new();
     let signer = ai_memory::identity::resolve_agent_id(None, None).expect("resolved id");
     let params = serde_json::json!({
@@ -404,12 +413,7 @@ fn resolved_ledger_signing_key_survives_prune_3354() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn capture-turn");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(params.to_string().as_bytes())
-        .expect("write stdin");
+    child_stdin_report::send_and_close(&mut child, "stdin payload", params.to_string().as_bytes());
     let out = child.wait_with_output().expect("capture-turn output");
     assert!(
         out.status.success(),
