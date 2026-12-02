@@ -31,7 +31,7 @@
 )]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, ResolvedTtl};
@@ -65,17 +65,22 @@ fn fresh_dir() -> TempDir {
 /// Build a router + state in `mode`. `enroll_keys` selects whether the two
 /// per-agent keys (the admin's and `bob`'s) are enrolled; `false` is the keyless
 /// single-operator daemon. `root-admin` is always on the admin allowlist.
-fn build(mode: HttpIdentityMode, enroll_keys: bool) -> (axum::Router, AppState, NamedTempFile) {
-    build_with_shared_key(mode, enroll_keys, Some(SHARED_KEY))
+fn build(
+    dir: &Path,
+    mode: HttpIdentityMode,
+    enroll_keys: bool,
+) -> (axum::Router, AppState, NamedTempFile) {
+    build_with_shared_key(dir, mode, enroll_keys, Some(SHARED_KEY))
 }
 
 fn build_with_shared_key(
+    dir: &Path,
     mode: HttpIdentityMode,
     enroll_keys: bool,
     shared_key: Option<&str>,
 ) -> (axum::Router, AppState, NamedTempFile) {
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = NamedTempFile::new_in(dir).expect("tempfile in .local-runs");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -300,8 +305,8 @@ async fn list_memories(router: axum::Router, api_key: &str, agent_id: &str) -> S
 
 #[tokio::test]
 async fn admin_trust_7707_a_advisory_shared_key_forged_admin_require_admin_is_403() {
-    let _dir = fresh_dir();
-    let (router, _app, _f) = build(HttpIdentityMode::Advisory, true);
+    let dir = fresh_dir();
+    let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
     assert_eq!(
         status,
@@ -323,7 +328,7 @@ async fn admin_trust_7707_a_advisory_forged_admin_refusal_audited_as_unattested(
     let dir = fresh_dir();
     forensic::shutdown();
     forensic::init(dir.path(), None).expect("init forensic sink");
-    let (router, _app, _f) = build(HttpIdentityMode::Advisory, true);
+    let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, GENERIC_ADMIN_REFUSAL);
@@ -336,8 +341,8 @@ async fn admin_trust_7707_a_advisory_forged_admin_refusal_audited_as_unattested(
 
 #[tokio::test]
 async fn admin_trust_7707_a_advisory_shared_key_forged_admin_predicate_is_untrusted() {
-    let _dir = fresh_dir();
-    let (router, app, _f) = build(HttpIdentityMode::Advisory, true);
+    let dir = fresh_dir();
+    let (router, app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     let shared = headers_with_key(SHARED_KEY, ADMIN_ID);
     assert!(
         !is_admin_caller_trusted(&app, &shared, ADMIN_ID),
@@ -356,8 +361,8 @@ async fn admin_trust_7707_a_advisory_shared_key_forged_admin_predicate_is_untrus
 
 #[tokio::test]
 async fn admin_trust_7707_a_advisory_non_admin_claimed_caller_still_admitted_with_warn() {
-    let _dir = fresh_dir();
-    let (router, _app, _f) = build(HttpIdentityMode::Advisory, true);
+    let dir = fresh_dir();
+    let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     // Advisory keeps its WARN-only behaviour for ordinary identity decisions:
     // a Claimed non-admin caller on an IDOR-gated read is served, not refused.
     assert_eq!(
@@ -373,8 +378,8 @@ async fn admin_trust_7707_a_advisory_non_admin_claimed_caller_still_admitted_wit
 
 #[tokio::test]
 async fn admin_trust_7707_b_enforce_shared_key_forged_admin_is_403() {
-    let _dir = fresh_dir();
-    let (router, app, _f) = build(HttpIdentityMode::Enforce, true);
+    let dir = fresh_dir();
+    let (router, app, _f) = build(dir.path(), HttpIdentityMode::Enforce, true);
     let shared = headers_with_key(SHARED_KEY, ADMIN_ID);
     assert!(!is_admin_caller_trusted(&app, &shared, ADMIN_ID));
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
@@ -390,7 +395,7 @@ async fn admin_trust_7707_b_enforce_forged_admin_refusal_audited_as_unattested()
     let dir = fresh_dir();
     forensic::shutdown();
     forensic::init(dir.path(), None).expect("init forensic sink");
-    let (router, _app, _f) = build(HttpIdentityMode::Enforce, true);
+    let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Enforce, true);
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, GENERIC_ADMIN_REFUSAL);
@@ -407,8 +412,8 @@ async fn admin_trust_7707_b_enforce_forged_admin_refusal_audited_as_unattested()
 
 #[tokio::test]
 async fn admin_trust_7707_c_advisory_admin_per_agent_key_is_admitted() {
-    let _dir = fresh_dir();
-    let (router, app, _f) = build(HttpIdentityMode::Advisory, true);
+    let dir = fresh_dir();
+    let (router, app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     let keyed = headers_with_key(ADMIN_KEY, ADMIN_ID);
     assert!(
         is_admin_caller_trusted(&app, &keyed, ADMIN_ID),
@@ -420,8 +425,8 @@ async fn admin_trust_7707_c_advisory_admin_per_agent_key_is_admitted() {
 
 #[tokio::test]
 async fn admin_trust_7707_c_advisory_other_agents_key_cannot_elevate_admin_id() {
-    let _dir = fresh_dir();
-    let (router, app, _f) = build(HttpIdentityMode::Advisory, true);
+    let dir = fresh_dir();
+    let (router, app, _f) = build(dir.path(), HttpIdentityMode::Advisory, true);
     // bob presents HIS enrolled key but asserts the admin id: not attested as admin.
     let mixed = headers_with_key(BOB_KEY, ADMIN_ID);
     assert!(!is_admin_caller_trusted(&app, &mixed, ADMIN_ID));
@@ -442,8 +447,8 @@ async fn admin_trust_7707_d_keyless_daemon_allowlisted_admin_header_unchanged() 
         HttpIdentityMode::Enforce,
         HttpIdentityMode::Off,
     ] {
-        let _dir = fresh_dir();
-        let (router, app, _f) = build(mode, false);
+        let dir = fresh_dir();
+        let (router, app, _f) = build(dir.path(), mode, false);
         let shared = headers_with_key(SHARED_KEY, ADMIN_ID);
         assert!(
             is_admin_caller_trusted(&app, &shared, ADMIN_ID),
@@ -464,8 +469,8 @@ async fn admin_trust_7707_d_keyless_daemon_allowlisted_admin_header_unchanged() 
 
 #[tokio::test]
 async fn admin_trust_7707_e_off_shared_key_forged_admin_is_403() {
-    let _dir = fresh_dir();
-    let (router, app, _f) = build(HttpIdentityMode::Off, true);
+    let dir = fresh_dir();
+    let (router, app, _f) = build(dir.path(), HttpIdentityMode::Off, true);
     let shared = headers_with_key(SHARED_KEY, ADMIN_ID);
     assert!(
         !is_admin_caller_trusted(&app, &shared, ADMIN_ID),
@@ -481,8 +486,8 @@ async fn admin_trust_7707_e_off_shared_key_forged_admin_is_403() {
 
 #[tokio::test]
 async fn admin_trust_7707_e_off_admin_per_agent_key_still_admitted() {
-    let _dir = fresh_dir();
-    let (router, _app, _f) = build(HttpIdentityMode::Off, true);
+    let dir = fresh_dir();
+    let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Off, true);
     // Off mode does not rebind the header from the key, so the admin names itself.
     let (status, body) = post_gc(router, ADMIN_KEY, Some(ADMIN_ID)).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
@@ -501,10 +506,10 @@ async fn admin_trust_7707_s1_shared_key_refusals_identical_in_off_advisory_enfor
         HttpIdentityMode::Advisory,
         HttpIdentityMode::Enforce,
     ] {
-        let _dir = fresh_dir();
-        let (r1, _a1, _f1) = build(mode, true);
+        let dir = fresh_dir();
+        let (r1, _a1, _f1) = build(dir.path(), mode, true);
         let unknown = post_gc_full(r1, Some(SHARED_KEY), Some(UNKNOWN_ADMIN_CLAIM)).await;
-        let (r2, _a2, _f2) = build(mode, true);
+        let (r2, _a2, _f2) = build(dir.path(), mode, true);
         let admin = post_gc_full(r2, Some(SHARED_KEY), Some(ADMIN_ID)).await;
         assert_indistinguishable(&format!("shared key, {mode:?}"), &unknown, &admin);
     }
@@ -512,10 +517,10 @@ async fn admin_trust_7707_s1_shared_key_refusals_identical_in_off_advisory_enfor
 
 #[tokio::test]
 async fn admin_trust_7707_s1_other_agents_key_refusals_identical_in_off() {
-    let _dir = fresh_dir();
-    let (r1, _a1, _f1) = build(HttpIdentityMode::Off, true);
+    let dir = fresh_dir();
+    let (r1, _a1, _f1) = build(dir.path(), HttpIdentityMode::Off, true);
     let unknown = post_gc_full(r1, Some(BOB_KEY), Some(UNKNOWN_ADMIN_CLAIM)).await;
-    let (r2, _a2, _f2) = build(HttpIdentityMode::Off, true);
+    let (r2, _a2, _f2) = build(dir.path(), HttpIdentityMode::Off, true);
     let admin = post_gc_full(r2, Some(BOB_KEY), Some(ADMIN_ID)).await;
     assert_indistinguishable("bob's key, Off", &unknown, &admin);
 }

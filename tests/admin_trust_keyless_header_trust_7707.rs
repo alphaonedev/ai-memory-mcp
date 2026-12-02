@@ -11,18 +11,16 @@
 //! SAME generic 403 (status, full header map, 31 B body) whether header trust
 //! is on (`1`) or off (`0`), in every identity mode.
 //!
-//! This binary holds exactly ONE test: the process-global authn marker and the
-//! header-trust variable are mutated sequentially from that single test, with
-//! no sibling test thread that could read the environment concurrently
-//! (precedent: `tests/admin_visibility_bypass_gate_1582.rs:100-140`, one
-//! sequential test per binary). The variable is removed by an RAII guard, also
-//! on panic.
+//! Each `AI_MEMORY_ADMIN_HEADER_TRUST` value (`"1"`, `"0"`) runs in its own
+//! child process spawned via `std::process::Command` with `.env(...)`, so the
+//! process environment is NEVER mutated in-process (zero `unsafe set_var` /
+//! `remove_var` inside Tokio, Rust 2024 sound).
 
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, ResolvedTtl};
@@ -31,6 +29,7 @@ use ai_memory::handlers::identity_binding::api_key_sha256_hex;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
+use serde::{Deserialize, Serialize};
 use tempfile::{NamedTempFile, TempDir};
 use tower::ServiceExt as _;
 
@@ -41,25 +40,30 @@ const BOB_ID: &str = "bob";
 const UNKNOWN_ADMIN_CLAIM: &str = "mallory";
 /// The ONE generic wire body for every `require_admin` refusal (31 bytes).
 const GENERIC_ADMIN_REFUSAL: &str = r#"{"error":"admin role required"}"#;
+const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_7707_KEYLESS_CHILD";
+const WIRE_LINE_PREFIX: &str = "WIRE_7707_JSON=";
 
 type Wire = (StatusCode, HeaderMap, Vec<u8>);
 
-/// Removes `AI_MEMORY_ADMIN_HEADER_TRUST` on drop, also when an assertion panics.
-struct HeaderTrustGuard;
-
-impl HeaderTrustGuard {
-    fn set(value: &str) -> Self {
-        // SAFETY: this binary has a single test, so no other thread of this
-        // process reads or writes the environment while it runs (UNSAFE-04).
-        unsafe { std::env::set_var(ENV_ADMIN_HEADER_TRUST, value) };
-        Self
-    }
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WireSnapshot {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
 }
 
-impl Drop for HeaderTrustGuard {
-    fn drop(&mut self) {
-        // SAFETY: same single-test invariant as `set`.
-        unsafe { std::env::remove_var(ENV_ADMIN_HEADER_TRUST) };
+impl WireSnapshot {
+    fn from_wire(w: &Wire) -> Self {
+        let mut headers: Vec<(String, Vec<u8>)> =
+            w.1.iter()
+                .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+                .collect();
+        headers.sort();
+        Self {
+            status: w.0.as_u16(),
+            headers,
+            body: w.2.clone(),
+        }
     }
 }
 
@@ -71,9 +75,9 @@ fn fresh_dir() -> TempDir {
 
 /// Keyless-daemon router: per-agent keys enrolled, NO shared transport key,
 /// request authn marked NOT configured (the daemon bootstrap shape).
-fn build_keyless(mode: HttpIdentityMode) -> (axum::Router, NamedTempFile) {
+fn build_keyless(dir: &Path, mode: HttpIdentityMode) -> (axum::Router, NamedTempFile) {
     mark_request_authn_configured(false);
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = NamedTempFile::new_in(dir).expect("tempfile in .local-runs");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
@@ -167,35 +171,84 @@ fn assert_generic(label: &str, w: &Wire) {
     );
 }
 
-#[tokio::test]
-async fn keyless_daemon_header_trust_on_and_off_refuse_identically_7707() {
-    let _dir = fresh_dir();
+async fn run_keyless_child_assertions() {
+    let trust = std::env::var(ENV_ADMIN_HEADER_TRUST).unwrap_or_default();
+    let dir = fresh_dir();
     let mut reference: Option<Wire> = None;
-    for trust in ["1", "0"] {
-        let _guard = HeaderTrustGuard::set(trust);
-        for mode in [
-            HttpIdentityMode::Off,
-            HttpIdentityMode::Advisory,
-            HttpIdentityMode::Enforce,
-        ] {
-            let label = format!("keyless daemon, header-trust {trust}, {mode:?}");
-            let (r1, _f1) = build_keyless(mode);
-            let unknown = post_gc_claim(r1, UNKNOWN_ADMIN_CLAIM).await;
-            let (r2, _f2) = build_keyless(mode);
-            let admin = post_gc_claim(r2, ADMIN_ID).await;
-            assert_generic(&format!("{label}, unknown id"), &unknown);
-            assert_generic(&format!("{label}, allowlisted admin"), &admin);
-            assert_eq!(admin.0, unknown.0, "{label}: status differs");
-            assert_eq!(admin.1, unknown.1, "{label}: header map differs");
-            assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
-            match &reference {
-                None => reference = Some(unknown),
-                Some(r) => {
-                    assert_eq!(r.0, unknown.0, "{label}: status differs across cells");
-                    assert_eq!(r.1, unknown.1, "{label}: headers differ across cells");
-                    assert_eq!(r.2, unknown.2, "{label}: body differs across cells");
-                }
+    for mode in [
+        HttpIdentityMode::Off,
+        HttpIdentityMode::Advisory,
+        HttpIdentityMode::Enforce,
+    ] {
+        let label = format!("keyless daemon, header-trust {trust}, {mode:?}");
+        let (r1, _f1) = build_keyless(dir.path(), mode);
+        let unknown = post_gc_claim(r1, UNKNOWN_ADMIN_CLAIM).await;
+        let (r2, _f2) = build_keyless(dir.path(), mode);
+        let admin = post_gc_claim(r2, ADMIN_ID).await;
+        assert_generic(&format!("{label}, unknown id"), &unknown);
+        assert_generic(&format!("{label}, allowlisted admin"), &admin);
+        assert_eq!(admin.0, unknown.0, "{label}: status differs");
+        assert_eq!(admin.1, unknown.1, "{label}: header map differs");
+        assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
+        match &reference {
+            None => reference = Some(unknown),
+            Some(r) => {
+                assert_eq!(r.0, unknown.0, "{label}: status differs across modes");
+                assert_eq!(r.1, unknown.1, "{label}: headers differ across modes");
+                assert_eq!(r.2, unknown.2, "{label}: body differs across modes");
             }
         }
     }
+    let snap = WireSnapshot::from_wire(reference.as_ref().expect("reference wire"));
+    let encoded = serde_json::to_string(&snap).expect("serialize wire snapshot");
+    println!("\n{WIRE_LINE_PREFIX}{encoded}");
+}
+
+#[test]
+fn keyless_daemon_header_trust_on_and_off_refuse_identically_7707() {
+    if std::env::var(CHILD_ROLE_ENV).as_deref() == Ok("1") {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current-thread tokio runtime");
+        rt.block_on(run_keyless_child_assertions());
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut snapshots: Vec<WireSnapshot> = Vec::new();
+    for trust in ["1", "0"] {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "keyless_daemon_header_trust_on_and_off_refuse_identically_7707",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ROLE_ENV, "1")
+            .env(ENV_ADMIN_HEADER_TRUST, trust)
+            .output()
+            .expect("spawn isolated child for ENV_ADMIN_HEADER_TRUST");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed") && !stdout.contains("0 passed"),
+            "child failed for {ENV_ADMIN_HEADER_TRUST}={trust}:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        let line = stdout
+            .lines()
+            .find_map(|l| l.split_once(WIRE_LINE_PREFIX).map(|(_, rest)| rest))
+            .unwrap_or_else(|| {
+                panic!("missing {WIRE_LINE_PREFIX} line for trust={trust}:\nstdout:\n{stdout}")
+            });
+        let snap: WireSnapshot = serde_json::from_str(line).expect("parse wire snapshot");
+        snapshots.push(snap);
+    }
+    let [on_snap, off_snap] = snapshots.as_slice() else {
+        panic!("expected two wire snapshots (trust=1 and trust=0)");
+    };
+    assert_eq!(
+        on_snap, off_snap,
+        "wire refusal (status, headers, body) must be byte-identical across header-trust 1 and 0"
+    );
 }
