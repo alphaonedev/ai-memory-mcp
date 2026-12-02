@@ -1061,13 +1061,7 @@ mod tests {
 
     pub(super) fn fresh_env() -> (TestEnv, tempfile::TempDir) {
         let env = TestEnv::fresh();
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder.tempdir().unwrap();
+        let dir = crate::identity::test_key_dir::private_tempdir();
         (env, dir)
     }
 

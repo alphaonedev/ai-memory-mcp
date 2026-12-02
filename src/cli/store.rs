@@ -1288,7 +1288,7 @@ mod tests {
         // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
-        let key_dir = tempfile::tempdir().unwrap();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
         let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear): clearing would open a strict
         // required-default window that leaks into concurrent unsigned
@@ -1337,7 +1337,7 @@ mod tests {
         // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
-        let key_dir = tempfile::tempdir().unwrap();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
         let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
@@ -1387,7 +1387,7 @@ mod tests {
         // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
-        let key_dir = tempfile::tempdir().unwrap();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
         let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
@@ -1422,7 +1422,7 @@ mod tests {
         // #7259 — install the process-wide key-dir sandbox BEFORE pinning the env: a fresh
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
-        let key_dir = tempfile::tempdir().unwrap();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
         let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
@@ -1471,7 +1471,7 @@ mod tests {
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
         // Empty key dir — no `<agent_id>.priv` to load.
-        let key_dir = tempfile::tempdir().unwrap();
+        let key_dir = crate::identity::test_key_dir::private_tempdir();
         let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear); see the sibling test above.
         let _req = EnvVarGuard::set(
