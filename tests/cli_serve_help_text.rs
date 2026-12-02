@@ -26,6 +26,10 @@ use assert_cmd::Command;
 fn serve_help_documents_tier_resolution() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["serve", "--help"])
         .assert()
@@ -59,6 +63,10 @@ fn serve_help_documents_tier_resolution() {
 fn serve_rejects_tier_flag() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["serve", "--tier", "autonomous"])
         .assert()

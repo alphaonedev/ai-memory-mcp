@@ -34,6 +34,8 @@ use serde_json::{Value, json};
 
 #[path = "common/child_stdin_report.rs"]
 mod child_stdin_report;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/mcp_wait.rs"]
 mod mcp_wait;
 
@@ -69,11 +71,18 @@ struct Sandbox {
 
 impl Sandbox {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir under TMPDIR");
+        let _ = key_dir_sandbox::pin();
+        let base = std::env::var_os("TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp"));
+        std::fs::create_dir_all(&base).expect("sandbox base dir");
+        let dir = tempfile::tempdir_in(&base).expect("tempdir under non-/tmp base");
         let root = dir.path().to_path_buf();
         let keys = root.join("keys");
-        std::fs::create_dir_all(&keys).expect("key dir");
-        set_mode(&keys, 0o700);
+        key_dir_sandbox::mkdir_0700(&keys);
+        let witness_keys = root.join("witness-keys");
+        key_dir_sandbox::mkdir_0700(&witness_keys);
         Self { _dir: dir, root }
     }
 
@@ -85,13 +94,21 @@ impl Sandbox {
         self.root.join("keys")
     }
 
+    fn witness_keys(&self) -> PathBuf {
+        self.root.join("witness-keys")
+    }
+
     fn base_command(&self, agent: &str, require: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("home/.config"))
+            .env("XDG_DATA_HOME", self.root.join("home/.local/share"))
+            .env("XDG_STATE_HOME", self.root.join("home/.local/state"))
             .env("AI_MEMORY_KEY_DIR", self.keys())
+            .env("AI_MEMORY_WITNESS_KEY_DIR", self.witness_keys())
+            .env(ai_memory::identity::test_key_dir::TEST_KEY_GUARD_ENV, "1")
             .env("AI_MEMORY_DB", self.db())
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_AGENT_ID", agent)
@@ -100,7 +117,11 @@ impl Sandbox {
     }
 
     fn cli(&self, agent: &str, args: &[&str]) -> Output {
-        self.base_command(agent, "0")
+        self.cli_with_require(agent, "0", args)
+    }
+
+    fn cli_with_require(&self, agent: &str, require: &str, args: &[&str]) -> Output {
+        self.base_command(agent, require)
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -981,4 +1002,277 @@ fn unset_key_is_unchanged_9926() {
         text.contains("ATTESTATION_FAILED: agent attestation is required"),
         "today's exact unsigned-surface reason: {text}"
     );
+}
+
+/// Titles that FTS5 `find_synthesis_candidates` deterministically misses:
+/// standalone FTS5 operators, punctuation-only strings, and colon-joined tokens
+/// that `sanitize_fts_query` collapses differently from unicode61 tokenization.
+const FTS_MISSED_TITLES_9953: [&str; 3] = ["AND", "---", "foo:bar"];
+const BM25_TARGET_TITLE_9953: &str = "alpha note 9953";
+const BM25_SIBLING_COUNT_9953: usize = 8;
+
+/// Seed 8 dense-token siblings in `NAMESPACE` so FTS5 `candidates.truncate(5)`
+/// deterministically drops `BM25_TARGET_TITLE_9953` from the synthesis pool.
+fn seed_bm25_outranking_siblings(mcp: &mut Mcp) {
+    for idx in 0..BM25_SIBLING_COUNT_9953 {
+        let title = format!("alpha alpha alpha alpha sibling {idx} 9953");
+        let _ = mcp.store(&title);
+    }
+}
+
+/// #9953 F1: under `OnConflict::Merge`, keyed session merges MUST resolve the
+/// existing row via exact `(title, namespace)` SQL lookup rather than the
+/// 5-row FTS5 synthesis pool, so FTS5-missed titles and BM25-displaced titles
+/// still re-seal and pass cryptographic verification (never falling through to
+/// `INSERT_UPSERT_SQL` with a mismatched `created_at` signature).
+#[test]
+fn keyed_merge_fts_missed_titles_and_bm25_cap_land_attested_10011() {
+    for require in POSTURES {
+        let sb = Sandbox::new();
+        let key = sb.bound_key_file();
+        let mut mcp = sb.start(AGENT, require, Some(&key));
+        seed_bm25_outranking_siblings(&mut mcp);
+
+        let mut titles: Vec<&str> = FTS_MISSED_TITLES_9953.to_vec();
+        titles.push(BM25_TARGET_TITLE_9953);
+
+        for title in titles {
+            let what = format!("keyed merge title={title:?} REQUIRE={require}");
+            let first = mcp.call(
+                "memory_store",
+                &json!({
+                    "title": title,
+                    "content": MERGE_BODY_A,
+                    "namespace": NAMESPACE,
+                    "kind": "observation",
+                    "on_conflict": "merge",
+                }),
+            );
+            let first_id = first["id"].as_str().expect("first id").to_string();
+            assert_attested_and_verifies(&sb, &first_id, &format!("{what} first"));
+
+            let second = mcp.call(
+                "memory_store",
+                &json!({
+                    "title": title,
+                    "content": MERGE_BODY_B,
+                    "namespace": NAMESPACE,
+                    "kind": "observation",
+                    "on_conflict": "merge",
+                }),
+            );
+            let second_id = second["id"].as_str().expect("second id").to_string();
+            assert_eq!(second_id, first_id, "{what}: merged into existing row");
+            assert_eq!(second["duplicate"], true, "{what}: merge detour taken");
+            assert_eq!(get_memory(&sb, &second_id).content, MERGE_BODY_B, "{what}");
+            assert_attested_and_verifies(&sb, &second_id, &format!("{what} merged"));
+            assert_eq!(count_titled(&sb, title), 1, "{what}: single row");
+        }
+    }
+}
+
+/// #9953 F1: under an unkeyed stdio session, a caller-signed `OnConflict::Merge`
+/// on an FTS5-missed or BM25-displaced title MUST still hit the `#10011`
+/// `MERGE_RESEAL_REFUSAL` rather than falling through to `INSERT_UPSERT_SQL`
+/// and overwriting the row with an unverifiable signature.
+#[test]
+fn unkeyed_caller_signed_merge_fts_missed_titles_and_bm25_cap_refused_10011() {
+    for require in POSTURES {
+        let sb = Sandbox::new();
+        sb.generate(AGENT);
+        sb.bind(AGENT);
+        let mut mcp = sb.start(AGENT, require, None);
+        // Seed BM25 siblings as caller-signed so strict posture accepts them.
+        for idx in 0..BM25_SIBLING_COUNT_9953 {
+            let title = format!("alpha alpha alpha alpha sibling {idx} 9953");
+            let (e, t) = caller_signed_store(&sb, &mut mcp, &title, MERGE_BODY_A);
+            let _ = result_id(e, &t, &format!("seed sibling {idx}"));
+        }
+
+        let mut titles: Vec<&str> = FTS_MISSED_TITLES_9953.to_vec();
+        titles.push(BM25_TARGET_TITLE_9953);
+
+        for title in titles {
+            let what = format!("unkeyed caller-signed merge title={title:?} REQUIRE={require}");
+            let (e, t) = caller_signed_store(&sb, &mut mcp, title, MERGE_BODY_A);
+            let first_id = result_id(e, &t, &format!("{what} first"));
+            assert_attested_and_verifies(&sb, &first_id, &format!("{what} first"));
+
+            let (is_error, text) = caller_signed_store(&sb, &mut mcp, title, MERGE_BODY_B);
+            assert!(is_error, "{what}: must be refused, got: {text}");
+            assert!(
+                text.contains(REFUSE_MERGE_RESEAL),
+                "{what}: expected `{REFUSE_MERGE_RESEAL}`, got: {text}"
+            );
+            assert_eq!(
+                get_memory(&sb, &first_id).content,
+                MERGE_BODY_A,
+                "{what}: original body preserved"
+            );
+            assert_attested_and_verifies(&sb, &first_id, &format!("{what} original intact"));
+            assert_eq!(count_titled(&sb, title), 1, "{what}: single row");
+        }
+    }
+}
+
+/// Bind a governance standard carrying `governance` JSON (owned by `owner`)
+/// to `ns` in the sandbox DB, and register `owner` as a human approver.
+fn bind_governance_standard(sb: &Sandbox, ns: &str, owner: &str, governance: &Value) {
+    let conn = ai_memory::db::open(&sb.db()).expect("open sandbox db rw");
+    let _ = ai_memory::db::register_agent(&conn, owner, "human", &[]);
+    let now = ai_memory::identity::attest::now_attestable_rfc3339();
+    let standard = ai_memory::models::Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: format!("standard for {ns}"),
+        content: "governance policy standard for #9953 pending-action regression".to_string(),
+        namespace: format!("{ns}/standards"),
+        tier: ai_memory::models::Tier::Long,
+        created_at: now.clone(),
+        updated_at: now,
+        metadata: json!({
+            "agent_id": owner,
+            "governance": governance,
+        }),
+        ..ai_memory::models::Memory::default()
+    };
+    let std_id = ai_memory::db::insert(&conn, &standard).expect("insert standard");
+    ai_memory::db::set_namespace_standard(&conn, ns, &std_id, None)
+        .expect("bind namespace standard");
+}
+
+/// #9953 F2 (reflect): a keyed stdio `memory_reflect` that queues a pending
+/// approval MUST NOT land unsigned as `claimed` when later approved via CLI
+/// (no stdio session signer) under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
+#[test]
+fn pending_reflect_approval_without_session_signer_refuses_under_strict_9953() {
+    const GOV_NS: &str = "gov-reflect-9953";
+    const REFLECT_TITLE: &str = "pending reflection 9953";
+    const APPROVER: &str = "ai:approver-9953";
+
+    let sb = Sandbox::new();
+    let key = sb.bound_key_file();
+    let mut mcp = sb.start(AGENT, "1", Some(&key));
+    let src_a = mcp.call(
+        "memory_store",
+        &json!({
+            "title": "reflect source a 9953",
+            "content": "First source fact for pending reflection test, plain prose.",
+            "namespace": GOV_NS,
+            "kind": "observation",
+        }),
+    )["id"]
+        .as_str()
+        .expect("src_a id")
+        .to_string();
+    let src_b = mcp.call(
+        "memory_store",
+        &json!({
+            "title": "reflect source b 9953",
+            "content": "Second source fact for pending reflection test, plain prose.",
+            "namespace": GOV_NS,
+            "kind": "observation",
+        }),
+    )["id"]
+        .as_str()
+        .expect("src_b id")
+        .to_string();
+    drop(mcp);
+
+    bind_governance_standard(
+        &sb,
+        GOV_NS,
+        APPROVER,
+        &json!({"write": "any", "require_approval_above_depth": 0}),
+    );
+
+    let mut mcp = sb.start(AGENT, "1", Some(&key));
+    let queued = mcp.call(
+        "memory_reflect",
+        &json!({
+            "source_ids": [src_a, src_b],
+            "title": REFLECT_TITLE,
+            "content": "A depth-1 reflection queued for governance approval under strict attestation.",
+            "namespace": GOV_NS,
+        }),
+    );
+    drop(mcp);
+    assert_eq!(queued["status"], "pending", "reflect queued: {queued}");
+    let pending_id = queued["pending_id"]
+        .as_str()
+        .expect("pending_id")
+        .to_string();
+
+    // Approve via CLI (no stdio session signer) under strict attestation.
+    let out = sb.cli_with_require(APPROVER, "1", &["pending", "approve", &pending_id]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "approving unsigned reflect without session signer under REQUIRE=1 must fail; stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains("ATTESTATION_FAILED"),
+        "expected ATTESTATION_FAILED refusal on stderr, got: {stderr}"
+    );
+    assert_eq!(
+        count_titled(&sb, REFLECT_TITLE),
+        0,
+        "no unsigned reflection row may land under REQUIRE=1"
+    );
+}
+
+/// #9953 F2 (store): a keyed stdio `memory_store` that queues a pending
+/// approval MUST preserve its signed `created_at` when later approved via CLI,
+/// so the persisted `write_signature` verifies as `agent_attested` (never
+/// overwritten with approval time and turned `Forged`).
+#[test]
+fn pending_store_approval_preserves_signed_created_at_and_verifies_9953() {
+    const GOV_NS: &str = "gov-store-9953";
+    const STORE_TITLE: &str = "pending store 9953";
+    const APPROVER: &str = "ai:approver-9953";
+
+    let sb = Sandbox::new();
+    let key = sb.bound_key_file();
+    bind_governance_standard(
+        &sb,
+        GOV_NS,
+        APPROVER,
+        &json!({"write": "approve", "promote": "any", "delete": "owner", "approver": "human", "inherit": true}),
+    );
+
+    let mut mcp = sb.start(AGENT, "1", Some(&key));
+    let queued = mcp.call(
+        "memory_store",
+        &json!({
+            "title": STORE_TITLE,
+            "content": "A session-signed memory queued for governance approval under strict attestation.",
+            "namespace": GOV_NS,
+            "kind": "observation",
+        }),
+    );
+    drop(mcp);
+    assert_eq!(queued["status"], "pending", "store queued: {queued}");
+    let pending_id = queued["pending_id"]
+        .as_str()
+        .expect("pending_id")
+        .to_string();
+
+    // Approve via CLI (different process, later timestamp).
+    let out = sb.cli_with_require(
+        APPROVER,
+        "1",
+        &["--json", "pending", "approve", &pending_id],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "approving signed pending store must succeed; stdout={stdout} stderr={stderr}"
+    );
+    let parsed: Value = serde_json::from_str(stdout.trim()).expect("approve JSON");
+    let mem_id = parsed["memory_id"]
+        .as_str()
+        .expect("approved memory_id")
+        .to_string();
+    assert_attested_and_verifies(&sb, &mem_id, "approved pending session-signed store");
 }

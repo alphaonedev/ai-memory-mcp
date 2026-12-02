@@ -56,6 +56,13 @@ use ai_memory::tls;
 // built runtime that mirrors the previous `#[tokio::main]` default
 // (multi-thread + all drivers enabled).
 fn main() -> Result<()> {
+    // #10421 / #3516 — identify this process as the shipped CLI binary before
+    // any config or witness resolution runs so the `test-support` feature
+    // unified by `cargo test` never redirects an unmarked operator binary away
+    // from `<config>/ai-memory/witness-keys/`.
+    #[cfg(feature = "test-support")]
+    ai_memory::identity::test_key_dir::mark_cli_binary();
+
     color::init();
 
     // #3166 — parse argv FIRST. `Cli::parse()` reads only the process argv
@@ -953,7 +960,7 @@ fn record_forensic_outage(
         }
         Err(e) => eprintln!(
             "ai-memory: the forensic-sink outage was NOT recorded in signed_events ({}): {e:#}",
-            db_path.display()
+            ai_memory::url_display::db_path_display(db_path)
         ),
     }
 }

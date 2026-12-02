@@ -324,8 +324,9 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
     )
     .expect_err("blocked merge reseal must fail");
     assert!(
-        err_merge.contains("reseal persist blocked 10408"),
-        "expected trigger refusal, got: {err_merge}"
+        err_merge.contains(session_signer::SEAL_REFUSAL_PREFIX)
+            && err_merge.contains("persisting the seal failed"),
+        "expected sanitized seal-persist refusal, got: {err_merge}"
     );
     assert_eq!(
         ledger_count(&conn),
@@ -854,7 +855,12 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     let approver = "ai:approver-p3-10408";
     if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {
         let _ = crate::identity::test_key_dir::install();
-        let tmp_dir = tempfile::tempdir().expect("tmp dir");
+        let scratch_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        std::fs::create_dir_all(&scratch_root).expect("create .local-runs scratch root");
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("p3_pending_10408_")
+            .tempdir_in(&scratch_root)
+            .expect("tmp dir in .local-runs");
         let db_file = tmp_dir.path().join("p3_pending_10408.db");
         {
             let conn = db::open(&db_file).expect("open seed db");

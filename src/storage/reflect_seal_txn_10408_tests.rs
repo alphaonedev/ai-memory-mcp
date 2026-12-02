@@ -886,10 +886,10 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let reflect_prod = prod_code_only(
         &fs::read_to_string(root.join("src/storage/reflect.rs")).expect("reflect.rs"),
     );
-    let reflect_fn = extract_fn_body(&reflect_prod, "reflect_with_hooks_for_caller");
+    let reflect_fn = extract_fn_body(&reflect_prod, "reflect_with_hooks_inner");
     assert!(
         check_txn_enclosure_write_txn(reflect_fn, "seal_sync(", 1),
-        "#10408: reflect_with_hooks_for_caller must call seal_sync inside WriteTxn::begin"
+        "#10408: reflect_with_hooks_inner must call seal_sync inside WriteTxn::begin"
     );
 
     let storage_prod = prod_code_only(
@@ -918,14 +918,19 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let store_prod = prod_code_only(
         &fs::read_to_string(root.join("src/mcp/tools/store/mod.rs")).expect("store/mod.rs"),
     );
+    let exact_dup_fn = extract_fn_body(&store_prod, "apply_exact_dup_merge");
+    assert!(
+        check_txn_enclosure_in_write_txn(exact_dup_fn, "reseal_merged_row(", 1),
+        "#10408: apply_exact_dup_merge must call reseal_merged_row inside in_write_txn"
+    );
     let store_fn = extract_fn_body(&store_prod, "handle_store_inner");
     assert!(
         check_txn_enclosure_in_write_txn(store_fn, "seal_sync(", 1),
         "#10408: handle_store_inner must call seal_sync inside in_write_txn"
     );
     assert!(
-        check_txn_enclosure_in_write_txn(store_fn, "reseal_merged_row(", 2),
-        "#10408: handle_store_inner must call both reseal_merged_row sites inside in_write_txn"
+        check_txn_enclosure_in_write_txn(store_fn, "reseal_merged_row(", 1),
+        "#10408: handle_store_inner must call fallback reseal_merged_row inside in_write_txn"
     );
     let seal_pos = call_offsets(store_fn, "seal_sync(")[0];
     let quota_pos = call_offsets(store_fn, "check_and_record(")[0];

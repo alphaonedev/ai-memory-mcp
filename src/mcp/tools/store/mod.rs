@@ -102,6 +102,111 @@ pub(super) fn prepare_session_sealed_memory(mem: &mut crate::models::Memory) {
 // pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 const SITE_HANDLE_STORE_INNER: &str = "handle_store_inner";
 
+/// Typed error for [`apply_exact_dup_merge`] so the helper keeps the
+/// `qual_6_7_legacy_error_type_ceiling` ratchet intact while returning exact
+/// MCP wire refusals (`ERRORS-09`).
+struct ExactDupMergeError(String);
+
+/// Apply the `#3173` owner gate, `#2121/#2122` why-trace gate, and atomic
+/// `#10011` update + re-seal for an exact `(title, namespace)` merge onto `dup`.
+///
+/// Called both when the authoritative exact-title SQL lookup finds `dup` before
+/// insert AND when `db::insert_no_overwrite_as` catches a concurrent writer
+/// racing into the same `(title, namespace)` slot on a signed merge, so a signed
+/// `memory_store` never falls through to `INSERT_UPSERT_SQL`'s `DO UPDATE` arm.
+#[allow(clippy::too_many_arguments)]
+fn apply_exact_dup_merge(
+    conn: &rusqlite::Connection,
+    mem: &crate::models::Memory,
+    dup: &crate::models::Memory,
+    agent_id: &str,
+    mutation_caller: Option<&str>,
+    incoming: IncomingAttestation,
+    embedder: Option<&dyn Embed>,
+    vector_index: Option<&dyn VectorSearchIndex>,
+) -> std::result::Result<Value, ExactDupMergeError> {
+    // #3173 — owner gate on the exact-dup merge detour. This branch applies
+    // the incoming CALLER content over an EXISTING row via `db::update` on a
+    // bare connection; without the gate a second agent storing the same
+    // (title, namespace) in a shared namespace silently overwrote the first
+    // agent's content. `allow_inbox = false` mirrors the `memory_update` gate (#1786).
+    if let Some(caller) = mutation_caller
+        && !synthesis::caller_may_mutate(dup, caller)
+    {
+        synthesis::audit_mutation_refusal(crate::audit::AuditAction::Update, dup, caller);
+        return Err(ExactDupMergeError(
+            crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into(),
+        ));
+    }
+    // #2121/#2122 funnel audit — clause-1 gate on the exact-dup merge detour.
+    crate::storage::consult_why_trace_gate(mem).map_err(|e| ExactDupMergeError(e.to_string()))?;
+    // Update existing memory instead of creating a duplicate.
+    // Preserve the original agent_id (provenance is immutable) — the
+    // existing memory's metadata.agent_id wins over anything in the
+    // incoming store.
+    let preserved_metadata =
+        crate::identity::preserve_provenance_keys_for_merge(&dup.metadata, &mem.metadata);
+    // #10011 — the content update and the re-seal of a signed write commit
+    // as one unit: a re-seal refusal rolls the merge back and refuses the
+    // store, so the merged row is never committed as `claimed`.
+    let mut reseal_refusal: Option<String> = None;
+    let merged = crate::storage::in_write_txn(conn, || {
+        let updated = db::update(
+            conn,
+            &dup.id,
+            None,                       // title (unchanged)
+            Some(mem.content.as_str()), // content (update)
+            Some(&mem.tier),            // tier
+            None,                       // namespace (unchanged)
+            Some(&mem.tags),            // tags
+            Some(mem.priority),         // priority
+            Some(mem.confidence),       // confidence
+            None,                       // expires_at
+            Some(&preserved_metadata),  // metadata (agent_id preserved)
+        )?;
+        if let Err(reason) = incoming.reseal_merged_row(conn, &dup.id, agent_id) {
+            anyhow::bail!(reseal_refusal.insert(reason).clone());
+        }
+        Ok(updated)
+    });
+    if let Some(reason) = reseal_refusal {
+        return Err(ExactDupMergeError(reason));
+    }
+    let (_found, content_changed) = merged
+        .map_err(|e| ExactDupMergeError(crate::mcp::error_text::mcp_foreign_err("metadata", e)))?;
+    // Regenerate embedding if content changed during dedup update
+    if content_changed && let Some(emb) = embedder {
+        let text = crate::embeddings::embedding_document(&mem.title, &mem.content);
+        if let Ok(embedding) = emb.embed(&text) {
+            let _ = db::set_embedding(conn, &dup.id, &embedding, &emb.space_fingerprint());
+            if let Some(idx) = vector_index {
+                idx.remove(&dup.id);
+                idx.insert(dup.id.clone(), embedding);
+            }
+        }
+    }
+    // #196: echo the preserved agent_id (original on dedup, not the caller's)
+    let echoed_agent_id = preserved_metadata
+        .get(param_names::AGENT_ID)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    // #1592 — echo the POST-WRITE row's tier/namespace, not the REQUESTED ones.
+    let requested = (mem.tier.clone(), mem.namespace.clone());
+    let (echo_tier, echo_namespace) = db::get(conn, &dup.id)
+        .ok()
+        .flatten()
+        .map_or(requested, |post| (post.tier, post.namespace));
+    Ok(json!({
+        "id": dup.id,
+        "tier": echo_tier,
+        "title": mem.title,
+        "namespace": echo_namespace,
+        "agent_id": echoed_agent_id,
+        "duplicate": true,
+        "action": "updated existing memory"
+    }))
+}
+
 /// Re-export of the canonical `OnConflict` enum (formerly `pub(super)`)
 /// so external consumers — most notably the HTTP handler at
 /// `src/handlers/create.rs` — can route through the single
@@ -941,113 +1046,41 @@ fn handle_store_inner(
         &pending_synthesis_delete_targets,
     )?;
 
+    // #9953 F1 / #10011 — under `OnConflict::Merge`, resolve an existing
+    // `(title, namespace)` row via exact SQL lookup (`find_by_title_namespace`
+    // + `db::get`) rather than searching the 5-row FTS5 synthesis pool
+    // (`existing`), which misses FTS5-empty/punctuated titles (e.g. `"AND"`,
+    // `"---"`, `"foo:bar"`) and titles outranked past the top-5 BM25 cap.
+    // `mutation_caller` enforces `#3696` visibility parity: a hidden occupant
+    // is never named here and is refused unnamed by the insert funnel below.
     let exact_dup = if matches!(on_conflict, OnConflict::Merge) {
-        existing
-            .iter()
-            .find(|c| c.title == mem.title && c.namespace == mem.namespace)
+        match db::find_by_title_namespace(
+            conn,
+            &mem.title,
+            &mem.namespace,
+            mutation_caller.as_deref(),
+        )
+        .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e))?
+        {
+            Some(id) => db::get(conn, &id)
+                .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e))?,
+            None => None,
+        }
     } else {
         None
     };
-    if let Some(dup) = exact_dup {
-        // #3173 — owner gate on the exact-dup merge detour. This branch applies
-        // the incoming CALLER content over an EXISTING row via `db::update` on a
-        // bare connection; without the gate a second agent storing the same
-        // (title, namespace) in a shared namespace silently overwrote the first
-        // agent's content. The search deliberately runs over the FULL candidate
-        // pool (not the #3173-filtered one) so a cross-owner collision REFUSES
-        // loudly here rather than falling through to the insert tail and
-        // surfacing as an opaque `(title, namespace)` UNIQUE violation.
-        // `allow_inbox = false` mirrors the `memory_update` gate (#1786).
-        if let Some(caller) = mutation_caller.as_deref()
-            && !synthesis::caller_may_mutate(dup, caller)
-        {
-            synthesis::audit_mutation_refusal(crate::audit::AuditAction::Update, dup, caller);
-            return Err(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.into());
-        }
-        // #2121/#2122 funnel audit — clause-1 gate on the exact-dup merge
-        // detour. This tool-layer `(title, namespace)` dedup applies the
-        // incoming CALLER content via `db::update` and returns before the
-        // gated `db::insert` tail — while the SAME write on the raw
-        // `db::insert` funnel (HTTP create / CLI) is refused BEFORE its
-        // merge-upsert fires. Consult the gate here for surface parity so
-        // enforce mode cannot be dodged by re-storing an existing
-        // (title, namespace). Advisory default unchanged (WARN-only).
-        crate::storage::consult_why_trace_gate(&mem).map_err(|e| e.to_string())?;
-        // Update existing memory instead of creating a duplicate.
-        // Preserve the original agent_id (provenance is immutable) — the
-        // existing memory's metadata.agent_id wins over anything in the
-        // incoming store.
-        let preserved_metadata =
-            crate::identity::preserve_provenance_keys_for_merge(&dup.metadata, &mem.metadata);
-        // #10011 — the content update and the re-seal of a signed write commit
-        // as one unit: a re-seal refusal rolls the merge back and refuses the
-        // store, so the merged row is never committed as `claimed`.
-        let mut reseal_refusal: Option<String> = None;
-        let merged = crate::storage::in_write_txn(conn, || {
-            let updated = db::update(
-                conn,
-                &dup.id,
-                None,                       // title (unchanged)
-                Some(mem.content.as_str()), // content (update)
-                Some(&mem.tier),            // tier
-                None,                       // namespace (unchanged)
-                Some(&mem.tags),            // tags
-                Some(mem.priority),         // priority
-                Some(mem.confidence),       // confidence
-                None,                       // expires_at
-                Some(&preserved_metadata),  // metadata (agent_id preserved)
-            )?;
-            if let Err(reason) = incoming.reseal_merged_row(conn, &dup.id, &agent_id) {
-                anyhow::bail!(reseal_refusal.insert(reason).clone());
-            }
-            Ok(updated)
-        });
-        if let Some(reason) = reseal_refusal {
-            return Err(reason);
-        }
-        let (_found, content_changed) =
-            merged.map_err(|e| crate::mcp::error_text::mcp_foreign_err("metadata", e))?;
-        // Regenerate embedding if content changed during dedup update
-        if content_changed && let Some(emb) = embedder {
-            let text = crate::embeddings::embedding_document(&mem.title, &mem.content);
-            if let Ok(embedding) = emb.embed(&text) {
-                let _ = db::set_embedding(conn, &dup.id, &embedding, &emb.space_fingerprint());
-                if let Some(idx) = vector_index {
-                    idx.remove(&dup.id);
-                    idx.insert(dup.id.clone(), embedding);
-                }
-            }
-        }
-        // #196: echo the preserved agent_id (original on dedup, not the caller's)
-        let echoed_agent_id = preserved_metadata
-            .get(param_names::AGENT_ID)
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        // #1592 — echo the POST-WRITE row's tier/namespace, not the
-        // REQUESTED ones. The storage layer enforces tier monotonicity
-        // on the update (downgrades keep the existing max), so a
-        // `tier=short` upsert over a `long` row stays `long` — pre-fix
-        // the response reported "short" while the row stayed "long".
-        // Echo-read failures must not turn the already-committed write
-        // into an error; fall back to the request values.
-        // #3496 → Unit 1: the request-value default is EAGER (no fallback
-        // closure) — the only in-process vehicle that ever executed the lazy
-        // arm was a write into a quarantined row, which #3695 refuses, and a
-        // branch no honest test can reach must not exist as a branch.
-        let requested = (mem.tier.clone(), mem.namespace.clone());
-        let (echo_tier, echo_namespace) = db::get(conn, &dup.id)
-            .ok()
-            .flatten()
-            .map_or(requested, |post| (post.tier, post.namespace));
-        return Ok(json!({
-            "id": dup.id,
-            "tier": echo_tier,
-            "title": mem.title,
-            "namespace": echo_namespace,
-            "agent_id": echoed_agent_id,
-            "duplicate": true,
-            "action": "updated existing memory"
-        }));
+    if let Some(ref dup) = exact_dup {
+        return apply_exact_dup_merge(
+            conn,
+            &mem,
+            dup,
+            &agent_id,
+            mutation_caller.as_deref(),
+            incoming,
+            embedder,
+            vector_index,
+        )
+        .map_err(|err| err.0);
     }
 
     // v0.7.0 (issue #519) — proactive contradiction detection. When
@@ -1155,10 +1188,18 @@ fn handle_store_inner(
     // same viewer every MCP read lane resolves), so a `(title, namespace)`
     // holder this caller cannot read is refused typed and unnamed.
     let store_viewer = crate::identity::resolve_read_visibility_caller();
-    // #10408 — run `seal_sync` (or fallback merge `reseal_merged_row`),
-    // post-seal metadata validation, and row persistence inside ONE write
-    // transaction so any post-seal refusal/failure rolls back the replay-ledger
-    // admission atomically.
+    // #9953 F1 / #10011 / #10408 — a signed write (`SessionSealed` or
+    // `CallerSigned`) MUST NEVER fall through to `INSERT_UPSERT_SQL`'s
+    // `DO UPDATE` arm, which retains the existing row's `created_at` while
+    // pasting the new row's `write_signature` (producing an `agent_attested`
+    // row whose signature verifies as `Forged`). Run `seal_sync` (or fallback
+    // merge `reseal_merged_row`), post-seal metadata validation, and
+    // `insert_no_overwrite_as` inside ONE `in_write_txn` so any post-seal
+    // refusal/failure rolls back the replay-ledger admission atomically, and
+    // any concurrent `(title, namespace)` race surfaces a typed `ConflictError`
+    // that routes through `apply_exact_dup_merge` (`#3173` owner gate +
+    // `#10011` re-seal).
+    let signed_incoming = incoming != IncomingAttestation::Unsigned;
     let mut seal_refusal: Option<String> = None;
     let insert_result = crate::storage::in_write_txn(conn, || {
         // Under `on_conflict=merge` for a signed write, an existing `(title,
@@ -1168,10 +1209,7 @@ fn handle_store_inner(
         // instead of signing a fresh `mem.created_at` and letting SQLite's
         // `ON CONFLICT DO UPDATE` keep the old `created_at`.
         if matches!(on_conflict, OnConflict::Merge)
-            && matches!(
-                incoming,
-                IncomingAttestation::SessionSealed | IncomingAttestation::CallerSigned
-            )
+            && signed_incoming
             && let Some(existing_id) = db::find_by_title_namespace(
                 conn,
                 &mem.title,
@@ -1232,12 +1270,7 @@ fn handle_store_inner(
         {
             anyhow::bail!(seal_refusal.insert(e.to_string()).clone());
         }
-        if matches!(on_conflict, OnConflict::Error)
-            || matches!(
-                incoming,
-                IncomingAttestation::SessionSealed | IncomingAttestation::CallerSigned
-            )
-        {
+        if matches!(on_conflict, OnConflict::Error) || signed_incoming {
             db::insert_no_overwrite_as(conn, &mem, store_viewer.as_deref())
         } else {
             db::insert_as(conn, &mem, store_viewer.as_deref())
@@ -1267,11 +1300,32 @@ fn handle_store_inner(
             }
             // #2878 — the fail-closed `db::insert_no_overwrite` refused a
             // `(title, namespace)` collision that raced past validation.rs's
-            // `OnConflict::Error` probe. Surface the SAME typed `CONFLICT:`
-            // string the probe raises (single-sourced via
-            // `validation::conflict_error_message`) — NEVER a silent overwrite,
-            // and distinct from a generic database error. Mirrors HTTP #2771.
+            // `OnConflict::Error` probe (or raced the #9953 F1 exact-dup SQL
+            // probe on a signed `OnConflict::Merge`). For a signed merge with
+            // a visible racing occupant, route atomically through
+            // `apply_exact_dup_merge` (`#3173` owner gate + `#10011` re-seal).
+            // Hidden occupants (`existing_id.is_empty()`) and `Error`/`Version`
+            // collisions surface the typed `CONFLICT:` string unchanged.
             if let Some(conflict) = e.downcast_ref::<crate::storage::ConflictError>() {
+                if matches!(on_conflict, OnConflict::Merge)
+                    && signed_incoming
+                    && !conflict.existing_id.is_empty()
+                    && let Some(dup) = db::get(conn, &conflict.existing_id).map_err(|ge| {
+                        crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, ge)
+                    })?
+                {
+                    return apply_exact_dup_merge(
+                        conn,
+                        &mem,
+                        &dup,
+                        &agent_id,
+                        mutation_caller.as_deref(),
+                        incoming,
+                        embedder,
+                        vector_index,
+                    )
+                    .map_err(|err| err.0);
+                }
                 return Err(validation::conflict_error_message(
                     &conflict.title,
                     &conflict.namespace,

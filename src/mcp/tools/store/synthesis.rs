@@ -897,10 +897,16 @@ mod tests {
 
     /// #10011 synthesis sibling: a signed store re-seals the merged candidate
     /// and the provenance row inside the merge txn; with no signer for the
-    /// owner it is refused and nothing of the merge is committed.
+    /// owner it is refused and nothing of the merge is committed. Runs in an
+    /// isolated child process so the process-global `SESSION_SIGNER` `OnceLock`
+    /// never collides with sibling lib tests (#9953 F4).
     #[test]
     fn synthesis_update_reseals_or_refuses_and_rolls_back_10011() {
-        crate::identity::attest::permissive_attestation_for_lib_tests();
+        if crate::config::run_env_isolated_child_or_spawn(
+            "mcp::store::synthesis::tests::synthesis_update_reseals_or_refuses_and_rolls_back_10011",
+        ) {
+            return;
+        }
         let kp = crate::identity::keypair::generate(KEYED_OWNER_10011).expect("keypair");
         assert_eq!(
             crate::identity::session_signer::install_for_lib_test(KEYED_OWNER_10011, kp.clone()),
