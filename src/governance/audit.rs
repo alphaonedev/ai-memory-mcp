@@ -3493,7 +3493,7 @@ struct PendingWatermark {
 #[derive(Debug, Clone, Default)]
 pub struct PendingAuditAnchor {
     watermark: Option<PendingWatermark>,
-    head_anchors: Vec<crate::models::Checkpoint>,
+    head_anchors: Vec<crate::models::checkpoint::Checkpoint>,
     /// #7746 - genesis-read skips this transaction hit, applied after commit.
     genesis_skip: Option<PendingGenesisSkip>,
 }
