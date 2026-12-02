@@ -394,7 +394,7 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
         bail!("agent_id exceeds max length of {MAX_AGENT_ID_LEN} bytes");
     }
     for c in agent_id.chars() {
-        if !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')) {
+        if !is_agent_id_char(c) {
             bail!("agent_id contains invalid character '{c}' (allowed: alphanumeric, _-:@./)");
         }
     }
@@ -424,6 +424,16 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
         bail!("agent_id may not start with '/' (path-traversal guard)");
     }
     Ok(())
+}
+
+/// The one agent-id alphabet: ASCII alphanumeric plus `_-:@./`.
+///
+/// Single source of truth for [`validate_agent_id_shape`] and for the K9
+/// agent-pattern matcher (`crate::governance::agent_match`, #8760), which
+/// classifies a rule's `agent_pattern` against this alphabet plus `*`.
+#[must_use]
+pub(crate) const fn is_agent_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')
 }
 
 /// Validate an agent identifier (NHI-hardened) for wire-side use.
@@ -1167,12 +1177,16 @@ pub fn canonical_valid_time_opt(v: Option<&str>) -> Option<String> {
 /// RFC3339 → micros+`Z` ([`render_canonical_utc`]); unparseable values
 /// pass through byte-for-byte (fail-safe).
 ///
-/// Wave-2 B12' / #2207: `updated_at` uses this at every sqlite
-/// row-write funnel so local-won vs inbound-won provenance cannot store
-/// two renderings of the same instant. `created_at` stays
-/// caller-signed-verbatim. Does **not** change the C1 LWW comparison
-/// key ([`crate::models::crdt_merge`] already canonicalizes the
-/// tiebreak).
+/// Used for query bounds (`since` / `until` filters), never for a stored
+/// write clock: since #10403 every caller- or peer-clock write funnel on
+/// both backends stores `updated_at`, `last_accessed_at` and
+/// `confidence_decayed_at` through the one write clock
+/// ([`crate::models::write_clock::WriteClock`]; on `SQLite` via
+/// [`crate::models::write_clock::canonical_memory_clocks`]): one
+/// canonical form, an unparseable value refused, never passed through.
+/// `created_at` stays caller-signed-verbatim. The
+/// newer-wins comparison is on the instant
+/// ([`crate::models::write_clock::clock_newer`]), not on this text.
 #[must_use]
 pub fn canonical_rfc3339(ts: &str) -> String {
     canonicalize_valid_time(ts).unwrap_or_else(|| ts.to_string())

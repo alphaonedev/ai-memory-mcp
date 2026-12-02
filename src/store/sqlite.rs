@@ -251,6 +251,36 @@ fn box_err<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Backend(BoxBackendError::new(e.to_string()))
 }
 
+/// #10403 — a write funnel error: a refused write clock is the ONE
+/// `IntegrityFailed` envelope with the shared reason text the postgres twin
+/// returns (`PgWriteClock`); anything else stays a backend detail.
+fn write_funnel_err(e: anyhow::Error) -> StoreError {
+    match e.downcast::<crate::models::write_clock::WriteClockError>() {
+        Ok(refused) => StoreError::IntegrityFailed {
+            detail: refused.to_string(),
+        },
+        Err(other) => box_err(other),
+    }
+}
+
+/// #10403 — an idempotent capture / recover funnel error. These funnels
+/// carry a string error (`<CODE>: <detail>`), so a refused write clock is
+/// recognised by its exact text: the `MEMORY_INSERT_FAILED` envelope around
+/// the very refusal `canonical_memory_clocks` gives for the same memory
+/// (the captured row differs from `memory` only in metadata). Only that
+/// exact string becomes the `IntegrityFailed` envelope the postgres twin
+/// returns; every other failure (a begin, dedup or commit outage) keeps its
+/// own backend detail and is never reported as a clock refusal.
+fn idempotent_write_err(memory: &Memory, e: String) -> StoreError {
+    if let Err(refused) = crate::models::write_clock::canonical_memory_clocks(memory) {
+        let detail = refused.to_string();
+        if e == format!("{}: {detail}", crate::storage::ERR_MEMORY_INSERT) {
+            return StoreError::IntegrityFailed { detail };
+        }
+    }
+    box_err(e)
+}
+
 /// #4447 — map the typed in-transaction by-id refusal onto the ONE
 /// `PermissionDenied` envelope the postgres adapter returns (error parity);
 /// anything else stays a backend detail.
@@ -716,12 +746,12 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = memory.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            db::insert(&conn, &stamped).map_err(box_err)
+            db::insert(&conn, &stamped).map_err(write_funnel_err)
         } else {
             // #3696 — the admission runs as THIS caller (the read-visibility
             // identity the SAL read lanes use), so a `(title, namespace)`
             // holder it cannot read is refused typed and unnamed.
-            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(box_err)
+            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
         }
     }
 
@@ -791,7 +821,7 @@ impl MemoryStore for SqliteStore {
                 if let Some(txn) = write_txn {
                     txn.rollback();
                 }
-                Err(box_err(e))
+                Err(write_funnel_err(e))
             }
         }
     }
@@ -848,7 +878,7 @@ impl MemoryStore for SqliteStore {
             Some(c) => StoreError::Conflict {
                 id: c.existing_id.clone(),
             },
-            None => box_err(e),
+            None => write_funnel_err(e),
         };
         let owns_tx = conn.is_autocommit();
         let write_txn = if owns_tx {
@@ -910,7 +940,7 @@ impl MemoryStore for SqliteStore {
             Some(c) => StoreError::Conflict {
                 id: c.existing_id.clone(),
             },
-            None => box_err(e),
+            None => write_funnel_err(e),
         };
         if ctx.bypass_visibility {
             let mut stamped = memory.clone();
@@ -938,7 +968,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<CaptureTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::capture_turn_idempotent(&conn, write, ctx.bypass_visibility).map_err(box_err)
+        db::capture_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 transcript-recovery idempotent write. Delegates to the
@@ -955,7 +986,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<crate::models::RecoverTurnResult> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::recover_turn_idempotent(&conn, write, ctx.bypass_visibility).map_err(box_err)
+        db::recover_turn_idempotent(&conn, write, ctx.bypass_visibility)
+            .map_err(|e| idempotent_write_err(&write.memory, e))
     }
 
     /// #1693 — L2 recovery fast-path watermark (indexed
@@ -1097,13 +1129,14 @@ impl MemoryStore for SqliteStore {
             Ok(found)
         })
         .map_err(|e| {
-            e.downcast_ref::<crate::storage::InvalidTransition>()
-                .map_or_else(
-                    || box_err(&e),
-                    |it| StoreError::InvalidTransition {
-                        detail: it.to_string(),
-                    },
-                )
+            // #10403 — a refused patch `expires_at` is the shared
+            // `IntegrityFailed` envelope (postgres parity).
+            match e.downcast_ref::<crate::storage::InvalidTransition>() {
+                Some(it) => StoreError::InvalidTransition {
+                    detail: it.to_string(),
+                },
+                None => write_funnel_err(e),
+            }
         })?;
         if !found {
             return Err(StoreError::NotFound { id: id.to_string() });
@@ -1119,6 +1152,17 @@ impl MemoryStore for SqliteStore {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
         db::dequarantine(&conn, id).map_err(box_err)
+    }
+
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::dequarantine_if_verified_unit(&conn, id, verified_inbound).map_err(box_err)
     }
 
     /// v1.0.0 #2402 — the AUDITED operator release. Delegates to the sqlite
@@ -1956,7 +2000,7 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<String> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::insert_if_newer(&conn, memory).map_err(box_err)
+        db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
     }
 
     async fn merge_inbound(
@@ -1971,7 +2015,7 @@ impl MemoryStore for SqliteStore {
         // full-row write (else `insert_if_newer` fall-through). #2863 — thread
         // the receiver-verified verdict for the atomic agent_attested re-assert.
         let conn = self.state.lock().await;
-        db::merge_inbound(&conn, inbound, receiver_verified).map_err(box_err)
+        db::merge_inbound(&conn, inbound, receiver_verified).map_err(write_funnel_err)
     }
 
     async fn merge_inbound_authorized(
@@ -1994,7 +2038,7 @@ impl MemoryStore for SqliteStore {
                         target: refused.id.clone(),
                         reason: refused.to_string(),
                     },
-                    Err(other) => box_err(other),
+                    Err(other) => write_funnel_err(other),
                 }
             })
     }
@@ -2720,6 +2764,7 @@ impl MemoryStore for SqliteStore {
 
     async fn list_recall_observations(
         &self,
+        scope: crate::observations::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
@@ -2727,8 +2772,10 @@ impl MemoryStore for SqliteStore {
         limit: usize,
     ) -> StoreResult<Vec<crate::observations::Observation>> {
         let conn = self.state.lock().await;
-        crate::observations::list_observations(&conn, recall_id, consumed, since, until, limit)
-            .map_err(box_err)
+        crate::observations::list_observations(
+            &conn, scope, recall_id, consumed, since, until, limit,
+        )
+        .map_err(box_err)
     }
 
     async fn record_recall_observation(
@@ -3466,6 +3513,32 @@ impl MemoryStore for SqliteStore {
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
         let conn = self.state.lock().await;
         db::export_links(&conn).map_err(box_err)
+    }
+
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        let conn = self.state.lock().await;
+        crate::portability::atom_columns::read(&conn, ids).map_err(box_err)
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        let conn = self.state.lock().await;
+        // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal
+        // drops the guard (ROLLBACK) and leaves every column as it was.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let applied = crate::portability::atom_columns::apply(&conn, entries, &|_| true)
+            .map_err(|e| super::atom_columns_store_err(&e))?;
+        txn.commit().map_err(box_err)?;
+        Ok(applied)
     }
 
     async fn export_memories_page(
@@ -4600,6 +4673,27 @@ impl MemoryStore for SqliteStore {
         };
         db::execute_pending_action_gated(&conn, pending_id, Some(&gate))
             .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
+    }
+
+    /// #4025 — the federated approve-then-effect unit (see
+    /// `db::approve_execute_pending_action`): the approval commits only after
+    /// the effect landed. Store-backed surface ⇒ the Http eligibility posture,
+    /// parity with `approve_with_approver_type` above.
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::approve_execute_pending_action(
+            &conn,
+            pending_id,
+            approver_agent_id,
+            db::ApproveSurface::Http,
+        )
+        .map_err(box_err)
     }
 
     /// FX-C2-batch5 — Sqlite override matching the nominal SQLite
@@ -5971,7 +6065,14 @@ mod tests {
             .expect("default recall records the ledger");
         assert!(!recorded.is_empty(), "default recall must hit the row");
         let after_default = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after default");
         assert_eq!(
@@ -5993,7 +6094,14 @@ mod tests {
             .await
             .expect("skipped recall");
         let after_skip = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after skip");
         assert_eq!(
