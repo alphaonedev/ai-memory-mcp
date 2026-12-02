@@ -844,7 +844,16 @@ mod tests {
             ..SynthesisOutcome::empty()
         };
         let result = apply_synthesis_updates_and_deletes(
-            &conn, &incoming, &existing, None, None, &outcome, None, None,
+            &conn,
+            &incoming,
+            &existing,
+            None,
+            None,
+            &outcome,
+            None,
+            None,
+            super::super::IncomingAttestation::Unsigned,
+            "",
         );
         let msg = result
             .as_ref()
@@ -909,7 +918,16 @@ mod tests {
             ..SynthesisOutcome::empty()
         };
         let result = apply_synthesis_updates_and_deletes(
-            &conn, &incoming, &existing, None, None, &outcome, None, None,
+            &conn,
+            &incoming,
+            &existing,
+            None,
+            None,
+            &outcome,
+            None,
+            None,
+            super::super::IncomingAttestation::Unsigned,
+            "",
         );
         let msg = result
             .as_ref()
