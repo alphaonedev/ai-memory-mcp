@@ -78,11 +78,15 @@ fn isolated_home() -> std::path::PathBuf {
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").expect("ai-memory binary");
     let home = isolated_home();
-    cmd.env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("AI_MEMORY_NO_CONFIG", "1")
-        .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-        .args(["--db", db.to_str().expect("utf-8 db path")]);
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    )
+    .env("HOME", &home)
+    .env("XDG_CONFIG_HOME", home.join(".config"))
+    .env("AI_MEMORY_NO_CONFIG", "1")
+    .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+    .args(["--db", db.to_str().expect("utf-8 db path")]);
     cmd
 }
 

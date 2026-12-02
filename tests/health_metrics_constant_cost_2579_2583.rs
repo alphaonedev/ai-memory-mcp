@@ -405,6 +405,10 @@ impl Daemon {
         let stderr_file = std::fs::File::create(&stderr_log)
             .unwrap_or_else(|e| panic!("create {}: {e}", stderr_log.display()));
         let child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .args([
                 "serve",
                 "--host",

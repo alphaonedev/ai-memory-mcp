@@ -90,6 +90,10 @@ fn uid(prefix: &str) -> String {
 fn ai_memory(db: &Path) -> Command {
     let audit_dir = db.parent().expect("db has a parent dir");
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_AUDIT_DIR", audit_dir)
         .env_remove("AI_MEMORY_STORE_URL")

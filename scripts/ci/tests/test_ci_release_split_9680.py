@@ -29,7 +29,8 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# `python3 -I FILE` leaves the script's own folder off sys.path; append it (never insert at 0) (#9592).
+sys.path.append(str(Path(__file__).resolve().parent))
 
 import workflow_text  # noqa: E402
 
@@ -159,7 +160,9 @@ EXPECTED_GATE_STEPS = {
 }
 # Exact guards of the steps this change moves or depends on.
 EXPECTED_STEP_IFS = {
-    ("check", RUN_TESTS): CARGO_SKIP_GUARD,
+    # #9821 (I5) + #8174: a skipped draft leg or inactive tier runs no tests (decided behaviour).
+    ("check", RUN_TESTS): (CARGO_SKIP_GUARD + " && env.LEG_SKIP != 'true'"
+                           " && contains(needs.classify.outputs.check_tiers, matrix.tier)"),
     ("mobile-cross-compile", "cargo check (--lib --features sqlite-bundled)"): CARGO_SKIP_GUARD,
     ("mobile-cross-compile", SECURITY_AUDIT): ONCE_GUARD,
     ("mobile-cross-compile", RELEASE_SMOKE): ONCE_GUARD,
@@ -526,9 +529,15 @@ SECS_PER_MINUTE = 60
 # (a) #9698: the only steps of the workflow that may carry continue-on-error.
 # The select job widens the run when the selector is unusable (ci.yml, the
 # comment above `select:`); nothing else may turn a failed step green.
+# #9709 (PR 9759): the red-cause summary runs only when its job is already red or cancelled
+# (`if: failure() || cancelled()`), so its continue-on-error can never turn a failed job green; it
+# only keeps a fault of the report itself from changing the result.
 CONTINUE_ON_ERROR_BY_DESIGN = {
     ("select", "Build impact index"): "true",
     ("select", "Select jobs"): "true",
+    ("check", "Red cause summary (#9709)"): "true",
+    ("sal-feature", "Red cause summary (#9709)"): "true",
+    ("vectorlite-feature", "Red cause summary (#9709)"): "true",
 }
 FAIL_OPEN_RUN_RE = re.compile(r"\|\|\s*(?:true|:)(?:\s|;|$)|\bset\s+\+e\b")
 # #9687: the classify unit-test steps run on every event, unconditionally.
