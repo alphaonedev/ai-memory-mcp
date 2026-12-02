@@ -157,12 +157,10 @@ fn assert_stored_namespace_refused(namespace: &str, writer: NamespaceExportWrite
             format!("memory {reflection_id:?} namespace {namespace:?}: refusing export path")
         );
     }
-    if out_dir.exists() {
-        assert!(
-            std::fs::read_dir(&out_dir).unwrap().next().is_none(),
-            "refused namespace must not create an export subtree"
-        );
-    }
+    assert!(
+        !root.exists(),
+        "refused namespace must not create the export root or its ancestors"
+    );
 }
 
 #[test]
@@ -186,6 +184,10 @@ fn cli_namespace_refusal_escapes_stored_id_8605() {
     let out_dir = tmp.path().join("exports");
     let assert = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -237,6 +239,10 @@ fn cli_namespace_refusal_bounds_stored_values_8605() {
         drop(conn);
         let output = assert_cmd::Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .arg("--db")
             .arg(&db_path)
@@ -280,6 +286,10 @@ fn export_output_with_stored_id_8605(stored_id: &str) -> std::process::Output {
     let out_dir = tmp.path().join("exports");
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -370,10 +380,24 @@ fn plain_export_output_8605(
     let out_dir = tmp.path().join("exports");
     let path = out_dir.join(NAMESPACE).join(format!("{id}.md"));
     if matches!(destination, PlainExportDestination::Directory) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&path).unwrap();
     }
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -892,6 +916,10 @@ fn test_memory_export_reflection_mcp_tool() {
     );
 
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     let assert = cmd
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
@@ -1061,35 +1089,61 @@ fn test_auto_export_does_not_block_reflect_response() {
         agent_id: "ai:test".into(),
         metadata: json!({}),
     };
-    let started = std::time::Instant::now();
-    let outcome = db::reflect_with_hooks(&conn, &input, &hooks).expect("reflect");
-    let reflect_elapsed = started.elapsed();
+    // Load-scaled budgets (#2415, multiplier shape from #7345/#3705).
+    // Note (#8592/#8593): `run_auto_export` writes through `PrivateExportDir`
+    // (0700 directory + S_IFREG atomic rename), which intentionally refuses
+    // pre-created FIFOs and non-0700 directories; structural non-blocking
+    // pause proof lives in `auto_export::tests::build_post_reflect_hook_does_not_block_reflect_response`,
+    // while this CLI integration test verifies end-to-end bounded return +
+    // eventual regular-file publication without relaxing `PrivateExportDir`.
+    let raw = std::env::var(crate::mcp_wait::ENV_TEST_TIMING_BUDGET_MULT).ok();
+    let mult = u32::try_from(crate::mcp_wait::budget_mult_from(raw.as_deref())).unwrap_or(1);
+    let bound = std::time::Duration::from_millis(250).saturating_mul(mult);
+    let hang_budget = std::time::Duration::from_secs(10).saturating_mul(mult);
 
-    // The reflect call must return well before the background thread
-    // finishes its disk write. We use 250ms as a generous CI-safe
-    // ceiling — the actual reflect_with_hooks call should take well
-    // under 50ms; we leave headroom for slow VMs.
-    assert!(
-        reflect_elapsed < std::time::Duration::from_millis(250),
-        "reflect_with_hooks must not block on auto-export (took {reflect_elapsed:?})"
-    );
-
-    // Confirm the disk write does eventually happen so we're sure the
-    // "fast" path wasn't fast because the hook was a no-op.
-    let f = out_dir
-        .join("nonblock-ns")
-        .join(format!("{}.md", outcome.id));
-    let mut found = false;
-    for _ in 0..50 {
-        if f.exists() {
-            found = true;
-            break;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reflector = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let outcome = db::reflect_with_hooks(&conn, &input, &hooks).expect("reflect");
+        tx.send((outcome.id, started.elapsed())).ok();
+    });
+    let (id, reflect_elapsed) = match rx.recv_timeout(hang_budget) {
+        Ok(v) => v,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+            "reflect_with_hooks blocked on auto-export for {hang_budget:?} (timed out waiting on channel)"
+        ),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            // The reflector thread ended without sending: surface its real
+            // panic payload instead of a misleading channel message.
+            match reflector.join() {
+                Err(payload) => std::panic::resume_unwind(payload),
+                Ok(()) => panic!("reflector thread ended without reporting a result"),
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    reflector.join().expect("reflector thread");
+
+    // Wait up to `hang_budget` for the detached worker to publish the regular
+    // markdown artefact so a no-op hook cannot masquerade as fast.
+    let f = out_dir.join("nonblock-ns").join(format!("{id}.md"));
+    let deadline = std::time::Instant::now() + hang_budget;
+    while !f.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(
-        found,
-        "expected eventual on-disk artefact at {}",
+        f.exists(),
+        "expected eventual on-disk artefact at {} within {hang_budget:?}",
         f.display()
     );
+    let body = std::fs::read_to_string(&f).expect("read exported regular file");
+    assert!(body.contains(&format!("memory_id: {id}")), "export payload");
+
+    if reflect_elapsed >= bound {
+        // Direct handle write: libtest captures print!/eprint!, not this.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "::warning::reflect_with_hooks took {reflect_elapsed:?}, advisory bound {bound:?} (budget multiplier {mult}x)"
+        );
+    }
 }

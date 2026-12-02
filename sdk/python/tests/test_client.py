@@ -286,6 +286,120 @@ def test_export_pages_does_not_mask_a_refusal_for_an_explicit_limit() -> None:
         list(client.export_pages(limit=50))
 
 
+# #10411 call-1: the postgres admin import answers 409 when the
+# memory_atom_columns sidecar was refused after rows were written. Every SDK
+# caller must read that 409 as a failure, never as a receipt.
+IMPORT_409_REASON = (
+    "memory_atom_columns not applied: memory_atom_columns entry c2 names a row "
+    "this import merged into the existing row ee; its atomisation columns cannot "
+    "follow it; 2 row(s) were written without atomisation columns; remove the "
+    "cause and run the import again"
+)
+IMPORT_409_BODY = {"error": IMPORT_409_REASON, "code": "CONFLICT", "imported": 2}
+
+
+def _import_409_handler(request: httpx.Request) -> httpx.Response:
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/import"
+    return httpx.Response(409, json=IMPORT_409_BODY)
+
+
+def test_import_409_is_a_conflict_error_sync_10411() -> None:
+    from ai_memory.errors import ConflictError
+
+    client = AiMemoryClient(base_url=TEST_BASE_URL)
+    client._client = httpx.Client(  # noqa: SLF001 - offline refusal probe
+        base_url=TEST_BASE_URL, transport=httpx.MockTransport(_import_409_handler)
+    )
+    with pytest.raises(ConflictError) as raised:
+        client.import_({"memories": []})
+    assert raised.value.status_code == 409
+    assert str(raised.value) == IMPORT_409_REASON
+    assert raised.value.payload == IMPORT_409_BODY
+
+
+@pytest.mark.asyncio
+async def test_import_409_is_a_conflict_error_async_10411() -> None:
+    from ai_memory import AsyncAiMemoryClient
+    from ai_memory.errors import ConflictError
+
+    client = AsyncAiMemoryClient(base_url=TEST_BASE_URL)
+    client._client = httpx.AsyncClient(  # noqa: SLF001 - offline refusal probe
+        base_url=TEST_BASE_URL, transport=httpx.MockTransport(_import_409_handler)
+    )
+    with pytest.raises(ConflictError) as raised:
+        await client.import_({"memories": []})
+    assert raised.value.status_code == 409
+    assert str(raised.value) == IMPORT_409_REASON
+    assert raised.value.payload == IMPORT_409_BODY
+
+
+# #10411 F1 (3-agent vote (71472661), vote B): an atom whose parent is absent
+# is restored with atom_of NULL and the 200 receipt counts and names it. The
+# SDK returns both fields to the caller exactly as sent, on both clients.
+PARENTS_ABSENT_WARNING = (
+    "memory_atom_columns entry c2: atom_of parent p1 is not present at the "
+    "destination; the atom was restored with atom_of NULL"
+)
+IMPORT_PARENTS_ABSENT_BODY = {
+    "imported": 1,
+    "atom_parents_absent": 1,
+    "atom_parents_absent_warnings": [PARENTS_ABSENT_WARNING],
+}
+
+
+def _import_parents_absent_handler(request: httpx.Request) -> httpx.Response:
+    assert request.method == "POST"
+    assert request.url.path == "/api/v1/import"
+    return httpx.Response(200, json=IMPORT_PARENTS_ABSENT_BODY)
+
+
+def test_import_receipt_keeps_the_parents_absent_count_sync_10411() -> None:
+    client = AiMemoryClient(base_url=TEST_BASE_URL)
+    client._client = httpx.Client(  # noqa: SLF001 - offline receipt probe
+        base_url=TEST_BASE_URL, transport=httpx.MockTransport(_import_parents_absent_handler)
+    )
+    receipt = client.import_({"memories": []})
+    assert receipt == IMPORT_PARENTS_ABSENT_BODY
+    assert receipt["atom_parents_absent"] == 1
+    assert receipt["atom_parents_absent_warnings"] == [PARENTS_ABSENT_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_import_receipt_keeps_the_parents_absent_count_async_10411() -> None:
+    from ai_memory import AsyncAiMemoryClient
+
+    client = AsyncAiMemoryClient(base_url=TEST_BASE_URL)
+    client._client = httpx.AsyncClient(  # noqa: SLF001 - offline receipt probe
+        base_url=TEST_BASE_URL, transport=httpx.MockTransport(_import_parents_absent_handler)
+    )
+    receipt = await client.import_({"memories": []})
+    assert receipt == IMPORT_PARENTS_ABSENT_BODY
+
+
+def test_export_page_keeps_the_parents_left_out_count_10411() -> None:
+    page_body = {
+        "memories": [{"id": "c2"}],
+        "memory_atom_columns": [{"id": "c2", "atom_of": "p1"}],
+        "atom_parents_absent": 1,
+        "atom_parents_absent_warnings": [
+            "memory_atom_columns entry c2: atom_of parent p1 is not in this export; an "
+            "import restores the atom with atom_of NULL unless the parent is present at "
+            "the destination"
+        ],
+        "next_cursor": None,
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=page_body)
+
+    client = AiMemoryClient(base_url=TEST_BASE_URL)
+    client._client = httpx.Client(  # noqa: SLF001 - offline paging probe
+        base_url=TEST_BASE_URL, transport=httpx.MockTransport(handler)
+    )
+    assert list(client.export_pages()) == [page_body]
+
+
 class _FakeSigningKey:
     def public_key_b64(self) -> str:
         return "candidate-public-key"

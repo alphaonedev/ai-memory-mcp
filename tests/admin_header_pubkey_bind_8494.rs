@@ -50,6 +50,9 @@ const ADMIN_TOKEN: &str = "8494-per-agent-admin-token-0123456789abcdef";
 const ADMIN: &str = "ai:ops-admin-8494";
 const TARGET: &str = "ai:victim-8494";
 const REFUSAL_REASON: &str = "claimed_admin_not_key_authenticated";
+/// #7707 — once per-agent keys are enrolled, `require_admin` refuses a claimed
+/// admin first with generic 403 and this audit outcome (S1 anti-enumeration).
+const UNATTESTED_ADMIN_OUTCOME: &str = "rejected_unattested_admin_identity";
 
 /// The tests mutate PROCESS-GLOBAL state (the admin-role authn marker and the
 /// forensic sink), so they run one at a time; an async-aware mutex because the
@@ -151,10 +154,10 @@ fn router_for(state: AppState, registry: &Arc<EnrolledAgentKeys>) -> axum::Route
 fn fixture(tag: &str) -> Fixture {
     let dir = scratch(tag);
     let registry = Arc::new(EnrolledAgentKeys::empty());
-    registry.install(std::collections::HashMap::from([(
-        api_key_sha256_hex(ADMIN_TOKEN),
-        ADMIN.to_string(),
-    )]));
+    registry.mutate(|m| {
+        *m =
+            std::collections::HashMap::from([(api_key_sha256_hex(ADMIN_TOKEN), ADMIN.to_string())]);
+    });
     let (state, db_path) = build_state(&registry, &dir);
     let router = router_for(state.clone(), &registry);
     Fixture {
@@ -319,8 +322,25 @@ async fn claimed_admin_header_cannot_bind_a_pubkey_8494() {
     );
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains("bind_agent_pubkey") && audit.contains(REFUSAL_REASON),
-        "the refusal must land on the durable audit chain: {audit}"
+        audit.contains("bind_agent_pubkey") && audit.contains(UNATTESTED_ADMIN_OUTCOME),
+        "the #7707 enrolled-registry refusal must land on the durable audit chain: {audit}"
+    );
+
+    // Empty-registry layer (#8494): with no enrolled keys and no opt-in,
+    // `require_admin` passes and `require_key_bound_admin` refuses with
+    // `claimed_admin_not_key_authenticated`.
+    fx.state
+        .enrolled_agent_keys
+        .mutate(|m| *m = std::collections::HashMap::new());
+    let empty_audit_dir = scratch("audit-claimed-empty");
+    ai_memory::governance::audit::init(empty_audit_dir.path(), None).expect("forensic init");
+    let (empty_status, _) = bind_as(&fx.router, SHARED_KEY, &attacker).await;
+    assert_eq!(empty_status, StatusCode::FORBIDDEN);
+    assert_eq!(stored_key(&fx.db_path), None);
+    let empty_audit = forensic_text(&empty_audit_dir);
+    assert!(
+        empty_audit.contains("bind_agent_pubkey") && empty_audit.contains(REFUSAL_REASON),
+        "the #8494 empty-registry refusal must land on the durable audit chain: {empty_audit}"
     );
     let _ = &fx.state;
 }
@@ -384,10 +404,10 @@ async fn postgres_claimed_admin_header_cannot_bind_a_pubkey_8494() {
     let _g = serial().await;
     let dir = scratch("pg-claimed");
     let registry = Arc::new(EnrolledAgentKeys::empty());
-    registry.install(std::collections::HashMap::from([(
-        api_key_sha256_hex(ADMIN_TOKEN),
-        ADMIN.to_string(),
-    )]));
+    registry.mutate(|m| {
+        *m =
+            std::collections::HashMap::from([(api_key_sha256_hex(ADMIN_TOKEN), ADMIN.to_string())]);
+    });
     let (mut state, _db_path) = build_state(&registry, &dir);
     let url =
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
@@ -428,8 +448,8 @@ async fn postgres_claimed_admin_header_cannot_bind_a_pubkey_8494() {
     );
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains("bind_agent_pubkey") && audit.contains(REFUSAL_REASON),
-        "the refusal must land on the durable audit chain: {audit}"
+        audit.contains("bind_agent_pubkey") && audit.contains(UNATTESTED_ADMIN_OUTCOME),
+        "the #7707 enrolled-registry refusal must land on the durable audit chain: {audit}"
     );
 
     let kp = keypair();

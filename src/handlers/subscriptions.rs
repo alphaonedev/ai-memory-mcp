@@ -10,6 +10,8 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
@@ -294,8 +296,9 @@ pub async fn notify(
     // node-1 only — when bob polls `/api/v1/inbox` against node-2 he sees
     // nothing. The HTTP wrapper bypassed the `create_memory` fanout path
     // that every other `db::insert` write uses, so we wire it here with the
-    // same posture as `fanout_or_pending`: on quorum miss return 503; on a
-    // network error, swallow (local commit landed, sync-daemon catches up).
+    // same posture as `fanout_or_pending`: on quorum miss return `202 Accepted` +
+    // `quorum_met:false`; on a network error, swallow (local commit landed,
+    // sync-daemon catches up).
     let fanout_mem = match &result {
         Ok(v) => v
             .get("id")
@@ -355,7 +358,7 @@ pub struct SubscribeBody {
 
 pub async fn subscribe(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<SubscribeBody>,
 ) -> impl IntoResponse {
     // #901 (security-high, 2026-05-19) — sibling of #874. The pre-#901
@@ -569,7 +572,7 @@ pub async fn subscribe(
         };
         // Fan the freshly-persisted subscription memory out to peers
         // using the same quorum-write contract as `_agents` /
-        // `_inbox` rows. On quorum miss return 503; on a network
+        // `_inbox` rows. On quorum miss return `202 Accepted` + `quorum_met:false`; on a network
         // error, swallow (local commit landed). Mirrors the sqlite
         // branch's `fanout_or_pending` call below.
         if let Some(resp) = fanout_or_pending(&app, &mem).await {
@@ -696,7 +699,7 @@ pub struct UnsubscribeQuery {
 
 pub async fn unsubscribe(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<UnsubscribeQuery>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -941,7 +944,7 @@ pub struct ListSubscriptionsQuery {
 
 pub async fn list_subscriptions(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<ListSubscriptionsQuery>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE

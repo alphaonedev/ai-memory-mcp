@@ -23,7 +23,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
 
@@ -38,10 +38,48 @@ const PEER: &str = "ai:evil";
 /// Process-global lock: the federation cells set process-wide env knobs.
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
-fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
+/// Panic-safe RAII env var guard (restores prior value on Drop while ENV_LOCK is held).
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl EnvGuard {
+    fn set(pairs: &[(&'static str, &str)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(k, v) in pairs {
+            saved.push((k, std::env::var(k).ok()));
+            // SAFETY: caller holds ENV_LOCK for the lifetime of this guard.
+            unsafe {
+                std::env::set_var(k, v);
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..).rev() {
+            // SAFETY: caller still holds ENV_LOCK until after this guard drops.
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+}
+
+fn build_router(backend: StorageBackend) -> (axum::Router, TempDir, Db) {
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    let f = NamedTempFile::new().expect("db tempfile");
-    let db_path = f.path().to_path_buf();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    std::fs::create_dir_all(&root).expect("create .local-runs");
+    let dir = tempfile::Builder::new()
+        .prefix("rg_http_8443_")
+        .tempdir_in(&root)
+        .expect("tempdir in .local-runs");
+    let db_path = dir.path().join("http_8443.db");
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
     let db: Db = Arc::new(Mutex::new((
@@ -102,7 +140,7 @@ fn build_router(backend: StorageBackend) -> (axum::Router, NamedTempFile, Db) {
         },
         app_state,
     );
-    (router, f, db)
+    (router, dir, db)
 }
 
 fn wire_row(id: &str, title: &str, metadata: Value) -> Value {
@@ -232,17 +270,17 @@ async fn push(router: &axum::Router, memories: &[Value]) -> (StatusCode, String)
 #[tokio::test]
 async fn federation_receive_passes_the_peer_to_the_principal_sanitiser_8443() {
     let _g = ENV_LOCK.lock().await;
-    unsafe {
-        std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0");
-        std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
-        // The relayed rows name an origin author with no enrolled key; the
-        // explicit write-signature opt-out lets them reach the sanitiser.
-        std::env::set_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG", "0");
-        std::env::set_var(
+    // The relayed rows name an origin author with no enrolled key; the
+    // explicit write-signature opt-out lets them reach the sanitiser.
+    let env = EnvGuard::set(&[
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0"),
+        ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0"),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", "0"),
+        (
             ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
             ALLOWLIST,
-        );
-    }
+        ),
+    ]);
     let (router, _f, db) = build_router(StorageBackend::Sqlite);
     let vouch_id = uuid::Uuid::new_v4().to_string();
     let owner_id = uuid::Uuid::new_v4().to_string();
@@ -285,12 +323,7 @@ async fn federation_receive_passes_the_peer_to_the_principal_sanitiser_8443() {
         ),
     ];
     let (status, resp_body) = push(&router, &rows).await;
-    unsafe {
-        std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
-        std::env::remove_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT");
-        std::env::remove_var("AI_MEMORY_FED_REQUIRE_WRITE_SIG");
-        std::env::remove_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION");
-    }
+    drop(env);
     assert!(
         status.is_success(),
         "push must succeed: {status} {resp_body}"

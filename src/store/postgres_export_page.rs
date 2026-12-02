@@ -15,11 +15,13 @@
 //! cursor carries it as RFC 3339 with microseconds, which is postgres's
 //! resolution, so the cursor round-trips the stored instant exactly.
 //!
-//! Decrypt posture: the page read uses the scan mapper
-//! (`DecryptFailurePolicy::SkipRow`, as the pre-#3288 pg export did), so an
-//! unopenable row is skipped and COUNTED in the page's `undecryptable`
-//! rather than denying the whole backup. `AI_MEMORY_STRICT_DECRYPT_READS=1`
-//! makes the mapper fail closed instead.
+//! Sealed posture (#10033): a row whose `encrypted_envelope` is set is
+//! classified from the column BEFORE any decrypt and REFUSES the export
+//! (`SEALED_EXPORT_REFUSED`, 409), because the page format has no field to
+//! carry the envelope; the first page of a walk refuses when the scope holds
+//! any sealed row. The scan mapper (`DecryptFailurePolicy::SkipRow`) still
+//! counts a row it cannot open in `undecryptable`, which the sealed guard
+//! now makes unreachable for an export walk.
 
 use std::collections::HashSet;
 
@@ -110,10 +112,19 @@ pub(crate) async fn export_memories_page(
     if let Some(n) = namespace {
         q = q.bind(n);
     }
+    // #10033 — the first page of a walk refuses when ANY row of the scope is
+    // sealed at rest at that time; a row sealed later refuses on the page
+    // that reads it (the per-row guard below), so a client discards a walk
+    // that ends in SEALED_EXPORT_REFUSED.
+    if lower.is_none() {
+        sealed_scope_precheck(pool, as_of, namespace).await?;
+    }
     let rows = q
         .fetch_all(pool)
         .await
         .map_err(|e| to_store_err("export page", e))?;
+    let mut guard =
+        crate::export_sealed::SealedRowGuard::new(crate::export_sealed::tables::MEMORIES);
     let mut page = ExportMemoriesPage::default();
     let mut last: Option<ExportKey> = None;
     for r in &rows {
@@ -127,15 +138,20 @@ pub(crate) async fn export_memories_page(
         // cursor, even when the projection skips it: a skipped row must still
         // advance the walk or the next page would re-read it forever.
         page.scope.raw_ids.push(id.clone());
-        match map_row(r)? {
-            Some(m) => page.memories.push(m),
-            None => page.undecryptable += 1,
+        // #10033 — a sealed row is classified from its envelope column
+        // BEFORE the projection decrypts, and refuses the page (it is never
+        // skipped and counted, and never decrypted onto the wire).
+        match guard.take(crate::export_sealed::classify_pg_row(r, map_row)?) {
+            Some(Some(m)) => page.memories.push(m),
+            Some(None) => page.undecryptable += 1,
+            None => {}
         }
         last = Some(ExportKey {
             created_at: key_ts(created),
             id,
         });
     }
+    guard.finish().map_err(StoreError::SealedExportRefused)?;
     if page.undecryptable > 0 {
         tracing::warn!(
             undecryptable = page.undecryptable,
@@ -156,6 +172,36 @@ pub(crate) async fn export_memories_page(
     page.scope.namespace = namespace.map(str::to_owned);
     page.next_cursor = next;
     Ok(page)
+}
+
+/// #10033 — refuse a walk whose scope holds a row sealed at rest; the scope
+/// is exactly the page query's (expiry, lifecycle, namespace).
+async fn sealed_scope_precheck(
+    pool: &PgPool,
+    as_of: DateTime<Utc>,
+    namespace: Option<&str>,
+) -> StoreResult<()> {
+    let sql = format!(
+        "SELECT COUNT(*) AS n, MIN(id COLLATE \"C\") AS first FROM memories \
+         WHERE (expires_at IS NULL OR expires_at > $1) {lv} \
+         AND ($2::text IS NULL OR namespace = $2) AND {col} IS NOT NULL",
+        lv = crate::models::lifecycle_visible_clause(""),
+        col = crate::export_sealed::ENVELOPE_COLUMN,
+    );
+    let row = sqlx::query(&sql)
+        .bind(as_of)
+        .bind(namespace)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| to_store_err("export sealed precheck", e))?;
+    let count: i64 = row
+        .try_get("n")
+        .map_err(|e| to_store_err("export sealed precheck count", e))?;
+    let first: Option<String> = row
+        .try_get("first")
+        .map_err(|e| to_store_err("export sealed precheck id", e))?;
+    crate::export_sealed::refuse_scope(crate::export_sealed::tables::MEMORIES, count, first)
+        .map_err(StoreError::SealedExportRefused)
 }
 
 async fn excluded_in_range(
@@ -245,7 +291,7 @@ pub(crate) async fn export_links_page(
     let sql = format!(
         "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at, \
                 ml.valid_from, ml.valid_until, ml.observed_by, ml.signature, \
-                ml.attest_level, \
+                ml.attest_level, ml.source_cid, ml.target_cid, \
                 {sb} AS s_before, {sa} AS s_after, {se} AS s_exportable, \
                 {tb} AS t_before, {ta} AS t_after, {te} AS t_exportable \
          FROM memory_links ml \
@@ -344,7 +390,8 @@ async fn surviving_counterparts(
 }
 
 /// Map a `memory_links` row (`source_id, target_id, relation, created_at,
-/// valid_from, valid_until, observed_by, signature, attest_level`) into a
+/// valid_from, valid_until, observed_by, signature, attest_level, source_cid,
+/// target_cid`) into a
 /// [`MemoryLink`]. The SSOT for the postgres link projection: `list_links`
 /// (which backs the full `export_links`) and the paged export both call it.
 ///
@@ -392,7 +439,14 @@ pub(crate) fn pg_export_link_from_row(r: &sqlx::postgres::PgRow) -> StoreResult<
         // v0.7.0 issue #860 — surface attest_level on the postgres read path
         // so the adapter matches the `memory_get_links` MCP tool docstring.
         attest_level,
-        source_cid: None,
-        target_cid: None,
+        // #10035 — the lineage-DAG cid mirror rides the export so a restore
+        // keeps it byte for byte; a NULL mirror stays `None`, so
+        // `skip_serializing_if` keeps the wire of a legacy row unchanged.
+        source_cid: r
+            .try_get::<Option<String>, _>(crate::models::field_names::SOURCE_CID)
+            .map_err(|e| to_store_err("read source_cid", e))?,
+        target_cid: r
+            .try_get::<Option<String>, _>(crate::models::field_names::TARGET_CID)
+            .map_err(|e| to_store_err("read target_cid", e))?,
     })
 }

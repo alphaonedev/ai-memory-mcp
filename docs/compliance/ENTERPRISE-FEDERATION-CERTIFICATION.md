@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **VOID as of 2026-11-01** (§7 fired again by #8443, `src/handlers/federation_receive.rs`, and before it by #2967, `src/federation/receive_auth.rs`, recorded in the §7 firing ledger; no live claim; the certification had already EXPIRED as of 2026-10-07 when §7 fired: 4 watched federation-wire files changed after the `385da3a05` bind; re-measurement and re-issue pending under WP-B1, #6063; the last LIVE claim was the 2026-10-02 re-issue at `385da3a05`)
+## STATUS — **VOID as of 2026-10-28** (§7 fired again by #2967, `src/federation/receive_auth.rs`, recorded in the §7 firing ledger; no live claim; the certification had already EXPIRED as of 2026-10-07 when §7 fired: 4 watched federation-wire files changed after the `385da3a05` bind; re-measurement and re-issue pending under WP-B1, #6063; the last LIVE claim was the 2026-10-02 re-issue at `385da3a05`)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
@@ -942,7 +942,7 @@ permissive one named here, so a reader must not assume the control:
 `ai-memory doctor --posture enterprise-federation` renders PASS/FAIL per
 requirement and **exits non-zero on any deviation of the running process**
 (the ruling's "a non-zero exit is falsifiable" bar). [`run_posture`](../../src/cli/doctor.rs)
-returns **0 iff all 22 checks pass, else 2**
+returns **0 iff all 23 checks pass, else 2**
 (the posture grew 16 → 18 when #2918/#2911 landed checks #17
 boot-refusal-env self-attest and #18 FED-RQ-03, then **18 → 19 when #2954
 landed check #19 append-only-audit-spine-armed** — append-only spine ON
@@ -954,8 +954,13 @@ rather than parking a forever-un-approvable pending — then **20 → 21 when
 #3553 landed check #21**, the `PRAGMA synchronous` durability posture, and
 **21 → 22 when #3199 landed check #22 backup-manifest-signing**: the operator public key
 `restore` verifies backup manifests against resolves, and any local operator
-signing key matches it; `N/A` PASS on a postgres backend, where `ai-memory
-backup` is SQLite-only). The four-leg capture
+signing key matches it; in a `sal-postgres` build a postgres backend is checked
+the same way, because its PostgreSQL-native backups are signed with the same
+keys (#10021); in any other build a postgres backend is `N/A` PASS, where
+`ai-memory backup` is SQLite-only), then **22 → 23 when #9996 landed check #23
+outbound-scope**: every configured peer has an explicit outbound namespace
+scope narrower than all namespaces: an unscoped peer or an explicit `**`
+scope fails the row). The four-leg capture
 below was taken 2026-08-13 on the release-built binary at the
 post-remediation tree (the merged cert wave: #2915-#2920, #2925-#2927,
 #2929); raw output in `docs/compliance/evidence/cert-54/` (see that
@@ -964,7 +969,7 @@ directory's `SANITIZATION.md` + `MANIFEST.sha256`):
 > **Evidence note (2026-08-29 recapture, `cert-55/`):** the four-leg
 > §2 captures are **measured** at 20 checks on the release-built binary
 > at `23f943ca` (Wave-2 B10 certified tip). [`ENTERPRISE_FEDERATION_CHECK_COUNT`](../../src/enterprise_federation_posture.rs)
-> was 20 at that tip (it is 22 on the current tree). Raw output in
+> was 20 at that tip (it is 23 on the current tree). Raw output in
 > `docs/compliance/evidence/cert-55/` (`SANITIZATION.md` +
 > `MANIFEST.sha256`). The `cert-54/` 18-check captures (2026-08-13)
 > remain the removal-proof evidence of record; they are **not** the
@@ -2083,24 +2088,28 @@ change (...; banner EXPIRED - → VOID -)` and `check-cert-expiry: banner
 STATUS=VOID — the doc makes no live claim; nothing to hold it to`. The §8
 statuses below are historical records of earlier binds, not a live claim.
 
-**Re-cert trigger - FIRED by #8443 (`src/handlers/federation_receive.rs`,
-2026-11-01; PR #8449, re-cut as the r5 PR over the chain range
-`3d256ea0b..80ee63f3f`).** One §7-watched path changed. The receive loop now
-sanitises a `content_principal` claim on every inbound row
-(`role_grounding::sanitize_inbound_principal`): a claim may demote content to
-a valid non-owner principal but never promote it, and a claim that names the
-row's own author (compared without regard to letter case) is replaced by the
-authenticated peer. A claim that names a local reader is not rewritten on
-receive: it is kept as a valid foreign principal and is read as `unknown` at
-read time, relative to that reader. No `AI_MEMORY_FED_*` identifier
-is added, removed or renamed, and no wire format, signature check,
-quarantine or accept/refuse rule changes. The posture is strictly MORE
-protective, never weaker.
+**Re-cert trigger — FIRED by #8743, #8788 and #8789 (`src/federation/mod.rs`,
+`src/federation/pull_cursor.rs`, `src/federation/receive.rs`, 2026-11-10; PR #8815).**
+Three §7-watched paths changed. The catch-up pull cursor (serve catch-up and the sync
+daemon's `sync_cycle_once`, SQLite and PostgreSQL) is no longer derived from a
+peer-controlled timestamp: it is capped at the receiver clock, a peer row stamped beyond
+the named skew bound is deferred with a named outcome, and the cursor passes a row only
+when that row is applied or recorded as refused (WARN log, the
+`ai_memory_federation_pull_rows_refused_total{reason}` counter and an outcome entry). A
+row that fails `validate_memory` is now recorded instead of dropped silently, and one
+permanently refused row no longer halts the rows after it. No `AI_MEMORY_FED_*`
+identifier is added, removed or renamed; no wire format, route, signature check or
+migration changes. The per-row accept/refuse checks are unchanged, with one addition: a
+row whose apply keeps failing transiently while other rows apply is refused as
+`hold_stalled` after a bounded number of windows, and recorded like any other refusal. The posture
+is strictly MORE protective: rows that were lost or silently dropped are now pulled or
+recorded.
 
-*Disposition.* **This change does NOT re-mint the certification and does not
-approve its own control.** Re-issue stays a Conductor task under
-[**#6063**](https://github.com/alphaonedev/ai-memory-mcp/issues/6063) (WP-B1);
-#8443 only records the voiding. The last bound determination is unchanged at
+*Disposition.* **This change does NOT re-mint the certification and does not approve
+its own control.** The re-issue stays with
+[**#6063**](https://github.com/alphaonedev/ai-memory-mcp/issues/6063) (WP-B1); this entry
+only records the firing against a banner that is already VOID. The last bound
+determination remains the 2026-10-02 re-issue at
 `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5`.
 
 ---
@@ -2226,3 +2235,21 @@ ruling, ratified under adversarial review.
 | F8 — boot-refusal opt-in / unattested; doctor attests its own process; `FED_REQUIRE_POLICY_CURRENT=0` escapes | **PARTIALLY CLOSED 2026-08-13** — #2911 items 1-2 (PR #2918): posture checks #17/#18 self-attest the boot gate and pin FED-RQ-03, and `posture-hardened-boot-refusal.out` demonstrates the armed refusal. Items 3-4 (pin-file parse; doctor attests its own process) remain OPEN in #2911. |
 | F9 — campaign docs on PG16/AGE1.6.0/pgvector0.8.4 vs certified PG18.4/AGE1.7.0/pgvector0.8.5 | §3 stack-evidence note. Campaign-doc refresh: [#2913](https://github.com/alphaonedev/ai-memory-mcp/issues/2913). |
 | F10 LOWs — landing SHA, signer wording, omitted lanes, encryption-gate conflation, §4→§6 numbering | This re-issue. `docs/at-a-glance.html` v0.9-era copy: #2913 item 1 (out of this document's file set). |
+
+## Amendment ledger (rule B, append-only)
+
+### Amendment 2026-11-14
+
+- path: src/federation/sync.rs
+
+### Amendment 2026-11-21
+
+- path: src/federation/mod.rs
+
+### Amendment 2026-12-02
+
+- path: src/handlers/federation_signing_check.rs
+
+### Amendment 2026-12-02
+
+- path: src/handlers/federation_receive.rs

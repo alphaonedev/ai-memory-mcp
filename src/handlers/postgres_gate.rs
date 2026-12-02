@@ -245,6 +245,10 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // Boids item 3 (#3266) — rewind dispatches to `MemoryStore::swarm_rewind`.
         ("POST", super::routes::MEMORY_SWARM_REWIND) => true,
         ("POST", super::routes::NOTIFY) => true,
+        // #8444 - Agent2Agent standard binding; the handlers dispatch to
+        // `MemoryStore` a2a_task_* and `notify_stamped` on Postgres.
+        ("POST", super::routes::A2A) => true,
+        ("GET", super::routes::AGENT_CARD) => true,
         ("POST", super::routes::GC) => true,
         ("POST", super::routes::IMPORT) => true,
         ("GET", super::routes::EXPORT) => true,
@@ -643,6 +647,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("GET", super::routes::SYNC_SINCE) => true,
         // Notify / inbox / subscriptions.
         ("POST", super::routes::NOTIFY) => true,
+        ("POST", super::routes::A2A) => true,
+        ("GET", super::routes::AGENT_CARD) => true,
         ("GET", super::routes::INBOX) => true,
         ("POST", super::routes::SUBSCRIPTIONS) => true,
         ("DELETE", super::routes::SUBSCRIPTIONS) => true,
@@ -860,12 +866,51 @@ pub async fn postgres_route_gate(
 /// error path.
 #[cfg(feature = "sal")]
 #[must_use]
+pub fn store_err_to_response_for(
+    e: crate::store::StoreError,
+    visibility: crate::handlers::parity::RowVisibility,
+) -> Response {
+    use crate::handlers::parity::{RefusedResource, RowVisibility, not_visible_refusal};
+    use crate::store::StoreError;
+    // #8994 — the adapter's owner gate decides on the RAW row, so it
+    // refuses a row the caller cannot even read with the same
+    // `PermissionDenied` it uses for a visible row of another owner. A
+    // handler that knows (from its visibility-scoped lookup) the row is not
+    // visible renders that refusal as the route's not-found shape, so a
+    // private id answers byte-identically to an id that names no row.
+    //
+    // PR 9390 M1 — EVERY refusal reason on a row the caller cannot read is
+    // rendered as not-found, not only the two owner reasons: the adapter's
+    // unstamped-row refusal (#1628 "memory has no agent_id stamp") named a
+    // hidden unstamped row with a 403 while an absent id answered 404.
+    if visibility == RowVisibility::NotVisible
+        && let StoreError::PermissionDenied { target, reason, .. } = &e
+    {
+        if reason == crate::errors::msg::CALLER_NOT_SOURCE_MEMORY_OWNER {
+            return not_visible_refusal(RefusedResource::SourceMemory(target));
+        }
+        return not_visible_refusal(RefusedResource::Memory(target));
+    }
+    store_err_to_response(e)
+}
+
+/// Map a [`crate::store::StoreError`] to its HTTP response (the
+/// visibility-blind form; see [`store_err_to_response_for`] for a route
+/// that knows whether the caller can read the addressed row).
+#[cfg(feature = "sal")]
+#[must_use]
 pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
     use crate::store::StoreError;
     // #4400 — the audit-trail latch: a retryable 503 that carries its own
     // code, byte-parity with the sqlite chokepoint's `record_stopped_response`
     // body (`{code, error}`), so a client tells it from an operator's stop.
     // The message names only the knob, so it is emitted unsanitised.
+    // #10033 — the sealed-row export refusal: 409 with its own code, the
+    // same body the sqlite admin export returns (one builder). The message
+    // names a table, a count and a row id, never content.
+    if let StoreError::SealedExportRefused(refused) = &e {
+        return crate::export_sealed::refusal_response(refused);
+    }
     if let StoreError::AuditTrailUnavailable { .. } = &e {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1037,6 +1082,10 @@ pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
         // arm; the status mirrors the early return so the two can never
         // disagree if that guard is ever refactored away.
         StoreError::QuotaExceeded { .. } => (StatusCode::TOO_MANY_REQUESTS, e.to_string()),
+        // #10033 — UNREACHABLE in practice (the early return above sends the
+        // full 409 body); named so the match stays exhaustive and the status
+        // cannot drift from the early return.
+        StoreError::SealedExportRefused(_) => (StatusCode::CONFLICT, e.to_string()),
         // v1.0.0 #2445 — EXPLICIT terminal arm, not `_`. A bare wildcard let
         // every FUTURE `StoreError` variant land silently in a generic 500;
         // naming the variant makes the next one a compile error instead.
@@ -2061,6 +2110,16 @@ mod transport_postgres_gate_tests {
             reason: "r".to_string(),
         });
         assert_eq!(r.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+
+        // #10033 — the sealed-row export refusal maps to 409 CONFLICT.
+        let r = store_err_to_response(StoreError::SealedExportRefused(
+            crate::export_sealed::SealedExportRefused {
+                table: crate::export_sealed::tables::MEMORIES,
+                count: 1,
+                first_id: "x".to_string(),
+            },
+        ));
+        assert_eq!(r.status(), axum::http::StatusCode::CONFLICT);
 
         // #3196 — a find_paths traversal-budget refusal maps to 400 BAD_REQUEST.
         let r = store_err_to_response(StoreError::TraversalBudgetExceeded {

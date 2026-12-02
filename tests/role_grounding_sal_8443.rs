@@ -15,9 +15,24 @@ use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 use serde_json::{Value, json};
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+#[cfg(feature = "sal-postgres")]
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
+
 const OWNER: &str = "ai:owner";
 const ATTACKER: &str = "ai:attacker";
 const KEY: &str = "content_principal";
+
+fn local_runs_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    std::fs::create_dir_all(&root).expect("create .local-runs");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(&root)
+        .expect("tempdir in .local-runs")
+}
 
 fn mem(agent: &str, ns: &str, title: &str, content: &str, extra: Value) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
@@ -69,7 +84,7 @@ fn principal(m: &Memory) -> Option<&str> {
 
 #[tokio::test]
 async fn sal_store_strips_a_caller_supplied_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let ctx = CallerContext::for_agent(ATTACKER);
     let admin = CallerContext::for_admin(OWNER);
@@ -89,7 +104,7 @@ async fn sal_store_strips_a_caller_supplied_principal_8443() {
 
 #[tokio::test]
 async fn sal_store_batch_strips_a_caller_supplied_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let ctx = CallerContext::for_agent(ATTACKER);
     let admin = CallerContext::for_admin(OWNER);
@@ -121,7 +136,7 @@ async fn sal_store_batch_strips_a_caller_supplied_principal_8443() {
 /// explicit marker (it is how a curator or import writes foreign content).
 #[tokio::test]
 async fn sal_bypass_store_keeps_an_explicit_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let admin = CallerContext::for_admin(OWNER);
     let m = mem(
@@ -140,7 +155,7 @@ async fn sal_bypass_store_keeps_an_explicit_principal_8443() {
 /// content principal; a self-notify stays owner content.
 #[tokio::test]
 async fn sal_notify_stamps_the_sender_as_content_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let sender = CallerContext::for_agent(ATTACKER);
     let admin = CallerContext::for_admin(OWNER);
@@ -184,7 +199,7 @@ async fn sal_notify_stamps_the_sender_as_content_principal_8443() {
 /// another agent is foreign relative to the consolidating owner.
 #[tokio::test]
 async fn sal_consolidate_folds_the_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let ctx = CallerContext::for_agent(OWNER);
     let admin = CallerContext::for_admin(OWNER);
@@ -262,7 +277,7 @@ async fn sal_consolidate_folds_the_principal_8443() {
 /// context. A plain caller context still strips it.
 #[tokio::test]
 async fn sal_server_stamped_context_keeps_the_principal_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let admin = CallerContext::for_admin(OWNER);
     let importer = CallerContext::for_agent(OWNER).with_server_stamped_principal();
@@ -320,7 +335,7 @@ async fn sal_server_stamped_context_keeps_the_principal_8443() {
 /// writer id, so a cluster of one foreign author keeps that author.
 #[tokio::test]
 async fn sal_consolidate_by_a_background_writer_keeps_the_foreign_author_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let admin = CallerContext::for_admin("ai:curator");
     let ns = "tenant/feed";
@@ -407,7 +422,7 @@ async fn consolidate_under_owner_standard(
 /// content, a foreign author stays foreign, and a mix is `mixed`.
 #[tokio::test]
 async fn sal_consolidate_of_owner_authored_sources_stays_owner_content_8443() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     assert_eq!(
         consolidate_under_owner_standard(&store, "tenant/own", &[OWNER, OWNER]).await,
@@ -437,7 +452,7 @@ async fn sal_consolidate_without_any_owner_folds_foreign_d_8443() {
         eprintln!("skipping: a bound local identity is set");
         return;
     }
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = local_runs_tempdir("rg_sal_8443_");
     let store = open_store(&dir);
     let admin = CallerContext::for_admin("ai:curator");
     let ns = "tenant/no-owner";
@@ -484,12 +499,29 @@ mod pg {
     use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
     use serde_json::json;
 
-    async fn connect() -> Option<PostgresStore> {
-        let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok() else {
-            eprintln!("skipping: AI_MEMORY_TEST_POSTGRES_URL unset");
-            return None;
+    async fn connect() -> Option<(super::pg_barrier::ScratchDb, PostgresStore)> {
+        super::key_dir_sandbox::pin();
+        let require = std::env::var("CI").is_ok()
+            || std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_ok()
+            || std::env::var("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_ok();
+        let url = match std::env::var("AI_MEMORY_TEST_POSTGRES_URL") {
+            Ok(u) if !u.trim().is_empty() => u,
+            _ => {
+                assert!(
+                    !require,
+                    "AI_MEMORY_TEST_POSTGRES_URL must be set under CI / PG_ISOLATE / POSTGRES_REQUIRE"
+                );
+                eprintln!("skipping: AI_MEMORY_TEST_POSTGRES_URL unset");
+                return None;
+            }
         };
-        Some(PostgresStore::connect(&url).await.expect("connect"))
+        let scratch = super::pg_barrier::ScratchDb::create(&url, "ai_memory_8443_sal")
+            .await
+            .expect("create scratch db");
+        let store = PostgresStore::connect(&scratch.url())
+            .await
+            .expect("connect");
+        Some((scratch, store))
     }
 
     fn ns() -> String {
@@ -498,7 +530,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_sal_store_and_batch_strip_a_caller_supplied_principal_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let ctx = CallerContext::for_agent(ATTACKER);
         let admin = CallerContext::for_admin(OWNER);
         let ns = ns();
@@ -535,7 +569,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_sal_notify_stamps_the_sender_and_self_notify_stays_owner_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let admin = CallerContext::for_admin(OWNER);
         let sender = CallerContext::for_agent(ATTACKER);
         let id = store
@@ -564,7 +600,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_sal_server_stamped_context_keeps_the_principal_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let admin = CallerContext::for_admin(OWNER);
         let importer = CallerContext::for_agent(OWNER).with_server_stamped_principal();
         let ns = ns();
@@ -597,7 +635,9 @@ mod pg {
     /// INFO-1: an update cannot forge a principal label onto an owner row.
     #[tokio::test]
     async fn pg_update_cannot_forge_a_principal_onto_an_owner_row_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let ctx = CallerContext::for_agent(OWNER);
         let ns = ns();
         let own = mem(OWNER, &ns, "pref", "I prefer tool Y", json!({}));
@@ -617,7 +657,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_entity_register_drops_a_caller_supplied_principal_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let ctx = CallerContext::for_agent(OWNER);
         let ns = ns();
         let reg = store
@@ -640,7 +682,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_consolidate_by_a_background_writer_keeps_the_foreign_author_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let admin = CallerContext::for_admin("ai:curator");
         let ns = ns();
         let a = store
@@ -720,7 +764,9 @@ mod pg {
 
     #[tokio::test]
     async fn pg_consolidate_of_owner_authored_sources_stays_owner_content_8443() {
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         assert_eq!(
             pg_consolidate_under_owner_standard(&store, &[OWNER, OWNER]).await,
             None
@@ -744,7 +790,9 @@ mod pg {
         if std::env::var_os("AI_MEMORY_AGENT_ID").is_some() {
             return;
         }
-        let Some(store) = connect().await else { return };
+        let Some((_scratch, store)) = connect().await else {
+            return;
+        };
         let admin = CallerContext::for_admin("ai:curator");
         let ns = ns();
         let mut ids = Vec::new();

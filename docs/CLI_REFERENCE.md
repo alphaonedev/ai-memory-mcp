@@ -44,17 +44,34 @@ supplements `--help` with examples and context.
 | `AI_MEMORY_LOG_DIR` | Override directory for operational logs. Default: `~/.local/state/ai-memory/logs/`. |
 | `AI_MEMORY_REQUIRE_API_KEY=1` | Hard-require `api_key` on **every** daemon bind, including loopback (#1458). Use when fronting the daemon with a reverse proxy / `--network=host` container / `socat` forward, where the loopback host string the daemon sees does not reflect off-host reachability. Default off (keyless loopback permitted with a warning; keyless non-loopback already refused). |
 | `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` | #1751, corrected by #1985 (v1.0.0) — store-path write-attestation posture is **surface-scoped**, not blanket. With the env unset: HTTP direct writes (`POST /api/v1/memories`(+`/bulk`)) are REJECTED unsigned (`403 ATTESTATION_FAILED`, fail-closed default) — but CLI `store` and MCP `memory_store` stay PERMISSIVE by default (operator-as-actor; an MCP host cannot sign the canonical envelope) and land `claimed`. Set `=1`/`=true` to force strict on every surface (the old v0.9.0 posture); `=0`/`=false` forces permissive everywhere. Source: `src/identity/attest.rs::{WriteSurface,require_agent_attestation_for}`. |
+| `AI_MEMORY_MCP_SIGNING_KEY_FILE` | #9926 (v1.0.0), unset by default. Path to the session agent's 32-byte raw Ed25519 secret key, read once at `ai-memory mcp` boot (stdio MCP only; HTTP and CLI ignore it). The file must be a regular file (not a symlink, opened with `O_NOFOLLOW`), owned by the effective user, mode `0600` or stricter, and exactly 32 bytes; `AI_MEMORY_AGENT_ID` must be set, the agent must have a bound public key (`ai-memory agents bind-key`), the key must match that bound key, and no MCP federation forward URL may be configured. Any other state refuses to start with an exact reason. When it is set, `memory_store` without a caller signature, `memory_reflect`, `memory_consolidate` and `memory_entity_register` by the session agent are signed server-side over the `SignableWrite` envelope, verified against the bound key, admitted once through the replay ledger and land `attest_level=agent_attested`, so they pass `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`. A signing or verification failure refuses the write; it never falls back to `claimed`. A caller-supplied `signature` (or `write_v2`) on `memory_store` takes precedence. Writes naming another agent are unchanged. Unset: behaviour is unchanged. The key bytes are never logged. |
 | `AI_MEMORY_EMBED_BACKEND` | #1598 — embedding backend selector: `ollama` (default), any #1067 vendor alias (`openrouter`, `openai`, `gemini`, …), or `openai-compatible` (self-hosted TEI/vLLM/llama.cpp server). Precedence: env > `[embeddings]` section > legacy flat > compiled default. |
 | `AI_MEMORY_EMBED_BASE_URL` | #1598 — embedding endpoint base URL. Required for `openai-compatible`; vendor default applies for named aliases. |
 | `AI_MEMORY_EMBED_MODEL` | #1598 — embedding model id (e.g. `google/gemini-embedding-001`). Dim resolves from `KNOWN_EMBEDDING_DIMS`; set `[embeddings].dim` (env `AI_MEMORY_EMBED_DIM`) for models outside the table or to pin a Matryoshka model to the `dim = 768` fleet width (#2626). |
 | `AI_MEMORY_EMBED_API_KEY` | #1598 — **secret.** Bearer key for API embedding backends; highest-precedence layer over the per-vendor alias env, `[embeddings].api_key_env`, and `[embeddings].api_key_file` (0400 enforced). |
 | `AI_MEMORY_STORE_URL` | #1927 — **secret.** Non-argv channel for the `serve --store-url` connection URL (e.g. `postgres://user:pass@host/db`), read from the owner-only environment instead of argv so a userinfo password is not exposed via `/proc/<pid>/cmdline` or `ps auxww`. |
-| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg. |
+| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg; on `schema-init`, `quarantine` and `recover-previous-session` any two set channels that differ are refused instead (#4600; table below). |
 | `RUST_LOG` | Tracing filter, e.g. `RUST_LOG=ai_memory=debug`. (Standard Rust ecosystem env, not product-specific.) |
 
 Most scalar settings use **CLI flag > `AI_MEMORY_*` env var > config
-file > compiled default**; check the setting's resolver contract. Store
-URL uses `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`.
+file > compiled default**; check the setting's resolver contract. The store
+URL has three behaviours under `AI_MEMORY_STORE_URL_FILE`,
+`AI_MEMORY_STORE_URL` and `--store-url` (#4600, 3-agent vote 71472661):
+
+| Verbs | Behaviour |
+|---|---|
+| `migrate` | Reads neither env channel. Each side takes `--from` / `--to` or `--from-url-file` / `--to-url-file` (a `0600` file); both or neither fails at parse time. |
+| One-shot writers: `schema-init`, `quarantine`, `recover-previous-session` | Every set channel must name the same store, byte for byte (only the file's trailing newline is trimmed; no URL normalisation). Any two set channels that differ, the flag included or not, are refused before any connection with `` refusing to open a store: <CHANNEL> and <CHANNEL> name different stores (#4600); unset the channel you do not mean, for example `env -u AI_MEMORY_STORE_URL ...`, and run again ``. A set file that is unreadable, lax or empty is refused and never falls through; an empty env value is unset. |
+| `serve`, the other daemon verbs and the read verbs | `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`: the first set channel wins (one order for all callers is tracked in #9202). |
+
+Runbook: on a host whose service unit exports `AI_MEMORY_STORE_URL_FILE`
+or `AI_MEMORY_STORE_URL`, run `quarantine` / `recover-previous-session`
+with that same channel and no other (no `--store-url`, no second variable);
+if the shell exports a channel you do not mean, drop it for the one command
+with `env -u AI_MEMORY_STORE_URL ...` (or `env -u AI_MEMORY_STORE_URL_FILE ...`).
+There is no override flag.
+
+
 Application content encryption is enabled by a true config/seed OR a
 truthy `AI_MEMORY_ENCRYPT_AT_REST` value; a falsy env value does not
 override an enabled config. Removed downgrade controls and explicit
@@ -96,8 +113,11 @@ never downgrades.
 ai-memory store --title "Q2 roadmap" \
   --content "Aligned on microservices cut-over by July" \
   --tier long --namespace planning --tags strategic,quarterly
+```
 
-# Attested write: sign with the agent's bound Ed25519 keypair (#626 Layer-3).
+Attested write: sign with the agent's bound Ed25519 keypair (#626 Layer-3).
+
+```bash
 ai-memory store --title "Prod incident postmortem" \
   --content "Root cause: connection-pool exhaustion under retry storm" \
   --tier long --namespace incidents --agent-id ai:claude-opus-4.7 --sign
@@ -175,12 +195,15 @@ ai-memory search "kubernetes rollout" --tier long --limit 10
 
 Standard CRUD.
 
+- `ai-memory delete abc123`: archive-first: restorable
+- `ai-memory delete abc123 --hard`: irreversible
+
 ```bash
 ai-memory list --namespace planning --tier long --limit 50
 ai-memory get abc123
 ai-memory update abc123 --title "Renamed" --priority 8
-ai-memory delete abc123          # archive-first: restorable
-ai-memory delete abc123 --hard   # irreversible
+ai-memory delete abc123
+ai-memory delete abc123 --hard
 ```
 
 `get` accepts a UUID or unique prefix. `update` omits any flag you
@@ -245,9 +268,12 @@ remain hard-destroy; federated erasure still propagates from every surface
 
 ### `promote`, `forget`, `link`
 
+- `ai-memory promote abc123`: bump to long tier
+- `ai-memory promote abc123 --to-namespace org`: Task 1.7 clone-to-ancestor
+
 ```bash
-ai-memory promote abc123                    # bump to long tier
-ai-memory promote abc123 --to-namespace org # Task 1.7 clone-to-ancestor
+ai-memory promote abc123
+ai-memory promote abc123 --to-namespace org
 ai-memory forget --namespace scratch --tier short
 ai-memory link src-id dst-id --relation supersedes
 ```
@@ -349,18 +375,25 @@ ai-memory resolve winner-id loser-id
 
 ### `gc`, `stats`, `namespaces`
 
+- `ai-memory gc`: immediate garbage collection
+- `ai-memory stats`: counts by tier/namespace, DB size
+- `ai-memory namespaces`: list every namespace + count
+
 ```bash
-ai-memory gc                      # immediate garbage collection
-ai-memory stats                   # counts by tier/namespace, DB size
-ai-memory namespaces              # list every namespace + count
+ai-memory gc
+ai-memory stats
+ai-memory namespaces
 ```
 
 ### `export`, `import`
 
+- `ai-memory import < backup.json`: restamps agent_id
+- `ai-memory import --trust-source < trusted.json`: preserves agent_id
+
 ```bash
 ai-memory export > backup.json
-ai-memory import < backup.json                # restamps agent_id
-ai-memory import --trust-source < trusted.json # preserves agent_id
+ai-memory import < backup.json
+ai-memory import --trust-source < trusted.json
 ```
 
 `--trust-source` is only safe when the source is your own backup or a
@@ -403,16 +436,21 @@ See `docs/API_REFERENCE.md` and the MCP section of `USER_GUIDE.md`.
 
 ### `serve`
 
-Axum-based HTTP daemon on port 9077. There is **no `--tier` flag**
+Axum-based HTTPS daemon on port 9077 (TLS on every bind, loopback
+included; it never serves plaintext HTTP). There is **no `--tier` flag**
 (tier comes from `config.toml`, #703) and **no `--api-key` flag** (the
-API key comes from the `api_key` field in `config.toml`).
+API key comes from the `api_key` field in `config.toml`). Without
+`api_key` the daemon authenticates no HTTP request: a keyless loopback
+bind serves and logs a WARN, a keyless non-loopback bind is refused at
+boot (exit 75), and `AI_MEMORY_REQUIRE_API_KEY=1` refuses a keyless bind
+on every address. The default-on API key is #2046.
 
 | Flag | Type | Default | Notes |
 |------|------|---------|-------|
-| `--host` | string | `127.0.0.1` | |
+| `--host` | string | `127.0.0.1` | Loopback by default. Without `api_key` a non-loopback address is refused at boot (exit 75) and a loopback address serves with a WARN. |
 | `--port` | u16 | `9077` | |
-| `--tls-cert`/`--tls-key` | path | — | Operator-supplied in-process HTTPS material (rustls, no OpenSSL): full chain PEM + PKCS#8 key, SANs covering every bind host. TLS itself is REQUIRED since v1.0.0 (#3705, "only encrypted data in transit"). On a SINGLETON the flags are optional — first boot generates a local CA + server certificate under `<key_dir>/tls/` and renews it (#3709 item 1). On a FLEET-shaped deployment (production / federated / hive, per #3700) they are REQUIRED: enterprise PKI is the first-class path and a fleet without operator material is refused (3x7 audit ruling — an unmanaged CA in an enterprise estate is an audit finding). A plaintext listener is refused everywhere, loopback included. |
-| `--mtls-allowlist` | path | — | SHA-256 cert-fingerprint allowlist (requires `--tls-cert`). |
+| `--tls-cert`/`--tls-key` | path | — | Operator-supplied in-process HTTPS material (rustls, no OpenSSL): full chain PEM + a PKCS#8, PKCS#1 RSA or SEC1 EC key, SANs covering every bind host. TLS itself is REQUIRED since v1.0.0 (#3705, "only encrypted data in transit"). On a SINGLETON the flags are optional — first boot generates a local CA + server certificate under `<key_dir>/tls/` and renews it (#3709 item 1). On a declared non-singleton shape (`[deployment] shape` = team / production / federated / hive, per #3700) operator material is REQUIRED, supplied through these flags or installed with `ai-memory tls import`: enterprise PKI is the first-class path and a fleet without operator material is refused (3x7 audit ruling — an unmanaged CA in an enterprise estate is an audit finding). A plaintext listener is refused everywhere, loopback included. |
+| `--mtls-allowlist` | path | — | SHA-256 cert-fingerprint allowlist (requires `--tls-cert`). When set, the TLS handshake fails for a client without an allowlisted certificate; the gate is the handshake, not TCP accept. Without it no client certificate is requested and `serve` logs a WARN; the sync endpoints still refuse a peer that is not enrolled (#1789). |
 | `--shutdown-grace-secs` | u64 | `30` | SIGINT grace period. |
 | `--quorum-writes` | usize | `0` | v0.7 federation: W, the acknowledgements required **including the local commit** (a write returns OK after the local commit plus `W-1` distinct peer acks within `--quorum-timeout-ms`; W=1 requires no remote acknowledgement). `0` = federation off. |
 | `--quorum-peers` | comma-list | — | Peer base URLs; each must expose `POST /api/v1/sync/push`. |
@@ -426,8 +464,11 @@ API key comes from the `api_key` field in `config.toml`).
 ```bash
 # singleton, zero-config: first boot generates <key_dir>/tls/{local-ca.pem,local-ca.key,server.pem,server.key}
 ai-memory serve
-# declared non-singleton shape ([deployment] shape = team / production / federated / hive):
-# enterprise PKI is REQUIRED —
+```
+
+For a declared non-singleton shape (`[deployment] shape = team / production / federated / hive`), enterprise PKI is REQUIRED, and a non-loopback bind also needs top-level `api_key` in `config.toml` (without it `serve` exits 75):
+
+```bash
 ai-memory serve --host 0.0.0.0 --port 9077 \
   --tls-cert /etc/ai-memory/cert.pem \
   --tls-key /etc/ai-memory/key.pem
@@ -450,17 +491,18 @@ declared shape is not `singleton` gets no local CA at all**: `serve` refuses
 without operator material. The declaration decides — a node whose signals
 or agent registry look like a fleet is WARNED by the #3700 detector, never
 re-postured (promotion is an operator act) — see
-`docs/SECURITY.md` "Bring your own certificate". The `ai-memory tls
-init|import|renew` and `ai-memory db check-tls` verbs are v1.0.1 (#3709 items 2-4); until they ship the refusals name only what exists — `--tls-cert/--tls-key`, `sslmode=verify-full&sslrootcert=<ca.crt>`, the files under `<key_dir>/tls/` — and are
-#3709 items 2–4 (a separate branch); until they land, first-boot generation
-and `--tls-cert`/`--tls-key` are the two paths.
+`docs/SECURITY.md` "Bring your own certificate". v1.0.0 ships
+`ai-memory tls init`, `tls import`, and `tls status` (#3709 item 2; see
+the `tls` section below); `tls renew` and `ai-memory db
+check-tls` are not shipped in v1.0.0, and the refusals never name them
+(#4006).
 
 ### `sync`, `sync-daemon`
 
 ```bash
 ai-memory sync /path/to/remote.db --direction merge --dry-run
 ai-memory sync-daemon \
-  --peers http://peer-a:9077,http://peer-b:9077 \
+  --peers https://peer-a:9077,https://peer-b:9077 \
   --interval 30 --batch-size 500
 ```
 
@@ -493,12 +535,15 @@ ai-memory mine ./claude-export --format claude --min-messages 3
 
 ### `archive`
 
+- `ai-memory archive purge --dry-run`: preview, destroys nothing
+- `ai-memory archive purge --confirm-global`: every namespace
+
 ```bash
 ai-memory archive list --limit 100
 ai-memory archive restore abc123
 ai-memory archive purge --namespace scratch --older-than-days 30
-ai-memory archive purge --dry-run                 # preview, destroys nothing
-ai-memory archive purge --confirm-global          # every namespace
+ai-memory archive purge --dry-run
+ai-memory archive purge --confirm-global
 ai-memory archive stats
 ```
 
@@ -559,6 +604,16 @@ sole contents are the token, and it is preferred over the
 `/proc/<pid>/cmdline` and `ps auxww`. Only `sha256(token)` is persisted
 (#3781).
 
+The same variable has a second use (#9367): an `ai-memory mcp` process with
+`mcp_federation_forward_url` configured sends the key in that file as
+`X-API-Key` on every forwarded write, to the configured daemon only, with
+`AI_MEMORY_AGENT_ID` as `X-Agent-Id`. Unset, no key is sent; with or without
+the variable, a forward follows no redirect (a 3xx from the daemon origin is an
+error). Set but unusable (missing, unreadable, not a regular file, over 4096
+bytes, not owned by the current user or root, not `0600`, empty, malformed) or
+set without `AI_MEMORY_AGENT_ID`, the forward fails locally and no request is
+sent. `bind-api-key` applies the same file checks to its token file.
+
 | Flag | Applies to | Notes |
 |---|---|---|
 | `--pubkey <KEY>` | `agents bind-key` | Base64 Ed25519 public key (URL-safe-no-pad or standard padding). Accepts a value whose first character is `-` / `_` verbatim ([#3019](https://github.com/alphaonedev/ai-memory-mcp/issues/3019) — `allow_hyphen_values`); before that fix ~1 key in 40 was parsed as a flag and the enrollment died with a usage error. Both `--pubkey <KEY>` and `--pubkey=<KEY>` work. |
@@ -597,8 +652,10 @@ deployment it created an empty SQLite file, snapshotted that, wrote a
 the DR restore. Both verbs now resolve the configured store first and
 refuse what they cannot capture:
 
-- a `postgres://` store (naming `pg_dump` / `pg_basebackup`; the DSN
-  password is redacted from the message),
+- a `postgres://` store in a build without the `sal-postgres` feature
+  (naming `pg_dump` / `pg_basebackup`; the DSN password is redacted from
+  the message). A `sal-postgres` build takes a PostgreSQL-native backup
+  instead (see "PostgreSQL-native backup and restore" below),
 - an unrecognised store-URL scheme (no silent fallback to `--db`),
 - a `--store-url` that disagrees with `AI_MEMORY_STORE_URL`,
 - for `backup`, a `--db` path where no database exists — it will not
@@ -839,8 +896,64 @@ elsewhere, its location adds no integrity: someone who can write the
 directory can delete a backup but cannot make an altered one restore.
 Keep copies off-host. See SECURITY.md, "Backup and restore trust model".
 
-`restore` is SQLite-only. A Postgres-backed deployment is restored
-with Postgres' own tooling — see
+### PostgreSQL-native backup and restore (v1.0.0 #10021)
+
+In a build with the `sal-postgres` feature, `backup` and `restore` act
+on a Postgres store when `--store-url` (or `AI_MEMORY_STORE_URL_FILE` /
+`AI_MEMORY_STORE_URL`) names one. There is no separate verb.
+
+- `backup --store-url postgres://… --to <dir>` writes
+  `ai-memory-<ts>.pgdata` and `ai-memory-<ts>.pgmanifest.json`, both
+  mode 0600. The dump reads every table of every non-system schema
+  (Apache AGE graphs included) and every sequence in one
+  `READ ONLY REPEATABLE READ` transaction, in a stable catalog order,
+  keeping typed values, `bytea` and JSON exact. The manifest records the
+  backend, the layout version, the schema version, and a row count and
+  SHA-256 digest per table, and it is always signed with the operator
+  key. With no usable operator signing key the command refuses and
+  writes nothing (`a PostgreSQL backup is always signed`).
+- The artifact holds every table verbatim, **including API-key hashes,
+  the key history and session transcripts**. It holds no private signing
+  key and no plaintext API key. The command prints this notice on every
+  backup. Keep the files as private as the database itself.
+- `restore --store-url postgres://… --from <dir> --snapshot ai-memory-<ts>`
+  (or `--from <file>.pgdata`) verifies the signature against the
+  operator public key resolved on this host (never a key inside the
+  artifact), then every per-table digest, the data-file digest and its
+  length, all before the first write. It then loads the rows in one
+  transaction that holds exclusive locks, checks inside that transaction
+  that the target is empty (freshly migrated, seeded rows only), resets
+  every sequence, and checks every row count. Any failure rolls the whole
+  load back and leaves the target empty and retryable. Unexpired leases
+  are restored as expired, so no restored lease is live.
+- Refusals, each with nothing written: an unsigned manifest; a signature
+  that does not verify; a digest, length or row-count mismatch; an
+  unknown layout version; a backup of another backend (cross-backend
+  restore is not supported); a schema version other than the target's;
+  a table or column set other than the target's; a target that is not
+  empty (`restore target is not empty`), the Apache AGE graph's label
+  tables included; a sequence set other than the target's, in either
+  direction; a data file that changed after verification (each segment's
+  digest is checked again as it is loaded); a dumped table that carries
+  an `ENABLE ALWAYS` or `ENABLE REPLICA` trigger or a rewrite rule
+  (`which replica mode does not turn off`); no operator public key; and
+  `--skip-verify`, `--allow-unsigned-manifest` or `--latest`, which are
+  not accepted on this path.
+- **Privilege.** The load turns user triggers off with
+  `SET LOCAL session_replication_role = replica`, which needs a superuser
+  or a role granted `SET` on that parameter. A role without it (a usual
+  managed-PostgreSQL application role) is refused with
+  `native restore needs a role that may SET session_replication_role`,
+  and nothing is written. Run the restore as the superuser account
+  (`rds_superuser`, `cloudsqlsuperuser`, the CloudNativePG superuser), or
+  `GRANT SET ON PARAMETER session_replication_role TO <role>` first; see
+  [`managed-postgres.md`](managed-postgres.html).
+- The AGE graph is rebuilt from `memory_links` in pages of 1000 rows, so
+  restore memory stays bounded whatever the link count, and the edges
+  carry the same validity stamps the live writers use.
+
+A build without `sal-postgres` refuses a Postgres store as described
+above; such a deployment is restored with Postgres' own tooling — see
 [`production-deployment.md` §"PostgreSQL recovery"](production-deployment.html#postgresql-recovery).
 
 ## Autonomy (v0.6.1)
@@ -872,24 +985,35 @@ printed only for a reversal that is present on the durable row.
 ```bash
 # Once with JSON report
 ai-memory curator --once --max-ops 50 --json
+```
 
-# Daemon mode (also runs the GC tick — the curator daemon is the reaper on a
-# curator-only host, honouring [storage].archive_on_gc)
+Daemon mode (also runs the GC tick — the curator daemon is the reaper on a curator-only host, honouring [storage].archive_on_gc):
+
+```bash
 ai-memory curator --daemon --interval-secs 1800
+```
 
-# Reverse the last 5 autonomous actions
+Reverse the last 5 autonomous actions:
+
+```bash
 ai-memory curator --rollback-last 5
+```
 
-# How big is the pre-#3345 self-report backlog? (writes nothing)
+How big is the pre-#3345 self-report backlog? (writes nothing):
+
+```bash
 ai-memory curator --prune-reports --json
+```
 
-# Collapse it: fold each UTC day into _curator/reports/daily, then stamp the
-# 24h retention the per-sweep rows should have carried. Deletes NOTHING —
-# reaping is the ordinary GC's, which archives when archive_on_gc is on.
-# Idempotent and resumable; safe to re-run.
+Collapse it: fold each UTC day into _curator/reports/daily, then stamp the 24h retention the per-sweep rows should have carried. Deletes NOTHING — reaping is the ordinary GC's, which archives when archive_on_gc is on. Idempotent and resumable; safe to re-run.
+
+```bash
 ai-memory curator --prune-reports --apply
+```
 
-# Postgres-backed store: the same collapse through the SAL trait.
+Postgres-backed store: the same collapse through the SAL trait.
+
+```bash
 ai-memory curator --prune-reports --apply --store-url postgres://…
 ```
 
@@ -911,7 +1035,7 @@ These seven subcommands land in v0.6.3.1.
 Universal session-boot CLI primitive. Read-only, fast (no embedder, no
 daemon). A missing `--db` is refused — the file is never created or
 migrated (#3411). A `--db` whose schema stamp is behind this binary is
-refused (not migrated); repair with `ai-memory migrate --in-place` or
+refused (not migrated); repair with `ai-memory --db <path> stats` or
 start the daemon. Always emits a 5-field diagnostic manifest (version, db_path +
 schema_version + memory count, tier with embedder/reranker/llm, latency,
 namespace + loaded count) so the agent and the human always see what
@@ -932,10 +1056,12 @@ loaded and why. Global `--json` is honoured as `--format json` when
 (silent exit 0). `boot` exits **0 in every state** — never wedges an
 agent's first turn.
 
+- `AI_MEMORY_BOOT_ENABLED=0 ai-memory boot`: privacy opt-out: silent exit 0
+
 ```bash
 ai-memory boot --limit 3
 ai-memory boot --namespace planning --format json --quiet
-AI_MEMORY_BOOT_ENABLED=0 ai-memory boot   # privacy opt-out: silent exit 0
+AI_MEMORY_BOOT_ENABLED=0 ai-memory boot
 ```
 
 See the `[boot]` config block in `docs/ADMIN_GUIDE.md` for `enabled` /
@@ -965,9 +1091,12 @@ Behaviours:
 - `.bak.<rfc3339>` backup file written next to the destination.
 - World-writable destination paths are refused.
 
+- `ai-memory install claude-code`: preview the diff
+- `ai-memory install claude-code --apply`: actually write
+
 ```bash
-ai-memory install claude-code               # preview the diff
-ai-memory install claude-code --apply       # actually write
+ai-memory install claude-code
+ai-memory install claude-code --apply
 ai-memory install claude-code --uninstall --apply
 ```
 
@@ -1093,8 +1222,10 @@ Path precedence: `--audit-dir` flag > `AI_MEMORY_AUDIT_DIR` env >
 `config.toml` > platform default. Append-only at the OS level where
 supported (`chattr +a` on Linux, `fs_chflags` UF_APPEND on macOS/BSD).
 
+- `ai-memory audit verify`: exits 0 on integrity, 2 on tamper
+
 ```bash
-ai-memory audit verify          # exits 0 on integrity, 2 on tamper
+ai-memory audit verify
 ai-memory audit tail --lines 50
 ai-memory audit path
 ```
@@ -1155,10 +1286,13 @@ see the `*[advisory]*` rows in `PERFORMANCE.md`.
 **10-section** health dashboard (v0.7.x post-#1146/#1598): Storage /
 Index / Recall / Governance / Sync / Webhook / Capabilities /
 Reflection Health / **LLM Reachability (#1146)** / **Embeddings
-Reachability (#1598)**. Each section is severity-tagged. Read-only —
-never mutates the database. A missing `--db` is reported as Critical
-Storage and is never created (#3434). A `--db` whose schema stamp is
-behind this binary is Critical Storage naming `ai-memory migrate --in-place`
+Reachability (#1598)**. Each section is severity-tagged. It never changes
+a memory, the schema or the file set. Its one write: an LLM or embeddings
+probe that the `AI_MEMORY_INFERENCE_EGRESS` posture refuses appends one
+signed `egress.inference_refused` row to the existing database, the same
+audit row boot and `reembed` append (#4121, #4122). A missing `--db` is
+reported as Critical Storage and is never created (#3434). A `--db` whose schema stamp is
+behind this binary is Critical Storage naming `ai-memory --db <path> stats`
 (or start the daemon); the file is not migrated. Identity reports the resolved
 caller id and whether a signing key for THAT id is enrolled.
 
@@ -1231,8 +1365,11 @@ window; Info otherwise. Doctor never refuses. The doctor sections that open thei
 ai-memory doctor
 ai-memory doctor --json | jq '.sections[] | select(.severity != "ok")'
 ai-memory doctor --remote https://memory.prod.example.com
+```
 
-# Certified enterprise posture: TLS + mandatory client-cert mTLS + api-key.
+Certified enterprise posture: TLS + mandatory client-cert mTLS + api-key.
+
+```bash
 ai-memory doctor --remote https://memory.prod.example.com \
   --ca-cert /etc/ai-memory/tls/ca.pem \
   --client-cert /etc/ai-memory/tls/client.crt \
@@ -1310,11 +1447,15 @@ Exit codes: `0` success or already-v2; `1` dry-run (informational);
 `2` file not found at `~/.config/ai-memory/config.toml`; `3` parse
 error (invalid TOML); `4` write error.
 
+- `ai-memory config migrate`: write `<file>.bak.<ts>` + rewrite
+- `ai-memory config migrate --dry-run`: preview diff, no writes
+- `--also-clean-claude-json`: also strip MCP env block
+
 ```bash
-ai-memory config migrate              # write <file>.bak.<ts> + rewrite
-ai-memory config migrate --dry-run    # preview diff, no writes
+ai-memory config migrate
+ai-memory config migrate --dry-run
 ai-memory config migrate \
-    --also-clean-claude-json          # also strip MCP env block
+    --also-clean-claude-json
 ```
 
 The migrator never lowers security posture or removes secrets.
@@ -1336,7 +1477,9 @@ malformed secret refuses `exec` instead of booting a keyless daemon.
 |------|------|---------|-------|
 | `--file PATH` | path | resolved `~/.config/ai-memory/config.toml` | File to validate. |
 
-Exit codes: `0` valid TOML; `2` file not found; `3` not valid TOML
+Exit codes: `0` valid TOML, or no `--file` and no file at the default
+path (stderr `OK: no config file at <path>; the daemon starts on compiled
+defaults (nothing to check)`, #9620); `2` the `--file` path not found; `3` not valid TOML
 (error line names the path only — never the toml crate's `Display`,
 which can echo the offending source); `4` unreadable.
 
@@ -1383,19 +1526,27 @@ One-shot bidirectional migration between SAL backends.
 
 | Flag | Type | Default | Notes |
 |------|------|---------|-------|
-| `--from <URL>` | string | required | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). |
-| `--to <URL>` | string | required | Same shapes. |
+| `--from <URL>` | string | one of `--from` / `--from-url-file` | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). A password here is readable through `ps`: a credential-bearing value logs a warning naming `--from-url-file`. |
+| `--from-url-file <PATH>` | path | one of the pair | Read the source URL from a one-line file, mode `0600` (group/world-readable refused; opt out with `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1`). Conflicts with `--from`. |
+| `--to <URL>` | string | one of `--to` / `--to-url-file` | Same shapes as `--from`. |
+| `--to-url-file <PATH>` | path | one of the pair | Same as `--from-url-file`, for the destination. Conflicts with `--to`. |
 | `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |
 
+Each side takes exactly one of the plain flag or its `*-url-file` twin; both, or neither, exits 2 at parse time. `migrate` never reads `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` (an exported variable cannot redirect a bulk write; [#4600](https://github.com/alphaonedev/ai-memory-mcp/issues/4600)). Keep the password off argv:
+
 ```bash
+# /etc/ai-memory/store-url: one line, mode 0600:
+#   postgres://ai_memory:PASSWORD@pg:5432/ai_memory
 ai-memory migrate \
   --from sqlite:///var/lib/ai-memory/ai-memory.db \
-  --to postgres://ai_memory:pass@pg:5432/ai_memory \
+  --to-url-file /etc/ai-memory/store-url \
   --dry-run
 ```
+
+CI and Kubernetes examples (secret written to a `0600` file, or mounted as a Secret volume with `defaultMode: 0400`) are in [`docs/migration-v0.7.0-postgres.md`](migration-v0.7.0-postgres.html) Step 2.
 
 ## v0.7.0 net-new CLI subcommands
 
@@ -1439,17 +1590,24 @@ Walks the reflection-chain and writes Markdown to
 `~/.ai-memory/reflections/<ns>/<id>.md` by default. Pair with
 `auto_export_reflections_to_filesystem = true` for hands-off operation.
 
-On Unix, CLI and automatic reflection exports create plaintext files with mode
-0600 through a synced, same-directory staging file and atomic replacement of an
-existing regular file, refusing symlink and non-regular destinations; the parent
-directory is then synced, and a sync error is reported without removing the
-published file. The sweep runs once per destination directory per CLI run and
-once per auto-export call. The sweep removes regular `.private-export-*.stage` files whose
+Unix exports create current-user-owned mode 0700 roots and namespace directories
+and atomically publish mode 0600 files. Existing managed directories must already
+have permission bits 0700 (owner only; a setgid bit inherited from the parent
+directory is accepted, as are sticky and setuid bits, which are ignored): choose
+a new private `--out-dir` or explicitly repair the owned
+export directories before retrying. Existing ancestors are never chmodded.
+Symlink directories and symlink/non-regular destinations are refused; platforms
+without Unix permissions refuse filesystem exports. See
+[file-backed export](RECURSIVE_LEARNING.md#file-backed-export) for migration and
+interrupted-export cleanup details.
+
+Files are synced and closed before same-directory atomic replacement; the opened
+parent directory is then synced. A directory-sync error is reported without
+removing the published file. The sweep runs once per destination directory per CLI run and
+once per automatic reflection or persona export call. The sweep removes regular `.private-export-*.stage` files whose
 modification time is older than one hour; files with a newer or future modification
 time are kept. Cleanup errors emit a warning and do not stop export.
-Non-Unix platforms refuse filesystem reflection export because the private-file
-and directory-sync guarantees are unsupported: the CLI returns an error, while
-auto-export logs a warning and writes nothing.
+The CLI returns an error on unsupported platforms; auto-export logs a warning and writes nothing.
 
 ### `persona` — QW-2 persona-as-artifact
 
@@ -1470,9 +1628,12 @@ HTTP `POST /api/v1/expand_query` route, and this CLI subcommand — the
 expanded-terms set is byte-equal across all three because they share
 one code path (`crate::mcp::handle_expand_query`).
 
+- `ai-memory expand "neural nets"`: human-readable summary
+- `ai-memory expand --json "neural nets"`: {query, expanded_terms, elapsed_ms, key_source}
+
 ```bash
-ai-memory expand "neural nets"          # human-readable summary
-ai-memory expand --json "neural nets"   # {query, expanded_terms, elapsed_ms, key_source}
+ai-memory expand "neural nets"
+ai-memory expand --json "neural nets"
 ```
 
 | Flag | Notes |
@@ -1506,11 +1667,16 @@ tool for switching embedding models: vectors from different models
 `[embeddings].model` / `AI_MEMORY_EMBED_MODEL` the existing corpus
 must be re-embedded into the new vector space.
 
+- `ai-memory reembed --dry-run`: plan only, no writes
+- `ai-memory reembed`: re-embed every row
+- `ai-memory reembed --namespace prod --json`: scope to one namespace
+- `ai-memory reembed --batch 50`: smaller batches
+
 ```bash
-ai-memory reembed --dry-run                 # plan only, no writes
-ai-memory reembed                            # re-embed every row
-ai-memory reembed --namespace prod --json    # scope to one namespace
-ai-memory reembed --batch 50                 # smaller batches
+ai-memory reembed --dry-run
+ai-memory reembed
+ai-memory reembed --namespace prod --json
+ai-memory reembed --batch 50
 ```
 
 | Flag | Notes |
@@ -1581,13 +1747,20 @@ lock themselves out of their own data. `reown` claims the rows first;
 `ai-memory doctor` (section `Unstamped owners (#3124)`) counts the rows
 that carry no owner.
 
+- `ai-memory reown --namespace prod --to alice --only-unowned --dry-run`: count first
+- `ai-memory reown --namespace prod --to alice --only-unowned`: adopt unowned rows only
+- `ai-memory reown --all-namespaces --to alice --only-unowned --dry-run`: every namespace
+- `ai-memory reown --namespace prod --to alice`: same as --only-unowned (the default, #3694)
+- `ai-memory reown --namespace prod --to alice --take-owned --dry-run`: plan taking rows from their owners
+- `ai-memory reown --namespace prod --to alice --take-owned --yes`: take them (confirmed)
+
 ```bash
-ai-memory reown --namespace prod --to alice --only-unowned --dry-run   # count first
-ai-memory reown --namespace prod --to alice --only-unowned             # adopt unowned rows only
-ai-memory reown --all-namespaces --to alice --only-unowned --dry-run   # every namespace
-ai-memory reown --namespace prod --to alice                            # same as --only-unowned (the default, #3694)
-ai-memory reown --namespace prod --to alice --take-owned --dry-run     # plan taking rows from their owners
-ai-memory reown --namespace prod --to alice --take-owned --yes         # take them (confirmed)
+ai-memory reown --namespace prod --to alice --only-unowned --dry-run
+ai-memory reown --namespace prod --to alice --only-unowned
+ai-memory reown --all-namespaces --to alice --only-unowned --dry-run
+ai-memory reown --namespace prod --to alice
+ai-memory reown --namespace prod --to alice --take-owned --dry-run
+ai-memory reown --namespace prod --to alice --take-owned --yes
 ```
 
 | Flag | Notes |
@@ -1665,13 +1838,20 @@ prints the command that resolves it (#3709 item 5). Not in v1.0.0:
 ### `verify-signed-events-chain` — V-4 closeout verifier
 
 Walks the `signed_events` cross-row hash chain end-to-end. Supports
-`--since N` (skip the first N rows) and `--format text|json`. See
+`--since N` (skip the first N rows) and `--format text|json`.
+`--mint-legacy-cutoff` (#10074) is the one explicit operator order that
+mints the single legacy cutoff row (once per database; with
+`--store-url <URL>` on a PostgreSQL store). It refuses when a cutoff row
+or its anchor already exists. See
 [`docs/signed-events-v4.md`](signed-events-v4.html).
 
 ### `schema-init` — postgres + AGE bootstrap (`--features sal`)
 
 Idempotent schema bootstrap for a fresh SAL store by URL
-(`--store-url <URL>`; flags: `--json`, `--embedding-dim`). When
+(`--store-url <URL>` or, to keep a password off argv, `AI_MEMORY_STORE_URL_FILE` /
+`AI_MEMORY_STORE_URL`, read FILE, then ENV, then flag; a `--store-url` that differs
+from a set channel is refused by channel name: `src/store_url_writer.rs::resolve`;
+flags: `--json`, `--embedding-dim`). When
 `--embedding-dim` is omitted it resolves from the SAME config-driven
 source the daemon uses to pick its embedder (the effective tier's
 embedder dim; 384 for the keyword / no-embedder case) — so `schema-init`
@@ -1763,7 +1943,7 @@ recovery goes through `memory_recall` / `memory_session_start` instead.
 | `share` | #1095 — copy a memory into `_shared/<from>→<to>/` (same primitive as `memory_share` / `POST /api/v1/share`). |
 | `skill <register\|list\|get\|resource\|export\|promote\|compose\|retire\|delete>` | Cluster E API-2 (#767) — CLI parity for the `memory_skill_*` MCP tools. `export` is **jailed** (#3357): the destination folder must resolve inside the export root — `AI_MEMORY_SKILLS_EXPORT_ROOT` when set, otherwise a `skills-export` directory beside the resolved store (the parent directory of the `--db` path, created `0700` on first export). A `..` component, an absolute path outside the root, or a symlink leading out of it is REFUSED before anything is written; if neither root resolves to an existing directory the export is refused rather than falling back to an unconfined write. Same control as the `AI_MEMORY_SKILLS_IMPORT_ROOT` register jail (#1923). The process working directory is deliberately not the fallback. Substrate errors are mapped onto clap flags (`--id`, `--name`, `--namespace`) at the CLI boundary so `skill retire` never prints `memory_skill_retire requires skill_id` ([#3414](https://github.com/alphaonedev/ai-memory-mcp/issues/3414)). |
 | `namespace <set-standard\|get-standard\|clear-standard\|batman-policy>` | #800 — operator CRUD for the per-namespace standard policy pointer. |
-| `verify-reflection-chain <memory_id>` | L1-3 — walk `reflects_on` edges to depth 0, verify each Ed25519 signature, emit a chain-integrity report. Distinct from `verify-signed-events-chain` and `audit verify`. |
+| `verify-reflection-chain <memory_id>` | L1-3 — walk `reflects_on` edges to depth 0, verify each Ed25519 signature, check the root's content-id, emit a chain-integrity report. Exit `0` verified, `1` root not found or wrong arguments (exit 1 also: the report could not be written), `2` verification failed (an edge signature, the `max_reflection_depth` cap, a root content-id genesis that mismatches or cannot be read, #9505, with `--cid` a swept row that mismatches or cannot be read, #9634, or an input that could not be read at all: the database, the root row, the chain or the sweep query, printed as one `unreadable` document naming the stage and the `error_class`, #9505). `--cid --format json` prints one document with an optional `cid_sweep` field; stored values in text output are escaped and bounded (#9636). Distinct from `verify-signed-events-chain` and `audit verify`. |
 
 ### Additional v0.8.0 subcommands
 
@@ -1791,10 +1971,14 @@ degradation. Never runs unless explicitly invoked.
 per-file dedup, and `observed_actor` are documented in
 [`docs/anti-drift.md`](anti-drift.html).
 
+- `ai-memory watch --once`: single poll tick, human report
+- `ai-memory watch --once --json`: single poll tick, JSON report
+- `ai-memory watch --daemon --interval-secs 10`: continuous poll loop until SIGINT
+
 ```bash
-ai-memory watch --once                       # single poll tick, human report
-ai-memory watch --once --json                # single poll tick, JSON report
-ai-memory watch --daemon --interval-secs 10  # continuous poll loop until SIGINT
+ai-memory watch --once
+ai-memory watch --once --json
+ai-memory watch --daemon --interval-secs 10
 ai-memory watch --daemon --host claude-code --host codex
 ai-memory watch --daemon --host file:/path/to/DEPUTY-OUTBOX.md
 ai-memory watch --once --host file:./MASTER-INBOX.md --dry-run
@@ -1867,18 +2051,19 @@ ai-memory store --title t --content c --capability-file ~/.ai-memory/cap.tok
 AI_MEMORY_CAPABILITY_FILE=~/.ai-memory/cap.tok ai-memory delete <id>
 ```
 
+`capability init` (v1.0.0 R9, #1960) is an idempotent zero-config `owner` mint (custody + .caproot) and a no-op if present. `keygen` mints the issuer .caproot secret (mode 0600). `mint --expires-in-secs 3600` makes a root token whose expiry is lint-enforced. `attenuate --action Store --agent alice` is keyless and strictly NARROWS. `inspect` decodes and prints the structure (no verification). `verify` checks the token against `[capabilities]` plus the request tuple.
+
 ```bash
-ai-memory capability init                              # v1.0.0 R9 (#1960) — idempotent zero-config
-                                                       # `owner` mint (custody + .caproot). No-op if present.
-ai-memory capability keygen <issuer>                   # issuer .caproot mint secret (mode 0600)
+ai-memory capability init
+ai-memory capability keygen <issuer>
 ai-memory capability mint <issuer> \
     --namespace-prefix team/ --op-ceiling read \
-    --expires-in-secs 3600                             # root token; expiry is lint-enforced
+    --expires-in-secs 3600
 ai-memory capability attenuate --token cap1:... \
-    --action Store --agent alice                       # keyless; strictly NARROWS
-ai-memory capability inspect --token cap1:...          # decode + print structure (no verification)
+    --action Store --agent alice
+ai-memory capability inspect --token cap1:...
 ai-memory capability verify  --token cap1:... \
-    --action Store --namespace team/eng --agent alice  # verify against [capabilities] + request tuple
+    --action Store --namespace team/eng --agent alice
 ```
 
 `--key-dir <PATH>` is global to the subcommand (`AI_MEMORY_KEY_DIR`
@@ -1893,9 +2078,12 @@ Inspect or enroll rows in the append-only, write-once (TOFU)
 `model_attestations` substrate that records WHICH model family produced
 a generation.
 
+- `ai-memory model-attest list`: every row (loader-observed + operator-signed); read-only, no key
+- `ai-memory model-attest enroll ...`: operator-signed attestation; REQUIRES the operator key
+
 ```bash
-ai-memory model-attest list       # every row (loader-observed + operator-signed); read-only, no key
-ai-memory model-attest enroll ... # operator-signed attestation; REQUIRES the operator key
+ai-memory model-attest list
+ai-memory model-attest enroll ...
 ```
 
 **Honest bound:** loader coverage hard-caps at roughly 40% — only
@@ -1929,11 +2117,16 @@ Three-surface parity with the `memory_lineage` MCP tool and
 
 ### `stop` — substrate record-stop actuator (v1.0.0, #1955)
 
+- `ai-memory stop`: freeze THIS substrate's own record plane
+- `ai-memory stop --status`: report the current record-stop state
+- `ai-memory stop --resume`: lift a prior record-stop (resume recording)
+- `ai-memory stop --json`: machine-readable status/verdict
+
 ```bash
-ai-memory stop                # freeze THIS substrate's own record plane
-ai-memory stop --status       # report the current record-stop state
-ai-memory stop --resume       # lift a prior record-stop (resume recording)
-ai-memory stop --json         # machine-readable status/verdict
+ai-memory stop
+ai-memory stop --status
+ai-memory stop --resume
+ai-memory stop --json
 ```
 
 Freezes THIS substrate's own record plane — subsequent writes are
@@ -1946,12 +2139,18 @@ external cognition. Routes through the backend-blind
 
 ### `ai-memory quarantine` — operator route OUT of federation quarantine (v1.0.0, #2402)
 
+- `ai-memory quarantine list`: what is currently held (identifying metadata only)
+- `ai-memory quarantine list --namespace team/eng`: narrow to one namespace
+- `ai-memory quarantine list --limit 500 --json`: bounded page, machine-readable
+- `ai-memory quarantine release <id>`: release ONE quarantined row to open, or decontaminate ONE contaminated row (#3266 R2.5)
+- `ai-memory quarantine list --store-url postgres://…`: same two verbs on the enterprise tier
+
 ```bash
-ai-memory quarantine list                          # what is currently held (identifying metadata only)
-ai-memory quarantine list --namespace team/eng     # narrow to one namespace
-ai-memory quarantine list --limit 500 --json       # bounded page, machine-readable
-ai-memory quarantine release <id>                  # release ONE quarantined row to open, or decontaminate ONE contaminated row (#3266 R2.5)
-ai-memory quarantine list --store-url postgres://… # same two verbs on the enterprise tier
+ai-memory quarantine list
+ai-memory quarantine list --namespace team/eng
+ai-memory quarantine list --limit 500 --json
+ai-memory quarantine release <id>
+ai-memory quarantine list --store-url postgres://…
 ```
 
 [#1948](https://github.com/alphaonedev/ai-memory-mcp/issues/1948) writes an
@@ -1981,9 +2180,12 @@ override of a containment decision always leaves a trace. Admin HTTP twin:
 
 ### `features` — report compiled cargo features (v1.0.0, #2676 / Gate 3)
 
+- `ai-memory features`: version: + features: (comma-separated, sorted)
+- `ai-memory features --json`: {"version": "...", "features": ["sal", ...]}
+
 ```bash
-ai-memory features            # version: + features: (comma-separated, sorted)
-ai-memory features --json     # {"version": "...", "features": ["sal", ...]}
+ai-memory features
+ai-memory features --json
 ```
 
 Prints the crate `version:` plus the `features:` compiled into this
@@ -1995,16 +2197,26 @@ backend), not merely `--version` success — a binary that built without
 
 ### `wake-hub` — same-host agent wake plane (v1.0.0, #3467 / EPIC #3466)
 
+- `ai-memory wake-hub`: bind and serve until SIGINT/SIGTERM
+- `ai-memory wake-hub --socket /run/x.sock`: explicit socket path
+- `ai-memory wake-hub --hub-id my-hub`: transcript-bound hub identifier
+- `ai-memory wake-hub --max-connections 128`: ceiling (clamped by RLIMIT_NOFILE)
+- `ai-memory wake-hub --allowlist /run/allow.json`: enrolled-key allowlist (#3468)
+- `ai-memory wake-hub --posture`: print the resolved posture, bind nothing
+- `ai-memory wake-hub --posture --json`: machine-readable posture
+- `ai-memory wake-hub --health`: probe the socket; exit 0 / 2 (#3471)
+- `ai-memory wake-hub --health --json`: machine-readable reachability
+
 ```bash
-ai-memory wake-hub                          # bind and serve until SIGINT/SIGTERM
-ai-memory wake-hub --socket /run/x.sock     # explicit socket path
-ai-memory wake-hub --hub-id my-hub          # transcript-bound hub identifier
-ai-memory wake-hub --max-connections 128    # ceiling (clamped by RLIMIT_NOFILE)
-ai-memory wake-hub --allowlist /run/allow.json  # enrolled-key allowlist (#3468)
-ai-memory wake-hub --posture                # print the resolved posture, bind nothing
-ai-memory wake-hub --posture --json         # machine-readable posture
-ai-memory wake-hub --health                 # probe the socket; exit 0 / 2 (#3471)
-ai-memory wake-hub --health --json          # machine-readable reachability
+ai-memory wake-hub
+ai-memory wake-hub --socket /run/x.sock
+ai-memory wake-hub --hub-id my-hub
+ai-memory wake-hub --max-connections 128
+ai-memory wake-hub --allowlist /run/allow.json
+ai-memory wake-hub --posture
+ai-memory wake-hub --posture --json
+ai-memory wake-hub --health
+ai-memory wake-hub --health --json
 ```
 
 A Unix-domain-socket switch (mode **0600**, inside an owner-only **0700**
@@ -2020,6 +2232,21 @@ Acceptance-latency measurement #3473 remains open.
 ai-memory inbox row stays the durable record and the `<=60 s` backstop poll
 stays the guarantee — losing the hub degrades wake **latency** and nothing else.
 It opens no database, on either backend.
+
+**Every mode is read-only for the signed ledger**
+([#9562](https://github.com/alphaonedev/ai-memory-mcp/issues/9562)). Serve,
+`--posture` (with `--json` and `--require-admits`) and `--health` (with
+`--json`) write no `signed_events` row, so none of them is a #3354 ledger
+writer, and the boot skips the signing-key setup for them: no key is loaded,
+ensured or generated and no key file is created, even when the home and key
+directory are writable. The forensic sink starts without a key and creates only
+its directory, never a forensic file. Each mode starts for a hub user whose home
+and key directory cannot be written, with its exit code unchanged (`--posture`
+0, `--require-admits` 3 only when the hub admits nobody, `--health` 0 / 2, serve
+0 after a drain). A forensic sink that cannot start prints the one
+`Continuing WITHOUT the forensic audit sink` warning and records no outage row.
+The classification is one exhaustive match, `WakeHubMode::writes_ledger` in
+`src/cli/wake_hub.rs`, shared with the dispatch.
 
 **Identity** ([#3468](https://github.com/alphaonedev/ai-memory-mcp/issues/3468)).
 A hello is admitted only when it presents a scoped `a2a-hub/join/v1`
@@ -2088,9 +2315,12 @@ and whether a supervisor unit is installed.
 
 ### `identity delegate` — mint a scoped hub delegation (v1.0.0, #3468)
 
+- `ai-memory identity delegate --scope a2a-hub`: 1 h, default hub
+- `ai-memory identity delegate --scope a2a-hub --ttl-secs 900`: shorter window
+
 ```bash
-ai-memory identity delegate --scope a2a-hub                 # 1 h, default hub
-ai-memory identity delegate --scope a2a-hub --ttl-secs 900  # shorter window
+ai-memory identity delegate --scope a2a-hub
+ai-memory identity delegate --scope a2a-hub --ttl-secs 900
 ai-memory identity delegate --scope a2a-hub --hub-id my-hub --out /run/d.json
 ```
 
@@ -2110,9 +2340,11 @@ secret is written. Use a new `--out` path when renewing a delegation.
 
 ### `identity hub-cache` — refresh the public hub authority cache
 
+- `ai-memory identity hub-cache --out /run/allow.json`: revoke all cached principals
+
 ```bash
 ai-memory identity hub-cache --include-agent ai:worker --out /run/allow.json
-ai-memory identity hub-cache --out /run/allow.json # revoke all cached principals
+ai-memory identity hub-cache --out /run/allow.json
 ai-memory identity hub-cache --include-agent ai:worker --daemon-producer --out /run/allow.json
 ```
 
@@ -2205,11 +2437,14 @@ which beats the compiled bound. Opt-in: nothing starts a hub implicitly.
 
 ### `wake-listen` — the long-lived wake-hub client (v1.0.0, #3470 / EPIC #3466)
 
+- `ai-memory wake-listen --agent-id ai:alice --once`: exit after one catch-up read
+- `ai-memory wake-listen --agent-id ai:alice --no-hub`: backstop poll only
+
 ```bash
 ai-memory wake-listen --agent-id ai:alice --json
 ai-memory wake-listen --agent-id ai:alice --exec 'my-notifier'
-ai-memory wake-listen --agent-id ai:alice --once      # exit after one catch-up read
-ai-memory wake-listen --agent-id ai:alice --no-hub    # backstop poll only
+ai-memory wake-listen --agent-id ai:alice --once
+ai-memory wake-listen --agent-id ai:alice --no-hub
 ai-memory wake-listen --socket /run/x.sock --hub-id my-hub --poll-secs 30
 ```
 
@@ -2244,6 +2479,12 @@ the durable record.
 | `--exec <CMD>` | run `sh -c CMD` per wake with the metadata in the environment |
 | `--once` | exit after the first catch-up read |
 | `--no-hub` | do not dial a hub; the bounded poll is the delivery mechanism |
+
+**Exit status.** `wake-listen` exits `0` only after a requested stop (SIGINT or
+SIGTERM) or after `--once` finished its catch-up read. If every wake producer
+stops with no stop requested, it exits non-zero with the error `wake listener:
+every wake producer stopped without a stop request`, so a supervisor restarts
+it instead of treating a dead listener as a clean shutdown.
 
 **The exec hook receives metadata, never a body.** The hub structurally carries
 no message body, so neither does the hook: it gets the row id to read and the
@@ -2335,8 +2576,10 @@ because neither is recoverable by waiting.
 
 ## Shell, completions, man
 
+- `ai-memory shell`: interactive REPL
+
 ```bash
-ai-memory shell                              # interactive REPL
+ai-memory shell
 ai-memory completions bash > ~/.bash_completion.d/ai-memory
 ai-memory completions zsh  > ~/.zsh/completions/_ai-memory
 ai-memory man | man -l -

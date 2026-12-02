@@ -16,8 +16,16 @@ const MAX_NAMESPACE_LEN: usize = 512;
 const MAX_SOURCE_LEN: usize = 64;
 const MAX_TAG_LEN: usize = 128;
 const MAX_TAGS_COUNT: usize = 50;
+/// v1.0.0 #4032 — the REPLICATED-state tag cap: the bound on a FULL row
+/// (federation receive, sync pull, import), distinct from the authored-input
+/// cap [`MAX_TAGS_COUNT`] a create/update request is held to. The CRDT tag
+/// join (`models::crdt_merge`) is bounded by exactly this value, so a merged
+/// row is always valid at every receiver — the representation is closed
+/// under the join. 512 x 128-byte tags keeps a row far inside the 2 MiB
+/// `/sync/push` body limit.
+pub const MAX_REPLICATED_TAGS: usize = 512;
 const MAX_RELATION_LEN: usize = 64;
-const MAX_ID_LEN: usize = 128;
+pub(crate) const MAX_ID_LEN: usize = 128;
 const MAX_AGENT_ID_LEN: usize = 128;
 /// Max characters in a wire-supplied base64 Ed25519 public key. A raw
 /// 32-byte key is 44 chars padded / 43 unpadded; 128 leaves generous
@@ -25,10 +33,20 @@ const MAX_AGENT_ID_LEN: usize = 128;
 /// decode work a hostile caller can force (#626 Layer-3 attestation).
 const MAX_AGENT_PUBKEY_B64_LEN: usize = 128;
 const MAX_METADATA_SIZE: usize = 65_536;
+/// v1.0.0 #4032 — the REPLICATED-state metadata cap (serialized bytes) for a
+/// FULL row; the authored-input cap stays [`MAX_METADATA_SIZE`]. The CRDT
+/// metadata join degrades to the row-LWW winner's metadata before exceeding
+/// it, so a merged row is always relayable.
+pub const MAX_REPLICATED_METADATA_SIZE: usize = 512 * 1024;
 const MAX_METADATA_DEPTH: usize = 32;
 /// Maximum caller-controlled relative time window (approximately 100 years).
 /// Keeps `chrono` duration construction and timestamp subtraction bounded.
 pub const MAX_DURATION_DAYS: i64 = 36_500;
+
+/// #9945 — the typed archive retention bound (`RetentionDays`) and the
+/// operator purge bound (`ArchivePurgeBound`).
+pub mod retention_days;
+pub use retention_days::{ArchivePurgeBound, RetentionDays, RetentionDaysError};
 
 /// Canonical role-categorical source values accepted by the substrate.
 ///
@@ -400,7 +418,7 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
         bail!("agent_id exceeds max length of {MAX_AGENT_ID_LEN} bytes");
     }
     for c in agent_id.chars() {
-        if !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')) {
+        if !is_agent_id_char(c) {
             bail!("agent_id contains invalid character '{c}' (allowed: alphanumeric, _-:@./)");
         }
     }
@@ -430,6 +448,16 @@ pub fn validate_agent_id_shape(agent_id: &str) -> Result<()> {
         bail!("agent_id may not start with '/' (path-traversal guard)");
     }
     Ok(())
+}
+
+/// The one agent-id alphabet: ASCII alphanumeric plus `_-:@./`.
+///
+/// Single source of truth for [`validate_agent_id_shape`] and for the K9
+/// agent-pattern matcher (`crate::governance::agent_match`, #8760), which
+/// classifies a rule's `agent_pattern` against this alphabet plus `*`.
+#[must_use]
+pub(crate) const fn is_agent_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '@' | '.' | '/')
 }
 
 /// Validate an agent identifier (NHI-hardened) for wire-side use.
@@ -717,8 +745,14 @@ pub fn validate_capabilities(caps: &[String]) -> Result<()> {
 }
 
 pub fn validate_tags(tags: &[String]) -> Result<()> {
-    if tags.len() > MAX_TAGS_COUNT {
-        bail!("too many tags (max {MAX_TAGS_COUNT})");
+    validate_tags_bounded(tags, MAX_TAGS_COUNT)
+}
+
+/// [`validate_tags`] against an explicit count cap — the authored-input cap
+/// for requests, [`MAX_REPLICATED_TAGS`] for a full replicated row (#4032).
+fn validate_tags_bounded(tags: &[String], max_count: usize) -> Result<()> {
+    if tags.len() > max_count {
+        bail!("too many tags (max {max_count})");
     }
     for tag in tags {
         let trimmed = tag.trim();
@@ -852,8 +886,9 @@ pub fn validate_ttl_secs(ttl: Option<i64>) -> Result<()> {
 /// Validate a caller-controlled day count and subtract it from `now` using
 /// checked `chrono` operations.
 ///
-/// `minimum` expresses the surface contract: calibration passes `1`, while
-/// archive purge passes `0`. The upper bound is always
+/// `minimum` expresses the surface contract: confidence calibration passes
+/// `0`, while the archive retention bound ([`RetentionDays`], #9945) passes
+/// `1`. The upper bound is always
 /// [`MAX_DURATION_DAYS`].
 ///
 /// # Errors
@@ -882,14 +917,21 @@ pub fn checked_days_ago(
 }
 
 pub fn validate_metadata(metadata: &serde_json::Value) -> Result<()> {
+    validate_metadata_bounded(metadata, MAX_METADATA_SIZE)
+}
+
+/// [`validate_metadata`] against an explicit size cap — the authored-input
+/// cap for requests, [`MAX_REPLICATED_METADATA_SIZE`] for a full replicated
+/// row (#4032).
+fn validate_metadata_bounded(metadata: &serde_json::Value, max_size: usize) -> Result<()> {
     if !metadata.is_object() {
         bail!("metadata must be a JSON object");
     }
     let serialized = serde_json::to_string(metadata)
         .map_err(|e| anyhow::anyhow!("metadata is not valid JSON: {e}"))?;
-    if serialized.len() > MAX_METADATA_SIZE {
+    if serialized.len() > max_size {
         bail!(
-            "metadata exceeds max size of {MAX_METADATA_SIZE} bytes (got {})",
+            "metadata exceeds max size of {max_size} bytes (got {})",
             serialized.len()
         );
     }
@@ -1192,12 +1234,16 @@ pub fn canonical_valid_time_opt(v: Option<&str>) -> Option<String> {
 /// RFC3339 → micros+`Z` ([`render_canonical_utc`]); unparseable values
 /// pass through byte-for-byte (fail-safe).
 ///
-/// Wave-2 B12' / #2207: `updated_at` uses this at every sqlite
-/// row-write funnel so local-won vs inbound-won provenance cannot store
-/// two renderings of the same instant. `created_at` stays
-/// caller-signed-verbatim. Does **not** change the C1 LWW comparison
-/// key ([`crate::models::crdt_merge`] already canonicalizes the
-/// tiebreak).
+/// Used for query bounds (`since` / `until` filters), never for a stored
+/// write clock: since #10403 every caller- or peer-clock write funnel on
+/// both backends stores `updated_at`, `last_accessed_at` and
+/// `confidence_decayed_at` through the one write clock
+/// ([`crate::models::write_clock::WriteClock`]; on `SQLite` via
+/// [`crate::models::write_clock::canonical_memory_clocks`]): one
+/// canonical form, an unparseable value refused, never passed through.
+/// `created_at` stays caller-signed-verbatim. The
+/// newer-wins comparison is on the instant
+/// ([`crate::models::write_clock::clock_newer`]), not on this text.
 #[must_use]
 pub fn canonical_rfc3339(ts: &str) -> String {
     canonicalize_valid_time(ts).unwrap_or_else(|| ts.to_string())
@@ -1410,19 +1456,31 @@ pub fn validate_lifecycle_state(state: Option<&str>) -> Result<()> {
     }
 }
 
-/// Validate a full Memory (used for import).
+/// Validate a full Memory — RETAINED / replicated state (import, federation
+/// receive, sync pull), never an authored request.
+///
+/// v1.0.0 #4032 — a full row is held to the REPLICATED-state caps
+/// ([`MAX_REPLICATED_TAGS`], [`MAX_REPLICATED_METADATA_SIZE`]), not the
+/// authored-input caps: a CRDT merge of two individually valid rows unions
+/// their tags and metadata keys, and a receiver that validated the joined row
+/// against the authored caps refused to relay it, stranding the state. The
+/// merge is bounded by exactly these caps, so the representation is closed
+/// under the join. Every other rule is unchanged.
 pub fn validate_memory(mem: &Memory) -> Result<()> {
     validate_id(&mem.id)?;
     validate_title(&mem.title)?;
     validate_content(&mem.content)?;
     validate_namespace(&mem.namespace)?;
     validate_source(&mem.source)?;
-    validate_tags(&mem.tags)?;
+    validate_tags_bounded(&mem.tags, MAX_REPLICATED_TAGS)?;
     validate_priority(mem.priority)?;
     validate_confidence(mem.confidence)?;
     if mem.access_count < 0 {
         bail!("access_count cannot be negative");
     }
+    // #4218 — a replicated `version` is bounded: one peer must not pin the
+    // optimistic-concurrency counter near `i64::MAX` on every node.
+    crate::models::replicated_version::validate_replicated_version(mem.version)?;
     if !is_valid_rfc3339(&mem.created_at) {
         bail!("created_at is not valid RFC3339");
     }
@@ -1454,7 +1512,7 @@ pub fn validate_memory(mem: &Memory) -> Result<()> {
     {
         bail!("valid_until is not valid RFC3339");
     }
-    validate_metadata(&mem.metadata)?;
+    validate_metadata_bounded(&mem.metadata, MAX_REPLICATED_METADATA_SIZE)?;
     // v0.7.0 Form 4 — fact-provenance fields on a full Memory import.
     validate_citations(&mem.citations)?;
     if let Some(ref uri) = mem.source_uri {

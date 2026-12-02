@@ -21,11 +21,14 @@
 //!
 //! ```text
 //! ai-memory migrate --from sqlite:///var/lib/ai-memory/ai-memory.db \
-//!                   --to postgres://user:pass@pg:5432/ai_memory \
+//!                   --to-url-file /etc/ai-memory/store-url \
 //!                   [--batch 1000] [--dry-run] [--namespace foo]
 //! ```
 //!
-//! Reads batches via `MemoryStore::list`, writes via `MemoryStore::store`.
+//! Reads pages via the classifying `MemoryStore::export_memories_page` (a
+//! row sealed at rest refuses the run before it is decrypted, #10060 /
+//! #10064), writes via `MemoryStore::store`. Every page of the scope is read
+//! and classified before the first write, so a refused run writes nothing.
 //! Each write uses the source memory's id verbatim — the adapter's
 //! upsert-on-id semantics means repeating the migration is idempotent.
 //!
@@ -40,11 +43,112 @@
 
 #![cfg(feature = "sal")]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result};
 
-use crate::store::{CallerContext, Filter, MemoryStore, sqlite::SqliteStore};
+use crate::store::{CallerContext, MemoryStore, sqlite::SqliteStore};
+
+/// Default `--batch` page-size hint for `ai-memory migrate`. Currently
+/// an API-compatibility hint only — see the `MAX_ROWS` note in
+/// [`migrate`].
+pub const MIGRATE_BATCH_DEFAULT: usize = 1000;
+
+/// Arguments of `ai-memory migrate` (moved here from `daemon_runtime`, #4600).
+#[derive(clap::Args)]
+pub struct MigrateArgs {
+    /// Source URL. `sqlite:///path/to/file.db` or
+    /// `postgres://user:pass@host:port/dbname`. A password here is readable
+    /// through `ps`; prefer `--from-url-file`. Exactly one of `--from` /
+    /// `--from-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "from_url_file",
+        required_unless_present = "from_url_file"
+    )]
+    pub from: Option<String>,
+    /// Read the source URL from this file (mode 0600, owner-only), keeping the
+    /// credential off argv (#4600). Same URL shape as `--from`.
+    #[arg(long)]
+    pub from_url_file: Option<std::path::PathBuf>,
+    /// Destination URL. Same URL shape as `--from`. Prefer `--to-url-file`.
+    /// Exactly one of `--to` / `--to-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "to_url_file",
+        required_unless_present = "to_url_file"
+    )]
+    pub to: Option<String>,
+    /// Read the destination URL from this file (mode 0600, owner-only),
+    /// keeping the credential off argv (#4600). Same URL shape as `--to`.
+    #[arg(long)]
+    pub to_url_file: Option<std::path::PathBuf>,
+    /// Page-size hint. Default 1000. Retained for API compatibility —
+    /// the current migrator reads one page capped at `MAX_ROWS`
+    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
+    #[arg(long, default_value_t = MIGRATE_BATCH_DEFAULT)]
+    pub batch: usize,
+    /// Only migrate memories in this namespace.
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// Emit the report but do NOT write to the destination.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit the report as JSON rather than human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// #4600 (CWE-214) — resolve one endpoint of `ai-memory migrate` from its
+/// plain URL flag or its `*-url-file` twin (5-agent vote (4d3ea1c5), memory
+/// 6ceaee9a).
+///
+/// `inline_flag` / `file_flag` are the flag names (`--from` / `--from-url-file`),
+/// used only in messages. Exactly one of `url` / `file` must be set (clap
+/// enforces that at parse time; this re-checks so a programmatic caller
+/// cannot reach the connect path with an ambiguous or empty endpoint, failing
+/// closed per ERRORS-01).
+///
+/// * `file` is read through [`crate::store_url::store_url_from_file`] (one
+///   open, `fstat` on that handle, group/world-readable modes refused).
+/// * `url` is accepted verbatim; when it carries a credential a warning names
+///   the file flag, because argv is world-readable through `/proc/<pid>/cmdline`.
+/// * `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` are never consulted:
+///   a stale exported destination would send a bulk upsert to the wrong store.
+///
+/// # Errors
+///
+/// Returns an error when both or neither source is given, or when the file
+/// cannot be read, has lax permissions, or is empty.
+pub fn resolve_endpoint(
+    inline_flag: &str,
+    file_flag: &str,
+    url: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<String> {
+    match (url, file) {
+        (Some(_), Some(_)) => {
+            anyhow::bail!("{inline_flag} and {file_flag} are mutually exclusive (#4600)")
+        }
+        (None, None) => anyhow::bail!("one of {inline_flag} or {file_flag} is required (#4600)"),
+        (None, Some(path)) => crate::store_url::store_url_from_file(path)
+            .with_context(|| format!("resolving {file_flag}")),
+        (Some(url), None) => {
+            if crate::store_url::url_carries_credentials(url) {
+                // `migrate` is a one-shot CLI verb that installs no tracing
+                // subscriber (`command_installs_console_subscriber`), so a
+                // `tracing::warn!` here would be dropped. Write the warning
+                // to stderr directly; it names the flag, never the URL.
+                eprintln!(
+                    "warning: {inline_flag} carries a password in argv, which is exposed via \
+                     world-readable /proc/<pid>/cmdline and `ps auxww` to any local UID \
+                     (#4600). Prefer {file_flag} (a 0600 file holding the URL) instead."
+                );
+            }
+            Ok(url.to_string())
+        }
+    }
+}
 
 /// One migration batch. Exposed for external callers that want to
 /// run a migration programmatically (e.g. a test harness or a
@@ -68,17 +172,42 @@ pub struct MigrationReport {
     #[serde(default)]
     pub links_read: usize,
     /// v0.7.0 F6 Gap 2 — count of `memory_links` rows the destination
-    /// accepted (new or refreshed). The sum
-    /// `links_written + links_skipped` always equals `links_read` on
-    /// success.
+    /// inserted. #10414 F3: on a non-dry run every read link lands in
+    /// exactly one of `links_written`, `links_skipped`,
+    /// `links_conflict_kept`, `links_attest_forged_skipped` or one
+    /// `errors` entry, so those five sum to `links_read`.
     #[serde(default)]
     pub links_written: usize,
-    /// v0.7.0 F6 Gap 2 — count of source links the destination
-    /// silently rejected because the unique key already matched
-    /// (`ON CONFLICT DO NOTHING` on Postgres,
-    /// `INSERT OR IGNORE` on SQLite).
+    /// v0.7.0 F6 Gap 2 — count of source links whose natural key the
+    /// destination already held. #10414 F3: only a stored row equal to the
+    /// migrated row in every column counts here (an idempotent re-run).
     #[serde(default)]
     pub links_skipped: usize,
+    /// #10414 F3 — source links whose natural key the destination held in
+    /// a DIFFERENT row: the stored row is kept unchanged (never updated)
+    /// and each one is named in `link_warnings`.
+    #[serde(default)]
+    pub links_conflict_kept: usize,
+    /// #10414 F3 — written or skipped links stored `unsigned` because the
+    /// destination could not prove the source's claimed level (counted in
+    /// `links_written` or `links_skipped` as well).
+    #[serde(default)]
+    pub links_attest_lowered: usize,
+    /// #10414 F3 — written or skipped links whose claimed proven level
+    /// disagreed with whose destination-held key verified the signature,
+    /// stored at the derived level (counted in `links_written` or
+    /// `links_skipped` as well).
+    #[serde(default)]
+    pub links_attest_relabeled: usize,
+    /// #10414 F3 — source links whose signature failed against the
+    /// destination-held key for their `observed_by`: nothing is written.
+    #[serde(default)]
+    pub links_attest_forged_skipped: usize,
+    /// #10414 F3 — one entry per lowered, relabeled, forged or kept link,
+    /// cut to [`crate::portability::link_restore::LINK_WARNINGS_CAP`] with a
+    /// final count of the rest; the numeric fields stay exact.
+    #[serde(default)]
+    pub link_warnings: Vec<String>,
     /// #3060 F4 — count of stored embedding VECTORS copied verbatim from
     /// the source to the destination (their `embedding_space` fingerprint
     /// preserved unchanged; NEVER re-embedded). On success this equals the
@@ -103,9 +232,33 @@ pub struct MigrationReport {
     /// than inferring it from a silent success.
     #[serde(default)]
     pub embeddings_unattributed: usize,
+    /// #10411 F1 (3-agent vote (71472661)) — the exact number of atoms
+    /// written with `atom_of` NULL because their parent is not recall-visible
+    /// at the destination (absent, quarantined or tombstoned there).
+    #[serde(default)]
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    #[serde(default)]
+    pub atom_parents_absent_warnings: Vec<String>,
     pub batches: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
+}
+
+impl MigrationReport {
+    /// #10411 F1 — the text-report rows for the atoms written with
+    /// `atom_of` NULL: the exact count, then one indented row per warning.
+    #[must_use]
+    pub fn atom_parents_absent_text(&self) -> String {
+        let mut text = format!("  atom_parents_absent: {}", self.atom_parents_absent);
+        for w in &self.atom_parents_absent_warnings {
+            text.push_str("\n    - ");
+            text.push_str(w);
+        }
+        text
+    }
 }
 
 /// Build a `Box<dyn MemoryStore>` from a URL. Feature-gated — the
@@ -224,9 +377,11 @@ pub(crate) fn unrecognised_store_url(url: &str) -> anyhow::Error {
     )
 }
 
-/// Run the migration. Streams through the source in pages of
-/// `batch_size`, writing each page to the destination. Idempotent on
-/// re-run — both adapters' `store` implementations upsert on memory id.
+/// Run the migration. Reads the source scope in classified pages of
+/// `batch_size`, then writes every row to the destination; a sealed row
+/// met by any page refuses the run before the first write (#10064).
+/// Idempotent on re-run — both adapters' `store` implementations upsert on
+/// memory id.
 ///
 /// Under `dry_run` the destination is NEVER consulted (v1.0.0 #3435): the
 /// call is equivalent to [`plan`], and `to` may be any store. Callers that
@@ -257,6 +412,217 @@ pub async fn plan(
     run(from, None, batch_size, namespace_filter).await
 }
 
+/// #10060 — prefix of the one report error a refused source census records.
+/// Nothing has been read from or written to the destination when it fires.
+const CENSUS_REFUSED_PREFIX: &str = "source census refused before any write: ";
+
+/// #10064 — prefix of the one report error a refused copy walk records. The
+/// copy walk reads and classifies every page before the first write, so
+/// nothing has been written to the destination when it fires.
+const COPY_REFUSED_PREFIX: &str = "source copy refused before any write: ";
+
+/// #10064 (security review r1 F2) — the exact namespaces a migrate scope
+/// reads. `None` is the whole store. A canonical inbox namespace
+/// `_inbox/<agent>` also covers its legacy alias `_messages/<agent>`, the
+/// same pair the v98 `inbox_namespace_aliases` view hands `list` on both
+/// backends; any other namespace is itself alone.
+fn scope_namespaces(namespace_filter: Option<&str>) -> Vec<Option<String>> {
+    let Some(ns) = namespace_filter else {
+        return vec![None];
+    };
+    let mut scope = vec![Some(ns.to_string())];
+    if let Some(agent) = ns.strip_prefix(crate::INBOX_NAMESPACE_PREFIX) {
+        scope.push(Some(format!(
+            "{}{agent}",
+            crate::LEGACY_INBOX_NAMESPACE_PREFIX
+        )));
+    }
+    scope
+}
+
+/// #10064 — a source row the classifier has read from the at-rest bytes and
+/// found unsealed. The field is private to this module, so the only way to
+/// obtain a `Copyable` is [`copyable::classify_page`], and the write loop
+/// takes nothing else (ERRORS-09, CBC-03): a row that skipped the
+/// classification cannot reach `store`.
+mod copyable {
+    use crate::export_paging::ExportMemoriesPage;
+    use crate::models::Memory;
+
+    /// An unsealed source row, classified at the point of copy.
+    #[derive(Debug)]
+    pub(super) struct Copyable(Memory);
+
+    impl Copyable {
+        /// The classified row, for the destination write.
+        pub(super) fn memory(&self) -> &Memory {
+            &self.0
+        }
+    }
+
+    /// Classify one export page. The page query already refused a sealed
+    /// row (`SEALED_EXPORT_REFUSED`) before any decrypt; this checks that it
+    /// dropped none: every raw row is a carried memory, in order, and none
+    /// was skipped as undecryptable. A gap refuses the page (fail closed).
+    pub(super) fn classify_page(
+        page: ExportMemoriesPage,
+    ) -> Result<(Vec<Copyable>, Option<crate::export_paging::ExportCursor>), String> {
+        let ids_match = page.scope.raw_ids.len() == page.memories.len()
+            && page
+                .scope
+                .raw_ids
+                .iter()
+                .zip(&page.memories)
+                .all(|(raw, mem)| raw == &mem.id);
+        if !ids_match || page.undecryptable != 0 {
+            return Err(format!(
+                "page holds {} raw row(s) but carries {} memories ({} undecryptable)",
+                page.raw_rows(),
+                page.memories.len(),
+                page.undecryptable
+            ));
+        }
+        Ok((
+            page.memories.into_iter().map(Copyable).collect(),
+            page.next_cursor,
+        ))
+    }
+}
+
+/// #10060 — the source census: every migratable row id of the scope mapped
+/// to its namespace, read through the classifying export page so a sealed
+/// row refuses the whole run (`SEALED_EXPORT_REFUSED`) before it can be
+/// decrypted or dropped. #10064 F2 — the walk covers exactly the migrate
+/// scope ([`scope_namespaces`]); an unscoped run walks the whole store. The
+/// walk is bounded by `max_rows` over the whole scope. It is the early
+/// refusal; the copy walk classifies again at the point of copy.
+async fn source_census(
+    from: &dyn MemoryStore,
+    page_size: usize,
+    max_rows: usize,
+    scope: &[Option<String>],
+) -> std::result::Result<BTreeMap<String, String>, String> {
+    let as_of = chrono::Utc::now();
+    let mut census: BTreeMap<String, String> = BTreeMap::new();
+    for namespace in scope {
+        let mut cursor: Option<crate::export_paging::ExportCursor> = None;
+        loop {
+            let page = from
+                .export_memories_page(cursor.as_ref(), page_size, as_of, namespace.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            let (rows, next) = copyable::classify_page(page).map_err(|e| format!("census {e}"))?;
+            for row in rows {
+                if census.len() >= max_rows {
+                    return Err(format!(
+                        "source exceeds the {max_rows}-memory migrate cap; refusing \
+                         to continue rather than risk silent truncation"
+                    ));
+                }
+                let mem = row.memory();
+                census.insert(mem.id.clone(), mem.namespace.clone());
+            }
+            match next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(census)
+}
+
+/// #10064 — the rows of one copy walk, every one classified at the point of
+/// copy, and the number of pages read.
+struct CopyWalk {
+    rows: Vec<copyable::Copyable>,
+    pages: usize,
+}
+
+/// #10064 (security review r1 F1) — read the whole scope through the
+/// classifying export page, BEFORE any write. A row sealed after the census
+/// (an existing row sealed, or a sealed row inserted) is met here and
+/// refuses the run with the exact `SEALED_EXPORT_REFUSED` text while the
+/// destination is still untouched. Duplicates are skipped; the total is
+/// capped at `max_rows` (the rows are held in memory until the write loop,
+/// so the cap also bounds the walk's memory).
+async fn copy_walk(
+    from: &dyn MemoryStore,
+    page_size: usize,
+    max_rows: usize,
+    scope: &[Option<String>],
+) -> std::result::Result<CopyWalk, String> {
+    let as_of = chrono::Utc::now();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut walk = CopyWalk {
+        rows: Vec::new(),
+        pages: 0,
+    };
+    for namespace in scope {
+        let mut cursor: Option<crate::export_paging::ExportCursor> = None;
+        loop {
+            let page = match from
+                .export_memories_page(cursor.as_ref(), page_size, as_of, namespace.as_deref())
+                .await
+            {
+                Ok(page) => page,
+                Err(crate::store::StoreError::SealedExportRefused(r)) => {
+                    return Err(format!("{COPY_REFUSED_PREFIX}{r}"));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "source list failed at copy page {}: {e}",
+                        walk.pages
+                    ));
+                }
+            };
+            walk.pages += 1;
+            let (rows, next) =
+                copyable::classify_page(page).map_err(|e| format!("{COPY_REFUSED_PREFIX}{e}"))?;
+            for row in rows {
+                if !seen.insert(row.memory().id.clone()) {
+                    continue;
+                }
+                if walk.rows.len() >= max_rows {
+                    return Err(format!(
+                        "source exceeds the {max_rows}-memory migrate cap; \
+                         refusing to continue rather than risk silent truncation"
+                    ));
+                }
+                walk.rows.push(row);
+            }
+            match next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+    }
+    Ok(walk)
+}
+
+/// #10060 — compare the copy walk against the census. `Some(error)` when
+/// the walk returned a row the census does not hold, or the census holds a
+/// row the walk never returned. #10064 F2 — the census covers exactly the
+/// migrate scope, so every census row must have been read.
+fn census_mismatch(census: &BTreeMap<String, String>, seen: &HashSet<String>) -> Option<String> {
+    let mut extra: Vec<&String> = seen.iter().filter(|id| !census.contains_key(*id)).collect();
+    extra.sort();
+    if let Some(first) = extra.first() {
+        return Some(format!(
+            "incomplete migrate: paged read returned {} row(s) the source census \
+             does not hold (first id {first}); refusing to report success",
+            extra.len()
+        ));
+    }
+    let missing: Vec<&String> = census.keys().filter(|id| !seen.contains(*id)).collect();
+    missing.first().map(|first| {
+        format!(
+            "incomplete migrate: source census holds {} row(s) the paged read \
+             never returned (first id {first}); refusing to report success",
+            missing.len()
+        )
+    })
+}
+
 /// Shared body of [`migrate`] / [`plan`]. `to == None` IS the dry run —
 /// the type makes "dry run touches the destination" unrepresentable.
 #[allow(clippy::too_many_lines)]
@@ -266,6 +632,9 @@ async fn run(
     batch_size: usize,
     namespace_filter: Option<String>,
 ) -> MigrationReport {
+    fn format_probe_error(id: &str, err: &dyn std::fmt::Display) -> String {
+        format!("probe {id} failed: {err}")
+    }
     let dry_run = to.is_none();
     // #910 — migrate is an admin/operator surface that must round-
     // trip every row regardless of metadata.scope; use the admin
@@ -280,36 +649,45 @@ async fn run(
         ..MigrationReport::default()
     };
 
-    // Migration strategy — real OFFSET pagination (#1876 fix; restores the
-    // documented "streams in pages" contract).
-    //
-    // History (blocker #298): an earlier attempt paged on a `created_at`
-    // cursor, but `list` orders by `priority DESC, updated_at DESC`, so
-    // low-priority rows newer than page-1's `min(created_at)` were skipped
-    // — silent data loss. The interim "fix" was a SINGLE `list` call with
-    // `limit = MAX_ROWS`; but both adapters clamp `list` to
-    // `LIST_MAX_LIMIT` (= 1000) and, until #1876, ignored any offset, so the
-    // single call structurally returned only the first <=1000 rows AND the
-    // `>= MAX_ROWS` saturation guard never fired (1000 < 1_000_000) — every
-    // corpus past 1000 memories was silently truncated while the report
-    // said `errors: 0`. That is exactly the loss the #298 comment swore to
-    // prevent.
-    //
-    // The correct design: page over the SAME stable total order both
-    // adapters already emit — `ORDER BY priority DESC, updated_at DESC,
-    // id ASC` — whose UNIQUE `id` final tiebreak makes OFFSET paging over a
-    // static source skip/dup-free. `batch_size` is the documented page-size
-    // hint; a single page is <= `LIST_MAX_LIMIT` by design, so clamp the
-    // hint into `1..=LIST_MAX_LIMIT` (the default 1000 == the clamp cap).
-    // A TOTAL cap of `MAX_ROWS` still refuses loudly rather than migrating
-    // an unbounded corpus.
+    // Migration strategy (#10064) — the copy walk reads the scope through the
+    // classifying export page, keyed `(created_at ASC, id ASC)`, the same
+    // keyset walk `export` uses on both backends, so a static source is read
+    // skip- and dup-free. History (#298, #1876): an earlier `list` walk was
+    // truncated at `LIST_MAX_LIMIT` and later paged by OFFSET; `list` also
+    // decrypts a sealed row, which is why the copy no longer uses it.
+    // `batch_size` is the page-size hint, clamped into `1..=LIST_MAX_LIMIT`.
+    // A TOTAL cap of `MAX_ROWS` refuses loudly rather than migrating an
+    // unbounded corpus, and bounds the rows held before the write loop.
     const MAX_ROWS: usize = 1_000_000;
     let page_size = batch_size.clamp(1, crate::storage::LIST_MAX_LIMIT);
 
-    let mut seen: HashSet<String> = HashSet::new();
+    // #10060 — the source census, taken BEFORE any destination read or write.
+    // It walks the classifying export page (`export_memories_page`, both
+    // backends), which looks at the at-rest envelope column BEFORE any
+    // decrypt and refuses with `SEALED_EXPORT_REFUSED` when a row of the
+    // scope is sealed: the early refusal. #10064 F2 — the census covers
+    // exactly the migrate scope ([`scope_namespaces`]: the namespace and,
+    // for a canonical inbox, its legacy alias; the whole store when
+    // unscoped), so a sealed row elsewhere no longer refuses a scoped run and
+    // the `MAX_ROWS` cap counts only the scope.
+    let scope = scope_namespaces(namespace_filter.as_deref());
+    let census = match source_census(from, page_size, MAX_ROWS, &scope).await {
+        Ok(census) => census,
+        Err(e) => {
+            report.errors.push(format!("{CENSUS_REFUSED_PREFIX}{e}"));
+            return report;
+        }
+    };
     // #3060 F4 — ids that actually landed on the destination (or, under
     // `dry_run`, every unique source id). Phase 3 copies their embeddings.
     let mut migrated_ids: Vec<String> = Vec::new();
+    // #10411 F2 — source id to the existing destination row a title/namespace
+    // merge landed it on; its atomisation columns cannot follow it.
+    let mut merged_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    // #10411 F3a — destination rows already present under their own id that
+    // keep their own atomisation columns.
+    let mut kept_own_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     // ─────────────────────────────────────────────────────────────────
     // Phase 0 — the ORDER-INDEPENDENT lineage-DAG verdict (v1.0.0 #3435).
     //
@@ -364,82 +742,160 @@ async fn run(
         return report;
     }
 
-    let mut offset: usize = 0;
-    loop {
-        let filter = Filter {
-            namespace: namespace_filter.clone(),
-            limit: page_size,
-            offset,
-            ..Filter::default()
-        };
-        let page = match from.list(&ctx, &filter).await {
-            Ok(p) => p,
-            Err(e) => {
-                report
-                    .errors
-                    .push(format!("source list failed at offset {offset}: {e}"));
-                return report;
-            }
-        };
-        let page_len = page.len();
-        report.batches += 1;
-        for mem in &page {
-            // `seen` is belt-and-suspenders over the stable-ordered offset
-            // walk (a static source yields no duplicates); it also guards a
-            // source mutated mid-migrate from double-writing a row.
-            if !seen.insert(mem.id.clone()) {
-                continue;
-            }
-            // Total-rows cap: refuse LOUDLY before crossing MAX_ROWS rather
-            // than silently truncating (the documented streaming contract).
-            if report.memories_read >= MAX_ROWS {
-                report.errors.push(format!(
-                    "source exceeds the {MAX_ROWS}-memory migrate cap; \
-                     refusing to continue rather than risk silent truncation"
-                ));
-                return report;
-            }
-            report.memories_read += 1;
-            let Some(to) = to else {
-                // Dry run — tally the id so Phase 3 can size the embedding copy.
-                migrated_ids.push(mem.id.clone());
-                continue;
-            };
-            match to.store(&ctx, mem).await {
-                Ok(_) => {
-                    report.memories_written += 1;
-                    // Only a row that actually landed can receive its
-                    // embedding in Phase 3 (a failed write leaves no
-                    // destination row to stamp).
-                    migrated_ids.push(mem.id.clone());
-                }
-                Err(e) => report.errors.push(format!("write {} failed: {e}", mem.id)),
-            }
+    // #10064 (security review r1 F1) — the copy walk classifies every row at
+    // the point of copy, from the at-rest bytes the page read, before any
+    // decrypt and BEFORE the first write. A row sealed (or a sealed row
+    // inserted) after the census refuses the run here with the destination
+    // untouched; the write loop below takes only `Copyable` rows, which only
+    // the classifier constructs.
+    let walk = match copy_walk(from, page_size, MAX_ROWS, &scope).await {
+        Ok(walk) => walk,
+        Err(e) => {
+            report.errors.push(e);
+            return report;
         }
-        // A short page means the stable-ordered offset walk has reached the
-        // end of the source. `page_size >= 1`, so this always terminates.
-        if page_len < page_size {
-            break;
-        }
-        offset += page_len;
-    }
+    };
+    report.batches = walk.pages;
+    report.memories_read = walk.rows.len();
 
     // Completeness safety — never let an INCOMPLETE migrate report success.
-    // The paginator reads the source to exhaustion, so `memories_read` is
-    // the authoritative count of migratable rows (the SAME expiry +
-    // lifecycle filter `list` applies on both backends; a separate raw
-    // COUNT(*) would over-count legitimately-excluded expired/tombstoned
-    // rows, which is why no independent count is taken here). Every read
-    // either writes-ok or records an error, so `written < read` with an
-    // empty error set is structurally impossible today — assert it so any
-    // future regression that silently drops a write FAILS LOUDLY instead of
-    // minting a false success.
+    // #10060 — the independent source count is the census taken above: the
+    // export page applies the SAME expiry + lifecycle filter on every walk,
+    // so the census holds exactly the migratable rows of the scope, and a
+    // raw COUNT(*) is not used (it would over-count legitimately-excluded
+    // expired/tombstoned rows). Both checks fail closed and run BEFORE any
+    // write (#10064): (a) every row the copy walk returned is in the census,
+    // and (b) every census row was returned by the copy walk.
+    let seen: HashSet<String> = walk.rows.iter().map(|r| r.memory().id.clone()).collect();
+    if let Some(e) = census_mismatch(&census, &seen) {
+        report.errors.push(e);
+        return report;
+    }
+
+    for row in &walk.rows {
+        let mem = row.memory();
+        let Some(to) = to else {
+            // Dry run — tally the id so Phase 3 can size the embedding copy.
+            migrated_ids.push(mem.id.clone());
+            continue;
+        };
+        // #10411 F3a — a destination row already present under this id
+        // takes its atomisation entry only under the shared
+        // `written_row_takes_entry` rule (the admin import decides from
+        // the same `get` reads, before and after the upsert); otherwise
+        // it keeps its own columns.
+        let before = match to.get(&ctx, &mem.id).await {
+            Ok(existing) => match to
+                .read_atom_columns(&ctx, std::slice::from_ref(&mem.id))
+                .await
+            {
+                Ok(cols) => Some((
+                    !crate::storage::imported_row_diverges(&existing, mem),
+                    cols.is_empty(),
+                )),
+                Err(e) => {
+                    report.errors.push(format_probe_error(&mem.id, &e));
+                    continue;
+                }
+            },
+            Err(crate::store::StoreError::NotFound { .. }) => None,
+            Err(e) => {
+                report.errors.push(format_probe_error(&mem.id, &e));
+                continue;
+            }
+        };
+        match to.store(&ctx, mem).await {
+            Ok(stored_id) => {
+                report.memories_written += 1;
+                if stored_id != mem.id {
+                    merged_ids.insert(mem.id.clone(), stored_id);
+                } else if let Some((before_same, before_all_null)) = before {
+                    // A probe failure after the write keeps the row's own
+                    // columns and is reported, so the migrate refuses
+                    // success (`written < read` never hides it).
+                    let after_same = match to.get(&ctx, &mem.id).await {
+                        Ok(after) => !crate::storage::imported_row_diverges(&after, mem),
+                        Err(e) => {
+                            report.errors.push(format_probe_error(&mem.id, &e));
+                            false
+                        }
+                    };
+                    if !crate::portability::atom_columns::written_row_takes_entry(
+                        before_same,
+                        before_all_null,
+                        after_same,
+                    ) {
+                        kept_own_ids.insert(stored_id);
+                    }
+                }
+                // Only a row that actually landed can receive its
+                // embedding in Phase 3 (a failed write leaves no
+                // destination row to stamp).
+                migrated_ids.push(mem.id.clone());
+            }
+            Err(e) => report.errors.push(format!("write {} failed: {e}", mem.id)),
+        }
+    }
+
+    // Every read either writes-ok or records an error, so `written < read`
+    // with an empty error set is structurally impossible today — assert it so
+    // any future regression that silently drops a write FAILS LOUDLY instead
+    // of minting a false success.
     if !dry_run && report.errors.is_empty() && report.memories_written != report.memories_read {
         report.errors.push(format!(
             "incomplete migrate: read {} memories but wrote {} with no \
              recorded error — refusing to report success",
             report.memories_read, report.memories_written
         ));
+    }
+
+    // Phase 2b — the restore-only atomisation columns (#10031 / #10034).
+    // `Memory` does not carry `atomised_into` / `atom_of` /
+    // `mentioned_entity_id` / `kind_provenance`, so `store()` above landed
+    // every row with them NULL. Read them for the rows that landed and apply
+    // them on the destination in ONE destination transaction, after every
+    // row (an `atom_of` parent is a row). A refusal is a recorded error, so
+    // the migrate never reports success with the columns dropped.
+    //
+    // decision: a second trait read (`read_atom_columns`) over carrying the
+    // columns on the `list()` page, because `list()` returns `Memory`, and
+    // widening `Memory` is the option the 3-agent vote (71472661) rejected.
+    if let Some(to) = to
+        && !migrated_ids.is_empty()
+    {
+        match from.read_atom_columns(&ctx, &migrated_ids).await {
+            Ok(mut entries) => {
+                entries.retain(|e| !kept_own_ids.contains(&e.id));
+                // #10411 F2 — a merged row refuses the whole apply with the
+                // exact reason, and nothing is applied.
+                if entries.is_empty() {
+                    // Nothing to apply: no landed row carries a column, or
+                    // each one that does keeps its own (F3a).
+                } else if let Err(refused) =
+                    crate::portability::atom_columns::check_merged(&entries, &merged_ids)
+                {
+                    report.errors.push(format!(
+                        "atomisation columns not applied: {}",
+                        refused.reason
+                    ));
+                } else {
+                    match to.apply_atom_columns(&ctx, &entries).await {
+                        // #10411 F1 — an absent parent is a counted, named
+                        // loss, not a refusal.
+                        Ok(applied) => {
+                            report.atom_parents_absent = applied.parents_absent.total();
+                            report.atom_parents_absent_warnings = applied.parents_absent.warnings();
+                        }
+                        Err(e) => report
+                            .errors
+                            .push(format!("atomisation columns not applied: {e}")),
+                    }
+                }
+            }
+            Err(e) => report
+                .errors
+                .push(format!("atomisation columns not read: {e}")),
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -577,7 +1033,7 @@ async fn run(
 
     // ─────────────────────────────────────────────────────────────────
     // Phase 2 — `memory_links` (v0.7.0 F6 Gap 2), AFTER every node landed.
-    phase_links(to, &ctx, &links, &dst_links, &mut report).await;
+    phase_links(to, &ctx, &links, &mut report).await;
 
     report
 }
@@ -585,28 +1041,25 @@ async fn run(
 /// Phase 2 of [`run`] — replay the source's `memory_links` onto the
 /// destination once every node exists there.
 ///
-/// Both adapters' link inserts upsert on the `(source_id, target_id,
-/// relation)` unique key (`ON CONFLICT DO NOTHING` / `INSERT OR IGNORE`),
-/// so a re-run is idempotent: a triple already present in the pre-snapshot
-/// `dst_links` is counted in `links_skipped`, a fresh one in `links_written`.
-/// The pre-snapshot replaces a per-link existence RPC and keeps the phase at
-/// O(|links|).
+/// #10414 F3 — every link goes through
+/// [`MemoryStore::restore_link`], the ONE rule and the ONE write every lane
+/// that brings a link in from outside data uses: the stored level is what
+/// the DESTINATION proves (looked up by the link's `observed_by` in the
+/// destination's key directory), never the source row's claim; a forged
+/// signature writes nothing; a natural key the destination already holds is
+/// compared column by column and never updated (an equal row is a skip, a
+/// differing one a kept conflict). Before #10414 this wrote through
+/// [`MemoryStore::apply_remote_link`] with the source's raw level, so a
+/// hand-raised or forged level crossed backends unchecked.
 ///
-/// v1.0.0 #3435 — the write goes through
-/// [`MemoryStore::apply_remote_link`], the inbound (federation) funnel, NOT
-/// [`MemoryStore::link`]. Two reasons, both load-bearing:
-///
-/// 1. The inbound funnel BYPASSES the per-write Pass-0 wall-clock lineage
-///    guard (#1859), whose single-clock proof does not hold for edges minted
-///    elsewhere; acyclicity was already asserted structurally over the
-///    COMPLETE final graph in Phase 0, so the import is order-independent
-///    for any valid DAG and every edge either lands or is a REPORTED error.
-/// 2. It persists the source row's `(signature, observed_by, valid_from,
-///    valid_until)` VERBATIM. Re-signing on the destination would claim the
-///    edge as the migration tool's own attestation rather than the original
-///    observer's; the row stays opaque, exactly as a federation receiver
-///    keeps it. The attestation LEVEL is carried when the source read
-///    surfaces it and floors at `unsigned` otherwise — never upgraded.
+/// v1.0.0 #3435 still holds: the write runs
+/// [`LinkRestoreGates::Migration`], the federation-inbound gate set, which
+/// BYPASSES the per-write Pass-0 wall-clock lineage guard (#1859);
+/// acyclicity was asserted structurally over the COMPLETE final graph in
+/// Phase 0, so the copy is order-independent for any valid DAG and every
+/// edge either lands or is a REPORTED error. The row's `(signature,
+/// observed_by, valid_from, valid_until)` and cids land VERBATIM, never
+/// re-signed.
 ///
 /// Under `to == None` (dry run) every link is tallied in `links_read` and
 /// nothing is written.
@@ -614,56 +1067,74 @@ async fn phase_links(
     to: Option<&dyn MemoryStore>,
     ctx: &CallerContext,
     links: &[crate::models::MemoryLink],
-    dst_links: &[crate::models::MemoryLink],
     report: &mut MigrationReport,
 ) {
-    // v0.7.0 fix campaign R1-M4 — relation is an enum; project it to its
-    // canonical wire string so the set key shape is stable.
-    let dst_pre: std::collections::BTreeSet<(&str, &str, &str)> = dst_links
-        .iter()
-        .map(|l| {
-            (
-                l.source_id.as_str(),
-                l.target_id.as_str(),
-                l.relation.as_str(),
-            )
-        })
-        .collect();
-    let unsigned = crate::models::AttestLevel::Unsigned.as_str();
+    use crate::portability::link_restore::{
+        LinkAdmission, LinkRestoreGates, LinkRestoreOutcome, cap_link_warnings,
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
     for link in links {
         report.links_read += 1;
         let Some(to) = to else {
             continue;
         };
-        let key = (
-            link.source_id.as_str(),
-            link.target_id.as_str(),
-            link.relation.as_str(),
-        );
-        let already_present = dst_pre.contains(&key);
-        let attest_level = link.attest_level.as_deref().unwrap_or(unsigned);
-        match to.apply_remote_link(ctx, link, attest_level).await {
-            Ok(()) => {
-                if already_present {
-                    report.links_skipped += 1;
-                } else {
-                    report.links_written += 1;
-                }
-            }
-            Err(e) => {
-                report.errors.push(format!(
-                    "write link {}->{}/{} failed: {e}",
-                    link.source_id, link.target_id, link.relation
-                ));
-            }
+        let name = format!("{}->{}/{}", link.source_id, link.target_id, link.relation);
+        match to
+            .restore_link(
+                ctx,
+                link,
+                LinkRestoreGates::Migration,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+        {
+            Ok(LinkRestoreOutcome::Written) => report.links_written += 1,
+            Ok(LinkRestoreOutcome::AlreadyPresent) => report.links_skipped += 1,
+            Ok(LinkRestoreOutcome::ConflictKept) => report.links_conflict_kept += 1,
+            Ok(LinkRestoreOutcome::ForgedSkipped) => report.links_attest_forged_skipped += 1,
+            Ok(LinkRestoreOutcome::Suppressed) => report.errors.push(format!(
+                "write link {name} not applied: {}",
+                crate::portability::link_restore::LINK_SUPPRESSED
+            )),
+            Ok(LinkRestoreOutcome::Refused(reason)) => report
+                .errors
+                .push(format!("write link {name} refused: {reason}")),
+            Err(e) => report.errors.push(format!("write link {name} failed: {e}")),
         }
     }
+    report.links_attest_lowered = tally.lowered;
+    report.links_attest_relabeled = tally.relabeled;
+    report.link_warnings = cap_link_warnings(&warnings);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{Memory, Tier};
+    use crate::store::Filter;
+
+    /// #10064 F2 — the exact namespaces each migrate scope reads, written out.
+    #[test]
+    fn scope_namespaces_is_the_namespace_and_its_inbox_alias_10064() {
+        let rows: [(Option<&str>, Vec<Option<&str>>); 6] = [
+            (None, vec![None]),
+            (Some("work"), vec![Some("work")]),
+            (
+                Some("_inbox/alice"),
+                vec![Some("_inbox/alice"), Some("_messages/alice")],
+            ),
+            (Some("_messages/alice"), vec![Some("_messages/alice")]),
+            (Some("_inbox/"), vec![Some("_inbox/"), Some("_messages/")]),
+            (Some("x/_inbox/alice"), vec![Some("x/_inbox/alice")]),
+        ];
+        for (input, want) in rows {
+            let want: Vec<Option<String>> =
+                want.into_iter().map(|w| w.map(str::to_string)).collect();
+            assert_eq!(scope_namespaces(input), want, "scope of {input:?}");
+        }
+    }
 
     fn sample_memory(id: &str, ns: &str, title: &str) -> Memory {
         sample_memory_at(id, ns, title, chrono::Utc::now())
@@ -1230,12 +1701,62 @@ mod tests {
     /// inner SqliteStore or fall through to the trait defaults.
     struct FailingListStore {
         inner: SqliteStore,
+        /// #10064 — fail every export page read after the census walk (the
+        /// copy walk), so the census passes and the copy read fails.
         fail_list: std::sync::atomic::AtomicBool,
         fail_list_links: std::sync::atomic::AtomicBool,
+        /// #10060 / #10064 — how a post-census page loses a row.
+        drop: CopyDrop,
+        /// Set once an export page ends the census walk (`next_cursor`
+        /// `None`); every later page is a copy-walk page.
+        census_done: std::sync::atomic::AtomicBool,
+    }
+
+    /// How a copy-walk page loses one row.
+    #[derive(Clone, Debug)]
+    enum CopyDrop {
+        /// Nothing is lost.
+        Nothing,
+        /// The row vanishes from the page entirely (the walk never saw it):
+        /// the census mismatch must refuse.
+        Row(String),
+        /// The query returned the row but the page does not carry it (the
+        /// shape of a projection that skips a row it cannot open): the
+        /// classifier must refuse.
+        CarriedOnly(String),
+    }
+
+    impl FailingListStore {
+        fn new(inner: SqliteStore, fail_list: bool, fail_list_links: bool, drop: CopyDrop) -> Self {
+            Self {
+                inner,
+                fail_list: std::sync::atomic::AtomicBool::new(fail_list),
+                fail_list_links: std::sync::atomic::AtomicBool::new(fail_list_links),
+                drop,
+                census_done: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
     }
 
     #[async_trait::async_trait]
     impl MemoryStore for FailingListStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+
         fn capabilities(&self) -> crate::store::Capabilities {
             self.inner.capabilities()
         }
@@ -1269,12 +1790,41 @@ mod tests {
             ctx: &CallerContext,
             filter: &Filter,
         ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
-            if self.fail_list.load(std::sync::atomic::Ordering::SeqCst) {
+            self.inner.list(ctx, filter).await
+        }
+        async fn export_memories_page(
+            &self,
+            cursor: Option<&crate::export_paging::ExportCursor>,
+            limit: usize,
+            as_of: chrono::DateTime<chrono::Utc>,
+            namespace: Option<&str>,
+        ) -> crate::store::StoreResult<crate::export_paging::ExportMemoriesPage> {
+            use std::sync::atomic::Ordering;
+            let copying = self.census_done.load(Ordering::SeqCst);
+            if copying && self.fail_list.load(Ordering::SeqCst) {
                 return Err(crate::store::StoreError::Backend(
                     crate::store::BoxBackendError::new("injected list failure"),
                 ));
             }
-            self.inner.list(ctx, filter).await
+            let mut page = self
+                .inner
+                .export_memories_page(cursor, limit, as_of, namespace)
+                .await?;
+            if !copying {
+                if page.next_cursor.is_none() {
+                    self.census_done.store(true, Ordering::SeqCst);
+                }
+                return Ok(page);
+            }
+            match &self.drop {
+                CopyDrop::Nothing => {}
+                CopyDrop::Row(id) => {
+                    page.memories.retain(|m| &m.id != id);
+                    page.scope.raw_ids.retain(|raw| raw != id);
+                }
+                CopyDrop::CarriedOnly(id) => page.memories.retain(|m| &m.id != id),
+            }
+            Ok(page)
         }
         async fn search(
             &self,
@@ -1297,6 +1847,19 @@ mod tests {
             link: &MemoryLink,
         ) -> crate::store::StoreResult<()> {
             self.inner.link(ctx, link).await
+        }
+        async fn restore_link(
+            &self,
+            ctx: &CallerContext,
+            link: &MemoryLink,
+            gates: crate::portability::link_restore::LinkRestoreGates,
+            tally: &mut crate::portability::link_restore::LinkAdmission,
+            warnings: &mut Vec<String>,
+        ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+        {
+            self.inner
+                .restore_link(ctx, link, gates, tally, warnings)
+                .await
         }
         async fn list_links(
             &self,
@@ -1323,20 +1886,71 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_reports_source_list_failure() {
-        // Drives lines 172-174 — source `list()` returns Err.
+        // #10064 — the copy walk's first page read fails after a clean
+        // census: the run records the exact error (its own kind, never a
+        // sealed refusal) and writes nothing.
         let src_tmp = tempfile::NamedTempFile::new().unwrap();
         let dst_tmp = tempfile::NamedTempFile::new().unwrap();
         let inner = SqliteStore::open(src_tmp.path()).unwrap();
-        let src = FailingListStore {
-            inner,
-            fail_list: std::sync::atomic::AtomicBool::new(true),
-            fail_list_links: std::sync::atomic::AtomicBool::new(false),
-        };
+        let ctx = CallerContext::for_agent("ai:seed");
+        inner
+            .store(&ctx, &sample_memory("F0", "ns", "f0"))
+            .await
+            .unwrap();
+        let src = FailingListStore::new(inner, true, false, CopyDrop::Nothing);
         let dst = SqliteStore::open(dst_tmp.path()).unwrap();
         let r = migrate(&src, &dst, 10, None, false).await;
-        assert!(!r.errors.is_empty());
-        assert!(r.errors.iter().any(|e| e.contains("source list failed")));
+        assert_eq!(
+            r.errors,
+            vec![
+                "source list failed at copy page 0: underlying backend error: injected list \
+                 failure"
+                    .to_string()
+            ]
+        );
+        assert_eq!(r.memories_read, 0);
         assert_eq!(r.memories_written, 0);
+        assert!(
+            dst.list(&ctx, &Filter::default()).await.unwrap().is_empty(),
+            "nothing reached the destination"
+        );
+    }
+
+    /// #10064 — a copy page whose query returned a row it does not carry is
+    /// refused by the classifier before any write: the walk never silently
+    /// skips a row, even one the census also missed.
+    #[tokio::test]
+    async fn migrate_refuses_a_copy_page_that_drops_a_returned_row_10064() {
+        let src_tmp = tempfile::NamedTempFile::new().unwrap();
+        let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+        let inner = SqliteStore::open(src_tmp.path()).unwrap();
+        let ctx = CallerContext::for_agent("ai:seed");
+        for n in 0..6 {
+            inner
+                .store(
+                    &ctx,
+                    &sample_memory(&format!("C{n}"), "ns", &format!("c{n}")),
+                )
+                .await
+                .unwrap();
+        }
+        let src = FailingListStore::new(inner, false, false, CopyDrop::CarriedOnly("C2".into()));
+        let dst = SqliteStore::open(dst_tmp.path()).unwrap();
+        let r = migrate(&src, &dst, 10, None, false).await;
+        assert_eq!(
+            r.errors,
+            vec![
+                "source copy refused before any write: page holds 6 raw row(s) but carries 5 \
+                 memories (0 undecryptable)"
+                    .to_string()
+            ]
+        );
+        assert_eq!(r.memories_read, 0);
+        assert_eq!(r.memories_written, 0);
+        assert!(
+            dst.list(&ctx, &Filter::default()).await.unwrap().is_empty(),
+            "nothing reached the destination"
+        );
     }
 
     #[tokio::test]
@@ -1351,11 +1965,7 @@ mod tests {
             .store(&ctx, &sample_memory("Z0", "ns", "z0"))
             .await
             .unwrap();
-        let src = FailingListStore {
-            inner,
-            fail_list: std::sync::atomic::AtomicBool::new(false),
-            fail_list_links: std::sync::atomic::AtomicBool::new(true),
-        };
+        let src = FailingListStore::new(inner, false, true, CopyDrop::Nothing);
         let dst = SqliteStore::open(dst_tmp.path()).unwrap();
         let r = migrate(&src, &dst, 10, None, false).await;
         // #3435 — the edge set is read in Phase 0, BEFORE any memory is
@@ -1368,6 +1978,48 @@ mod tests {
                 .any(|e| e.contains("source list_links failed")),
             "errors: {:?}",
             r.errors
+        );
+    }
+
+    /// #10060 — a source whose copy walk never sees a row the census holds
+    /// (the row vanished between the two walks) no longer reports success:
+    /// the run fails closed with the exact incomplete-migrate error and,
+    /// since #10064, before any write.
+    #[tokio::test]
+    async fn migrate_fails_closed_when_list_drops_a_census_row_10060() {
+        let src_tmp = tempfile::NamedTempFile::new().unwrap();
+        let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+        let inner = SqliteStore::open(src_tmp.path()).unwrap();
+        let ctx = CallerContext::for_agent("ai:seed");
+        for n in 0..6 {
+            inner
+                .store(
+                    &ctx,
+                    &sample_memory(&format!("D{n}"), "ns", &format!("d{n}")),
+                )
+                .await
+                .unwrap();
+        }
+        let src = FailingListStore::new(inner, false, false, CopyDrop::Row("D3".to_string()));
+        let dst = SqliteStore::open(dst_tmp.path()).unwrap();
+        // One page, so the dropped row is the only one the walk misses.
+        let r = migrate(&src, &dst, 10, None, false).await;
+        assert_eq!(
+            r.errors,
+            vec![
+                "incomplete migrate: source census holds 1 row(s) the paged read never \
+                 returned (first id D3); refusing to report success"
+                    .to_string()
+            ]
+        );
+        assert_eq!(r.memories_read, 5);
+        assert_eq!(
+            r.memories_written, 0,
+            "the mismatch refuses before any write"
+        );
+        assert!(
+            dst.list(&ctx, &Filter::default()).await.unwrap().is_empty(),
+            "nothing reached the destination"
         );
     }
 
@@ -1384,11 +2036,7 @@ mod tests {
             .await
             .unwrap();
         let dst_inner = SqliteStore::open(dst_tmp.path()).unwrap();
-        let dst = FailingListStore {
-            inner: dst_inner,
-            fail_list: std::sync::atomic::AtomicBool::new(false),
-            fail_list_links: std::sync::atomic::AtomicBool::new(true),
-        };
+        let dst = FailingListStore::new(dst_inner, false, true, CopyDrop::Nothing);
         let r = migrate(&src_inner, &dst, 10, None, false).await;
         // #3435 — the destination pre-snapshot is taken in Phase 0 (it is
         // half of the final-graph verdict), so its failure refuses the

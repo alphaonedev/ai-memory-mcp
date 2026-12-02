@@ -7,6 +7,10 @@
 //! body (pull/push/merge/dry-run).
 
 use crate::cli::CliOutput;
+// #10422 — the links a sync carries are the full-export rows (each with its
+// stored `attest_level` claim), so the destination proves each claim again
+// through the ONE rule instead of storing every link `unsigned`.
+use crate::portability::link_restore::{LinkReceipt, export_links_with_attestation};
 use crate::{db, identity, models, tls, validate};
 use anyhow::Result;
 use clap::Args;
@@ -299,17 +303,19 @@ struct SyncPreview {
 }
 
 impl SyncPreview {
-    fn classify(local: Option<&models::Memory>, remote: &models::Memory) -> MergeOutcome {
-        match local {
-            None => MergeOutcome::New,
-            Some(existing) => {
-                if remote.updated_at > existing.updated_at {
-                    MergeOutcome::Update
-                } else {
-                    MergeOutcome::Noop
-                }
-            }
-        }
+    /// #8912 — the preview reports what the live run WOULD do: the same
+    /// [`sync_disposition`] verdict the write path takes, split by whether the
+    /// destination already holds the id.
+    fn classify(
+        dest: &rusqlite::Connection,
+        dest_row: Option<&models::Memory>,
+        incoming: &models::Memory,
+    ) -> Result<MergeOutcome> {
+        Ok(match sync_disposition(dest, incoming)? {
+            SyncDisposition::Write if dest_row.is_none() => MergeOutcome::New,
+            SyncDisposition::Write => MergeOutcome::Update,
+            SyncDisposition::KeptDestination | SyncDisposition::Covenant => MergeOutcome::Noop,
+        })
     }
 }
 
@@ -317,6 +323,144 @@ enum MergeOutcome {
     New,
     Update,
     Noop,
+}
+
+/// #8912 — the destination's verdict on one incoming row, decided BEFORE any
+/// write and inside the same write transaction as the write itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncDisposition {
+    /// The incoming row is newer than anything it would replace: write it.
+    Write,
+    /// The destination holds a newer (or equal) row under the same id or the
+    /// same live `(title, namespace)` slot: the older incoming row loses.
+    KeptDestination,
+    /// The destination forgot (tombstone) or archived the id: never re-admit
+    /// it (the `import` covenant, `cli/io.rs` `skipped_by_covenant`).
+    Covenant,
+}
+
+/// #8912 / #10403 — the ONE newer-wins verdict for a sync write (live run AND
+/// preview). Orders by instant (`rfc3339_epoch_micros`), refusing an
+/// unparseable `incoming.updated_at` rather than silently classifying it as
+/// `KeptDestination`. The tie-break mirrors `db::insert_if_newer`: an equal
+/// instant keeps the destination unless the incoming id sorts strictly after
+/// it.
+fn sync_disposition(
+    dest: &rusqlite::Connection,
+    incoming: &models::Memory,
+) -> Result<SyncDisposition> {
+    if db::memory_is_tombstoned(dest, &incoming.id)?
+        || db::memory_is_genuinely_archived(dest, &incoming.id)?
+    {
+        return Ok(SyncDisposition::Covenant);
+    }
+    let incoming_micros = crate::models::write_clock::WriteClock::from_caller(
+        models::field_names::UPDATED_AT,
+        &incoming.updated_at,
+    )?
+    .instant()
+    .timestamp_micros();
+    let epoch_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
+    let dest_newer: bool = dest.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM memories \
+             WHERE (id = ?1 OR (title = ?2 AND namespace = ?3 AND {})) \
+             AND ({epoch_fn}(updated_at) > ?4 OR ({epoch_fn}(updated_at) = ?4 AND id >= ?1)))",
+            models::TITLE_SLOT_INDEX_PREDICATE
+        ),
+        rusqlite::params![
+            incoming.id,
+            incoming.title,
+            incoming.namespace,
+            incoming_micros
+        ],
+        |r| r.get(0),
+    )?;
+    Ok(if dest_newer {
+        SyncDisposition::KeptDestination
+    } else {
+        SyncDisposition::Write
+    })
+}
+
+/// #8912 — which funnel a sync leg writes an admitted row through.
+#[derive(Clone, Copy)]
+enum SyncWrite {
+    /// pull / push: the plain insert funnel (a primary-key clash is refused).
+    Insert,
+    /// merge: the last-writer-wins funnel.
+    InsertIfNewer,
+}
+
+/// #8912 — the named, counted outcome of every row a sync leg offered.
+#[derive(Default)]
+struct SyncWriteTally {
+    written: usize,
+    kept_destination: usize,
+    skipped_by_covenant: usize,
+    refused: usize,
+}
+
+/// #8912 — decide and write ONE row as a single write transaction, so no
+/// writer can land between the newer-wins verdict and the write. A write the
+/// destination rejects is counted `refused` and named on stderr (never
+/// dropped silently); the run then exits `EXIT_EXPORT_INCOMPLETE`.
+fn sync_write(
+    dest: &rusqlite::Connection,
+    mem: &models::Memory,
+    mode: SyncWrite,
+    tally: &mut SyncWriteTally,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    let verdict = db::in_write_txn(dest, || {
+        let disposition = sync_disposition(dest, mem)?;
+        if disposition == SyncDisposition::Write {
+            match mode {
+                SyncWrite::Insert => db::insert(dest, mem),
+                SyncWrite::InsertIfNewer => db::insert_if_newer(dest, mem),
+            }?;
+        }
+        Ok(disposition)
+    });
+    match verdict {
+        Ok(SyncDisposition::Write) => tally.written += 1,
+        Ok(SyncDisposition::KeptDestination) => tally.kept_destination += 1,
+        Ok(SyncDisposition::Covenant) => tally.skipped_by_covenant += 1,
+        Err(e) => {
+            tally.refused += 1;
+            tracing::warn!(memory_id = %mem.id, "sync: destination refused the row: {e:#}");
+            writeln!(out.stderr, "sync: refused memory {}: {e:#}", mem.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// #8912 — text lines for the non-zero sync outcomes, then the exit code
+/// (precedent `cli/io.rs` `import_exit_code`): a refused row means the
+/// destination is NOT a faithful copy, so the run exits non-zero.
+fn sync_outcome(tally: &SyncWriteTally, json_out: bool, out: &mut CliOutput<'_>) -> Result<i32> {
+    tracing::debug!(
+        kept_destination = tally.kept_destination,
+        "sync: older incoming rows kept the newer destination row"
+    );
+    if !json_out && tally.skipped_by_covenant > 0 {
+        writeln!(
+            out.stdout,
+            "  {} row(s) skipped: the destination forgot or archived them",
+            tally.skipped_by_covenant
+        )?;
+    }
+    if tally.refused == 0 {
+        return Ok(0);
+    }
+    let code = crate::export_scope::EXIT_EXPORT_INCOMPLETE;
+    writeln!(
+        out.stderr,
+        "ERROR: this sync was INCOMPLETE — {} row(s) were refused by the destination \
+         (named above). Exiting {code}.",
+        tally.refused
+    )?;
+    Ok(code)
 }
 
 /// `sync` handler.
@@ -327,7 +471,7 @@ pub fn run(
     json_out: bool,
     cli_agent_id: Option<&str>,
     out: &mut CliOutput<'_>,
-) -> Result<()> {
+) -> Result<i32> {
     // v1.0.0 #2572 — REFUSE the LOCAL-store leg on a Postgres deployment BEFORE
     // opening the local sqlite (see `refuse_pg_store`). The `--remote-db` leg is
     // an explicit second sqlite FILE argument, not the configured store, so it
@@ -353,18 +497,20 @@ pub fn run(
         // local path too, instead of creating it.
         let local_conn = db::open_existing_read_only(db_path)?;
         let remote_conn = db::open_existing_read_only(&args.remote_db)?;
-        return cmd_sync_dry_run(&local_conn, &remote_conn, &args.direction, json_out, out);
+        cmd_sync_dry_run(&local_conn, &remote_conn, &args.direction, json_out, out)?;
+        return Ok(0);
     }
     let local_conn = db::open(db_path)?;
     let remote_conn = db::open(&args.remote_db)?;
     let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
+    // #8912 — every row any leg offers ends in exactly one named counter.
+    let mut writes = SyncWriteTally::default();
 
     match args.direction.as_str() {
         "pull" => {
             let mems = db::export_all(&remote_conn)?;
-            let links = db::export_links(&remote_conn)?;
+            let links = export_links_with_attestation(&remote_conn)?;
             validate_final_lineage_graph(&local_conn, &links)?;
-            let mut n = 0;
             let mut tally = InboundAttestTally::default();
             for mem in &mems {
                 let mut owned = mem.clone();
@@ -403,36 +549,36 @@ pub fn run(
                     tracing::warn!("sync: skipping invalid memory {}: {}", owned.id, e);
                     continue;
                 }
-                if db::insert(&local_conn, &owned).is_ok() {
-                    n += 1;
-                }
+                sync_write(&local_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
             }
-            import_sync_links(&local_conn, &links)?;
+            let link_receipt = import_sync_links(&local_conn, &links, &caller_id)?;
+            let n = writes.written;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "pull",
-                        "imported": n,
-                        // #3457 — additive: what the inbound attestation
-                        // reconcile decided. Zero on the ordinary path.
-                        (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
-                        (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
-                        "key_history_refused": tally.key_history_refused,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "pull",
+                    "imported": n,
+                    // #3457 — additive: what the inbound attestation
+                    // reconcile decided. Zero on the ordinary path.
+                    (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
+                    (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
+                    "key_history_refused": tally.key_history_refused,
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                });
+                // #10422 — additive: the link receipt keys of the import.
+                link_receipt.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "pulled {n} memories from remote")?;
                 write_attestation_tally(out, &tally)?;
+                write_link_tally(out, "pulled", &link_receipt)?;
             }
         }
         "push" => {
             let mems = db::export_all(&local_conn)?;
-            let links = db::export_links(&local_conn)?;
+            let links = export_links_with_attestation(&local_conn)?;
             validate_final_lineage_graph(&remote_conn, &links)?;
-            let mut n = 0;
             let mut pubkey_bindings_stripped = 0usize;
             for mem in &mems {
                 let mut owned = mem.clone();
@@ -441,23 +587,24 @@ pub fn run(
                     tracing::warn!("sync: skipping invalid memory {}: {}", owned.id, e);
                     continue;
                 }
-                if db::insert(&remote_conn, &owned).is_ok() {
-                    n += 1;
-                }
+                sync_write(&remote_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
             }
-            import_sync_links(&remote_conn, &links)?;
+            let link_receipt = import_sync_links(&remote_conn, &links, &caller_id)?;
+            let n = writes.written;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "push",
-                        "exported": n,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "push",
+                    "exported": n,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                });
+                // #10422 — additive: the link receipt keys of the remote leg.
+                link_receipt.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "pushed {n} memories to remote")?;
+                write_link_tally(out, "pushed", &link_receipt)?;
                 if pubkey_bindings_stripped > 0 {
                     writeln!(
                         out.stdout,
@@ -468,13 +615,12 @@ pub fn run(
         }
         "merge" => {
             let r_mems = db::export_all(&remote_conn)?;
-            let r_links = db::export_links(&remote_conn)?;
+            let r_links = export_links_with_attestation(&remote_conn)?;
             let l_mems = db::export_all(&local_conn)?;
-            let l_links = db::export_links(&local_conn)?;
+            let l_links = export_links_with_attestation(&local_conn)?;
             // Both legs leave the SAME final graph (the union), so one
             // verdict covers both directions.
             validate_final_lineage_graph(&local_conn, &r_links)?;
-            let (mut pulled, mut pushed) = (0, 0);
             let mut tally = InboundAttestTally::default();
             for mem in &r_mems {
                 let mut owned = mem.clone();
@@ -510,47 +656,64 @@ pub fn run(
                 if validate::validate_memory(&owned).is_err() {
                     continue;
                 }
-                if db::insert_if_newer(&local_conn, &owned).is_ok() {
-                    pulled += 1;
-                }
+                sync_write(
+                    &local_conn,
+                    &owned,
+                    SyncWrite::InsertIfNewer,
+                    &mut writes,
+                    out,
+                )?;
             }
+            let pulled = writes.written;
             for mem in &l_mems {
                 let mut owned = mem.clone();
                 strip_sync_pubkey_binding(&mut owned, &mut tally.pubkey_bindings_stripped);
                 if validate::validate_memory(&owned).is_err() {
                     continue;
                 }
-                if db::insert_if_newer(&remote_conn, &owned).is_ok() {
-                    pushed += 1;
-                }
+                sync_write(
+                    &remote_conn,
+                    &owned,
+                    SyncWrite::InsertIfNewer,
+                    &mut writes,
+                    out,
+                )?;
             }
+            let pushed = writes.written.saturating_sub(pulled);
             // Every node of BOTH legs exists on both sides before either edge
             // set is imported (v1.0.0 #3435 — edges after nodes).
-            import_sync_links(&local_conn, &r_links)?;
-            import_sync_links(&remote_conn, &l_links)?;
+            let pulled_links = import_sync_links(&local_conn, &r_links, &caller_id)?;
+            let pushed_links = import_sync_links(&remote_conn, &l_links, &caller_id)?;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "merge",
-                        "pulled": pulled,
-                        "pushed": pushed,
-                        // #3457 — additive; describes the INBOUND leg only.
-                        (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
-                        (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
-                        "key_history_refused": tally.key_history_refused,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "merge",
+                    "pulled": pulled,
+                    "pushed": pushed,
+                    // #3457 — additive; describes the INBOUND leg only.
+                    (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
+                    (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
+                    "key_history_refused": tally.key_history_refused,
+                    // #8912 — summed over BOTH legs.
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                    // #10422 — additive: the remote leg's link receipt.
+                    "push_links": link_receipt_json(&pushed_links),
+                });
+                // #10422 — additive: the INBOUND leg's link receipt keys,
+                // top level like the #3457 keys above.
+                pulled_links.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "merged: pulled {pulled}, pushed {pushed}")?;
                 write_attestation_tally(out, &tally)?;
+                write_link_tally(out, "pulled", &pulled_links)?;
+                write_link_tally(out, "pushed", &pushed_links)?;
             }
         }
         _ => unreachable!("direction validated before either database was opened"),
     }
-    Ok(())
+    sync_outcome(&writes, json_out, out)
 }
 
 /// v1.0.0 #3435 — refusal slug for a `sync` remote that does not exist.
@@ -586,39 +749,46 @@ fn validate_final_lineage_graph(
 
 /// v1.0.0 #3435 — replay `links` onto `conn` AFTER every node landed.
 ///
-/// Writes go through `db::create_link_inbound`, the federation funnel:
-/// it bypasses ONLY the per-write Pass-0 wall-clock lineage heuristic
-/// (already covered by [`validate_final_lineage_graph`]), keeps the
-/// `reflects_on` structural cycle check, and persists the source row's
-/// `(signature, observed_by, valid_from, valid_until)` verbatim at the
-/// `unsigned` attestation floor — the CLI verifies no link signatures, so
-/// it claims none. Pre-fix the loop was `let _ = db::create_link(..)`, which
-/// swallowed the wall-clock refusal and every other failure SILENTLY; a
-/// write failure is now an error naming the edge. A structurally invalid
-/// row (`validate_link` — self-link / bad id shape, a legacy-DB defence the
-/// R1-M2 CHECK trigger already covers on the write side) is still skipped,
-/// with a WARN rather than in silence.
-fn import_sync_links(conn: &rusqlite::Connection, links: &[models::MemoryLink]) -> Result<()> {
-    use anyhow::Context as _;
-    let unsigned = models::AttestLevel::Unsigned.as_str();
-    for link in links {
-        if let Err(e) =
-            validate::validate_link(&link.source_id, &link.target_id, link.relation.as_str())
-        {
-            tracing::warn!(
-                "sync: skipping structurally invalid link {}->{}/{}: {e}",
-                link.source_id,
-                link.target_id,
-                link.relation
-            );
-            continue;
-        }
-        db::create_link_inbound(conn, link, unsigned).with_context(|| {
-            format!(
-                "sync: import link {}->{}/{}",
-                link.source_id, link.target_id, link.relation
-            )
-        })?;
+/// #10422 — every link goes through the ONE link restore rule and the ONE
+/// write every other lane uses
+/// ([`crate::portability::link_restore::restore_sync_links`]): the
+/// signature is verified against THIS node's keys, a forged link writes
+/// nothing and is counted, the stored `attest_level` is the level this node
+/// proves, a differing stored row is kept and counted, and a link without
+/// `created_at` is refused with its reason. The gate set is the
+/// federation-inbound one: the per-write Pass-0 wall-clock lineage
+/// heuristic is bypassed (already covered by
+/// [`validate_final_lineage_graph`]) and the `reflects_on` structural cycle
+/// check stays. A gate refusal or a write failure is an error naming the
+/// edge (#3435); an invalid triple is counted as refused, with a WARN.
+fn import_sync_links(
+    conn: &rusqlite::Connection,
+    links: &[models::MemoryLink],
+    caller_id: &str,
+) -> Result<LinkReceipt> {
+    let receipt = crate::portability::link_restore::restore_sync_links(conn, links, caller_id)?;
+    for warning in receipt.capped_warnings() {
+        tracing::warn!("sync: {warning}");
+    }
+    Ok(receipt)
+}
+
+/// #10422 — the link receipt keys of one sync leg as a JSON object.
+fn link_receipt_json(receipt: &LinkReceipt) -> serde_json::Value {
+    let mut value = serde_json::json!({});
+    receipt.insert_into(&mut value);
+    value
+}
+
+/// #10422 — one text line for a leg whose links did not all land as sent.
+fn write_link_tally(out: &mut CliOutput<'_>, leg: &str, receipt: &LinkReceipt) -> Result<()> {
+    let a = &receipt.admission;
+    if receipt.accounted() > a.applied {
+        writeln!(
+            out.stdout,
+            "  {leg} links: {} applied, {} forged skipped, {} conflict kept, {} lowered, {} relabeled, {} refused",
+            a.applied, a.forged_skipped, a.conflict_kept, a.lowered, a.relabeled, receipt.refused
+        )?;
     }
     Ok(())
 }
@@ -654,7 +824,8 @@ fn cmd_sync_dry_run(
 
     if classify_pull {
         for mem in &r_mems {
-            match SyncPreview::classify(local_by_id.get(mem.id.as_str()).copied(), mem) {
+            match SyncPreview::classify(local_conn, local_by_id.get(mem.id.as_str()).copied(), mem)?
+            {
                 MergeOutcome::New => preview.would_pull_new += 1,
                 MergeOutcome::Update => preview.would_pull_update += 1,
                 MergeOutcome::Noop => preview.would_pull_noop += 1,
@@ -665,7 +836,11 @@ fn cmd_sync_dry_run(
 
     if classify_push {
         for mem in &l_mems {
-            match SyncPreview::classify(remote_by_id.get(mem.id.as_str()).copied(), mem) {
+            match SyncPreview::classify(
+                remote_conn,
+                remote_by_id.get(mem.id.as_str()).copied(),
+                mem,
+            )? {
                 MergeOutcome::New => preview.would_push_new += 1,
                 MergeOutcome::Update => preview.would_push_update += 1,
                 MergeOutcome::Noop => preview.would_push_noop += 1,

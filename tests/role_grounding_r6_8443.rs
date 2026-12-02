@@ -33,6 +33,52 @@ use ai_memory::validate::validate_agent_id;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+#[cfg(feature = "sal-postgres")]
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
+
+fn local_runs_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    std::fs::create_dir_all(&root).expect("create .local-runs");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(&root)
+        .expect("tempdir in .local-runs")
+}
+
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<String>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: Option<&str>) -> Self {
+        let prev = std::env::var(key).ok();
+        // SAFETY: caller holds ENV_LOCK for the lifetime of this guard.
+        unsafe {
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        // SAFETY: caller still holds ENV_LOCK until after this guard drops.
+        unsafe {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
 const OWNER: &str = "ai:owner";
 const LONE: &str = "ai:lone-author";
 const CURATOR: &str = "ai:curator";
@@ -307,9 +353,7 @@ fn substrate_atomise_of_a_lone_foreign_source_keeps_it_foreign_c_l1_8443() {
     let _g = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: serialised by ENV_LOCK; no other cell in this binary reads it
-    // outside the lock.
-    unsafe { std::env::remove_var(AGENT_ENV) };
+    let _env = EnvVarGuard::set(AGENT_ENV, None);
     let src = mem(
         LONE,
         "lone/ns",
@@ -326,11 +370,10 @@ fn substrate_atomise_of_the_bound_owners_source_stays_owner_c_l1_8443() {
     let _g = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: serialised by ENV_LOCK.
-    unsafe { std::env::set_var(AGENT_ENV, OWNER) };
+    let env = EnvVarGuard::set(AGENT_ENV, Some(OWNER));
     let src = mem(OWNER, "owner/ns", "pref", &long_body("I prefer tool Y"));
     let got = atom_principals(&src, CURATOR);
-    unsafe { std::env::remove_var(AGENT_ENV) };
+    drop(env);
     assert!(got.iter().all(Option::is_none), "{got:?}");
 }
 
@@ -434,7 +477,7 @@ mod sal {
 
     #[tokio::test]
     async fn sqlite_agent_named_owner_can_still_write_s_m4_8443() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = super::local_runs_tempdir("rg_r6_8443_");
         let store = open_store(&dir);
         let ctx = CallerContext::for_agent(PRINCIPAL_OWNER);
         let m = mem(
@@ -460,7 +503,7 @@ mod sal {
 
     #[tokio::test]
     async fn sqlite_curator_reflection_is_saved_c_1_8443() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = super::local_runs_tempdir("rg_r6_8443_");
         let store = open_store(&dir);
         let admin = CallerContext::for_admin(CURATOR);
         let ns = "curator-r6/ns";
@@ -475,7 +518,7 @@ mod sal {
 
     #[tokio::test]
     async fn sqlite_wire_caller_naming_the_curator_is_refused_c_1_8443() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = super::local_runs_tempdir("rg_r6_8443_");
         let store = open_store(&dir);
         let ns = "curator-r6/ns";
         let src = mem(CURATOR, ns, "src", "a source row");
@@ -499,12 +542,29 @@ mod sal {
         use ai_memory::store::postgres::PostgresStore;
         use ai_memory::store::{CallerContext, MemoryStore};
 
-        async fn connect() -> Option<PostgresStore> {
-            let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok() else {
-                eprintln!("skipping: AI_MEMORY_TEST_POSTGRES_URL unset");
-                return None;
+        async fn connect() -> Option<(super::super::pg_barrier::ScratchDb, PostgresStore)> {
+            super::super::key_dir_sandbox::pin();
+            let require = std::env::var("CI").is_ok()
+                || std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_ok()
+                || std::env::var("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_ok();
+            let url = match std::env::var("AI_MEMORY_TEST_POSTGRES_URL") {
+                Ok(u) if !u.trim().is_empty() => u,
+                _ => {
+                    assert!(
+                        !require,
+                        "AI_MEMORY_TEST_POSTGRES_URL must be set under CI / PG_ISOLATE / POSTGRES_REQUIRE"
+                    );
+                    eprintln!("skipping: AI_MEMORY_TEST_POSTGRES_URL unset");
+                    return None;
+                }
             };
-            Some(PostgresStore::connect(&url).await.expect("connect"))
+            let scratch = super::super::pg_barrier::ScratchDb::create(&url, "ai_memory_8443_r6")
+                .await
+                .expect("create scratch db");
+            let store = PostgresStore::connect(&scratch.url())
+                .await
+                .expect("connect");
+            Some((scratch, store))
         }
 
         fn ns() -> String {
@@ -513,7 +573,9 @@ mod sal {
 
         #[tokio::test]
         async fn pg_curator_reflection_is_saved_c_1_8443() {
-            let Some(store) = connect().await else { return };
+            let Some((_scratch, store)) = connect().await else {
+                return;
+            };
             let admin = CallerContext::for_admin(CURATOR);
             let ns = ns();
             let src = mem("ai:someone", &ns, "src", "a source row");
@@ -526,7 +588,9 @@ mod sal {
 
         #[tokio::test]
         async fn pg_wire_caller_naming_the_curator_is_refused_c_1_8443() {
-            let Some(store) = connect().await else { return };
+            let Some((_scratch, store)) = connect().await else {
+                return;
+            };
             let ns = ns();
             let src = mem(CURATOR, &ns, "src", "a source row");
             let id = store

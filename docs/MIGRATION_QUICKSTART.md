@@ -40,7 +40,7 @@ action required for the database itself.
 
 | Area | v0.6.4 | v0.7.0 |
 |---|---|---|
-| **LLM backends** | Local Ollama only | **14 vendor aliases** + generic OpenAI-compatible (#1067): ollama, openai, xai, anthropic, gemini, kimi, qwen, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, openai-compatible |
+| **LLM backends** | Local Ollama only | **12 vendor aliases** + generic OpenAI-compatible (#1067): ollama, openai, xai, anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm, openai-compatible |
 | **Config schema** | Flat fields (`llm_model`, `ollama_url`, ...) | **Sectioned v2** (`[llm]`, `[llm.auto_tag]`, `[embeddings]`, `[reranker]`, `[storage]`) — see [`CONFIG_SCHEMA.md`](CONFIG_SCHEMA.html). Legacy v1 continues to work with deprecation WARN; removed in v0.8.0. |
 | **Secret handling** | Inline `api_key = "..."` accepted | **REJECTED at parse time** (#1146). Use `api_key_env` (env var reference) or `api_key_file` (mode 0400 enforced). |
 | **DB schema** | v20 | v57 (37 version bumps bridge the gap, auto-applied on first open) |
@@ -59,6 +59,30 @@ action required for the database itself.
 | **Boot banner LLM field** | `llm=gemma3:4b` | `llm=<backend>:<model>` when backend != ollama; legacy shape preserved when backend == ollama |
 
 ---
+
+## Upgrade note — retired provider aliases
+
+Four provider aliases are no longer accepted as a backend selector. The
+refusal applies on every surface that names a backend: `AI_MEMORY_LLM_BACKEND`,
+`AI_MEMORY_EMBED_BACKEND`, `[llm].backend`, `[embeddings].backend`,
+`[llm.auto_tag].backend`, a backend passed on the command line, and the
+`ai-memory doctor` LLM section. It applies in any case and with or without
+surrounding white space. A refused selector gets no fallback provider and no
+default base URL:
+
+```text
+LLM backend `<selector>` is not a recognized backend alias. Valid values: ollama, openai-compatible, openai, xai, anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm
+```
+
+**Before upgrading,** check each of those surfaces. If one names a selector
+that is not in the list above, switch it to a listed selector. For an
+endpoint that speaks the OpenAI wire format, use `openai-compatible` with an
+explicit base URL (`AI_MEMORY_LLM_BASE_URL` / `[llm].base_url`;
+`AI_MEMORY_EMBED_BASE_URL` / `[embeddings].base_url` for embeddings).
+
+New loader attestations for models of the retired families, served through
+any backend, record no family (the memory stays CLAIMED); existing rows are
+not rewritten.
 
 ## Tier 1 — Non-technical end user (5 steps)
 
@@ -211,9 +235,11 @@ for H in $FLEET; do ssh "$H" 'systemctl --user restart ai-memory && ai-memory do
 
 ### Postgres / Apache AGE / pgvector deployments
 
-If you run `ai-memory serve --store-url postgres://…` with the
+If you run `ai-memory serve` against a Postgres store with the
 `sal-postgres` feature, the schema upgrade happens via
-`ai-memory schema-init --store-url postgres://…` — opening the
+`ai-memory schema-init`, with the store URL in
+`AI_MEMORY_STORE_URL_FILE` (a `0600` file holding the URL) rather
+than on the command line — opening the
 store walks the in-process `migrate_v34()…migrate_v55()` async
 ladder as a side effect (there is no `--upgrade` flag). Apache AGE
 (`memory_graph`) is provisioned by the same command if the `age`
@@ -257,6 +283,10 @@ grep -l AI_MEMORY_LLM ~/.claude.json && \
 
 Drop this snippet into ansible / terraform / CI / Makefile.
 Every step is idempotent — safe to run on every play.
+Step 3 runs `schema-init` with no `--store-url` on purpose: it reads
+the store URL from `AI_MEMORY_STORE_URL_FILE` (a `0600` file), then
+`AI_MEMORY_STORE_URL`, because a URL on the command line is visible
+to every local user through the process list (#4600).
 
 ```bash
 #!/usr/bin/env bash
@@ -285,8 +315,8 @@ ai-memory config migrate || true
 
 # --- 3. Postgres schema migration (idempotent — schema-init re-runs safely;
 #         requires a --features sal,sal-postgres build of the binary)
-if [ -n "${AI_MEMORY_STORE_URL:-}" ]; then
-  ai-memory schema-init --store-url "$AI_MEMORY_STORE_URL" || true
+if [ -n "${AI_MEMORY_STORE_URL_FILE:-}" ] || [ -n "${AI_MEMORY_STORE_URL:-}" ]; then
+  ai-memory schema-init || true
 fi
 
 # --- 4. Governance → permissions (idempotent — in-place merge)

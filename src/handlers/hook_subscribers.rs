@@ -1,12 +1,14 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::ConfidenceSource;
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use chrono::Utc;
@@ -22,9 +24,9 @@ use crate::validate;
 use super::AppState;
 #[cfg(feature = "sal")]
 use super::StorageBackend;
+use super::resolve_caller_agent_id;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
-use super::{fanout_or_pending, resolve_caller_agent_id};
 
 /// Marker tag on namespace-standard rows (#1558 batch 6).
 const NAMESPACE_STANDARD_TAG: &str = "_namespace_standard";
@@ -41,7 +43,7 @@ pub struct InboxQuery {
 
 pub async fn get_inbox(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<InboxQuery>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -245,7 +247,7 @@ async fn set_namespace_standard_inner(
     app: &AppState,
     ns: &str,
     body: NamespaceStandardBody,
-    headers: Option<&HeaderMap>,
+    headers: Option<&IdentityHeaders>,
 ) -> axum::response::Response {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the #929 caller-vs-recorded-owner mutation check below. A namespace
@@ -310,7 +312,10 @@ async fn set_namespace_standard_inner(
         // and let any MCP-via-headers=None caller claim the literal
         // principal as the daemon identity.
         let ctx = if let Some(h) = headers {
-            crate::handlers::parity::http_caller_ctx(h, None)
+            match crate::handlers::parity::http_caller_ctx_checked(h, None) {
+                Ok(ctx) => ctx,
+                Err(refusal) => return refusal,
+            }
         } else {
             crate::store::CallerContext::for_agent(&caller)
         };
@@ -669,16 +674,57 @@ async fn set_namespace_standard_inner(
             .set_namespace_standard(&ctx, ns, &standard_id, body.parent.as_deref())
             .await
         {
-            Ok(()) => (
-                StatusCode::CREATED,
-                Json(json!({
+            Ok(()) => {
+                // #8741 (#9152) — deliver exactly what the SQLite arm
+                // delivers: the standard memory (read back as committed)
+                // and the explicit (namespace, standard_id, parent) binding.
+                let mut receipt = json!({
                     "namespace": ns,
                     (field_names::STANDARD_ID): standard_id,
                     "parent": body.parent,
                     (field_names::STORAGE_BACKEND): "postgres",
-                })),
-            )
-                .into_response(),
+                });
+                // #8741 round 1 (F8 / sec-F3) — both effects are read back
+                // from the store; a failed or empty read-back is the exact
+                // FANOUT_READBACK_FAILED 202, and nothing is pushed that was
+                // not read back (no entry built from request values).
+                match app.store.get(&ctx, &standard_id).await {
+                    Ok(mem) => {
+                        if let Err(resp) = super::fed_fanout::fanout_into(
+                            app,
+                            super::fed_fanout::FanoutEffect::Store(&mem),
+                            &mut receipt,
+                        )
+                        .await
+                        {
+                            return resp;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("set_namespace_standard(pg): read-back failed: {e}");
+                        return super::fed_fanout::readback_failed(app, &standard_id).map_or_else(
+                            |resp| resp,
+                            |()| (StatusCode::CREATED, Json(receipt)).into_response(),
+                        );
+                    }
+                }
+                let Some(entry) = pg_namespace_meta_entry(app, ns).await else {
+                    return super::fed_fanout::readback_failed(app, ns).map_or_else(
+                        |resp| resp,
+                        |()| (StatusCode::CREATED, Json(receipt)).into_response(),
+                    );
+                };
+                match super::fed_fanout::fanout_into(
+                    app,
+                    super::fed_fanout::FanoutEffect::NamespaceMeta(&entry),
+                    &mut receipt,
+                )
+                .await
+                {
+                    Ok(()) => (StatusCode::CREATED, Json(receipt)).into_response(),
+                    Err(resp) => resp,
+                }
+            }
             // #3758 / #4356 — the adapter's own in-transaction refusal (a bind
             // that raced the pre-check above), in the same closed shape and
             // status the pre-check and the sqlite arm return.
@@ -890,26 +936,41 @@ async fn set_namespace_standard_inner(
     drop(lock);
 
     match result {
-        Ok(v) => {
-            if let Some(ref mem) = standard_mem
-                && let Some(resp) = fanout_or_pending(app, mem).await
+        Ok(mut v) => {
+            // #8741 (#9152) — the same two effects as the PostgreSQL arm,
+            // through the ONE funnel (quorum fields on the receipt).
+            // #8741 round 1 (F3) — the set committed, so an absent read-back
+            // of either effect is the exact FANOUT_READBACK_FAILED 202 naming
+            // what could not be read, never a 201 that no peer received.
+            let Some(mem) = standard_mem.as_ref() else {
+                return super::fed_fanout::readback_failed(app, &resolved_id).map_or_else(
+                    |resp| resp,
+                    |()| (StatusCode::CREATED, Json(v)).into_response(),
+                );
+            };
+            if let Err(resp) = super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::Store(mem),
+                &mut v,
+            )
+            .await
             {
                 return resp;
             }
-            if let (Some(entry), Some(fed)) = (meta_entry.as_ref(), app.federation.as_ref()) {
-                match crate::federation::broadcast_namespace_meta_quorum(fed, entry).await {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            // #869 — typed 503 envelope via the shared helper.
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return super::under_replicated_response(&payload);
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return super::under_replicated_response(&payload);
-                    }
-                }
+            let Some(entry) = meta_entry.as_ref() else {
+                return super::fed_fanout::readback_failed(app, ns).map_or_else(
+                    |resp| resp,
+                    |()| (StatusCode::CREATED, Json(v)).into_response(),
+                );
+            };
+            if let Err(resp) = super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::NamespaceMeta(entry),
+                &mut v,
+            )
+            .await
+            {
+                return resp;
             }
             (StatusCode::CREATED, Json(v)).into_response()
         }
@@ -929,7 +990,7 @@ async fn set_namespace_standard_inner(
 
 pub async fn set_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
     Json(body): Json<NamespaceStandardBody>,
 ) -> impl IntoResponse {
@@ -953,7 +1014,7 @@ pub struct NamespaceStandardQuery {
 
 pub async fn get_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
@@ -978,7 +1039,7 @@ pub async fn get_namespace_standard(
 
 pub async fn clear_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
 ) -> impl IntoResponse {
     clear_namespace_standard_inner(&app, &ns, Some(&headers)).await
@@ -987,7 +1048,7 @@ pub async fn clear_namespace_standard(
 // Query-string forms for the S34/S35 `/api/v1/namespaces?namespace=…` shape.
 pub async fn set_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<NamespaceStandardBody>,
 ) -> impl IntoResponse {
     let Some(ns) = body
@@ -1006,7 +1067,7 @@ pub async fn set_namespace_standard_qs(
 
 pub async fn get_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
     // If no namespace is supplied this shares a route with the existing
@@ -1029,6 +1090,21 @@ pub async fn get_namespace_standard_qs(
         )
         .await;
     };
+
+    // #9355 (v1.0.0, #2032-A / H1 IDOR) — the same per-agent-key identity gate
+    // as set/clear (`set_namespace_standard_inner`, `clear_namespace_standard_inner`)
+    // BEFORE the visibility caller is resolved below. Under `enforce` a
+    // shared-key `Claimed` caller naming `X-Agent-Id: <victim>` was served the
+    // victim's `scope=private` standard. All three GET forms (path, qs, inherit)
+    // route through here. Inert for zero-config deployments.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "namespace_get_standard",
+    ) {
+        return resp;
+    }
 
     // v1.0.0 #2543 / #959 residual — explicit HTTP fetch of a namespace
     // standard is gated through the SAME canonical
@@ -1238,7 +1314,7 @@ pub async fn get_namespace_standard_qs(
 
 pub async fn clear_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
     let Some(ns) = q.namespace else {
@@ -1254,13 +1330,13 @@ pub async fn clear_namespace_standard_qs(
 /// v0.6.2 (S35 follow-up): shared implementation for path and query-string
 /// clear handlers. Runs the local clear then, on success, fans the cleared
 /// namespace out to peers via `broadcast_namespace_meta_clear_quorum`.
-/// Returns 503 `quorum_not_met` when federation is configured and the quorum
-/// contract fails — matching the pattern established by
+/// Returns `202 Accepted` + `quorum_met:false` when federation is configured
+/// and the quorum contract fails — matching the pattern established by
 /// `set_namespace_standard_inner`.
 async fn clear_namespace_standard_inner(
     app: &AppState,
     ns: &str,
-    headers: Option<&HeaderMap>,
+    headers: Option<&IdentityHeaders>,
 ) -> axum::response::Response {
     // #2131 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the #929 caller-vs-recorded-owner clear check below. Sibling of the
@@ -1308,15 +1384,26 @@ async fn clear_namespace_standard_inner(
         // header-resolved id used for the audit-record above.
         let ctx = crate::store::CallerContext::for_agent(caller.clone());
         return match app.store.clear_namespace_standard(&ctx, ns).await {
-            Ok(true) => (
-                StatusCode::OK,
-                Json(json!({
+            Ok(true) => {
+                // #8741 (#9152) — the clear travels as the same
+                // `namespace_meta_clears` entry the SQLite arm sends.
+                let mut body = json!({
                     "cleared": true,
                     "namespace": ns,
                     (field_names::STORAGE_BACKEND): "postgres",
-                })),
-            )
-                .into_response(),
+                });
+                let namespaces = [ns.to_string()];
+                match super::fed_fanout::fanout_into(
+                    &app,
+                    super::fed_fanout::FanoutEffect::NamespaceMetaClear(&namespaces),
+                    &mut body,
+                )
+                .await
+                {
+                    Ok(()) => (StatusCode::OK, Json(body)).into_response(),
+                    Err(resp) => resp,
+                }
+            }
             Ok(false) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({"error": "no namespace_meta row matched"})),
@@ -1358,26 +1445,18 @@ async fn clear_namespace_standard_inner(
     let result = crate::mcp::handle_namespace_clear_standard(&lock.0, &params);
     drop(lock);
     match result {
-        Ok(v) => {
-            if let Some(fed) = app.federation.as_ref() {
-                let namespaces = vec![ns.to_string()];
-                match crate::federation::broadcast_namespace_meta_clear_quorum(fed, &namespaces)
-                    .await
-                {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            // #869 — typed 503 envelope via the shared helper.
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return super::under_replicated_response(&payload);
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return super::under_replicated_response(&payload);
-                    }
-                }
+        Ok(mut v) => {
+            let namespaces = [ns.to_string()];
+            match super::fed_fanout::fanout_into(
+                app,
+                super::fed_fanout::FanoutEffect::NamespaceMetaClear(&namespaces),
+                &mut v,
+            )
+            .await
+            {
+                Ok(()) => (StatusCode::OK, Json(v)).into_response(),
+                Err(resp) => resp,
             }
-            (StatusCode::OK, Json(v)).into_response()
         }
         // #3407 — the owner-gate refusal is the ONE closed shape on both
         // backends (403 `NOT_OWNER`, `namespace` echoed, owner never named);
@@ -1408,7 +1487,8 @@ pub struct SessionStartBody {
 
 pub async fn session_start(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
+    authority: Option<axum::Extension<crate::identity::authority::Authority>>,
     Json(body): Json<SessionStartBody>,
 ) -> impl IntoResponse {
     // agent_id is optional for session_start; but if supplied it must validate.
@@ -1421,6 +1501,23 @@ pub async fn session_start(
         )
             .into_response();
     }
+    // PR 9390 H1 — under Enforce the body `agent_id` is a claim like the
+    // header: it must name the PROVEN principal, else the funnel's 403, before
+    // the read below. The caller is then `authority.principal()` and nothing
+    // else. Off / Advisory keep the header -> body -> anonymous contract.
+    let funnel_caller = match crate::handlers::authority::bind_request_named_principal(
+        app.http_identity_mode,
+        authority.as_ref().map(|e| &e.0),
+        headers
+            .get(crate::HEADER_API_KEY)
+            .and_then(|v| v.to_str().ok()),
+        body.agent_id.as_deref(),
+        crate::handlers::routes::SESSION_START,
+    ) {
+        crate::handlers::authority::RequestPrincipal::Funnel(p) => Some(p),
+        crate::handlers::authority::RequestPrincipal::Unchanged => None,
+        crate::handlers::authority::RequestPrincipal::Refused(resp) => return resp,
+    };
     // #2135 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the session-start read resolves + applies its `scope=private` visibility
     // filter. Pre-fix, a shared-transport-key caller forging `X-Agent-Id:
@@ -1429,14 +1526,20 @@ pub async fn session_start(
     // the enrolled-keys map, hence the `State<AppState>` signature (was
     // `State<Db>`, which cannot reach `enrolled_agent_keys`). Inert for
     // zero-config deployments.
-    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+    //
+    // #8947 — the gate also returns the principal it judged, and that principal
+    // (not the raw header string) is the visibility caller below: an empty
+    // header resolves to `anonymous:req-<uuid>` for the gate, so acting as `""`
+    // afterwards would be a second, unjudged principal.
+    let header_caller = match crate::handlers::identity_binding::admit_idor_identity(
         &app.enrolled_agent_keys,
         app.http_identity_mode,
         &headers,
         "session_start",
     ) {
-        return resp;
-    }
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     let header_agent_id = headers
         .get(crate::HEADER_AGENT_ID)
         .and_then(|v| v.to_str().ok());
@@ -1461,10 +1564,37 @@ pub async fn session_start(
         )
             .into_response();
     }
-    let caller = header_agent_id
-        .map(str::to_string)
-        .or_else(|| body.agent_id.clone())
-        .unwrap_or_else(crate::identity::anonymous_request_id);
+    // #8947 — a body-only `agent_id` becomes the visibility caller when no
+    // header is sent, and `enforce_idor_identity` above reads only the header.
+    // Hold the body principal to the same proof as a header principal:
+    // refuse it (403 `attested_identity_required`) unless the presented key
+    // is bound to that agent. decision: refuse over ignore because the
+    // header leg already refuses and the caller learns its request was wrong.
+    if let Some(b) = body.agent_id.as_deref()
+        && let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
+            &app.enrolled_agent_keys,
+            app.http_identity_mode,
+            &headers,
+            b,
+            "session_start",
+        )
+    {
+        return resp;
+    }
+    // #8947 — precedence header → body → anonymous, where "header" is the
+    // gate-resolved principal. Only a request that sends no header (or an empty
+    // one) and a body `agent_id` acts as the body principal, which the body leg
+    // above already held to key proof. decision: visibility caller = the
+    // gate-resolved principal over a 400 for an empty header, because the gate
+    // already resolves empty to anonymous and one resolution point cannot
+    // disagree with itself (conductor ruling f8e1e39a).
+    let caller = match (
+        header_agent_id.filter(|h| !h.is_empty()),
+        body.agent_id.clone(),
+    ) {
+        (None, Some(body_caller)) => body_caller,
+        _ => header_caller,
+    };
     let mut params = json!({});
     if let Some(ref n) = body.namespace {
         params["namespace"] = json!(n);
@@ -1472,6 +1602,8 @@ pub async fn session_start(
     if let Some(l) = body.limit {
         params["limit"] = json!(l);
     }
+    // PR 9390 H1 — under Enforce the acting principal is the funnel's.
+    let caller = funnel_caller.unwrap_or(caller);
 
     // FBL-09 (v1.0.0 pre-ship 3x7) — serve session_start context from the
     // CONFIGURED store on a postgres-backed daemon. Pre-fix this handler
@@ -1582,4 +1714,32 @@ pub async fn session_start(
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
+}
+
+/// #8741 round 1 (F8 / sec-F3) — the committed `namespace_meta` row of `ns`
+/// on PostgreSQL, read through the concrete adapter (the trait has no
+/// `updated_at` reader). `None` on a read error (logged), an absent or
+/// severed row, or a non-Postgres adapter: the caller then reports the
+/// exact `FANOUT_READBACK_FAILED` 202.
+#[cfg(feature = "sal")]
+async fn pg_namespace_meta_entry(
+    app: &AppState,
+    ns: &str,
+) -> Option<crate::models::NamespaceMetaEntry> {
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = app
+        .store
+        .as_any()
+        .downcast_ref::<crate::store::postgres::PostgresStore>()
+    {
+        return match pg.get_namespace_meta_entry(ns).await {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!("set_namespace_standard(pg): namespace_meta read-back failed: {e}");
+                None
+            }
+        };
+    }
+    let _ = (app, ns);
+    None
 }

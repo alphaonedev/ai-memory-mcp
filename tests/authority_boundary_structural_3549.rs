@@ -47,9 +47,16 @@
 //! guard is proven to CATCH the defect rather than pass vacuously on
 //! today's tree (M-TAUTOLOGICAL-TESTS).
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+// #9367: the ONE resolver of what is test-only (#4198/#4200), never copied.
+#[path = "common/cfg_test_modules.rs"]
+mod cfg_test_modules;
 
 const MCP_MOD: &str = "src/mcp/mod.rs";
 const LIB: &str = "src/lib.rs";
@@ -84,7 +91,7 @@ fn root() -> PathBuf {
 }
 
 fn read(rel: &str) -> String {
-    let p = root().join(rel);
+    let p = pathpin::pin_file(root().join(rel));
     fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
 }
 
@@ -122,54 +129,13 @@ fn strip_line_comments(src: &str) -> String {
         .join("\n")
 }
 
-/// The production text of a file: every INLINE `#[cfg(test)] mod x { … }`
-/// block is removed by brace matching (an out-of-line `#[cfg(test)] mod x;`
-/// declaration has no body and is left alone). Deliberately tolerant — a
-/// brace inside a string literal in a test module can only make the strip
-/// end EARLY, which leaves test text in the scan and fails LOUD, never
-/// silently narrows it.
+/// The production text of a file: every inline `cfg(test)` module body removed
+/// by the ONE resolver (`tests/common/cfg_test_modules.rs`, #4198/#4200, #9367):
+/// lexer brace matching, `cfg(all(.., test, ..))` included, an out-of-line
+/// `#[cfg(test)] mod x;` declaration kept, and an unclosed module refused
+/// (fails closed) instead of stripped to the end of the file.
 fn production_part(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut rest = src;
-    loop {
-        let Some(attr) = rest.find("#[cfg(test)]") else {
-            out.push_str(rest);
-            return out;
-        };
-        let after_attr = &rest[attr + "#[cfg(test)]".len()..];
-        let trimmed = after_attr.trim_start();
-        let is_inline_mod = trimmed.starts_with("mod ") || trimmed.starts_with("pub mod ");
-        let brace = trimmed.find('{');
-        let semi = trimmed.find(';');
-        let inline = is_inline_mod && brace.is_some_and(|b| semi.is_none_or(|sc| b < sc));
-        if !inline {
-            let keep = attr + "#[cfg(test)]".len();
-            out.push_str(&rest[..keep]);
-            rest = &rest[keep..];
-            continue;
-        }
-        let open = attr
-            + "#[cfg(test)]".len()
-            + (after_attr.len() - trimmed.len())
-            + brace.expect("brace");
-        let mut depth = 0usize;
-        let mut end = rest.len();
-        for (i, c) in rest[open..].char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = open + i + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push_str(&rest[..attr]);
-        rest = &rest[end..];
-    }
+    cfg_test_modules::strip_cfg_test_inline_mods(src)
 }
 
 // ---------------------------------------------------------------------------
@@ -475,7 +441,10 @@ fn mcp_tools_call_arm_resolves_authority_before_the_table_lookup_3549() {
 #[test]
 fn mcp_ctx_is_constructed_at_exactly_one_site_3549() {
     let mut files = Vec::new();
-    collect_rs(&root().join("src"), &mut files);
+    collect_rs(
+        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut sites = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).expect("read");
@@ -549,7 +518,10 @@ fn every_http_route_registration_sits_under_the_authority_layer_3549() {
 #[test]
 fn http_route_registrations_live_only_in_the_router_builder_3549() {
     let mut files = Vec::new();
-    collect_rs(&root().join("src"), &mut files);
+    collect_rs(
+        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut stray = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).expect("read");
@@ -634,8 +606,11 @@ fn authority_is_constructed_only_inside_its_own_module_3549() {
         "Authority::new must stay a PRIVATE fn"
     );
     let mut files = Vec::new();
-    collect_rs(&root().join("src"), &mut files);
-    collect_rs(&root().join("tests"), &mut files);
+    collect_rs(
+        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
+    collect_rs(&pathpin::pin_rs_root(root().join("tests"), 1), &mut files);
     let mut leaks = Vec::new();
     // This guard names the construction needles as string literals, so it
     // is the one file besides the definition that legitimately contains them.
@@ -678,7 +653,10 @@ fn is_visible_to_caller_is_retired_as_a_public_predicate_3549() {
         "is_visible_to_caller must not be pub / pub(crate)"
     );
     let mut files = Vec::new();
-    collect_rs(&root().join("src"), &mut files);
+    collect_rs(
+        &pathpin::pin_rs_root(root().join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut callers = Vec::new();
     for f in &files {
         if rel(f) == VISIBILITY {
@@ -721,11 +699,23 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
         tools.len()
     );
     let mut files = Vec::new();
-    collect_rs(&root().join("src/mcp/tools"), &mut files);
+    collect_rs(
+        &pathpin::pin_rs_root(root().join("src/mcp/tools"), 1),
+        &mut files,
+    );
     let tool_files: Vec<(String, String)> = files
         .iter()
         .map(|f| (rel(f), fs::read_to_string(f).expect("read")))
         .collect();
+    // #8753/#8754: `src/visibility.rs::admit_derived_source` is the single
+    // read/derived visibility SSOT delegating to `is_readable_on_query`;
+    // verify the delegator itself still calls `is_readable_on_query`.
+    let visibility_src = strip_line_comments(&production_part(&read("src/visibility.rs")));
+    assert!(
+        visibility_src.contains("fn admit_derived_source")
+            && visibility_src.contains("is_readable_on_query"),
+        "#3549: src/visibility.rs::admit_derived_source must delegate to is_readable_on_query"
+    );
     let read_allow = allow_keys("read");
     let mut missing = Vec::new();
     let mut funnelled = 0usize;
@@ -736,7 +726,8 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
                 .iter()
                 .find(|(q, _)| q == p)
                 .map_or("", |(_, s)| s.as_str());
-            strip_line_comments(&production_part(src)).contains("is_readable_on_query")
+            let body = strip_line_comments(&production_part(src));
+            body.contains("is_readable_on_query") || body.contains("admit_derived_source")
         });
         if calls_funnel {
             funnelled += 1;

@@ -51,7 +51,11 @@
 //! ## Anti-goals (per spec)
 //!
 //! - Do NOT add new monitoring infrastructure (no Prometheus, OTel exporters).
-//! - Do NOT make doctor write to the DB. Read-only.
+//! - Do NOT make doctor create, migrate or change the DB: it never changes a
+//!   memory, the schema or the file set. Its one write is the signed
+//!   `egress.inference_refused` row a probe the inference-egress posture
+//!   refuses appends to the EXISTING database (#4121, #9175);
+//!   `--repair-schema-version` is the separate repair mode (#2555).
 //! - Do NOT make doctor block the database. Indexed `COUNT(*)` queries only.
 
 use crate::cli::CliOutput;
@@ -206,13 +210,13 @@ const MSG_PG_PROBE_PANIC: &str = "postgres extension probe thread panicked";
 /// exactly the case that must NOT hang it forever. Doubles as the pool's
 /// `acquire_timeout` (which alone bounds only connection checkout).
 #[cfg(feature = "sal-postgres")]
-const PG_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PG_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// #3264 review fix (B4) — the probe exceeded [`PG_PROBE_TIMEOUT`].
 /// Reported as a CRITICAL section, not a silent omission: a store the
 /// daemon cannot reach in time is the fault it would hit at boot.
 #[cfg(feature = "sal-postgres")]
-const MSG_PG_PROBE_TIMEOUT: &str =
+pub(crate) const MSG_PG_PROBE_TIMEOUT: &str =
     "postgres extension probe exceeded its timeout — the configured store did not answer";
 
 /// #3264 review fix (S2) — the configured store URL could not be resolved
@@ -446,6 +450,10 @@ pub struct HooksReportArgs {
     pub json: bool,
 }
 
+/// `schema_version` of every `doctor --tokens --json` / `--raw-table`
+/// document, the hooks-refusal form (#9637) included.
+const TOKENS_SCHEMA_VERSION: &str = "v0.6.4-tokens-1";
+
 /// v0.6.4-004 — token-cost report.
 ///
 /// Walks `crate::sizes::tool_sizes()`, groups by family via
@@ -515,10 +523,25 @@ pub fn run_tokens(args: TokensArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     family_totals.sort_by_key(|(_, _, sum)| std::cmp::Reverse(*sum));
 
     if args.json || args.raw_table {
+        // #9637: with `--hooks` the hooks file is loaded before any
+        // machine-readable output; a file that cannot be loaded is an
+        // error (exit 2) in this form too, with the reason in the JSON.
+        if args.hooks {
+            let path_opt = crate::hooks::config::HookConfig::default_path();
+            if let Err(e) = hooks_for_doctor(path_opt.as_deref()) {
+                writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
+                let payload = serde_json::json!({
+                    (field_names::SCHEMA_VERSION): TOKENS_SCHEMA_VERSION,
+                    "hooks_error": e.to_string(),
+                });
+                writeln!(out.stdout, "{}", serde_json::to_string_pretty(&payload)?)?;
+                return Ok(2);
+            }
+        }
         // Always include the full per-tool table when --raw-table is
         // set; --json gives the rolled-up view.
         let payload = serde_json::json!({
-            (field_names::SCHEMA_VERSION): "v0.6.4-tokens-1",
+            (field_names::SCHEMA_VERSION): TOKENS_SCHEMA_VERSION,
             "tokenizer": "cl100k_base",
             "active_profile": profile.families().iter().map(|f| f.name()).collect::<Vec<_>>(),
             "active_total_tokens": active_total,
@@ -621,7 +644,9 @@ pub fn run_tokens(args: TokensArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     }
     if args.hooks {
         writeln!(out.stdout)?;
-        render_hooks_human(out)?;
+        if !render_hooks_human(out)? {
+            return Ok(2);
+        }
     }
     Ok(0)
 }
@@ -639,15 +664,9 @@ pub fn run_hooks(args: HooksReportArgs, out: &mut CliOutput<'_>) -> Result<i32> 
     use crate::hooks::config::HookConfig;
 
     let path_opt = HookConfig::default_path();
-    let hooks: Vec<HookConfig> = match path_opt.as_ref() {
-        Some(p) if p.exists() => match HookConfig::load_from_file(p) {
-            Ok(h) => h,
-            Err(e) => {
-                writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
-                return Ok(2);
-            }
-        },
-        _ => Vec::new(),
+    // #9637: the fail-closed door; an existing file that cannot be loaded is an error (exit 2).
+    let Some(hooks) = load_hooks_for_doctor(path_opt.as_deref(), out)? else {
+        return Ok(2);
     };
 
     // #1734 PE-1 — resolve the mandatory-hook enforcement posture + the
@@ -720,14 +739,44 @@ pub fn run_hooks(args: HooksReportArgs, out: &mut CliOutput<'_>) -> Result<i32> 
 
 /// Human-readable hooks block. Used by `--hooks` standalone *and*
 /// by the appended block when the operator combines `--tokens --hooks`.
-fn render_hooks_human(out: &mut CliOutput<'_>) -> Result<()> {
+/// Returns `false` when the hooks file exists but cannot be loaded
+/// (#9637); the error is on stderr and the caller exits 2.
+fn render_hooks_human(out: &mut CliOutput<'_>) -> Result<bool> {
     use crate::hooks::config::HookConfig;
     let path_opt = HookConfig::default_path();
-    let hooks: Vec<HookConfig> = match path_opt.as_ref() {
-        Some(p) if p.exists() => HookConfig::load_from_file(p).unwrap_or_default(),
-        _ => Vec::new(),
+    let Some(hooks) = load_hooks_for_doctor(path_opt.as_deref(), out)? else {
+        return Ok(false);
     };
-    render_hooks_human_with(out, path_opt.as_deref(), &hooks)
+    render_hooks_human_with(out, path_opt.as_deref(), &hooks)?;
+    Ok(true)
+}
+
+/// #9637 — doctor's use of the fail-closed door. `Ok(None)` means the
+/// file exists but cannot be loaded; the refusal (path and reason) is
+/// already on stderr.
+fn load_hooks_for_doctor(
+    path: Option<&Path>,
+    out: &mut CliOutput<'_>,
+) -> Result<Option<Vec<crate::hooks::config::HookConfig>>> {
+    match hooks_for_doctor(path) {
+        Ok(hooks) => Ok(Some(hooks)),
+        Err(e) => {
+            writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
+            Ok(None)
+        }
+    }
+}
+
+/// #9637 — the hooks doctor reports on: none without a config dir or
+/// a file, the file's hooks when it loads, its refusal otherwise.
+fn hooks_for_doctor(
+    path: Option<&Path>,
+) -> std::result::Result<Vec<crate::hooks::config::HookConfig>, crate::hooks::config::HooksFileError>
+{
+    let Some(p) = path else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::hooks::config::HookConfig::try_load_from_optional(p)?.unwrap_or_default())
 }
 
 fn render_hooks_human_with(
@@ -783,7 +832,8 @@ fn render_hooks_human_with(
 
 /// Entry point. Returns the process exit code as a `i32` (0/1/2). The
 /// caller (daemon_runtime) must `std::process::exit(code)` after the WAL
-/// checkpoint has been skipped (doctor never writes).
+/// checkpoint has been skipped (doctor never migrates; its one write is the
+/// #4121 refused-probe audit row, appended to the existing file).
 ///
 /// # Errors
 ///
@@ -871,7 +921,7 @@ pub fn run_posture(
                 writeln!(
                     out.stderr,
                     "ai-memory doctor --posture: live PRAGMA synchronous not observed on {}: {e:#}",
-                    path.display()
+                    crate::url_display::db_path_display(path)
                 )?;
                 None
             }
@@ -1047,7 +1097,7 @@ pub fn run_repair_schema_version(
 ///
 /// Propagates a `VACUUM INTO` failure so the caller REFUSES the restamp — a
 /// repair that could not be backed up must not proceed.
-fn snapshot_before_repair(
+pub(crate) fn snapshot_before_repair(
     conn: &rusqlite::Connection,
     db_path: &Path,
     observed: i64,
@@ -1065,9 +1115,17 @@ fn snapshot_before_repair(
     let snapshot_name =
         format!("{file_name}.pre-repair-schema-version-v{observed}-to-v{target}-{token}.sqlite");
     let snapshot_path = parent.join(snapshot_name);
+    // v1.0.0 #8950 — staged privately and published by a link that never
+    // follows or replaces an entry planted at the snapshot name.
+    let stage = crate::storage::snapshot_file::stage_beside(&snapshot_path, "repair snapshot")?;
+    #[cfg(test)]
+    crate::storage::snapshot_file::seam::fire(
+        crate::storage::snapshot_file::seam::Point::Fill,
+        &snapshot_path,
+    );
     // Single-quote-escape the target for the SQL string literal (crate-derived
     // path, but doubling quotes is the correct hygiene).
-    let escaped = snapshot_path.to_string_lossy().replace('\'', "''");
+    let escaped = stage.path().to_string_lossy().replace('\'', "''");
     conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
         .with_context(|| {
             format!(
@@ -1076,6 +1134,11 @@ fn snapshot_before_repair(
                 snapshot_path.display()
             )
         })?;
+    stage
+        .file()
+        .sync_all()
+        .with_context(|| format!("fsync the repair snapshot {}", snapshot_path.display()))?;
+    drop(stage.publish()?);
     Ok(Some(snapshot_path))
 }
 
@@ -1264,6 +1327,19 @@ fn forward_url_posture(url: Option<&str>) -> (String, bool) {
             }
         },
     }
+}
+
+/// #9367 V-5 — whether the MCP forwarder's per-agent key variable
+/// (`AI_MEMORY_AGENT_API_KEY_FILE`) is set, reported only when a forward URL is
+/// configured: `set` or `unset`, never the path and never the file content.
+/// An empty value is `unset`, as the forwarder and `bind-api-key` read it.
+fn forward_agent_key_file_fact(
+    forward_url: Option<&str>,
+    env_value: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    forward_url?;
+    let set = env_value.is_some_and(|v| !v.is_empty());
+    Some(if set { "set" } else { "unset" }.to_string())
 }
 
 /// v1.0.0 #3705 — every transit surface versus the mandate.
@@ -1509,7 +1585,13 @@ fn section_transit_encryption_3705(conn: Option<&rusqlite::Connection>) -> Repor
     } else {
         Severity::Info
     };
-    let facts = vec![
+    // #9367 V-5 — with a forward URL configured, whether the forwarder will
+    // send a per-agent key: set / unset only (never the path or the key).
+    let forward_key_file = forward_agent_key_file_fact(
+        app_config.mcp_federation_forward_url.as_deref(),
+        std::env::var_os(crate::agent_key_file::AGENT_API_KEY_FILE_ENV).as_deref(),
+    );
+    let mut facts = vec![
         ("mandate".into(), MANDATE.to_string()),
         ("listener_tls".into(), listener_tls),
         ("local_tls_material".into(), local_tls_material),
@@ -1519,11 +1601,16 @@ fn section_transit_encryption_3705(conn: Option<&rusqlite::Connection>) -> Repor
             crate::config::shape::detector::SIGNAL_MCP_FEDERATION_FORWARD.into(),
             forward_url,
         ),
+    ];
+    if let Some(fact) = forward_key_file {
+        facts.push(("mcp_forward_agent_key_file".into(), fact));
+    }
+    facts.extend([
         ("store_url_sslmode".into(), store_url_sslmode),
         ("webhook_plaintext_targets".into(), webhook_targets),
         ("llm_egress_plaintext".into(), llm_egress),
         ("boot_verdict".into(), verdict),
-    ];
+    ]);
     let note = (severity != Severity::Info).then(|| {
         format!(
             "{ISSUE_TAG}: {MANDATE} — a plaintext listener, peer, webhook target, MCP forward \
@@ -1589,6 +1676,39 @@ fn section_peer_allowlist_3582(report: &crate::federation::peer_posture::Report)
             .iter()
             .map(|e| ("observation_error".into(), e.clone())),
     );
+    // #9996 (vote V2-9996 C-5/C-6) — one row per configured peer's outbound
+    // scope and per filtered series; an unscoped peer fails under every posture.
+    // #10026 M1 — filtered per-namespace counts are read directly here for the
+    // local operator `doctor` report rather than carried on the unprivileged
+    // capabilities `peer_posture::Report`.
+    let outbound_scope_filtered = crate::federation::outbound_scope::filtered_series();
+    let (scope_facts, alarm) = crate::federation::outbound_scope::doctor_facts(
+        &report.outbound_scope,
+        &outbound_scope_filtered,
+    );
+    facts.extend(scope_facts);
+    let severity = match alarm {
+        crate::federation::outbound_scope::ScopeAlarm::Unscoped => Severity::Critical,
+        crate::federation::outbound_scope::ScopeAlarm::AllNamespaces => {
+            severity_max(severity, Severity::Warning)
+        }
+        crate::federation::outbound_scope::ScopeAlarm::Clear => severity,
+    };
+    // #9996 (review #10026 C-F3) — one row per peer whose push-DLQ enqueues
+    // the per-peer cap refused; any refusal warns (the write reaches that peer
+    // only through its `/sync/since` catch-up).
+    facts.extend(report.push_dlq_cap_refused.iter().map(|r| {
+        (
+            format!("push_dlq_cap_refused.{}", r.peer_id),
+            r.count.to_string(),
+        )
+    }));
+    let severity = if report.push_dlq_cap_refused.is_empty() {
+        severity
+    } else {
+        severity_max(severity, Severity::Warning)
+    };
+    let scope_note = crate::federation::outbound_scope::doctor_note(alarm);
     let note = match report.verdict {
         Verdict::Refused | Verdict::Warning => Some(
             "#3582: peer authorization needs attention or shared key enrollment is present/unobservable. \
@@ -1604,6 +1724,10 @@ fn section_peer_allowlist_3582(report: &crate::federation::peer_posture::Report)
                 .into(),
         ),
         Verdict::Allowed | Verdict::NoPeersObserved => None,
+    };
+    let note = match (note, scope_note) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
     };
     ReportSection {
         name: "Federation peer authorization".into(),
@@ -1679,9 +1803,15 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
     if let Some(pg) = over_depth_4715::section_postgres() {
         sections.push(pg);
     }
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = super::doctor_effect_marker_4345::postgres_section() {
+        sections.push(pg);
+    }
 
     // Open the connection once, READ-ONLY. A missing path is a refusal,
-    // never a create-and-migrate (#3434 — clap advertises "never mutates").
+    // never a create-and-migrate (#3434 — clap advertises "never changes a
+    // memory, the schema or the file set"; the one write is the #4121
+    // refused-probe audit row, through its own existing-file open).
     // Failures bubble into a single Critical section and the rest of the
     // report is N/A. Identity still renders (the keystore is independent
     // of the database).
@@ -1743,7 +1873,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                         "database at {} is on a schema NEWER than this binary — refusing \
                          to operate it. Every other section is N/A. `ai-memory backup` \
                          still works against this database.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if zeroed.is_some() {
                     format!(
@@ -1754,7 +1884,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                          snapshot suppressed. Every other section is N/A. `ai-memory \
                          backup` still works against this database: snapshot it BEFORE \
                          repairing the `schema_version` row.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if poisoned.is_some() {
                     format!(
@@ -1764,36 +1894,37 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                          cannot fix it. Every other section is N/A. `ai-memory backup` \
                          still works against this database: snapshot it, then restamp \
                          with `ai-memory doctor --repair-schema-version <N>`.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if let Some(b) = behind {
                     format!(
                         "database at {} is on schema v{}, behind this binary (v{}) — \
-                         refusing to operate it (read-only; {}). Repair: `{}` or {}. \
+                         refusing to operate it (read-only; {}). {}. \
                          Every other section is N/A.",
-                        db_path.display(),
+                        crate::url_display::db_path_display(db_path),
                         b.observed,
                         b.supported,
                         crate::storage::schema_guard::SCHEMA_BEHIND_READ_ONLY_REFUSAL,
-                        crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR,
-                        crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR_DAEMON,
+                        crate::storage::schema_guard::schema_behind_repair_clause(
+                            crate::storage::schema_guard::BACKEND_SQLITE
+                        ),
                     )
                 } else if e.to_string().contains(db::MISSING_DATABASE_REFUSAL) {
                     format!(
                         "database at {} does not exist — refusing to create it \
-                         (doctor is read-only). Every other section is N/A.",
-                        db_path.display()
+                         (doctor never creates the database). Every other section is N/A.",
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else {
                     format!(
                         "could not open database at {} — every other section is N/A",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 }),
             });
             return Report {
                 mode: "local".into(),
-                source: db_path.display().to_string(),
+                source: crate::url_display::db_path_display(db_path),
                 generated_at: chrono::Utc::now().to_rfc3339(),
                 sections,
                 overall: Severity::Critical,
@@ -1845,8 +1976,10 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
     sections.push(section_capabilities_local());
     sections.push(section_reflection_health(&conn));
     sections.push(section_atomisation_curator_2985(&conn));
-    sections.push(section_llm_reachability_1146());
-    sections.push(section_embeddings_reachability_1598());
+    // #4121 / #4122 — a refused probe appends one signed EGRESS_INFERENCE_REFUSED
+    // row to this database (proved present at the current schema above).
+    sections.push(section_llm_reachability_1146(Some(db_path)));
+    sections.push(section_embeddings_reachability_1598(Some(db_path)));
     // v1.0.0 #3471 — the wake-hub posture. Filesystem + `getrlimit` only: the
     // hub opens no store, so this section cannot be affected by (or affect)
     // the database connection above.
@@ -1856,7 +1989,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
 
     Report {
         mode: "local".into(),
-        source: db_path.display().to_string(),
+        source: crate::url_display::db_path_display(db_path),
         generated_at: chrono::Utc::now().to_rfc3339(),
         sections,
         overall: Severity::Info,
@@ -4081,6 +4214,21 @@ fn section_governance(conn: &rusqlite::Connection) -> ReportSection {
     let pending_count = db::count_pending_actions_by_status(conn, "pending").unwrap_or(0);
     facts.push(("pending_actions_total".into(), pending_count.to_string()));
 
+    // #4345 — `approved` rows with no execution marker: an approval whose
+    // effect cannot be proven landed (legacy rows, failed local executes).
+    match crate::storage::count_approved_without_effect_marker(conn) {
+        Ok(n) => {
+            facts.push(("approved_without_marker".into(), n.to_string()));
+            if let Some(warn) = super::doctor_effect_marker_4345::warning_note(n) {
+                if severity == Severity::Info {
+                    severity = Severity::Warning;
+                }
+                append_note(&mut note, &warn);
+            }
+        }
+        Err(e) => facts.push(("approved_without_marker_error".into(), e.to_string())),
+    }
+
     // v1.0.0 #3430 — the REAL agent-action rule posture. `enabled = 1`
     // is NOT the enforcement state: once an operator pubkey is resolved
     // the L1-6 load gate silently drops every enabled row that is not
@@ -4561,13 +4709,69 @@ fn section_capabilities_local() -> ReportSection {
 /// plus the HTTP status code + observed latency, so operators can
 /// see WHERE the wiring came from and WHY the probe lands where it
 /// does.
-fn section_llm_reachability_1146() -> ReportSection {
+///
+/// `audit_db` is the store a refused probe records its signed refusal in
+/// (#4122 parity with boot and `reembed`); `None` records nothing.
+fn section_llm_reachability_1146(audit_db: Option<&Path>) -> ReportSection {
     let app_config = crate::config::AppConfig::load();
     let resolved = app_config.resolve_llm(None, None, None);
-    section_llm_reachability_from_resolved(&resolved)
+    section_llm_reachability_from_resolved(&resolved, audit_db)
 }
 
-fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm) -> ReportSection {
+/// #4121 — timeout for each inference reachability probe.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// #4121 — the section a reachability probe returns when the
+/// inference-egress posture refused its target. Nothing was sent: the
+/// admission ran before any client existed. With an `audit_db` the refusal
+/// is recorded through
+/// [`crate::egress::refuse_inference_egress_audited_existing`]: the same
+/// signed row boot and `reembed` append (#4122), on the existing file only
+/// (no create, no migration, refused on a schema stamp ahead of or behind
+/// the binary, #9175 D-M1); the row carries a hash of the target, never the
+/// URL. When the row could not be appended, the exact NOT-recorded line is
+/// appended to the note, because doctor installs no tracing subscriber
+/// (#9175 D-L2).
+fn probe_refused_section(
+    name: &str,
+    noun: &str,
+    mut facts: Vec<(String, String)>,
+    base_url: &str,
+    mode: crate::egress::InferenceEgressMode,
+    reason: String,
+    audit: (crate::egress::EgressClass, Option<&Path>),
+) -> ReportSection {
+    let unrecorded = match audit {
+        (class, Some(db)) => {
+            crate::egress::refuse_inference_egress_audited_existing(db, class, base_url, &reason)
+        }
+        (_, None) => None,
+    };
+    let mut note = format!(
+        "probe NOT sent (#4121): inference-plane egress refused the {noun} target {} under \
+         {}={}; no connection was opened and no API key left the process. {reason}",
+        crate::url_display::url_origin(base_url),
+        crate::egress::ENV_INFERENCE_EGRESS,
+        mode.as_str(),
+    );
+    if let Some(line) = unrecorded {
+        note.push(' ');
+        note.push_str(&line);
+    }
+    facts.push(("inference_egress".into(), reason));
+    facts.push(("inference_egress_mode".into(), mode.as_str().to_string()));
+    ReportSection {
+        name: name.into(),
+        severity: Severity::Warning,
+        facts,
+        note: Some(note),
+    }
+}
+
+fn section_llm_reachability_from_resolved(
+    resolved: &crate::config::ResolvedLlm,
+    audit_db: Option<&Path>,
+) -> ReportSection {
     use crate::config::{ConfigSource, KeySource};
 
     let mut facts = vec![
@@ -4587,9 +4791,10 @@ fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm)
         ),
     ];
 
-    // #3811/#3860: this probe builds its own HTTP client, so enforce the
-    // same selector gate as both LLM builders before any credential or
-    // request is attached, even when the operator supplied an explicit URL.
+    // #3811/#3860: enforce the same selector gate as both LLM builders
+    // before any credential or request is attached, even when the operator
+    // supplied an explicit URL (#4121: the client itself comes from the
+    // inference-egress admission funnel below).
     if !crate::config::is_recognized_llm_backend(&resolved.backend) {
         return ReportSection {
             name: SECTION_LLM_REACHABILITY.into(),
@@ -4655,13 +4860,26 @@ fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm)
     ));
 
     let started = std::time::Instant::now();
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-    {
+    // #4121 — admission and the endpoint pin run BEFORE the client exists:
+    // a refused posture opens no connection and attaches no key.
+    let client = match crate::egress::admitted_blocking_client(
+        crate::egress::EgressClass::InferenceLlm,
+        &resolved.base_url,
+        PROBE_TIMEOUT,
+    ) {
         Ok(c) => c,
-        Err(e) => {
+        Err(crate::egress::AdmittedClientError::Refused { mode, reason }) => {
+            return probe_refused_section(
+                SECTION_LLM_REACHABILITY,
+                "LLM",
+                facts,
+                &resolved.base_url,
+                mode,
+                reason,
+                (crate::egress::EgressClass::InferenceLlm, audit_db),
+            );
+        }
+        Err(crate::egress::AdmittedClientError::Build(e)) => {
             facts.push((
                 "error".into(),
                 format!("{MSG_HTTP_CLIENT_BUILD_FAILED}: {e}"),
@@ -4796,7 +5014,7 @@ fn nvidia_gpu_detected() -> bool {
 /// Additionally emits the operator GPU-policy WARN
 /// ([`gpu_policy_warn_applicable`]) when the resolved backend is
 /// `ollama` on a host with no detectable NVIDIA GPU.
-fn section_embeddings_reachability_1598() -> ReportSection {
+fn section_embeddings_reachability_1598(audit_db: Option<&Path>) -> ReportSection {
     use crate::config::{AppConfig, ConfigSource, KeySource};
 
     let app_config = AppConfig::load();
@@ -4845,15 +5063,48 @@ fn section_embeddings_reachability_1598() -> ReportSection {
     }
 
     let is_api = crate::config::is_api_embed_backend(&resolved.backend);
+    // v1.0.0 #2972 — the model this binary will LOAD (the tier preset when the
+    // configured id is not constructible); the same resolver `reembed` uses.
+    let boot_model = crate::daemon_runtime::resolve_boot_embedder_model(
+        &app_config.effective_tier(None).config(),
+        &app_config,
+    );
+
+    // #3933 / #4121 — gate on TRANSPORT like boot and `reembed`: a lane that
+    // opens no socket (ollama + the local in-process MiniLM embedder) has no
+    // endpoint to probe, so nothing is admitted, refused or sent.
+    if !crate::config::embed_lane_egresses(&resolved.backend, boot_model.model) {
+        facts.push((EMBED_LANE_FACT.into(), EMBED_LANE_LOCAL.into()));
+        return finish_embeddings_section(
+            &resolved,
+            &boot_model,
+            facts,
+            Severity::Info,
+            Some(EMBED_LANE_LOCAL_NOTE.into()),
+        );
+    }
 
     let started = std::time::Instant::now();
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-    {
+    // #4121 — admission and the endpoint pin run BEFORE the client exists:
+    // a refused posture opens no connection and attaches no key.
+    let client = match crate::egress::admitted_blocking_client(
+        crate::egress::EgressClass::InferenceEmbedding,
+        &resolved.url,
+        PROBE_TIMEOUT,
+    ) {
         Ok(c) => c,
-        Err(e) => {
+        Err(crate::egress::AdmittedClientError::Refused { mode, reason }) => {
+            return probe_refused_section(
+                SECTION_EMBEDDINGS_REACHABILITY,
+                crate::config::config_keys::SECTION_EMBEDDINGS,
+                facts,
+                &resolved.url,
+                mode,
+                reason,
+                (crate::egress::EgressClass::InferenceEmbedding, audit_db),
+            );
+        }
+        Err(crate::egress::AdmittedClientError::Build(e)) => {
             facts.push((
                 "error".into(),
                 format!("{MSG_HTTP_CLIENT_BUILD_FAILED}: {e}"),
@@ -4892,7 +5143,7 @@ fn section_embeddings_reachability_1598() -> ReportSection {
         crate::url_display::url_origin_and_path(&probe_url),
     ));
 
-    let (mut severity, mut note) = match req.send() {
+    let (severity, note) = match req.send() {
         Ok(resp) => {
             let status = resp.status();
             let elapsed_ms = started.elapsed().as_millis();
@@ -4956,21 +5207,37 @@ fn section_embeddings_reachability_1598() -> ReportSection {
         }
     };
 
+    finish_embeddings_section(&resolved, &boot_model, facts, severity, note)
+}
+
+/// #4121 — the embeddings section facts key naming the lane transport.
+const EMBED_LANE_FACT: &str = "embed_lane";
+/// #3933 — the lane value for the local in-process embedder.
+const EMBED_LANE_LOCAL: &str = "local";
+/// #3933 / #4121 — the note for a lane that opens no socket.
+const EMBED_LANE_LOCAL_NOTE: &str = "probe not needed: the embed lane is the local in-process \
+     embedder, which opens no network connection (#3933); nothing was sent";
+
+/// The model-honoured and GPU-policy findings every embeddings section
+/// carries, whether or not a probe ran.
+fn finish_embeddings_section(
+    resolved: &crate::config::ResolvedEmbeddings,
+    boot_model: &crate::daemon_runtime::BootEmbedderModel,
+    mut facts: Vec<(String, String)>,
+    mut severity: Severity,
+    mut note: Option<String>,
+) -> ReportSection {
     // v1.0.0 #2972 — the `model` fact above is the CONFIGURED id, not
     // necessarily the one this binary will LOAD. On a non-API backend
     // `Embedder::from_resolved` constructs only from the compiled
     // `EmbeddingModel` families, so any other id is silently swapped for the
     // tier preset behind a `tracing::warn!` a CLI one-shot renders nowhere.
     // That is exactly how the #2972 reporter came to believe `doctor` and
-    // `reembed` disagreed: `doctor` echoed `qwen3-embedding:4b` while the
+    // `reembed` disagreed: `doctor` echoed `unlisted-embedder:4b` while the
     // daemon (and `reembed`) used `all-MiniLM-L6-v2`. Report the EFFECTIVE
     // model whenever it differs from the configured one — a doctor that
     // states a model the binary will not load is a false claim, not a
     // cosmetic gap.
-    let boot_model = crate::daemon_runtime::resolve_boot_embedder_model(
-        &app_config.effective_tier(None).config(),
-        &app_config,
-    );
     if let Some(raw) = boot_model.unhonoured_config_model.as_deref() {
         let effective = boot_model.model.map_or_else(
             || "(none — keyword-only tier)".to_string(),
@@ -5264,7 +5531,10 @@ fn run_remote(url: &str, db_path: &Path, auth: &RemoteAuth) -> Report {
 
     Report {
         mode: "remote".into(),
-        source: format!("{base} (local db reference: {})", db_path.display()),
+        source: format!(
+            "{base} (local db reference: {})",
+            crate::url_display::db_path_display(db_path)
+        ),
         generated_at: chrono::Utc::now().to_rfc3339(),
         sections,
         overall: Severity::Info,
@@ -5511,6 +5781,43 @@ mod tests {
     use crate::cli::CliOutput;
     use crate::cli::test_utils::{TestEnv, materialize_empty_schema, seed_memory};
     use rusqlite::params;
+
+    /// #9996 (review #10026 C-F3): a push-DLQ cap refusal is a doctor row
+    /// per peer and raises the section to Warning; no refusal adds no row.
+    #[test]
+    fn push_dlq_cap_refusals_are_rows_and_warn_9996() {
+        use crate::federation::peer_posture::{Allowlist, Observation, evaluate};
+        let mut report = evaluate(
+            crate::security_profile::SecurityPosture::Standard,
+            Observation::Absent,
+            Observation::Absent,
+            Observation::Absent,
+            Observation::Absent,
+            Allowlist::Configured,
+        );
+        let clear = section_peer_allowlist_3582(&report);
+        assert_eq!(clear.severity, Severity::Info);
+        assert!(
+            !clear
+                .facts
+                .iter()
+                .any(|(k, _)| k.starts_with("push_dlq_cap_refused."))
+        );
+        report.push_dlq_cap_refused = vec![crate::federation::push_dlq_cap::CapRefusals {
+            peer_id: "peer-cap-9996".into(),
+            count: 3,
+        }];
+        let refused = section_peer_allowlist_3582(&report);
+        assert_eq!(refused.severity, Severity::Warning);
+        assert!(
+            refused
+                .facts
+                .iter()
+                .any(|(k, v)| k == "push_dlq_cap_refused.peer-cap-9996" && v == "3"),
+            "{:?}",
+            refused.facts
+        );
+    }
 
     // -------------------------------------------------------------------
     // Severity / Report helpers (pure, no DB)
@@ -5963,6 +6270,48 @@ mod tests {
         );
         assert!(!refuses);
         assert_eq!(forward_url_posture(None), ("unset".to_string(), false));
+    }
+
+    /// #9367 V-5 — with a forward URL configured, doctor says whether
+    /// `AI_MEMORY_AGENT_API_KEY_FILE` is set: `set` or `unset` only, never the
+    /// path or the file content; with no forward URL there is no such fact.
+    /// The transit section builds the fact from this one function.
+    #[test]
+    fn doctor_reports_the_forward_key_variable_set_or_unset_only_9367() {
+        use std::ffi::OsStr;
+        const URL: &str = "https://peer:9077";
+        const PATH: &str = "/srv/agent-9367/agent.token";
+        assert_eq!(forward_agent_key_file_fact(None, None), None);
+        assert_eq!(
+            forward_agent_key_file_fact(None, Some(OsStr::new(PATH))),
+            None
+        );
+        assert_eq!(
+            forward_agent_key_file_fact(Some(URL), None).as_deref(),
+            Some("unset")
+        );
+        assert_eq!(
+            forward_agent_key_file_fact(Some(URL), Some(OsStr::new(""))).as_deref(),
+            Some("unset"),
+            "an empty value is unset, as the forwarder and bind-api-key read it"
+        );
+        let set = forward_agent_key_file_fact(Some(URL), Some(OsStr::new(PATH)));
+        assert_eq!(set.as_deref(), Some("set"));
+        // The production text is every line outside the file's test modules
+        // (the ONE resolver, #9367): a production fn may carry a test-only
+        // seam statement, and production after a test module still counts.
+        let production = crate::test_resolver::cfg_test_modules::strip_cfg_test_inline_mods(
+            include_str!("doctor.rs"),
+        );
+        assert_eq!(
+            production.matches("forward_agent_key_file_fact(").count(),
+            2,
+            "the definition plus the one transit-section call"
+        );
+        assert!(
+            production.contains("\"mcp_forward_agent_key_file\""),
+            "the transit section names the fact"
+        );
     }
 
     /// v1.0.0 #3700 — the detector section renders right after Configuration
@@ -6504,6 +6853,26 @@ mod tests {
             age_str.parse::<i64>().is_ok(),
             "expected numeric age, got {age_str}"
         );
+    }
+
+    #[test]
+    fn governance_section_warns_on_approved_without_marker_4345() {
+        let env = TestEnv::fresh();
+        {
+            let conn = crate::db::open(&env.db_path).unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO pending_actions \
+                 (id, action_type, namespace, payload, requested_by, requested_at, status) \
+                 VALUES ('p4345', 'store', 'ns', '{}', 'agent', ?1, 'approved')",
+                params![now],
+            )
+            .unwrap();
+        }
+        let report = run_local_collect(&env.db_path);
+        let gov = find(&report, "Governance");
+        assert_eq!(fact(gov, "approved_without_marker"), "1");
+        assert_eq!(gov.severity, Severity::Warning, "{gov:?}");
     }
 
     #[test]
@@ -8829,7 +9198,7 @@ enabled = true
         let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
         clear_llm_embed_env();
         let _scope = EnvScope::set(&[]);
-        let section = tokio::task::spawn_blocking(section_llm_reachability_1146)
+        let section = tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
             .await
             .unwrap();
         assert_eq!(section.severity, Severity::Info);
@@ -8844,8 +9213,93 @@ enabled = true
         );
     }
 
+    const SELECTOR_FIXTURE_KEY_7071: &str = "fixture-key-3860";
+
     #[tokio::test(flavor = "multi_thread")]
     async fn llm_reachability_selector_gate_blocks_credentials_3860() {
+        const EXACT_TEST: &str =
+            "cli::doctor::tests::llm_reachability_selector_gate_blocks_credentials_3860";
+        const CHILD_ROLE: &str = "AI_MEMORY_TEST_DOCTOR_SELECTOR_7071";
+        if std::env::var(CHILD_ROLE).as_deref() != Ok("child") {
+            // Copy spawn_test_child's clean-child precedent without its Unix
+            // cfg: this test remains executable on every target. Also retain
+            // run_env_isolated_child_or_spawn's non-vacuity check (#2905).
+            let output = crate::spawn_audit::audited_command(
+                std::env::current_exe().expect("selector test executable"),
+                "doctor::selector_gate_7071",
+            )
+            .args(["--exact", EXACT_TEST, "--test-threads=1", "--nocapture"])
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("TMPDIR", std::env::temp_dir())
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env("AI_MEMORY_LLM_API_KEY", SELECTOR_FIXTURE_KEY_7071)
+            .env(CHILD_ROLE, "child")
+            .output()
+            .expect("spawn selector test child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "selector child failed:\n{stdout}\n{stderr}"
+            );
+            assert!(
+                stdout.contains("1 passed") && !stdout.contains("0 passed"),
+                "selector child must run exactly one test:\n{stdout}"
+            );
+            return;
+        }
+
+        // Positive contamination control: the delayed request actually reaches
+        // the next pooled fixture. Exact-process isolation makes reuse
+        // deterministic even when the surrounding library suite is parallel.
+        let mut delayed = delayed_selector_connection_7071().await;
+        let pooled = wiremock::MockServer::start().await;
+        finish_delayed_selector_request_7071(&mut delayed).await;
+        assert_eq!(
+            pooled.received_requests().await.unwrap().len(),
+            1,
+            "the adversarial client must contaminate a pooled fixture"
+        );
+        drop(pooled);
+        assert_selector_gate_cases_7071().await;
+    }
+
+    async fn delayed_selector_connection_7071() -> tokio::net::TcpStream {
+        let previous = wiremock::MockServer::start().await;
+        let connection = tokio::net::TcpStream::connect(previous.address())
+            .await
+            .expect("connect to previous pooled fixture");
+        drop(previous);
+        connection
+    }
+
+    async fn finish_delayed_selector_request_7071(connection: &mut tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const REQUEST: &[u8] =
+            b"GET /foreign-request-7071 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+        let response = tokio::time::timeout(RESPONSE_TIMEOUT, async {
+            connection
+                .write_all(REQUEST)
+                .await
+                .expect("write delayed request");
+            let mut response = Vec::new();
+            connection
+                .read_to_end(&mut response)
+                .await
+                .expect("read delayed response");
+            response
+        })
+        .await
+        .expect("delayed request completes before counts are checked");
+        assert!(
+            response.starts_with(b"HTTP/1.1 404"),
+            "delayed request was served"
+        );
+    }
+
+    async fn assert_selector_gate_cases_7071() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -8856,7 +9310,11 @@ enabled = true
             (crate::llm::BACKEND_OPENAI_COMPATIBLE, true, true),
             (crate::llm::BACKEND_VLLM, true, true),
         ] {
-            let server = MockServer::start().await;
+            let mut delayed = delayed_selector_connection_7071().await;
+            // Own the listener: a pooled socket can deliver an old fixture's
+            // delayed request into a new fixture's counts (#7071).
+            let server = MockServer::builder().start().await;
+            finish_delayed_selector_request_7071(&mut delayed).await;
             Mock::given(method("GET"))
                 .and(path("/models"))
                 .and(header("authorization", "Bearer fixture-key-3860"))
@@ -8864,27 +9322,20 @@ enabled = true
                 .expect(u64::from(allowed))
                 .mount(&server)
                 .await;
-            let resolved = {
-                // Hold both existing test locks only while resolving, never
-                // across await. Restore the fixture key before network I/O.
-                let _config = crate::config::test_env_lock();
-                let _reach = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-                let _scope = EnvScope::set(&[
-                    ("AI_MEMORY_LLM_API_KEY", "fixture-key-3860"),
-                    ("AI_MEMORY_LLM_BASE_URL", ""),
-                ]);
-                crate::config::AppConfig::default().resolve_llm(
-                    Some(backend),
-                    Some("fixture-model"),
-                    explicit_url.then_some(server.uri()).as_deref(),
-                )
-            };
-            assert!(resolved.api_key().is_some());
+            // The exact-test child receives its fixture environment at spawn:
+            // no process-env writes or blocking locks across await (UNSAFE-01/04,
+            // CONCURRENCY-20).
+            let resolved = crate::config::AppConfig::default().resolve_llm(
+                Some(backend),
+                Some("fixture-model"),
+                explicit_url.then_some(server.uri()).as_deref(),
+            );
+            assert_eq!(resolved.api_key(), Some(SELECTOR_FIXTURE_KEY_7071));
             if !explicit_url {
                 assert!(resolved.base_url.is_empty());
             }
             let section = tokio::task::spawn_blocking(move || {
-                section_llm_reachability_from_resolved(&resolved)
+                section_llm_reachability_from_resolved(&resolved, None)
             })
             .await
             .unwrap();
@@ -8897,7 +9348,11 @@ enabled = true
                 }
             );
             let requests = server.received_requests().await.unwrap();
-            assert_eq!(requests.len(), usize::from(allowed));
+            assert_eq!(
+                requests.len(),
+                usize::from(allowed),
+                "all requests: backend={backend}, explicit_url={explicit_url}, allowed={allowed}"
+            );
             if !allowed {
                 let reason = if backend == crate::llm::BACKEND_OPENAI_COMPATIBLE {
                     "no default URL"
@@ -8936,7 +9391,7 @@ enabled = true
                     ("AI_MEMORY_LLM_API_KEY", "probe-key"),
                     ("AI_MEMORY_LLM_MODEL", "probe-model"),
                 ]);
-                tokio::task::spawn_blocking(section_llm_reachability_1146)
+                tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
                     .await
                     .unwrap()
             };
@@ -8950,7 +9405,7 @@ enabled = true
         let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
         clear_llm_embed_env();
         let _scope = EnvScope::set(&[]);
-        let section = tokio::task::spawn_blocking(section_embeddings_reachability_1598)
+        let section = tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
             .await
             .unwrap();
         assert_eq!(section.severity, Severity::Info);
@@ -8992,7 +9447,7 @@ enabled = true
                     ("AI_MEMORY_EMBED_API_KEY", "probe-key"),
                     ("AI_MEMORY_EMBED_MODEL", "probe-embed-model"),
                 ]);
-                tokio::task::spawn_blocking(section_embeddings_reachability_1598)
+                tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
                     .await
                     .unwrap()
             };
@@ -9275,7 +9730,7 @@ enabled = true
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly");
 
         let fp_file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(fp_file.path(), "example.org abc123\n").unwrap();
+        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line()).unwrap();
         // #2991 check #20 — a deterministic, valid base64 Ed25519 approver pubkey.
         let approver_pubkey_b64 = {
             use base64::Engine as _;
@@ -9312,6 +9767,19 @@ enabled = true
                 crate::approvals::signed::APPROVER_PUBKEYS_ENV,
                 &approver_pubkey_b64,
             );
+        }
+        // #9996 check #23 (review #10026 S-F2) — only a process that holds the
+        // peer list can pass the row, so record the boot scope row a daemon
+        // serving one narrowed peer records; a fresh process without it FAILs
+        // the row unverifiable
+        // (`fresh_process_with_narrowed_env_fails_unverifiable_9996`).
+        {
+            const PEER: &str = "https://peer-1.example.org:9077";
+            let scope = crate::federation::outbound_scope::PeerOutboundScope::Namespaces(vec![
+                "public/*".to_string(),
+            ]);
+            let id = crate::federation::peer::stable_peer_id(PEER);
+            crate::federation::outbound_scope::record_boot_scopes([(id.as_str(), PEER, &scope)]);
         }
         // #2954 check #19 — install a process-wide daemon audit signing key so
         // the append-only leaves would be SIGNED (the other half of the
@@ -9806,7 +10274,9 @@ mod cov_doctor_identity_posture_3521 {
             "expected the typed behind refusal: {stdout}"
         );
         assert!(
-            stdout.contains(crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR),
+            stdout.contains(&crate::storage::schema_guard::schema_behind_repair_clause(
+                crate::storage::schema_guard::BACKEND_SQLITE
+            )),
             "expected the repair verb: {stdout}"
         );
         let still: i64 = rusqlite::Connection::open(&db_path)
@@ -9818,5 +10288,51 @@ mod cov_doctor_identity_posture_3521 {
             )
             .expect("stamp readable");
         assert_eq!(still, behind, "doctor must not migrate a behind stamp");
+    }
+}
+
+/// PR #9175 r2 D-L2 — a refused probe whose signed refusal could NOT be
+/// recorded says so on doctor's own output (the report), because doctor
+/// installs no tracing subscriber and a `tracing::warn!` alone is lost.
+#[cfg(test)]
+mod audit_unrecorded_9175 {
+    use super::probe_refused_section;
+    use crate::egress::{EgressClass, InferenceEgressMode};
+
+    #[test]
+    fn refused_probe_reports_an_unrecorded_refusal_in_the_note_9175() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join(format!(
+                "doctor-audit-unrecorded-9175-{}",
+                uuid::Uuid::new_v4()
+            ));
+        std::fs::create_dir_all(&dir).expect("mkdir scratch");
+        let missing = dir.join("vanished.db");
+        let target = "https://llm.example.invalid/v1";
+        let section = probe_refused_section(
+            "llm_reachability",
+            "LLM",
+            Vec::new(),
+            target,
+            InferenceEgressMode::Deny,
+            "posture refused (#9175 fixture)".to_string(),
+            (EgressClass::InferenceLlm, Some(&missing)),
+        );
+        let expected = format!(
+            "inference-egress signed refusal NOT recorded (db open failed) for {} target={}: \
+             {}: {}",
+            EgressClass::InferenceLlm.as_str(),
+            crate::url_display::url_origin(target),
+            crate::storage::MISSING_DATABASE_REFUSAL,
+            missing.display(),
+        );
+        let note = section.note.expect("a refused probe carries a note");
+        assert!(
+            note.ends_with(&format!(" {expected}")),
+            "#9175 D-L2: the unrecorded refusal is on doctor's report, exact text: {note}"
+        );
+        assert!(!missing.exists(), "#9175: the audit open creates no file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

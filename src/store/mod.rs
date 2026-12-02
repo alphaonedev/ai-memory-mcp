@@ -51,6 +51,12 @@
 
 pub mod sqlite;
 
+/// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
+/// the verifier that is the only constructor of a restorable backup, and the
+/// 0600 artifact file helper. Backend-agnostic so the CLI can verify before
+/// it opens a store.
+pub mod native_backup;
+
 #[cfg(feature = "sal-postgres")]
 pub mod postgres;
 
@@ -67,6 +73,11 @@ pub(crate) mod postgres_parity;
 #[cfg(feature = "sal-postgres")]
 pub(crate) mod postgres_export_page;
 
+/// #10034 — postgres half of the `memory_atom_columns[]` restore sidecar,
+/// hosted beside `postgres` for the same QUAL-10 reason.
+#[cfg(feature = "sal-postgres")]
+pub(crate) mod postgres_atom_columns;
+
 /// v1.0.0 #3525 — the probe ladder for the migration advisory lock, hosted
 /// beside `postgres` (which is at its QUAL-10 size ceiling) so the wait
 /// schedule #3519 introduced is testable as data rather than as literals
@@ -74,10 +85,19 @@ pub(crate) mod postgres_export_page;
 #[cfg(feature = "sal-postgres")]
 pub(crate) mod pg_migration_lock;
 
+/// #9933 — the embedding-dimension migrate decision as a pure function of
+/// the live column, the requested dimension and its source
+/// ([`embedding_dim_policy::EmbeddingDimIntent`]). Backend-agnostic so the
+/// daemon resolves the intent in every `sal` build.
+pub mod embedding_dim_policy;
+
 /// #1955 [P1][R45] — substrate record-stop actuator + signed
 /// stop-attestation. Backend-agnostic flag/attestation logic + the
 /// per-DB sqlite flag registry.
 pub mod record_stop;
+/// #4026 — the outcome type of `MemoryStore::apply_remote_signal`.
+mod remote_signal;
+pub use remote_signal::RemoteSignalApply;
 
 /// v1.0.0 #3152 — one commit per logical `update` (patch + lifecycle
 /// transition), proven by refusal, visibility and crash tests on both
@@ -470,6 +490,15 @@ pub enum StoreError {
     #[error("{reason}")]
     AuditTrailUnavailable { reason: String },
 
+    /// v1.0.0 #10028 / #10033 — an export read met a row sealed at rest. No
+    /// export format carries the at-rest envelope, so the export refuses
+    /// before writing anything; the message names the table, the count and
+    /// the first id, never content.
+    ///
+    /// Wire shape (HTTP): `409` with code `SEALED_EXPORT_REFUSED`.
+    #[error("{0}")]
+    SealedExportRefused(crate::export_sealed::SealedExportRefused),
+
     #[error("underlying backend error: {0}")]
     Backend(#[from] BoxBackendError),
 }
@@ -554,6 +583,8 @@ impl StoreError {
             Self::TraversalBudgetExceeded { .. } => error_codes::TRAVERSAL_BUDGET_EXCEEDED,
             // #4400 — retryable and self-clearing: its own slug.
             Self::AuditTrailUnavailable { .. } => error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            // #10028 — a refusal by design, not a backend fault: its own slug.
+            Self::SealedExportRefused(_) => error_codes::SEALED_EXPORT_REFUSED,
             Self::Backend(_) => error_codes::DATABASE_ERROR,
         }
     }
@@ -576,6 +607,35 @@ impl BoxBackendError {
 
 /// Convenience alias — every trait method returns this.
 pub type StoreResult<T> = Result<T, StoreError>;
+
+pub(crate) const OP_READ_ATOM_COLUMNS: &str = "read_atom_columns";
+
+/// #10034 — the atomisation sidecar methods are an admin surface (they read
+/// and set lineage state no other write path exposes): refuse a caller
+/// without `bypass_visibility` before any read or write.
+pub(crate) fn require_atom_columns_admin(ctx: &CallerContext, action: &str) -> StoreResult<()> {
+    if ctx.bypass_visibility {
+        Ok(())
+    } else {
+        Err(StoreError::PermissionDenied {
+            action: action.to_string(),
+            target: "memories atomisation columns".to_string(),
+            reason: "admin surface (export, import and migrate only)".to_string(),
+        })
+    }
+}
+
+/// #10034 — map a sidecar refusal (or any `SQLite` error) of
+/// [`crate::portability::atom_columns::apply`] onto the store error: the
+/// refusal keeps its exact reason as [`StoreError::InvalidInput`].
+pub(crate) fn atom_columns_store_err(e: &anyhow::Error) -> StoreError {
+    match e.downcast_ref::<crate::portability::atom_columns::AtomColumnsRefused>() {
+        Some(r) => StoreError::InvalidInput {
+            detail: r.reason.clone(),
+        },
+        None => StoreError::Backend(BoxBackendError::new(e.to_string())),
+    }
+}
 
 /// v1.0.0 #3085 — SAL-side wrapper over
 /// [`crate::storage::reject_unattributed_embedding_space`], surfacing the
@@ -1319,6 +1379,39 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// v1.0.0 #10021 — dump every table of the store into `data` (binary
+    /// COPY segments in a stable order, one snapshot) and return the manifest
+    /// body to sign. Only the PostgreSQL adapter implements it; SQLite keeps
+    /// its file-level backup.
+    ///
+    /// # Errors
+    /// Adapters without a native dump fail closed with `UnsupportedCapability`.
+    async fn native_backup(
+        &self,
+        data: std::fs::File,
+    ) -> StoreResult<native_backup::NativeDumpBody> {
+        drop(data);
+        Err(StoreError::UnsupportedCapability {
+            capability: "NATIVE_BACKUP".to_owned(),
+        })
+    }
+
+    /// v1.0.0 #10021 — load a verified native backup into an empty, freshly
+    /// migrated store in one transaction. The argument can only come from
+    /// [`native_backup::verify_pg_backup`], so no unverified byte is written.
+    ///
+    /// # Errors
+    /// Adapters without a native restore fail closed with `UnsupportedCapability`.
+    async fn native_restore(
+        &self,
+        backup: native_backup::VerifiedPgBackup,
+    ) -> StoreResult<native_backup::NativeRestoreReport> {
+        drop(backup);
+        Err(StoreError::UnsupportedCapability {
+            capability: "NATIVE_RESTORE".to_owned(),
+        })
+    }
+
     /// v0.7.0.1 S75 — return the highest applied DB schema-migration
     /// version (the integer recorded in `schema_version.MAX(version)`)
     /// from the underlying store. Surfaced through
@@ -1834,6 +1927,26 @@ pub trait MemoryStore: Send + Sync {
         Ok(false)
     }
 
+    /// #4208 — the evidence-bound SYSTEM route-OUT used by the federation
+    /// receive funnels: clear `id`'s quarantine ONLY when the row the adapter
+    /// PERSISTED shows the signed content this node verified
+    /// ([`crate::models::persisted_is_verified_unit`]), read and released
+    /// under one row lock. A verified unit that lost the newer-wins merge
+    /// leaves never-attested content on the row, so it releases nothing.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific backend error. The default is a FAIL-CLOSED no-op
+    /// `Ok(false)`: an adapter that cannot prove the stored surface never
+    /// releases a quarantine.
+    async fn dequarantine_verified(
+        &self,
+        _id: &str,
+        _verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
+
     /// v1.0.0 [#2402] — the OPERATOR release: clear a quarantined row AND
     /// append a `memory.dequarantined` signed event in the SAME transaction.
     ///
@@ -1896,6 +2009,37 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
         Err(StoreError::UnsupportedCapability {
             capability: "LIST_QUARANTINED".to_string(),
+        })
+    }
+
+    /// #4025 — the FEDERATED approval of a pending action, as ONE
+    /// approve-then-effect unit whose approval becomes durable only after the
+    /// effect landed (see `crate::storage::approve_execute_pending_action`).
+    ///
+    /// The separate [`approve_with_approver_type`](MemoryStore::approve_with_approver_type)
+    /// + [`execute_pending_action`](MemoryStore::execute_pending_action) pair
+    /// commits `approved` first, so a failed or interrupted execution left an
+    /// approved row with no effect that every redelivery then refused as
+    /// "already decided". Here a failed effect commits nothing (a redelivery
+    /// retries), and an `approved` row reports
+    /// [`AlreadyApproved`](crate::storage::FederatedApproveOutcome::AlreadyApproved)
+    /// so a lost-response redelivery acknowledges as a converged no-op. The
+    /// approver-eligibility gate is the same one the approve surface runs.
+    ///
+    /// Default: `UnsupportedCapability` (fail closed — never approve without
+    /// the completion guarantee).
+    ///
+    /// # Errors
+    ///
+    /// A storage failure, or the effect's own error (nothing committed).
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        _pending_id: &str,
+        _approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "FEDERATED_APPROVE_EXECUTE".to_string(),
         })
     }
 
@@ -2099,6 +2243,34 @@ pub trait MemoryStore: Send + Sync {
         let _ = keypair;
         self.link(ctx, link).await?;
         Ok(crate::models::AttestLevel::Unsigned.as_str())
+    }
+
+    /// #10388 / #10393 — restore one exported link: the ONE attestation rule
+    /// ([`crate::portability::link_restore::LinkAdmission::admit`]) decides
+    /// the level this destination proves, then the adapter's ONE link write
+    /// lands `valid_from`, `valid_until`, `observed_by`, `signature` and the
+    /// carried cids verbatim at that level, never re-signed. A forged link
+    /// writes nothing and is counted in `tally`; a lowered one is counted and
+    /// named in `warnings`. `gates` picks the admission gate set: an import
+    /// runs the gates [`MemoryStore::link`] runs; a migration runs the gates
+    /// the federation-inbound write ran before #10414 F3 (no lineage
+    /// wall-clock guard: a migrate copies an acyclic graph in any order,
+    /// #3435).
+    ///
+    /// The default refuses (fail closed): an adapter that has not wired the
+    /// byte-preserving write must not fall back to a re-stamped `link`.
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        let _ = (ctx, link, gates, tally, warnings);
+        Err(StoreError::UnsupportedCapability {
+            capability: "RESTORE_LINK".to_string(),
+        })
     }
 
     /// Enumerate every link in the store, optionally narrowed to a
@@ -2517,7 +2689,7 @@ pub trait MemoryStore: Send + Sync {
     /// expensive-verify-DoS layering). v1.0.0 #3418 — read at boot AND on a
     /// bounded refresh cadence, so enrollment and REVOCATION reach a running
     /// daemon; the result funnels through
-    /// [`crate::handlers::identity_binding::apply_agent_key_refresh`], which
+    /// [`crate::handlers::identity_binding::refresh_agent_keys`], which
     /// keeps the last known snapshot when this read fails (degrade, never
     /// disarm).
     ///
@@ -3333,22 +3505,41 @@ pub trait MemoryStore: Send + Sync {
     /// [`signal_send`](MemoryStore::signal_send) so both adapters get it with no
     /// per-backend SQL (mirrors [`apply_remote_deletion`](MemoryStore::apply_remote_deletion)).
     ///
-    /// Idempotent on the signal UUID (a replay no-ops, returning the
-    /// `unsigned` label). The signal is persisted verbatim with its embedded
-    /// signature / `sender_pubkey` (never re-signed). Returns `self_signed`
-    /// when that embedded signature verifies, else `unsigned`.
+    /// Idempotent on the signal UUID. The signal is persisted verbatim with its
+    /// embedded signature / `sender_pubkey` (never re-signed).
+    ///
+    /// # Returns
+    ///
+    /// #4026 — [`RemoteSignalApply::Inserted`] (carrying `SelfSigned` when the
+    /// embedded signature verifies, else `Unsigned`) when THIS call persisted
+    /// the signal, or [`RemoteSignalApply::AlreadyPresent`] when the UUID was
+    /// already stored and nothing was written. The federation receive funnel
+    /// charges storage quota before this call and refunds on every outcome that
+    /// is not `Inserted`, so the variants must describe what this call wrote.
     ///
     /// # Errors
     ///
-    /// Returns `InvalidInput` when the signal carries a present-but-invalid
-    /// signature (forged), or `Backend` on a storage error.
+    /// `InvalidInput` when the signal carries a present-but-invalid signature
+    /// (forged), or `Backend` on a storage error — including the primary-key
+    /// conflict a CONCURRENT duplicate hits when it inserts the same UUID after
+    /// the existence probe.
+    ///
+    /// **Invariant (#4026): `Err` means this call persisted nothing**, modulo
+    /// one residual. Every error arm returns before the single `signal_send`
+    /// insert, or IS that insert failing atomically, so a caller may refund a
+    /// pre-charge on `Err` without risking an under-count. The residual is an
+    /// AMBIGUOUS COMMIT on PostgreSQL: a connection that drops after the server
+    /// committed but before the acknowledgement arrives returns `Err` with the
+    /// row stored, and the refund then under-charges that author by one signal's
+    /// bytes (no row is lost or corrupted; a peer cannot induce it). An adapter
+    /// that overrides this method must keep the invariant.
     async fn apply_remote_signal(
         &self,
         ctx: &CallerContext,
         signal: &crate::models::Signal,
-    ) -> StoreResult<&'static str> {
+    ) -> StoreResult<RemoteSignalApply> {
         if self.signal_get(ctx, &signal.id).await?.is_some() {
-            return Ok(crate::models::AttestLevel::Unsigned.as_str());
+            return Ok(RemoteSignalApply::AlreadyPresent);
         }
         let signed_ok = !signal.signature.is_empty() && crate::signals::verify(signal);
         if !signal.signature.is_empty() && !signed_ok {
@@ -3357,11 +3548,11 @@ pub trait MemoryStore: Send + Sync {
             });
         }
         self.signal_send(ctx, signal, None).await?;
-        Ok(if signed_ok {
-            crate::models::AttestLevel::SelfSigned.as_str()
+        Ok(RemoteSignalApply::Inserted(if signed_ok {
+            crate::models::AttestLevel::SelfSigned
         } else {
-            crate::models::AttestLevel::Unsigned.as_str()
-        })
+            crate::models::AttestLevel::Unsigned
+        }))
     }
 
     // ==================================================================
@@ -3825,6 +4016,7 @@ pub trait MemoryStore: Send + Sync {
     /// `UnsupportedCapability`.
     async fn list_recall_observations(
         &self,
+        _scope: crate::observations::ObservationScope<'_>,
         _recall_id: Option<&str>,
         _consumed: Option<bool>,
         _since: Option<&str>,
@@ -4161,6 +4353,16 @@ pub trait MemoryStore: Send + Sync {
     /// and `"self_signed"` is returned. Otherwise the signal lands verbatim
     /// (`signature` / `sender_pubkey` as supplied — empty for an unsigned
     /// send) and `"unsigned"` is returned.
+    ///
+    /// # Invariant (#4026)
+    ///
+    /// An `Err` means no row was stored, modulo the PostgreSQL ambiguous-commit
+    /// residual documented on [`apply_remote_signal`](MemoryStore::apply_remote_signal)
+    /// (a dropped acknowledgement can return `Err` with the row stored; the refund
+    /// then under-charges by one signal). Its callers refund their quota
+    /// pre-charge on `Err`. A future insert-if-absent
+    /// override must report `rows_affected == 0` as
+    /// [`RemoteSignalApply::AlreadyPresent`] (see that type), never as stored.
     ///
     /// Default `UnsupportedCapability`.
     async fn signal_send(
@@ -4499,9 +4701,18 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
-    /// Purge archived rows older than `older_than_days`. When `None`,
-    /// purge ALL archived rows MATCHING THE CALLER'S OWNERSHIP scope
-    /// (NOT a global wipe — see below). Returns the count purged.
+    /// Purge archived rows archived strictly more than `older_than`
+    /// days ago, within the caller's ownership scope (see below).
+    /// Returns the count purged.
+    ///
+    /// # A bound is a type, not an `Option` (#9945, GA standard 1)
+    ///
+    /// This method took `Option<i64>` and ran `None` as "purge every
+    /// row", so the `PostgreSQL` maintenance loop with an unset
+    /// `archive_max_days` deleted the whole archive on every tick.
+    /// [`RetentionDays`](crate::validate::RetentionDays) holds only a
+    /// day count in `1..=36500`; purging every row is the separate,
+    /// named [`MemoryStore::archive_purge_all`].
     ///
     /// # Caller-vs-row-owner gate (#936, 2026-05-20)
     ///
@@ -4526,8 +4737,23 @@ pub trait MemoryStore: Send + Sync {
     async fn archive_purge(
         &self,
         _ctx: &CallerContext,
-        _older_than_days: Option<i64>,
+        _older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "ARCHIVE_PURGE".to_string(),
+        })
+    }
+
+    /// The explicit operator purge-all (#9945): delete EVERY archived
+    /// row in the caller's ownership scope, with the same #936 owner
+    /// gate as [`MemoryStore::archive_purge`] (an admin context
+    /// purges every owner's rows). Reached only from a request that
+    /// names no bound (`DELETE /api/v1/archive`, `memory_archive_purge`
+    /// with no `older_than_days`, `ai-memory archive purge`); never
+    /// from the maintenance loop.
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn archive_purge_all(&self, _ctx: &CallerContext) -> StoreResult<usize> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_PURGE".to_string(),
         })
@@ -4593,6 +4819,41 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10034 — read the four restore-only atomisation columns
+    /// (`atomised_into`, `atom_of`, `mentioned_entity_id`, `kind_provenance`)
+    /// of the LIVE rows `ids` names, in `ids` order. `Memory` does not carry
+    /// them, so an export or a migration reads them here for the rows it
+    /// carries. An absent row and a row with all four columns NULL get no
+    /// entry. Admin surface: a caller without `ctx.bypass_visibility` is
+    /// refused with [`StoreError::PermissionDenied`].
+    ///
+    /// Deliberately NO default body (vote A-4): an adapter that does not
+    /// implement it must not compile, rather than report an empty read.
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>;
+
+    /// #10034 — write `entries` onto their live rows in ONE transaction, or
+    /// none of them. Every entry's row must be present; a miss refuses the
+    /// whole call with [`StoreError::InvalidInput`] carrying the exact
+    /// reason, and nothing is written. #10411 F1 (3-agent vote (71472661)):
+    /// an entry whose `atom_of` parent is not recall-visible is written with
+    /// `atom_of` NULL and its other three columns, and is counted and named
+    /// in the returned outcome's `parents_absent`. Returns the rows updated
+    /// and that tally. Admin surface: a caller
+    /// without `ctx.bypass_visibility` is refused with
+    /// [`StoreError::PermissionDenied`].
+    ///
+    /// Deliberately NO default body (vote A-4): a default `Ok` would let a
+    /// restore report success while the columns were dropped.
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied>;
+
     /// v1.0.0 #3288 — one BOUNDED page of the admin export walk: at most
     /// `limit` memory rows strictly after `cursor` in `(created_at, id)`
     /// order, under the expiry cutoff `as_of`, plus the page's range, raw ids,
@@ -4653,6 +4914,93 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<String> {
         Err(StoreError::UnsupportedCapability {
             capability: "NOTIFY".to_string(),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // #8444 - Agent2Agent (A2A 1.0) standard binding: durable Task rows.
+    // Every method is scoped by the AUTHENTICATED caller's `agent_id`.
+    // Defaults return `UnsupportedCapability`.
+    // ------------------------------------------------------------------
+
+    /// Insert a new A2A Task row owned by `task.agent_id`.
+    async fn a2a_task_insert(
+        &self,
+        _task: &crate::storage::a2a_tasks::A2aTaskRow,
+    ) -> StoreResult<()> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_INSERT".to_string(),
+        })
+    }
+
+    /// Fetch one task owned by `agent_id`; `None` for an unknown id AND for
+    /// another caller's id.
+    async fn a2a_task_get(
+        &self,
+        _agent_id: &str,
+        _id: &str,
+    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_GET".to_string(),
+        })
+    }
+
+    /// List the caller's tasks (newest update first) plus the match total.
+    async fn a2a_task_list(
+        &self,
+        _agent_id: &str,
+        _filter: &crate::storage::a2a_tasks::A2aTaskFilter,
+    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_LIST".to_string(),
+        })
+    }
+
+    /// Atomic compare-and-set state transition; `true` for the one winner.
+    async fn a2a_task_transition(
+        &self,
+        _agent_id: &str,
+        _id: &str,
+        _from_states: &[&str],
+        _to_state: &str,
+        _update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_TRANSITION".to_string(),
+        })
+    }
+
+    /// #8444 r2 - every A2A task row of every agent (content-free: ids only,
+    /// message content stays in the inbox memories), oldest first, for the
+    /// export surfaces.
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_EXPORT".to_string(),
+        })
+    }
+
+    /// #8444 - `notify` plus caller-built system metadata stamped onto the
+    /// inbox memory AT FORMATION (the A2A standard binding stamps
+    /// `content_principal` / `a2a_role` here so the provenance is part of the
+    /// first write, not a later patch). `system_metadata == None` is exactly
+    /// [`MemoryStore::notify`].
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn notify_stamped(
+        &self,
+        _ctx: &CallerContext,
+        _target_agent: &str,
+        _title: &str,
+        _payload: &str,
+        _priority: Option<i32>,
+        _tier: Option<&Tier>,
+        _why_trace: Option<&str>,
+        _system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> StoreResult<String> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "NOTIFY_STAMPED".to_string(),
         })
     }
 
@@ -5676,6 +6024,34 @@ pub trait MemoryStore: Send + Sync {
     }
 }
 
+/// #9945 (GA standard 1) — the serve loop holds `Arc<dyn MemoryStore>`.
+impl dyn MemoryStore + '_ {
+    /// One maintenance-loop archive retention pass.
+    ///
+    /// `retention` is the resolved `[storage].archive_max_days`
+    /// ([`crate::config::AppConfig::archive_retention`]). `None` (the key
+    /// unset, zero, negative or past [`crate::validate::MAX_DURATION_DAYS`])
+    /// deletes NOTHING and returns `Ok(0)` without calling the store; a
+    /// bound deletes only rows archived strictly before `now - retention`.
+    /// The loop can never reach [`MemoryStore::archive_purge_all`]: this
+    /// is the `PostgreSQL` twin of the `SQLite` loop's
+    /// [`crate::storage::auto_purge_archive`].
+    ///
+    /// # Errors
+    ///
+    /// The error of [`MemoryStore::archive_purge`] when a bound is set.
+    pub async fn retention_purge(
+        &self,
+        ctx: &CallerContext,
+        retention: Option<crate::validate::RetentionDays>,
+    ) -> StoreResult<usize> {
+        match retention {
+            Some(days) => self.archive_purge(ctx, days).await,
+            None => Ok(0),
+        }
+    }
+}
+
 /// v0.7.0 Wave-3 Continuation 3 (Phase 20) — action class threaded
 /// through the governance enforce surface. Mirrors
 /// `crate::models::GovernedAction` but lives at the SAL layer so the
@@ -6304,6 +6680,27 @@ mod tests {
 
     #[async_trait]
     impl MemoryStore for MinimalStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -6539,9 +6936,16 @@ mod tests {
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
-            s.list_recall_observations(None, None, None, None, 10)
-                .await
-                .unwrap_err(),
+            s.list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                10
+            )
+            .await
+            .unwrap_err(),
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
@@ -6639,6 +7043,28 @@ mod tests {
         struct NotFoundDeleter;
         #[async_trait]
         impl MemoryStore for NotFoundDeleter {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> Capabilities {
                 Capabilities::DURABLE
             }
@@ -6819,7 +7245,13 @@ mod tests {
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
-            s.archive_purge(&ctx, None).await.unwrap_err(),
+            s.archive_purge(&ctx, crate::validate::RetentionDays::new(1).unwrap())
+                .await
+                .unwrap_err(),
+            StoreError::UnsupportedCapability { .. }
+        ));
+        assert!(matches!(
+            s.archive_purge_all(&ctx).await.unwrap_err(),
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
@@ -7266,6 +7698,27 @@ mod tests {
 
     #[async_trait]
     impl MemoryStore for StalledBackfillStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -7469,6 +7922,27 @@ mod tests {
 
     #[async_trait::async_trait]
     impl MemoryStore for DefaultImplProbeStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::empty()
         }
@@ -7765,6 +8239,57 @@ mod tests {
             matches!(&anon, StoreError::UnsupportedCapability { capability }
                 if capability == "CHARGE_UPDATE_GROWTH"),
             "empty owner must not reach a silent Ok(0) on the default, got: {anon}"
+        );
+    }
+
+    /// #10388 / #10393 (3-agent vote (71472661) T-1) — an adapter that does
+    /// NOT override `restore_link` fails closed with `UnsupportedCapability`
+    /// naming RESTORE_LINK, never a silent fallback to a re-stamped `link`,
+    /// and its tally and warnings stay untouched.
+    #[test]
+    fn default_restore_link_returns_unsupported_capability_10388() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let store = DefaultImplProbeStore;
+        let ctx = CallerContext::for_agent("test-agent");
+        let link = MemoryLink {
+            source_id: "a".into(),
+            target_id: "b".into(),
+            relation: crate::models::MemoryLinkRelation::RelatedTo,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: Some("ai:peer".into()),
+            signature: Some(vec![7; 64]),
+            attest_level: Some(
+                crate::models::AttestLevel::PeerAttested
+                    .as_str()
+                    .to_string(),
+            ),
+            source_cid: None,
+            target_cid: None,
+        };
+        let mut tally = crate::portability::link_restore::LinkAdmission::default();
+        let mut warnings = Vec::new();
+        let err = rt
+            .block_on(store.restore_link(
+                &ctx,
+                &link,
+                crate::portability::link_restore::LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            ))
+            .expect_err("default restore_link must refuse");
+        assert!(
+            matches!(&err, StoreError::UnsupportedCapability { capability }
+                if capability == "RESTORE_LINK"),
+            "expected UnsupportedCapability{{RESTORE_LINK}}, got: {err}"
+        );
+        assert_eq!((tally.lowered, tally.forged_skipped), (0, 0));
+        assert!(
+            warnings.is_empty(),
+            "the refusal writes no warning: {warnings:?}"
         );
     }
 

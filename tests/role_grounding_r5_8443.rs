@@ -193,16 +193,46 @@ fn owner_hint_fails_closed_without_a_usable_identity_d_8443() {
     }
 }
 
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<String>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: Option<&str>) -> Self {
+        let prev = std::env::var(key).ok();
+        // SAFETY: caller holds ENV_LOCK for the lifetime of this guard.
+        unsafe {
+            match val {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        // SAFETY: caller still holds ENV_LOCK until after this guard drops.
+        unsafe {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
 #[test]
 fn substrate_consolidation_with_a_bound_identity_stays_owner_d_8443() {
     let _g = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: serialised by ENV_LOCK; no other cell in this binary reads it.
-    unsafe { std::env::set_var(AGENT_ENV, OWNER) };
+    let env = EnvVarGuard::set(AGENT_ENV, Some(OWNER));
     let conn = fresh_conn();
     let merged = substrate_consolidate(&conn);
-    unsafe { std::env::remove_var(AGENT_ENV) };
+    drop(env);
     assert_eq!(principal_of(&conn, &merged), None, "owner rows stay owner");
 }
 
@@ -211,9 +241,10 @@ fn substrate_consolidation_without_any_owner_demotes_to_foreign_d_8443() {
     let _g = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    unsafe { std::env::remove_var(AGENT_ENV) };
+    let env = EnvVarGuard::set(AGENT_ENV, None);
     let conn = fresh_conn();
     let merged = substrate_consolidate(&conn);
+    drop(env);
     // Documented fail-safe demotion: the owner's rows are folded foreign.
     assert_eq!(principal_of(&conn, &merged).as_deref(), Some(OWNER));
 }

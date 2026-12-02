@@ -3,10 +3,11 @@
 //! #3555: receipts survive CLI and MCP stdio serialization.
 use serde_json::{Value, json};
 use std::{
-    io::Write as _,
     path::Path,
     process::{Command, Stdio},
 };
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 /// `CARGO_TARGET_DIR` is an INPUT to cargo, not something it exports to a
 /// test process, so it is unset by default on every machine; fall back to
@@ -19,6 +20,10 @@ fn scratch_root() -> String {
 
 fn run(db: &Path, sync: &str, args: &[&str], input: &str) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    command.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     command
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_DB_SYNCHRONOUS", sync)
@@ -32,12 +37,7 @@ fn run(db: &Path, sync: &str, args: &[&str], input: &str) -> String {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn isolated CLI");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("write stdin");
+    child_stdin_report::send_and_close(&mut child, "stdin payload", input.as_bytes());
     let output = child.wait_with_output().expect("CLI output");
     assert!(
         output.status.success(),
@@ -49,7 +49,7 @@ fn run(db: &Path, sync: &str, args: &[&str], input: &str) -> String {
 
 fn tool(db: &Path, sync: &str, name: &str, arguments: &Value) -> Value {
     let frames = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"receipt-agent-3555","version":"1"}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"receipt-agent-3555","version":"1"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
     ].map(|frame| frame.to_string()).join("\n") + "\n";

@@ -65,6 +65,8 @@ mod api_key_revoke_3529;
 // another agent" seam, sharing the #3529 registry advisory lock. Own module
 // for the same qual_10 budget reason as `parity_3064` above.
 mod api_key_bind_3535;
+// #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
+mod a2a_tasks;
 mod pubkey_history;
 // #3527 — the single funnel that allocates a hash-chain `sequence` and
 // appends the row claiming it, for BOTH postgres chains. Own module for the
@@ -79,6 +81,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
 // qual_10 budget reason as `parity_3064` above.
@@ -112,7 +115,8 @@ mod merge_inbound_4023;
 // v1.0.0 #4447 — the federation by-id lane write bodies (deletions / archives /
 // restores / links) with the in-transaction peer-scope re-check. Own module:
 // postgres.rs is at its qual_10 budget.
-mod federation_by_id_4447;
+mod consolidate_archive_9018;
+mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 budget)
 // v1.0.0 #3124 R4 — the audited `reown` sweep. Own module for the same
 // qual_10 budget reason as `parity_3064` above.
 mod governance_corrupt_4285;
@@ -126,12 +130,32 @@ mod lock_order_4329;
 // transaction (one commit per logical update). Own module for the same
 // qual_10 budget reason as `parity_3064` above.
 mod lifecycle_tx_3152;
+// #4025 — federated approval committed only after its effect landed. Own
+// module for the same qual_10 budget reason as `reown_3124` above.
+mod pending_approve_execute_4025;
 // #4199 A1 — the postgres forensic-sink outage recorder (qual_10 budget).
 mod forensic_outage_4199;
+// #4370 — the apply_remote_signal override + the shared signal INSERT.
+mod signal_apply_4370;
 // v1.0.0 #4209/#4210 — one ascending-id lock order for multi-row `memories` locks.
 mod lock_order_4209;
+// #9945 — the archive purge funnel, typed bound (qual_10 budget).
+mod archive_purge_9945;
+// v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
+mod native_backup;
+// v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
+mod schema_live_5035;
+// v1.0.0 #4029 — the admission-vs-erasure advisory-lock protocol that keeps a
+// federation write from resurrecting an id a concurrent erasure tombstoned.
+pub(crate) mod tombstone_serial_4029;
+// v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
+// same qual_10 budget reason as `parity_3064` above.
+mod dequarantine_verified_4208;
+mod merge_version_4216;
+mod version_repair_4371;
 
 use crate::models::field_names;
+use crate::models::write_clock::{WriteClock, WriteClockError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -145,6 +169,17 @@ use super::{
     StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
+pub use crate::store::embedding_dim_policy::EmbeddingDimIntent;
+use crate::store::embedding_dim_policy::{
+    AutoMigrateDecision, EmbeddingDimMismatch, ForceReembedOrder, decide_auto_migrate,
+};
+
+/// #9963 — declared dim of `memories.embedding` for the `memories` table the
+/// session `search_path` resolves (the same one every unqualified statement
+/// of the conversion names). One probe text for every reader.
+const SQL_MEMORIES_EMBEDDING_ATTTYPMOD: &str = "SELECT a.atttypmod FROM pg_attribute a \
+     WHERE a.attrelid = to_regclass('memories') AND a.attname = 'embedding' \
+     AND NOT a.attisdropped";
 
 /// Tracing target for postgres-SAL events. Pre-#1562 these were
 /// emitted as a FIELD (`target = `), which RUST_LOG target filtering
@@ -223,6 +258,36 @@ const SQL_ARCHIVE_SNAPSHOT_LIVE_ROW: &str = "INSERT INTO archived_memories
                         confidence_source, confidence_signals, confidence_decayed_at,
                         mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
                  FROM memories WHERE id = $1";
+
+/// #9178 D (#8169, #9218) — the ONE shared last-wins snapshot of a still-live
+/// row into `archived_memories` under `reason`, inside `tx`:
+/// [`SQL_DELETE_ARCHIVED_MEMORY_BY_ID`] then [`SQL_ARCHIVE_SNAPSHOT_LIVE_ROW`]
+/// (sqlite's `INSERT OR REPLACE`). New sites call this; the inline pairs left
+/// are pinned by `tests/pg_archive_snapshot_ssot_9178.rs` and may only fall.
+///
+/// # Errors
+///
+/// Any SQL failure, labelled `<what> clear prior archive record` or
+/// `<what> archive snapshot`; the caller's transaction then rolls back.
+async fn pg_replace_archive_snapshot_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    reason: &str,
+    what: &str,
+) -> StoreResult<()> {
+    sqlx::query(SQL_DELETE_ARCHIVED_MEMORY_BY_ID)
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| to_store_err(&format!("{what} clear prior archive record"), e))?;
+    sqlx::query(SQL_ARCHIVE_SNAPSHOT_LIVE_ROW)
+        .bind(id)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| to_store_err(&format!("{what} archive snapshot"), e))?;
+    Ok(())
+}
 /// #2195 (data-integrity archive-parity) — LAST-WINS `ON CONFLICT` clause for
 /// the eviction / manual archive-INSERT paths (`forget`, `run_gc`, `size_gc`,
 /// `archive_by_ids`). SQLite archives via `INSERT OR REPLACE` (last-wins: a
@@ -834,6 +899,10 @@ const SQL_DELETE_DEDUP_BY_MEMORY_IDS: &str =
 /// stays refused.
 const SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID: &str =
     "DELETE FROM forget_tombstones WHERE memory_id = $1";
+/// #9178 E — the consolidate archive row of an id the `RestoreSameId` arm
+/// revives. Postgres twin of the sqlite `SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON`.
+const SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON: &str =
+    "DELETE FROM archived_memories WHERE id = $1 AND archive_reason = $2";
 
 /// v0.9.0 G13-mem (#1859) — endpoint content-id read for the lineage-DAG
 /// `memory_links.source_cid`/`target_cid` mirror stamp.
@@ -1750,6 +1819,12 @@ const MIGRATION_V99_SYNC_PEER_CONTACT: &str =
 const MIGRATION_V100_TITLE_SLOT_LIVE_ROWS: &str =
     include_str!("../../migrations/postgres/0057_v100_title_slot_live_rows.sql");
 
+/// v101 (#8444): durable `a2a_tasks` table for the Agent2Agent standard
+/// binding. The sqlite twin is `MIGRATION_V101_SQLITE`
+/// (`migrations/sqlite/0085_v101_a2a_tasks.sql`).
+const MIGRATION_V101_A2A_TASKS: &str =
+    include_str!("../../migrations/postgres/0058_v101_a2a_tasks.sql");
+
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
 /// supporting the calibration scan (issue #767, PERF-4 + PERF-12).
@@ -2140,7 +2215,10 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 //       has carried these since v56, so its v88 is a no-op; doc twins
 //       migrations/{postgres/0045,sqlite/0072}_v88_list_composite_indexes.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 100;
+// v102: #8341 SQLite FTS projection guard; postgres version-stamp only
+//       (doc twin migrations/postgres/0059_v102_fts_projection_guard_noop.sql).
+// v103: #4371 clamp poisoned `version` counters above the replicated ceiling.
+const CURRENT_SCHEMA_VERSION: i32 = 103;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -2500,6 +2578,39 @@ pub fn render_schema_sql(template: &str, dim: u32) -> String {
 /// chain) keep resolving.
 pub use crate::store::PoolConfig;
 
+/// #9933 — `memories.embedding` declared dim read on `conn` (a transaction
+/// holding the conversion lock, or a pooled connection).
+/// [`PostgresStore::current_embedding_dim`] delegates here.
+async fn current_embedding_dim_on(conn: &mut sqlx::PgConnection) -> StoreResult<Option<i32>> {
+    // #9963 — resolve `memories` through the session search_path, exactly
+    // as the unqualified LOCK / ALTER / COUNT of the conversion do, so the
+    // check and the use name one table. NULL (no such table) gives no row.
+    let row: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| to_store_err("read memories.embedding atttypmod", e))?;
+    Ok(row.map(|(t,)| t))
+}
+
+/// #9933 — stored embeddings (live plus archived) on `conn`. Checked add:
+/// two row counts cannot overflow `i64` in practice, but a wrap would turn a
+/// refusal into a conversion.
+async fn count_embeddings_at_risk_on(conn: &mut sqlx::PgConnection) -> StoreResult<i64> {
+    let live: i64 = sqlx::query_scalar(crate::SQL_COUNT_EMBEDDED_MEMORIES)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| to_store_err("count memories.embedding non-null", e))?;
+    let archived: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM archived_memories WHERE embedding IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| to_store_err("count archived_memories.embedding non-null", e))?;
+    live.checked_add(archived)
+        .ok_or_else(|| StoreError::InvalidInput {
+            detail: format!("stored embedding count overflows i64 ({live} + {archived})"),
+        })
+}
+
 /// v0.7.0 M4 — default connection-level `statement_timeout` (seconds)
 /// applied to every postgres connection in the pool. 30s bounds the
 /// outer envelope of any single query so a pathological `pg_sleep(60)`,
@@ -2580,6 +2691,10 @@ pub struct PostgresStore {
     /// window where a stop engaged by ANOTHER daemon did not reach this
     /// pool's write gate until it reconnected.
     record_stop_refreshed_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// v1.0.0 #5035 — last observed `MAX(schema_version)`, seeded at connect
+    /// and re-read by the #3276 refresh winner; the write gate refuses when it
+    /// is ahead of this binary. Shared across pool clones.
+    schema_observed: schema_live_5035::SchemaObserved,
     /// #3344 amendment 2 — per-store amortisation of the `embed_skip`
     /// stale-marker walk. Behind `Arc` so [`Clone`] of this store shares
     /// ONE timer (not process-global; not per-clone-fresh). A key
@@ -2615,6 +2730,19 @@ const REASON_UNSTAMPED_TENANT_ARCHIVE: &str =
 /// masks (federation / recovery / internal paths must converge).
 fn screen_storage_memory(memory: &Memory) -> Option<Memory> {
     crate::secret_screen::redact_memory_for_storage(memory)
+}
+
+/// What one Postgres link write does (rust-1-98 CBC-02).
+#[derive(Clone, Copy)]
+enum PgLinkWrite<'a> {
+    /// A fresh link: signed when the keypair can sign, else `unsigned`.
+    Sign(Option<&'a crate::identity::keypair::AgentKeypair>),
+    /// A restored link at the level the destination proved (#10388),
+    /// behind the gate set its lane runs (#10414 F3).
+    Restore(
+        crate::models::AttestLevel,
+        crate::portability::link_restore::LinkRestoreGates,
+    ),
 }
 
 impl PostgresStore {
@@ -2656,7 +2784,7 @@ impl PostgresStore {
     ///
     /// For an existing schema, this call does NOT alter pre-declared
     /// `vector(M)` columns — the operator must invoke the explicit
-    /// `migrate_embedding_dim` helper (typically via
+    /// `migrate_embedding_dim_for` conversion (typically via
     /// `ai-memory schema-init --embedding-dim N`) to perform the
     /// destructive in-place conversion. Calling `connect_with_dim`
     /// against a mismatched schema emits a WARN and falls back to the
@@ -3173,13 +3301,7 @@ impl PostgresStore {
         // log a WARN here so the operator notices before writes start
         // failing on a dim-mismatch insert. (#304 nit; v0.7.0 L3 made
         // the comparand parameterisable.)
-        let typmod: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
+        let typmod: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
         .fetch_optional(&pool)
         .await
         .ok()
@@ -3298,6 +3420,7 @@ impl PostgresStore {
                 record_stop_refreshed_ms: std::sync::Arc::new(
                     std::sync::atomic::AtomicU64::new(record_stop_refresh_now_ms()),
                 ),
+                schema_observed: schema_live_5035::seed(observed),
                 embed_skip_amort: std::sync::Arc::new(
                     crate::storage::embed_skip::EmbedSkipAmortisation::new(),
                 ),
@@ -3356,127 +3479,103 @@ impl PostgresStore {
         bootstrap_result
     }
 
-    /// Issue #877 (HIGH-SEV): Connect with an explicit embedding dim and
-    /// auto-migrate the live `memories.embedding` (+ archive) column to
-    /// `vector(<dim>)` when the existing schema disagrees.
+    /// Issue #877 / #9933: connect with a requested embedding dim and
+    /// reconcile the live `memories.embedding` (+ archive) column with it
+    /// WITHOUT ever NULLing a stored vector.
     ///
-    /// This is the daemon-bootstrap entry point. The plain
-    /// [`Self::connect_with_dim`] would WARN and continue if the schema
-    /// was created with a different dim (e.g. a fresh container picked up
-    /// `DEFAULT_EMBEDDING_DIM` = 384 from a no-flag boot, then the
-    /// operator switched the configured embedder to `nomic_embed_v15`
-    /// (768)). The result was every HTTP POST `/api/v1/memories` rejected
-    /// at pgvector with `expected 384 dimensions, not 768` — a hard
-    /// production outage Plan-C retest surfaced.
+    /// This is the daemon-bootstrap entry point. #877 added it because a
+    /// column created at one dim (e.g. `DEFAULT_EMBEDDING_DIM` = 384) and an
+    /// embedder at another (768) rejected every write at pgvector. #9933:
+    /// the #877 fix converted a POPULATED column too, NULLing every stored
+    /// embedding whenever the requested dim (often only a tier preset or the
+    /// compiled default) disagreed with the live column.
     ///
-    /// Behaviour:
+    /// Behaviour (the table is [`decide_auto_migrate`], unit-tested there):
     /// - Connect + bootstrap exactly like [`Self::connect_with_dim_and_timeout`].
-    /// - Probe `current_embedding_dim()`. If it equals `dim`, return Ok.
-    /// - If it differs (or is missing) **AND `embedder_available` is
-    ///   `true`**, invoke [`Self::migrate_embedding_dim`] which is
-    ///   destructive on the embedding column (existing vectors are NULLed;
-    ///   rows themselves survive). Regeneration then backfills them from
-    ///   the durable text under the live embedder.
-    /// - If it differs **AND `embedder_available` is `false`** (keyword
-    ///   tier / egress-denied / the embedder failed to construct), the
-    ///   destructive migrate is SKIPPED: the stored embeddings are
-    ///   PRESERVED and a loud WARN names the mismatch. This is the #2567
-    ///   fix — NULLing every vector when no embedder can regenerate them is
-    ///   irreversible loss of derived state, leaving each row strictly
-    ///   worse. Recall degrades safely (the #2167 `embedding_space`
-    ///   predicate + the #114 dim-match gate already exclude a stored
-    ///   vector of a different dim/space from scoring, so the worst case is
-    ///   fewer semantic hits, never a wrong result), and no-embedder writes
-    ///   bind `embedding = NULL` so the stale column dim is never
-    ///   exercised. The state self-heals the next boot that DOES construct
-    ///   an embedder (which takes the normal migrate-then-backfill path).
-    /// - The migration is gated to the supported dim set (384, 768); any
-    ///   other value bubbles `StoreError::InvalidInput` from the
-    ///   sub-call.
-    ///
-    /// Existing callers ([`Self::connect`], CLI `schema-init`) keep the
-    /// non-auto-migrate semantics so a one-shot CLI tool can't silently
-    /// destroy embeddings.
+    /// - The live column already has `intent.dim()`: Ok.
+    /// - Mismatch and `embedder_available` is `false` (keyword tier /
+    ///   egress-denied / the embedder failed to construct): nothing changes,
+    ///   a WARN names both dims (#2567). Recall skips cross-dim vectors
+    ///   (#2167 `embedding_space` predicate + #114 dim-match) and
+    ///   no-embedder writes bind `embedding = NULL`.
+    /// - Mismatch on a column with no stored embeddings: converted in place
+    ///   (#877; nothing is lost). The conversion runs WITHOUT the force flag,
+    ///   so a vector written after the count makes it refuse instead.
+    /// - Mismatch on a populated column with an embedder: the boot REFUSES
+    ///   with [`EmbeddingDimMismatch`] (`StoreError::InvalidInput`), naming
+    ///   the live dim, the requested dim and its source, the number of
+    ///   embeddings at risk and the explicit opt-in
+    ///   (`ai-memory schema-init --embedding-dim <N> --force-reembed`).
+    ///   Booting an embedder whose dim the column cannot hold would fail every
+    ///   write, so a refusal is the only state that loses nothing.
     ///
     /// `embedder_available` MUST be the caller's TRUTHFUL runtime
     /// embedder-constructibility signal (in `serve` it is
-    /// `build_embedder(...).is_some()`), NOT a config-derived "a dim was
-    /// configured" proxy — the two diverge exactly under egress-deny /
-    /// model-load-failure, which is the #2567 defect class. It is the
-    /// destructive funnel's own defense-in-depth gate: no present or future
-    /// caller can NULL the stored embeddings without proving a regeneration
-    /// path.
+    /// `build_embedder(...).is_some()`), NOT a config-derived proxy (#2567).
     ///
     /// # Errors
     ///
-    /// Same as [`Self::connect_with_dim_and_timeout`], plus any error
-    /// from the in-place conversion.
+    /// Same as [`Self::connect_with_dim_and_timeout`]; the
+    /// [`EmbeddingDimMismatch`] refusal above; any error from reading the
+    /// column dim, counting the stored embeddings or the empty-column
+    /// conversion.
     pub async fn connect_with_dim_and_timeout_auto_migrate(
         url: &str,
-        dim: u32,
+        intent: EmbeddingDimIntent,
         statement_timeout_secs: u64,
         pool_config: PoolConfig,
         embedder_available: bool,
     ) -> StoreResult<Self> {
-        let store =
-            Self::connect_with_dim_and_timeout(url, dim, statement_timeout_secs, pool_config)
-                .await?;
+        let store = Self::connect_with_dim_and_timeout(
+            url,
+            intent.dim(),
+            statement_timeout_secs,
+            pool_config,
+        )
+        .await?;
 
         let current = store.current_embedding_dim().await?;
-        let target_i32 = i32::try_from(dim).unwrap_or(384);
-        match current {
-            Some(cur) if cur == target_i32 => Ok(store),
-            _ => {
-                if !embedder_available {
-                    // #2567 (5-agent vote 4d3ea1c5) — DEGRADE, never
-                    // destroy. No embedder is constructible (keyword tier /
-                    // egress-denied / the embedder failed to build), so
-                    // NULLing every stored vector would destroy derived
-                    // state that is regenerable ONLY with an embedder —
-                    // irreversible loss, `updated_at` untouched so invisible
-                    // to staleness checks. Preserve the vectors, refuse the
-                    // migrate, and WARN loudly with the REAL stored dim +
-                    // configured target. The durable vectors stay recoverable
-                    // the moment a matching embedder returns (the next boot
-                    // that constructs one takes the migrate-then-backfill
-                    // path). Recall meanwhile skips cross-dim/cross-space
-                    // vectors (#2167 embedding_space predicate + #114
-                    // dim-match), so it degrades to keyword / fewer results,
-                    // never a wrong result.
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        current = ?current,
-                        target = target_i32,
-                        "issue #2567: stored memories.embedding column dim ({current:?}) disagrees \
-                         with the configured dim ({target_i32}) but NO embedder is constructible \
-                         (keyword tier / inference-egress denied / embedder build failed). \
-                         PRESERVING stored embeddings — the destructive auto-migrate is SKIPPED \
-                         because NULLing vectors that cannot be regenerated is unrecoverable data \
-                         loss. Semantic recall will skip cross-space vectors (degrading to keyword) \
-                         until a matching embedder is configured; the schema self-heals on the next \
-                         boot that constructs an embedder."
-                    );
-                    return Ok(store);
-                }
+        let at_risk = if intent.matches_live(current) {
+            0
+        } else {
+            store.count_embeddings_at_risk().await?
+        };
+        let requested = intent.dim();
+        match decide_auto_migrate(current, intent, at_risk, embedder_available) {
+            AutoMigrateDecision::Keep => Ok(store),
+            AutoMigrateDecision::PreserveNoEmbedder => {
+                // #2567 (5-agent vote 4d3ea1c5) — DEGRADE, never destroy.
                 tracing::warn!(
                     target: TRACE_TARGET,
                     current = ?current,
-                    target = target_i32,
-                    "issue #877 auto-migrate: existing memories.embedding column dim disagrees \
-                     with configured embedder dim ({target_i32}); converting in place. \
-                     Existing embeddings will be NULLed — re-embed required after this completes."
+                    target = requested,
+                    "issue #2567: stored memories.embedding column dim ({current:?}) disagrees \
+                     with the requested dim ({requested}) but NO embedder is constructible \
+                     (keyword tier / inference-egress denied / embedder build failed). \
+                     PRESERVING stored embeddings — the destructive auto-migrate is SKIPPED \
+                     because NULLing vectors that cannot be regenerated is unrecoverable data \
+                     loss. Semantic recall will skip cross-space vectors (degrading to keyword) \
+                     until an embedder whose dimension matches the column is configured."
                 );
-                // #1781 — force = true here: the #877 daemon auto-migrate
-                // is the operator's explicit opt-in (they configured the
-                // mismatched embedder dim + chose the auto-migrate boot
-                // path), so it must NOT refuse like the CLI default does.
-                // The CLI `schema-init` path defaults to refuse (force =
-                // args.force_reembed); auto-migrate preserves #877.
-                // #2567 — reached ONLY when `embedder_available` proves a
-                // regeneration path exists, so the NULL is recoverable.
-                store.migrate_embedding_dim(dim, true).await?;
                 Ok(store)
             }
+            AutoMigrateDecision::ConvertEmpty => {
+                tracing::warn!(
+                    target: TRACE_TARGET,
+                    current = ?current,
+                    target = requested,
+                    "issue #877 auto-migrate: memories.embedding column dim ({current:?}) \
+                     disagrees with the requested dim ({requested}) and holds no embeddings; \
+                     converting the empty column in place."
+                );
+                // #9933 / #9952 — no order: boot never holds an argv
+                // `ForceReembedOrder`, and the conversion re-counts under its
+                // table lock, so a row embedded in between makes it refuse
+                // rather than NULL it.
+                store.migrate_embedding_dim_for(intent, None).await?;
+                Ok(store)
+            }
+            AutoMigrateDecision::Refuse(mismatch) => Err(mismatch.into()),
         }
     }
 
@@ -4310,8 +4409,17 @@ impl PostgresStore {
         if current_version < 99 {
             self.migrate_v99().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 100 {
             self.migrate_v100().await?;
+        }
+        if current_version < 101 {
+            self.migrate_v101().await?;
+        }
+        if current_version < 102 {
+            self.migrate_v102().await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.migrate_v103().await?;
         }
 
         Ok(())
@@ -7488,6 +7596,77 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// v101 (#8444) - durable `a2a_tasks` table for the Agent2Agent standard
+    /// binding (additive, idempotent, NoLoss).
+    async fn migrate_v101(&self) -> StoreResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v101 a2a-tasks migration tx", e))?;
+
+        sqlx::raw_sql(MIGRATION_V101_A2A_TASKS)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v101 a2a-tasks migration", e))?;
+
+        record_schema_version(&mut tx, 101).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v101 migration", e))?;
+
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v101 applied (#8444: a2a_tasks - durable Task rows \
+             for the Agent2Agent standard binding)"
+        );
+        Ok(())
+    }
+
+    /// v102 (#8341) - SQLite-only FTS projection guard. The postgres v97
+    /// projection is a BEFORE trigger and its full-text index is the stored
+    /// generated `tsv`, so there is no index to fall out of step; this arm
+    /// stamps the literal version only (v56 precedent).
+    async fn migrate_v102(&self) -> StoreResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v102 tx", e))?;
+        record_schema_version(&mut tx, 102).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v102 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v102 applied (#8341: FTS projection guard is sqlite-only; no-op postgres DDL)"
+        );
+        Ok(())
+    }
+
+    /// v103 (#4371) — clamp `version` counters a peer pinned above the
+    /// replicated ceiling before the #4218 bound, in one transaction with the
+    /// stamp. Data-only, idempotent; twin of the sqlite `migrate_v103`.
+    async fn migrate_v103(&self) -> StoreResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v103 version-repair migration tx", e))?;
+        let (memories, archived) = version_repair_4371::repair_poisoned_versions(&mut tx).await?;
+        record_schema_version(&mut tx, 103).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v103 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            memories,
+            archived,
+            "schema migration v103 applied (#4371: version counters above the replicated ceiling clamped)"
+        );
+        Ok(())
+    }
+
     async fn migrate_v98(&self) -> StoreResult<()> {
         debug_assert!(
             MIGRATION_V98_CANONICAL_INBOX_NAMESPACE.contains("archived_memories"),
@@ -8258,6 +8437,412 @@ impl PostgresStore {
         })
     }
 
+    /// #9023 — the PostgreSQL forget, returning the EXACT ids its
+    /// `DELETE .. RETURNING id` removed so the HTTP forget can fan the
+    /// erasure out as per-id tombstones (peers apply exactly what the
+    /// origin applied). The `MemoryStore::forget` impl delegates here and
+    /// returns the count. Reached through the concrete `PostgresStore`
+    /// (`as_any().downcast_ref`, #2587 precedent), not a new trait method.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as `MemoryStore::forget`.
+    pub async fn forget_returning_ids(
+        &self,
+        _ctx: &CallerContext,
+        namespace: Option<&str>,
+        pattern: Option<&str>,
+        tier: Option<&Tier>,
+        archive: bool,
+    ) -> StoreResult<Vec<(String, String)>> {
+        self.gate_record_stop().await?;
+        if namespace.is_none() && pattern.is_none() && tier.is_none() {
+            return Err(StoreError::InvalidInput {
+                detail: crate::errors::msg::FORGET_FILTER_REQUIRED.to_string(),
+            });
+        }
+        // #3171 — REFUSE a pattern the sanitiser would silently WIDEN, exactly
+        // as the sqlite twin's `forget_fts_query` does. Defence in depth behind
+        // the HTTP boundary check: this trait method is also reachable from the
+        // CLI and curator on a `--store-url postgres://` daemon, and a bulk
+        // DELETE that is wider than the caller's pattern is unrecoverable data
+        // loss. Backend-agnostic tokeniser, so the refusal set cannot diverge.
+        if let Some(pat) = pattern
+            && let Err(reason) = crate::storage::strict_forget_tokens(pat)
+        {
+            return Err(StoreError::InvalidInput { detail: reason });
+        }
+        // #2312 — token-AND pattern semantics, matching the sqlite twin.
+        // sqlite routes the DESTRUCTIVE forget pattern through
+        // `forget_fts_query` -> `sanitize_fts_query(pat, false)` (#1601):
+        // every whitespace-separated token must match as a WHOLE token
+        // (FTS5 implicit AND) — the conservative posture the memory_forget
+        // wire contract promises ("every whitespace-separated token must
+        // match"). The previous postgres arm was `title ILIKE '%pat%' OR
+        // content ILIKE '%pat%'` — a contiguous SUBSTRING match that
+        // over-deleted (pattern "cat" reaped rows containing "education")
+        // and under-deleted (non-adjacent multi-token patterns), so the
+        // same destructive wire call deleted DIFFERENT row sets per
+        // backend. The predicate is now `tsv @@ plainto_tsquery('english',
+        // $pattern)` over the v57 stored tsvector (title + content):
+        // plainto_tsquery AND-joins every lexeme and treats its input as
+        // plain text (no operator surface — injection-safe, so the #2032
+        // LM1 escaping is no longer needed; a bare "%" or an
+        // all-punctuation pattern normalizes to the EMPTY tsquery, which
+        // matches NOTHING — the fail-safe twin of sqlite's `"_empty_"`
+        // sentinel). Documented residual: the `english` config stems and
+        // drops stopwords where FTS5 unicode61 does not, so token
+        // boundaries differ marginally across backends; both remain
+        // whole-token AND matches.
+        let tier_str = tier.map(|t| t.as_str().to_string());
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // #1776 — archive + delete MUST be one transaction (mirror `run_gc` /
+        // the #1026 fix). Pre-fix the archive INSERT and the DELETE each ran on
+        // a SEPARATE pooled connection in autocommit, so a crash,
+        // statement_timeout, pool-checkout failure, OR an ordinary concurrent
+        // write landing between them could leave the archived-set and
+        // deleted-set diverging → a row DELETEd that the archive-SELECT never
+        // captured = irrecoverable loss. One tx alone does not (READ COMMITTED
+        // re-evaluates each statement's predicate); #4329 locks the victim set
+        // up front and binds the archive copy and the DELETE to those ids.
+        // v1.0.0 #3520 — routed through the shared bounded-retry funnel. This
+        // funnel touches the same relation set as `run_gc` / `size_gc`
+        // (archive-copy + link snapshot + cascade DELETE), so a concurrent
+        // bootstrap's relation-level ShareLock can make PostgreSQL pick it as
+        // the deadlock victim. `now` / `tier_str` are pinned OUTSIDE the loop so
+        // every attempt archives under the SAME stamp and the same filter; the
+        // block below has no effect outside the transaction.
+        let mut retry = tx_retry::TxRetry::new("forget archive+delete tx");
+        let deleted_ids: Vec<(String, String)> = loop {
+            let attempt: StoreResult<Vec<(String, String)>> = async {
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .map_err(|e| to_store_err("forget begin tx", e))?;
+                // #4329 — lock the whole victim set up front, ascending by
+                // `id COLLATE "C"` (CONCURRENCY-04), and run every later
+                // statement over exactly that locked set.
+                let locked = lock_order_4329::lock_forget_set(
+                    &mut tx,
+                    namespace,
+                    tier_str.as_deref(),
+                    pattern,
+                )
+                .await?;
+
+                if archive {
+                    // Insert matching rows into archived_memories before deletion.
+                    sqlx::query(&format!(
+                        "INSERT INTO archived_memories (
+                            id, tier, namespace, title, content, tags, priority, confidence,
+                            source, access_count, created_at, updated_at, last_accessed_at,
+                            expires_at, archived_at, archive_reason, metadata,
+                            embedding, embedding_dim, embedding_space, original_tier, original_expires_at,
+                            -- #1025 (CRITICAL, 2026-05-21) — full v0.7.0 column carry.
+                            reflection_depth, atomised_into, atom_of, memory_kind,
+                            entity_id, persona_version, citations, source_uri, source_span,
+                            confidence_source, confidence_signals, confidence_decayed_at,
+                            -- #2196 - carry lifecycle_state so a non-open archived state
+                            -- survives the archive->restore round-trip (restore no longer
+                            -- COALESCEs a NULL to 'open'); mirrors the sqlite archive.
+                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                        )
+                        SELECT id, tier, namespace, title, content, tags, priority, confidence,
+                               source, access_count, created_at, updated_at, last_accessed_at,
+                               expires_at, $4::timestamptz, 'forget', metadata,
+                               embedding, embedding_dim, embedding_space, tier, expires_at,
+                               reflection_depth, atomised_into, atom_of, memory_kind,
+                               entity_id, persona_version, citations, source_uri, source_span,
+                               confidence_source, confidence_signals, confidence_decayed_at,
+                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
+                        FROM memories
+                        WHERE ($1::text IS NULL OR namespace = $1)
+                          AND ($2::text IS NULL OR tier = $2)
+                          AND ($3::text IS NULL
+                               OR tsv @@ plainto_tsquery('english', $3))
+                          AND id = ANY($5::text[])
+                        -- #2195 - LAST-WINS re-archive parity with sqlite INSERT OR REPLACE.
+                        {SQL_ARCHIVE_ON_CONFLICT_LAST_WINS}"
+                    ))
+                    .bind(namespace)
+                    .bind(tier_str.as_deref())
+                    .bind(pattern)
+                    .bind(parse_rfc3339_required(&now)?)
+                    .bind(&locked)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("forget archive copy", e))?;
+                }
+
+                // #1771 (5-agent vote 4d3ea1c5) — snapshot the to-be-deleted
+                // memories' `memory_links` into `archived_memory_links` BEFORE the
+                // cascade `DELETE FROM memories` reaps them (FK `ON DELETE
+                // CASCADE`). Bind the snapshot to the locked victim ids
+                // (#4329) so the snapshot and the delete pin to the same row set
+                // inside this one tx; idempotent via the PK `ON CONFLICT`. Postgres
+                // twin of the SQLite `archive_links_for_memory` snapshot.
+                //
+                // #2313 — runs ONLY when `archive`, matching the sqlite contract
+                // ("Runs only when `archive` so a hard (non-recoverable) forget
+                // keeps its documented edge-loss", src/storage/mod.rs). Pre-fix
+                // this INSERT ran unconditionally, so an erasure-intent hard
+                // forget (archive = false) permanently retained the victims' edge
+                // topology (relation, observed_by, signature, valid intervals) as
+                // orphan rows no code path ever reaps — with no archived_memories
+                // row, restore could never consume them and archive_purge never
+                // touches archived_memory_links.
+                if archive {
+                    sqlx::query(
+                        "INSERT INTO archived_memory_links (
+                             source_id, target_id, relation, created_at, valid_from,
+                             valid_until, observed_by, signature, attest_level, archived_at,
+                             source_cid, target_cid
+                         )
+                         SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
+                                ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
+                                ml.attest_level, now(), ml.source_cid, ml.target_cid
+                         FROM memory_links ml
+                         WHERE ml.source_id = ANY($1::text[])
+                            OR ml.target_id = ANY($1::text[])
+                         ON CONFLICT (source_id, target_id, relation) DO NOTHING",
+                    )
+                    .bind(&locked)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("forget snapshot links", e))?;
+                }
+
+                // v0.9.0 G8 (#1825) T7 — erasure invariant (postgres parity/defence):
+                // NULL the `cid_genesis` pre-image for every row this forget will
+                // reap, BEFORE the delete, mirroring the sqlite `forget_scrub_cid_genesis`.
+                // The DELETE below hard-deletes the row so this scrub is belt-and-braces
+                // (a rollback discards both); it keeps the erase-the-pre-image contract
+                // explicit and correct should this path ever become a soft-delete. The
+                // predicate matches the DELETE's victim set EXACTLY.
+                sqlx::query(
+                    "UPDATE memories SET cid_genesis = NULL
+                     WHERE cid_genesis IS NOT NULL
+                       AND ($1::text IS NULL OR namespace = $1)
+                       AND ($2::text IS NULL OR tier = $2)
+                       AND ($3::text IS NULL
+                            OR tsv @@ plainto_tsquery('english', $3))
+                       AND id = ANY($4::text[])",
+                )
+                .bind(namespace)
+                .bind(tier_str.as_deref())
+                .bind(pattern)
+                .bind(&locked)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("forget scrub cid_genesis", e))?;
+
+                // #1956 [R56] — CRYPTO-ERASE the per-record envelope key for every
+                // crypto-erasable row (0x03 per-record or 0x05 scope, the SSOT
+                // `crate::encryption::CRYPTO_ERASABLE_ENVELOPE_VERSIONS`) this forget will reap, BEFORE the delete
+                // (postgres parity with the sqlite `crypto_erase_record_envelope`).
+                // Overwriting the envelope with the destroy marker destroys the
+                // embedded wrapped DEK so the ciphertext is cryptographically
+                // unrecoverable even by a holder of the master KEK; the marker
+                // propagates to replicas / WAL as an UPDATE ahead of the tombstoning
+                // delete. `get_byte(...,0) = ANY($6)` selects the crypto-erasable
+                // versions (0x03 per-record and 0x05 scope, the #8278 R16 SSOT) —
+                // legacy 0x02 per-agent rows have no per-record key to destroy (the
+                // honest limit) and are left for row-delete + tombstone only. The
+                // predicate matches the DELETE's victim set EXACTLY. RETURNING id so
+                // the erasure-kind of each victim is known for the attestation below.
+                let erased_ids: Vec<(String,)> = sqlx::query_as(
+                    "UPDATE memories SET encrypted_envelope = $4
+                     WHERE encrypted_envelope IS NOT NULL
+                       AND get_byte(encrypted_envelope, 0) = ANY($6::int[])
+                       AND ($1::text IS NULL OR namespace = $1)
+                       AND ($2::text IS NULL OR tier = $2)
+                       AND ($3::text IS NULL
+                            OR tsv @@ plainto_tsquery('english', $3))
+                       AND id = ANY($5::text[])
+                     RETURNING id",
+                )
+                .bind(namespace)
+                .bind(tier_str.as_deref())
+                .bind(pattern)
+                .bind(crate::encryption::crypto_erase_marker())
+                .bind(&locked)
+                .bind(crate::encryption::crypto_erasable_envelope_version_codes())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("forget crypto-erase envelope", e))?;
+                let erased_set: std::collections::HashSet<String> =
+                    erased_ids.into_iter().map(|(id,)| id).collect();
+
+                // #1783 — RETURNING id so the deleted set is known for AGE
+                // unprojection in THIS tx (the projection commits atomically with
+                // the cascade delete; ghost edges never appear).
+                // W2.3 — RETURNING namespace + agent_id too so the FORGET tombstones
+                // can be recorded in THIS tx (the rows are gone after the DELETE).
+                let deleted: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                    "DELETE FROM memories
+                     WHERE ($1::text IS NULL OR namespace = $1)
+                       AND ($2::text IS NULL OR tier = $2)
+                       AND ($3::text IS NULL
+                            OR tsv @@ plainto_tsquery('english', $3))
+                       AND id = ANY($4::text[])
+                     RETURNING id, namespace, metadata->>'agent_id'",
+                )
+                .bind(namespace)
+                .bind(tier_str.as_deref())
+                .bind(pattern)
+                .bind(&locked)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("forget delete", e))?;
+
+                if matches!(self.kg_backend, KgBackend::Age) {
+                    for (id, _, _) in &deleted {
+                        unproject_memory_from_age(&mut tx, id).await?;
+                    }
+                }
+
+                // v0.8.1 W2 (#1821 / gap G30) — postgres parity for the sqlite
+                // `purge_and_tombstone_forget`: purge the non-cascaded derived-store
+                // leaks (`federation_push_dlq` cleartext, `transcript_line_dedup`
+                // hash-oracle) AND record a FORGET tombstone per deleted id, all in
+                // THIS tx. 5-agent vote 4d3ea1c5.
+                // #7241 - audit anchors are emitted only after the COMMIT.
+                let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
+                if !deleted.is_empty() {
+                    let ids: Vec<String> = deleted.iter().map(|(id, _, _)| id.clone()).collect();
+                    // v1.0.0 #4029 — erasure side of admission-vs-erasure advisory lock.
+                    tombstone_serial_4029::lock_erasure(&mut tx, &ids)
+                        .await
+                        .map_err(|e| to_store_err("forget erasure lock", e))?;
+                    // #3286 — route through the shared SSOT so this forget reap and the
+                    // delete / evict primitives cannot drift on which remanence tables
+                    // a crypto-erase purges.
+                    pg_purge_dlq_dedup_in_tx(&mut tx, &ids)
+                        .await
+                        .map_err(|e| to_store_err("forget purge dlq/dedup remanence", e))?;
+                    // W2.3 SIGNED tombstones — bulk insert via UNNEST. Identity + time
+                    // + owner only (NO content). Each signs the canonical
+                    // {memory_id, namespace, forgotten_at} bytes with the daemon audit
+                    // key (unsigned when absent) — parity with the sqlite path.
+                    let now = chrono::Utc::now().to_rfc3339();
+                    let namespaces: Vec<String> = deleted.iter().map(|(_, ns, _)| ns.clone()).collect();
+                    let agents: Vec<Option<String>> = deleted.iter().map(|(_, _, a)| a.clone()).collect();
+                    let forgotten: Vec<String> = vec![now.clone(); deleted.len()];
+                    let signatures: Vec<Option<Vec<u8>>> = deleted
+                        .iter()
+                        .map(|(id, ns, _)| {
+                            let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now);
+                            crate::governance::daemon_signer::sign(crate::governance::daemon_signer::DaemonDomain::Tombstone, &signable).map(|(s, _)| s)
+                        })
+                        .collect();
+                    sqlx::query(
+                        "INSERT INTO forget_tombstones \
+                             (memory_id, namespace, forgotten_at, agent_id, signature) \
+                         SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bytea[]) \
+                         ON CONFLICT (memory_id) DO NOTHING",
+                    )
+                    .bind(&ids)
+                    .bind(&namespaces)
+                    .bind(&forgotten)
+                    .bind(&agents)
+                    .bind(&signatures)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("forget record tombstones", e))?;
+
+                    // #1956 [R56] — signed `substrate.crypto_erase` erasure attestation
+                    // per victim IN THIS tx (postgres parity with the sqlite
+                    // `emit_crypto_erase_attestation`). Commits {id, erasure-kind,
+                    // actor, timestamp}: `key-destroyed` when the row's per-record
+                    // envelope key was destroyed above, else `row-deleted-tombstoned`
+                    // (the honest plaintext / legacy-0x02 limit). Chained + verified by
+                    // `verify_audit_trail` like every other signed event.
+                    let erase_ts = chrono::Utc::now();
+                    let erase_ts_str = erase_ts.to_rfc3339();
+                    for (id, _ns, agent) in &deleted {
+                        let kind = if erased_set.contains(id) {
+                            crate::storage::ErasureKind::KeyDestroyed
+                        } else {
+                            crate::storage::ErasureKind::RowDeletedTombstoned
+                        };
+                        let actor = agent
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(crate::storage::CRYPTO_ERASE_ACTOR_FORGET);
+                        let signable =
+                            crate::storage::crypto_erase_signable_bytes(id, kind, actor, &erase_ts_str);
+                        let ph = crate::signed_events::payload_hash(&signable);
+                        let event = crate::signed_events::SignedEvent::with_daemon_signature(
+                            ph,
+                            actor.to_string(),
+                            crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),
+                            erase_ts_str.clone(),
+                            None,
+                        );
+                        let appended = pg_append_signed_event_with_chain_in_tx(
+                            &mut tx,
+                            PgSignedEventInsert {
+                                id: &event.id,
+                                agent_id: &event.agent_id,
+                                event_type: &event.event_type,
+                                payload_hash: &event.payload_hash,
+                                signature: event.signature.as_deref(),
+                                attest_level: &event.attest_level,
+                                timestamp: erase_ts,
+                                cause_hash: None,
+                            },
+                        )
+                        .await
+                        .map_err(|e| to_store_err("forget crypto_erase attestation", e))?;
+                        anchor = anchor.merge(appended);
+                    }
+
+                    // APPEND-ONLY-SANCTIONED (#1823 G6) — capture-then-compact:
+                    // append ONE identity-only FORGET leaf per deleted id IN THIS
+                    // tx (the cascade DELETE already ran with RETURNING, so a
+                    // rollback discards leaf + delete together). Reuses the same
+                    // victim set as the W2.3 tombstones above; the leaf NEVER
+                    // carries content — destruction stays the right-to-be-forgotten
+                    // path.
+                    if crate::config::append_only_enabled() {
+                        for ((id, ns), agent) in ids.iter().zip(&namespaces).zip(&agents) {
+                            pg_emit_revision_leaf_if_enabled(
+                                &mut tx,
+                                id,
+                                crate::revisions::RecordKind::Forget,
+                                None,
+                                ns,
+                                agent.as_deref(),
+                                &now,
+                            )
+                            .await
+                            .map_err(|e| to_store_err("append forget revision leaf", e))?;
+                        }
+                    }
+                }
+
+                pg_commit_and_emit(tx, anchor)
+                    .await
+                    .map_err(|e| to_store_err("forget commit tx", e))?;
+                // #9996 — the namespace rides with each erased id so the
+                // HTTP forget admits each peer's outbound scope against it.
+                Ok(deleted
+                    .into_iter()
+                    .map(|(id, ns, _)| (id, ns))
+                    .collect::<Vec<(String, String)>>())
+            }
+            .await;
+            match attempt {
+                Ok(v) => break v,
+                Err(e) => retry.consider(e).await?,
+            }
+        };
+
+        Ok(deleted_ids)
+    }
+
     /// v1.0.0 #3599/#3601 — UNFILTERED single-row read for AUTHZ decisions:
     /// the postgres twin of [`crate::storage::get_any`] (#3270).
     ///
@@ -8294,6 +8879,37 @@ impl PostgresStore {
             .await
             .map_err(|e| to_store_err("select by id (unfiltered)", e))?;
         row.as_ref().map(Self::row_to_memory).transpose()
+    }
+
+    /// #8741 round 1 (F8 / sec-F3) — the committed `namespace_meta` row as
+    /// the federation `NamespaceMeta` effect carries it (Postgres twin of
+    /// [`crate::storage::get_namespace_meta_entry`]): the stored
+    /// `updated_at`, never a value made up by the caller. `Ok(None)` when no
+    /// row binds a standard (absent or severed).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError::BackendUnavailable` on SQL failure.
+    pub async fn get_namespace_meta_entry(
+        &self,
+        namespace: &str,
+    ) -> StoreResult<Option<crate::models::NamespaceMetaEntry>> {
+        let row: Option<(Option<String>, Option<String>, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT standard_id, parent_namespace, updated_at FROM namespace_meta \
+             WHERE namespace = $1",
+        )
+        .bind(namespace)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("get_namespace_meta_entry", e))?;
+        Ok(row.and_then(|(standard_id, parent_namespace, updated_at)| {
+            standard_id.map(|standard_id| crate::models::NamespaceMetaEntry {
+                namespace: namespace.to_string(),
+                standard_id,
+                parent_namespace,
+                updated_at: updated_at.to_rfc3339(),
+            })
+        }))
     }
 
     /// v0.7.0 Provenance Gap 1 (issue #884) — optimistic-concurrency
@@ -8468,8 +9084,10 @@ impl PostgresStore {
             serde_json::Value,
             String,
         )> = sqlx::query_as(
+            // #4034 — FOR UPDATE: the merge below is composed from this read,
+            // so the row is held until commit (the owner gate may be bypassed).
             "SELECT version, namespace, tier, title, memory_kind, metadata, content \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -8649,7 +9267,14 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("archive prior content in_place_edit", e))?;
         }
 
-        let new_version = current + 1;
+        // #4218 — checked: a counter at the i64 edge fails the update cleanly
+        // (the tx rolls back on drop) instead of panicking in debug / wrapping
+        // to a negative version in release.
+        let new_version = current
+            .checked_add(1)
+            .ok_or_else(|| StoreError::IntegrityFailed {
+                detail: format!("version counter exhausted for memory {id} (#4218)"),
+            })?;
         // v0.7.0 Provenance Gap 2 (#906) — source_uri ($10) follows
         // COALESCE semantics so a patch that omits source_uri leaves
         // the stored value alone. The expected_version gate is shifted
@@ -8747,7 +9372,7 @@ impl PostgresStore {
         .bind(expected_version.unwrap_or(current))
         // #1628 — expires_at COALESCE slot ($12); see the SET-clause
         // comment above for the #1626 tier→long interplay.
-        .bind(parse_rfc3339_opt(patch.expires_at.as_deref()))
+        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
         // #228 Commit B — encrypted_envelope ($13): sealed ciphertext when
         // encryption is on, NULL when off (paired with the $3 content).
         .bind(upd_encrypted_envelope)
@@ -9002,7 +9627,14 @@ impl PostgresStore {
         // it and fire the hook BEFORE the archive step destroys the
         // OLD live row. A refusal returns `PermissionDenied` and the
         // tx ROLLBACK in the caller leaves the substrate clean.
-        let now_dt = Utc::now();
+        // #9949 — ONE clock read for the new row: normalised by
+        // `PgWriteClock` (the rule every caller clock takes) and bound for
+        // `created_at` / `updated_at`
+        // below, so the stored row, `candidate` and the version-vector stamp
+        // all name the same instant (the sqlite twin stores the string it
+        // stamps).
+        let now_clock = PgWriteClock::now()?;
+        let now_dt = now_clock.instant();
         let now_rfc = now_dt.to_rfc3339();
         // #3420 — the SUPERSEDING row is a FRESH row with a FRESH `created_at`,
         // which is inside the signed `SignableWrite` envelope, so a carried
@@ -9047,6 +9679,11 @@ impl PostgresStore {
                 new_metadata = reconciled;
             }
         }
+        // #9949 — the superseding row is a LOCAL write: stamp this node's
+        // version-vector component at the new row's `updated_at` (the sqlite
+        // twin stamps the same row in `storage::insert_inner`). Applied
+        // before `candidate` so the hooks and the INSERT see one blob.
+        let new_metadata = local_stamped_metadata(&new_metadata, now_clock);
         let candidate = Memory {
             id: new_id.clone(),
             tier: new_tier.clone(),
@@ -9255,7 +9892,7 @@ impl PostgresStore {
                  confidence_source, confidence_signals, confidence_decayed_at,
                  mentioned_entity_id, version, cid, cid_genesis, encrypted_envelope,
                  kind_provenance)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, NOW(), NOW(), NULL,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $27, $27, NULL,
                      $10, $11, $12, $13,
                      $14, $15, $16, $17, $18,
                      $19, $20, $21,
@@ -9301,6 +9938,9 @@ impl PostgresStore {
         // closed for `store_batch`. `candidate.metadata` inherits the old row's
         // metadata (or the patch's), so the carrier survives the supersede.
         .bind(crate::storage::extract_kind_provenance(&candidate))
+        // #9949 — `created_at` / `updated_at` ($27): the instant `candidate`
+        // carries and the version-vector stamp names.
+        .bind(now_dt)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("insert new on supersede", e))?;
@@ -9801,7 +10441,12 @@ impl PostgresStore {
         }
         #[allow(clippy::cast_precision_loss)]
         let secs_per_day = crate::SECS_PER_DAY as f64;
-        let now_stamp = Utc::now().to_rfc3339();
+        // #10403 — write the canonical microsecond-floored clock so a decayed
+        // row round-trips byte-for-byte through export/import on both backends.
+        let now_stamp = WriteClock::now().map_or_else(
+            |_| crate::storage::truncate_to_microseconds(Utc::now()).to_rfc3339(),
+            WriteClock::canonical,
+        );
         let source = crate::models::ConfidenceSource::Decayed.as_str();
         // n15 — when per-namespace half-life overrides are configured,
         // the divisor becomes a `CASE namespace ... ELSE default END`
@@ -9927,7 +10572,7 @@ impl PostgresStore {
                     // every existing caller would have to ignore.
                     signature: None,
                     valid_from: valid_from.map(|t| t.to_rfc3339()),
-                    valid_until: valid_until.map(|t| t.to_rfc3339()),
+                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
                     observed_by,
                     attest_level: Some(attest_level),
                     source_cid: None,
@@ -9983,7 +10628,7 @@ impl PostgresStore {
     /// implicitly on daemon startup. The connect-time pass here just
     /// records that we've reached v29 once the bookkeeping is in place;
     /// the explicit conversion lives at
-    /// [`Self::migrate_embedding_dim`].
+    /// [`Self::migrate_embedding_dim_for`].
     async fn migrate_v29_stamp(&self) -> StoreResult<()> {
         let mut tx = self
             .pool
@@ -10017,17 +10662,28 @@ impl PostgresStore {
     /// Returns `StoreError::BackendUnavailable` if the catalog probe
     /// fails (connection issue, etc.).
     pub async fn current_embedding_dim(&self) -> StoreResult<Option<i32>> {
-        let row: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| to_store_err("read memories.embedding atttypmod", e))?;
-        Ok(row.map(|(t,)| t))
+        let mut conn =
+            self.pool.acquire().await.map_err(|e| {
+                to_store_err("acquire connection to read memories.embedding dim", e)
+            })?;
+        current_embedding_dim_on(&mut conn).await
+    }
+
+    /// Stored embeddings (live plus archived) a `vector(N)` conversion
+    /// would NULL. Read on the pool: callers use it to decide, and the
+    /// conversion itself re-counts under its table lock
+    /// ([`Self::migrate_embedding_dim_for`]).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError::BackendUnavailable` when either count fails.
+    pub async fn count_embeddings_at_risk(&self) -> StoreResult<i64> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| to_store_err("acquire connection to count stored embeddings", e))?;
+        count_embeddings_at_risk_on(&mut conn).await
     }
 
     /// Operator-initiated `vector(N)` conversion. Destructive on the
@@ -10045,28 +10701,42 @@ impl PostgresStore {
     /// The whole operation runs in a single transaction so a mid-way
     /// failure leaves the schema untouched.
     ///
-    /// # Refuse-destructive-by-default (#1781)
+    /// # Refuse-destructive-by-default (#1781, #9933)
     ///
     /// When the conversion is real (the live column dim differs from
-    /// `target_dim`) AND the corpus already holds stored embeddings,
-    /// the call REFUSES with `StoreError::InvalidInput` unless `force`
-    /// is set — re-running `ai-memory schema-init --embedding-dim` with
-    /// the wrong/default dim against a populated corpus would otherwise
-    /// silently NULL every embedding (semantic recall degrades to
-    /// keyword until a full re-embed). `force = true` is the explicit
-    /// `--force-reembed` escape hatch (CLI) or the operator-opted-in
-    /// #877 daemon auto-migrate path. Precedent: #1785 DROP-confirm.
+    /// the requested dim) AND the corpus holds stored embeddings, the call
+    /// REFUSES with [`EmbeddingDimMismatch`] (`StoreError::InvalidInput`,
+    /// naming both dims, the source of the requested one, the count and the
+    /// opt-in) unless `order` is a [`ForceReembedOrder`] that authorizes
+    /// `intent` (#9952). Only the `schema-init` argv parser builds one, from
+    /// `--embedding-dim <N> --force-reembed` together; no boot path holds
+    /// one, and an order for another dim or a non-explicit intent is ignored.
+    ///
+    /// #9961 — a column whose dim already matches is detected on a pooled
+    /// connection first and returns `Ok(false)` without the table lock, so a
+    /// no-op call never queues behind a writer. Otherwise the dim is read
+    /// again and the count runs INSIDE the conversion transaction after
+    /// `LOCK TABLE memories, archived_memories IN ACCESS EXCLUSIVE MODE`
+    /// (#9933), so a row embedded between a caller's decision and the
+    /// conversion is counted and refused, never NULLed unseen.
     ///
     /// # Errors
     ///
-    /// - `StoreError::InvalidInput` when `target_dim` is not one of the
-    ///   supported values (`SUPPORTED_EMBEDDING_DIMS`).
-    /// - `StoreError::InvalidInput` when stored embeddings exist and
-    ///   `force` is `false` (#1781 destructive-conversion refusal).
+    /// - `StoreError::InvalidInput` when the requested dim is not one of
+    ///   the supported values (`SUPPORTED_EMBEDDING_DIMS`).
+    /// - `StoreError::InvalidInput` (the [`EmbeddingDimMismatch`] text)
+    ///   when stored embeddings exist and `order` does not authorize `intent`.
     /// - `StoreError::BackendUnavailable` on any SQL failure during
     ///   the conversion.
-    pub async fn migrate_embedding_dim(&self, target_dim: u32, force: bool) -> StoreResult<bool> {
+    pub async fn migrate_embedding_dim_for(
+        &self,
+        intent: EmbeddingDimIntent,
+        order: Option<ForceReembedOrder>,
+    ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
+        // #9952 — only the argv order for this explicit dim may NULL vectors.
+        let force = order.is_some_and(|o| o.authorizes(intent));
+        let target_dim = intent.dim();
         let target_i32 = i32::try_from(target_dim).map_err(|_| StoreError::InvalidInput {
             detail: format!("target_dim {target_dim} out of i32 range"),
         })?;
@@ -10078,10 +10748,10 @@ impl PostgresStore {
             });
         }
 
-        let current = self.current_embedding_dim().await?;
-        if let Some(cur) = current
-            && cur == target_i32
-        {
+        // #9961 — the no-op check needs no lock: a matching column returns
+        // here without queueing behind writers. A differing one is re-read
+        // under the lock below, so this read never authorizes a conversion.
+        if intent.matches_live(self.current_embedding_dim().await?) {
             tracing::info!(
                 target: TRACE_TARGET,
                 dim = target_i32,
@@ -10090,31 +10760,35 @@ impl PostgresStore {
             return Ok(false);
         }
 
-        // #1781 — refuse-destructive-by-default. The conversion below
-        // NULLs every stored embedding (cross-dim reprojection isn't
-        // well-defined). Probe how many rows would lose their vector
-        // BEFORE touching anything; if any exist and the caller didn't
-        // opt in via `force`, refuse without mutating a single row.
-        let embeddings_at_risk: i64 = {
-            let live: i64 = sqlx::query_scalar(crate::SQL_COUNT_EMBEDDED_MEMORIES)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| to_store_err("count memories.embedding non-null", e))?;
-            let archived: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM archived_memories WHERE embedding IS NOT NULL",
-            )
-            .fetch_one(&self.pool)
+        let mut tx = self
+            .pool
+            .begin()
             .await
-            .map_err(|e| to_store_err("count archived_memories.embedding non-null", e))?;
-            live + archived
-        };
+            .map_err(|e| to_store_err("begin v29 conversion tx", e))?;
 
+        // #9933 — check and use on the same object: take the lock the ALTER
+        // below needs anyway BEFORE reading the dim and counting, so no
+        // writer can embed a row between the refusal decision and the NULL.
+        // Dropping `tx` on any early return rolls the lock back.
+        sqlx::query("LOCK TABLE memories, archived_memories IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("lock memories + archived_memories for v29 conversion", e))?;
+
+        let current = current_embedding_dim_on(&mut tx).await?;
+        if intent.matches_live(current) {
+            tracing::info!(
+                target: TRACE_TARGET,
+                dim = target_i32,
+                "v29 embedding-dim migration: column already vector({target_i32}); no-op"
+            );
+            return Ok(false);
+        }
+
+        // #1781 — refuse-destructive-by-default, counted under the lock.
+        let embeddings_at_risk = count_embeddings_at_risk_on(&mut tx).await?;
         if embeddings_at_risk > 0 && !force {
-            return Err(StoreError::InvalidInput {
-                detail: format!(
-                    "refusing destructive embedding-dim conversion vector({current:?})→vector({target_dim}): {embeddings_at_risk} stored embeddings would be NULLed (semantic recall degrades to keyword until a full re-embed). Re-run `ai-memory schema-init --embedding-dim {target_dim} --force-reembed` to proceed."
-                ),
-            });
+            return Err(EmbeddingDimMismatch::new(current, intent, embeddings_at_risk).into());
         }
 
         tracing::warn!(
@@ -10124,12 +10798,6 @@ impl PostgresStore {
             embeddings_nulled = embeddings_at_risk,
             "{embeddings_at_risk} embeddings NULLed by vector({target_i32}) conversion — re-embed required (v29 embedding-dim migration: converting memories.embedding + archived_memories.embedding; operators MUST re-run embeddings after this conversion completes)"
         );
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("begin v29 conversion tx", e))?;
 
         // Drop the HNSW indexes that pin the column type. ALTER COLUMN
         // TYPE on a vector column fails while the HNSW index references
@@ -10273,7 +10941,7 @@ impl PostgresStore {
     /// cannot be handed back out and re-grabbed in place of one we have not
     /// cleared yet. Connections opened after this returns are born fresh and
     /// prepare post-`ALTER` plans on first use. Called on the
-    /// destructive-migrate path only (see [`Self::migrate_embedding_dim`]),
+    /// destructive-migrate path only (see [`Self::migrate_embedding_dim_for`]),
     /// which at daemon boot has no concurrent readers, so acquiring
     /// `pool.size()` connections deterministically reaches every open one
     /// without forcing new connections above the current open count.
@@ -10600,16 +11268,10 @@ impl PostgresStore {
         // exists with whatever dim the operator chose at connect time.
         // Falls back to DEFAULT_EMBEDDING_DIM if the probe comes back
         // empty (defensive — should never happen in practice).
-        let existing_dim: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("read memories.embedding dim in v18", e))?;
+        let existing_dim: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("read memories.embedding dim in v18", e))?;
         let dim_for_archive = existing_dim.map_or(DEFAULT_EMBEDDING_DIM, |(d,)| {
             u32::try_from(d).unwrap_or(DEFAULT_EMBEDDING_DIM)
         });
@@ -11428,7 +12090,11 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("read edge observed_by (#3424)", e))?;
             edges.insert(
                 (src, tgt, relation),
-                (vf.map(|t| t.to_rfc3339()), vu.map(|t| t.to_rfc3339()), ob),
+                (
+                    vf.map(|t| t.to_rfc3339()),
+                    vu.map(crate::storage::render_valid_until_stamp),
+                    ob,
+                ),
             );
         }
 
@@ -11735,14 +12401,17 @@ impl PostgresStore {
             .collect();
         decoded.retain(|r| visible.contains(&r.target_id));
         // v1.0.0 batch-2 parity — mirror the CTE branch's deterministic order
-        // and row cap so the two postgres branches (and the sqlite SSOT) return
-        // the SAME bounded page for the same traversal. Sorting BEFORE
-        // truncating is what makes the cap a stable prefix rather than an
-        // arbitrary subset: DEGRADE (fewer rows), never WRONG rows.
+        // (`depth, target_id, relation, path`, byte order, #3810) and row cap
+        // so the two postgres branches return the SAME bounded page for the
+        // same traversal. Sorting BEFORE truncating is what makes the cap a
+        // stable prefix rather than an arbitrary subset: DEGRADE (fewer rows),
+        // never WRONG rows. SQLite keeps its own temporal key (#3893).
         decoded.sort_by(|a, b| {
             a.depth
                 .cmp(&b.depth)
                 .then_with(|| a.target_id.cmp(&b.target_id))
+                .then_with(|| a.relation.cmp(&b.relation))
+                .then_with(|| a.path.cmp(&b.path))
         });
         decoded.truncate(kg_query_row_cap(None));
         // #3424 — hydrate the five display fields on the FINAL, capped set.
@@ -11757,9 +12426,11 @@ impl PostgresStore {
 
     /// Recursive-CTE fallback for `kg_query` on Postgres.
     ///
-    /// Mirrors the SQLite recursive-CTE in `db::kg_query` so deployments
-    /// running vanilla Postgres (no AGE extension) still get the same
-    /// traversal semantics. Returns the shared [`KgQueryRow`] shape —
+    /// Mirrors the traversal semantics of the SQLite recursive-CTE in
+    /// `db::kg_query` so deployments running vanilla Postgres (no AGE
+    /// extension) reach the same rows; the ORDER of the page is per backend
+    /// (here `depth, target_id, relation, path` in byte order; SQLite orders
+    /// by its temporal key first, #3893). Returns the shared [`KgQueryRow`] shape —
     /// the dispatcher in [`Self::kg_query`] doesn't have to care which
     /// branch ran.
     ///
@@ -11829,7 +12500,10 @@ impl PostgresStore {
                    array_to_string(nodes, '->') AS path
             FROM traversal
             WHERE EXISTS (SELECT 1 FROM memories m WHERE m.id = traversal.target_id {lifecycle_vis})
-            ORDER BY depth ASC, target_id ASC
+            ORDER BY depth ASC,
+                     target_id COLLATE \"C\" ASC,
+                     relation COLLATE \"C\" ASC,
+                     array_to_string(nodes, '->') COLLATE \"C\" ASC
             LIMIT $3",
             // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list on the
             // general KG graph traversal, matching the SQLite `kg_query`
@@ -11843,7 +12517,7 @@ impl PostgresStore {
         // v1.0.0 batch-2 parity — bound the result set exactly as the sqlite
         // SSOT does (`crate::storage::kg_query` clamps to
         // KG_QUERY_DEFAULT_LIMIT/KG_QUERY_MAX_LIMIT). Applied AFTER the
-        // deterministic `ORDER BY depth ASC, target_id ASC`, so the capped page
+        // total `ORDER BY depth, target_id, relation, path` (#3810; byte order via COLLATE "C"), so the capped page
         // is a stable prefix, never a random subset. PERF-07 — `TryFrom`,
         // never `as`.
         let row_cap = i64::try_from(kg_query_row_cap(None)).unwrap_or(i64::MAX);
@@ -12037,14 +12711,33 @@ impl PostgresStore {
         let cypher = format!(
             "MATCH (a)-[r]->(b) \
              WHERE {where_sql} \
-             RETURN b.id AS target_id, \
+             RETURN a.id AS source_id, \
+                    b.id AS target_id, \
                     r.relation AS relation, \
                     r.valid_from AS valid_from, \
                     r.valid_until AS valid_until, \
-                    r.observed_by AS observed_by \
-             ORDER BY r.valid_from ASC, r.created_at ASC \
-             LIMIT {cap}"
+                    r.observed_by AS observed_by"
         );
+        // #3810 F8 - no ORDER BY / LIMIT inside cypher: AGE sorts agtype
+        // strings by the database locale, the CTE twin and sqlite sort by
+        // bytes. #3810 F11 - the fetch is still bounded: the outer SQL below
+        // orders on the CTE twin's key (`valid_from` instant, the relational
+        // `created_at`, then `target_id` / `relation` `COLLATE "C"`) and
+        // applies `LIMIT cap`, so at most `cap` rows leave the query layer and
+        // the survivors are the twin's. The Rust sort after it only fixes the
+        // final order. decision: outer SQL ORDER BY ... COLLATE "C" LIMIT over
+        // an unbounded fetch because kg_query at the :11743 sort fetches whole
+        // (a traversal) and has no cap to push down, while the CTE twin at
+        // kg_timeline_cte already orders and caps in SQL.
+        // #3810 F12 - AGE edges carry no `created_at` (project_link_into_age
+        // SETs only valid_from / valid_until), so the tie-break stamp is joined
+        // from `memory_links` on (source, target, relation), the primary key
+        // the CTE twin reads it from. decision: memory_links join over a new
+        // AGE edge property because that keeps the stored graph shape
+        // unchanged and project_link_into_age projects no other column.
+        // Bound caveat: ids / relations are compared in agtype text form, so an
+        // id holding a quote or backslash orders by its escaped spelling in the
+        // pre-cap fetch (uuid-shaped ids never do).
 
         // #2511 — bind the params dict as a bare `agtype`-typed `$1`
         // Param (see [`Agtype`]); the pre-#2511 inlined
@@ -12058,11 +12751,22 @@ impl PostgresStore {
             pairs.push(("until", u));
         }
         let params = age_params_jsonb(&pairs);
+        let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
         let sql = format!(
-            "SELECT target_id, relation, valid_from, valid_until, observed_by \
+            "SELECT c.target_id, c.relation, c.valid_from, c.valid_until, c.observed_by, \
+                    ml.created_at AS link_created_at \
              FROM cypher('memory_graph', $$ {cypher} $$, $1) AS \
-             (target_id agtype, relation agtype, valid_from agtype, \
-              valid_until agtype, observed_by agtype)"
+             c(source_id agtype, target_id agtype, relation agtype, valid_from agtype, \
+               valid_until agtype, observed_by agtype) \
+             LEFT JOIN memory_links ml \
+               ON ml.source_id = btrim(c.source_id::text, '\"') \
+              AND ml.target_id = btrim(c.target_id::text, '\"') \
+              AND ml.relation = btrim(c.relation::text, '\"') \
+             ORDER BY btrim(c.valid_from::text, '\"')::timestamptz ASC, \
+                      ml.created_at ASC, \
+                      btrim(c.target_id::text, '\"') COLLATE \"C\" ASC, \
+                      btrim(c.relation::text, '\"') COLLATE \"C\" ASC \
+             LIMIT $2"
         );
 
         // #1482 — per-call-unique cypher text (since/until predicate +
@@ -12070,6 +12774,7 @@ impl PostgresStore {
         // cache and evicts reusable hot statements.
         let rows = sqlx::query(&sql)
             .bind(Agtype(params))
+            .bind(cap_i64)
             .persistent(false)
             .fetch_all(&mut *tx)
             .await
@@ -12081,7 +12786,7 @@ impl PostgresStore {
         // the display fields from the relational store avoids a
         // class of drift bugs where the AGE projection lags behind
         // a `memories` rename.
-        let mut decoded: Vec<KgTimelineRow> = Vec::with_capacity(rows.len());
+        let mut keyed: Vec<(TimelineSortKey, KgTimelineRow)> = Vec::with_capacity(rows.len());
         for r in &rows {
             // #2511 — every agtype cell reads through `age_cell_text_*`
             // (see that helper: a `String` decode of AGE's BINARY wire
@@ -12103,6 +12808,9 @@ impl PostgresStore {
                 age_cell_text_required(r, field_names::VALID_FROM, READ_VALID_FROM)?;
             let valid_until_raw = age_cell_text_opt(r, field_names::VALID_UNTIL, READ_VALID_UNTIL)?;
             let observed_by_raw = age_cell_text_opt(r, field_names::OBSERVED_BY, READ_OBSERVED_BY)?;
+            let link_created_at: Option<DateTime<Utc>> = r
+                .try_get::<Option<DateTime<Utc>>, _>("link_created_at")
+                .map_err(|e| to_store_err(READ_CREATED_AT, e))?;
 
             let relation = strip_agtype_quotes(&relation_raw).to_string();
             // #2792 sibling — fail-CLOSED membership guard: the untyped
@@ -12115,20 +12823,48 @@ impl PostgresStore {
                 continue;
             }
 
-            decoded.push(KgTimelineRow {
+            let valid_from = strip_agtype_quotes(&valid_from_raw).to_string();
+            let key = TimelineSortKey {
+                valid_from: timeline_stamp_key(
+                    DateTime::parse_from_rfc3339(&valid_from)
+                        .ok()
+                        .map(|t| t.with_timezone(&Utc)),
+                ),
+                created_at: timeline_stamp_key(link_created_at),
                 target_id: strip_agtype_quotes(&target_id_raw).to_string(),
-                relation,
-                valid_from: strip_agtype_quotes(&valid_from_raw).to_string(),
-                // SQL NULL (absent property) and the agtype scalar `null`
-                // both collapse to `None` — the wire shape the CTE twin
-                // returns for a never-invalidated / unobserved edge.
-                valid_until: valid_until_raw.as_deref().and_then(agtype_optional_string),
-                observed_by: observed_by_raw.as_deref().and_then(agtype_optional_string),
-                // Filled in below by the `memories` join.
-                title: String::new(),
-                target_namespace: String::new(),
-            });
+                relation: relation.clone(),
+            };
+            keyed.push((
+                key,
+                KgTimelineRow {
+                    target_id: strip_agtype_quotes(&target_id_raw).to_string(),
+                    relation,
+                    valid_from,
+                    // SQL NULL (absent property) and the agtype scalar `null`
+                    // both collapse to `None` — the wire shape the CTE twin
+                    // returns for a never-invalidated / unobserved edge.
+                    // #3809 - canonical `Z` stamp, the byte-identical twin of the
+                    // CTE render; an AGE edge written with `+00:00` converges here.
+                    valid_until: valid_until_raw
+                        .as_deref()
+                        .and_then(agtype_optional_string)
+                        .map(|raw| crate::storage::canonicalize_valid_until_stamp(Some(&raw))),
+                    observed_by: observed_by_raw.as_deref().and_then(agtype_optional_string),
+                    // Filled in below by the `memories` join.
+                    title: String::new(),
+                    target_namespace: String::new(),
+                },
+            ));
         }
+
+        // #3810 F8 - final byte-order total key (`valid_from`, relational
+        // `created_at`, then `target_id`, `relation` via `String::cmp`). The
+        // SQL above already chose the survivors on the same key as the CTE
+        // twin (`COLLATE "C"`) and sqlite (BINARY); this sort fixes the order
+        // and the truncate is a belt-and-braces cap.
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        keyed.truncate(cap);
+        let mut decoded: Vec<KgTimelineRow> = keyed.into_iter().map(|(_, row)| row).collect();
 
         // Backfill title + namespace in a single round-trip by
         // pulling the unique target ids and joining server-side.
@@ -12229,7 +12965,7 @@ impl PostgresStore {
             next_placeholder += 1;
         }
         sql.push_str(&format!(
-            " ORDER BY ml.valid_from ASC, ml.created_at ASC LIMIT ${next_placeholder}"
+            " ORDER BY ml.valid_from ASC, ml.created_at ASC, ml.target_id COLLATE \"C\" ASC, ml.relation COLLATE \"C\" ASC LIMIT ${next_placeholder}"
         ));
 
         let mut q = sqlx::query(&sql).bind(source_id);
@@ -12273,7 +13009,7 @@ impl PostgresStore {
                     target_id,
                     relation,
                     valid_from: valid_from.to_rfc3339(),
-                    valid_until: valid_until.map(|t| t.to_rfc3339()),
+                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
                     observed_by,
                     title,
                     target_namespace,
@@ -12504,7 +13240,12 @@ impl PostgresStore {
         // That is the #2511 follow-up regression; NULL means "no previous
         // valid_until", which is exactly `None`.
         let prior_raw = age_cell_text_opt(&prior_rows[0], "prior", "read prior valid_until")?;
-        let previous_valid_until = prior_raw.as_deref().and_then(agtype_optional_string);
+        // #10049 — the graph stores the AGE stamp form (`+00:00`); the wire
+        // value is the canonical `Z` form, as for `valid_until` below.
+        let previous_valid_until = prior_raw
+            .as_deref()
+            .and_then(agtype_optional_string)
+            .map(|p| crate::storage::canonicalize_valid_until_stamp(Some(&p)));
 
         // Step 2: SET r.valid_until = $now and count the affected
         // edge. We rely on AGE's identity to atomically rewrite the
@@ -12527,11 +13268,18 @@ impl PostgresStore {
         // rejected the statement and the dispatcher re-ran the whole
         // invalidation through `kg_invalidate_cte`, leaving the AGE-side
         // edge property un-invalidated while the relational mirror moved.
+        // #10049 — the AGE edge stores the instant in the one AGE stamp form
+        // ([`age_stamp`], `+00:00`) that every other AGE writer and a native
+        // restore's re-projection use; the canonical `Z` form `stamp` stays the
+        // relational value and the returned wire value. A stamp that does not
+        // parse is bound unchanged (the relational write below refuses it).
+        let age_now = chrono::DateTime::parse_from_rfc3339(&stamp)
+            .map_or_else(|_| stamp.clone(), |dt| age_stamp(dt.with_timezone(&Utc)));
         let write_params = age_params_jsonb(&[
             ("src", source_id),
             ("dst", target_id),
             ("rel", relation),
-            ("now", &stamp),
+            ("now", &age_now),
         ]);
         let write_sql = format!(
             "SELECT affected FROM cypher('memory_graph', $$ {write_cypher} $$, $1) AS \
@@ -12643,7 +13391,9 @@ impl PostgresStore {
         Ok(KgInvalidateRow {
             found: true,
             valid_until: stamp,
-            previous_valid_until: prior.map(|t| t.to_rfc3339()),
+            // #3809 F10 - canonical `Z` wire stamp, the twin of the AGE
+            // branch's stored graph string.
+            previous_valid_until: prior.map(crate::storage::render_valid_until_stamp),
         })
     }
 
@@ -12680,14 +13430,16 @@ impl PostgresStore {
         // `build_find_paths_current_view_cypher` (DELETED, #2613) emitted
         // an `ALL(e IN relationships(p) WHERE …)` guard. On AGE **1.7.0**
         // that was a PARSE rejection (`syntax error at or near "("`).
-        // The certified pin is now AGE **1.8.0** (`EXPECTED_AGE_VERSION`;
-        // `deploy/docker-1461/provision/lib.sh`). Re-verified #3297 on a
+        // #3297 re-verified this on the pin of that time, a
         // live 1.8.0 extversion: `ALL(x IN [1,2,3] WHERE …)` and
         // `ANY(…)` now PARSE and return; `filter(…)` still parse-rejects;
         // the find_paths `ALL(e IN relationships(p) WHERE e.valid_until
         // IS NULL)` still does NOT succeed — it fails at RUNTIME
         // (`ERROR: no relation entry for relid 2`) on a seeded
         // two-vertex graph. Capture: `docs/kg-find-paths-engine.md`.
+        // The certified pin is `EXPECTED_AGE_VERSION`
+        // (`deploy/docker-1461/provision/lib.sh`, #9927); the traversal
+        // below never relies on either list predicate, on any version.
         // Restoring an AGE `find_paths` reader is follow-up #3609, not
         // this path: the dispatcher stays the relational CTE on BOTH
         // `KgBackend` values because even a PARSEABLE AGE walk is a
@@ -12895,16 +13647,13 @@ impl PostgresStore {
     /// inbound path (`apply_remote_link`) is intentionally NOT routed
     /// through this gate — it mirrors sqlite's `create_link_inbound`
     /// peer-attested posture, tracked separately.
-    async fn validate_link_pre_create_pg<'e, E>(
+    async fn validate_link_pre_create_pg(
         &self,
-        owner_exec: E,
+        conn: &mut sqlx::PgConnection,
         ctx: &CallerContext,
         link: &MemoryLink,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
-    ) -> StoreResult<()>
-    where
-        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-    {
+    ) -> StoreResult<()> {
         // #3194 — K9 is evaluated for the CALLER principal, not the
         // daemon keypair the handler threads in for signing. Pre-fix
         // this used `keypair.map_or("system", |kp| kp.agent_id)`, so
@@ -12942,7 +13691,7 @@ impl PostgresStore {
                  FROM memories WHERE id = $1 FOR UPDATE",
             )
             .bind(&link.source_id)
-            .fetch_optional(owner_exec)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| to_store_err("resolve link source namespace", e))?;
         if !ctx.bypass_visibility
@@ -13007,7 +13756,10 @@ impl PostgresStore {
                 sqlx::query_as("SELECT id, created_at FROM memories WHERE id = $1 OR id = $2")
                     .bind(&link.source_id)
                     .bind(&link.target_id)
-                    .fetch_all(&self.pool)
+                    // #8890 — on the link's own transaction, so a promote
+                    // clone written earlier in the SAME tx is visible here
+                    // (on the pool it was invisible and the guard skipped).
+                    .fetch_all(&mut *conn)
                     .await
                     .map_err(|e| to_store_err("lineage guard created_at fetch", e))?;
             let source_at = stamps
@@ -13121,6 +13873,25 @@ impl PostgresStore {
         link: &MemoryLink,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<&'static str> {
+        self.link_write_pg(ctx, link, PgLinkWrite::Sign(keypair))
+            .await
+            .map(|(level, _)| level)
+    }
+
+    /// The ONE Postgres `memory_links` write: a fresh link signed (or not)
+    /// with the local keypair, or (#10388 / #10393) a restored link whose
+    /// level the destination already proved and whose signature,
+    /// `observed_by`, validity window and carried cids land verbatim.
+    /// Returns the stored level and what the write did: `Written`, or, when
+    /// the natural key was already held, whether the stored row equals the
+    /// bound row (#10414 V-1; the stored row is never updated, V-3), or
+    /// `Refused` for a restored link with no `created_at` (N-1).
+    async fn link_write_pg(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        write: PgLinkWrite<'_>,
+    ) -> StoreResult<(&'static str, crate::portability::link_restore::LinkWrite)> {
         self.gate_record_stop().await?;
         // #1568 (H1 residual) — run the same pre-link gates the sqlite
         // `db::create_link_signed` path runs (reflects_on cycle
@@ -13134,15 +13905,55 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin link tx", e))?;
+        let res = self.link_internal_in_tx(&mut tx, ctx, link, write).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit link tx", e))?;
+
+        Ok(res)
+    }
+
+    /// #8890 — `link_internal`'s body on a caller-owned transaction: endpoint
+    /// locks, pre-create gates, FK pre-flight, insert and AGE projection, in
+    /// that order. The caller begins and commits `tx`.
+    #[allow(clippy::too_many_lines)]
+    async fn link_internal_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        write: PgLinkWrite<'_>,
+    ) -> StoreResult<(&'static str, crate::portability::link_restore::LinkWrite)> {
+        let keypair = match write {
+            PgLinkWrite::Sign(keypair) => keypair,
+            PgLinkWrite::Restore(..) => None,
+        };
+        self.gate_record_stop().await?;
         // #4210 — both endpoints in ascending id order BEFORE the gate's source
         // `FOR UPDATE` and the INSERT's FK key-share on the target.
         let ends = lock_order_4209::link_endpoint_locks(&link.source_id, &link.target_id);
-        lock_order_4209::lock_memories_in_id_order(&mut tx, &ends)
+        lock_order_4209::lock_memories_in_id_order(tx, &ends)
             .await
             .map_err(|e| to_store_err("lock link endpoints", e))?;
-        self.validate_link_pre_create_pg(&mut *tx, ctx, link, keypair)
-            .await?;
+        // #10414 F3: a migrated link runs the gate set the federation-inbound
+        // write (`apply_remote_link_inner`) ran for it before: record stop,
+        // endpoint locks and the FK pre-flight, no K9 or lineage gate.
+        match write {
+            PgLinkWrite::Sign(_)
+            | PgLinkWrite::Restore(_, crate::portability::link_restore::LinkRestoreGates::Import) =>
+            {
+                self.validate_link_pre_create_pg(&mut **tx, ctx, link, keypair)
+                    .await?;
+            }
+            PgLinkWrite::Restore(
+                _,
+                crate::portability::link_restore::LinkRestoreGates::Migration,
+            ) => {}
+        }
 
+        // #8890 — the FK pre-flight and cid reads below run on `tx`, so an
+        // endpoint written earlier in the caller's transaction (the vertical
+        // promote clone) is seen.
         // FK pre-flight — mirror SQLite's explicit existence check so
         // the error message names the missing memory rather than
         // surfacing a raw `pg_class` constraint violation. Both
@@ -13150,7 +13961,7 @@ impl PostgresStore {
         let source_exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memories WHERE id = $1)")
                 .bind(&link.source_id)
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("check source memory", e))?;
         if !source_exists {
@@ -13161,7 +13972,7 @@ impl PostgresStore {
         let target_exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memories WHERE id = $1)")
                 .bind(&link.target_id)
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|e| to_store_err("check target memory", e))?;
         if !target_exists {
@@ -13177,14 +13988,27 @@ impl PostgresStore {
         // honour them when present so signatures still verify.
         let now_utc = Utc::now();
 
-        let created_at_dt = if link.created_at.is_empty() {
-            now_utc
-        } else {
-            parse_rfc3339_required(&link.created_at)?
+        // #10414 N-1: a restored link with no `created_at` is refused with
+        // the exact reason the SQLite write gives; it never lands "now". The
+        // open transaction is dropped unwritten.
+        let created_at_dt = match (link.created_at.is_empty(), write) {
+            (true, PgLinkWrite::Restore(..)) => {
+                return Ok((
+                    crate::models::AttestLevel::Unsigned.as_str(),
+                    crate::portability::link_restore::LinkWrite::Refused(
+                        crate::portability::link_restore::LINK_NO_CREATED_AT,
+                    ),
+                ));
+            }
+            (true, PgLinkWrite::Sign(_)) => now_utc,
+            (false, _) => parse_rfc3339_required(&link.created_at)?,
         };
-        let valid_from_dt = match link.valid_from.as_deref() {
-            Some(s) if !s.is_empty() => parse_rfc3339_required(s)?,
-            _ => now_utc,
+        // #10388 — a restored link keeps an absent valid_from absent; a fresh
+        // link stamps now, as before.
+        let valid_from_dt = match (link.valid_from.as_deref(), write) {
+            (Some(s), _) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
+            (_, PgLinkWrite::Sign(_)) => Some(now_utc),
+            (_, PgLinkWrite::Restore(..)) => None,
         };
         let valid_until_dt = match link.valid_until.as_deref() {
             Some(s) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
@@ -13210,10 +14034,10 @@ impl PostgresStore {
         // it MUST be truncated before sign AND INSERT for the same
         // round-trip reason as `valid_from`.
         let created_at_dt = truncate_to_microseconds(created_at_dt);
-        let valid_from_dt = truncate_to_microseconds(valid_from_dt);
+        let valid_from_dt = valid_from_dt.map(truncate_to_microseconds);
         let valid_until_dt = valid_until_dt.map(truncate_to_microseconds);
         let created_at_str = created_at_dt.to_rfc3339();
-        let valid_from_str = valid_from_dt.to_rfc3339();
+        let valid_from_str = valid_from_dt.map(|t| t.to_rfc3339());
         let valid_until_str = valid_until_dt.map(|t| t.to_rfc3339());
 
         // Branch on the keypair: signed vs. unsigned. The signed path
@@ -13225,15 +14049,22 @@ impl PostgresStore {
             Option<Vec<u8>>,
             &'static str,
             Option<String>,
-        ) = match keypair {
-            Some(kp) if kp.can_sign() => {
+        ) = match (write, keypair) {
+            // #10388 — the restored bytes, at the level this destination
+            // proved (`reconcile_imported_link_attestation`), never re-signed.
+            (PgLinkWrite::Restore(level, _), _) => (
+                link.signature.clone(),
+                level.as_str(),
+                link.observed_by.clone(),
+            ),
+            (PgLinkWrite::Sign(_), Some(kp)) if kp.can_sign() => {
                 let signable = crate::identity::sign::SignableLink {
                     src_id: &link.source_id,
                     dst_id: &link.target_id,
                     relation: link.relation.as_str(),
                     observed_by: Some(kp.agent_id.as_str()),
                     created_at: Some(created_at_str.as_str()),
-                    valid_from: Some(valid_from_str.as_str()),
+                    valid_from: valid_from_str.as_deref(),
                     valid_until: valid_until_str.as_deref(),
                 };
                 let sig = crate::identity::sign::sign(kp, &signable).map_err(|e| {
@@ -13257,25 +14088,37 @@ impl PostgresStore {
         // NULL, byte-identical to the legacy row shape. The cids are NOT in
         // the Ed25519 `SignableLink` preimage (COND 2 — advisory columns,
         // not attested claims).
-        let (source_cid, target_cid): (Option<String>, Option<String>) =
-            if crate::config::lineage_dag_enabled() {
-                (
-                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                        .bind(&link.source_id)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(|e| to_store_err("read source cid", e))?
-                        .flatten(),
-                    sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
-                        .bind(&link.target_id)
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(|e| to_store_err("read target cid", e))?
-                        .flatten(),
-                )
-            } else {
-                (None, None)
-            };
+        // #10386 + #8890 — a restored link keeps the cid it carried, whatever
+        // the DAG flag says; only an absent one is derived on `tx` (so an
+        // uncommitted promote clone is visible) or NULL.
+        let (carried_source_cid, carried_target_cid) = match write {
+            PgLinkWrite::Restore(..) => (link.source_cid.clone(), link.target_cid.clone()),
+            PgLinkWrite::Sign(_) => (None, None),
+        };
+        let source_cid = match carried_source_cid {
+            Some(cid) => Some(cid),
+            None if crate::config::lineage_dag_enabled() => {
+                sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                    .bind(&link.source_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(|e| to_store_err("read source cid", e))?
+                    .flatten()
+            }
+            None => None,
+        };
+        let target_cid = match carried_target_cid {
+            Some(cid) => Some(cid),
+            None if crate::config::lineage_dag_enabled() => {
+                sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                    .bind(&link.target_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(|e| to_store_err("read target cid", e))?
+                    .flatten()
+            }
+            None => None,
+        };
 
         // v0.7.0.1 G4 — wrap the SQL `INSERT INTO memory_links` write
         // and the AGE `memory_graph` projection MERGE in a single
@@ -13294,6 +14137,19 @@ impl PostgresStore {
         // to a no-op. The row's existing `signature` / `attest_level`
         // are preserved, so a self-signed write is never silently
         // demoted to unsigned by a subsequent unsigned replay.
+        // #10414 (3-agent vote (71472661) V-1, V-3): the row as bound, for
+        // the stored-row comparison when the conflict clause ignores it.
+        let bound = crate::portability::link_restore::LinkRowColumns {
+            created_at: Some(created_at_str.clone()),
+            valid_from: valid_from_str.clone(),
+            valid_until: valid_until_str.clone(),
+            observed_by: observed_by_col.clone(),
+            signature: signature.clone(),
+            attest_level: Some(attest_level.to_string()),
+            source_cid: source_cid.clone(),
+            target_cid: target_cid.clone(),
+            archived_at: None,
+        };
         let insert_res = sqlx::query(
             "INSERT INTO memory_links
                  (source_id, target_id, relation, created_at, valid_from,
@@ -13313,34 +14169,39 @@ impl PostgresStore {
         .bind(observed_by_col)
         .bind(source_cid)
         .bind(target_cid)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("insert memory_link", e))?;
         // #3051 / Fable #3237 item 2 — ON CONFLICT DO NOTHING preserves the
         // existing row. Returning the freshly COMPUTED `attest_level` on
         // that path would report `unsigned` for a replay of an unsigned
         // payload against a durable `self_signed`/`peer_attested` edge.
-        // Read the stored label (fail-closed to unsigned if missing /
-        // unknown), matching sqlite `stored_link_attest_level`.
-        let attest_level = if insert_res.rows_affected() == 0 {
-            let stored: Option<String> = sqlx::query_scalar(
-                "SELECT attest_level FROM memory_links \
-                 WHERE source_id = $1 AND target_id = $2 AND relation = $3",
-            )
-            .bind(&link.source_id)
-            .bind(&link.target_id)
-            .bind(link.relation.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("read stored attest_level on link replay", e))?;
-            stored
-                .as_deref()
-                .and_then(crate::models::AttestLevel::from_str)
-                .map_or(crate::models::AttestLevel::Unsigned.as_str(), |lvl| {
-                    lvl.as_str()
-                })
+        // Read the stored row (the label fail-closed to unsigned if missing
+        // / unknown), matching sqlite `stored_link_attest_level`. #10414: the
+        // whole stored row is compared with the bound row (V-1), and never
+        // updated (V-3).
+        let (attest_level, outcome) = if insert_res.rows_affected() == 0 {
+            match self.stored_link_row_pg(tx, link).await? {
+                Some(stored) => {
+                    let level = stored
+                        .attest_level
+                        .as_deref()
+                        .and_then(crate::models::AttestLevel::from_str)
+                        .map_or(crate::models::AttestLevel::Unsigned.as_str(), |lvl| {
+                            lvl.as_str()
+                        });
+                    (level, bound.compare(&stored))
+                }
+                None => (
+                    crate::models::AttestLevel::Unsigned.as_str(),
+                    crate::portability::link_restore::LinkWrite::Suppressed,
+                ),
+            }
         } else {
-            attest_level
+            (
+                attest_level,
+                crate::portability::link_restore::LinkWrite::Written,
+            )
         };
 
         if matches!(self.kg_backend, KgBackend::Age) {
@@ -13362,7 +14223,7 @@ impl PostgresStore {
                     .bind(&link.source_id)
                     .bind(&link.target_id)
                     .bind(link.relation.as_str())
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("enqueue kg_projection_outbox", e))?;
             } else {
@@ -13404,23 +14265,23 @@ impl PostgresStore {
                 // outer tx healthy so the relational row truly commits —
                 // making the warning below honest.
                 sqlx::query("SAVEPOINT age_link_projection")
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(|e| to_store_err("savepoint age_link_projection", e))?;
                 match project_link_into_age(
-                    &mut tx,
+                    tx,
                     &link.source_id,
                     &link.target_id,
                     link.relation.as_str(),
                     // #2377 (FIX #9) — the just-bound relational validity.
-                    Some(valid_from_str.as_str()),
-                    valid_until_str.as_deref(),
+                    valid_from_dt,
+                    valid_until_dt,
                 )
                 .await
                 {
                     Ok(()) => {
                         sqlx::query("RELEASE SAVEPOINT age_link_projection")
-                            .execute(&mut *tx)
+                            .execute(&mut **tx)
                             .await
                             .map_err(|e| {
                                 to_store_err("release savepoint age_link_projection", e)
@@ -13428,7 +14289,7 @@ impl PostgresStore {
                     }
                     Err(e) if is_age_runtime_failure(&e) => {
                         sqlx::query("ROLLBACK TO SAVEPOINT age_link_projection")
-                            .execute(&mut *tx)
+                            .execute(&mut **tx)
                             .await
                             .map_err(|e2| {
                                 to_store_err("rollback savepoint age_link_projection", e2)
@@ -13461,7 +14322,7 @@ impl PostgresStore {
                         // and carry the `reason` field. ERRORS-19: a failure to
                         // RECORD propagates rather than committing silent drift.
                         record_failed_age_projection(
-                            &mut tx,
+                            tx,
                             "link_insert",
                             &link.source_id,
                             &link.target_id,
@@ -13475,11 +14336,77 @@ impl PostgresStore {
             }
         }
 
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("commit link tx", e))?;
+        Ok((attest_level, outcome))
+    }
 
-        Ok(attest_level)
+    /// #10414 — every column of the stored `memory_links` row holding
+    /// `link`'s natural key, in the text form the bound row uses
+    /// (microsecond RFC 3339 timestamps), read in the write's transaction.
+    async fn stored_link_row_pg(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        link: &MemoryLink,
+    ) -> StoreResult<Option<crate::portability::link_restore::LinkRowColumns>> {
+        type StoredLinkRow = (
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+            Option<Vec<u8>>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<StoredLinkRow> = sqlx::query_as(
+            "SELECT created_at, valid_from, valid_until, observed_by, signature, \
+                    attest_level, source_cid, target_cid \
+             FROM memory_links \
+             WHERE source_id = $1 AND target_id = $2 AND relation = $3",
+        )
+        .bind(&link.source_id)
+        .bind(&link.target_id)
+        .bind(link.relation.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| to_store_err("read stored memory_link on link replay", e))?;
+        Ok(row.map(
+            |(
+                created_at,
+                valid_from,
+                valid_until,
+                observed_by,
+                signature,
+                attest_level,
+                source_cid,
+                target_cid,
+            )| crate::portability::link_restore::LinkRowColumns {
+                created_at: Some(created_at.to_rfc3339()),
+                valid_from: valid_from.map(|t| t.to_rfc3339()),
+                valid_until: valid_until.map(|t| t.to_rfc3339()),
+                observed_by,
+                signature,
+                attest_level,
+                source_cid,
+                target_cid,
+                archived_at: None,
+            },
+        ))
+    }
+
+    /// The lineage-DAG cid of one link endpoint, or `None` when the DAG is
+    /// off (the legacy row shape) or the endpoint carries none.
+    async fn derive_link_cid_pg(&self, id: &str, end: &str) -> StoreResult<Option<String>> {
+        if !crate::config::lineage_dag_enabled() {
+            return Ok(None);
+        }
+        Ok(
+            sqlx::query_scalar::<_, Option<String>>(SQL_SELECT_CID_BY_ID)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| to_store_err(&format!("read {end} cid"), e))?
+                .flatten(),
+        )
     }
 
     /// #1735 (Pillar-4 4.C) — max AGE-projection drain attempts before a
@@ -13648,15 +14575,13 @@ impl PostgresStore {
                         .map_err(|e| to_store_err("commit drop deleted-link outbox row", e))?;
                     continue;
                 };
-                let valid_from_str = valid_from.map(|t| t.to_rfc3339());
-                let valid_until_str = valid_until.map(|t| t.to_rfc3339());
                 project_link_into_age(
                     &mut tx,
                     &source_id,
                     &target_id,
                     &relation,
-                    valid_from_str.as_deref(),
-                    valid_until_str.as_deref(),
+                    valid_from,
+                    valid_until,
                 )
                 .await
             };
@@ -15580,21 +16505,39 @@ pub(crate) async fn pg_append_signed_event_with_chain_in_tx(
     // so it stays off the 63-of-64 non-emitting appends (K3 parity with sqlite).
     let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
     if crate::governance::audit::watermark_emission_due(next_seq) {
-        let genesis: Option<(String, String, Vec<u8>)> =
+        // decision (#7238, #7239, #7604): a genesis read error SKIPS the
+        // emission and the append succeeds, as on sqlite (3-agent vote
+        // (6def5ab6), 3-0). A failed statement aborts a postgres transaction, so
+        // the read runs in a SAVEPOINT: on error it is rolled back explicitly
+        // and the append's own transaction stays usable.
+        let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
+        let genesis: Result<Option<(String, String, Vec<u8>)>, sqlx::Error> =
             sqlx::query_as(crate::signed_events::GENESIS_ROW_SQL)
-                .fetch_optional(&mut **tx)
-                .await?;
-        // #7228 — never anchor a db_id-less (legacy) watermark (sqlite parity):
-        // an absent genesis skips the emission with a single WARN.
-        if let Some((gid, gagent, gpayload)) = genesis {
-            let db_id = crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload);
-            anchor = crate::governance::audit::PendingAuditAnchor::watermark(
-                next_seq,
-                &head_hash_hex,
-                &db_id,
-            );
-        } else {
-            crate::governance::audit::warn_watermark_skipped_no_genesis();
+                .fetch_optional(&mut *savepoint)
+                .await;
+        match genesis {
+            Ok(genesis) => {
+                savepoint.commit().await?;
+                // #7228 — never anchor a db_id-less (legacy) watermark (sqlite
+                // parity): an absent genesis skips the emission with a single WARN.
+                if let Some((gid, gagent, gpayload)) = genesis {
+                    let db_id =
+                        crate::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload);
+                    anchor = crate::governance::audit::PendingAuditAnchor::watermark(
+                        next_seq,
+                        &head_hash_hex,
+                        &db_id,
+                    );
+                } else {
+                    crate::governance::audit::warn_watermark_skipped_no_genesis();
+                }
+            }
+            Err(e) => {
+                savepoint.rollback().await?;
+                crate::governance::audit::warn_watermark_skipped_genesis_read_error(&e);
+                anchor = crate::governance::audit::PendingAuditAnchor::genesis_skip(next_seq);
+                crate::governance::audit::note_genesis_skip_in_transaction(next_seq);
+            }
         }
     }
 
@@ -16026,12 +16969,20 @@ impl PostgresStore {
         let in_process = crate::governance::audit::resolve_daemon_verifying_key();
         let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
             audit_pubkey.or(in_process.as_ref());
+        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
+            &self.pool,
+            daemon_verifier,
+            watermark_db_id.as_deref(),
+        )
+        .await?;
         let recorder_verifier = crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
+        let mut agent_signed_rows_not_verified: u64 = 0;
 
         let total_events = rows.len();
         let mut chain_intact = true;
@@ -16062,6 +17013,7 @@ impl PostgresStore {
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
+                &cutoff,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;
@@ -16071,6 +17023,10 @@ impl PostgresStore {
             }
             if rv.role_separation_failure() {
                 role_separation_failures.push(seq);
+            }
+            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+            if rv.is_agent_signed_skip() {
+                agent_signed_rows_not_verified += 1;
             }
             let mut h = Sha256::new();
             h.update(canonical_chain_bytes(&ev));
@@ -16314,6 +17270,7 @@ impl PostgresStore {
             head_hash,
             cause_binding,
             signature_failures,
+            agent_signed_rows_not_verified,
             role_separation,
             lineage,
             rollback,
@@ -16596,6 +17553,9 @@ async fn pg_tombstone_and_erase_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> Result<Option<(String, i64, crate::governance::audit::PendingAuditAnchor)>, sqlx::Error> {
+    // v1.0.0 #4029 — the erasure side of the admission protocol, taken
+    // BEFORE the row is read.
+    tombstone_serial_4029::lock_erasure(tx, std::slice::from_ref(&id.to_owned())).await?;
     let row: Option<(String, i64, Option<String>)> =
         sqlx::query_as(SQL_SELECT_NS_VERSION_AGENT_BY_ID)
             .bind(id)
@@ -16622,9 +17582,12 @@ async fn pg_tombstone_and_erase_in_tx(
     let purge_victim = [id.to_owned()];
     pg_purge_dlq_dedup_in_tx(tx, &purge_victim).await?;
 
-    let signable = crate::storage::forget_tombstone_signable_bytes(id, &ns, &now_str);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s);
+    let signable = crate::storage::forget_tombstone_signing_body(id, &ns, &now_str);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(s, _)| s);
     sqlx::query(SQL_INSERT_FORGET_TOMBSTONE)
         .bind(id)
         .bind(&ns)
@@ -16724,7 +17687,7 @@ async fn pg_emit_revision_leaf_if_enabled(
     if !crate::config::append_only_enabled() {
         return Ok(());
     }
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -16732,7 +17695,11 @@ async fn pg_emit_revision_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17153,7 +18120,7 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         return Ok(());
     }
     let kind = crate::revisions::RecordKind::Consolidate;
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17161,7 +18128,11 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17227,6 +18198,128 @@ const COL_CONFIDENCE_SIGNALS: &str = "confidence_signals";
 /// inline `format!` at every site.
 fn serialize_err(field: &str, e: impl std::fmt::Display) -> String {
     format!("serialize {field}: {e}")
+}
+
+/// #9949 / #10403 — the `updated_at` instant a postgres write funnel binds
+/// to the `timestamptz` column, and the ONLY value [`local_stamped_metadata`]
+/// stamps. It wraps the backend-free [`WriteClock`] the sqlite funnels
+/// store too (one normaliser, so the backends cannot drift): a leap second
+/// folds into the next whole second with its fraction kept (what the
+/// `timestamptz` input function does), sub-microsecond digits floor, and a
+/// UTC year outside 0000 to 9999, an unparseable value or a value over the
+/// length ceiling is refused with the exact [`WriteClockError`] reason as
+/// `IntegrityFailed`, before any write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PgWriteClock(WriteClock);
+
+/// #10403 — a refused write clock is `IntegrityFailed` with the shared
+/// reason text, the same envelope the sqlite adapter returns.
+fn write_clock_refused(e: &WriteClockError) -> StoreError {
+    StoreError::IntegrityFailed {
+        detail: e.to_string(),
+    }
+}
+
+/// #10403 — any other caller clock of a memory write funnel, through the
+/// same [`WriteClock`] rule as `updated_at`: the instant to bind, or the
+/// exact refusal. Never a silent NULL for a value that does not parse.
+fn pg_write_clock(field: &'static str, text: &str) -> StoreResult<DateTime<Utc>> {
+    WriteClock::from_caller(field, text)
+        .map(WriteClock::instant)
+        .map_err(|e| write_clock_refused(&e))
+}
+
+/// #10403 — [`pg_write_clock`] for an optional clock column.
+fn pg_write_clock_opt(
+    field: &'static str,
+    text: Option<&str>,
+) -> StoreResult<Option<DateTime<Utc>>> {
+    text.map(|t| pg_write_clock(field, t)).transpose()
+}
+
+/// #10403 — the expiry a memory write funnel binds: the caller's own
+/// `expires_at` is refused with its exact reason when it does not parse,
+/// even on a tier whose stored expiry is NULL (the sqlite funnels refuse the
+/// same text), then the tier-default backfill
+/// ([`Memory::effective_expires_at`]) is the instant bound.
+fn pg_expires_at(memory: &Memory) -> StoreResult<Option<DateTime<Utc>>> {
+    pg_write_clock_opt(field_names::EXPIRES_AT, memory.expires_at.as_deref())?;
+    pg_write_clock_opt(
+        field_names::EXPIRES_AT,
+        memory.effective_expires_at().as_deref(),
+    )
+}
+
+/// #10403 — a caller clock held in a `TEXT` column
+/// (`confidence_decayed_at`): the ONE canonical text the sqlite funnels
+/// store ([`crate::models::write_clock::canonical_write_clock`]), or the
+/// exact refusal. Never the caller's verbatim spelling.
+fn pg_text_clock_opt(field: &'static str, text: Option<&str>) -> StoreResult<Option<String>> {
+    text.map(|t| {
+        crate::models::write_clock::canonical_write_clock(field, t)
+            .map_err(|e| write_clock_refused(&e))
+    })
+    .transpose()
+}
+
+/// #10403 — the caller's update-patch `expires_at`: `""` and `"null"` bind
+/// no new value (as before), any other text goes through [`pg_write_clock`]
+/// and is refused when it does not parse (the `SQLite` update funnel refuses
+/// the same text with the same reason).
+fn pg_patch_expires_at(text: Option<&str>) -> StoreResult<Option<DateTime<Utc>>> {
+    match text {
+        None | Some("" | "null") => Ok(None),
+        Some(t) => pg_write_clock(field_names::EXPIRES_AT, t).map(Some),
+    }
+}
+
+impl PgWriteClock {
+    /// The caller's `updated_at`: bounded, parsed (fail closed on a
+    /// malformed timestamp, per ERRORS-02), then normalised.
+    fn from_caller(updated_at: &str) -> StoreResult<Self> {
+        WriteClock::from_caller(field_names::UPDATED_AT, updated_at)
+            .map(Self)
+            .map_err(|e| write_clock_refused(&e))
+    }
+
+    /// The wall clock, for a funnel that mints its own `updated_at`
+    /// (supersede), normalised by the same rule.
+    fn now() -> StoreResult<Self> {
+        WriteClock::now()
+            .map(Self)
+            .map_err(|e| write_clock_refused(&e))
+    }
+
+    /// The instant to bind to the `timestamptz` column.
+    fn instant(self) -> DateTime<Utc> {
+        self.0.instant()
+    }
+}
+
+/// #1757 / #9949 — the ONE local-authorship version-vector stamp for every
+/// postgres write funnel that lands a row of `memories` (postgres twin of
+/// the sqlite `storage::insert_inner` stamp): advance THIS node's own
+/// component of `metadata.version_vector` to `updated_at` (monotonic
+/// per-node max). The federation RECEIVE path (`apply_remote_memory`)
+/// never calls it, so a remote-applied row keeps its source clock.
+///
+/// `updated_at` is the [`PgWriteClock`] the funnel binds to the
+/// `timestamptz` column, already normalised to the instant the column
+/// stores. The stamp is its RFC 3339 UTC rendering, the exact text a
+/// postgres read gives back for that column, so for every caller clock
+/// the column accepts the stamp equals the stored `updated_at` and a
+/// backup and restore re-stamps the same value.
+fn local_stamped_metadata(
+    metadata: &serde_json::Value,
+    updated_at: PgWriteClock,
+) -> serde_json::Value {
+    let mut stamped = metadata.clone();
+    crate::models::stamp_version_vector(
+        &mut stamped,
+        crate::federation::identity::resolver::local_node_identity(),
+        &updated_at.instant().to_rfc3339(),
+    );
+    stamped
 }
 
 /// #2288 — shared constructor for the at-rest content-seal failure
@@ -18949,9 +20042,11 @@ const KG_QUERY_MAX_LIMIT_SAL: usize = 1000;
 /// row cap at all, so a dense graph could materialize every simple path up to
 /// depth 5 (combinatorial) into memory and onto the wire, AND returned a
 /// different result set than sqlite for an identical call. DEGRADE (fewer
-/// rows, deterministic order), never CORRUPT: both branches order by
-/// `(depth ASC, target_id ASC)` before truncating, so the capped page is a
-/// stable prefix of the full result — identical to what sqlite returns.
+/// rows, deterministic order), never CORRUPT: both postgres branches order by
+/// `(depth, target_id, relation, path)` in byte order before truncating, so
+/// the capped page is a stable prefix of the full result. SQLite truncates
+/// after its own temporal key plus the same tie-break (#3893), so the row
+/// COUNT matches and the order is per backend.
 fn kg_query_row_cap(limit: Option<usize>) -> usize {
     limit
         .unwrap_or(KG_QUERY_DEFAULT_LIMIT_SAL)
@@ -18992,6 +20087,24 @@ const LIST_ARCHIVED_SURFACE: &str = "list_archived";
 /// Page size used by [`PostgresStore::recall_hybrid`] when the caller
 /// passes `limit == 0` (also the conversion fallback on the same path).
 const RECALL_FALLBACK_LIMIT_I64: i64 = 10;
+
+/// #3810 F8 - total sort key of one AGE timeline row. Derived `Ord` compares
+/// the fields in declaration order; the strings use byte order, matching the
+/// CTE twin (`COLLATE "C"`) and sqlite (BINARY), never the database locale.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TimelineSortKey {
+    valid_from: (bool, Option<DateTime<Utc>>),
+    created_at: (bool, Option<DateTime<Utc>>),
+    target_id: String,
+    relation: String,
+}
+
+/// One instant of a [`TimelineSortKey`]: an absent one sorts last (the CTE's
+/// default `NULLS LAST`). Two spellings of one instant compare equal, exactly
+/// as the CTE twin compares `TIMESTAMPTZ` values, so no raw-bytes sub-key.
+fn timeline_stamp_key(instant: Option<DateTime<Utc>>) -> (bool, Option<DateTime<Utc>>) {
+    (instant.is_none(), instant)
+}
 
 /// Apply the published timeline page-size policy: default to
 /// [`KG_TIMELINE_DEFAULT_LIMIT_SAL`] when the caller didn't pass a
@@ -19265,8 +20378,8 @@ fn age_vertex_ids(entities: &[serde_json::Value]) -> Vec<String> {
 /// The comparison is a lexicographic string compare against an RFC3339
 /// `+00:00` stamp, which orders chronologically because the invalidate
 /// write path (`kg_invalidate_cypher`) and the projection
-/// (`project_link_into_age`, #2377) both store `valid_until` in the same
-/// `to_rfc3339()` form byte-for-byte.
+/// (`project_link_into_age`, #2377) both store `valid_until` through the one
+/// stamp SSOT [`age_stamp`] (#10049), byte-for-byte.
 ///
 /// Fail-CLOSED on a malformed stamp: a `valid_until` that is present but
 /// not a string is treated as INVALIDATING the path. A derived-graph read
@@ -19764,15 +20877,21 @@ async fn project_link_into_age(
     source_id: &str,
     target_id: &str,
     relation: &str,
-    // #2377 (FIX #9) — the relational row's temporal-validity, already in
-    // `to_rfc3339()` form so the agtype STRING comparison in the current-view
-    // Cypher filter (`e.valid_until IS NULL OR e.valid_until > $now`,
-    // `build_kg_query_current_view_cypher`) matches the dual-written mirror
-    // BYTE-for-byte. `None` => the property is not set on the MERGEd edge (so
-    // `e.valid_until IS NULL` keeps a never-invalidated edge visible).
-    valid_from: Option<&str>,
-    valid_until: Option<&str>,
+    // #2377 (FIX #9) — the relational row's temporal-validity. #10049: the
+    // instants are typed and rendered HERE through the one stamp SSOT
+    // [`age_stamp`] (microsecond-truncated `to_rfc3339()`, `+00:00`), so every
+    // writer (link, outbox drainer, consolidate, federation, archive restore,
+    // native restore) stores the byte-identical text the current-view Cypher
+    // filter (`e.valid_until IS NULL OR e.valid_until > $now`,
+    // `build_kg_query_current_view_cypher`) compares, and a native restore
+    // re-projects exactly the text the live writer stored. `None` => the
+    // property is not set on the MERGEd edge (so `e.valid_until IS NULL` keeps
+    // a never-invalidated edge visible).
+    valid_from: Option<DateTime<Utc>>,
+    valid_until: Option<DateTime<Utc>>,
 ) -> StoreResult<()> {
+    let valid_from = valid_from.map(age_stamp);
+    let valid_until = valid_until.map(age_stamp);
     // Defence-in-depth: confirm the relation is in the
     // validator's accepted shape before interpolating it into the
     // Cypher body. Upstream validators already gate this, but the
@@ -19912,11 +21031,11 @@ async fn project_link_into_age(
     let mut set_clauses: Vec<&str> = Vec::new();
     let mut edge_pairs: Vec<(&str, &str)> =
         vec![("src", source_id), ("dst", target_id), ("rel", relation)];
-    if let Some(vf) = valid_from {
+    if let Some(vf) = valid_from.as_deref() {
         set_clauses.push("r.valid_from = $valid_from");
         edge_pairs.push(("valid_from", vf));
     }
-    if let Some(vu) = valid_until {
+    if let Some(vu) = valid_until.as_deref() {
         set_clauses.push("r.valid_until = $valid_until");
         edge_pairs.push(("valid_until", vu));
     }
@@ -20218,6 +21337,16 @@ fn parse_rfc3339_required(s: &str) -> StoreResult<DateTime<Utc>> {
         })
 }
 
+/// #10049 — the one AGE edge stamp SSOT: the microsecond-truncated
+/// `to_rfc3339()` text (`...+00:00`) every AGE writer stores in an edge's
+/// `valid_from` / `valid_until` property and binds as the current-view `$now`.
+/// PostgreSQL `timestamptz` keeps microseconds, so a stamp re-rendered from
+/// the relational row (outbox drain, native restore) is byte-identical to the
+/// one the live writer stored.
+pub(crate) fn age_stamp(t: DateTime<Utc>) -> String {
+    truncate_to_microseconds(t).to_rfc3339()
+}
+
 /// v0.7.0.1 G3 — clamp a `DateTime<Utc>` to microsecond precision.
 ///
 /// PostgreSQL's `TIMESTAMPTZ` column stores microseconds since epoch
@@ -20262,11 +21391,10 @@ fn resolve_quota_agent_id(ctx: &CallerContext, metadata: &serde_json::Value) -> 
 }
 
 /// v0.7.0.1 G1 — bytes counted toward a memory's storage cap. Mirrors
-/// `quotas::storage_bytes_for_memory` (title + content UTF-8 length —
+/// `quotas::memory_charge_bytes` (title + content UTF-8 length —
 /// ignoring tags/metadata, which is the SQLite parity contract).
 fn memory_storage_bytes(memory: &Memory) -> i64 {
-    let raw = memory.title.len().saturating_add(memory.content.len());
-    i64::try_from(raw).unwrap_or(i64::MAX)
+    crate::quotas::memory_charge_bytes(memory)
 }
 
 /// v0.7.0.1 G1 / v0.7.0 #1156 — increment
@@ -20500,10 +21628,15 @@ impl PostgresStore {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Stopped`] when the record plane is stopped.
+    /// [`StoreError::Stopped`] when the record plane is stopped;
+    /// [`StoreError::SchemaAheadOfBinary`] when the cluster schema moved
+    /// ahead of this binary after connect (#5035).
     async fn gate_record_stop(&self) -> StoreResult<()> {
         self.refresh_record_stop_if_stale().await;
-        crate::store::record_stop::gate_flag(&self.record_stop)
+        crate::store::record_stop::gate_flag(&self.record_stop)?;
+        // #5035 (vote 4d3ea1c5) — the schema-ahead refusal for the pool's
+        // lifetime; the operator's stop above outranks it.
+        self.gate_schema_live()
     }
 
     /// #3276 — TTL-bounded, single-flight durable re-check of the record-stop
@@ -20575,6 +21708,8 @@ impl PostgresStore {
         // Winner: re-derive the durable state and reconcile the cache. On a
         // read error `seed_record_stop` leaves the cache as-is (fail-closed).
         self.seed_record_stop().await;
+        // #5035 — the same elected writer re-reads the cluster schema version.
+        self.refresh_schema_observed().await;
     }
 
     /// #8577 — the row-owner rule of an approved `delete` / tier-bump
@@ -20945,9 +22080,14 @@ impl PostgresStore {
     /// `promoted_from*`, then records the clone→source `derived_from` edge. The
     /// clone's 30+-field shape comes from the SHARED
     /// [`crate::storage::build_promotion_clone`] so it cannot drift from the
-    /// sqlite primitive. The clone is persisted through the standard
-    /// [`MemoryStore::store`] funnel (fresh embedding re-derived from the
-    /// durable TEXT — the North-Star "derived artifacts are regenerable" rule).
+    /// sqlite primitive. The clone is persisted through the store funnel's
+    /// shared preamble and body ([`pg_store_prepare`] / [`pg_store_in_tx`];
+    /// fresh embedding re-derived from the durable TEXT — the North-Star
+    /// "derived artifacts are regenerable" rule).
+    ///
+    /// #8890 — the clone row and its `derived_from` edge commit in ONE
+    /// transaction: a refused or failed link rolls the clone back, so a
+    /// same-title target the clone would have merged into stays unchanged.
     async fn pg_promote_to_namespace(
         &self,
         ctx: &CallerContext,
@@ -20964,32 +22104,724 @@ impl PostgresStore {
             }
         })?;
         let clone = crate::storage::build_promotion_clone(&source, to_namespace, promoted_by);
-        let clone_id = self.store(ctx, &clone).await?;
+        self.gate_record_stop().await?;
+        let (clone, binds) = pg_store_prepare(ctx, &clone)?;
+        let clone: &Memory = &clone;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin promote tx", e))?;
+        let clone_id = self.pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
         // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
         // layer's self-link short-circuit can never fire.
-        self.link(
-            ctx,
-            &MemoryLink {
-                source_id: clone_id.clone(),
-                target_id: source_id.to_string(),
-                relation: crate::models::MemoryLinkRelation::DerivedFrom,
-                created_at: Utc::now().to_rfc3339(),
-                signature: None,
-                observed_by: None,
-                valid_from: None,
-                valid_until: None,
-                attest_level: None,
-                source_cid: None,
-                target_cid: None,
-            },
+        let _ = self
+            .link_internal_in_tx(
+                &mut tx,
+                ctx,
+                &MemoryLink {
+                    source_id: clone_id.clone(),
+                    target_id: source_id.to_string(),
+                    relation: crate::models::MemoryLinkRelation::DerivedFrom,
+                    created_at: Utc::now().to_rfc3339(),
+                    signature: None,
+                    observed_by: None,
+                    valid_from: None,
+                    valid_until: None,
+                    attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
+                },
+                PgLinkWrite::Sign(None),
+            )
+            .await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit promote tx", e))?;
+        // #3323 — meter the committed clone exactly as the store funnel does.
+        crate::cost::postgres::record_write_pg(&self.pool, clone, &clone_id).await;
+        Ok(clone_id)
+    }
+}
+
+/// #8890 — the bound values the store funnel computes before its
+/// transaction opens (see [`pg_store_prepare`]).
+struct PgStoreBinds {
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+    last_accessed_at: Option<chrono::DateTime<Utc>>,
+    expires_at: Option<chrono::DateTime<Utc>>,
+    confidence_decayed_at: Option<String>,
+    tags_json: serde_json::Value,
+    store_stamped_metadata: serde_json::Value,
+}
+
+/// #8890 — the store funnel's pre-transaction preamble (credential screen,
+/// governance pre-write, why_trace stamp and gate, bound values). Returns the
+/// effective memory (screened / stamped) the write and its metering use.
+fn pg_store_prepare<'m>(
+    ctx: &CallerContext,
+    memory: &'m Memory,
+) -> StoreResult<(std::borrow::Cow<'m, Memory>, PgStoreBinds)> {
+    // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
+    // parity with the sqlite db::insert funnel). No-op unless screening
+    // was seeded non-`off` and content carries credential material.
+    let screened = screen_storage_memory(memory);
+    let mut memory = screened.map_or(std::borrow::Cow::Borrowed(memory), std::borrow::Cow::Owned);
+    // ARCH-1 (CRITICAL) — substrate governance pre-write parity with
+    // the SQLite path. The `GOVERNANCE_PRE_WRITE` hook is consulted
+    // on EVERY substrate write path on EVERY backend; multi-tenant
+    // postgres-backed deployments would otherwise silently bypass
+    // operator-signed governance. See module-level comment in
+    // `src/storage/mod.rs` for the full layering rationale.
+    consult_governance_pre_write_pg(&memory)?;
+    // #2059/#2110 — TRACT covenant clause 1 why_trace write-gate. Keyed on
+    // the write's AUTHENTICATED ORIGIN, never the caller-controlled
+    // `memory_kind`: an authenticated SYSTEM principal
+    // (`CallerContext::bypass_visibility` — curator/autonomy self-writes,
+    // per env #48; external HTTP/MCP tenant callers can NEVER set it)
+    // records the substrate rationale so its write satisfies
+    // `AI_MEMORY_REQUIRE_WHY_TRACE` without a bypass; every tenant write is
+    // gated on PRESENCE.
+    //
+    // #2124 — stamp the SAME substrate why_trace the sqlite
+    // `SqliteStore::store` funnel stamps (src/store/sqlite.rs) BEFORE the
+    // gate, then consult the gate UNCONDITIONALLY as defense-in-depth (the
+    // substrate-origin row was stamped above so it passes trivially). Pre
+    // #2124 the pg store-family SKIPPED the gate under `bypass_visibility`
+    // WITHOUT stamping, so an internally-authored row landed with NO
+    // clause-1 rationale on postgres while sqlite recorded the substrate
+    // marker — cross-backend provenance drift. Mirrors the pg
+    // reflect/capture_turn/consolidate funnels exactly.
+    if ctx.bypass_visibility {
+        crate::storage::stamp_substrate_why_trace(&mut memory.to_mut().metadata);
+    } else if !ctx.keep_server_principal {
+        // #8443: `content_principal` is server-stamped; a non-substrate
+        // caller's own value is dropped (parity with the sqlite funnel).
+        crate::role_grounding::strip_content_principal(&mut memory.to_mut().metadata);
+    }
+    consult_why_trace_gate_pg(&memory)?;
+
+    let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
+    let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+    let updated_at = write_clock.instant();
+    let last_accessed_at = pg_write_clock_opt(
+        field_names::LAST_ACCESSED_AT,
+        memory.last_accessed_at.as_deref(),
+    )?;
+    // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
+    // mid/short Memory with `expires_at: None` is reapable, matching the
+    // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
+    let expires_at = pg_expires_at(&memory)?;
+    let confidence_decayed_at = pg_text_clock_opt(
+        field_names::CONFIDENCE_DECAYED_AT,
+        memory.confidence_decayed_at.as_deref(),
+    )?;
+    let tags_json =
+        serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
+            detail: serialize_err("tags", e),
+        })?;
+
+    // #1757 / #1719 item 2b — populate-on-write: advance THIS node's
+    // own component of the per-memory vector clock on the LOCAL store
+    // path (postgres twin of the sqlite `db::insert` stamp). The
+    // federation RECEIVE writes are the separate `apply_remote_memory`
+    // / `merge_inbound`, so a remote-applied row never bumps this node.
+    // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
+    // preserved), so a re-store persists the advanced clock too.
+    let store_stamped_metadata = local_stamped_metadata(&memory.metadata, write_clock);
+    Ok((
+        memory,
+        PgStoreBinds {
+            created_at,
+            updated_at,
+            last_accessed_at,
+            expires_at,
+            confidence_decayed_at,
+            tags_json,
+            store_stamped_metadata,
+        },
+    ))
+}
+
+impl PostgresStore {
+    /// #8890 — the store funnel's body on a caller-owned transaction: title-slot
+    /// admission, seal, upsert, envelope reconcile, revision leaf and quota, in
+    /// that order. The caller begins and commits `tx`.
+    #[allow(clippy::too_many_lines)]
+    async fn pg_store_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &CallerContext,
+        memory: &Memory,
+        binds: PgStoreBinds,
+    ) -> StoreResult<String> {
+        self.gate_record_stop().await?;
+        let PgStoreBinds {
+            created_at,
+            updated_at,
+            last_accessed_at,
+            expires_at,
+            confidence_decayed_at,
+            tags_json,
+            store_stamped_metadata,
+        } = binds;
+
+        // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
+        // existing (title, namespace) row's version BEFORE the upsert so a
+        // conflict-merge that overwrites durable content in place (`content =
+        // EXCLUDED.content` below) appends ONE identity-only SUPERSEDE leaf. `None`
+        // when the spine is OFF or on a fresh INSERT (no prior row). Same tx.
+        // #3690 / #3695 — TITLE-SLOT ADMISSION (typed, unnamed refusal of a
+        // hidden holder; the LIVE holder's version as the SUPERSEDE pre-image).
+        let store_verdict = pg_title_slot_admission(
+            tx,
+            memory,
+            crate::storage::InsertConflictArm::Merge,
+            pg_admission_viewer(ctx),
         )
         .await?;
-        Ok(clone_id)
+        let prior_version = store_verdict.prior_version;
+
+        // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.
+        // Backed by the UNIQUE INDEX `memories_title_ns_uidx` in
+        // postgres_schema.sql. Fix for blocker #294.
+        //
+        // Agent-id immutability (blocker #295): on conflict we preserve
+        // the ORIGINAL `metadata.agent_id` via `jsonb_set`, mirroring the
+        // SQLite `json_set` CASE clause in `crate::storage::insert`. The
+        // caller-supplied metadata otherwise wins.
+        //
+        // Tier never downgrades (blocker #296 / SQLite parity): on
+        // conflict tier takes max of existing vs new via rank mapping.
+        // v0.7.0 #900 — Form-4 fact-provenance + Form-5 confidence
+        // provenance columns ride the same INSERT so the PG store
+        // round-trips `Memory::source_uri`, `citations`, `source_span`,
+        // and the three confidence columns. Pre-#900 the INSERT only
+        // wrote 17 columns and `list_by_source_uri` / `search_with_
+        // source_uri` returned empty against PG. Pinned by
+        // `tests/store_parity_gaps.rs::pg_parity_gap_2_source_uri_column`.
+        let citations_json =
+            serde_json::to_string(&memory.citations).map_err(|e| StoreError::IntegrityFailed {
+                detail: serialize_err("citations", e),
+            })?;
+        let source_span_json = match memory.source_span {
+            Some(span) => {
+                Some(
+                    serde_json::to_string(&span).map_err(|e| StoreError::IntegrityFailed {
+                        detail: serialize_err(COL_SOURCE_SPAN, e),
+                    })?,
+                )
+            }
+            None => None,
+        };
+        let confidence_signals_json = match &memory.confidence_signals {
+            Some(s) => Some(
+                serde_json::to_string(s).map_err(|e| StoreError::IntegrityFailed {
+                    detail: serialize_err(COL_CONFIDENCE_SIGNALS, e),
+                })?,
+            ),
+            None => None,
+        };
+        // #1383 — denormalise `mentioned_entity_id` from the row's
+        // `metadata.entity_id` / `[entity:X]` title marker so that
+        // postgres-backed reflection rows are reachable via the
+        // `memory_persona_generate` matcher (which queries
+        // `WHERE mentioned_entity_id = ?` on the partial index from
+        // schema v32). Pre-#1383 the postgres `store()` path dropped
+        // this column entirely so every postgres reflection was
+        // invisible to persona generation despite the caller passing
+        // the entity attribution correctly. Mirrors sqlite at
+        // `src/storage/mod.rs:616`. Non-reflection rows return None
+        // here, matching the sqlite behaviour.
+        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+
+        // #228 Commit B — at-rest content encryption (postgres parity).
+        // Seal the plaintext content to the per-agent X25519 key when
+        // enabled; the `content` column then carries the empty placeholder
+        // and the ciphertext envelope lands in the `encrypted_envelope`
+        // BYTEA column (schema v68). When disabled (default) `sealed` is
+        // None: content is stored verbatim and the envelope binds NULL —
+        // byte-identical to the pre-wiring path. agent_id is the NHI
+        // provenance marker from metadata (fail-closed under an enabled
+        // gate when absent). Content-only: title/tags/metadata stay plain.
+        //
+        // v1.0.0 #2383 (N1) — sealed to the identity the SURVIVING row
+        // RETAINS, not to the incoming writer: the `ON CONFLICT` arm below
+        // keeps the existing row's `agent_id` (#1784) while taking the
+        // incoming envelope, so an incoming-keyed seal left the durable row
+        // unreadable. See `seal_content_for_upsert`. Runs on the same tx as
+        // the upsert so the pre-read and the write are one atomic unit.
+        let store_seal = seal_content_for_upsert(&mut **tx, memory).await?;
+        let store_content_to_store = store_seal.content();
+        let store_encrypted_envelope: Option<&Vec<u8>> = store_seal.envelope();
+        // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
+        // genesis identity (never the ciphertext placeholder). OMITTED from
+        // the DO UPDATE SET below so a surviving upsert-merge row keeps its
+        // own genesis cid.
+        let store_cid = crate::identity::cid::stamp_memory_cid(memory);
+
+        let id: String = sqlx::query(
+        &format!(
+        "INSERT INTO memories (
+            id, tier, namespace, title, content, tags, priority, confidence,
+            source, access_count, created_at, updated_at, last_accessed_at,
+            expires_at, metadata, reflection_depth, memory_kind,
+            citations, source_uri, source_span,
+            confidence_source, confidence_signals, confidence_decayed_at,
+            entity_id, persona_version,
+            mentioned_entity_id, lifecycle_state, encrypted_envelope,
+            cid, cid_genesis, kind_provenance,
+            valid_from, valid_until
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                  $18, $19, $20,
+                  $21, $22, $23,
+                  $24, $25,
+                  $26, $27, $28, $29, $30, $31, $32, $33)
+        {conflict_target} DO UPDATE SET
+            content = EXCLUDED.content,
+            -- #228 Commit B — content + envelope move together on upsert
+            -- so a re-store replaces both the placeholder and ciphertext
+            -- (encryption-off writes plaintext + NULL, clearing stale
+            -- ciphertext). Mirrors the sqlite `insert` ON CONFLICT.
+            encrypted_envelope = EXCLUDED.encrypted_envelope,
+            tier = CASE
+                WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
+                    THEN EXCLUDED.tier
+                ELSE memories.tier
+            END,
+            tags = EXCLUDED.tags,
+            -- #1629 — sqlite `storage::insert` parity: priority +
+            -- confidence take the MAX across upsert so a re-store can
+            -- never downgrade either signal.
+            priority = GREATEST(memories.priority, EXCLUDED.priority),
+            confidence = GREATEST(memories.confidence, EXCLUDED.confidence),
+            -- #1629 — sqlite parity: source follows the incoming row.
+            source = EXCLUDED.source,
+            updated_at = EXCLUDED.updated_at,
+            -- #1629 — sqlite parity: long-tier rows pin expiry to NULL;
+            -- otherwise an incoming row that omits expiry keeps the
+            -- stored one rather than blanking it out.
+            -- v1.0.0 #2515 (GA Wave-1 data-integrity blocker) — a re-store /
+            -- upsert must FLOOR the TTL, never SHORTEN it. The bare
+            -- COALESCE(EXCLUDED.expires_at, memories.expires_at) adopted the
+            -- incoming row's expiry verbatim, so re-storing the same
+            -- (title, namespace) with an EARLIER expiry silently rolled a
+            -- live row's TTL backwards — a #1596 never-move-expiry-earlier
+            -- violation (premature GC reap / permanent link-edge loss). This
+            -- mirrors EXACTLY the shipped #2335 federation extension-FLOOR
+            -- lattice join (GREATEST over the COALESCE'd pair, both operands
+            -- funnel-canonical per #2332): the merge converges on the LATER
+            -- expiry regardless of store order. Long⇒NULL keeps the #1626
+            -- coupling. EXPLICIT shortening stays ONLY on the memory_update /
+            -- db::update path, never on this re-store funnel.
+            expires_at = CASE
+                WHEN EXCLUDED.tier = 'long' OR memories.tier = 'long' THEN NULL
+                ELSE GREATEST(COALESCE(EXCLUDED.expires_at, memories.expires_at),
+                              COALESCE(memories.expires_at, EXCLUDED.expires_at))
+            END,
+            metadata = (EXCLUDED.metadata || (
+                -- #1784 — preserve immutable provenance keys (agent_id +
+                -- consolidation derived_from / consolidated_from_agents)
+                -- from the existing row through the metadata overwrite.
+                -- `||` overlays them on top of EXCLUDED so existing wins
+                -- (the superset of the pre-#1784 agent_id-only CASE).
+                SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
+                FROM jsonb_each(memories.metadata) AS prov(k, v)
+                -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
+                WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
+            )) {unstamped_owner_drop},
+            -- v0.7.0 Task 1/8 — recursion depth takes max on upsert so a
+            -- newer reflection at higher depth doesn't lose its provenance
+            -- signal when re-stored at the same (title, namespace).
+            reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
+            -- L1-1 — kind is sticky: once Reflection, always Reflection.
+            -- #1629 / QW-2 — Persona is also sticky (sqlite parity).
+            memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
+                               WHEN memories.memory_kind = 'persona' THEN 'persona'
+                               ELSE EXCLUDED.memory_kind END,
+            -- v0.7.0 #900 / #1629 — Form-4 fact-provenance follows the
+            -- sqlite CASE: a non-empty incoming citations array replaces
+            -- (caller re-asserted provenance); an empty one preserves the
+            -- stored evidence instead of silently wiping it.
+            citations = CASE WHEN EXCLUDED.citations = '[]'
+                             THEN memories.citations
+                             ELSE EXCLUDED.citations END,
+            source_uri = COALESCE(EXCLUDED.source_uri, memories.source_uri),
+            source_span = COALESCE(EXCLUDED.source_span, memories.source_span),
+            -- #1629 — Form-5 sqlite parity: an explicit non-default
+            -- provenance replaces; the caller_provided default keeps the
+            -- stored (auto-derived / calibrated) signal.
+            -- v1.0.0 #2395 — the confidence field-set is ATOMIC (sqlite
+            -- twin in `storage::insert_inner`'s `upsert_sql`). `confidence`
+            -- merges by GREATEST above, so the calibration record that
+            -- DESCRIBES that number must come from the SAME operand that
+            -- won. Pre-#2395 these three used a DIFFERENT selector, so a
+            -- re-store with a LOWER confidence but a non-default source
+            -- kept the stored 0.9 and stamped the incoming label + signals
+            -- over it — durable Form-5 corruption, silent to every reader.
+            -- Selector = the GREATEST winner: > takes the incoming tuple,
+            -- < keeps the stored tuple, and an exact tie keeps the #1629
+            -- rule verbatim (explicit non-`caller_provided` replaces) but
+            -- now carries the WHOLE tuple. `=` is only the tie BRANCH of a
+            -- total order, never a logical float-equality test.
+            confidence_source = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_source
+                                     WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_source
+                                     WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_source
+                                     ELSE memories.confidence_source END,
+            confidence_signals = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_signals
+                                      WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_signals
+                                      WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_signals
+                                      ELSE memories.confidence_signals END,
+            confidence_decayed_at = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_decayed_at
+                                         WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_decayed_at
+                                         WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_decayed_at
+                                         ELSE memories.confidence_decayed_at END,
+            -- #1608 / #1629 — QW-2 persona-artifact columns stay sticky:
+            -- the sqlite COALESCE order keeps the value the row was
+            -- minted with (old wins), so match it.
+            entity_id = COALESCE(memories.entity_id, EXCLUDED.entity_id),
+            persona_version = COALESCE(memories.persona_version, EXCLUDED.persona_version),
+            -- #1383 — preserve a previously-extracted attribution if
+            -- EXCLUDED is NULL (matches the sqlite ON CONFLICT clause
+            -- at `src/storage/mod.rs:689`).
+            mentioned_entity_id = COALESCE(EXCLUDED.mentioned_entity_id, memories.mentioned_entity_id),
+            -- v0.8.0 Pillar 2 (#1709) — sqlite parity: lifecycle_state
+            -- is preserved across a plain re-store (the stored value
+            -- wins) so a re-store does not reset an advanced
+            -- active/done state to the incoming open. Lifecycle
+            -- advances go through the typed `memory_update` gate.
+            lifecycle_state = memories.lifecycle_state,
+            -- #1632 (pg twin) — upsert-merge IS a mutation, so the Gap-1
+            -- optimistic-concurrency counter bumps exactly like
+            -- db::update (sqlite landed in 27b45dc2).
+            version = memories.version + 1,
+            -- v1.0.0 (#1945) — sqlite parity: the epistemic-typing
+            -- provenance follows the incoming write when present, else
+            -- keeps the stored marker (COALESCE).
+            -- v1.0.0 #2394 — the epistemic-typing provenance FOLLOWS THE
+            -- KIND THAT ACTUALLY WON. `memory_kind` above is sticky (a
+            -- stored `reflection` / `persona` is never downgraded), but the
+            -- bare COALESCE adopted the incoming provenance unconditionally,
+            -- so a row that KEPT its stored kind was relabelled with the
+            -- REJECTED write's provenance — durable metadata attesting a
+            -- kind the merge threw away. The CASE mirrors the `memory_kind`
+            -- CASE above exactly (kind unchanged -> the #1945/#2393
+            -- COALESCE; stored sticky kind survived -> keep the stored
+            -- provenance; incoming kind adopted -> its provenance verbatim,
+            -- NULL included) and is NULL-safe by construction.
+            kind_provenance = CASE WHEN EXCLUDED.memory_kind = memories.memory_kind
+                                        THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
+                                   WHEN memories.memory_kind IN ('reflection', 'persona')
+                                        THEN memories.kind_provenance
+                                   ELSE EXCLUDED.kind_provenance END,
+            -- v1.0.0 #1834 — sqlite `db::insert` parity: valid_from is
+            -- immutable (stored value wins), valid_until is caller-updatable
+            -- (COALESCE takes a fresh upper bound, else keeps existing).
+            valid_from = memories.valid_from,
+            valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until)
+        {merge_backstop}
+        RETURNING id",
+        conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
+        merge_backstop = crate::models::title_slot_merge_backstop("memories"),
+        unstamped_owner_drop =
+            crate::identity::owner_stamp::pg_upsert_unstamped_owner_drop(
+                crate::identity::owner_stamp::UPSERT_SURVIVING_METADATA_COL,
+            ),
+    )
+    )
+    .bind(&memory.id)
+    .bind(memory.tier.as_str())
+    .bind(&memory.namespace)
+    .bind(&memory.title)
+    .bind(store_content_to_store)
+    .bind(&tags_json)
+    .bind(memory.priority)
+    .bind(memory.confidence)
+    .bind(&memory.source)
+    .bind(memory.access_count)
+    .bind(created_at)
+    .bind(updated_at)
+    .bind(last_accessed_at)
+    .bind(expires_at)
+    .bind(&store_stamped_metadata)
+    .bind(memory.reflection_depth)
+    .bind(memory.memory_kind.as_str())
+    .bind(&citations_json)
+    .bind(memory.source_uri.as_deref())
+    .bind(source_span_json.as_deref())
+    .bind(memory.confidence_source.as_str())
+    .bind(confidence_signals_json.as_deref())
+    .bind(confidence_decayed_at.as_deref())
+    .bind(memory.entity_id.as_deref())
+    .bind(memory.persona_version)
+    .bind(mentioned_entity_id.as_deref())
+    .bind(memory.lifecycle_state.as_str())
+    .bind(store_encrypted_envelope)
+    .bind(&store_cid.cid)
+    .bind(&store_cid.genesis)
+    // v1.0.0 (#1945) — denormalised epistemic-typing provenance column
+    // ($31), derived from the `metadata.kind_provenance` carrier (sqlite
+    // `db::insert` parity via `extract_kind_provenance`).
+    .bind(crate::storage::extract_kind_provenance(memory))
+    // v1.0.0 #1834 — claim-bitemporal VALID-TIME columns ($32, $33),
+    // canonicalized to the fixed UTC rendering at this funnel
+    // (pre-ship 3x7) so the TEXT predicates compare instants correctly.
+    .bind(crate::validate::canonical_valid_time_opt(memory.valid_from.as_deref()))
+    .bind(crate::validate::canonical_valid_time_opt(memory.valid_until.as_deref()))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| to_store_err("insert memory", e))?
+    // #3690 — no RETURNING row: the merge backstop fired on a HIDDEN
+    // occupant that landed after the admission probe (typed, unnamed).
+    .ok_or_else(|| StoreError::Conflict { id: String::new() })?
+    .try_get::<String, _>("id")
+    .map_err(|e| to_store_err(READ_RETURNED_ID, e))?;
+
+        // #2383 (N1) — invariant backstop: a non-NULL `encrypted_envelope`
+        // MUST open under the row's persisted `metadata.agent_id`. Same tx,
+        // so a concurrent first-creation race is repaired before any reader
+        // can observe it.
+        reconcile_envelope_owner(&mut **tx, &id, &memory.content, &store_seal).await?;
+
+        // v1.0.0 #2948 — record the COW SUPERSEDE when the upsert overwrote an
+        // existing row's durable content in place. Reached only on success; a
+        // fresh INSERT leaves `prior_version` None (no leaf). Identity-only,
+        // same tx; agent_id is the incoming memory's provenance marker.
+        if let Some(prior_version) = prior_version {
+            pg_emit_revision_leaf_if_enabled(
+                tx,
+                &id,
+                crate::revisions::RecordKind::Supersede,
+                Some(prior_version),
+                &memory.namespace,
+                Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
+                &memory.updated_at,
+            )
+            .await
+            .map_err(|e| to_store_err("append supersede revision leaf", e))?;
+        }
+
+        // v0.7.0.1 G1 / v0.7.0 #1156 — record quota usage in the same
+        // tx against the per-namespace accounting row (v50 PK
+        // extension). Best-effort resolution of agent_id; a missing
+        // claim falls back to the SAL `CallerContext::agent_id` so
+        // we never lose the count.
+        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
+        let bytes_added = memory_storage_bytes(memory);
+        // #2311 — tenant callers get the atomic in-tx ceiling guard (the
+        // handler's `check_memory_quota` pre-check remains only the
+        // fast-fail 429 shape); admin/curator contexts stay record-only,
+        // matching the sqlite surface-enforcement scoping.
+        record_memory_quota_in_tx(
+            tx,
+            &quota_agent_id,
+            &memory.namespace,
+            bytes_added,
+            !ctx.bypass_visibility,
+        )
+        .await?;
+        Ok(id)
+    }
+}
+
+impl PostgresStore {
+    /// #4025 — the side-effecting half of
+    /// [`MemoryStore::execute_pending_action`], split out so the federated
+    /// approve funnel can run the effect BEFORE it commits the approval
+    /// (`pending_approve_execute_4025`). `pa` is the row to execute as-if
+    /// approved; the caller owns the status contract.
+    async fn pg_execute_pending_effect(
+        &self,
+        ctx: &CallerContext,
+        pa: &crate::models::PendingAction,
+    ) -> StoreResult<Option<String>> {
+        // v1.0.0 #3175 (v0.7.0 S5-H4) [security, BLOCKING] — refuse
+        // approver-on-behalf LAUNDERING before the side-effecting write.
+        //
+        // The S5 audit closed this on sqlite: a caller queues a pending action
+        // with `requested_by = "alice"` but embeds a payload whose
+        // `metadata.agent_id = "bob"`, and on execute the new memory lands
+        // attributed to bob — the approver, not the requester, attributes the
+        // write. `db::execute_pending_action` has run
+        // `verify_payload_agent_id` before every arm since S5-H4; the postgres
+        // twin never did, so the whole gate was absent on the multi-tenant
+        // HTTP daemon — the ONE surface with a real adversary. Calling the
+        // storage-layer function directly (rather than re-implementing the
+        // payload probe) means the two backends cannot drift again.
+        //
+        // On refusal we FIRST append the
+        // `pending_action.refused_agent_id_mismatch` audit row so the attempt
+        // is captured by the signed chain even though the execute bails, then
+        // return 403. An audit-append failure does NOT convert the refusal
+        // into an allow — it is logged and the refusal still stands
+        // (fail closed).
+        if let Err(e) = crate::storage::verify_payload_agent_id(pa) {
+            if let Err(audit_err) = self
+                .pg_emit_pending_action_event(pa, "pending_action.refused_agent_id_mismatch", None)
+                .await
+            {
+                tracing::warn!(
+                    target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                    pending_id = %pa.id,
+                    "failed to append pending_action.refused_agent_id_mismatch audit row: {audit_err}"
+                );
+            }
+            return Err(StoreError::PermissionDenied {
+                action: crate::store::EXECUTE_PENDING_ACTION.to_string(),
+                target: pa.id.clone(),
+                reason: e.to_string(),
+            });
+        }
+        let memory_id: Option<String> = match pa.action_type.as_str() {
+            "store" => {
+                // v1.0.0 #3755 — the #3202 VERTICAL-promote payload. When the
+                // DESTINATION namespace of a cross-namespace promote requires
+                // approval, the destination STORE gate queues `action_type =
+                // "store"` carrying `{mode: "vertical", id, to_namespace}` —
+                // a clone REQUEST, not a `Memory`. The sqlite executor
+                // dispatches that shape onto `promote_to_namespace`
+                // (`db::execute_pending_action`, the #3202 arm); pre-#3755 this
+                // arm ran `from_value::<Memory>` over it, which cannot parse,
+                // so an APPROVED vertical store surfaced as
+                // `IntegrityFailed("invalid store payload …")` — on the
+                // federated lane counted `skipped` behind an HTTP 200 (the
+                // receiver approved and landed nothing). ONE predicate, the
+                // sqlite arm's: source = `memory_id` or the payload `id`,
+                // destination = `to_namespace`. No destination re-gate here —
+                // this pending row IS the destination-store approval; the
+                // re-gate belongs to the `promote` arm below (#3259).
+                let is_vertical_promote = pa
+                    .payload
+                    .get(crate::models::field_names::MODE)
+                    .and_then(|v| v.as_str())
+                    == Some(crate::models::field_names::MODE_VERTICAL);
+                if is_vertical_promote {
+                    let mid = pa.memory_id.clone().or_else(|| {
+                        pa.payload
+                            .get(PENDING_PAYLOAD_ID_KEY)
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    });
+                    let to_ns = pa
+                        .payload
+                        .get(crate::models::field_names::TO_NAMESPACE)
+                        .and_then(|v| v.as_str());
+                    match (mid, to_ns) {
+                        (Some(mid), Some(to_ns)) => Some(
+                            self.pg_promote_to_namespace(
+                                ctx,
+                                &mid,
+                                to_ns,
+                                Some(pa.requested_by.as_str()),
+                            )
+                            .await?,
+                        ),
+                        _ => {
+                            return Err(StoreError::InvalidInput {
+                                detail: crate::storage::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE
+                                    .to_string(),
+                            });
+                        }
+                    }
+                } else {
+                    let mut mem: Memory = match serde_json::from_value(pa.payload.clone()) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            return Err(StoreError::IntegrityFailed {
+                                detail: format!("invalid store payload: {e}"),
+                            });
+                        }
+                    };
+                    // Stamp fresh id + timestamps for idempotent replay.
+                    mem.id = uuid::Uuid::new_v4().to_string();
+                    let now = Utc::now().to_rfc3339();
+                    mem.created_at.clone_from(&now);
+                    mem.updated_at = now;
+                    mem.access_count = 0;
+                    Some(self.store(ctx, &mem).await?)
+                }
+            }
+            "delete" => {
+                if let Some(mid) = pa.memory_id.clone() {
+                    self.delete(ctx, &mid).await?;
+                    Some(mid)
+                } else {
+                    None
+                }
+            }
+            "promote" => {
+                if let Some(mid) = pa.memory_id.clone() {
+                    // v1.0.0 #3259 — honor a CROSS-NAMESPACE promote. When the
+                    // payload carries `to_namespace` this is a VERTICAL
+                    // promotion (clone into an ancestor namespace), not a tier
+                    // bump. Re-evaluate the destination STORE gate at execute
+                    // time (fail-closed, DECIDE-ONLY — the source Promote:Approve
+                    // queued this arm BEFORE the destination gate could run, and
+                    // an Approve here must not insert a second pending), then
+                    // clone — byte-for-byte the sqlite `db::execute_pending_action`
+                    // promote arm. Pre-fix this arm IGNORED `to_namespace` and
+                    // silently degraded every approved cross-namespace promote to
+                    // a tier-only bump: it reported SUCCESS while landing NO
+                    // clone (a silent wrong-result / data-divergence bug, worse
+                    // than a refusal). #3202 destination gate + parity.
+                    if let Some(to_ns) = pa
+                        .payload
+                        .get(crate::models::field_names::TO_NAMESPACE)
+                        .and_then(|v| v.as_str())
+                    {
+                        self.pg_refuse_unapproved_destination_store(pa, to_ns)
+                            .await?;
+                        let clone_id = self
+                            .pg_promote_to_namespace(
+                                ctx,
+                                &mid,
+                                to_ns,
+                                Some(pa.requested_by.as_str()),
+                            )
+                            .await?;
+                        Some(clone_id)
+                    } else {
+                        // Tier bump to long (historical behavior). The trait
+                        // `update`'s tier→long arm also clears `expires_at` in
+                        // SQL (#1626), matching the sqlite twin's `Some("")`.
+                        let patch = crate::store::UpdatePatch {
+                            tier: Some(Tier::Long),
+                            ..Default::default()
+                        };
+                        self.update(ctx, &mid, patch).await?;
+                        Some(mid)
+                    }
+                } else {
+                    None
+                }
+            }
+            other => {
+                return Err(StoreError::InvalidInput {
+                    detail: format!("unsupported action_type: {other}"),
+                });
+            }
+        };
+        Ok(memory_id)
     }
 }
 
 #[async_trait]
 impl MemoryStore for PostgresStore {
+    async fn native_backup(
+        &self,
+        data: std::fs::File,
+    ) -> StoreResult<crate::store::native_backup::NativeDumpBody> {
+        native_backup::native_backup_pg(&self.pool, data).await
+    }
+
+    async fn native_restore(
+        &self,
+        backup: crate::store::native_backup::VerifiedPgBackup,
+    ) -> StoreResult<crate::store::native_backup::NativeRestoreReport> {
+        native_backup::native_restore_pg(&self.pool, backup).await
+    }
+
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
         let (fsync, synchronous_commit): (String, String) = sqlx::query_as(
             "SELECT current_setting('fsync'), current_setting('synchronous_commit')",
@@ -21068,6 +22900,17 @@ impl MemoryStore for PostgresStore {
         // Wave-2 B8 — sqlite twin gates at the trait method (ERRORS-09).
         self.gate_record_stop().await?;
         self.dequarantine_raw(id).await
+    }
+
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        // Record-plane mutation: gated here too (#3175 parity scan).
+        self.gate_record_stop().await?;
+        self.dequarantine_verified_in_tx(id, verified_inbound).await
     }
 
     /// v1.0.0 #2402 — the AUDITED operator release (postgres twin). ONE
@@ -21240,82 +23083,10 @@ impl MemoryStore for PostgresStore {
 
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.gate_record_stop().await?;
-        // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
-        // parity with the sqlite db::insert funnel). No-op unless screening
-        // was seeded non-`off` and content carries credential material.
-        let screened = screen_storage_memory(memory);
-        let memory = screened.as_ref().unwrap_or(memory);
-        // ARCH-1 (CRITICAL) — substrate governance pre-write parity with
-        // the SQLite path. The `GOVERNANCE_PRE_WRITE` hook is consulted
-        // on EVERY substrate write path on EVERY backend; multi-tenant
-        // postgres-backed deployments would otherwise silently bypass
-        // operator-signed governance. See module-level comment in
-        // `src/storage/mod.rs` for the full layering rationale.
-        consult_governance_pre_write_pg(memory)?;
-        // #2059/#2110 — TRACT covenant clause 1 why_trace write-gate. Keyed on
-        // the write's AUTHENTICATED ORIGIN, never the caller-controlled
-        // `memory_kind`: an authenticated SYSTEM principal
-        // (`CallerContext::bypass_visibility` — curator/autonomy self-writes,
-        // per env #48; external HTTP/MCP tenant callers can NEVER set it)
-        // records the substrate rationale so its write satisfies
-        // `AI_MEMORY_REQUIRE_WHY_TRACE` without a bypass; every tenant write is
-        // gated on PRESENCE.
-        //
-        // #2124 — stamp the SAME substrate why_trace the sqlite
-        // `SqliteStore::store` funnel stamps (src/store/sqlite.rs) BEFORE the
-        // gate, then consult the gate UNCONDITIONALLY as defense-in-depth (the
-        // substrate-origin row was stamped above so it passes trivially). Pre
-        // #2124 the pg store-family SKIPPED the gate under `bypass_visibility`
-        // WITHOUT stamping, so an internally-authored row landed with NO
-        // clause-1 rationale on postgres while sqlite recorded the substrate
-        // marker — cross-backend provenance drift. Mirrors the pg
-        // reflect/capture_turn/consolidate funnels exactly.
-        let stamped_holder;
-        let memory = if ctx.bypass_visibility {
-            let mut m = memory.clone();
-            crate::storage::stamp_substrate_why_trace(&mut m.metadata);
-            stamped_holder = m;
-            &stamped_holder
-        } else {
-            // #8443: `content_principal` is server-stamped; a non-substrate
-            // caller's own value is dropped (parity with the sqlite funnel).
-            let mut m = memory.clone();
-            if !ctx.keep_server_principal {
-                crate::role_grounding::strip_content_principal(&mut m.metadata);
-            }
-            stamped_holder = m;
-            &stamped_holder
-        };
-        consult_why_trace_gate_pg(memory)?;
-
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
-        // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
-        // mid/short Memory with `expires_at: None` is reapable, matching the
-        // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
-        let tags_json =
-            serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
-                detail: serialize_err("tags", e),
-            })?;
-
-        // #1757 / #1719 item 2b — populate-on-write: advance THIS node's
-        // own component of the per-memory vector clock on the LOCAL store
-        // path (postgres twin of the sqlite `db::insert` stamp). The
-        // federation RECEIVE writes are the separate `apply_remote_memory`
-        // / `merge_inbound`, so a remote-applied row never bumps this node.
-        // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
-        // preserved), so a re-store persists the advanced clock too.
-        let store_stamped_metadata = {
-            let mut m = memory.metadata.clone();
-            crate::models::stamp_version_vector(
-                &mut m,
-                crate::federation::identity::resolver::local_node_identity(),
-                &memory.updated_at,
-            );
-            m
-        };
+        // #8890 — the preamble and the in-tx body are shared with the
+        // single-transaction vertical promote; this funnel owns its tx.
+        let (memory, binds) = pg_store_prepare(ctx, memory)?;
+        let memory: &Memory = &memory;
 
         // v0.7.0.1 G1 — INSERT memories + record quota usage in a single
         // transaction so the postgres path matches the SQLite parity laid
@@ -21327,362 +23098,7 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin store tx", e))?;
-
-        // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
-        // existing (title, namespace) row's version BEFORE the upsert so a
-        // conflict-merge that overwrites durable content in place (`content =
-        // EXCLUDED.content` below) appends ONE identity-only SUPERSEDE leaf. `None`
-        // when the spine is OFF or on a fresh INSERT (no prior row). Same tx.
-        // #3690 / #3695 — TITLE-SLOT ADMISSION (typed, unnamed refusal of a
-        // hidden holder; the LIVE holder's version as the SUPERSEDE pre-image).
-        let store_verdict = pg_title_slot_admission(
-            &mut tx,
-            memory,
-            crate::storage::InsertConflictArm::Merge,
-            pg_admission_viewer(ctx),
-        )
-        .await?;
-        let prior_version = store_verdict.prior_version;
-
-        // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.
-        // Backed by the UNIQUE INDEX `memories_title_ns_uidx` in
-        // postgres_schema.sql. Fix for blocker #294.
-        //
-        // Agent-id immutability (blocker #295): on conflict we preserve
-        // the ORIGINAL `metadata.agent_id` via `jsonb_set`, mirroring the
-        // SQLite `json_set` CASE clause in `crate::storage::insert`. The
-        // caller-supplied metadata otherwise wins.
-        //
-        // Tier never downgrades (blocker #296 / SQLite parity): on
-        // conflict tier takes max of existing vs new via rank mapping.
-        // v0.7.0 #900 — Form-4 fact-provenance + Form-5 confidence
-        // provenance columns ride the same INSERT so the PG store
-        // round-trips `Memory::source_uri`, `citations`, `source_span`,
-        // and the three confidence columns. Pre-#900 the INSERT only
-        // wrote 17 columns and `list_by_source_uri` / `search_with_
-        // source_uri` returned empty against PG. Pinned by
-        // `tests/store_parity_gaps.rs::pg_parity_gap_2_source_uri_column`.
-        let citations_json =
-            serde_json::to_string(&memory.citations).map_err(|e| StoreError::IntegrityFailed {
-                detail: serialize_err("citations", e),
-            })?;
-        let source_span_json = match memory.source_span {
-            Some(span) => {
-                Some(
-                    serde_json::to_string(&span).map_err(|e| StoreError::IntegrityFailed {
-                        detail: serialize_err(COL_SOURCE_SPAN, e),
-                    })?,
-                )
-            }
-            None => None,
-        };
-        let confidence_signals_json = match &memory.confidence_signals {
-            Some(s) => Some(
-                serde_json::to_string(s).map_err(|e| StoreError::IntegrityFailed {
-                    detail: serialize_err(COL_CONFIDENCE_SIGNALS, e),
-                })?,
-            ),
-            None => None,
-        };
-        // #1383 — denormalise `mentioned_entity_id` from the row's
-        // `metadata.entity_id` / `[entity:X]` title marker so that
-        // postgres-backed reflection rows are reachable via the
-        // `memory_persona_generate` matcher (which queries
-        // `WHERE mentioned_entity_id = ?` on the partial index from
-        // schema v32). Pre-#1383 the postgres `store()` path dropped
-        // this column entirely so every postgres reflection was
-        // invisible to persona generation despite the caller passing
-        // the entity attribution correctly. Mirrors sqlite at
-        // `src/storage/mod.rs:616`. Non-reflection rows return None
-        // here, matching the sqlite behaviour.
-        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
-
-        // #228 Commit B — at-rest content encryption (postgres parity).
-        // Seal the plaintext content to the per-agent X25519 key when
-        // enabled; the `content` column then carries the empty placeholder
-        // and the ciphertext envelope lands in the `encrypted_envelope`
-        // BYTEA column (schema v68). When disabled (default) `sealed` is
-        // None: content is stored verbatim and the envelope binds NULL —
-        // byte-identical to the pre-wiring path. agent_id is the NHI
-        // provenance marker from metadata (fail-closed under an enabled
-        // gate when absent). Content-only: title/tags/metadata stay plain.
-        //
-        // v1.0.0 #2383 (N1) — sealed to the identity the SURVIVING row
-        // RETAINS, not to the incoming writer: the `ON CONFLICT` arm below
-        // keeps the existing row's `agent_id` (#1784) while taking the
-        // incoming envelope, so an incoming-keyed seal left the durable row
-        // unreadable. See `seal_content_for_upsert`. Runs on the same tx as
-        // the upsert so the pre-read and the write are one atomic unit.
-        let store_seal = seal_content_for_upsert(&mut *tx, memory).await?;
-        let store_content_to_store = store_seal.content();
-        let store_encrypted_envelope: Option<&Vec<u8>> = store_seal.envelope();
-        // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
-        // genesis identity (never the ciphertext placeholder). OMITTED from
-        // the DO UPDATE SET below so a surviving upsert-merge row keeps its
-        // own genesis cid.
-        let store_cid = crate::identity::cid::stamp_memory_cid(memory);
-
-        let id: String = sqlx::query(
-            &format!(
-            "INSERT INTO memories (
-                id, tier, namespace, title, content, tags, priority, confidence,
-                source, access_count, created_at, updated_at, last_accessed_at,
-                expires_at, metadata, reflection_depth, memory_kind,
-                citations, source_uri, source_span,
-                confidence_source, confidence_signals, confidence_decayed_at,
-                entity_id, persona_version,
-                mentioned_entity_id, lifecycle_state, encrypted_envelope,
-                cid, cid_genesis, kind_provenance,
-                valid_from, valid_until
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                      $18, $19, $20,
-                      $21, $22, $23,
-                      $24, $25,
-                      $26, $27, $28, $29, $30, $31, $32, $33)
-            {conflict_target} DO UPDATE SET
-                content = EXCLUDED.content,
-                -- #228 Commit B — content + envelope move together on upsert
-                -- so a re-store replaces both the placeholder and ciphertext
-                -- (encryption-off writes plaintext + NULL, clearing stale
-                -- ciphertext). Mirrors the sqlite `insert` ON CONFLICT.
-                encrypted_envelope = EXCLUDED.encrypted_envelope,
-                tier = CASE
-                    WHEN tier_rank(EXCLUDED.tier) >= tier_rank(memories.tier)
-                        THEN EXCLUDED.tier
-                    ELSE memories.tier
-                END,
-                tags = EXCLUDED.tags,
-                -- #1629 — sqlite `storage::insert` parity: priority +
-                -- confidence take the MAX across upsert so a re-store can
-                -- never downgrade either signal.
-                priority = GREATEST(memories.priority, EXCLUDED.priority),
-                confidence = GREATEST(memories.confidence, EXCLUDED.confidence),
-                -- #1629 — sqlite parity: source follows the incoming row.
-                source = EXCLUDED.source,
-                updated_at = EXCLUDED.updated_at,
-                -- #1629 — sqlite parity: long-tier rows pin expiry to NULL;
-                -- otherwise an incoming row that omits expiry keeps the
-                -- stored one rather than blanking it out.
-                -- v1.0.0 #2515 (GA Wave-1 data-integrity blocker) — a re-store /
-                -- upsert must FLOOR the TTL, never SHORTEN it. The bare
-                -- COALESCE(EXCLUDED.expires_at, memories.expires_at) adopted the
-                -- incoming row's expiry verbatim, so re-storing the same
-                -- (title, namespace) with an EARLIER expiry silently rolled a
-                -- live row's TTL backwards — a #1596 never-move-expiry-earlier
-                -- violation (premature GC reap / permanent link-edge loss). This
-                -- mirrors EXACTLY the shipped #2335 federation extension-FLOOR
-                -- lattice join (GREATEST over the COALESCE'd pair, both operands
-                -- funnel-canonical per #2332): the merge converges on the LATER
-                -- expiry regardless of store order. Long⇒NULL keeps the #1626
-                -- coupling. EXPLICIT shortening stays ONLY on the memory_update /
-                -- db::update path, never on this re-store funnel.
-                expires_at = CASE
-                    WHEN EXCLUDED.tier = 'long' OR memories.tier = 'long' THEN NULL
-                    ELSE GREATEST(COALESCE(EXCLUDED.expires_at, memories.expires_at),
-                                  COALESCE(memories.expires_at, EXCLUDED.expires_at))
-                END,
-                metadata = (EXCLUDED.metadata || (
-                    -- #1784 — preserve immutable provenance keys (agent_id +
-                    -- consolidation derived_from / consolidated_from_agents)
-                    -- from the existing row through the metadata overwrite.
-                    -- `||` overlays them on top of EXCLUDED so existing wins
-                    -- (the superset of the pre-#1784 agent_id-only CASE).
-                    SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
-                    FROM jsonb_each(memories.metadata) AS prov(k, v)
-                    -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
-                )) {unstamped_owner_drop},
-                -- v0.7.0 Task 1/8 — recursion depth takes max on upsert so a
-                -- newer reflection at higher depth doesn't lose its provenance
-                -- signal when re-stored at the same (title, namespace).
-                reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
-                -- L1-1 — kind is sticky: once Reflection, always Reflection.
-                -- #1629 / QW-2 — Persona is also sticky (sqlite parity).
-                memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
-                                   WHEN memories.memory_kind = 'persona' THEN 'persona'
-                                   ELSE EXCLUDED.memory_kind END,
-                -- v0.7.0 #900 / #1629 — Form-4 fact-provenance follows the
-                -- sqlite CASE: a non-empty incoming citations array replaces
-                -- (caller re-asserted provenance); an empty one preserves the
-                -- stored evidence instead of silently wiping it.
-                citations = CASE WHEN EXCLUDED.citations = '[]'
-                                 THEN memories.citations
-                                 ELSE EXCLUDED.citations END,
-                source_uri = COALESCE(EXCLUDED.source_uri, memories.source_uri),
-                source_span = COALESCE(EXCLUDED.source_span, memories.source_span),
-                -- #1629 — Form-5 sqlite parity: an explicit non-default
-                -- provenance replaces; the caller_provided default keeps the
-                -- stored (auto-derived / calibrated) signal.
-                -- v1.0.0 #2395 — the confidence field-set is ATOMIC (sqlite
-                -- twin in `storage::insert_inner`'s `upsert_sql`). `confidence`
-                -- merges by GREATEST above, so the calibration record that
-                -- DESCRIBES that number must come from the SAME operand that
-                -- won. Pre-#2395 these three used a DIFFERENT selector, so a
-                -- re-store with a LOWER confidence but a non-default source
-                -- kept the stored 0.9 and stamped the incoming label + signals
-                -- over it — durable Form-5 corruption, silent to every reader.
-                -- Selector = the GREATEST winner: > takes the incoming tuple,
-                -- < keeps the stored tuple, and an exact tie keeps the #1629
-                -- rule verbatim (explicit non-`caller_provided` replaces) but
-                -- now carries the WHOLE tuple. `=` is only the tie BRANCH of a
-                -- total order, never a logical float-equality test.
-                confidence_source = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_source
-                                         WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_source
-                                         WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_source
-                                         ELSE memories.confidence_source END,
-                confidence_signals = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_signals
-                                          WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_signals
-                                          WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_signals
-                                          ELSE memories.confidence_signals END,
-                confidence_decayed_at = CASE WHEN EXCLUDED.confidence > memories.confidence THEN EXCLUDED.confidence_decayed_at
-                                             WHEN EXCLUDED.confidence < memories.confidence THEN memories.confidence_decayed_at
-                                             WHEN EXCLUDED.confidence_source != 'caller_provided' THEN EXCLUDED.confidence_decayed_at
-                                             ELSE memories.confidence_decayed_at END,
-                -- #1608 / #1629 — QW-2 persona-artifact columns stay sticky:
-                -- the sqlite COALESCE order keeps the value the row was
-                -- minted with (old wins), so match it.
-                entity_id = COALESCE(memories.entity_id, EXCLUDED.entity_id),
-                persona_version = COALESCE(memories.persona_version, EXCLUDED.persona_version),
-                -- #1383 — preserve a previously-extracted attribution if
-                -- EXCLUDED is NULL (matches the sqlite ON CONFLICT clause
-                -- at `src/storage/mod.rs:689`).
-                mentioned_entity_id = COALESCE(EXCLUDED.mentioned_entity_id, memories.mentioned_entity_id),
-                -- v0.8.0 Pillar 2 (#1709) — sqlite parity: lifecycle_state
-                -- is preserved across a plain re-store (the stored value
-                -- wins) so a re-store does not reset an advanced
-                -- active/done state to the incoming open. Lifecycle
-                -- advances go through the typed `memory_update` gate.
-                lifecycle_state = memories.lifecycle_state,
-                -- #1632 (pg twin) — upsert-merge IS a mutation, so the Gap-1
-                -- optimistic-concurrency counter bumps exactly like
-                -- db::update (sqlite landed in 27b45dc2).
-                version = memories.version + 1,
-                -- v1.0.0 (#1945) — sqlite parity: the epistemic-typing
-                -- provenance follows the incoming write when present, else
-                -- keeps the stored marker (COALESCE).
-                -- v1.0.0 #2394 — the epistemic-typing provenance FOLLOWS THE
-                -- KIND THAT ACTUALLY WON. `memory_kind` above is sticky (a
-                -- stored `reflection` / `persona` is never downgraded), but the
-                -- bare COALESCE adopted the incoming provenance unconditionally,
-                -- so a row that KEPT its stored kind was relabelled with the
-                -- REJECTED write's provenance — durable metadata attesting a
-                -- kind the merge threw away. The CASE mirrors the `memory_kind`
-                -- CASE above exactly (kind unchanged -> the #1945/#2393
-                -- COALESCE; stored sticky kind survived -> keep the stored
-                -- provenance; incoming kind adopted -> its provenance verbatim,
-                -- NULL included) and is NULL-safe by construction.
-                kind_provenance = CASE WHEN EXCLUDED.memory_kind = memories.memory_kind
-                                            THEN COALESCE(EXCLUDED.kind_provenance, memories.kind_provenance)
-                                       WHEN memories.memory_kind IN ('reflection', 'persona')
-                                            THEN memories.kind_provenance
-                                       ELSE EXCLUDED.kind_provenance END,
-                -- v1.0.0 #1834 — sqlite `db::insert` parity: valid_from is
-                -- immutable (stored value wins), valid_until is caller-updatable
-                -- (COALESCE takes a fresh upper bound, else keeps existing).
-                valid_from = memories.valid_from,
-                valid_until = COALESCE(EXCLUDED.valid_until, memories.valid_until)
-            {merge_backstop}
-            RETURNING id",
-            conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
-            merge_backstop = crate::models::title_slot_merge_backstop("memories"),
-            unstamped_owner_drop =
-                crate::identity::owner_stamp::pg_upsert_unstamped_owner_drop(
-                    crate::identity::owner_stamp::UPSERT_SURVIVING_METADATA_COL,
-                ),
-        )
-        )
-        .bind(&memory.id)
-        .bind(memory.tier.as_str())
-        .bind(&memory.namespace)
-        .bind(&memory.title)
-        .bind(store_content_to_store)
-        .bind(&tags_json)
-        .bind(memory.priority)
-        .bind(memory.confidence)
-        .bind(&memory.source)
-        .bind(memory.access_count)
-        .bind(created_at)
-        .bind(updated_at)
-        .bind(last_accessed_at)
-        .bind(expires_at)
-        .bind(&store_stamped_metadata)
-        .bind(memory.reflection_depth)
-        .bind(memory.memory_kind.as_str())
-        .bind(&citations_json)
-        .bind(memory.source_uri.as_deref())
-        .bind(source_span_json.as_deref())
-        .bind(memory.confidence_source.as_str())
-        .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
-        .bind(memory.entity_id.as_deref())
-        .bind(memory.persona_version)
-        .bind(mentioned_entity_id.as_deref())
-        .bind(memory.lifecycle_state.as_str())
-        .bind(store_encrypted_envelope)
-        .bind(&store_cid.cid)
-        .bind(&store_cid.genesis)
-        // v1.0.0 (#1945) — denormalised epistemic-typing provenance column
-        // ($31), derived from the `metadata.kind_provenance` carrier (sqlite
-        // `db::insert` parity via `extract_kind_provenance`).
-        .bind(crate::storage::extract_kind_provenance(memory))
-        // v1.0.0 #1834 — claim-bitemporal VALID-TIME columns ($32, $33),
-        // canonicalized to the fixed UTC rendering at this funnel
-        // (pre-ship 3x7) so the TEXT predicates compare instants correctly.
-        .bind(crate::validate::canonical_valid_time_opt(memory.valid_from.as_deref()))
-        .bind(crate::validate::canonical_valid_time_opt(memory.valid_until.as_deref()))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("insert memory", e))?
-        // #3690 — no RETURNING row: the merge backstop fired on a HIDDEN
-        // occupant that landed after the admission probe (typed, unnamed).
-        .ok_or_else(|| StoreError::Conflict { id: String::new() })?
-        .try_get::<String, _>("id")
-        .map_err(|e| to_store_err(READ_RETURNED_ID, e))?;
-
-        // #2383 (N1) — invariant backstop: a non-NULL `encrypted_envelope`
-        // MUST open under the row's persisted `metadata.agent_id`. Same tx,
-        // so a concurrent first-creation race is repaired before any reader
-        // can observe it.
-        reconcile_envelope_owner(&mut *tx, &id, &memory.content, &store_seal).await?;
-
-        // v1.0.0 #2948 — record the COW SUPERSEDE when the upsert overwrote an
-        // existing row's durable content in place. Reached only on success; a
-        // fresh INSERT leaves `prior_version` None (no leaf). Identity-only,
-        // same tx; agent_id is the incoming memory's provenance marker.
-        if let Some(prior_version) = prior_version {
-            pg_emit_revision_leaf_if_enabled(
-                &mut tx,
-                &id,
-                crate::revisions::RecordKind::Supersede,
-                Some(prior_version),
-                &memory.namespace,
-                Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
-                &memory.updated_at,
-            )
-            .await
-            .map_err(|e| to_store_err("append supersede revision leaf", e))?;
-        }
-
-        // v0.7.0.1 G1 / v0.7.0 #1156 — record quota usage in the same
-        // tx against the per-namespace accounting row (v50 PK
-        // extension). Best-effort resolution of agent_id; a missing
-        // claim falls back to the SAL `CallerContext::agent_id` so
-        // we never lose the count.
-        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
-        let bytes_added = memory_storage_bytes(memory);
-        // #2311 — tenant callers get the atomic in-tx ceiling guard (the
-        // handler's `check_memory_quota` pre-check remains only the
-        // fast-fail 429 shape); admin/curator contexts stay record-only,
-        // matching the sqlite surface-enforcement scoping.
-        record_memory_quota_in_tx(
-            &mut tx,
-            &quota_agent_id,
-            &memory.namespace,
-            bytes_added,
-            !ctx.bypass_visibility,
-        )
-        .await?;
-
+        let id = self.pg_store_in_tx(&mut tx, ctx, memory, binds).await?;
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit store tx", e))?;
@@ -21906,22 +23322,48 @@ impl MemoryStore for PostgresStore {
         let mut push_err: Option<StoreError> = None;
         builder.push_values(keep.iter().copied(), |mut row, idx| {
             let memory = &memories[idx];
-            let created_at = match parse_rfc3339_required(&memory.created_at) {
+            let created_at = match pg_write_clock(field_names::CREATED_AT, &memory.created_at) {
                 Ok(v) => v,
                 Err(e) => {
                     push_err.get_or_insert(e);
                     return;
                 }
             };
-            let updated_at = match parse_rfc3339_required(&memory.updated_at) {
+            let write_clock = match PgWriteClock::from_caller(&memory.updated_at) {
                 Ok(v) => v,
                 Err(e) => {
                     push_err.get_or_insert(e);
                     return;
                 }
             };
-            let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
-            let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+            let updated_at = write_clock.instant();
+            let last_accessed_at = match pg_write_clock_opt(
+                field_names::LAST_ACCESSED_AT,
+                memory.last_accessed_at.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
+            let expires_at = match pg_expires_at(memory) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
+            let confidence_decayed_at = match pg_text_clock_opt(
+                field_names::CONFIDENCE_DECAYED_AT,
+                memory.confidence_decayed_at.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
             let tags_json = match serde_json::to_value(&memory.tags) {
                 Ok(v) => v,
                 Err(e) => {
@@ -22003,7 +23445,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(updated_at)
                 .push_bind(last_accessed_at)
                 .push_bind(expires_at)
-                .push_bind(memory.metadata.clone())
+                .push_bind(local_stamped_metadata(&memory.metadata, write_clock))
                 .push_bind(memory.reflection_depth)
                 .push_bind(memory.memory_kind.as_str().to_string())
                 .push_bind(citations_json)
@@ -22011,7 +23453,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(source_span_json)
                 .push_bind(memory.confidence_source.as_str().to_string())
                 .push_bind(confidence_signals_json)
-                .push_bind(memory.confidence_decayed_at.clone())
+                .push_bind(confidence_decayed_at)
                 // #1608 — QW-2 persona-artifact parity with `store()`.
                 .push_bind(memory.entity_id.clone())
                 .push_bind(memory.persona_version)
@@ -22388,13 +23830,21 @@ impl MemoryStore for PostgresStore {
         // the substrate-origin row was stamped above so it passes trivially.
         consult_why_trace_gate_pg(memory)?;
 
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -22643,7 +24093,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, write_clock))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -22651,7 +24101,7 @@ impl MemoryStore for PostgresStore {
         .bind(source_span_json.as_deref())
         .bind(memory.confidence_source.as_str())
         .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
+        .bind(confidence_decayed_at.as_deref())
         .bind(mentioned_entity_id.as_deref())
         .bind(&capture_cid.cid)
         .bind(&capture_cid.genesis)
@@ -22715,6 +24165,18 @@ impl MemoryStore for PostgresStore {
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("capture_turn insert dedup row", e))?;
+
+        // #7029 (H1) — test-only fault point between the memories INSERT and
+        // the signed-event append. Returning here drops `tx` un-committed, so
+        // sqlx rolls the whole unit of work back (memories, dedup, chain).
+        #[cfg(test)]
+        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(StoreError::BackendUnavailable {
+                backend: "postgres".to_string(),
+                sqlstate: None,
+                detail: crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG.to_string(),
+            });
+        }
 
         // signed_events chain row in the SAME tx (#1415) so audit can
         // prove L4 caught the turn and never lags the data.
@@ -22825,10 +24287,18 @@ impl MemoryStore for PostgresStore {
         // stamped above and pass trivially.
         consult_why_trace_gate_pg(memory)?;
 
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -23036,7 +24506,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, write_clock))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -23044,7 +24514,7 @@ impl MemoryStore for PostgresStore {
         .bind(source_span_json.as_deref())
         .bind(memory.confidence_source.as_str())
         .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
+        .bind(confidence_decayed_at.as_deref())
         .bind(mentioned_entity_id.as_deref())
         .bind(&recover_cid.cid)
         .bind(&recover_cid.genesis)
@@ -23730,8 +25200,9 @@ impl MemoryStore for PostgresStore {
         // `install_governance_pre_write_hook` in src/daemon_runtime.rs).
         let cur: Option<(String, String, serde_json::Value, String, String, String)> =
             sqlx::query_as(
+                // #4034 — FOR UPDATE: hold the row the merge reads until commit.
                 "SELECT title, content, metadata, namespace, tier, memory_kind \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
             )
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -24031,7 +25502,7 @@ impl MemoryStore for PostgresStore {
         // → COALESCE leaves stored value untouched. #1626: when the
         // patch tier is 'long' the SET clause above ignores $11 and
         // clears the expiry unconditionally.
-        .bind(parse_rfc3339_opt(patch.expires_at.as_deref()))
+        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
         // v1.0.0 #1834 — valid_until COALESCE slot ($12); TEXT RFC3339,
         // canonicalized to the fixed UTC rendering (pre-ship 3x7).
         .bind(crate::validate::canonical_valid_time_opt(
@@ -24584,6 +26055,30 @@ impl MemoryStore for PostgresStore {
         Ok(attest)
     }
 
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        use crate::portability::link_restore::{LinkRestoreOutcome, LinkTable, RestoredLink};
+        // #10388 / #10393 — the ONE attestation rule, then the ONE PG link
+        // write (record stop, endpoint locks, K9 and lineage gates, FK
+        // pre-flight) with the restored bytes at the proven level. #10414:
+        // the ONE tally (`LinkAdmission::record`) counts what the write did,
+        // the same call the SQLite write reports through.
+        let row = RestoredLink::of_link(link);
+        let Some(admitted) = tally.admit(&row, LinkTable::Live, warnings) else {
+            return Ok(LinkRestoreOutcome::ForgedSkipped);
+        };
+        let (_, write) = self
+            .link_write_pg(ctx, link, PgLinkWrite::Restore(admitted.level, gates))
+            .await?;
+        Ok(tally.record(admitted, write, &row, LinkTable::Live, warnings))
+    }
+
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
         // F6 Gap 2 (v0.7.0) — surface the full link table to the
         // migrate runner. The namespace filter matches the **source**
@@ -24602,7 +26097,7 @@ impl MemoryStore for PostgresStore {
         let rows = sqlx::query(
             "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
                     ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
-                    ml.attest_level
+                    ml.attest_level, ml.source_cid, ml.target_cid
              FROM memory_links ml
              WHERE ($1::text IS NULL
                     OR EXISTS (SELECT 1 FROM memories m
@@ -24758,7 +26253,7 @@ impl MemoryStore for PostgresStore {
                     signature: None,
                     observed_by,
                     valid_from: valid_from.map(|t| t.to_rfc3339()),
-                    valid_until: valid_until.map(|t| t.to_rfc3339()),
+                    valid_until: valid_until.map(crate::storage::render_valid_until_stamp),
                     attest_level: Some(attest_level),
                     source_cid: None,
                     target_cid: None,
@@ -25071,13 +26566,23 @@ impl MemoryStore for PostgresStore {
         //      `metadata.agent_id` is preserved if the existing row had
         //      one.
         //   3. Else NOOP — return the existing id.
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
+        // #9949 — the receive path stamps nothing, but binds the same
+        // normalised instant, so an `updated_at` no RFC 3339 timestamp
+        // can name is refused here as on every local funnel.
+        let updated_at = PgWriteClock::from_caller(&memory.updated_at)?.instant();
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -25119,7 +26624,6 @@ impl MemoryStore for PostgresStore {
             ),
             None => None,
         };
-        let confidence_decayed_at = parse_rfc3339_opt(memory.confidence_decayed_at.as_deref());
         // #1383 — federation `apply_remote_memory` parity. When a peer
         // pushes a reflection row, the receiver must populate
         // `mentioned_entity_id` from the row's own metadata so that
@@ -25158,6 +26662,21 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin apply_remote_memory tx", e))?;
+        if tombstone_serial_4029::admit_or_tombstoned(&mut tx, &memory.id)
+            .await
+            .map_err(|e| to_store_err("apply_remote_memory tombstone gate", e))?
+        {
+            return Ok(memory.id.clone());
+        }
+        // #4216 / #4218 — the slot row's user data + version (locked), and the
+        // inbound version bounded against it.
+        let slot_pre =
+            merge_version_4216::read_slot_preimage(&mut tx, &memory.title, &memory.namespace)
+                .await?;
+        let bounded_version = crate::models::replicated_version::bounded_inbound_version(
+            memory.version,
+            slot_pre.as_ref().map(|p| p.version),
+        );
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite, `SELECT … FOR UPDATE` inside this tx so the probe, the
         // pre-merge snapshot and the newer-wins upsert are atomic under READ
@@ -25439,7 +26958,11 @@ impl MemoryStore for PostgresStore {
                 -- federation-merge (preserves the local genesis pre-image).
             RETURNING id",
             lifecycle_case =
-                crate::models::crdt_merge::lifecycle_local_taint_wins_case("EXCLUDED", "memories"),
+                crate::models::crdt_merge::lifecycle_local_taint_wins_case(
+                    "EXCLUDED",
+                    "memories",
+                    &crate::models::write_clock::timestamptz_updated_at_newer("EXCLUDED", "memories"),
+                ),
             newer_metadata = crate::models::crdt_merge::pg_title_slot_newer_metadata(),
             conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
             unstamped_owner_drop =
@@ -25474,7 +26997,7 @@ impl MemoryStore for PostgresStore {
         .bind(confidence_decayed_at)
         .bind(memory.entity_id.as_ref())
         .bind(memory.persona_version)
-        .bind(memory.version)
+        .bind(bounded_version)
         .bind(mentioned_entity_id.as_deref())
         .bind(memory.lifecycle_state.as_str())
         .bind(&remote_cid.cid)
@@ -25528,6 +27051,8 @@ impl MemoryStore for PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`.
         reconcile_envelope_owner(&mut *tx, &applied_id, &memory.content, &remote_seal).await?;
+        merge_version_4216::bump_if_user_data_changed(&mut tx, slot_pre.as_ref(), &applied_id)
+            .await?;
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the
         // federation newer-wins upsert above rewrote an existing `(title,
         // namespace)` row's durable `content` in place ONLY when the inbound
@@ -25783,6 +27308,7 @@ impl MemoryStore for PostgresStore {
         // per row.
         // #1579 B2 — rank + match read the stored generated `tsv`
         // column (schema v57); see search() above for the rationale.
+        let now_sql = crate::eval_clock::pg_now_sql();
         let fts_rows = sqlx::query(&format!(
             "SELECT {cols},
                     ts_rank(tsv, to_tsquery('english', $1))
@@ -25806,7 +27332,7 @@ impl MemoryStore for PostgresStore {
                AND ($5::text IS NULL OR metadata ->> 'agent_id' = $5)
                AND ($6::timestamptz IS NULL OR created_at >= $6)
                AND ($7::timestamptz IS NULL OR created_at <= $7)
-               AND (expires_at IS NULL OR expires_at > NOW())
+               AND (expires_at IS NULL OR expires_at > {now_sql})
                AND (
                    $9::text IS NULL
                    OR COALESCE(metadata->>'scope', 'private') <> 'private'
@@ -25898,7 +27424,7 @@ impl MemoryStore for PostgresStore {
                    AND ($5::text IS NULL OR metadata ->> 'agent_id' = $5)
                    AND ($6::timestamptz IS NULL OR created_at >= $6)
                    AND ($7::timestamptz IS NULL OR created_at <= $7)
-                   AND (expires_at IS NULL OR expires_at > NOW())
+                   AND (expires_at IS NULL OR expires_at > {now_sql})
                    AND (1.0 - (embedding <=> $1)) > 0.2
                    AND (
                        $9::text IS NULL
@@ -26144,10 +27670,15 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("pending_decide begin tx", e))?;
-        let rows_affected = sqlx::query(
+        let rows_affected = sqlx::query(concat!(
+            // #4345 — a REFUSAL never lands over an applied effect: a pending
+            // row carrying the execution marker only moves forward.
             "UPDATE pending_actions SET status = $1, decided_by = $2, decided_at = NOW()
-             WHERE id = $3 AND status = 'pending'",
-        )
+             WHERE id = $3 AND status = 'pending'
+               AND ($1 = 'approved' OR ",
+            crate::storage::marker_absent_pg!("payload"),
+            ")"
+        ))
         .bind(new_status)
         .bind(decided_by)
         .bind(id)
@@ -26214,6 +27745,10 @@ impl MemoryStore for PostgresStore {
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
         let pending_id = uuid::Uuid::new_v4().to_string();
+        // #4416 — the server-only execution marker is never caller-writable.
+        let mut payload = payload.clone();
+        crate::storage::strip_reserved_payload_keys(&mut payload);
+        let payload = &payload;
         sqlx::query(
             "INSERT INTO pending_actions \
              (id, action_type, memory_id, namespace, payload, requested_by, requested_at, status) \
@@ -26375,7 +27910,7 @@ impl MemoryStore for PostgresStore {
         // mirrors what the original ordered sequence saw.
         sqlx::query(
             "UPDATE memories SET
-                access_count = LEAST(access_count + 1, 1000000),
+                access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
                 last_accessed_at = NOW(),
                 expires_at = CASE
                     WHEN tier = 'long' THEN expires_at
@@ -27547,389 +29082,15 @@ impl MemoryStore for PostgresStore {
 
     async fn forget(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         namespace: Option<&str>,
         pattern: Option<&str>,
         tier: Option<&Tier>,
         archive: bool,
     ) -> StoreResult<usize> {
-        self.gate_record_stop().await?;
-        if namespace.is_none() && pattern.is_none() && tier.is_none() {
-            return Err(StoreError::InvalidInput {
-                detail: crate::errors::msg::FORGET_FILTER_REQUIRED.to_string(),
-            });
-        }
-        // #3171 — REFUSE a pattern the sanitiser would silently WIDEN, exactly
-        // as the sqlite twin's `forget_fts_query` does. Defence in depth behind
-        // the HTTP boundary check: this trait method is also reachable from the
-        // CLI and curator on a `--store-url postgres://` daemon, and a bulk
-        // DELETE that is wider than the caller's pattern is unrecoverable data
-        // loss. Backend-agnostic tokeniser, so the refusal set cannot diverge.
-        if let Some(pat) = pattern
-            && let Err(reason) = crate::storage::strict_forget_tokens(pat)
-        {
-            return Err(StoreError::InvalidInput { detail: reason });
-        }
-        // #2312 — token-AND pattern semantics, matching the sqlite twin.
-        // sqlite routes the DESTRUCTIVE forget pattern through
-        // `forget_fts_query` -> `sanitize_fts_query(pat, false)` (#1601):
-        // every whitespace-separated token must match as a WHOLE token
-        // (FTS5 implicit AND) — the conservative posture the memory_forget
-        // wire contract promises ("every whitespace-separated token must
-        // match"). The previous postgres arm was `title ILIKE '%pat%' OR
-        // content ILIKE '%pat%'` — a contiguous SUBSTRING match that
-        // over-deleted (pattern "cat" reaped rows containing "education")
-        // and under-deleted (non-adjacent multi-token patterns), so the
-        // same destructive wire call deleted DIFFERENT row sets per
-        // backend. The predicate is now `tsv @@ plainto_tsquery('english',
-        // $pattern)` over the v57 stored tsvector (title + content):
-        // plainto_tsquery AND-joins every lexeme and treats its input as
-        // plain text (no operator surface — injection-safe, so the #2032
-        // LM1 escaping is no longer needed; a bare "%" or an
-        // all-punctuation pattern normalizes to the EMPTY tsquery, which
-        // matches NOTHING — the fail-safe twin of sqlite's `"_empty_"`
-        // sentinel). Documented residual: the `english` config stems and
-        // drops stopwords where FTS5 unicode61 does not, so token
-        // boundaries differ marginally across backends; both remain
-        // whole-token AND matches.
-        let tier_str = tier.map(|t| t.as_str().to_string());
-        let now = chrono::Utc::now().to_rfc3339();
-
-        // #1776 — archive + delete MUST be one transaction (mirror `run_gc` /
-        // the #1026 fix). Pre-fix the archive INSERT and the DELETE each ran on
-        // a SEPARATE pooled connection in autocommit, so a crash,
-        // statement_timeout, pool-checkout failure, OR an ordinary concurrent
-        // write landing between them could leave the archived-set and
-        // deleted-set diverging → a row DELETEd that the archive-SELECT never
-        // captured = irrecoverable loss. One tx alone does not (READ COMMITTED
-        // re-evaluates each statement's predicate); #4329 locks the victim set
-        // up front and binds the archive copy and the DELETE to those ids.
-        // v1.0.0 #3520 — routed through the shared bounded-retry funnel. This
-        // funnel touches the same relation set as `run_gc` / `size_gc`
-        // (archive-copy + link snapshot + cascade DELETE), so a concurrent
-        // bootstrap's relation-level ShareLock can make PostgreSQL pick it as
-        // the deadlock victim. `now` / `tier_str` are pinned OUTSIDE the loop so
-        // every attempt archives under the SAME stamp and the same filter; the
-        // block below has no effect outside the transaction.
-        let mut retry = tx_retry::TxRetry::new("forget archive+delete tx");
-        let deleted_count: usize = loop {
-            let attempt: StoreResult<usize> = async {
-                let mut tx = self
-                    .pool
-                    .begin()
-                    .await
-                    .map_err(|e| to_store_err("forget begin tx", e))?;
-                // #4329 — lock the whole victim set up front, ascending by
-                // `id COLLATE "C"` (CONCURRENCY-04), and run every later
-                // statement over exactly that locked set.
-                let locked = lock_order_4329::lock_forget_set(
-                    &mut tx,
-                    namespace,
-                    tier_str.as_deref(),
-                    pattern,
-                )
-                .await?;
-
-                if archive {
-                    // Insert matching rows into archived_memories before deletion.
-                    sqlx::query(&format!(
-                        "INSERT INTO archived_memories (
-                            id, tier, namespace, title, content, tags, priority, confidence,
-                            source, access_count, created_at, updated_at, last_accessed_at,
-                            expires_at, archived_at, archive_reason, metadata,
-                            embedding, embedding_dim, embedding_space, original_tier, original_expires_at,
-                            -- #1025 (CRITICAL, 2026-05-21) — full v0.7.0 column carry.
-                            reflection_depth, atomised_into, atom_of, memory_kind,
-                            entity_id, persona_version, citations, source_uri, source_span,
-                            confidence_source, confidence_signals, confidence_decayed_at,
-                            -- #2196 - carry lifecycle_state so a non-open archived state
-                            -- survives the archive->restore round-trip (restore no longer
-                            -- COALESCEs a NULL to 'open'); mirrors the sqlite archive.
-                            mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
-                        )
-                        SELECT id, tier, namespace, title, content, tags, priority, confidence,
-                               source, access_count, created_at, updated_at, last_accessed_at,
-                               expires_at, $4::timestamptz, 'forget', metadata,
-                               embedding, embedding_dim, embedding_space, tier, expires_at,
-                               reflection_depth, atomised_into, atom_of, memory_kind,
-                               entity_id, persona_version, citations, source_uri, source_span,
-                               confidence_source, confidence_signals, confidence_decayed_at,
-                               mentioned_entity_id, version, lifecycle_state, encrypted_envelope, kind_provenance, valid_from, valid_until, cid, cid_genesis
-                        FROM memories
-                        WHERE ($1::text IS NULL OR namespace = $1)
-                          AND ($2::text IS NULL OR tier = $2)
-                          AND ($3::text IS NULL
-                               OR tsv @@ plainto_tsquery('english', $3))
-                          AND id = ANY($5::text[])
-                        -- #2195 - LAST-WINS re-archive parity with sqlite INSERT OR REPLACE.
-                        {SQL_ARCHIVE_ON_CONFLICT_LAST_WINS}"
-                    ))
-                    .bind(namespace)
-                    .bind(tier_str.as_deref())
-                    .bind(pattern)
-                    .bind(parse_rfc3339_required(&now)?)
-                    .bind(&locked)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("forget archive copy", e))?;
-                }
-
-                // #1771 (5-agent vote 4d3ea1c5) — snapshot the to-be-deleted
-                // memories' `memory_links` into `archived_memory_links` BEFORE the
-                // cascade `DELETE FROM memories` reaps them (FK `ON DELETE
-                // CASCADE`). Bind the snapshot to the locked victim ids
-                // (#4329) so the snapshot and the delete pin to the same row set
-                // inside this one tx; idempotent via the PK `ON CONFLICT`. Postgres
-                // twin of the SQLite `archive_links_for_memory` snapshot.
-                //
-                // #2313 — runs ONLY when `archive`, matching the sqlite contract
-                // ("Runs only when `archive` so a hard (non-recoverable) forget
-                // keeps its documented edge-loss", src/storage/mod.rs). Pre-fix
-                // this INSERT ran unconditionally, so an erasure-intent hard
-                // forget (archive = false) permanently retained the victims' edge
-                // topology (relation, observed_by, signature, valid intervals) as
-                // orphan rows no code path ever reaps — with no archived_memories
-                // row, restore could never consume them and archive_purge never
-                // touches archived_memory_links.
-                if archive {
-                    sqlx::query(
-                        "INSERT INTO archived_memory_links (
-                             source_id, target_id, relation, created_at, valid_from,
-                             valid_until, observed_by, signature, attest_level, archived_at,
-                             source_cid, target_cid
-                         )
-                         SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
-                                ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
-                                ml.attest_level, now(), ml.source_cid, ml.target_cid
-                         FROM memory_links ml
-                         WHERE ml.source_id = ANY($1::text[])
-                            OR ml.target_id = ANY($1::text[])
-                         ON CONFLICT (source_id, target_id, relation) DO NOTHING",
-                    )
-                    .bind(&locked)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("forget snapshot links", e))?;
-                }
-
-                // v0.9.0 G8 (#1825) T7 — erasure invariant (postgres parity/defence):
-                // NULL the `cid_genesis` pre-image for every row this forget will
-                // reap, BEFORE the delete, mirroring the sqlite `forget_scrub_cid_genesis`.
-                // The DELETE below hard-deletes the row so this scrub is belt-and-braces
-                // (a rollback discards both); it keeps the erase-the-pre-image contract
-                // explicit and correct should this path ever become a soft-delete. The
-                // predicate matches the DELETE's victim set EXACTLY.
-                sqlx::query(
-                    "UPDATE memories SET cid_genesis = NULL
-                     WHERE cid_genesis IS NOT NULL
-                       AND ($1::text IS NULL OR namespace = $1)
-                       AND ($2::text IS NULL OR tier = $2)
-                       AND ($3::text IS NULL
-                            OR tsv @@ plainto_tsquery('english', $3))
-                       AND id = ANY($4::text[])",
-                )
-                .bind(namespace)
-                .bind(tier_str.as_deref())
-                .bind(pattern)
-                .bind(&locked)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("forget scrub cid_genesis", e))?;
-
-                // #1956 [R56] — CRYPTO-ERASE the per-record envelope key for every
-                // crypto-erasable row (0x03 per-record or 0x05 scope, the SSOT
-                // `crate::encryption::CRYPTO_ERASABLE_ENVELOPE_VERSIONS`) this forget will reap, BEFORE the delete
-                // (postgres parity with the sqlite `crypto_erase_record_envelope`).
-                // Overwriting the envelope with the destroy marker destroys the
-                // embedded wrapped DEK so the ciphertext is cryptographically
-                // unrecoverable even by a holder of the master KEK; the marker
-                // propagates to replicas / WAL as an UPDATE ahead of the tombstoning
-                // delete. `get_byte(...,0) = ANY($6)` selects the crypto-erasable
-                // versions (0x03 per-record and 0x05 scope, the #8278 R16 SSOT) —
-                // legacy 0x02 per-agent rows have no per-record key to destroy (the
-                // honest limit) and are left for row-delete + tombstone only. The
-                // predicate matches the DELETE's victim set EXACTLY. RETURNING id so
-                // the erasure-kind of each victim is known for the attestation below.
-                let erased_ids: Vec<(String,)> = sqlx::query_as(
-                    "UPDATE memories SET encrypted_envelope = $4
-                     WHERE encrypted_envelope IS NOT NULL
-                       AND get_byte(encrypted_envelope, 0) = ANY($6::int[])
-                       AND ($1::text IS NULL OR namespace = $1)
-                       AND ($2::text IS NULL OR tier = $2)
-                       AND ($3::text IS NULL
-                            OR tsv @@ plainto_tsquery('english', $3))
-                       AND id = ANY($5::text[])
-                     RETURNING id",
-                )
-                .bind(namespace)
-                .bind(tier_str.as_deref())
-                .bind(pattern)
-                .bind(crate::encryption::crypto_erase_marker())
-                .bind(&locked)
-                .bind(crate::encryption::crypto_erasable_envelope_version_codes())
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("forget crypto-erase envelope", e))?;
-                let erased_set: std::collections::HashSet<String> =
-                    erased_ids.into_iter().map(|(id,)| id).collect();
-
-                // #1783 — RETURNING id so the deleted set is known for AGE
-                // unprojection in THIS tx (the projection commits atomically with
-                // the cascade delete; ghost edges never appear).
-                // W2.3 — RETURNING namespace + agent_id too so the FORGET tombstones
-                // can be recorded in THIS tx (the rows are gone after the DELETE).
-                let deleted: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                    "DELETE FROM memories
-                     WHERE ($1::text IS NULL OR namespace = $1)
-                       AND ($2::text IS NULL OR tier = $2)
-                       AND ($3::text IS NULL
-                            OR tsv @@ plainto_tsquery('english', $3))
-                       AND id = ANY($4::text[])
-                     RETURNING id, namespace, metadata->>'agent_id'",
-                )
-                .bind(namespace)
-                .bind(tier_str.as_deref())
-                .bind(pattern)
-                .bind(&locked)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("forget delete", e))?;
-
-                if matches!(self.kg_backend, KgBackend::Age) {
-                    for (id, _, _) in &deleted {
-                        unproject_memory_from_age(&mut tx, id).await?;
-                    }
-                }
-
-                // v0.8.1 W2 (#1821 / gap G30) — postgres parity for the sqlite
-                // `purge_and_tombstone_forget`: purge the non-cascaded derived-store
-                // leaks (`federation_push_dlq` cleartext, `transcript_line_dedup`
-                // hash-oracle) AND record a FORGET tombstone per deleted id, all in
-                // THIS tx. 5-agent vote 4d3ea1c5.
-                // #7241 - audit anchors are emitted only after the COMMIT.
-                let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
-                if !deleted.is_empty() {
-                    let ids: Vec<String> = deleted.iter().map(|(id, _, _)| id.clone()).collect();
-                    // #3286 — route through the shared SSOT so this forget reap and the
-                    // delete / evict primitives cannot drift on which remanence tables
-                    // a crypto-erase purges.
-                    pg_purge_dlq_dedup_in_tx(&mut tx, &ids)
-                        .await
-                        .map_err(|e| to_store_err("forget purge dlq/dedup remanence", e))?;
-                    // W2.3 SIGNED tombstones — bulk insert via UNNEST. Identity + time
-                    // + owner only (NO content). Each signs the canonical
-                    // {memory_id, namespace, forgotten_at} bytes with the daemon audit
-                    // key (unsigned when absent) — parity with the sqlite path.
-                    let now = chrono::Utc::now().to_rfc3339();
-                    let namespaces: Vec<String> = deleted.iter().map(|(_, ns, _)| ns.clone()).collect();
-                    let agents: Vec<Option<String>> = deleted.iter().map(|(_, _, a)| a.clone()).collect();
-                    let forgotten: Vec<String> = vec![now.clone(); deleted.len()];
-                    let signatures: Vec<Option<Vec<u8>>> = deleted
-                        .iter()
-                        .map(|(id, ns, _)| {
-                            let signable = crate::storage::forget_tombstone_signable_bytes(id, ns, &now);
-                            crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s)
-                        })
-                        .collect();
-                    sqlx::query(
-                        "INSERT INTO forget_tombstones \
-                             (memory_id, namespace, forgotten_at, agent_id, signature) \
-                         SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bytea[]) \
-                         ON CONFLICT (memory_id) DO NOTHING",
-                    )
-                    .bind(&ids)
-                    .bind(&namespaces)
-                    .bind(&forgotten)
-                    .bind(&agents)
-                    .bind(&signatures)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("forget record tombstones", e))?;
-
-                    // #1956 [R56] — signed `substrate.crypto_erase` erasure attestation
-                    // per victim IN THIS tx (postgres parity with the sqlite
-                    // `emit_crypto_erase_attestation`). Commits {id, erasure-kind,
-                    // actor, timestamp}: `key-destroyed` when the row's per-record
-                    // envelope key was destroyed above, else `row-deleted-tombstoned`
-                    // (the honest plaintext / legacy-0x02 limit). Chained + verified by
-                    // `verify_audit_trail` like every other signed event.
-                    let erase_ts = chrono::Utc::now();
-                    let erase_ts_str = erase_ts.to_rfc3339();
-                    for (id, _ns, agent) in &deleted {
-                        let kind = if erased_set.contains(id) {
-                            crate::storage::ErasureKind::KeyDestroyed
-                        } else {
-                            crate::storage::ErasureKind::RowDeletedTombstoned
-                        };
-                        let actor = agent
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(crate::storage::CRYPTO_ERASE_ACTOR_FORGET);
-                        let signable =
-                            crate::storage::crypto_erase_signable_bytes(id, kind, actor, &erase_ts_str);
-                        let ph = crate::signed_events::payload_hash(&signable);
-                        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-                            ph,
-                            actor.to_string(),
-                            crate::signed_events::event_types::SUBSTRATE_CRYPTO_ERASE.to_string(),
-                            erase_ts_str.clone(),
-                            None,
-                        );
-                        let appended = pg_append_signed_event_with_chain_in_tx(
-                            &mut tx,
-                            PgSignedEventInsert {
-                                id: &event.id,
-                                agent_id: &event.agent_id,
-                                event_type: &event.event_type,
-                                payload_hash: &event.payload_hash,
-                                signature: event.signature.as_deref(),
-                                attest_level: &event.attest_level,
-                                timestamp: erase_ts,
-                                cause_hash: None,
-                            },
-                        )
-                        .await
-                        .map_err(|e| to_store_err("forget crypto_erase attestation", e))?;
-                        anchor = anchor.merge(appended);
-                    }
-
-                    // APPEND-ONLY-SANCTIONED (#1823 G6) — capture-then-compact:
-                    // append ONE identity-only FORGET leaf per deleted id IN THIS
-                    // tx (the cascade DELETE already ran with RETURNING, so a
-                    // rollback discards leaf + delete together). Reuses the same
-                    // victim set as the W2.3 tombstones above; the leaf NEVER
-                    // carries content — destruction stays the right-to-be-forgotten
-                    // path.
-                    if crate::config::append_only_enabled() {
-                        for ((id, ns), agent) in ids.iter().zip(&namespaces).zip(&agents) {
-                            pg_emit_revision_leaf_if_enabled(
-                                &mut tx,
-                                id,
-                                crate::revisions::RecordKind::Forget,
-                                None,
-                                ns,
-                                agent.as_deref(),
-                                &now,
-                            )
-                            .await
-                            .map_err(|e| to_store_err("append forget revision leaf", e))?;
-                        }
-                    }
-                }
-
-                pg_commit_and_emit(tx, anchor)
-                    .await
-                    .map_err(|e| to_store_err("forget commit tx", e))?;
-                Ok(deleted.len())
-            }
-            .await;
-            match attempt {
-                Ok(v) => break v,
-                Err(e) => retry.consider(e).await?,
-            }
-        };
-
-        Ok(deleted_count)
+        self.forget_returning_ids(ctx, namespace, pattern, tier, archive)
+            .await
+            .map(|ids| ids.len())
     }
 
     async fn forget_distinct_namespaces(
@@ -28226,7 +29387,10 @@ impl MemoryStore for PostgresStore {
                     ));
                 }
             }
-            source_cids.push(row.try_get::<Option<String>, _>("cid").unwrap_or(None));
+            source_cids.push(
+                row.try_get::<Option<String>, _>("cid")
+                    .map_err(|e| to_store_err("read source cid", e))?,
+            );
             let priority: i32 = row.try_get("priority").unwrap_or(5);
             max_priority = max_priority.max(priority);
             // v1.0.0 #2935 — running min over the source confidences.
@@ -28508,6 +29672,14 @@ impl MemoryStore for PostgresStore {
                         THEN EXCLUDED.tier
                     ELSE memories.tier
                 END,
+                -- #7557 — a long-tier result never expires (GC deletes on
+                -- `expires_at < now`); otherwise the later expiry wins. Mirrors
+                -- the sqlite arm in `storage::consolidate_dest`.
+                expires_at = CASE
+                    WHEN EXCLUDED.tier = 'long' OR memories.tier = 'long' THEN NULL
+                    ELSE GREATEST(EXCLUDED.expires_at, memories.expires_at)
+                END,
+                version = memories.version + 1,
                 content = EXCLUDED.content,
                 -- #2292 — content + envelope move together (store() parity).
                 encrypted_envelope = EXCLUDED.encrypted_envelope,
@@ -28640,6 +29812,10 @@ impl MemoryStore for PostgresStore {
         } else {
             None
         };
+        // #9018 — audit anchors of the legacy arm's namespace-standard sever,
+        // emitted only after the COMMIT alongside link_audit_anchor (#7468).
+        let mut sever_anchor = crate::governance::audit::PendingAuditAnchor::none();
+        let mut link_audit_anchor = crate::governance::audit::PendingAuditAnchor::none();
         for (id, source_cid) in ids.iter().zip(source_cids.iter()) {
             if id == &new_id {
                 continue;
@@ -28679,7 +29855,12 @@ impl MemoryStore for PostgresStore {
                 // cid mirror, and flip `lifecycle_state` to `tombstoned`.
                 // The source's own inbound provenance edges survive (no
                 // delete, no CASCADE), so multi-hop lineage stays walkable.
-                sqlx::query(
+                // #7565 — truncate ONCE to the column's microsecond precision
+                // and use that instant for both the bind and the audit
+                // pre-image, so the hash re-derives from the stored edge
+                // (#3291 class; same fixpoint as `link_internal`).
+                let edge_now = truncate_to_microseconds(now);
+                let edge_inserted = sqlx::query(
                     "INSERT INTO memory_links
                          (source_id, target_id, relation, created_at, valid_from,
                           attest_level, source_cid, target_cid)
@@ -28689,13 +29870,46 @@ impl MemoryStore for PostgresStore {
                 .bind(&new_id)
                 .bind(id)
                 .bind(crate::models::MemoryLinkRelation::DerivedFrom.as_str())
-                .bind(now)
+                .bind(edge_now)
                 .bind(crate::models::AttestLevel::Unsigned.as_str())
                 .bind(new_row_cid.as_deref())
                 .bind(source_cid.as_deref())
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| to_store_err("consolidate insert derived_from edge", e))?;
+                .map_err(|e| to_store_err("consolidate insert derived_from edge", e))?
+                .rows_affected();
+                // #7092 — the sqlite twin appends one `memory_link.created`
+                // audit row per NEW edge inside the consolidate transaction;
+                // postgres wrote the edge with no audit row at all. Append
+                // in this same tx (fail closed: the error drops `tx`, so no
+                // summary, no edge and no audit row commit) and fold the
+                // off-table anchor into the one emitted after the COMMIT.
+                if edge_inserted > 0 {
+                    let payload_hash =
+                        crate::identity::attest::consolidate_edge_audit_payload_hash(
+                            &new_id, id, edge_now,
+                        )
+                        .map_err(|e| StoreError::IntegrityFailed {
+                            detail: format!("consolidate link audit canonical_cbor: {e}"),
+                        })?;
+                    let event_id = uuid::Uuid::new_v4().to_string();
+                    let appended = pg_append_signed_event_with_chain_in_tx(
+                        &mut tx,
+                        PgSignedEventInsert {
+                            id: &event_id,
+                            agent_id: "unknown",
+                            event_type: crate::signed_events::event_types::MEMORY_LINK_CREATED,
+                            payload_hash: &payload_hash,
+                            signature: None,
+                            attest_level: crate::models::AttestLevel::Unsigned.as_str(),
+                            timestamp: chrono::Utc::now(),
+                            cause_hash: None,
+                        },
+                    )
+                    .await
+                    .map_err(|e| to_store_err("consolidate append memory_link.created", e))?;
+                    link_audit_anchor = std::mem::take(&mut link_audit_anchor).merge(appended);
+                }
                 // #3691 — GUARDED tombstone (sqlite twin in `storage::consolidate`):
                 // a source quarantined / contaminated since the snapshot read keeps
                 // its security state; zero rows affected aborts the whole cluster
@@ -28746,13 +29960,12 @@ impl MemoryStore for PostgresStore {
                         // #2377 (FIX #9) — the consolidate lineage edge is
                         // born at `now` with no `valid_until` (unbounded); pass
                         // the same validity the relational INSERT bound above.
-                        let consolidate_vf = now.to_rfc3339();
                         match project_link_into_age(
                             &mut tx,
                             &new_id,
                             id,
                             crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
-                            Some(consolidate_vf.as_str()),
+                            Some(now),
                             None,
                         )
                         .await
@@ -28805,22 +30018,14 @@ impl MemoryStore for PostgresStore {
                     }
                 }
             } else {
-                // LEGACY hard-DELETE path (sub-flag OFF) — byte-identical
-                // pre-#1859 behavior.
-                sqlx::query(SQL_DELETE_MEMORY_BY_ID)
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("consolidate delete source", e))?;
-                // #1783 — remove the merged-away source's AGE projection in
-                // this tx so kg_query/find_paths don't keep a ghost edge to it.
-                if matches!(self.kg_backend, KgBackend::Age) {
-                    unproject_memory_from_age(&mut tx, id).await?;
-                }
+                // LEGACY disposition (sub-flag OFF). #9018 — archive-first,
+                // never a bare hard delete (sqlite twin: `archive_memory`).
+                let severed = self.archive_consolidate_source_in_tx(&mut tx, id).await?;
+                sever_anchor = sever_anchor.merge(severed);
             }
         }
 
-        tx.commit()
+        crate::store::postgres::pg_commit_and_emit(tx, link_audit_anchor.merge(sever_anchor))
             .await
             .map_err(|e| to_store_err("consolidate commit", e))?;
         Ok(new_id)
@@ -28904,6 +30109,7 @@ impl MemoryStore for PostgresStore {
 
     async fn list_recall_observations(
         &self,
+        scope: crate::observations::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
@@ -28920,6 +30126,10 @@ impl MemoryStore for PostgresStore {
                     agent_id, namespace, folded \
                FROM recall_observations WHERE TRUE",
         );
+        // #9366 — a row is returned only to its own agent (or to `All`).
+        if let Some(agent) = scope.agent_filter() {
+            qb.push(" AND agent_id = ").push_bind(agent.to_string());
+        }
         if let Some(rid) = recall_id {
             qb.push(" AND recall_id = ").push_bind(rid.to_string());
         }
@@ -29116,7 +30326,7 @@ impl MemoryStore for PostgresStore {
                      GROUP BY memory_id
                 )
                 UPDATE memories m SET
-                    access_count = LEAST(m.access_count + a.n, 1000000),
+                    access_count = LEAST(LEAST(m.access_count, 1000000) + a.n, 1000000),
                     last_accessed_at = GREATEST(
                         COALESCE(m.last_accessed_at, a.t_max), a.t_max),
                     expires_at = CASE
@@ -29748,15 +30958,18 @@ impl MemoryStore for PostgresStore {
         if default_secs <= 0 {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query(
+        let rows = sqlx::query(concat!(
             "UPDATE pending_actions
                 SET status = 'expired', expired_at = NOW()
               WHERE status = 'pending'
+                AND ",
+            crate::storage::marker_absent_pg!("payload"),
+            "
                 AND requested_at
                     + make_interval(secs => COALESCE(default_timeout_seconds, $1)::double precision)
                     < NOW()
-            RETURNING id, namespace",
-        )
+            RETURNING id, namespace"
+        ))
         .bind(default_secs)
         .fetch_all(&self.pool)
         .await
@@ -29807,34 +31020,20 @@ impl MemoryStore for PostgresStore {
                 crate::models::AttestLevel::Unsigned.as_str(),
             ),
         };
-        sqlx::query(
-            "INSERT INTO signals \
-                (id, namespace, from_agent, to_agent, subject, body, signal_type, \
-                 in_reply_to, correlation_id, reference_ids, created_at, expires_at, \
-                 delivered_at, read_at, acknowledged_at, signature, sender_pubkey) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-        )
-        .bind(&to_store.id)
-        .bind(&to_store.namespace)
-        .bind(&to_store.from_agent)
-        .bind(&to_store.to_agent)
-        .bind(&to_store.subject)
-        .bind(to_store.body.to_string())
-        .bind(to_store.signal_type.as_str())
-        .bind(&to_store.in_reply_to)
-        .bind(&to_store.correlation_id)
-        .bind(to_store.reference_ids.to_string())
-        .bind(to_store.created_at)
-        .bind(to_store.expires_at)
-        .bind(to_store.delivered_at)
-        .bind(to_store.read_at)
-        .bind(to_store.acknowledged_at)
-        .bind(&to_store.signature)
-        .bind(&to_store.sender_pubkey)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| to_store_err("signal_send", e))?;
+        self.insert_signal_row_pg(&to_store)
+            .await?
+            .map_err(|e| to_store_err("signal_send", e))?;
         Ok(attest)
+    }
+
+    /// #4370 — a primary-key race loser is `AlreadyPresent`; see
+    /// `postgres/signal_apply_4370.rs`.
+    async fn apply_remote_signal(
+        &self,
+        ctx: &CallerContext,
+        signal: &crate::models::Signal,
+    ) -> StoreResult<crate::store::RemoteSignalApply> {
+        self.apply_remote_signal_pg(ctx, signal).await
     }
 
     async fn signal_get(
@@ -30408,11 +31607,12 @@ impl MemoryStore for PostgresStore {
         // Pinned by `tests/store_parity_gaps.rs::run_gc_is_transactional_1026`
         // (crash-injection: drop tx mid-flow, assert no orphans).
         let now = chrono::Utc::now();
+        let cutoff = crate::eval_clock::at(now);
         // v1.0.0 #3520 — routed through the shared bounded-retry funnel:
         // this is the `size_gc` twin (archive-copy + link snapshot +
         // cascade DELETE + AGE unprojection in one tx), so it races a
         // concurrent bootstrap's relation-level ShareLock the same way and
-        // can be picked as the deadlock victim. `now` is pinned OUTSIDE the
+        // can be picked as the deadlock victim. `cutoff` is pinned OUTSIDE the
         // loop on purpose: every attempt evaluates the SAME `expires_at <
         // $1` horizon, so a retry cannot widen the eviction set. Nothing in
         // the block below has an effect outside the transaction.
@@ -30428,7 +31628,7 @@ impl MemoryStore for PostgresStore {
                 // `id COLLATE "C"` (CONCURRENCY-04); every later statement runs
                 // over exactly that locked set, on both the archive and the
                 // hard-delete path.
-                let victims = lock_order_4329::lock_expired_set(&mut tx, now).await?;
+                let victims = lock_order_4329::lock_expired_set(&mut tx, cutoff).await?;
                 let locked: Vec<String> = victims.iter().map(|(id, _, _)| id.clone()).collect();
 
                 if archive {
@@ -30448,7 +31648,7 @@ impl MemoryStore for PostgresStore {
                         )
                         SELECT id, tier, namespace, title, content, tags, priority, confidence,
                                source, access_count, created_at, updated_at, last_accessed_at,
-                               expires_at, $1::timestamptz, 'ttl_expired', metadata,
+                               expires_at, $3::timestamptz, 'ttl_expired', metadata,
                                embedding, embedding_dim, embedding_space, tier, expires_at,
                                reflection_depth, atomised_into, atom_of, memory_kind,
                                entity_id, persona_version, citations, source_uri, source_span,
@@ -30460,8 +31660,9 @@ impl MemoryStore for PostgresStore {
                         -- #2195 - LAST-WINS re-archive parity with sqlite INSERT OR REPLACE.
                         {SQL_ARCHIVE_ON_CONFLICT_LAST_WINS}"
                     ))
-                    .bind(now)
+                    .bind(cutoff)
                     .bind(&locked)
+                    .bind(now)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| to_store_err("gc archive copy", e))?;
@@ -30558,7 +31759,7 @@ impl MemoryStore for PostgresStore {
                        AND id = ANY($2) \
                      RETURNING id, namespace",
                 )
-                .bind(now)
+                .bind(cutoff)
                 .bind(&locked)
                 .fetch_all(&mut *tx)
                 .await
@@ -30854,82 +32055,26 @@ impl MemoryStore for PostgresStore {
 
     async fn archive_restore(&self, ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         // The body lives in `postgres/federation_by_id_4447.rs` (#4447).
-        self.archive_restore_inner(ctx, id, None).await
+        self.archive_restore_inner(ctx, id, None, false).await
     }
 
     async fn archive_purge(
         &self,
         ctx: &CallerContext,
-        older_than_days: Option<i64>,
+        older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
-        self.gate_record_stop().await?;
-        let cutoff = older_than_days
-            .map(|days| {
-                crate::validate::checked_days_ago(chrono::Utc::now(), "older_than_days", days, 0)
-                    .map_err(|error| StoreError::InvalidInput {
-                        detail: error.to_string(),
-                    })
-            })
-            .transpose()?;
+        // #9945 — the body (and the #936 owner gate) lives in
+        // `postgres/archive_purge_9945.rs`.
+        self.archive_purge_bounded(
+            ctx,
+            crate::validate::ArchivePurgeBound::OlderThan(older_than),
+        )
+        .await
+    }
 
-        // #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
-        // Pre-#936 the postgres branch issued an unconstrained DELETE so
-        // any authenticated HTTP caller could destroy every owner's
-        // archive corpus. We now constrain the DELETE to rows whose
-        // `metadata.agent_id` matches the caller (with the
-        // `_inbox/<target>` carve-out: rows where
-        // `metadata.target_agent_id == caller` are also purgeable by
-        // the inbox owner — mirrors the `is_visible_to_caller`
-        // visibility predicate). The operator/admin surface skips
-        // the gate by setting `ctx.bypass_visibility = true` via
-        // [`CallerContext::for_admin`], which the SHIP cluster admin
-        // role gate at `handlers::admin_role::require_admin`
-        // exclusively controls.
-        let caller = ctx.effective_principal();
-        let bypass = ctx.bypass_visibility;
-
-        let res = match (cutoff, bypass) {
-            // Admin path — full owner-blind purge. The route's role
-            // gate ensures only admin callers can reach this branch.
-            (Some(cutoff), true) => {
-                sqlx::query("DELETE FROM archived_memories WHERE archived_at < $1")
-                    .bind(cutoff)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|e| to_store_err("archive_purge admin", e))?
-            }
-            (None, true) => sqlx::query("DELETE FROM archived_memories")
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("archive_purge admin all", e))?,
-            // Owner-scoped path — narrow to rows the caller owns
-            // (`metadata.agent_id == caller` OR the inbox-target
-            // carve-out `metadata.target_agent_id == caller`).
-            (Some(cutoff), false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                     WHERE archived_at < $1 \
-                       AND ( \
-                         (metadata->>'agent_id') = $2 OR \
-                         (metadata->>'target_agent_id') = $2 \
-                       )",
-            )
-            .bind(cutoff)
-            .bind(caller)
-            .execute(&self.pool)
+    async fn archive_purge_all(&self, ctx: &CallerContext) -> StoreResult<usize> {
+        self.archive_purge_bounded(ctx, crate::validate::ArchivePurgeBound::AllRows)
             .await
-            .map_err(|e| to_store_err("archive_purge owner", e))?,
-            (None, false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                 WHERE \
-                   (metadata->>'agent_id') = $1 OR \
-                   (metadata->>'target_agent_id') = $1",
-            )
-            .bind(caller)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("archive_purge owner all", e))?,
-        };
-        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
     }
 
     /// # Errors
@@ -30990,6 +32135,24 @@ impl MemoryStore for PostgresStore {
         self.list_links(None).await
     }
 
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        crate::store::postgres_atom_columns::read(&self.pool, ids).await
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        crate::store::postgres_atom_columns::apply(&self.pool, entries).await
+    }
+
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,
@@ -31032,6 +32195,73 @@ impl MemoryStore for PostgresStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
+        self.notify_stamped(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+        )
+        .await
+    }
+
+    async fn a2a_task_insert(
+        &self,
+        task: &crate::storage::a2a_tasks::A2aTaskRow,
+    ) -> StoreResult<()> {
+        // B7' parity: the sqlite twin gates; the submodule owning the INSERT
+        // gates too (B7), and so does this arm.
+        self.gate_record_stop().await?;
+        self.a2a_task_insert_pg(task).await
+    }
+
+    async fn a2a_task_get(
+        &self,
+        agent_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+        self.a2a_task_get_pg(agent_id, id).await
+    }
+
+    async fn a2a_task_list(
+        &self,
+        agent_id: &str,
+        filter: &crate::storage::a2a_tasks::A2aTaskFilter,
+    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        self.a2a_task_list_pg(agent_id, filter).await
+    }
+
+    async fn a2a_task_transition(
+        &self,
+        agent_id: &str,
+        id: &str,
+        from_states: &[&str],
+        to_state: &str,
+        update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop().await?;
+        self.a2a_task_transition_pg(agent_id, id, from_states, to_state, update)
+            .await
+    }
+
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+        self.a2a_task_export_pg().await
+    }
+
+    async fn notify_stamped(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> StoreResult<String> {
         // #4338 — refuse an invalid recipient before any quota charge, write
         // or wake; the shared validator never echoes the value.
         crate::validate::validate_notify_target(target_agent).map_err(|e| {
@@ -31057,6 +32287,13 @@ impl MemoryStore for PostgresStore {
         // rationale here; see the trait docs). Sqlite adapter parity.
         if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
             metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
         }
         // #8443: the payload is the sender's content, not the recipient's
         // (parity with the MCP notify funnel). A note to self is owner content.
@@ -31337,10 +32574,9 @@ impl MemoryStore for PostgresStore {
                 id: pending_id.to_string(),
             })?;
         if pa.status != "pending" {
-            return Ok(super::ApproveOutcome::Rejected(format!(
-                "already decided: status={}",
-                pa.status
-            )));
+            return Ok(super::ApproveOutcome::Rejected(
+                crate::errors::msg::pending_already_decided(&pa.status),
+            ));
         }
 
         // Resolve namespace policy → approver type.
@@ -31512,225 +32748,16 @@ impl MemoryStore for PostgresStore {
                 detail: format!("cannot execute non-approved action (status={})", pa.status),
             });
         }
-        // v1.0.0 #3175 (v0.7.0 S5-H4) [security, BLOCKING] — refuse
-        // approver-on-behalf LAUNDERING before the side-effecting write.
-        //
-        // The S5 audit closed this on sqlite: a caller queues a pending action
-        // with `requested_by = "alice"` but embeds a payload whose
-        // `metadata.agent_id = "bob"`, and on execute the new memory lands
-        // attributed to bob — the approver, not the requester, attributes the
-        // write. `db::execute_pending_action` has run
-        // `verify_payload_agent_id` before every arm since S5-H4; the postgres
-        // twin never did, so the whole gate was absent on the multi-tenant
-        // HTTP daemon — the ONE surface with a real adversary. Calling the
-        // storage-layer function directly (rather than re-implementing the
-        // payload probe) means the two backends cannot drift again.
-        //
-        // On refusal we FIRST append the
-        // `pending_action.refused_agent_id_mismatch` audit row so the attempt
-        // is captured by the signed chain even though the execute bails, then
-        // return 403. An audit-append failure does NOT convert the refusal
-        // into an allow — it is logged and the refusal still stands
-        // (fail closed).
-        if let Err(e) = crate::storage::verify_payload_agent_id(&pa) {
-            if let Err(audit_err) = self
-                .pg_emit_pending_action_event(&pa, "pending_action.refused_agent_id_mismatch", None)
-                .await
-            {
-                tracing::warn!(
-                    target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                    pending_id = %pending_id,
-                    "failed to append pending_action.refused_agent_id_mismatch audit row: {audit_err}"
-                );
-            }
-            return Err(StoreError::PermissionDenied {
-                action: crate::store::EXECUTE_PENDING_ACTION.to_string(),
-                target: pending_id.to_string(),
-                reason: e.to_string(),
-            });
-        }
-        let memory_id: Option<String> = match pa.action_type.as_str() {
-            "store" => {
-                // v1.0.0 #3755 — the #3202 VERTICAL-promote payload. When the
-                // DESTINATION namespace of a cross-namespace promote requires
-                // approval, the destination STORE gate queues `action_type =
-                // "store"` carrying `{mode: "vertical", id, to_namespace}` —
-                // a clone REQUEST, not a `Memory`. The sqlite executor
-                // dispatches that shape onto `promote_to_namespace`
-                // (`db::execute_pending_action`, the #3202 arm); pre-#3755 this
-                // arm ran `from_value::<Memory>` over it, which cannot parse,
-                // so an APPROVED vertical store surfaced as
-                // `IntegrityFailed("invalid store payload …")` — on the
-                // federated lane counted `skipped` behind an HTTP 200 (the
-                // receiver approved and landed nothing). ONE predicate, the
-                // sqlite arm's: source = `memory_id` or the payload `id`,
-                // destination = `to_namespace`. No destination re-gate here —
-                // this pending row IS the destination-store approval; the
-                // re-gate belongs to the `promote` arm below (#3259).
-                let is_vertical_promote = pa
-                    .payload
-                    .get(crate::models::field_names::MODE)
-                    .and_then(|v| v.as_str())
-                    == Some(crate::models::field_names::MODE_VERTICAL);
-                if is_vertical_promote {
-                    let mid = pa.memory_id.clone().or_else(|| {
-                        pa.payload
-                            .get(PENDING_PAYLOAD_ID_KEY)
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    });
-                    let to_ns = pa
-                        .payload
-                        .get(crate::models::field_names::TO_NAMESPACE)
-                        .and_then(|v| v.as_str());
-                    match (mid, to_ns) {
-                        (Some(mid), Some(to_ns)) => Some(
-                            self.pg_promote_to_namespace(
-                                ctx,
-                                &mid,
-                                to_ns,
-                                Some(pa.requested_by.as_str()),
-                            )
-                            .await?,
-                        ),
-                        _ => {
-                            return Err(StoreError::InvalidInput {
-                                detail: crate::storage::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE
-                                    .to_string(),
-                            });
-                        }
-                    }
-                } else {
-                    let mut mem: Memory = match serde_json::from_value(pa.payload.clone()) {
-                        Ok(m) => m,
-                        Err(e) => {
-                            return Err(StoreError::IntegrityFailed {
-                                detail: format!("invalid store payload: {e}"),
-                            });
-                        }
-                    };
-                    // Stamp fresh id + timestamps for idempotent replay.
-                    mem.id = uuid::Uuid::new_v4().to_string();
-                    let now = Utc::now().to_rfc3339();
-                    mem.created_at.clone_from(&now);
-                    mem.updated_at = now;
-                    mem.access_count = 0;
-                    Some(self.store(ctx, &mem).await?)
-                }
-            }
-            "delete" => {
-                if let Some(mid) = pa.memory_id.clone() {
-                    // #8548 — the approved delete runs as the REQUESTER, like
-                    // the #4357 reflect arm below: the approver decides, the
-                    // requester owns the row. Under the approver's context the
-                    // owner gate refused every approved delete of another
-                    // principal's memory ("approved but execution failed").
-                    // #8495 r4 Option C, 3-agent vote (6def5ab6): a bypass ctx
-                    // (federated decide, parity doc federation_signing_check.rs:86-112)
-                    // keeps its bypass; a tenant ctx runs as the requester.
-                    let requester_owned;
-                    let actor = if ctx.bypass_visibility {
-                        ctx
-                    } else {
-                        requester_owned = CallerContext::for_agent(&pa.requested_by);
-                        &requester_owned
-                    };
-                    self.delete(actor, &mid).await?;
-                    Some(mid)
-                } else {
-                    None
-                }
-            }
-            "promote" => {
-                if let Some(mid) = pa.memory_id.clone() {
-                    // v1.0.0 #3259 — honor a CROSS-NAMESPACE promote. When the
-                    // payload carries `to_namespace` this is a VERTICAL
-                    // promotion (clone into an ancestor namespace), not a tier
-                    // bump. Re-evaluate the destination STORE gate at execute
-                    // time (fail-closed, DECIDE-ONLY — the source Promote:Approve
-                    // queued this arm BEFORE the destination gate could run, and
-                    // an Approve here must not insert a second pending), then
-                    // clone — byte-for-byte the sqlite `db::execute_pending_action`
-                    // promote arm. Pre-fix this arm IGNORED `to_namespace` and
-                    // silently degraded every approved cross-namespace promote to
-                    // a tier-only bump: it reported SUCCESS while landing NO
-                    // clone (a silent wrong-result / data-divergence bug, worse
-                    // than a refusal). #3202 destination gate + parity.
-                    if let Some(to_ns) = pa
-                        .payload
-                        .get(crate::models::field_names::TO_NAMESPACE)
-                        .and_then(|v| v.as_str())
-                    {
-                        self.pg_refuse_unapproved_destination_store(&pa, to_ns)
-                            .await?;
-                        let clone_id = self
-                            .pg_promote_to_namespace(
-                                ctx,
-                                &mid,
-                                to_ns,
-                                Some(pa.requested_by.as_str()),
-                            )
-                            .await?;
-                        Some(clone_id)
-                    } else {
-                        // Tier bump to long (historical behavior). The trait
-                        // `update`'s tier→long arm also clears `expires_at` in
-                        // SQL (#1626), matching the sqlite twin's `Some("")`.
-                        let patch = crate::store::UpdatePatch {
-                            tier: Some(Tier::Long),
-                            ..Default::default()
-                        };
-                        // #8548 — as the requester, same as the delete arm.
-                        // #8495 r4 Option C: same ctx rule as the delete arm
-                        // (parity doc federation_signing_check.rs:86-112).
-                        let requester_owned;
-                        let actor = if ctx.bypass_visibility {
-                            ctx
-                        } else {
-                            requester_owned = CallerContext::for_agent(&pa.requested_by);
-                            &requester_owned
-                        };
-                        self.update(actor, &mid, patch).await?;
-                        Some(mid)
-                    }
-                } else {
-                    None
-                }
-            }
-            // #4357 — the L1-8 / #3638 reflect pendings the postgres reflect
-            // gates queue. Pre-fix this arm did not exist: a queued
-            // reflection could never be applied on this backend ("unsupported
-            // action_type"). Same payload decoder as the sqlite executor
-            // (`storage::reflect_input_from_pending`); the replay is the
-            // approved write, so no gate re-runs (the approval IS the gate),
-            // exactly as sqlite replays through `storage::reflect::reflect`.
-            "reflect" => {
-                let input = crate::storage::reflect_input_from_pending(&pa).map_err(|e| {
-                    StoreError::InvalidInput {
-                        detail: e.to_string(),
-                    }
-                })?;
-                // #4357 — replay as the REQUESTER's tenant through the trait
-                // `reflect`, never admin: source visibility, the #3696
-                // title-slot admission (a hidden private row of another
-                // principal is refused, not merged into), the why_trace gate,
-                // the attestation posture and the provenance stamp all
-                // re-apply at execute time exactly as on the direct path. The
-                // payload agent is already bound to `requested_by` by
-                // `verify_payload_agent_id` above.
-                let requester = CallerContext::for_agent(&pa.requested_by);
-                let outcome = MemoryStore::reflect(self, &requester, &input, None)
-                    .await
-                    .map_err(|e| StoreError::InvalidInput {
-                        detail: format!("reflect execute failed: {e}"),
-                    })?;
-                Some(outcome.id)
-            }
-            other => {
-                return Err(StoreError::InvalidInput {
-                    detail: format!("unsupported action_type: {other}"),
-                });
-            }
+        // #4416/F3 — a marked row's effect already landed (the marker is only
+        // written server-side, after an effect): never run it a second time.
+        let memory_id = if crate::storage::payload_has_effect_marker(&pa.payload) {
+            None
+        } else {
+            let id = self.pg_execute_pending_effect(ctx, &pa).await?;
+            // #4345 — stamp the execution marker (best-effort: the effect
+            // already committed; see `postgres/pending_approve_execute_4025.rs`).
+            self.pg_mark_effect_applied(pending_id).await;
+            id
         };
         // v1.0.0 #3180 (v0.7.0 S5-M1) — append the `pending_action.approved`
         // audit row AFTER the side-effecting write succeeded, so the chain
@@ -31739,7 +32766,11 @@ impl MemoryStore for PostgresStore {
         // an audit-side failure must not roll back a governance decision that
         // already landed (the chain is allowed to gap; the write is not).
         if let Err(e) = self
-            .pg_emit_pending_action_event(&pa, "pending_action.approved", pa.decided_by.as_deref())
+            .pg_emit_pending_action_event(
+                &pa,
+                crate::storage::PENDING_ACTION_APPROVED_EVENT,
+                pa.decided_by.as_deref(),
+            )
             .await
         {
             tracing::warn!(
@@ -31749,6 +32780,20 @@ impl MemoryStore for PostgresStore {
             );
         }
         Ok(memory_id)
+    }
+
+    async fn approve_execute_pending_action(
+        &self,
+        ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        // #4025 — see `postgres/pending_approve_execute_4025.rs`. Gated here
+        // too (the #3175 parity scanner reads this arm): record-stop refuses
+        // before any read or lock.
+        self.gate_record_stop().await?;
+        self.pg_approve_execute_pending_action(ctx, pending_id, approver_agent_id)
+            .await
     }
 
     async fn is_registered_agent(&self, agent_id: &str) -> StoreResult<bool> {
@@ -34052,7 +35097,17 @@ impl MemoryStore for PostgresStore {
             valid_from: None,
             valid_until: None,
         };
-        let written_id = self.store(ctx, &mem).await?;
+        // #8890 — the entity row and its alias rows commit in ONE
+        // transaction: a failed alias insert rolls the entity row back.
+        self.gate_record_stop().await?;
+        let (mem, binds) = pg_store_prepare(ctx, &mem)?;
+        let mem: &Memory = &mem;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin entity_register tx", e))?;
+        let written_id = self.pg_store_in_tx(&mut tx, ctx, mem, binds).await?;
         let created = prior.is_none();
 
         // #1654 — populate the `entity_aliases` join table. The SAL
@@ -34099,7 +35154,7 @@ impl MemoryStore for PostgresStore {
             )
             .bind(&written_id)
             .bind(stored)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("entity_register populate entity_aliases", e))?;
         }
@@ -34117,9 +35172,14 @@ impl MemoryStore for PostgresStore {
              ORDER BY created_at ASC, alias ASC",
         )
         .bind(&written_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| to_store_err("entity_register list aliases", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit entity_register tx", e))?;
+        // #3323 — meter the committed entity row as the store funnel does.
+        crate::cost::postgres::record_write_pg(&self.pool, mem, &written_id).await;
 
         Ok(EntityRegistration {
             entity_id: written_id,
@@ -34410,13 +35470,21 @@ impl PostgresStore {
         // is the load-bearing path for semantic recall on postgres —
         // without an embedding column the `recall_hybrid` cosine
         // search filters out every row (`WHERE embedding IS NOT NULL`).
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -34751,7 +35819,7 @@ impl PostgresStore {
             .bind(updated_at)
             .bind(last_accessed_at)
             .bind(expires_at)
-            .bind(&memory.metadata)
+            .bind(local_stamped_metadata(&memory.metadata, write_clock))
             .bind(memory.reflection_depth)
             .bind(memory.memory_kind.as_str())
             .bind(&citations_json)
@@ -34759,7 +35827,7 @@ impl PostgresStore {
             .bind(source_span_json.as_deref())
             .bind(memory.confidence_source.as_str())
             .bind(confidence_signals_json.as_deref())
-            .bind(memory.confidence_decayed_at.as_deref())
+            .bind(confidence_decayed_at.as_deref())
             .bind(memory.entity_id.as_deref())
             .bind(memory.persona_version)
             .bind(emb_pgvec)
@@ -34861,6 +35929,14 @@ impl PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| to_store_err("restore clear forget tombstone", e))?;
+            // #9178 E: a live row never also keeps its consolidate archive row
+            // (sqlite twin: `SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON`, same tx).
+            sqlx::query(SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON)
+                .bind(&id)
+                .bind(field_names::ARCHIVE_REASON_CONSOLIDATE)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("restore clear consolidate archive row", e))?;
         }
 
         // v0.7.0 #1156 — per-namespace quota dimension (v50 PK).
@@ -35946,7 +37022,7 @@ mod tests {
     #[test]
     fn render_schema_sql_handles_arbitrary_dim() {
         // The rendering helper itself doesn't gate on supported dims —
-        // the gate lives in `connect_with_dim` / `migrate_embedding_dim`.
+        // the gate lives in `connect_with_dim` / `migrate_embedding_dim_for`.
         // This test just verifies the substitution is purely textual.
         let rendered = render_schema_sql("vector({EMBEDDING_DIM})", 1024);
         assert_eq!(rendered, "vector(1024)");
@@ -38401,10 +39477,8 @@ mod tests {
             .find(|l| l.source_id == a_id && l.target_id == b_id)
             .expect("just-inserted edge");
         assert_eq!(row.valid_from.as_deref(), Some("2026-01-01T00:00:00+00:00"));
-        assert_eq!(
-            row.valid_until.as_deref(),
-            Some("2026-12-31T23:59:59+00:00")
-        );
+        // #3809: valid_until is rendered in the canonical `Z` form on read.
+        assert_eq!(row.valid_until.as_deref(), Some("2026-12-31T23:59:59Z"));
         assert_eq!(row.observed_by.as_deref(), Some("ai:tester@host"));
         assert_eq!(row.attest_level.as_deref(), Some("unsigned"));
 
@@ -38441,13 +39515,11 @@ mod tests {
         );
     }
 
-    // ============================================================
-    // FX-C2-batch3 — Postgres live parity for read-only trait
+    // =====================================================    // FX-C2-batch3 — Postgres live parity for read-only trait
     // additions (list_namespaces, get_taxonomy, list_agents,
     // list_pending_actions, entity_get_by_alias, health_check,
     // stats). Gated on AI_MEMORY_TEST_POSTGRES_URL.
-    // ============================================================
-
+    // =====================================================
     #[tokio::test]
     async fn live_list_namespaces_groups_by_count() {
         let Some(url) = postgres_url() else {
@@ -41394,8 +42466,7 @@ mod tests {
         );
     }
 
-    // ===================================================================
-    // v0.9.0 coverage uplift — live-PG exercise of large `MemoryStore`
+    // ============================================================    // v0.9.0 coverage uplift — live-PG exercise of large `MemoryStore`
     // methods that had no direct in-module coverage: batch write + hybrid
     // recall, consolidate, forget (guard + archive), link listing +
     // verification, the audit-trail verifier, the AGE find-paths /
@@ -41409,8 +42480,7 @@ mod tests {
     // M-MOCKABLE-SYSCALLS / M-TAUTOLOGICAL-TESTS (assert observable
     // round-trip behaviour against the real backend, not restated
     // constants).
-    // ===================================================================
-
+    // ============================================================
     #[tokio::test]
     async fn live_cov1859_store_batch_then_recall_hybrid() {
         let Some(url) = postgres_url() else {

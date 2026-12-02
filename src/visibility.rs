@@ -349,8 +349,8 @@ pub fn title_slot_disposition(
 /// surface needing to distinguish "visible because this principal OWNS the row"
 /// from "visible because the row's scope is broad" had to re-derive the
 /// classification — precisely the duplication #951 exists to prevent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScopeArm {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum ScopeArm {
     /// Owner-keyed private: an absent `scope` key, an explicit `private`, or
     /// (per #2633) any unrecognised token outside [`LEGACY_BROAD_SCOPES`].
     OwnerPrivate,
@@ -359,6 +359,12 @@ enum ScopeArm {
     /// `team` / `unit` / `org` — #1921 subtree-restricted. The payload is the
     /// namespace-ancestor index (1 / 2 / 3).
     Subtree(usize),
+}
+
+/// #8758 — the visibility arm `memory` is in; the scope component of
+/// [`crate::partition::PartitionKey`].
+pub(crate) fn scope_arm_of(memory: &crate::models::Memory) -> ScopeArm {
+    classify_scope(&memory.id, &memory.namespace, &memory.metadata)
 }
 
 /// Classify `metadata.scope` into the arm [`is_visible_by_fields`] dispatches
@@ -437,7 +443,19 @@ pub fn is_visible_to_scope_agent(mem: &Memory, as_agent: &str, caller: Option<&s
 }
 
 /// Owner / inbox-target check for a `scope=private` (or default) row.
+///
+/// #9356 (v1.0.0, security) — a blank caller (empty or whitespace only) is no
+/// principal and never matches. An absent owner / target defaults to `""`
+/// below, so without this guard caller `""` was the owner of every row whose
+/// `agent_id` is missing and the target of every row with no target agent.
+/// Fail closed: a blank caller sees no `scope=private` row on any surface that
+/// routes through this SSOT. PostgreSQL filters in SQL where an absent key is
+/// NULL and never equals `''`, so this aligns SQLite and the in-process
+/// re-checks with it.
 fn private_visible(namespace: &str, metadata: &serde_json::Value, caller: &str) -> bool {
+    if caller.trim().is_empty() {
+        return false;
+    }
     let owner = metadata
         .get(crate::META_KEY_AGENT_ID)
         .and_then(serde_json::Value::as_str)
@@ -455,7 +473,7 @@ fn private_visible(namespace: &str, metadata: &serde_json::Value, caller: &str) 
                 .as_object()
                 .is_some_and(|m| m.contains_key(crate::META_KEY_TARGET_AGENT_ID))
             && metadata
-                .get("recipient_agent_id")
+                .get(crate::META_KEY_RECIPIENT_AGENT_ID)
                 .and_then(serde_json::Value::as_str)
                 == Some(caller))
 }
@@ -596,6 +614,65 @@ pub fn caller_owns_for_mutation(
         allow_inbox,
         site,
     )
+}
+
+/// #8753 / #8754 — what a derived operation does with a source row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivedSourceUse {
+    /// The body only feeds a prompt or a derived record the caller receives
+    /// (`memory_persona_generate`): read visibility is the whole decision.
+    Read,
+    /// The operation also changes or re-owns the source (`memory_atomise`
+    /// archives it and stamps the caller on the atoms): the caller must
+    /// additionally own it, judged by [`caller_owns_for_mutation`] at `site`.
+    Mutate(crate::identity::owner_stamp::MutationSite),
+}
+
+/// #8753 / #8754 — why [`admit_derived_source`] refused a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DerivedSourceDenial {
+    /// `memory_get` would not show this row to the caller. Render it exactly
+    /// like an absent id, so the refusal is not a presence oracle.
+    Hidden,
+    /// The caller can read the row but does not own it, and the use mutates.
+    NotOwned,
+}
+
+/// #8753 / #8754 — THE admission decision for a row that a derived operation
+/// (atomise, persona generation, any LLM-backed pass run for a caller) is
+/// about to use as SOURCE material. It must run on the loaded row BEFORE the
+/// body reaches a prompt or a derived record.
+///
+/// The read half is byte-for-byte `memory_get`'s decision
+/// (`mcp::tools::get::mask_invisible` routes through this function, so the two
+/// cannot drift, #951): [`is_readable_on_query`] with the row's OWN namespace
+/// as the requested one, and `caller == None` as the documented single-tenant
+/// trust-all posture. A [`DerivedSourceUse::Mutate`] use additionally requires
+/// [`caller_owns_for_mutation`] (no inbox admission); `None` stays trust-all
+/// there too, matching every other `None`-caller mutation funnel.
+///
+/// `agent_id` is a CLAIMED identity (see the module doc): this gate binds the
+/// operation to whatever principal the surface resolved, nothing stronger.
+///
+/// # Errors
+/// [`DerivedSourceDenial::Hidden`] when the caller cannot read the row;
+/// [`DerivedSourceDenial::NotOwned`] when it can read but not mutate it.
+pub fn admit_derived_source(
+    mem: &Memory,
+    caller: Option<&str>,
+    use_: DerivedSourceUse,
+) -> Result<(), DerivedSourceDenial> {
+    let Some(c) = caller else {
+        return Ok(());
+    };
+    if !is_readable_on_query(mem, Some(c), Some(mem.namespace.as_str())) {
+        return Err(DerivedSourceDenial::Hidden);
+    }
+    match use_ {
+        DerivedSourceUse::Read => Ok(()),
+        DerivedSourceUse::Mutate(site) if caller_owns_for_mutation(mem, c, false, site) => Ok(()),
+        DerivedSourceUse::Mutate(_) => Err(DerivedSourceDenial::NotOwned),
+    }
 }
 
 /// v1.0.0 #3124 — the PRE-#3124 ownership predicate, kept verbatim for the ONE
@@ -1306,15 +1383,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_owner_visible_to_empty_caller_edge_case() {
-        // The "" == "" equality is a degenerate edge case — handler
-        // callers always synthesize a non-empty principal
-        // (`anonymous:req-<uuid>` or X-Agent-Id), so this branch
-        // would only fire on a misconfigured caller chain. Document
-        // the behavior so a future refactor doesn't tighten it
-        // without understanding the call-site contract.
+    fn empty_owner_not_visible_to_empty_caller_9356() {
+        // #9356 — the "" == "" equality was reachable (session_start read
+        // the raw empty header; federation_sync_since falls back to ""), so
+        // a blank caller saw every owner-less private row. Fail closed.
         let m = mem_with_metadata(json!({"scope": "private"}));
-        assert!(is_visible_to_caller(&m, ""));
+        assert!(!is_visible_to_caller(&m, ""));
+        assert!(!is_visible_to_caller(&m, " \t"));
     }
 
     #[test]

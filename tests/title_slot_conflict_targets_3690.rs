@@ -36,11 +36,14 @@
 //! adapters only route. That is pinned by the unit tests beside it and by
 //! `tests/title_slot_admission_3690{,_pg}.rs`.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
 fn read(rel: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    let path = pathpin::pin_file(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
@@ -56,7 +59,13 @@ fn src_files() -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+    walk(
+        &pathpin::pin_rs_root(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            pathpin::SRC_RS_MIN,
+        ),
+        &mut out,
+    );
     out.sort();
     out
 }
@@ -326,6 +335,14 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
         (
             ("src/store/mod.rs", "consolidation_version_conflict"),
             "#4045 optimistic-concurrency VERSION conflict (a consolidation source's stored version moved after it was summarized); carries only the memory id, never a (title, namespace) slot, so no title-slot admission decision is involved",
+        ),
+        (
+            ("src/storage/mod.rs", "consolidate_with_expected_versions"),
+            "#7111 the destination admission runs in `consolidate_dest::admit_destination` (via `title_slot_holder` + `title_slot_disposition`) BEFORE any source is touched; this function only turns a no-row `RETURNING` of the guarded upsert (a slot taken by a hidden holder between probe and write) into the same unnamed refusal",
+        ),
+        (
+            ("src/store/sqlite.rs", "slot_conflict_or_backend"),
+            "#7099 / #7111 mapper of the typed `ConflictError` that the routed `insert_inner` / consolidate destination admission already decided onto `StoreError::Conflict`; the id is carried verbatim (empty for a hidden holder), nothing is decided here",
         ),
         (
             ("src/store/postgres.rs", "lease_acquire"),

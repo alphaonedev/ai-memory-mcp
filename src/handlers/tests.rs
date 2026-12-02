@@ -76,14 +76,51 @@ fn install_security_bypass_for_legacy_tests() {
     });
 }
 
+/// #1751 / #9730 — the one site of this file that pins the lib-test binary to
+/// the explicit permissive attestation opt-out, so the unsigned HTTP create
+/// fixtures keep exercising their actual subject matter (required-default
+/// rejection is covered by `tests/agent_attestation_integrity.rs`). Both
+/// `test_state` and `test_app_state` go through it: one helper-routed
+/// environment mutation in this file, not one per caller
+/// (`scripts/check-test-env-lock.sh` arm (e), #3523).
+fn pin_permissive_attestation() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+}
+
 fn test_state() -> Db {
     install_security_bypass_for_legacy_tests();
     // #3498 battery: isolated handler slices must install the network gate
     // before fanout, just as the federation test fixtures do (#3515).
     crate::governance::wire_check::ensure_installed_for_test();
+    // #9730 — a hand-built `AppState` (no `test_app_state`) over this handle
+    // reaches the HTTP-direct attestation gate, whose default is "required"
+    // (403). `test_app_state` pins the permissive posture for the process;
+    // pin it here too so a test that skips it does not depend on a sibling
+    // having run first (nextest runs each test in its own process).
+    pin_permissive_attestation();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let path = std::path::PathBuf::from(":memory:");
     Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)))
+}
+
+/// #9730 — class guard: every handler test obtains its handle through
+/// `test_state`, so the wire-action hook and the permissive attestation pin
+/// must both be in place afterwards, in a fresh process (nextest) as well as
+/// in the shared `cargo test` process.
+#[test]
+fn test_state_seeds_process_wide_state_9730() {
+    let _db = test_state();
+    assert!(
+        crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+            .get()
+            .is_some(),
+        "test_state must install the wire-action hook (#9730)"
+    );
+    assert_eq!(
+        std::env::var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION").as_deref(),
+        Ok("0"),
+        "test_state must pin the permissive attestation posture (#9730)"
+    );
 }
 
 /// S5-C1 fix campaign (2026-05-13): tests that hit
@@ -388,12 +425,12 @@ async fn create_and_update_with_metadata() {
 use axum::{Router, body::Body, routing::get as axum_get, routing::post as axum_post};
 use tower::ServiceExt as _;
 
-fn test_app_state(db: Db) -> AppState {
+pub(super) fn test_app_state(db: Db) -> AppState {
     // #1751 — pin the lib-test binary to the explicit permissive
     // attestation opt-out so the unsigned HTTP create fixtures below
     // keep exercising their actual subject matter (required-default
     // rejection is covered by `tests/agent_attestation_integrity.rs`).
-    crate::identity::attest::permissive_attestation_for_lib_tests();
+    pin_permissive_attestation();
     // v0.7.0 Wave-3 — test helper. Test fixtures use `:memory:`
     // SQLite for the legacy `db` field (no on-disk path) so the
     // trait-routed `store` field is set to a separate SqliteStore
@@ -929,6 +966,8 @@ mod tests_3582_legacy_push {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("TMPDIR", std::env::temp_dir())
             .env("AI_MEMORY_NO_CONFIG", "1")
+            // The audit latch mutators accept only an isolated child (#7321).
+            .env(crate::test_support::TEST_ENV_ISOLATION_ROLE_ENV, "child")
             .env(REQUIRE_SCOPE, "0")
             .output()
             .expect("isolated legacy push test child");
@@ -1389,6 +1428,9 @@ async fn http_bulk_create_uses_appstate_and_persists() {
 
 #[tokio::test]
 async fn http_bulk_create_fans_out_with_federation() {
+    // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+    // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+    crate::governance::wire_check::ensure_installed_for_test();
     // S40 — with federation configured, each successfully-inserted row
     // in a bulk call must fan out to every peer. We spin up an axum
     // mock peer that records sync_push POSTs and bulk-create N rows;
@@ -1435,47 +1477,12 @@ async fn http_bulk_create_fans_out_with_federation() {
     .unwrap()
     .expect("federation must be built");
 
+    // #7259 — `test_app_state` carries the lib-test attestation opt-out (#1751) and the shared
+    // fixture fields; only the federation handle and the closed admin allowlist differ here.
     let app_state = AppState {
-        db: state.clone(),
-        embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
         federation: Arc::new(Some(fed)),
-        tier_config: Arc::new(crate::config::FeatureTier::Keyword.config()),
-        scoring: Arc::new(crate::config::ResolvedScoring::default()),
-        profile: Arc::new(crate::profile::Profile::core()),
-        mcp_config: Arc::new(None),
-        active_keypair: Arc::new(None),
-        family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
-        storage_backend: StorageBackend::Sqlite,
-        #[cfg(feature = "sal")]
-        store: test_sqlite_store_handle(),
-        llm: Arc::new(crate::reload::SwappableLlm::new(None)),
-        auto_tag_model: Arc::new(None),
-        llm_call_timeout: std::time::Duration::from_secs(
-            crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS,
-        ),
-        replay_cache: std::sync::Arc::new(crate::identity::replay::ReplayCache::default()),
-
-        verify_require_nonce: false,
-        federation_nonce_cache: std::sync::Arc::new(
-            crate::identity::replay::FederationNonceCache::default(),
-        ),
-        autonomous_hooks: false,
-        auto_tag_queue: None,
-        atomise_queue: None,
-        recall_scope: Arc::new(None),
-        deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
-        rule_cache: std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(crate::reload::Swappable::new(
-            crate::config::ResolvedModels::default(),
-        )),
-        runtime: crate::runtime_context::RuntimeContext::global_arc(),
-        max_page_size: crate::handlers::MAX_BULK_SIZE,
-        enrolled_agent_keys: std::sync::Arc::new(
-            crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
-        ),
-        http_identity_mode: crate::config::HttpIdentityMode::default(),
+        ..test_app_state(state.clone())
     };
     let router = Router::new()
         .route("/api/v1/memories/bulk", axum_post(bulk_create))
@@ -2318,193 +2325,10 @@ fn http_sync_push_governance_bypass_on_peer_attested() {
     });
 }
 
-#[tokio::test]
-async fn http_sync_since_streams_new_memories_only() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Phase 3 — GET /api/v1/sync/since?since=<ts> returns only memories
-    // with updated_at > ts.
-    //
-    // #1028 (HIGH, 2026-05-21): SAL `memories_updated_since` now
-    // filters out scope=private rows (defense-in-depth federation
-    // gate). Test memories must set `scope: "shared"` explicitly to
-    // be eligible for /sync/since enumeration; without it the rows
-    // default to scope=private and the SAL refuses to ship them to
-    // peers.
-    let state = test_state();
-    // Seed one old + one new memory.
-    let old_ts = "2020-01-01T00:00:00+00:00";
-    let new_ts = Utc::now().to_rfc3339();
-    {
-        let lock = state.lock().await;
-        for (title, ts) in [("old-mem", old_ts), ("new-mem", new_ts.as_str())] {
-            let mem = Memory {
-                cid: None,
-                valid_from: None,
-                valid_until: None,
-                id: Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: "since-test".into(),
-                title: title.into(),
-                content: "body".into(),
-                tags: vec![],
-                priority: 5,
-                confidence: 1.0,
-                source: "api".into(),
-                access_count: 0,
-                created_at: ts.to_string(),
-                updated_at: ts.to_string(),
-                last_accessed_at: None,
-                expires_at: None,
-                metadata: serde_json::json!({"scope": "shared"}),
-                reflection_depth: 0,
-                memory_kind: crate::models::MemoryKind::Observation,
-                entity_id: None,
-                persona_version: None,
-                citations: Vec::new(),
-                source_uri: None,
-                source_span: None,
-                confidence_source: crate::models::ConfidenceSource::CallerProvided,
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            db::insert(&lock.0, &mem).unwrap();
-        }
-    }
-
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state));
-
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2020-06-01T00:00:00%2B00:00")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let titles: Vec<String> = v["memories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["title"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(titles, vec!["new-mem".to_string()]);
-}
-
-#[tokio::test]
-async fn http_sync_since_includes_s39_diagnostic_fields() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // S39 — the response must echo `updated_since` (parsed `since`)
-    // and earliest/latest `updated_at` from the returned set. This
-    // lets the scenario pin whether the server saw the expected
-    // checkpoint without changing the set-returning behavior.
-    let state = test_state();
-    // Seed three rows in strictly-ordered time so earliest != latest.
-    let mid_ts = "2024-06-01T00:00:00+00:00";
-    let newer_ts = "2025-06-01T00:00:00+00:00";
-    let newest_ts = "2026-01-01T00:00:00+00:00";
-    {
-        let lock = state.lock().await;
-        for (title, ts) in [("mid", mid_ts), ("newer", newer_ts), ("newest", newest_ts)] {
-            let mem = Memory {
-                cid: None,
-                valid_from: None,
-                valid_until: None,
-                id: Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: "s39-diag".into(),
-                title: title.into(),
-                content: "c".into(),
-                tags: vec![],
-                priority: 5,
-                confidence: 1.0,
-                source: "api".into(),
-                access_count: 0,
-                created_at: ts.to_string(),
-                updated_at: ts.to_string(),
-                last_accessed_at: None,
-                expires_at: None,
-                // #1028: scope=shared so SAL list_memories_updated_since
-                // ships the row to peers (defense-in-depth gate filters
-                // out scope=private federation candidates).
-                metadata: serde_json::json!({"scope": "shared"}),
-                reflection_depth: 0,
-                memory_kind: crate::models::MemoryKind::Observation,
-                entity_id: None,
-                persona_version: None,
-                citations: Vec::new(),
-                source_uri: None,
-                source_span: None,
-                confidence_source: crate::models::ConfidenceSource::CallerProvided,
-                confidence_signals: None,
-                confidence_decayed_at: None,
-                version: 1,
-                lifecycle_state: crate::models::LifecycleState::Open,
-            };
-            db::insert(&lock.0, &mem).unwrap();
-        }
-    }
-
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state.clone()));
-
-    // Ask for rows strictly after 2024-01 — should return all 3.
-    let since = "2024-01-01T00:00:00%2B00:00";
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(format!("/api/v1/sync/since?since={since}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 3);
-    // Echoed `since` (unparsed, verbatim — that's the point).
-    assert_eq!(v["updated_since"], "2024-01-01T00:00:00+00:00");
-    assert_eq!(v["earliest_updated_at"], mid_ts);
-    assert_eq!(v["latest_updated_at"], newest_ts);
-
-    // Empty set → both timestamp fields are null. The `updated_since`
-    // field still echoes the parsed input.
-    let empty_app = Router::new()
-        .route("/api/v1/sync/since", axum_get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = empty_app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2099-01-01T00:00:00%2B00:00")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 0);
-    assert!(v["earliest_updated_at"].is_null());
-    assert!(v["latest_updated_at"].is_null());
-    assert_eq!(v["updated_since"], "2099-01-01T00:00:00+00:00");
-}
+// Note: `http_sync_since_streams_new_memories_only` and
+// `http_sync_since_includes_s39_diagnostic_fields` moved to
+// `tests/federation_outbound_scope_serve_9996.rs` so lib tests do not mutate
+// process env for signed scoped pulls (#10026 M2 / `check-test-env-lock.sh` arm d).
 
 #[tokio::test]
 async fn sync_since_rejects_garbage_timestamp_with_400() {
@@ -3874,9 +3698,9 @@ async fn http_restore_archive_double_restore_returns_404() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all() {
-    // older_than_days=0 means "older than 0 days ago" — purges
-    // every archive row whose archived_at < now (i.e., everything).
+async fn http_purge_archive_zero_days_refused_9945() {
+    // #9945 — older_than_days=0 is not a bound: it is refused with 400 and
+    // the exact reason, and the archived row survives (pre-fix it purged all).
     let state = test_state();
     let id = insert_test_memory(&state, "purge-zero", "x").await;
     {
@@ -3896,20 +3720,21 @@ async fn http_purge_archive_zero_days_purges_all() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // older_than_days=0 with a freshly archived row may or may not
-    // include it depending on clock resolution; either way the call
-    // must succeed and the response must report a usize count.
-    assert!(v["purged"].as_u64().is_some());
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused purge deletes nothing");
 }
 
 #[tokio::test]
-async fn http_purge_archive_negative_days_returns_500() {
-    // db::purge_archive bails on negative days; handler maps to 500.
+async fn http_purge_archive_negative_days_refused_9945() {
+    // #9945 — a negative bound is refused at the edge with 400 and the
+    // exact reason (pre-fix it reached db::purge_archive and mapped to 500).
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/archive/purge", axum_post(purge_archive))
@@ -3924,7 +3749,15 @@ async fn http_purge_archive_negative_days_returns_500() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v["error"],
+        "older_than_days must be at least 1 day (got -1)"
+    );
 }
 
 #[tokio::test]
@@ -4616,106 +4449,7 @@ async fn http_recall_post_keyword_mode_returns_mode_field() {
 }
 
 // ---- Sync / streaming-like paths ----
-
-#[tokio::test]
-async fn http_sync_since_empty_db_returns_zero_count() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=2000-01-01T00:00:00Z&limit=10")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["count"], 0);
-    assert!(v["earliest_updated_at"].is_null());
-    assert!(v["latest_updated_at"].is_null());
-}
-
-#[tokio::test]
-async fn http_sync_since_clamps_oversized_limit() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    let state = test_state();
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?limit=999999")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
-        .await
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // Limit must be clamped to <= 10_000.
-    assert!(v["limit"].as_u64().unwrap() <= 10_000);
-}
-
-#[tokio::test]
-async fn http_sync_since_empty_since_string_treated_as_full_snapshot() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // since="" must NOT be parsed as RFC 3339. The handler short-circuits
-    // empty strings to "no since filter" and returns a full snapshot.
-    let state = test_state();
-    let _id = insert_test_memory(&state, "sync-empty", "row").await;
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?since=")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn http_sync_since_records_peer_via_observe() {
-    // #1789 — downstream-intent test; opt back to permissive enrollment.
-    let _fed = PermissiveFedEnv::new();
-    // Hitting sync_since with a `peer=` param and an X-Agent-Id header
-    // exercises the side-effect sync_state_observe write path.
-    let state = test_state();
-    let _id = insert_test_memory(&state, "sync-peer", "row").await;
-    let app = Router::new()
-        .route("/api/v1/sync/since", axum::routing::get(sync_since))
-        .with_state(test_app_state(state.clone()));
-    let resp = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/api/v1/sync/since?peer=peer-x")
-                .header("x-agent-id", "alice")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-}
+// Moved to `tests/federation_outbound_scope_serve_9996.rs` (#10026 M2).
 
 // ---- Capabilities + session_start + taxonomy ----
 
@@ -5824,7 +5558,7 @@ async fn http_delete_link_rejects_self_link() {
 }
 
 #[tokio::test]
-async fn http_delete_link_returns_deleted_false_when_missing() {
+async fn http_delete_link_returns_404_not_found_when_missing_8994() {
     let state = test_state();
     let app = Router::new()
         .route("/api/v1/links", axum::routing::delete(delete_link))
@@ -5845,12 +5579,14 @@ async fn http_delete_link_returns_deleted_false_when_missing() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    // #8994 / #9043 — neither endpoint exists: the link's not-found shape,
+    // nothing written (pre-fix: 200 {"deleted": false}).
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["deleted"], serde_json::json!(false));
+    assert_eq!(v, serde_json::json!({"error": "not found"}));
 }
 
 #[tokio::test]
@@ -6197,7 +5933,20 @@ async fn http_lineage_private_root_refused_for_stranger_1859() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    // #8994 — an unreadable root answers exactly like an absent one
+    // (pre-fix: 403 {"error": CALLER_NOT_SOURCE_MEMORY_OWNER}).
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "error": crate::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+            "id": id,
+        })
+    );
 
     let resp = app
         .oneshot(
@@ -6309,10 +6058,23 @@ async fn http_lineage_tombstoned_root_conserved_for_owner_refused_for_stranger_3
         )
         .await
         .unwrap();
+    // #8994 — refused with the ONE not-found shape an absent root gets
+    // (pre-fix: 403, which confirmed the tombstoned root exists).
     assert_eq!(
         resp.status(),
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "stranger must be refused a hidden root's lineage"
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "error": crate::errors::msg::SOURCE_MEMORY_NOT_FOUND,
+            "id": root,
+        })
     );
 
     // Owner: conserved lineage of their own tombstoned root (200 + ancestor).
@@ -7170,13 +6932,9 @@ async fn http_purge_archive_unfiltered_purges_everything() {
 }
 
 #[tokio::test]
-async fn http_purge_archive_zero_days_purges_all_archived() {
-    // older_than_days=0 → cutoff is "now", so every archived row is
-    // older than the cutoff and gets purged.
-    //
-    // #936 (security-critical, 2026-05-20) — uses the admin path so
-    // the cross-tenant wipe still runs. Owner-scoped semantics covered
-    // by `tests/archive_purge_owner_gate_936.rs`.
+async fn http_purge_archive_zero_days_admin_refused_9945() {
+    // #9945 — older_than_days=0 is refused on the admin path too: the
+    // cross-tenant wipe is only the explicit no-bound call, never a zero.
     let state = test_state();
     let id = insert_test_memory(&state, "h8a-purge-zero", "row").await;
     {
@@ -7197,13 +6955,15 @@ async fn http_purge_archive_zero_days_purges_all_archived() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // count of purged rows ≥ 1 (the recent archive is older than `now`).
-    assert!(v["purged"].as_u64().unwrap() >= 1);
+    assert_eq!(v["error"], "older_than_days must be at least 1 day (got 0)");
+    let lock = state.lock().await;
+    let rows = db::list_archived(&lock.0, None, 10, 0).unwrap();
+    assert_eq!(rows.len(), 1, "a refused admin purge deletes nothing");
 }
 
 #[tokio::test]
@@ -7361,7 +7121,7 @@ async fn http_restore_archive_after_purge_returns_404() {
         let lock = state.lock().await;
         db::archive_memory(&lock.0, &id, Some("test")).unwrap();
         // Purge unconditionally.
-        db::purge_archive(&lock.0, None).unwrap();
+        db::purge_archive(&lock.0, crate::validate::ArchivePurgeBound::AllRows).unwrap();
     }
     let app = Router::new()
         .route("/api/v1/archive/{id}/restore", axum_post(restore_archive))
@@ -11073,7 +10833,7 @@ async fn http_capabilities_version_matches_pkg_version() {
 // the path-form handlers used by S34/S35 (`/api/v1/namespaces?namespace=…`).
 // The QS-form arms were uncovered prior to this batch — both the
 // happy paths and the 400-on-missing-namespace branches needed direct
-// exercise. The `fanout_or_pending` 503 paths are exercised through the
+// exercise. The `fanout_or_pending` `202 Accepted` paths are exercised through the
 // QS-form `set` handler (`set_namespace_standard_inner` calls
 // `fanout_or_pending` for the standard memory and then
 // `broadcast_namespace_meta_quorum` for the meta row); the same
@@ -11711,7 +11471,7 @@ async fn http_clear_namespace_standard_qs_missing_namespace_returns_400() {
 #[tokio::test]
 async fn http_set_qs_fanout_202_when_all_peers_down() {
     // Single peer, W=2 (local + 1 peer required). Peer 500s on every
-    // POST → cannot meet quorum → 503 `quorum_not_met` payload.
+    // POST → cannot meet quorum → `202 Accepted` + `quorum_met:false`.
     let state = test_state();
     let (peer_url, _count) = h8d_spawn_mock_peer(H8dPeerBehaviour::Fail500).await;
     let app_state = h8d_app_state_with_fed(state, vec![peer_url], 2, 1500);
@@ -11736,8 +11496,8 @@ async fn http_set_qs_fanout_202_when_all_peers_down() {
 
 #[tokio::test]
 async fn http_set_qs_fanout_202_payload_shape_includes_quorum_fields() {
-    // The 503 body must round-trip through `QuorumNotMetPayload` and
-    // surface `error="quorum_not_met"`, `got`, `needed`, `reason`.
+    // The 202 body must carry `quorum_met=false`, `acks`, `needed`, `reason`
+    // (the `under_replicated_response` shape built from `QuorumNotMetPayload`).
     // Single peer down @ W=2 → got=1 (local), needed=2, reason names
     // the failure (unreachable / 500 → "unreachable").
     let state = test_state();
@@ -12063,8 +11823,8 @@ async fn http_set_qs_fanout_majority_tolerates_minority_partition() {
 async fn http_clear_qs_fanout_202_when_peer_down() {
     // The CLEAR path uses `broadcast_namespace_meta_clear_quorum`,
     // a different fanout function from `fanout_or_pending`. Both share
-    // the QuorumNotMetPayload contract and Retry-After=2 header.
-    // This test exercises the clear-side 503 lane.
+    // the QuorumNotMetPayload contract and the 202 `quorum_met:false` answer.
+    // This test exercises the clear-side 202 lane.
     let state = test_state();
     // Pre-seed a namespace standard so the clear has something to do.
     // We do this with no federation by using a separate AppState.
@@ -12721,6 +12481,8 @@ async fn http_delete_reports_archived_for_inbox_rows_and_erased_otherwise_3730()
                 title: "row".into(),
                 content: "content".into(),
                 metadata: meta,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Memory::default()
             };
             db::insert(&lock.0, &mem).unwrap();
@@ -15790,9 +15552,11 @@ async fn http_expand_query_route_returns_503_when_no_llm_l6() {
 //
 // Before L7, `ConsolidateBody.summary` was `String` (required), so
 // axum's `Json<T>` extractor rejected S51's `{use_llm: true}` body
-// with 422 UNPROCESSABLE ENTITY. The fix made `summary` optional
-// and synthesises a deterministic fallback when the LLM is absent.
-// The 2xx assertion guards against the regression returning.
+// with 422 UNPROCESSABLE ENTITY. L7 made `summary` optional. #9018:
+// with no LLM wired and no caller summary the handler no longer
+// synthesises a placeholder (that path stored a fake summary and then
+// removed the sources); it refuses with 400 and the exact
+// `CONSOLIDATE_SUMMARY_REQUIRED` text, still never 422.
 
 #[tokio::test]
 async fn http_consolidate_accepts_use_llm_without_summary_l7() {
@@ -15860,25 +15624,29 @@ async fn http_consolidate_accepts_use_llm_without_summary_l7() {
         )
         .await
         .unwrap();
-    // The regression manifests as 422; the fix produces 201.
+    // The L7 regression manifests as 422; #9018 refuses with 400.
     assert_ne!(
         resp.status(),
         StatusCode::UNPROCESSABLE_ENTITY,
         "L7 regression: consolidate 422'd on absent summary"
     );
-    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), crate::TEST_BODY_READ_CAP)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // S51 reads `summary_len >= 20`; assert the body carries a
-    // summary string (the LLM-absent fallback is well above 20
-    // chars for any 2-id input).
-    let summary = v["summary"].as_str().expect("summary in response");
-    assert!(
-        summary.len() >= 20,
-        "L7 fallback summary too short: {summary:?}"
+    assert_eq!(
+        v["error"].as_str(),
+        Some(crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED)
     );
+    // #9018: the refused consolidate removed neither source.
+    let lock = state.lock().await;
+    for id in [&id_a, &id_b] {
+        assert!(
+            db::get(&lock.0, id).unwrap().is_some(),
+            "#9018: refused consolidate removed source {id}"
+        );
+    }
 }
 
 // ------------------------------------------------------------------
@@ -15968,16 +15736,16 @@ async fn http_consolidate_response_carries_summary_on_every_key_s51_reads() {
         .route("/api/v1/consolidate", axum_post(consolidate_memories))
         .with_state(test_app_state(state.clone()));
 
-    // S51's exact request shape — `use_llm: true` and no `summary`
-    // field. test_state() does not wire an LLM, so the resolver
-    // falls through to the deterministic concat-of-titles
-    // fallback, exactly as the postgres branch will on a daemon
-    // whose Ollama endpoint is down.
+    // S51's request shape plus a caller summary. test_state() wires no
+    // LLM, and #9018 refuses a summary-less consolidate there instead of
+    // storing a placeholder, so the mirror contract is pinned on the
+    // caller-summary path.
     let body = serde_json::json!({
         "ids": [id_a, id_b],
         "title": "AOM-101 lifecycle",
         "namespace": "l7-followup",
         "use_llm": true,
+        "summary": "AOM-101 hardened the sync_push retry path with backoff and jitter.",
     });
     let resp = app
         .oneshot(
@@ -16661,6 +16429,7 @@ struct B17B2FaultStore {
     probe_fault: bool,
     delete_calls: std::sync::atomic::AtomicUsize,
     forget_calls: std::sync::atomic::AtomicUsize,
+    update_calls: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(feature = "sal")]
@@ -16671,6 +16440,7 @@ impl B17B2FaultStore {
             probe_fault: false,
             delete_calls: std::sync::atomic::AtomicUsize::new(0),
             forget_calls: std::sync::atomic::AtomicUsize::new(0),
+            update_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
     fn probe_fault() -> Self {
@@ -16679,6 +16449,7 @@ impl B17B2FaultStore {
             probe_fault: true,
             delete_calls: std::sync::atomic::AtomicUsize::new(0),
             forget_calls: std::sync::atomic::AtomicUsize::new(0),
+            update_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -16686,6 +16457,26 @@ impl B17B2FaultStore {
 #[cfg(feature = "sal")]
 #[async_trait::async_trait]
 impl crate::store::MemoryStore for B17B2FaultStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _ids: &[String],
+    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
     fn capabilities(&self) -> crate::store::Capabilities {
         crate::store::Capabilities::empty()
     }
@@ -16716,6 +16507,8 @@ impl crate::store::MemoryStore for B17B2FaultStore {
         _id: &str,
         _patch: crate::store::UpdatePatch,
     ) -> crate::store::StoreResult<()> {
+        self.update_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
     async fn delete(
@@ -16904,6 +16697,44 @@ async fn postgres_delete_pre_get_fault_is_503_and_does_not_delete_3228() {
         store.delete_calls.load(Ordering::SeqCst),
         0,
         "#3228: delete must not run after a pre-get fault"
+    );
+}
+
+/// PR 9390 L2 — a store error on the PUT pre-get is the error, never "not
+/// visible": the route answers the backend's 503 and the update never runs.
+#[cfg(feature = "sal")]
+#[tokio::test]
+async fn postgres_update_pre_get_fault_is_503_and_does_not_update_9390() {
+    use std::sync::atomic::Ordering;
+    let store = Arc::new(B17B2FaultStore::get_fault());
+    let app = Router::new()
+        .route("/api/v1/memories/{id}", axum::routing::put(update_memory))
+        .with_state(b17_b2_state_with_store(
+            store.clone(),
+            StorageBackend::Postgres,
+            vec!["alice".to_string()],
+        ));
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/api/v1/memories/mem-9390")
+                .method("PUT")
+                .header("x-agent-id", "alice")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"content":"overwrite-9390"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "PR 9390 L2: a pre-get fault answers its own status"
+    );
+    assert_eq!(
+        store.update_calls.load(Ordering::SeqCst),
+        0,
+        "PR 9390 L2: update must not run after a pre-get fault"
     );
 }
 
@@ -17368,7 +17199,7 @@ async fn http_share_masks_hidden_and_missing_sources_3379() {
     for id in [&source.id, &Uuid::new_v4().to_string()] {
         let response = super::share::share_memory(
             axum::extract::State(app.clone()),
-            headers.clone(),
+            headers.clone().into(),
             Json(super::share::ShareBody {
                 source_memory_id: id.clone(),
                 target_agent_id: "ai:carol".to_string(),
@@ -17418,7 +17249,7 @@ async fn http_share_owner_allowed_collective_reader_refused_3379() {
         headers.insert(crate::HEADER_AGENT_ID, caller.parse().expect("header"));
         let response = super::share::share_memory(
             axum::extract::State(app.clone()),
-            headers,
+            headers.into(),
             Json(super::share::ShareBody {
                 source_memory_id: source.id.clone(),
                 target_agent_id: "ai:carol".to_string(),

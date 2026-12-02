@@ -331,7 +331,15 @@ Current `src/governance/agent_action.rs::Decision` variants are `Allow`,
 When `ai-memory verify-audit-trail`, `verify-signed-events-chain`, or
 `verify-reflection-chain` reports an integrity failure, the command returns a
 non-zero result and identifies the implemented failing check and available
-row/sequence context. Operators should retain the database and companion audit
+row/sequence context. `verify-reflection-chain` exits `0` when the chain
+verifies, `1` when the root memory is not found or the arguments are wrong
+(exit 1 also: the report could not be written), and `2` when verification fails: an edge signature, the `max_reflection_depth`
+cap, a root content-id genesis that mismatches its cid or cannot be read
+(#9505), with `--cid` a swept row that mismatches or cannot be read (#9634), or
+an input that could not be read at all (the database, the root row, the chain
+or the sweep query), printed as one unreadable document that names the stage
+and the error class (#9505). Stored values
+in the text report are escaped and bounded (#9636). Operators should retain the database and companion audit
 artifacts, stop relying on the affected chain as trusted evidence, and
 investigate against independently retained witnesses or forensic exports.
 
@@ -467,7 +475,22 @@ memory newer than the watermark with no per-peer namespace scope.
 Compromise of any single mTLS peer key thus exfiltrated the entire
 database. Red-team #230 caught it; #239 closes it.
 
-The fix:
+**Outbound scope first (#9996 / #10037).** Before the table below
+applies, the pull is bound to the AUTHENTICATED peer: the id bound to
+the mTLS client certificate (the `bindings` map), else an `x-peer-id`
+whose request signature (`x-memory-sig` + `x-memory-nonce` over
+`GET\n<path>\n<query>`) verified against that peer's enrolled key. That
+peer must be named in the `peer_ids` of an `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`
+entry. An unauthenticated pull, a bare `x-peer-id`, an id no entry names
+and an unset or malformed scope all get the empty page with
+`scope_status: "outbound_scope_deny"`, before any store read. A served
+row must pass BOTH that outbound scope and the attestation scope below;
+`AI_MEMORY_FED_SYNC_TRUST_PEER=1` widens only the attestation test,
+never the outbound scope. Every row the outbound scope leaves out is
+counted in `ai_memory_federation_outbound_scope_filtered_total` under
+the entry's configured peer id (`_unresolved` when none resolves).
+
+The #239 fix:
 
 | Inbound `x-peer-id` header | Operator config            | Bypass env | Result                                                         |
 |----------------------------|----------------------------|------------|----------------------------------------------------------------|
@@ -481,7 +504,7 @@ Response envelope additions (back-compat — additive fields only):
 
 - `excluded_for_scope: <count>` — number of rows filtered out by
   the per-peer namespace allowlist (honest about the partial view).
-- `scope_status: "scoped" | "no_allowlist_default_deny" | "legacy_bypass"`.
+- `scope_status: "scoped" | "no_allowlist_default_deny" | "legacy_bypass" | "outbound_scope_deny"`.
 
 **Implementation surface**:
 

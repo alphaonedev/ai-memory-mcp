@@ -394,6 +394,12 @@ fn k9_allows_synthesis_delete(namespace: &str, agent_id: &str, candidate_id: &st
 /// # Errors
 /// [`crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY`] when any queued update
 /// or delete targets a row the caller does not own.
+///
+/// #7742 / #7750 — an `Err` with an ids-only message when the supersedes link
+/// for an Update verdict fails (integrity fault: audit append or pre-image
+/// encode) or is refused by a K9 `memory_link` rule (link permission policy).
+/// The `WriteTxn` guard rolls the whole merge back; the incoming memory is not
+/// written.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_synthesis_updates_and_deletes(
     conn: &rusqlite::Connection,
@@ -404,6 +410,8 @@ pub(super) fn apply_synthesis_updates_and_deletes(
     outcome: &SynthesisOutcome,
     active_keypair: Option<&AgentKeypair>,
     caller: Option<&str>,
+    incoming: super::IncomingAttestation,
+    agent_id: &str,
 ) -> Result<Option<Value>, String> {
     let primary_update = outcome.updates.first().cloned();
     let Some((primary_id, _)) = primary_update.as_ref() else {
@@ -480,6 +488,10 @@ pub(super) fn apply_synthesis_updates_and_deletes(
                 return Ok(None);
             }
         };
+        // #10011 — a signed store re-seals the merged candidate inside this
+        // transaction; a refusal rolls the whole merge back (the guard drops
+        // armed) and refuses the store, never committing it as `claimed`.
+        incoming.reseal_merged_row(conn, cand_id, agent_id)?;
         if content_changed && let Some(emb) = embedder {
             let text = crate::embeddings::embedding_document(&target.title, &merged_content);
             if let Ok(embedding) = emb.embed(&text) {
@@ -541,6 +553,10 @@ pub(super) fn apply_synthesis_updates_and_deletes(
         provenance_row.title = format!("{} (sup ⟶ {})", mem.title, &target.id);
         match db::insert(conn, &provenance_row) {
             Ok(provenance_id) => {
+                // #10011 — the provenance row carries the incoming row's
+                // metadata but a new title and the merged content, so the
+                // incoming seal does not cover it: re-seal it in this txn.
+                incoming.reseal_merged_row(conn, &provenance_id, agent_id)?;
                 if let Err(e) = db::create_link_signed(
                     conn,
                     &provenance_id,
@@ -548,12 +564,34 @@ pub(super) fn apply_synthesis_updates_and_deletes(
                     MemoryLinkRelation::Supersedes.as_str(),
                     active_keypair,
                 ) {
-                    tracing::warn!(
+                    // #7742 — always inside the WriteTxn above, and a failed
+                    // link may have escalated to a ROLLBACK of it (#7660), so
+                    // stop here: continuing would autocommit later writes.
+                    // Dropping `write_txn` rolls the merge back as a unit.
+                    tracing::error!(
                         target: "synthesis",
-                        "synthesis supersedes link emit failed for {} -> {}: {e}",
-                        provenance_id,
+                        "synthesis supersedes link emit failed for {provenance_id} -> {}: {e:#}",
                         target.id,
                     );
+                    // #7750 — name the class for the caller, ids only: a link
+                    // permission refusal is an operator policy outcome, not an
+                    // integrity fault. The rule reason text is never echoed
+                    // (#7749).
+                    let refused = matches!(
+                        e.downcast_ref::<crate::storage::StorageError>(),
+                        Some(crate::storage::StorageError::LinkPermissionDenied { .. })
+                    );
+                    return Err(if refused {
+                        format!(
+                            "supersedes link refused by link permission policy for {provenance_id} -> {}, merge rolled back",
+                            target.id,
+                        )
+                    } else {
+                        format!(
+                            "synthesis supersedes link emit failed for {provenance_id} -> {}, merge rolled back",
+                            target.id,
+                        )
+                    });
                 }
             }
             Err(e) => {
@@ -745,6 +783,171 @@ mod tests {
         }
     }
 
+    fn seed_7742(conn: &rusqlite::Connection, title: &str) -> String {
+        let now = chrono::Utc::now().to_rfc3339();
+        crate::db::insert(
+            conn,
+            &Memory {
+                id: uuid::Uuid::new_v4().to_string(),
+                tier: crate::models::Tier::Long,
+                namespace: "synthesis-7742".to_string(),
+                title: title.to_string(),
+                content: format!("original {title}"),
+                created_at: now.clone(),
+                updated_at: now,
+                metadata: crate::models::default_metadata(),
+                ..Memory::default()
+            },
+        )
+        .expect("seed")
+    }
+
+    fn content_of(conn: &rusqlite::Connection, id: &str) -> Option<String> {
+        conn.query_row("SELECT content FROM memories WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .ok()
+    }
+
+    /// #7742 — a failed `ROLLBACK TO` escalates to a full `ROLLBACK`; the
+    /// merge must stop there, not autocommit its later updates and deletes.
+    #[test]
+    fn failed_link_rollback_aborts_the_whole_merge_7742() {
+        struct Fault;
+        impl Drop for Fault {
+            fn drop(&mut self) {
+                crate::storage::link_savepoint::FAIL_ROLLBACK_TO.with(|f| f.set(false));
+            }
+        }
+        let _fault = Fault;
+        let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open");
+        let (p, q, c) = (
+            seed_7742(&conn, "p"),
+            seed_7742(&conn, "q"),
+            seed_7742(&conn, "c"),
+        );
+        conn.execute_batch(
+            "CREATE TRIGGER x7742_audit_fault BEFORE INSERT ON signed_events \
+             WHEN NEW.event_type = 'memory_link.created' \
+             BEGIN SELECT RAISE(ABORT, 'x7742 injected audit fault'); END;",
+        )
+        .expect("install fault");
+        crate::storage::link_savepoint::FAIL_ROLLBACK_TO.with(|f| f.set(true));
+        let existing: Vec<Memory> = [&p, &q, &c]
+            .iter()
+            .map(|id| crate::db::get(&conn, id).expect("get").expect("row"))
+            .collect();
+        let incoming = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "incoming".to_string(),
+            ..existing[0].clone()
+        };
+        let outcome = SynthesisOutcome {
+            updates: vec![
+                (p.clone(), "merged p".into()),
+                (q.clone(), "merged q".into()),
+            ],
+            deletes: vec![c.clone()],
+            ..SynthesisOutcome::empty()
+        };
+        let result = apply_synthesis_updates_and_deletes(
+            &conn,
+            &incoming,
+            &existing,
+            None,
+            None,
+            &outcome,
+            None,
+            None,
+            super::super::IncomingAttestation::Unsigned,
+            "",
+        );
+        let msg = result
+            .as_ref()
+            .expect_err("#7742: a failed link must fail the merge");
+        assert!(msg.contains("merge rolled back"), "{msg}");
+        assert!(
+            !msg.contains("x7742 injected audit fault"),
+            "#7749: db text leaked to the caller: {msg}"
+        );
+        assert!(content_of(&conn, &c).is_some(), "#7742: candidate deleted");
+        assert_eq!(content_of(&conn, &p).as_deref(), Some("original p"));
+        assert_eq!(content_of(&conn, &q).as_deref(), Some("original q"));
+    }
+
+    /// #7750 — a K9 Deny rule on `memory_link` fails the synthesis merge with a
+    /// fixed, ids-only message naming the permission class; the rule reason
+    /// never reaches the caller (#7749) and nothing is merged or deleted.
+    #[test]
+    fn k9_link_deny_fails_the_merge_7742() {
+        use crate::permissions::{PermissionRule, RuleDecision, set_active_permission_rules};
+        const RULE_REASON: &str = "x7750 secret operator rule reason";
+        struct Scope {
+            _rules: std::sync::MutexGuard<'static, ()>,
+            _mode: std::sync::MutexGuard<'static, ()>,
+        }
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                crate::permissions::clear_active_permission_rules_for_test();
+                crate::config::clear_permissions_mode_override_for_test();
+            }
+        }
+        let mode = crate::config::lock_permissions_mode_for_test();
+        let rules = crate::mcp::SHARED_PERMISSION_RULES_GUARD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _scope = Scope {
+            _rules: rules,
+            _mode: mode,
+        };
+        crate::config::set_active_permissions_mode(crate::config::PermissionsMode::Enforce);
+        set_active_permission_rules(vec![PermissionRule {
+            namespace_pattern: "synthesis-7742".to_string(),
+            op: "memory_link".to_string(),
+            agent_pattern: "*".to_string(),
+            decision: RuleDecision::Deny,
+            reason: Some(RULE_REASON.to_string()),
+        }]);
+        let conn = crate::db::open(std::path::Path::new(":memory:")).expect("open");
+        let (p, c) = (seed_7742(&conn, "p"), seed_7742(&conn, "c"));
+        let existing: Vec<Memory> = [&p, &c]
+            .iter()
+            .map(|id| crate::db::get(&conn, id).expect("get").expect("row"))
+            .collect();
+        let incoming = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "incoming".to_string(),
+            ..existing[0].clone()
+        };
+        let outcome = SynthesisOutcome {
+            updates: vec![(p.clone(), "merged p".into())],
+            deletes: vec![c.clone()],
+            ..SynthesisOutcome::empty()
+        };
+        let result = apply_synthesis_updates_and_deletes(
+            &conn,
+            &incoming,
+            &existing,
+            None,
+            None,
+            &outcome,
+            None,
+            None,
+            super::super::IncomingAttestation::Unsigned,
+            "",
+        );
+        let msg = result
+            .as_ref()
+            .expect_err("#7750: a refused supersedes link must fail the merge");
+        assert!(msg.contains("link permission policy"), "{msg}");
+        assert!(
+            !msg.contains(RULE_REASON),
+            "#7749: rule reason leaked: {msg}"
+        );
+        assert!(content_of(&conn, &c).is_some(), "#7750: candidate deleted");
+        assert_eq!(content_of(&conn, &p).as_deref(), Some("original p"));
+    }
+
     #[test]
     fn caller_may_mutate_owner_yes_cross_owner_no_3173() {
         let alice = owned_by("ai:alice");
@@ -807,4 +1010,192 @@ mod tests {
             "None caller is the single-operator trust-all default"
         );
     }
+
+    /// The agent the lib-test session signer covers, and one it does not.
+    const KEYED_OWNER_10011: &str = "ai:keyed-synthesis-10011";
+    const UNKEYED_OWNER_10011: &str = "ai:unkeyed-synthesis-10011";
+    const STORED_BODY_10011: &str = "the stored body before the synthesis merge";
+    const MERGED_BODY_10011: &str = "the merged body the synthesiser elected";
+    const INCOMING_TITLE_10011: &str = "incoming fact 10011";
+    const AGENT_ATTESTED_10011: &str = "agent_attested";
+
+    /// What one synthesis Update verdict must leave behind.
+    #[derive(Debug, Clone, Copy)]
+    enum Expect10011 {
+        /// Merged; the candidate AND the provenance row are re-sealed by the
+        /// session key (`agent_attested`, signature over the stored row).
+        Attested,
+        /// Merged unsigned: the `db::update` outcome, no seal minted.
+        MergedUnsigned,
+        /// Refused with this exact reason; the whole merge rolled back.
+        Refused(&'static str),
+    }
+
+    /// `(owner, incoming, expected)`: every incoming attestation against an
+    /// owner the session signer covers and one it does not.
+    const SYNTHESIS_RESEAL_ROWS: [(&str, super::super::IncomingAttestation, Expect10011); 6] = [
+        (
+            KEYED_OWNER_10011,
+            super::super::IncomingAttestation::SessionSealed,
+            Expect10011::Attested,
+        ),
+        (
+            KEYED_OWNER_10011,
+            super::super::IncomingAttestation::CallerSigned,
+            Expect10011::Attested,
+        ),
+        (
+            // #10012: the write-seal funnel seals every row the session
+            // agent owns, so even an unsigned incoming merge is stored
+            // `agent_attested` (it was `MergedUnsigned` before #10012).
+            KEYED_OWNER_10011,
+            super::super::IncomingAttestation::Unsigned,
+            Expect10011::Attested,
+        ),
+        (
+            UNKEYED_OWNER_10011,
+            super::super::IncomingAttestation::SessionSealed,
+            Expect10011::Refused(crate::identity::session_signer::MERGE_RESEAL_REFUSAL),
+        ),
+        (
+            UNKEYED_OWNER_10011,
+            super::super::IncomingAttestation::CallerSigned,
+            Expect10011::Refused(crate::identity::session_signer::MERGE_RESEAL_REFUSAL),
+        ),
+        (
+            UNKEYED_OWNER_10011,
+            super::super::IncomingAttestation::Unsigned,
+            Expect10011::MergedUnsigned,
+        ),
+    ];
+
+    fn row_titled(conn: &rusqlite::Connection, title: &str) -> Option<Memory> {
+        let id: Option<String> = conn
+            .query_row("SELECT id FROM memories WHERE title = ?1", [title], |r| {
+                r.get(0)
+            })
+            .ok();
+        id.and_then(|id| db::get(conn, &id).expect("read"))
+    }
+
+    /// The row is `agent_attested` and its stored signature is the session
+    /// key's (deterministic Ed25519) signature over the row as stored.
+    fn assert_resealed(row: &Memory, kp: &crate::identity::keypair::AgentKeypair, what: &str) {
+        use base64::Engine as _;
+        assert_eq!(
+            row.metadata[crate::models::field_names::ATTEST_LEVEL].as_str(),
+            Some(AGENT_ATTESTED_10011),
+            "{what}: attest_level"
+        );
+        let stored = row.metadata[crate::models::field_names::WRITE_SIGNATURE]
+            .as_str()
+            .expect("write_signature");
+        let stored = base64::engine::general_purpose::STANDARD
+            .decode(stored)
+            .expect("base64 signature");
+        let expected = crate::identity::attest::sign_memory_write(kp, row, KEYED_OWNER_10011)
+            .expect("re-sign stored row");
+        assert_eq!(stored, expected, "{what}: signature over the stored row");
+    }
+
+    /// #10011 synthesis sibling: a signed store re-seals the merged candidate
+    /// and the provenance row inside the merge txn; with no signer for the
+    /// owner it is refused and nothing of the merge is committed. Runs in an
+    /// isolated child process so the process-global `SESSION_SIGNER` `OnceLock`
+    /// never collides with sibling lib tests (#9953 F4).
+    #[test]
+    fn synthesis_update_reseals_or_refuses_and_rolls_back_10011() {
+        // #10012: installing the process-wide session signer arms every later
+        // `db::open` with the write-seal funnel, which under strict mode
+        // refuses foreign rows; run alone so no other lib test shares it.
+        if crate::config::run_env_isolated_child_or_spawn(
+            "mcp::store::synthesis::tests::synthesis_update_reseals_or_refuses_and_rolls_back_10011",
+        ) {
+            return;
+        }
+        let kp = crate::identity::keypair::generate(KEYED_OWNER_10011).expect("keypair");
+        // The session agent is registered and bound BEFORE the signer exists,
+        // as the stdio boot requires (#9926 REFUSE_UNBOUND); the rows then
+        // run on a connection opened after install, armed by the funnel
+        // (#10012). Each row writes its own candidate (distinct title).
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("synthesis-10011.db");
+        {
+            let boot = db::open(&path).expect("boot open");
+            db::register_agent(&boot, KEYED_OWNER_10011, "nhi", &[]).expect("register");
+            db::bind_agent_pubkey_with_keypair(&boot, KEYED_OWNER_10011, &kp).expect("bind");
+        }
+        assert_eq!(
+            crate::identity::session_signer::install_for_lib_test(KEYED_OWNER_10011, kp.clone()),
+            KEYED_OWNER_10011,
+            "the lib-test session signer covers the keyed owner"
+        );
+        let conn = db::open(&path).expect("open after install");
+        for (row_no, (owner, incoming, expected)) in SYNTHESIS_RESEAL_ROWS.into_iter().enumerate() {
+            let what = format!("{owner} {incoming:?}");
+            let now = crate::identity::attest::now_attestable_rfc3339();
+            let stored = Memory {
+                id: uuid::Uuid::new_v4().to_string(),
+                namespace: "synthesis-10011".to_string(),
+                title: format!("synthesis candidate 10011 row {row_no}"),
+                content: STORED_BODY_10011.to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+                metadata: json!({ crate::META_KEY_AGENT_ID: owner }),
+                ..Memory::default()
+            };
+            let id = db::insert(&conn, &stored).expect("seed candidate");
+            let candidate = db::get(&conn, &id).expect("read").expect("candidate");
+            let incoming_mem = Memory {
+                id: uuid::Uuid::new_v4().to_string(),
+                title: INCOMING_TITLE_10011.to_string(),
+                ..candidate.clone()
+            };
+            let outcome = SynthesisOutcome {
+                updates: vec![(id.clone(), MERGED_BODY_10011.to_string())],
+                ..SynthesisOutcome::empty()
+            };
+            let got = apply_synthesis_updates_and_deletes(
+                &conn,
+                &incoming_mem,
+                std::slice::from_ref(&candidate),
+                None,
+                None,
+                &outcome,
+                None,
+                Some(owner),
+                incoming,
+                owner,
+            );
+            let after = db::get(&conn, &id).expect("read").expect("candidate");
+            let provenance = row_titled(&conn, &format!("{INCOMING_TITLE_10011} (sup ⟶ {id})"));
+            match expected {
+                Expect10011::Refused(reason) => {
+                    assert_eq!(got.expect_err("refused"), reason, "{what}");
+                    assert_eq!(after.content, STORED_BODY_10011, "{what}: rolled back");
+                    assert!(provenance.is_none(), "{what}: no provenance row committed");
+                }
+                Expect10011::MergedUnsigned => {
+                    assert!(got.expect("merged").is_some(), "{what}");
+                    assert_eq!(after.content, MERGED_BODY_10011, "{what}: merged");
+                    assert_ne!(
+                        after.metadata[crate::models::field_names::ATTEST_LEVEL].as_str(),
+                        Some(AGENT_ATTESTED_10011),
+                        "{what}: an unsigned merge mints no seal"
+                    );
+                }
+                Expect10011::Attested => {
+                    assert!(got.expect("merged").is_some(), "{what}");
+                    assert_eq!(after.content, MERGED_BODY_10011, "{what}: merged");
+                    assert_resealed(&after, &kp, &format!("{what}: candidate"));
+                    let provenance = provenance.expect("provenance row");
+                    assert_resealed(&provenance, &kp, &format!("{what}: provenance"));
+                }
+            }
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "synthesis_reseal_txn_10408_tests.rs"]
+mod reseal_txn_10408_tests;

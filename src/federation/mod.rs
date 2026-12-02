@@ -56,6 +56,10 @@
 /// message?" decision, which wakes the local inbox bus so a cross-host
 /// recipient does not wait for its backstop poll.
 pub(crate) mod applied_wake;
+/// v1.0.0 #4033 — the ONE byte-capped reader for every peer response body
+/// (the `/sync/since` pulls and the `/sync/push` fanout / DLQ replay / bulk
+/// catch-up lanes).
+pub mod capped_body;
 /// v1.0.0 #2672 — typed, peer-unforgeable push-DLQ error class (replaces the
 /// steerable `last_error LIKE '%429%'` substring classifier that a peer could
 /// steer with a count containing `429`).
@@ -67,11 +71,15 @@ pub mod freshness;
 pub mod identity;
 /// #4478 — the #4356 ancestor-owner bind gate on the federated namespace_meta apply.
 pub mod ns_meta_ancestor_gate;
+pub mod outbound_scope;
+pub mod outbound_scope_serve;
 pub mod peer;
 pub mod peer_attestation;
 pub mod peer_posture;
 // #3654 — per-peer fan-out task set that keeps its peer on a JoinError.
 mod peer_tasks;
+// #8743 — the receiver-clock-bounded `/sync/since` pull cursor.
+pub(crate) mod pull_cursor;
 // v0.7.0 Track D #933 — federation push DLQ + replay worker.
 // #2678: the module is ungated on the default (sqlite-only) build so
 // failed fanouts land in `federation_push_dlq` rather than being
@@ -83,6 +91,7 @@ mod peer_tasks;
 // `#[cfg(feature = "sal-postgres")]` inside the module.
 // proj-feature-additive: un-gating is additive; do NOT flip `default`.
 pub mod push_dlq;
+pub mod push_dlq_cap;
 pub mod push_lanes;
 pub mod quorum;
 pub mod receive;
@@ -94,6 +103,7 @@ pub mod reflection_bookkeeping;
 // `401 Unauthorized` when `AI_MEMORY_FED_REQUIRE_SIG=1` (default).
 pub mod signing;
 pub mod sync;
+pub mod sync_daemon_push;
 pub mod vector_clock;
 
 pub use quorum::*;
@@ -106,6 +116,14 @@ pub use receive::spawn_catchup_loop_with_store;
 // the source-side so it doesn't appear in rustdoc, but kept `pub`
 // here so the integration test (separate crate) can import it.
 pub use receive::catchup_once_for_tests;
+// #8743 — the per-peer pull-window outcome and its named outcomes, plus the
+// integration-test drivers that return them.
+pub use pull_cursor::{
+    OUTCOME_DEFERRED_FUTURE_SKEW, PULL_HOLD_STALL_PASSES, PullOutcome, RefusalReason, RefusedRow,
+};
+pub use receive::catchup_pass_for_tests;
+#[cfg(feature = "sal")]
+pub use receive::catchup_pass_with_store_for_tests;
 pub use sync::*;
 // v0.7.0 Track D #933 — re-export push DLQ surface for daemon bootstrap +
 // integration tests.
@@ -182,6 +200,10 @@ pub struct FederationConfig {
 pub struct PeerEndpoint {
     pub id: String,
     pub sync_push_url: String,
+    /// #9996 — what this node may send to this peer. Built `Deny` by
+    /// [`FederationConfig::build`]; set from
+    /// `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` by [`outbound_scope::apply_env`].
+    pub outbound_scope: outbound_scope::PeerOutboundScope,
 }
 
 /// #1566 / #1579 B1 — embed-once-replicate-vector. A source-side
@@ -356,7 +378,9 @@ pub fn causal_apply_order(
 ) -> Vec<(usize, &crate::models::Memory)> {
     let mut ordered: Vec<(usize, &crate::models::Memory)> = memories.iter().enumerate().collect();
     ordered.sort_by(|(_, a), (_, b)| {
-        (a.updated_at.as_str(), a.id.as_str()).cmp(&(b.updated_at.as_str(), b.id.as_str()))
+        // #10403 — by instant (the one `models::write_clock` key), then id.
+        use crate::models::write_clock::clock_key;
+        (clock_key(&a.updated_at), a.id.as_str()).cmp(&(clock_key(&b.updated_at), b.id.as_str()))
     });
     ordered
 }
@@ -561,6 +585,10 @@ mod tests {
     }
 
     async fn spawn_mock_peer(behaviour: MockBehaviour) -> (String, Arc<AtomicUsize>) {
+        // #7259 — see `spawn_envelope_peer`: seed the one-shot governance hook
+        // so a test that reaches the peer POST without `build_config` does not
+        // depend on a sibling test having installed it (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         let call_count = Arc::new(AtomicUsize::new(0));
         let state = MockState {
             behaviour,
@@ -605,6 +633,8 @@ mod tests {
                 .map(|(i, url)| PeerEndpoint {
                     id: format!("peer-{i}:{url}"),
                     sync_push_url: format!("{url}/api/v1/sync/push"),
+                    outbound_scope:
+                        crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
                 })
                 .collect(),
             client,
@@ -991,7 +1021,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-s29").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-s29",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let result = finalise_quorum(&tracker);
         assert!(result.is_ok(), "expected quorum met, got {result:?}");
         // Let detached fanout complete so both peers are observed.
@@ -1011,7 +1047,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-s29").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-s29",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, needed, .. } => {
@@ -1034,7 +1076,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1051,7 +1099,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, needed, .. } => {
@@ -1069,7 +1123,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-restore").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-restore",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1086,7 +1146,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-restore").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-restore",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -1114,7 +1180,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1131,7 +1203,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -1242,9 +1320,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1261,9 +1343,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -1331,9 +1417,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { got: 1, .. }));
         assert_eq!(tracker.id_drift_count(), 2);
@@ -1366,9 +1456,13 @@ mod tests {
         let (url_fast, _) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url_slow, _) = spawn_mock_peer(MockBehaviour::SlowFail).await;
         let cfg = build_config(vec![url_fast, url_slow], 1, 2000);
-        let tracker = broadcast_action_transition_quorum(&cfg, &sample_action_transition())
-            .await
-            .unwrap();
+        let tracker = broadcast_action_transition_quorum(
+            &cfg,
+            &sample_action_transition(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // local + the fast peer's ack meet W=1; the slow-fail peer is detached.
         assert!(finalise_quorum(&tracker).is_ok());
         // Let the detached task drain the SlowFail peer (covers the inner arm).
@@ -1404,9 +1498,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         assert!(finalise_quorum(&tracker).is_ok());
         for _ in 0..20 {
             if count1.load(Ordering::Relaxed) == 1 && count2.load(Ordering::Relaxed) == 1 {
@@ -1423,9 +1521,13 @@ mod tests {
         let (url1, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let (url2, _) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2], 3, 500);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -2038,6 +2140,8 @@ mod tests {
             peers: vec![PeerEndpoint {
                 id: "peer-0".to_string(),
                 sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+                outbound_scope: crate::federation::outbound_scope::PeerOutboundScope::all_explicit(
+                ),
             }],
             client,
             sender_agent_id: "ai:catchup-test".to_string(),
@@ -2512,11 +2616,35 @@ mod tests {
     /// #3654 — `post_once` / `post_and_classify` take the whole peer so every
     /// attempt is recorded against its freshness; the direct tests below wrap
     /// a bare URL in a throwaway endpoint.
+    ///
+    /// #9730 — `post_once` reaches the `check_governed` outbound sink, which
+    /// fails closed while no wire-action hook is installed. Under `cargo test`
+    /// a sibling that went through `build_config` installed it for the whole
+    /// process; under nextest (one process per test) a direct caller sees an
+    /// empty hook. This is the only way the direct tests obtain a peer, so it
+    /// seeds the hook itself (the same call `build_config` makes, #3515).
     fn test_peer(url: &str) -> PeerEndpoint {
+        crate::governance::wire_check::ensure_installed_for_test();
         PeerEndpoint {
             id: format!("peer-test-{}", uuid::Uuid::new_v4()),
             sync_push_url: url.to_string(),
+            outbound_scope: crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
         }
+    }
+
+    /// #9730 — the class guard: obtaining a direct-test peer installs the
+    /// wire-action hook, so a test that sends through `test_peer` cannot
+    /// depend on a sibling having installed it. Red alone in a fresh process
+    /// (nextest) when `test_peer` skips the install.
+    #[test]
+    fn test_peer_seeds_the_wire_action_gate_9730() {
+        let _peer = test_peer("http://127.0.0.1:1/api/v1/sync/push");
+        assert!(
+            crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+                .get()
+                .is_some(),
+            "test_peer must install the wire-action hook (#9730)"
+        );
     }
 
     /// W12-G #1: `post_and_classify` returns `Fail` after retry also fails,
@@ -2528,7 +2656,7 @@ mod tests {
     async fn post_and_classify_persistent_fail_concatenates_both_reasons() {
         let (url, count) = spawn_mock_peer(MockBehaviour::Fail).await;
         let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
-        let body = serde_json::json!({"sender_agent_id":"ai:test","memories":[]});
+        let body = scoped_test_body();
         let target = format!("{url}/api/v1/sync/push");
 
         let outcome = post_and_classify(
@@ -2569,6 +2697,9 @@ mod tests {
     /// dispatch) — distinct from the `Fail` arm that performs the retry.
     #[tokio::test]
     async fn post_and_classify_id_drift_does_not_retry() {
+        // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+        // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         // Hand-rolled mock that always 200's with a divergent id.
         let count = Arc::new(AtomicUsize::new(0));
         let cnt_clone = count.clone();
@@ -2590,7 +2721,7 @@ mod tests {
         let url = format!("{base}/api/v1/sync/push");
 
         let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
-        let body = serde_json::json!({"sender_agent_id":"ai:test","memories":[]});
+        let body = scoped_test_body();
         let outcome = post_and_classify(
             &client,
             &test_peer(&url),
@@ -2616,6 +2747,10 @@ mod tests {
 
     /// Spawn a mock peer that always 200s with the given response envelope.
     async fn spawn_envelope_peer(envelope: serde_json::Value) -> String {
+        // #7259 — every peer POST fails closed while the one-shot governance
+        // hook is unset; under cargo-nextest (one process per test) no sibling
+        // test installs it, so seed it here like `build_config` does (#3515).
+        crate::governance::wire_check::ensure_installed_for_test();
         let app = Router::new().route(
             "/api/v1/sync/push",
             post(move |AxumJson(_b): AxumJson<serde_json::Value>| {
@@ -2628,10 +2763,24 @@ mod tests {
         format!("{base}/api/v1/sync/push")
     }
 
+    /// #9996 — a one-memory body admitted for an all-namespaces peer; the
+    /// transport only accepts a body the outbound scope admitted.
+    fn scoped_test_body() -> super::outbound_scope::ScopedOutbound {
+        let raw = serde_json::json!({
+            "sender_agent_id": "ai:test",
+            "memories": [{"id": "mem-x", "namespace": "transport-test"}],
+        });
+        super::outbound_scope::admit(
+            &super::outbound_scope::PeerOutboundScope::all_explicit(),
+            &raw,
+        )
+        .expect("an all-namespaces peer admits a one-memory body")
+    }
+
     async fn classify_against_envelope(envelope: serde_json::Value) -> AckOutcome {
         let url = spawn_envelope_peer(envelope).await;
         let client = crate::test_support::tls_test_client(Duration::from_millis(2000));
-        let body = serde_json::json!({"sender_agent_id":"ai:test","memories":[]});
+        let body = scoped_test_body();
         super::sync::post_once(
             &client,
             &test_peer(&url),
@@ -2932,7 +3081,13 @@ mod tests {
         // is the only source of acks; quorum cannot be met.
         let cfg = build_config(vec![url1, url2], 2, 200);
         let start = Instant::now();
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arch-id").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arch-id",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let elapsed = start.elapsed();
         // Loop must give up at the deadline, not hang for the full 10s
         // peer sleep.
@@ -3009,6 +3164,8 @@ mod tests {
                         // No /api/v1/sync/push suffix — verifies the trim is
                         // tolerant of unexpected shapes.
                         sync_push_url: url.clone(),
+                        outbound_scope:
+                            crate::federation::outbound_scope::PeerOutboundScope::all_explicit(),
                     }],
                     client,
                     sender_agent_id: "ai:no-suffix".to_string(),
@@ -3031,9 +3188,9 @@ mod tests {
 
     /// W12-G #13: `catchup_once` skips memories that fail
     /// `validate_memory` (e.g. invalid `source` enum). The valid memory
-    /// IS applied; sync_state advances to the latest TS seen. Exercises
-    /// the `if crate::validate::validate_memory(&mem).is_err() { continue; }`
-    /// branch which the F9 happy-path tests don't trigger.
+    /// IS applied; the invalid one is refused and recorded (#8789) and
+    /// sync_state passes it. Exercises the validate-fail refusal branch
+    /// which the F9 happy-path tests don't trigger.
     #[test]
     fn catchup_once_skips_invalid_memory_but_applies_valid_neighbour() {
         with_scoped_catchup_env(
@@ -3070,15 +3227,15 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(title, "ok-mem");
-                // sync_state advanced to the latest TS of the APPLIED rows
-                // only — the validate-fail `continue` happens before the
-                // `latest_ts` bump, so the invalid 10:00:01 row does NOT
-                // contribute. Net: latest_ts == valid memory's timestamp.
+                // #8789: the invalid 10:00:01 row is refused AND recorded
+                // (WARN + `federation_pull_rows_refused_total{reason=
+                // "invalid_memory"}`), so the cursor may pass it: a page
+                // that is not full settles at its newest settled row.
                 let clock = crate::db::sync_state_load(&lock.0, "ai:catchup-test").unwrap();
                 assert_eq!(
                     clock.entries.get("peer-0").map(String::as_str),
-                    Some("2026-04-26T10:00:00Z"),
-                    "sync_state tracks latest_ts of validate-passing rows"
+                    Some("2026-04-26T10:00:01Z"),
+                    "sync_state passes a refused-and-recorded row (#8789)"
                 );
             },
         );
@@ -3276,7 +3433,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del-x").await.unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // local + 0 peer acks = 1 < W=2 → not met.
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(
@@ -3297,7 +3460,13 @@ mod tests {
     async fn archive_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arch-x").await.unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arch-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -3309,7 +3478,13 @@ mod tests {
     async fn restore_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_restore_quorum(&cfg, "mem-res-x").await.unwrap();
+        let tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-res-x",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -3321,7 +3496,13 @@ mod tests {
     async fn link_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -3362,9 +3543,13 @@ mod tests {
     async fn pending_decision_quorum_id_drift_peer_records_drift_not_ack() {
         let url1 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1], 2, 1000);
-        let tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
         assert_eq!(tracker.id_drift_count(), 1);
@@ -3410,7 +3595,13 @@ mod tests {
         let (url2, count2) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url3, count3) = spawn_mock_peer(MockBehaviour::Fail).await;
         let cfg = build_config(vec![url1, url2, url3], 2, 2000);
-        let _tracker = broadcast_delete_quorum(&cfg, "mem-detach").await.unwrap();
+        let _tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-detach",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         // Wait long enough for the detached failing peer to finish its
         // first attempt + 250ms backoff + retry.
         for _ in 0..100 {
@@ -3478,9 +3669,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_delete_quorum(&cfg, "mem-del-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3499,9 +3694,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_archive_quorum(&cfg, "mem-arc-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arc-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3516,9 +3715,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_restore_quorum(&cfg, "mem-res-retry")
-            .await
-            .unwrap();
+        let _tracker = broadcast_restore_quorum(
+            &cfg,
+            "mem-res-retry",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3533,7 +3736,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let _tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3584,9 +3793,13 @@ mod tests {
         let (url1, count1) = spawn_mock_peer(MockBehaviour::Ack).await;
         let (url2, count2) = spawn_mock_peer(MockBehaviour::FailThenAck { fail_until: 1 }).await;
         let cfg = build_config(vec![url1, url2], 2, 2000);
-        let _tracker = broadcast_pending_decision_quorum(&cfg, &sample_decision())
-            .await
-            .unwrap();
+        let _tracker = broadcast_pending_decision_quorum(
+            &cfg,
+            &sample_decision(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         for _ in 0..200 {
             if count1.load(Ordering::Relaxed) >= 1 && count2.load(Ordering::Relaxed) >= 2 {
                 break;
@@ -3638,9 +3851,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_delete_quorum(&cfg, "mem-del-drift")
-            .await
-            .unwrap();
+        let tracker = broadcast_delete_quorum(
+            &cfg,
+            "mem-del-drift",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         match err {
             QuorumError::QuorumNotMet { got, .. } => assert_eq!(got, 1),
@@ -3653,9 +3870,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_archive_quorum(&cfg, "mem-arc-drift")
-            .await
-            .unwrap();
+        let tracker = broadcast_archive_quorum(
+            &cfg,
+            "mem-arc-drift",
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }
@@ -3665,7 +3886,13 @@ mod tests {
         let url1 = spawn_id_drift_peer().await;
         let url2 = spawn_id_drift_peer().await;
         let cfg = build_config(vec![url1, url2], 2, 1000);
-        let tracker = broadcast_link_quorum(&cfg, &sample_link()).await.unwrap();
+        let tracker = broadcast_link_quorum(
+            &cfg,
+            &sample_link(),
+            &crate::federation::outbound_scope::ItemNamespaces::new(),
+        )
+        .await
+        .unwrap();
         let err = finalise_quorum(&tracker).unwrap_err();
         assert!(matches!(err, QuorumError::QuorumNotMet { .. }));
     }

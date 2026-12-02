@@ -36,6 +36,7 @@
 //!    `auto_export_reflections_to_filesystem` will see no disk writes
 //!    from this module ever.
 
+use anyhow::Context as _;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -233,7 +234,7 @@ pub fn run_auto_export(
         // touch the filesystem unless the policy itself blesses it.
         return Ok(());
     }
-    let mem = match db::get(&conn, memory_id)? {
+    let mem = match read_classified(&conn, memory_id)? {
         Some(m) => m,
         None => {
             // Race: the reflection was deleted between commit and
@@ -247,15 +248,44 @@ pub fn run_auto_export(
     let attest_level = export_reflections::summarise_attest_level(&edges);
     let payload = export_reflections::render_payload(&mem, &edges, attest_level, config.format);
 
-    let ns_dir = config
-        .out_dir
-        .join(export_reflections::sanitise_namespace_for_path(
-            &mem.namespace,
-        )?);
-    std::fs::create_dir_all(&ns_dir)?;
-    let path = ns_dir.join(format!("{}.{}", mem.id, config.format.extension()));
-    export_reflections::write_private_export(&path, payload.as_bytes())?;
+    let relative = export_reflections::sanitise_namespace_for_path(&mem.namespace)?;
+    let root = export_reflections::private_file::PrivateExportDir::open(&config.out_dir)?;
+    let namespace = root.namespace(&relative).with_context(|| {
+        export_reflections::private_file::namespace_context(&config.out_dir.join(&relative))
+    })?;
+    namespace.sweep_stale_staging();
+    namespace.write(
+        &format!("{}.{}", mem.id, config.format.extension()),
+        payload.as_bytes(),
+    )?;
     Ok(())
+}
+
+/// #10061 — the one read of the reflection the hook exports, classified on
+/// its at-rest envelope BEFORE any projection: a sealed row refuses with
+/// `SEALED_EXPORT_REFUSED` (no export format carries the envelope) and is
+/// never decrypted into a plaintext file. `Ok(None)` for a missing row or
+/// one that is not recall-visible, exactly as `db::get` answers.
+fn read_classified(
+    conn: &rusqlite::Connection,
+    memory_id: &str,
+) -> anyhow::Result<Option<crate::models::Memory>> {
+    use rusqlite::OptionalExtension as _;
+    let row = conn
+        .query_row(
+            "SELECT * FROM memories WHERE id = ?1",
+            rusqlite::params![memory_id],
+            |row| crate::export_sealed::classify_sqlite_row(row, crate::storage::row_to_memory),
+        )
+        .optional()?;
+    let Some(classified) = row else {
+        return Ok(None);
+    };
+    let mut guard =
+        crate::export_sealed::SealedRowGuard::new(crate::export_sealed::tables::MEMORIES);
+    let plain = guard.take(classified);
+    guard.finish().map_err(anyhow::Error::new)?;
+    Ok(plain.filter(|m| m.lifecycle_state.is_recall_visible()))
 }
 
 fn collect_outbound_reflects_on(

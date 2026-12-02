@@ -12,11 +12,13 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -68,7 +70,7 @@ pub struct ContradictionsQuery {
 #[allow(clippy::too_many_lines)]
 pub async fn detect_contradictions(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<ContradictionsQuery>,
 ) -> impl IntoResponse {
     if q.topic.is_none() && q.namespace.is_none() {
@@ -119,7 +121,10 @@ pub async fn detect_contradictions(
         // sweep to memories the caller can actually see. Pre-fix the
         // hardcoded `for_agent("http")` caller mismatched every
         // memory's metadata.agent_id and zeroed the candidate pool.
-        let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
+        let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None) {
+            Ok(ctx) => ctx,
+            Err(refusal) => return refusal,
+        };
         let filter = crate::store::Filter {
             namespace: q.namespace.clone(),
             limit,
@@ -410,7 +415,7 @@ pub async fn detect_contradictions(
 
 pub async fn list_namespaces(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<crate::handlers::inventory::ListNamespacesQuery>,
 ) -> impl IntoResponse {
     list_namespaces_with_query(app, headers, q).await
@@ -421,7 +426,7 @@ pub async fn list_namespaces(
 /// `limit`/`offset`/`prefix` when `?namespace=` is absent).
 pub(crate) async fn list_namespaces_with_query(
     app: AppState,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     q: crate::handlers::inventory::ListNamespacesQuery,
 ) -> Response {
     // #945 SECURITY-medium (Track A QC sweep, 2026-05-20) — admin-
@@ -513,7 +518,7 @@ pub struct TaxonomyQuery {
 /// flag when `limit` dropped rows from the walk.
 pub async fn get_taxonomy(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<TaxonomyQuery>,
 ) -> impl IntoResponse {
     // #945 SECURITY-medium (Track A QC sweep, 2026-05-20) — admin-
@@ -807,7 +812,7 @@ fn embedder_failed_response() -> axum::response::Response {
 /// threshold.
 pub async fn check_duplicate(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<CheckDuplicateBody>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::validate_title(&body.title) {
@@ -919,7 +924,11 @@ pub async fn check_duplicate(
                     // Clone the id so the SAL get does not hold a borrow of
                     // `check` across `.await` (CONCURRENCY-20 / OWNERSHIP-11).
                     let near_id = near.id.clone();
-                    let ctx = crate::handlers::parity::http_caller_ctx(&headers, None);
+                    let ctx = match crate::handlers::parity::http_caller_ctx_checked(&headers, None)
+                    {
+                        Ok(ctx) => ctx,
+                        Err(refusal) => return refusal,
+                    };
                     // SAL `get` is already visibility-filtered (unlike sqlite
                     // `db::get`): NotFound / any Err ⇒ hide. On Ok, still
                     // apply `is_visible_to_caller` so an adapter that
