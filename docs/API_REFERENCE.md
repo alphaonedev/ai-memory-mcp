@@ -155,6 +155,23 @@ was the #874-class spoof vector):
 
 Validation pattern: `^[A-Za-z0-9_\-:@./]{1,128}$`.
 
+#### Identity ladder and required credentials (#8590)
+
+| Binding | Required credential | Legacy IDOR/admin gate category |
+|---|---|---|
+| Claimed | Shared transport API key (when configured) plus a self-asserted `X-Agent-Id` | `Claimed`; refused for a named principal by an armed `enforce` gate |
+| API key | Enrolled per-agent `X-API-Key` bound to the effective caller | `KeyAuthenticated` |
+| Signature attested | Reserved per-request signed envelope; not produced by the current HTTP resolver | `SignatureAttested` (reserved) |
+| Client certificate | Verified client certificate with an active operator fingerprint-to-agent mapping matching the effective caller | `KeyAuthenticated` for legacy gate eligibility; distinct `client_cert` authority/audit provenance |
+
+The mapped certificate has the strongest identity precedence (#8357). It
+satisfies the legacy gate even when the caller presents the shared API key;
+it does not bypass the transport API-key requirement on ordinary routes.
+Certificate/header conflicts still refuse under certificate-binding `enforce`.
+An absent, unmapped or `off` binding supplies no certificate proof. No HTTP
+header can substitute for the server's typed certificate context. The existing
+zero-enrollment activation rule for the IDOR gate is unchanged.
+
 ### Admin-gated endpoints (v0.7.0 #943/#945/#946 cluster)
 
 Corpus-scale endpoints require an **admin** caller: `GET /stats`,
@@ -192,8 +209,9 @@ deployment with **no `api_key` configured**, a bare self-asserted
 resolution (boot emits a WARN); set `AI_MEMORY_ADMIN_HEADER_TRUST=1`
 only to restore the legacy header-trust posture on isolated/mTLS-fronted
 deployments. `POST /agents/{id}/pubkey/challenge` and `PUT /agents/{id}/pubkey`
-additionally require a key-authenticated admin (the admin's own enrolled
-per-agent `X-API-Key`), not a claimed header (#8494); a refusal is a 403 with a
+additionally require a credential-bound admin (the admin's own enrolled
+per-agent `X-API-Key` or an active verified certificate mapping to that admin),
+not a claimed header (#8494, #8590); a refusal is a 403 with a
 forensic audit row. For the Postgres enrollment/refresh/HTTP sequence and the
 SQLite-only `agents bind-key` distinction, see [ADMIN_GUIDE, SQLite and Postgres
 bootstrap](ADMIN_GUIDE.md#sqlite-and-postgres-bootstrap-8537) (#8537).
@@ -261,6 +279,17 @@ Status codes you'll commonly encounter:
 | 429 | Per-agent write quota exhausted — see below |
 | 500 | Internal server error |
 | 503 | Service unavailable — admission-control shed, or `/health` reporting unhealthy |
+
+**`If-Match` (the row's `version`) is a NODE-LOCAL token (#4216).** The server
+sends no `ETag` header; the version is returned in the body. It
+moves on every local edit (the documented non-bumping decay sweep, #1036,
+aside) AND on a federation merge that changes the row's user data (`GREATEST(local, remote) + 1`), so a client that read a row before a
+merge gets `409` instead of silently overwriting the merged edit. Two nodes
+that merge and bump independently can hold different versions for the same
+converged content: the token guards a client against a concurrent write on the
+node it talks to, not across replicas. An inbound replicated `version` above
+2^62 is refused (per item), and one more than 2^32 above the local row, or above
+2^40, is clamped when merged (#4218, #4373).
 
 ### 429 — per-agent write quotas
 
@@ -574,6 +603,7 @@ Series an operator should wire alerts to (canonical registration:
 | `ai_memory_federation_peer_configured{peer}` | gauge | `1` per peer in this node's configured membership (#3654). The census: a peer that never answers is still listed. |
 | `ai_memory_federation_peer_last_attempt_timestamp_seconds{peer,direction}`, `..._last_success_timestamp_seconds{peer,direction}` | gauge | UNIX seconds, on THIS node's clock, of the last attempted and the last successful exchange with the peer. `direction` is `pull` (our catch-up of the peer) or `push` (our writes to it); a push only counts as a success when the peer applied it. Absent until first observed, never a fake `0` (#3654). |
 | `ai_memory_federation_peer_consecutive_failures{peer,direction}`, `ai_memory_federation_peer_failures_total{peer,direction,class}` | gauge, counter | Failure streak since the last success, and failures by closed-set `class` (`unauthorized`, `throttled`, `rejected`, `server_error`, `unreachable`, `bad_response`, `not_applied`, `task_failed`, `other`) (#3654). |
+| `ai_memory_federation_pull_rows_refused_total{reason}` | counter | Delivered `/sync/since` rows refused and recorded by the receiver; the pull cursor passes them. Closed-set `reason`: `unparseable_ts`, `unparseable_body`, `invalid_memory`, `namespace_scope`, `content_attestation`, `hold_stalled` (#8788/#8789). |
 | `ai_memory_federation_peer_clock_skew_seconds{peer}` | gauge | Peer clock minus local clock from the `Date` header of the peer's last catch-up (pull) response, whole seconds; absent on a node that runs no catch-up loop. Measured, never used as a freshness timestamp (#3654). |
 | `ai_memory_federation_peer_push_dlq_depth{peer}`, `..._push_dlq_oldest_failed_timestamp_seconds{peer}` | gauge | Per-peer push-DLQ backlog and its oldest pending failure, refreshed each replay tick; the oldest-failure series is absent when the backlog is empty (#3654). |
 | `ai_memory_federation_catchup_interval_seconds` | gauge | The configured catch-up cadence, so a stalled catch-up worker is alertable as `time() - last_attempt{direction="pull"}` exceeding a few intervals. Present only while a catch-up loop runs: a node with no catch-up loop exports no sample at all, never a `0` (#3654). |
@@ -1350,8 +1380,16 @@ Response:
 }
 ```
 
-Ordering: `depth ASC, COALESCE(valid_from, link_created_at) ASC,
-link_created_at ASC`.
+Ordering, per backend, always applied before the row cap:
+
+- SQLite: `depth ASC, COALESCE(valid_from, link_created_at) ASC,
+  link_created_at ASC`, then the deterministic tie-break `target_id ASC,
+  relation ASC, path ASC` (byte order).
+- PostgreSQL (recursive CTE and AGE): the total key `depth ASC, target_id ASC,
+  relation ASC, path ASC` (byte order; `memory_links` has no link id, its
+  key is `(source_id, target_id, relation)`).
+
+`valid_until` is returned in the canonical `Z` form on every backend.
 
 ### `POST /api/v1/kg/find_paths`
 

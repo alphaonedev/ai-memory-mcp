@@ -11,11 +11,16 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
+use crate::portability::link_restore::restore_links_on_conn;
+#[cfg(feature = "sal")]
+use crate::portability::link_restore::restore_links_via_store;
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use chrono::Utc;
@@ -108,7 +113,7 @@ async fn register_agent_fanout(
 
 pub async fn register_agent(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<RegisterAgentBody>,
 ) -> impl IntoResponse {
     if let Err(e) = validate::validate_agent_id(&body.agent_id) {
@@ -377,7 +382,7 @@ const BIND_PRINCIPAL_GATE: crate::handlers::admin_role::PrincipalGate =
 /// admin. Nothing is bound on a refusal.
 async fn require_bind_principal(
     app: &AppState,
-    headers: &HeaderMap,
+    headers: &IdentityHeaders,
     agent_id: &str,
 ) -> Result<String, axum::response::Response> {
     let caller = require_admin(app, headers, BIND_AGENT_PUBKEY_ACTION)?;
@@ -401,7 +406,7 @@ async fn require_bind_principal(
 
 pub async fn bind_agent_pubkey(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     axum::extract::Path(agent_id): axum::extract::Path<String>,
     Json(body): Json<crate::models::BindAgentPubkeyBody>,
 ) -> impl IntoResponse {
@@ -649,7 +654,7 @@ async fn consume_bind_challenge(
 // consume-on-replica-B work on the shared PostgreSQL tier.
 pub async fn bind_agent_pubkey_challenge(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     axum::extract::Path(agent_id): axum::extract::Path<String>,
     Json(body): Json<crate::models::BindAgentPubkeyChallengeBody>,
 ) -> impl IntoResponse {
@@ -699,7 +704,7 @@ pub async fn bind_agent_pubkey_challenge(
 
 pub async fn list_agents(
     State(app): State<AppState>,
-    headers: axum::http::HeaderMap,
+    headers: IdentityHeaders,
 ) -> impl IntoResponse {
     // #946 SECURITY-medium (Track A QC sweep, 2026-05-20) — admin-
     // only gate. Pre-fix any caller could enumerate the full NHI
@@ -775,7 +780,7 @@ pub struct QuotaStatusBody {
 /// scratch sqlite connection.
 pub async fn quota_status_handler(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<QuotaStatusBody>,
 ) -> impl IntoResponse {
     // #2138 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -898,7 +903,7 @@ pub async fn quota_status_handler(
 
 pub async fn get_stats(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<crate::handlers::inventory::StatsQuery>,
 ) -> impl IntoResponse {
     // #946 SECURITY-medium (Track A QC sweep, 2026-05-20) — admin-only
@@ -966,7 +971,7 @@ pub async fn get_stats(
     Json(envelope).into_response()
 }
 
-pub async fn run_gc(State(app): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+pub async fn run_gc(State(app): State<AppState>, headers: IdentityHeaders) -> impl IntoResponse {
     // #1027 (security-critical, 2026-05-21) — admin-role gate. GC
     // permanently sweeps expired rows; pre-#1027 the handler logged
     // the caller to the forensic chain but accepted ANY API-key
@@ -1202,7 +1207,7 @@ fn survivor_ids(memories: &[Memory]) -> std::collections::HashSet<String> {
 
 pub async fn export_memories(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<ExportQuery>,
 ) -> impl IntoResponse {
     // #957 (security-critical, 2026-05-20) — admin-role gate.
@@ -1392,7 +1397,7 @@ pub async fn export_memories(
 
 pub async fn import_memories(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<ImportBody>,
 ) -> impl IntoResponse {
     if body.memories.len() > MAX_BULK_SIZE {
@@ -1807,20 +1812,17 @@ pub async fn import_memories(
         // `Option<Vec<MemoryLink>>`; an absent field means the bulk
         // import payload carried no links. Empty-vec default produces
         // a zero-iteration loop, which is the documented behaviour.
-        for link in body.links.unwrap_or_default() {
-            if validate::RequestValidator::validate_link_triple(
-                &link.source_id,
-                &link.target_id,
-                link.relation.as_str(),
-            )
-            .is_err()
-            {
-                continue;
-            }
-            if app.store.link(&ctx, &link).await.is_ok() {
-                linked.push(link);
-            }
-        }
+        // #10393 — the ONE attestation rule and the ONE PG link write: the
+        // restored bytes land verbatim at the level this destination proves;
+        // a forged link is skipped, and every link is counted (T-5, T-6).
+        let (link_receipt, landed) = restore_links_via_store(
+            app.store.as_ref(),
+            &ctx,
+            body.links.unwrap_or_default(),
+            super::sanitize_bulk_row_error,
+        )
+        .await;
+        linked.extend(landed.into_iter().map(federation_link));
         // #8741 (#9153) — deliver every imported row (read back as
         // committed) and every created link through the ONE bulk funnel.
         // #8741 round 1 (F7) — an unread row no longer stops the batch:
@@ -1854,6 +1856,7 @@ pub async fn import_memories(
             (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
             (field_names::STORAGE_BACKEND): "postgres",
         });
+        link_receipt.insert_into(&mut receipt);
         // #10034 ruling points 2-3 — after the row loop the whole sidecar is
         // applied in ONE transaction or not at all. When a row it needs was
         // refused by the per-row rules, no entry is applied and the answer
@@ -2138,29 +2141,17 @@ pub async fn import_memories(
     }
     // #869 audit (Category B — safe default): sqlite branch mirror of
     // the postgres-branch links loop above; same empty-vec semantics.
-    for link in body.links.unwrap_or_default() {
-        if validate::RequestValidator::validate_link_triple(
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        if crate::portability::atom_columns::in_row_savepoint(&lock.0, || {
-            db::create_link(
-                &lock.0,
-                &link.source_id,
-                &link.target_id,
-                link.relation.as_str(),
-            )
-        })
-        .is_ok()
-        {
-            linked.push(link);
-        }
-    }
+    // #10393 — sqlite twin of the postgres loop: the same rule, the ONE
+    // SQLite link write, behind the gates `create_link` ran. #10414 N-2: the
+    // link gates check the authenticated admin principal `require_admin`
+    // resolved above, the same principal the PostgreSQL branch's ctx holds.
+    let (link_receipt, landed) = restore_links_on_conn(
+        &lock.0,
+        body.links.unwrap_or_default(),
+        &caller,
+        super::sanitize_bulk_row_error,
+    );
+    linked.extend(landed.into_iter().map(federation_link));
     // #10031 — the sidecar, after every live row and link, inside the import
     // transaction: only rows this import wrote take an entry; an absent
     // parent or row rolls the whole import back.
@@ -2229,10 +2220,18 @@ pub async fn import_memories(
         "pending": pending,
         (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
     });
+    link_receipt.insert_into(&mut receipt);
     if let Some(absent) = atoms_absent {
         absent.insert_into(&mut receipt);
     }
     import_delivered(&app, effects, &unread, receipt).await
+}
+
+/// 3-agent vote (71472661) L-8 — the federation wire never carries a link's
+/// `attest_level`: every receiver derives it by verifying the signature.
+fn federation_link(mut link: MemoryLink) -> MemoryLink {
+    link.attest_level = None;
+    link
 }
 
 /// #8741 (#9153) — the import receipt after every imported row and link

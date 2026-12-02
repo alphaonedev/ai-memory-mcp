@@ -41,6 +41,8 @@
 //! `X-Agent-Id` header semantics apply across the existing 60 routes
 //! and these 14 new ones.
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 #[cfg(feature = "sal")]
 use crate::models::field_names;
 use axum::{
@@ -297,7 +299,7 @@ async fn reflect_fanout(
 /// dispatch uses.
 pub async fn handle_smart_load_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2137 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -451,7 +453,7 @@ async fn smart_load_http_via_store(
 /// has a daemon keypair on disk (matching the MCP behaviour).
 pub async fn handle_reflect_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     authority: Option<axum::Extension<crate::identity::authority::Authority>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
@@ -915,7 +917,7 @@ pub async fn handle_recall_observations_http(
 /// The #9616 named `400` when the `X-Agent-Id` header is unusable.
 fn http_read_caller(
     app: &AppState,
-    headers: &HeaderMap,
+    headers: &IdentityHeaders,
 ) -> Result<Option<String>, axum::response::Response> {
     let caller = crate::handlers::caller_identity::http_caller(headers)?;
     if crate::handlers::admin_role::is_admin_caller_trusted(app, headers, &caller) {
@@ -975,7 +977,7 @@ async fn pg_row_readable(app: &AppState, caller: Option<&str>, id: &str) -> bool
 /// observation set. Read-only.
 pub async fn handle_reflection_origin_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3600 — the same caller gate the MCP handler applies (sqlite arm) /
@@ -1032,7 +1034,7 @@ pub async fn handle_reflection_origin_http(
 /// L2-3 / #668 substrate. Read-only.
 pub async fn handle_dependents_of_invalidated_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3599 — the same caller gate the MCP handler applies.
@@ -1146,7 +1148,7 @@ async fn dependents_http_via_store(
 /// The reflection and every linked source must be readable before rendering.
 pub async fn handle_export_reflection_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     if let Some(response) = super::identity_binding::enforce_idor_identity(
@@ -1320,12 +1322,28 @@ pub async fn handle_atomise_http(
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         return atomise_http_via_store(&app, &body);
     }
-    let lock = app.db.lock().await;
-    let tier = app.tier_config.tier;
-    let result = crate::mcp::tools::handle_atomise(&lock.0, &body, None, tier, None);
-    drop(lock);
-    match result {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+    // #8753 — the sqlite arm is storage-free too: with no engine on this
+    // surface the answer is the DB-free precheck (tier-locked envelope or a
+    // validation error), so no source row is ever loaded and no store text
+    // can reach the HTTP body.
+    match crate::mcp::tools::atomise_precheck(&body, app.tier_config.tier, false) {
+        Ok(crate::mcp::tools::AtomisePrecheck::TierLocked(envelope)) => {
+            (StatusCode::OK, Json(envelope)).into_response()
+        }
+        Ok(crate::mcp::tools::AtomisePrecheck::EngineRequired(_)) => {
+            // Unreachable while `handler_present = false`; fail CLOSED rather
+            // than dispatching an engine this surface does not own.
+            tracing::error!(
+                "handle_atomise_http reached EngineRequired with no engine on the HTTP surface; refusing"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error": "memory_atomise engine is not available on the HTTP surface"}),
+                ),
+            )
+                .into_response()
+        }
         Err(e) => err_response(e),
     }
 }
@@ -1403,7 +1421,7 @@ struct CalibrateHttpCaller {
 /// 4. Everyone else is scoped to their own principal.
 fn resolve_calibrate_http_caller(
     app: &AppState,
-    headers: &HeaderMap,
+    headers: &IdentityHeaders,
 ) -> Result<CalibrateHttpCaller, axum::response::Response> {
     // #9616 — a non-UTF-8 or repeated header is the named 400, not "absent".
     let header_present = crate::handlers::caller_identity::header_agent_id(headers)
@@ -1455,7 +1473,7 @@ fn forbidden_calibrate_caller() -> axum::response::Response {
 /// cross-namespace global sweep to an ordinary caller.
 pub async fn handle_calibrate_confidence_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let caller = match resolve_calibrate_http_caller(&app, &headers) {
@@ -1541,7 +1559,7 @@ async fn calibrate_confidence_http_via_store(
 /// Read-only.
 pub async fn handle_verify_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #3601 — both endpoints must be readable by the caller (the MCP
@@ -1671,7 +1689,7 @@ async fn verify_http_via_store(
 /// [`crate::mcp::handle_replay`] (issue #1075 SR-1 #1 HIGH).
 pub async fn handle_replay_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -1872,7 +1890,7 @@ async fn replay_http_via_store(
 /// #1115 SR-1 #5 HIGH): only the subscription's owner can replay it.
 pub async fn handle_subscription_replay_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -1910,7 +1928,7 @@ pub async fn handle_subscription_replay_http(
 /// subscriptions.
 pub async fn handle_subscription_dlq_list_http(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE

@@ -17,7 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// Set after the first `initialize` protocolVersion downgrade diagnostic is
+/// written, so the advisory stderr line is emitted once per process (#6157).
+static DOWNGRADE_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 use std::time::Instant;
 
 use crate::config::{AppConfig, FeatureTier, ResolvedModels, TierConfig};
@@ -1172,8 +1177,8 @@ pub use routine::handle_routine_create;
 // v0.7.0 ARCH-3 / FX-12 — `handle_check_duplicate` is `pub use`-exported
 // above; dispatch resolves via the crate path.
 use consolidate::handle_consolidate;
-// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring.
-use atomise::handle_atomise;
+// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring: dispatch calls
+// `atomise::handle_atomise_for_caller` by path (#8753).
 // v0.7.0 Form 5 (issue #758) — `memory_calibrate_confidence` MCP tool wiring.
 // Note: `handle_calibrate_confidence` is `pub use`-exported above for the
 // #1111 HTTP-route closeout (src/handlers/calibrate_confidence.rs needs
@@ -1199,7 +1204,7 @@ use link::{handle_get_links, handle_link};
 use list::handle_list;
 use pending::handle_pending_list;
 // v0.7.0 #1111 — `handle_subscription_dlq_list` is `pub use`-exported above.
-use persona::{handle_persona, handle_persona_generate};
+use persona::handle_persona;
 // Issue #809 — re-export handle_persona_generate as a stable pub
 // symbol so the nhi-self-persona regression test
 // (tests/issue_809_nhi_self_persona_any_agent.rs) can drive the
@@ -2610,13 +2615,16 @@ fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Strin
 }
 
 fn dispatch_memory_atomise(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_atomise(
+    // #8753 — the source row must pass memory_get's visibility + ownership.
+    atomise::handle_atomise_for_caller(
         ctx.conn,
         ctx.arguments,
         ctx.atomise_handler,
         ctx.tier_config.tier,
         ctx.mcp_client,
+        ctx.authority.read_caller(),
     )
+    .map_err(|e| e.to_string())
 }
 
 fn dispatch_memory_ingest_multistep(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2964,13 +2972,16 @@ fn dispatch_memory_persona(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 }
 
 fn dispatch_memory_persona_generate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_persona_generate(
+    // #8754 — only reflections memory_get shows the caller are sources.
+    persona::handle_persona_generate_inner(
         ctx.conn,
         ctx.arguments,
         ctx.llm.map(|c| c as &dyn crate::autonomy::AutonomyLlm),
         ctx.tier_config.tier,
         ctx.active_keypair,
+        persona::ReaderSource::Bound(ctx.authority.read_caller()),
     )
+    .map_err(|e| e.to_string())
 }
 
 /// v1.0.0 #3507 — resolve the calibration audience for the MCP surface.
@@ -3585,10 +3596,29 @@ fn handle_request(
             // server→stdout frame + the emit contract at a GA compat freeze,
             // with zero in-tree consumer and a T1 ripple through `handle_request`,
             // is premature. Pinned by `initialize_advertises_no_streaming_capability_1868`.
+            // #6157 — negotiate `protocolVersion` against
+            // `SUPPORTED_PROTOCOL_REVISIONS` (echo a supported request,
+            // otherwise downgrade to the newest supported revision and say
+            // so on stderr; stdout stays response-only).
+            let (protocol_revision, downgraded) = jsonrpc::negotiate_protocol_revision(&req.params);
+            if downgraded && !DOWNGRADE_DIAGNOSTIC_EMITTED.swap(true, Ordering::Relaxed) {
+                // Once per process: the diagnostic is advisory, and a host
+                // that never drains stderr would otherwise fill the pipe and
+                // stall this single-threaded loop (#6157 S3; CONCURRENCY-06,
+                // an independent flag so Relaxed suffices). A closed or
+                // broken stderr must not panic the stdio loop (`eprintln!`
+                // panics on a write error); the response still goes out
+                // (ERRORS-19).
+                let _ = writeln!(
+                    io::stderr(),
+                    "{}",
+                    jsonrpc::protocol_downgrade_diagnostic(&req.params, protocol_revision)
+                );
+            }
             ok_response(
                 id,
                 json!({
-                    "protocolVersion": jsonrpc::PROTOCOL_REVISION,
+                    (jsonrpc::PROTOCOL_VERSION_FIELD): protocol_revision,
                     (field_names::CAPABILITIES): { "tools": {}, "prompts": {} },
                     "serverInfo": server_info,
                 }),
@@ -5121,8 +5151,9 @@ pub fn run_mcp_server(
     // active agent's Ed25519 keypair from the default key dir. Missing
     // keypair = unsigned link writes (preserves v0.6.4 behaviour);
     // operator opts in by running `ai-memory identity generate`.
+    // #10012 — an installed session signer wins: its key is the bound key.
     let active_keypair: Option<crate::identity::keypair::AgentKeypair> =
-        load_active_keypair_for_mcp();
+        crate::identity::session_signer::session_keypair().or_else(load_active_keypair_for_mcp);
     if active_keypair.is_some() {
         eprintln!("ai-memory: link signing enabled (Ed25519)");
     }
@@ -8792,7 +8823,11 @@ mod tests {
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none());
         let result = resp.result.unwrap();
-        assert_eq!(result["protocolVersion"], "2024-11-05");
+        // No `protocolVersion` requested: the newest supported (#6157).
+        assert_eq!(
+            result["protocolVersion"],
+            jsonrpc::SUPPORTED_PROTOCOL_REVISIONS[0]
+        );
         assert_eq!(result["serverInfo"]["name"], "ai-memory");
     }
 

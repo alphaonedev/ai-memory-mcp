@@ -135,26 +135,10 @@ const VECTOR_NOT_EXPORTED: &str =
 /// is remote-asserted, and admitting it would launder it onto a live row via
 /// archive then restore (`src/portability/import.rs`, #2385 comment).
 const ARCHIVED_CID_NOT_TRUSTED: &str = "a bundle cid is remote-asserted; the archived lane leaves it NULL so restore re-mints it (#2385)";
-/// Why the convenience import loses the signed link spine: it is the
-/// memories+links convenience view (`src/export_scope.rs` EXPORT_SCOPE_WARN)
-/// and lands every edge through `create_link`, which signs nothing.
-const CONVENIENCE_LINK_UNSIGNED: &str = "by design: the convenience import re-creates each edge through create_link, which carries no signature";
-/// Why the convenience import rewrites a link's timestamps and attestation:
-/// `create_link` stamps `created_at` / `valid_from` with now and derives
-/// `attest_level` from the signature it does not carry.
-const CONVENIENCE_LINK_RESTAMPED: &str =
-    "by design: create_link stamps created_at and valid_from with now and attest_level as unsigned";
-/// The attestation class `create_link` writes for an edge it lands unsigned
-/// (written out here, never read from the code under test).
-const UNSIGNED_ATTEST_LEVEL: &str = "unsigned";
 /// The convenience export writes `a2a_tasks` (`src/cli/io.rs` export), but
 /// `import` never reads the key, so every task is lost with exit 0 (#10024).
 const A2A_NOT_IMPORTED: &str =
     "the convenience export emits a2a_tasks but import never reads them (#10024)";
-/// The v2 export drops every link's `attest_level`: `export_link_from_row`
-/// leaves it `None` for the federation wire, so `export --full` never emits
-/// it and the import lands NULL. Defect #9948.
-const LINK_ATTEST_LEVEL_DROPPED: &str = "export_link_from_row leaves attest_level None, so export --full never carries it (defect #9948)";
 /// `agent_lineage.created_at` is a local stamp outside the signed record, and
 /// the v2 bundle does not carry it; the import anchors it to the record's own
 /// `not_before` so a restore is deterministic.
@@ -164,9 +148,6 @@ const LINEAGE_CREATED_AT_ANCHORED: &str = "by design: agent_lineage.created_at i
 /// The dedicated cell `convenience_export_keeps_a_sealed_row_sealed_10028`
 /// seeds one and asserts the refusal.
 const SEALED_ROW_UNSEALED: &str = "the convenience format has no envelope field, so its export refuses a sealed row and the main cell seeds none (#10028)";
-/// The convenience import lands every edge through `create_link`, which
-/// takes no validity window (#10030).
-const LINK_VALID_UNTIL_DROPPED: &str = "the convenience import re-creates each edge through create_link, which drops valid_until (#10030)";
 
 /// The v2 envelope has no at-rest envelope field, so `export --full` refuses
 /// a sealed live or archived row; the main cell seeds none (#10032). The
@@ -530,7 +511,6 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
         ("archived_memories", "cid", ARCHIVED_CID_NOT_TRUSTED),
         ("archived_memories", "cid_genesis", ARCHIVED_CID_NOT_TRUSTED),
-        ("memory_links", "attest_level", LINK_ATTEST_LEVEL_DROPPED),
     ],
     rederived: &[Rederived {
         table: "agent_lineage",
@@ -675,30 +655,8 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_dim", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
-        ("memory_links", "signature", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "observed_by", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "valid_until", LINK_VALID_UNTIL_DROPPED),
     ],
-    rederived: &[
-        Rederived {
-            table: "memory_links",
-            column: "created_at",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Restamped,
-        },
-        Rederived {
-            table: "memory_links",
-            column: "valid_from",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Restamped,
-        },
-        Rederived {
-            table: "memory_links",
-            column: "attest_level",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Text(UNSIGNED_ATTEST_LEVEL),
-        },
-    ],
+    rederived: &[],
     sparse: &[],
     null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
     schema: SchemaBaseline::Destination,
@@ -806,7 +764,14 @@ fn seed(db: &Path, shape: SeedShape) -> Corpus {
     ai_memory::db::set_embedding(&conn, &archived, &embedding(99), EMBEDDING_SPACE)
         .expect("archived embedding");
     ai_memory::db::create_link(&conn, &live[0], &live[1], LINK_RELATION).expect("link 0-1");
-    let keypair = ai_memory::identity::keypair::generate(CORPUS_AGENT).expect("generate keypair");
+    // L-9 (3-agent vote (71472661)): the signing key is the one enrolled in
+    // the shared key directory, so a destination that holds it re-proves the
+    // signature and keeps the exact source attest_level.
+    let key_dir = key_dir_sandbox::pin();
+    ai_memory::identity::keypair::ensure_keypair(CORPUS_AGENT, key_dir, false)
+        .expect("enroll corpus keypair");
+    let keypair =
+        ai_memory::identity::keypair::load(CORPUS_AGENT, key_dir).expect("load corpus keypair");
     ai_memory::db::create_link_signed(&conn, &live[1], &live[3], LINK_RELATION, Some(&keypair))
         .expect("signed link 1-3");
     ai_memory::db::create_link(&conn, &live[0], &archived, LINK_RELATION)
@@ -1559,11 +1524,12 @@ fn convenience_export_then_import_reproduces_memories_and_links_9944() {
     assert_cell(RestorePath::ExportImport);
 }
 
-/// Defect #9948, red until it lands: `export --full` then `import` must keep
-/// every link's attestation class. Today the v2 envelope never carries
-/// `attest_level` (`export_link_from_row` leaves it `None`), so every restored
-/// edge lands NULL while its signature is kept. The fix removes the
-/// `LINK_ATTEST_LEVEL_DROPPED` lossy entry above in the same commit.
+/// Defect #9948: `export --full` then `import` must keep every link's
+/// attestation class. L-9 (3-agent vote (71472661)): the destination holds
+/// the enrolled corpus key (the shared `AI_MEMORY_KEY_DIR`), so it re-proves
+/// the signed link and lands the exact source `attest_level`; an unsigned
+/// link lands `unsigned`. A destination without the key lowers the class
+/// instead (`tests/link_restore_10388.rs`, the fresh-destination row).
 #[test]
 fn export_full_keeps_every_link_attestation_9944() {
     let path = RestorePath::ExportFullImport;
@@ -1715,9 +1681,10 @@ fn convenience_export_keeps_every_atomisation_column_10029() {
     assert_columns_kept(&run, "memories", &["id"], ATOM_COLUMNS, "defect #10029");
 }
 
-/// Defect #10030, red until it lands: the convenience export then import must
-/// keep every link's validity window. The fix removes the
-/// `LINK_VALID_UNTIL_DROPPED` lossy entry above.
+/// Defect #10030 (and #9948 on the legacy loop): the convenience export then
+/// import must restore every link column byte for byte: the validity window,
+/// `observed_by`, the signature, the content-id mirror and the attestation
+/// class the destination re-proves with the enrolled key.
 #[test]
 fn convenience_export_keeps_every_link_validity_window_10030() {
     let path = RestorePath::ExportImport;
@@ -1726,8 +1693,36 @@ fn convenience_export_keeps_every_link_validity_window_10030() {
         &run,
         "memory_links",
         &["source_id", "target_id", "relation"],
-        &["valid_until"],
+        LINK_RESTORED_COLUMNS,
         "defect #10030",
+    );
+}
+
+/// Every `memory_links` column an export-then-import restores byte for byte
+/// (the link invariant of #9948 / #10030 / #10387 / #10393).
+const LINK_RESTORED_COLUMNS: &[&str] = &[
+    "created_at",
+    "valid_from",
+    "valid_until",
+    "observed_by",
+    "signature",
+    "attest_level",
+    "source_cid",
+    "target_cid",
+];
+
+/// #9948 on the full path: `export --full` then `import` restores every link
+/// column byte for byte as well as the attestation class.
+#[test]
+fn export_full_keeps_every_link_column_9948() {
+    let path = RestorePath::ExportFullImport;
+    let run = run_raw(path, path.seed_shape());
+    assert_columns_kept(
+        &run,
+        "memory_links",
+        &["source_id", "target_id", "relation"],
+        LINK_RESTORED_COLUMNS,
+        "defect #9948",
     );
 }
 

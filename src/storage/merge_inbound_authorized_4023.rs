@@ -86,6 +86,14 @@ pub fn merge_inbound_authorized(
     // `consolidate` / `size_gc`).
     let write_txn = connection::WriteTxn::begin(conn)?;
     let tx_result = (|| -> Result<Option<String>> {
+        // v1.0.0 #4029 — the G30 resurrection guard, under this write lock
+        // (postgres `merge_inbound` parity: the guard runs before any merge).
+        // A forgotten id is dropped whole — never merged, never re-inserted.
+        if memory_is_tombstoned(conn, &inbound.id)? {
+            log_forget_tombstone_drop(&inbound.id);
+            return Ok(Some(inbound.id.clone()));
+        }
+        crate::storage::admission_hook::checkpoint(&inbound.id);
         // Boids item 3 R2.2 (#3905) — `get_any`, not `get`: `get` hides
         // system-only rows, so a contaminated local row fell through to the
         // insert lane instead of reaching `merge_memory` (whose R2.1
@@ -131,11 +139,13 @@ pub fn merge_inbound_authorized(
                 // `updated_at` (the primary LWW key) to a freshness ceiling
                 // so an enrolled relay cannot win the merge by stamping a
                 // far-future timestamp. now + the attestation skew window.
-                let prepared = crate::models::clamp_inbound_updated_at(
+                let mut prepared = crate::models::clamp_inbound_updated_at(
                     sanitized,
                     &chrono::Utc::now().to_rfc3339(),
                     crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS,
                 );
+                // #4218 — bound the peer's version against the local row.
+                crate::models::replicated_version::bound_inbound_row(&mut prepared, &existing);
                 // #224 field-wise merge — the SAME pure reconciler the
                 // postgres adapter calls in Rust (no per-backend drift).
                 let merged = crate::models::merge_memory(&existing, &prepared);
@@ -149,11 +159,13 @@ pub fn merge_inbound_authorized(
                 // byte-identical to the verified inbound, restore `agent_attested`.
                 // No-op when `receiver_verified` is false (every non-receive
                 // caller) — byte-identical legacy merge.
-                let merged = crate::models::reassert_verified_attestation(
+                let mut merged = crate::models::reassert_verified_attestation(
                     merged,
                     inbound,
                     receiver_verified,
                 );
+                // #4216 — a merge that changed user data moves the version.
+                crate::models::replicated_version::apply_version_rule(&existing, &mut merged);
                 overwrite_full_row_by_id(conn, &merged)?;
                 Ok(Some(merged.id))
             }

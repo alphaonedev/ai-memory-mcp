@@ -1,7 +1,7 @@
 ---
 layout: doc
 ---
-# PostgreSQL + Apache AGE operator guide (ai-memory v0.9.0)
+# PostgreSQL + Apache AGE operator guide (ai-memory v1.0.0)
 
 > **Audience.** Operators running `ai-memory` who want PostgreSQL as the
 > live storage backend, with Apache AGE for graph queries and pgvector
@@ -52,7 +52,7 @@ choice. Switch to postgres+AGE when one or more of these is true:
   sqlite-over-NFS is not.
 
 The two backends are at **schema parity at v102**
-(`CURRENT_SCHEMA_VERSION = 102` on both ladders — the postgres upgrade
+(`CURRENT_SCHEMA_VERSION = 103` on both ladders — the postgres upgrade
 ladder ends at `migrate_v102()`).
 
 **Schema parity is NOT feature parity.** Some postgres ladder arms are
@@ -73,7 +73,7 @@ inventory, which is frozen against regression by
 | PostgreSQL | **19.0** (certified) | The recommended Enterprise Federated substrate. SSOT: `deploy/docker-1461/provision/lib.sh` (`EXPECTED_PG_VERSION=19.0`, `PG_MAJOR=19`, `PG_APT_VERSION=19.0-2.pgdg13+1`). PG 16.x + AGE 1.6.0 remains the tested alternate matrix (`infra/lan-parity-test/`). |
 | Apache AGE | **1.7.0** (certified extversion) | Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). SSOT `AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`, `EXPECTED_AGE_VERSION=1.7.0`. Built unmodified from that commit (checked with `git rev-parse HEAD`); `CREATE EXTENSION age` reports extversion 1.7.0. Use the bundled `deploy/docker-1461/Dockerfile.pg-age-vector` or the source build below. |
 | pgvector | **0.8.7** (certified) | Faster HNSW, with the upstream fix for HNSW-vacuuming index corruption. SSOT: `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`. **Required**: the `sal-postgres` Cargo feature pulls `dep:pgvector` (Rust binding crate `pgvector = "0.4"`) which maps Rust vectors to the Postgres `vector` column type. |
-| ai-memory | v0.9.0 with `--features sal-postgres` | The `sal-postgres` feature is **off by default** to keep the no-postgres build hermetic. |
+| ai-memory | v1.0.0 with `--features sal-postgres` | The `sal-postgres` feature is **off by default** to keep the no-postgres build hermetic. |
 
 > **CI evidence (#2548 / #2512 / #9927).** The **one certified triple** —
 > PostgreSQL **19.0** + Apache AGE **1.7.0** + pgvector **0.8.7** — is
@@ -360,7 +360,7 @@ What it does (see `src/cli/schema_init.rs`):
    `migrate` verb uses — the open itself runs `INIT_SCHEMA` (the
    bundled `src/store/postgres_schema.sql`, idempotent `CREATE TABLE
    IF NOT EXISTS` throughout) plus the in-process upgrade ladder up to
-   schema v102 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
+   schema v103 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
    `vector` (pgvector) extension is
    **required** — `CREATE EXTENSION IF NOT EXISTS vector` failing
    aborts the bootstrap.
@@ -382,7 +382,7 @@ What it does (see `src/cli/schema_init.rs`):
    true` in the JSON report).
 4. Enumerates the resulting catalog and prints the human summary
    (tables / indices / views / functions / extensions /
-   `schema_version: 102`) or the `--json` report.
+   `schema_version: 103`) or the `--json` report.
 
 Idempotent on rerun — safe to invoke from a deploy script. Exit code
 0 on success, non-zero on connection / bootstrap failure.
@@ -1413,7 +1413,7 @@ bootstrap.
 
 If you're pointing at a v0.7-alpha postgres database (schema v15),
 run `ai-memory schema-init --store-url postgres://…` with a current
-(v0.9.0) binary — opening the store applies the upgrade ladder to v78
+binary — opening the store applies the upgrade ladder to v78
 idempotently. (See `migration-v0.7.0-postgres.md` for the full
 migration guide.)
 
@@ -1452,7 +1452,7 @@ parity test is the gate that prevents it.
 | | sqlite | postgres |
 |---|---|---|
 | Live daemon | ✓ (default) | ✓ (Wave 3) |
-| Schema parity | v102 | v102 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
+| Schema parity | v103 | v103 (`CURRENT_SCHEMA_VERSION` pinned in lockstep) |
 | `link()` | ✓ | ✓ (Wave 1 Stream A) |
 | `register_agent()` | ✓ | ✓ (Wave 1 Stream A) |
 | Recall 6-factor scoring (SAL `search`) | ✓ | ✓ (Wave 1 Stream A) |
