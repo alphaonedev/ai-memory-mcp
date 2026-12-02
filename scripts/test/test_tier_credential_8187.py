@@ -19,7 +19,7 @@ import unittest
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/ci"))
+sys.path.append(str(ROOT / "scripts/ci"))
 import tier_credential  # noqa: E402
 SCRIPT = ROOT / "scripts/ci/tier_credential.py"
 CANARY = "q7Zr-Lm2_Xv9Kd4TgPw8Hn3Bs6Jc1Yf5AeUo0iRt"
@@ -320,14 +320,17 @@ class TestSource(unittest.TestCase):
         self.assertNotIn("shell=True", source)
         self.assertNotIn("/tmp", source)
         self.assertTrue(source.startswith("#!/usr/bin/env python3"))
-        self.assertEqual(sorted(p.name for p in (ROOT / "scripts/ci").glob("tier_cred*")), ["tier_credential.py"])
+        self.assertEqual(
+            sorted(p.name for p in (ROOT / "scripts/ci").glob("tier_cred*")),
+            ["tier_cred_preflight.py", "tier_credential.py"],
+        )
 
     def test_no_message_is_built_from_exception_text_or_a_credential_variable(self):
         source = SCRIPT.read_text(encoding="utf-8")
         for needle in ("{exc}", "{password}", "{url}", "%r"):
             self.assertNotIn(needle, source)
         self.assertEqual(source.count("str(exc)"), 1, "only the fixed-sentence refusal is reported")
-        self.assertEqual(source.count("type(exc).__name__"), 1, "class names come from the one fixed list")
+        self.assertEqual(source.count("type(exc).__name__"), 2, "class names come from read_error_name and the #9365 loader")
 
 
 if __name__ == "__main__":

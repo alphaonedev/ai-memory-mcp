@@ -3,11 +3,11 @@ layout: doc
 ---
 # Enterprise deployment topologies for ai-memory v1.0.0
 
-> ## Certified trust boundary (canonical)
->
+## Certified trust boundary (canonical)
+
 > **This is the canonical statement of the federation trust boundary. Where it conflicts with anything else in this or any other federation document, this statement supersedes.**
 >
-> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (#1968). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
+> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
 
 > **Version currency.** This document was authored against v0.7.0 and
 > carries v0.7.0-era references throughout. It has been re-adjudicated
@@ -813,11 +813,23 @@ PgBouncer.
 > **Caveat — server-side prepared statements.** `transaction` mode
 > shares server connections across clients, so session-scoped
 > server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's sqlx layer pins query plans via the
-> generic-plan path (#1472 follow-on, see CLAUDE.md) rather than
-> relying on long-lived named prepared statements, so it is compatible;
-> if you add a custom query path, do not assume a named prepared
-> statement persists beyond its transaction under PgBouncer.
+> transactions. ai-memory's `sqlx` layer uses named prepared statements
+> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
+> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
+> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
+> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
+> prepared on one server connection is missing on the next one
+> PgBouncer assigns, and queries fail with "prepared statement does not
+> exist" errors. That is not the only outcome: `sqlx` names its
+> statements `sqlx_s_<n>` from a counter that starts at the same value
+> on every client connection, so two clients that share one server
+> connection also reuse the same names. Without tracking this can fail
+> with "prepared statement ... already exists", or run a same-named
+> statement that another client prepared, so a different query executes
+> instead of the request failing. Treat `max_prepared_statements > 0`
+> as mandatory wherever server connections are shared between clients,
+> not as tuning. If you add a custom query path, do not assume a named
+> prepared statement persists beyond its transaction under PgBouncer.
 
 > **Caveat — `statement_timeout` / `lock_timeout` under transaction
 > mode (REQUIRED ops step).** The daemon installs its query-safety
@@ -835,12 +847,12 @@ PgBouncer.
 > transaction-mode PgBouncer, you MUST also pin the envelope at the
 > Postgres role level so every backend inherits it as its server
 > default:**
->
-> ```sql
-> ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
-> ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
-> ```
->
+
+```sql
+ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
+ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
+```
+
 > Keep the two values in lockstep with the compiled
 > `DEFAULT_STATEMENT_TIMEOUT_SECS` / `DEFAULT_LOCK_TIMEOUT_SECS` (or
 > your `postgres_statement_timeout_secs` override) so the direct-connect
@@ -1417,7 +1429,7 @@ For an operator piloting a hive in v0.7.0, the responsible shape is:
    "one per region **or per tenant**", which contradicts §8.8 of this
    same document: *"if subsets of peers should NOT see each other's
    data, the swarm shape is wrong."* Cross-cluster federation replicates
-   **plaintext** memory content ([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968))
+   **plaintext** memory content (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262))
    — every inbound write lane now consults
    `PeerScope.allowed_namespaces` under an enrolled posture
    (#2489/#2480, see [`federation.md`](federation.html) §"Layer 3 — Peer
@@ -1568,7 +1580,7 @@ Upgrade procedure:
 5. Start Postgres; verify `SELECT extversion FROM pg_extension WHERE
    extname='age';` reports the new version (expect `1.8.0`).
 6. Start the ai-memory daemons.
-7. Run the `tests/recall_scoring_parity.rs` + `tests/age_vs_cte.rs`
+7. Run the `tests/recall_scoring_parity.rs` + `benches/age_vs_cte.rs`
    parity suite against the upgraded host (operator-side, against a
    non-production copy) to confirm AGE Cypher still wins the S76 perf
    gate.
@@ -1989,7 +2001,7 @@ it, and flip it back.
 ### 14.6 At-rest encryption (regulated workloads)
 
 > ⚠️ **At-rest encryption is NOT end-to-end across federation**
-> ([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968)).
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)).
 > Federation catch-up **decrypts** content and the receiving peer
 > **re-seals under its own per-node key**, so a federated peer holds
 > **plaintext transiently at apply time**, and the ciphertext at rest on
@@ -2084,7 +2096,7 @@ configuration.
 > [`compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md`](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md);
 > where this checklist and that document disagree, the certification
 > document supersedes. Federation is **not** end-to-end encrypted
-> (#1968) — see §14.6.
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)) — see §14.6.
 
 ### 14.10 Cross-references
 

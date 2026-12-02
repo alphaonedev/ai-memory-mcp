@@ -475,6 +475,33 @@ You want every MCP write cryptographically attributed:
 > gate applies to caller-originated `memory_store`, not the substrate's
 > internal maintenance writes.
 
+### Recipe 3 — Server-side signing for a stdio MCP session (#9926)
+
+Your MCP host does not sign, but you want `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`
+and attributed rows. The stdio `ai-memory mcp` process can sign for its own
+session agent:
+
+1. Do **Option B** steps 1–3 for the session agent (`AI_MEMORY_AGENT_ID`).
+   Step 1 writes `<agent>.priv` (32 raw bytes, mode `0600`).
+2. In the server's `env` map set `AI_MEMORY_AGENT_ID` and
+   `AI_MEMORY_MCP_SIGNING_KEY_FILE` to the path of that `.priv` file.
+
+At boot the server opens the file without following a symlink and refuses to
+start, with an exact reason, unless it is a regular file owned by the
+effective user, mode `0600` or stricter, exactly 32 bytes, and its public half
+equals the public key bound to the session agent. A missing agent id, an
+unbound agent and a configured MCP federation forward URL also refuse to start.
+
+Once started, `memory_store` calls without a `signature`, `memory_reflect`,
+`memory_consolidate` and `memory_entity_register` by the session agent are
+signed in the server over the `SignableWrite` envelope, verified against the
+bound key, admitted once through the replay ledger, and land
+`attest_level=agent_attested`. If signing or verification fails the write is
+refused; it never lands `claimed` instead. A `signature` the caller supplies on
+`memory_store` takes precedence. Writes that name another agent id are handled
+exactly as before. With the variable unset nothing changes. The key is held
+only by the server process and is never logged.
+
 ---
 
 ## Verify it worked
@@ -609,9 +636,13 @@ does **not** reach an MCP server the host launches with its own environment.
 
 ## Quarantine of provenance-less federated writes (v1.0.0 R19/A3, #1948)
 
-A federated node can OPT IN to hiding inbound relayed memories it cannot
-attribute. Set `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED=1` (default **off** /
-permissive) and any inbound `/sync/push` memory that does not reach
+Inbound relayed memories a node cannot attribute are hidden by default on the
+`federated`, `hive` and `production` deployment shapes: the shape pins
+`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED` on at boot, and an explicit zero (or
+any non-truthy value) is refused at boot there (`production` through the
+`asi-hard` posture floor). The `singleton` and `team` shapes do not react and
+stay permissive unless you set `AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED=1`
+yourself. Any inbound `/sync/push` memory that does not reach
 `attest_level=agent_attested` (no verified per-write content signature — it
 would land `claimed`) is **stored** with the system-only lifecycle state
 `quarantined`:
@@ -741,6 +772,23 @@ table.
 > node-wide inventory to that one principal and reported `{"count":0}` over a
 > populated `agent_subkey_certs` table — a security-inventory false negative.
 > `--principal` cannot be shadowed; omit it for the full node-wide list.
+
+## Re-owned rows (share, atomise, promote, consolidate; #8513, #8532)
+
+A signature commits to the owner, namespace, title, kind, `created_at` and
+content of the row it was made over. `memory_share`, atomisation,
+promotion and `memory_consolidate` clone or merge a row into a new owner, so the source signature can never be
+re-derived from the clone. The clone therefore does **not** inherit it:
+`write_signature`, `agent_pubkey`, `pubkey_bound_at`,
+`attestation_downgraded` and `forged_signature_skipped` are dropped,
+`attest_level` is `claimed`, and `attest_reset_reason` names the path
+(`reowned_by_share`, `reowned_by_atomise`, `reowned_by_promote`, `reowned_by_consolidate`). The source
+id and owner are recorded under `shared_from` / `atomised_from` /
+`promoted_from` and the matching `*_agent_id` key. The source row keeps its
+own attestation. Consolidate applies the reset on both backends, tenant and
+substrate/curator paths alike, and its merge loop never copies an attestation
+key from a source (its lineage stays in `derived_from` and
+`consolidated_from_agents`). This is the same rule update applies (#3420).
 
 ## Epistemic-typing provenance (`kind_provenance`, #1945)
 

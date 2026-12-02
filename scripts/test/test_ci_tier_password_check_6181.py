@@ -85,7 +85,7 @@ import urllib.parse
 import warnings
 import weakref
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 import tier_yaml_8187 as ty  # noqa: E402  (an ImportError here names scripts/test/requirements-ci.txt)
 import tier_canary_8187 as canary  # noqa: E402  (the runtime canary, a sibling of this module)
 
@@ -1049,8 +1049,12 @@ def primary_pin_problems(workflow, text, primary):
     if not any(EXPORT_CALL.search(ty.normalised_leaves(ty.lookup(jobs, name))) for name in entry["tier_jobs"] if name in jobs):
         problems.append(f"{workflow}: no pinned job exports the tier URL, so the pin cannot be placed")
     problems += ty.non_tier_runner_problems(workflow, data, set(tier))
+    allowed_local_actions = frozenset((
+        "./.github/actions/prune-runner-tmp",
+        "./.github/actions/docs-only-gate",
+    ))
     for job, where, value in ty.uses_references(data):
-        if where == "job" or value.startswith("./"):
+        if where == "job" or (value.startswith("./") and value not in allowed_local_actions):
             problems.append(f"{workflow} job {ty.job_label(job, jobs)} {where}: "
                             "a local action or reusable workflow call is not allowed here")
     return problems
@@ -3855,9 +3859,9 @@ class TaintScan:
                         names.add(bound)
                         lines.add(node.lineno)
                     sink = (alias.name if isinstance(node, ast.Import) else node.module or "").partition(".")[0]
-                    if sink in TAINT_ALIAS_REFUSED_MODULES and alias.asname not in (None, alias.name) and (
-                            isinstance(node, ast.Import) or not node.level):
-                        lines.add(node.lineno)  # r33 code r32 F2: an alias of a sink module is refused outright, bound or not
+                    if sink in TAINT_ALIAS_REFUSED_MODULES and (isinstance(node, ast.Import) or not node.level):
+                        if isinstance(node, ast.ImportFrom) or alias.asname not in (None, alias.name):
+                            lines.add(node.lineno)  # r33+r34: an alias or from-import of a sink module is refused outright
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 if node.name in TAINT_REBIND_BUILTINS | TAINT_REBIND_MODULES and not in_class:
                     names.add(node.name)
@@ -5071,28 +5075,54 @@ PRECHECK_REFLECTION_ALLOWED = ("opaque_probe_paths", "opaque_finalizer_funcs", "
                                "load_variant", "canary_run", "reload_variant")
 PRECHECK_REFLECTION_CALLS = frozenset(("getattr", "setattr", "delattr", "globals", "locals", "vars", "__import__"))
 PRECHECK_REFLECTION_ATTRS = frozenset(("__dict__", "__class__", "".join(("__glob", "als__")), "__builtins__", "__getattribute__",
-                                       "__subclasses__", "__reduce__", "__reduce_ex__"))
+                                       "__subclasses__", "__reduce__", "__reduce_ex__", "__self__", "sys"))
+PRECHECK_FORBIDDEN_GETATTR = frozenset(PRECHECK_REFLECTION_ATTRS | {"modules", "__import__"})
 PRECHECK_IMPORT_CALLS = frozenset(("import_module", "reload"))
 PRECHECK_DEVICE_PREFIXES =("/dev/", "/proc/")
 PRECHECK_WRITER_NAMES = frozenset(("write_text", "write_bytes", "open"))
 
 
+def _expr_touches_sys_modules(node):
+    """True when an attribute/subscript/call chain starts from ``sys.modules``."""
+    cur = node
+    while True:
+        if isinstance(cur, ast.Attribute) and cur.attr == "modules" and isinstance(cur.value, ast.Name) and cur.value.id == "sys":
+            return True
+        if isinstance(cur, (ast.Attribute, ast.Subscript)):
+            cur = cur.value
+        elif isinstance(cur, ast.Call):
+            cur = cur.func
+        else:
+            return False
+
+
 def precheck_refusals(source):
     """r29 B-2: the line numbers of the shapes the pre-check refuses outright, whatever they receive: ``os._exit``; a device or
     ``/proc`` path given to any call; ``open`` / ``write_text`` / ``write_bytes`` outside ``FIXTURE_WRITERS``; ``exec`` / ``eval`` /
-    ``compile`` (the exempt ``load_variant`` aside); ``getattr`` / ``setattr`` / ``globals`` / ``locals`` / ``vars`` and the
-    ``__dict__`` / ``__class__`` family outside ``PRECHECK_REFLECTION_ALLOWED``."""
+    ``compile`` (the single module-level ``load_variant`` aside); ``getattr`` / ``setattr`` / ``globals`` / ``locals`` / ``vars`` and
+    the ``__dict__`` / ``__class__`` / ``__self__`` / ``sys`` family outside ``PRECHECK_REFLECTION_ALLOWED``."""
     tree = ast.parse(source)
     lines = set()
+    top_load_variants = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "load_variant"]
+    single_top_load_variant = top_load_variants[0] if len(top_load_variants) == 1 else None
 
-    def visit(node, stack, parent=None):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    def visit(node, stack, parent=None, in_class=False, in_legit_load_variant=False):
+        if isinstance(node, ast.ClassDef):
+            in_class = True
+            in_legit_load_variant = False
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             stack = stack + (node.name,)
+            in_legit_load_variant = (node is single_top_load_variant) and not in_class and stack == ("load_variant",)
+        if isinstance(node, ast.Name) and node.id == "__import__" and not set(stack) & set(PRECHECK_REFLECTION_ALLOWED):
+            lines.add(node.lineno)  # r34: any reference to __import__ (including aliasing imp = __import__) is refused
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)) \
+                and _expr_touches_sys_modules(node.value) and not in_legit_load_variant:
+            lines.add(node.lineno)  # r34: attribute/item store or del on sys.modules[...]/sys.modules.get(...)
         if isinstance(node, ast.Attribute):
             if node.attr == "_exit":
                 lines.add(node.lineno)
             if node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id == "sys" \
-                    and "load_variant" not in stack:
+                    and not in_legit_load_variant:
                 # r33 code r32 F2: the module table is read (``sys.modules[__name__]``, ``.get``), never stored into, updated, popped,
                 # deleted or handed on (``patch.dict(sys.modules, ...)``): a stored ``os`` is what every later ``import os`` returns
                 read = (isinstance(parent, ast.Subscript) and parent.value is node and isinstance(parent.ctx, ast.Load)) or (
@@ -5111,21 +5141,23 @@ def precheck_refusals(source):
                 lines.add(node.lineno)  # a device or /proc path (a regex pattern is a pattern, not a path)
             if name in PRECHECK_WRITER_NAMES and not set(stack) & set(FIXTURE_WRITERS):
                 lines.add(node.lineno)
-            if isinstance(func, ast.Name) and func.id in ("exec", "eval", "compile") and "load_variant" not in stack:
+            if isinstance(func, ast.Name) and func.id in ("exec", "eval", "compile") and not in_legit_load_variant:
                 lines.add(node.lineno)
             if isinstance(func, ast.Name) and func.id in PRECHECK_REFLECTION_CALLS \
                     and not set(stack) & set(PRECHECK_REFLECTION_ALLOWED):
                 constant_lookup = func.id == "getattr" and len(node.args) in (2, 3) and not node.keywords \
-                    and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+                    and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str) \
+                    and node.args[1].value not in PRECHECK_FORBIDDEN_GETATTR
                 if not constant_lookup:
-                    lines.add(node.lineno)  # a getattr with a constant name reads one named attribute; the taint scan judges the operand
-        if isinstance(node, ast.ImportFrom) and node.module == "sys" and any(alias.name == "modules" for alias in node.names):
-            lines.add(node.lineno)  # r33: ``from sys import modules`` is the module table under a bare name
+                    lines.add(node.lineno)  # a getattr with a safe constant name reads one named attribute; the taint scan judges the operand
+        if isinstance(node, ast.ImportFrom) and node.module == "sys" \
+                and any(alias.name in ("modules", "*") for alias in node.names):
+            lines.add(node.lineno)  # r33+r34: ``from sys import modules`` or ``from sys import *``
         if isinstance(node, ast.Call) and call_name(node) in PRECHECK_IMPORT_CALLS \
                 and not set(stack) & set(PRECHECK_REFLECTION_ALLOWED):
             lines.add(node.lineno)  # r33: ``importlib.import_module`` / ``importlib.reload`` (``__import__`` is in PRECHECK_REFLECTION_CALLS)
         for child in ast.iter_child_nodes(node):
-            visit(child, stack, node)
+            visit(child, stack, node, in_class, in_legit_load_variant)
 
     visit(tree, ())
     return sorted(lines)
@@ -8688,6 +8720,39 @@ class TestRealFailuresAreKeyedOnTheBlockEnd8187R33(unittest.TestCase):
         summary = "\n" + "-" * 70 + "\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n"
         self.assertEqual(canary.real_failure_heads(R33_RULE + "\n" + R33_FORCED_BLOCK + summary), [])
 # ---- r33 END ----
+
+
+TAINT_R34_D1C_AND_X = {
+    "d1c nested def load_variant": "    def load_variant():\n        sys.modules.update(os=None)\n",
+    "d1c class method load_variant": "    class C:\n        def load_variant(self):\n            sys.modules.update(os=None)\n",
+    "x getattr sys modules": "    getattr(sys, 'modules')['os'] = None\n",
+    "x getattr sys __import__": "    getattr(__builtins__, '__import__')('os')\n",
+    "x bound method __self__": "    sys.modules.get.__self__['os'] = None\n",
+    "x stdlib module sys attr": "    import traceback\n    traceback.sys.modules['os'] = None\n",
+    "x from sys import star": "    from sys import *\n",
+    "x __import__ bound to name": "    imp = __import__\n    imp('os')\n",
+    "x attr store on sys.modules item": "    sys.modules['os'].path = None\n",
+    "x attr store on sys.modules.get": "    sys.modules.get('os').path = None\n",
+    "x unaliased from os import path": "    from os import path\n    path = None\n",
+    "x unaliased from os.path import join": "    from os.path import join\n    join = print\n",
+}
+
+
+class TestR33D1cAndModuleTableBypassClosed8187R34(unittest.TestCase):
+    """r34 (#8236 FINAL security M3): closes D1c reused-name ``load_variant`` exemption bypass and all X module-table /
+    sink-rebind spellings reported in REVIEW-8236-security-r33."""
+
+    def test_every_d1c_and_x_shape_is_flagged(self):
+        survivors = [name for name, body in TAINT_R34_D1C_AND_X.items() if not precheck_lines(TAINT_R28_HEAD + body)]
+        self.assertEqual(survivors, [])
+
+    def test_second_module_level_load_variant_is_flagged(self):
+        src = (
+            "import sys\n"
+            "def load_variant():\n    return 1\n"
+            "def load_variant():\n    sys.modules.update(os=None)\n"
+        )
+        self.assertTrue(precheck_lines(src))
 
 
 if __name__ == "__main__":

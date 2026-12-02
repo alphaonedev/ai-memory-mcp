@@ -28,6 +28,45 @@ from pathlib import Path
 import sys
 from urllib.parse import SplitResult, unquote
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check-tier-password"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "safe_text")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check-tier-password refused::check-tier-password: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 EXIT_OK = 0
 EXIT_WEAK = 1
 EXIT_BAD_INPUT = 2
@@ -150,24 +189,24 @@ def main(argv=None):
     credential = credential_module()
     refusal = credential.mode_problem(args.url_file)
     if refusal is not None:
-        print(f"::error::check-tier-password: {refusal}")
+        print(wa.annotation("error", f"check-tier-password: {refusal}"))
         return EXIT_BAD_INPUT
     try:
         url = args.url_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        print(f"::error::check-tier-password: cannot read the tier URL file ({credential.read_error_name(exc)})")
+        print(wa.annotation("error", f"check-tier-password: cannot read the tier URL file ({credential.read_error_name(exc)})"))
         return EXIT_BAD_INPUT
     url = url[:-1] if url.endswith("\n") else url
     try:
         password, named = components(url)
     except BadInput:
-        print("::error::check-tier-password: the tier URL file does not hold one valid postgres:// URL")
+        print(wa.annotation("error", "check-tier-password: the tier URL file does not hold one valid postgres:// URL"))
         return EXIT_BAD_INPUT
     found = problems(password, named)
     if found:
         sentences = list(dict.fromkeys(describe(code, kind) for code, kind in found))
-        print("::error::check-tier-password: " + "; ".join(sentences)
-              + " (#6181; rotate it to a random value of at least 32 bytes)")
+        print(wa.annotation("error", "check-tier-password: " + "; ".join(sentences)
+                            + " (#6181; rotate it to a random value of at least 32 bytes)"))
         return EXIT_WEAK
     return EXIT_OK
 

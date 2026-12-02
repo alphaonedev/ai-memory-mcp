@@ -30,6 +30,45 @@ import subprocess
 import sys
 from urllib.parse import unquote
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "tier_credential"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "mask_line", "safe_text")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=tier_credential refused::tier_credential: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 EXIT_OK = 0
 EXIT_BAD_INPUT = 2
 EXIT_MODE = 3
@@ -73,7 +112,12 @@ def escape_workflow_command_data(value):
 
 def report(message):
     """Print one fixed ``::error::`` line (the only output of a refusal)."""
-    print("::error::" + escape_workflow_command_data("tier_credential: " + message), file=sys.stderr)
+    print(wa.annotation("error", "tier_credential: " + str(message)), file=sys.stderr)
+
+
+def emit_add_mask(value):
+    """Print one ``::add-mask::`` line via ``workflow_annotation.mask_line``."""
+    print(wa.mask_line(value), flush=True)
 
 
 def mode_check(path):
@@ -210,7 +254,7 @@ def cmd_github_env(args):
     raw_password = split_url(url)[0].partition(":")[2]
     masks = [url, password] + ([raw_password] if raw_password != password else [])
     for value in masks:
-        print("::add-mask::" + escape_workflow_command_data(value), flush=True)
+        emit_add_mask(value)
     names = [URL_VAR] + ([AGE_URL_VAR] if args.age_url else [])
     try:
         with open(target, "a", encoding="utf-8") as handle:
