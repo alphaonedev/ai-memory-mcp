@@ -91,6 +91,24 @@ THE TWO PREDICATES #3556 ADDS (2026-09-21).
       <commit>`), so ancestry is not required; an unparseable banner or a
       bound SHA absent from the repository is fail-closed.
 
+THE AMENDMENT LEDGER (#6124, 2026-11-13). While STATUS is VOID or EXPIRED at
+both ends, (B) has one more honest pass: the change appends NEW dated records
+to the ledger under LEDGER_MARKER at the end of the cert doc, and those records
+together name exactly every changed watched path and every added or removed
+AI_MEMORY_FED_* identifier (a missing or an extra name fails). The ledger is
+append-only (an edited, reordered or removed base record fails), dated within
+[LEDGER_DATE_FLOOR, runner UTC date + LEDGER_DATE_SKEW_DAYS] with dates that never
+decrease, and parsed as a canonical Markdown subset: anything unrecognised in or
+before the region is a refusal (default deny). An amendment never discharges the
+cert: the STATUS word stays VOID/EXPIRED (a VOID <-> EXPIRED flip is routed here,
+never to the re-issue path), the STATUS line is frozen byte for byte except that
+token (3-agent vote 71472661, v9274-status), LIVE behaviour is unchanged, and any
+change of Binds-to while both ends are VOID/EXPIRED, a drop to `-` included, is
+refused (#6774 option B narrowed). Before ANY pass decision one clean-banner
+precondition (clean_banner) proves both ends carry exactly one strict STATUS line,
+at most one strict Binds-to line and no banner-like line the strict grammar did not
+consume.
+
 WHAT THIS DOES NOT CLAIM. A value-only edit of an existing AI_MEMORY_FED_*
 identifier in a file outside the three path watches does not trip the
 identifier check. This gate does not re-run 5.4(2)-(5); it only forces the
@@ -98,21 +116,34 @@ cert-doc to be touched so a human/re-issue cannot be skipped.
 
 Usage:
   scripts/check_cert_expiry.py              # against the resolved range
-  scripts/check_cert_expiry.py --self-test  # plant-a-violation in a scratch
-                                            # repository (never a real branch)
+  scripts/check_cert_expiry.py --self-test  # runs the external corpus (below)
+
+External corpus and ratchet (#6445). The plant-a-violation cells and one
+case per member of the cert-expiry defect class live OUTSIDE this gate, in
+scripts/ci/tests/test_check_cert_expiry_corpus.py. Every case builds its own
+scratch git repository, so no case can depend on another, and a crash in one is
+a named failure while the rest still run. `--self-test` is a thin runner over
+that corpus. scripts/qc-allowlists/cert-expiry-corpus-manifest.txt records each
+case as GREEN (must pass) or RED (known gap, expectedFailure); the corpus's
+ratchet test fails when a case name is deleted or a GREEN case is flipped to RED.
 
 Exit codes: 0 clean / N/A-skip, 1 violation, 2 usage / self-test failure.
 """
 
 import argparse
+import ast
 import contextlib
-import io
+import datetime
+import errno
+import html
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from collections import Counter, namedtuple
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -132,6 +163,7 @@ ENV_SHA_RE = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 # merge-base, diff, show and rev-list had it since 2.24. The floor is the
 # newest of those, because the gate calls `rev-parse --verify` throughout.
 MIN_GIT_VERSION = (2, 30)
+REGULAR_FILE_MODES = ("100644", "100755")  # ls-tree modes read_blob accepts as a file
 
 # POSIX [[:space:]] spelled out so a Unicode space cannot widen the match.
 _S = r"[ \t\r\n\f\v]"
@@ -140,25 +172,140 @@ _S = r"[ \t\r\n\f\v]"
 # / hyphen, optional backticks, case-insensitive hex. They are anchored at line
 # start and require the heading marker / the bold "Binds to", so the section 7
 # history records that QUOTE these words in prose do not match.
+#
+# #6124 round 1 (3-agent vote 71472661, v9274-status): both patterns run on the raw BYTES
+# of one line, and only on a line of at most BANNER_MAX_LINE_BYTES, so no input reaches a
+# regex unbounded (the old Binds pattern was quadratic on a long whitespace run). The
+# STATUS token is case-sensitive from the fixed set with the fixed terminator " as of ",
+# so VOIDED, VOID-LIVE, VOIDLIVE and void never read as VOID. The Binds pattern has no
+# two adjacent optional whitespace runs (each ':' carries its own trailing run).
+_SB = rb"[ \t\r\n\f\v]"
 STATUS_LINE_RE = re.compile(
-    r"^>?" + _S + r"*#{1,3}" + _S + r"*STATUS" + _S + r"*(?:—|–|-)" + _S
-    + r"*\*\*" + _S + r"*(LIVE|VOID|EXPIRED)",
-    re.IGNORECASE,
+    rb"^>?" + _SB + rb"*#{1,3}" + _SB + rb"*(?i:STATUS)" + _SB
+    + "*(?:—|–|-)".encode("utf-8") + _SB + rb"*\*\*" + _SB
+    + rb"*(LIVE|VOID|EXPIRED)(?= as of )"
 )
 BINDS_LINE_RE = re.compile(
-    r"^>?" + _S + r"*\*\*" + _S + r"*Binds" + _S + r"+to" + _S + r"*:?" + _S
-    + r"*\*\*" + _S + r"*:?" + _S + r"*`?([0-9a-fA-F]{40})`?",
+    rb"^>?" + _SB + rb"*\*\*" + _SB + rb"*Binds" + _SB + rb"+to" + _SB + rb"*(?::" + _SB
+    + rb"*)?\*\*" + _SB + rb"*(?::" + _SB + rb"*)?`?([0-9a-fA-F]{40})`?",
     re.IGNORECASE,
 )
+BANNER_MAX_LINE_BYTES = 4096
+STATUS_TOKENS = (b"LIVE", b"VOID", b"EXPIRED")
+# The looser detector (I1): after case-folding (format characters removed, every Unicode
+# space read as a space), a line that names "status" followed only by these separators and
+# then a status word or an emphasis star, or names "bind(s) to" followed by ':', '*', '`'
+# or a run of LOOSE_HEX_RUN hex digits, is banner-like. Any such line the strict grammar
+# did not consume is a decoy and a refusal.
+LOOSE_STATUS_WORDS = ("live", "void", "expired")
+LOOSE_STATUS_SEP = frozenset(" :=—–-*_~`>|#")
+LOOSE_BINDS_SEP = frozenset(" -_*~`")
+LOOSE_BINDS_AFTER = frozenset(":*`")
+LOOSE_HEX = frozenset("0123456789abcdef")
+LOOSE_HEX_RUN = 7
+# Round 2 (#6124, 3-agent vote (71472661) v9274-detector, option B): the BASE end is read by
+# the strict grammar only (SCAN_STRICT); the HEAD end is read by the looser detector
+# (SCAN_LOOSE) while the certification is VOID or EXPIRED at both ends, with the base's own
+# looser-detector lines excused once each (they sit in the frozen region, so a head line
+# that is not byte-identical to one of them is still a refusal), and by the head detector
+# (SCAN_HEAD) while LIVE is at either end. The head detector adds, to the looser detector:
+# HTML entities decoded to a fixed point (more than HTML_UNESCAPE_MAX_PASSES passes is a
+# refusal), NFKC, the co-occurrence of 'status' and a status word (or 'binds') in the line
+# folded to [a-z0-9] only, the same co-occurrence across two adjacent non-blank lines (a soft
+# line break or two table rows), and any non-ASCII letter.
+SCAN_STRICT = "strict"
+SCAN_LOOSE = "loose"
+SCAN_HEAD = "head"
+HTML_UNESCAPE_MAX_PASSES = 4
+CANON_DROP_RE = re.compile(r"[^a-z0-9]+")
+CANON_STATUS = "status"
+CANON_BINDS = "binds"
+LOOSE_STATUS_REASON = "a STATUS-like line the strict grammar does not read"
+LOOSE_BINDS_REASON = "a Binds-like line the strict grammar does not read"
+NON_ASCII_LETTER_REASON = "a non-ASCII letter the head detector does not read"
+OVER_CAP_HEAD_REASON = (
+    f"a line over {BANNER_MAX_LINE_BYTES} bytes the head detector does not read")
+Banner = namedtuple("Banner", "status bound status_raw status_line token_span binds_raw problems")
+ABSENT_BANNER = Banner("ABSENT", "-", None, None, None, (), ())
 
 EXPIRY_SENTENCE = (
     "federation-wire surface changed → the enterprise-federation certification "
     "expires per its §7 → re-issue or void the cert doc in this same change."
 )
 
+# Rule (B) amendment ledger (#6124). While the certification is VOID or EXPIRED at both
+# ends of the range, a federation-wire change passes only when the head doc appends new
+# dated records, under this exact marker line at the end of the doc, that name exactly the
+# changed watched paths and AI_MEMORY_FED_* identifiers. The ledger is a canonical subset
+# of Markdown: anything the parser does not positively recognise is a refusal (design B,
+# 3-agent vote 71472661).
+LEDGER_MARKER = "## Amendment ledger (rule B, append-only)"
+LEDGER_RECORD_RE = re.compile(r"### Amendment ([0-9]{4}-[0-9]{2}-[0-9]{2})")
+LEDGER_ITEM_RE = re.compile(r"- (?:id: (" + FED_ID_PATTERN + r")|path: ([!-~]+))")
+LEDGER_DATE_FLOOR = datetime.date(2026, 11, 13)
+LEDGER_DATE_SKEW_DAYS = 1  # a record may carry the runner's UTC date plus this
+LEDGER_MAX_DOC_BYTES = 8 * 1024 * 1024
+LEDGER_MAX_LINE_BYTES = 256
+LEDGER_STATUSES = ("VOID", "EXPIRED")
+# D-2: a range start with no ledger marker (the release doc) passes only when the head's
+# pre-marker region is that whole doc followed by exactly these bytes (the blank line the
+# marker must follow).
+LEDGER_JOIN = b"\n"
+REGION_FROZEN_TEXT = (
+    "the pre-marker region of {doc} (everything above the '{marker}' line) is frozen while "
+    "the certification is VOID or EXPIRED at both ends: it must be byte-identical to the range "
+    "start (only the status word of the one STATUS line may change, between VOID and EXPIRED), "
+    "and differs at {doc}:{line}; put the change in a new amendment ledger record or re-issue "
+    "the certification as LIVE (#6124, 3-agent vote (71472661) v9274-detector)"
+)
+REGION_MARKERS_TEXT = (
+    "the {side} of the range holds the '{marker}' line {count} times, so its pre-marker region "
+    "of {doc} is not defined (#6124)"
+)
+# D-6: a record item whose fold reads like a banner line is refused.
+LEDGER_ITEM_BANNER_REASON = "an item line that reads like a STATUS or Binds-to line"
+# Unicode categories refused anywhere in the doc: controls (LF excepted), format
+# characters (zero-width, bidi, BOM), line/paragraph separators, private use, unassigned.
+LEDGER_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Co", "Cn", "Cs"})
+LEDGER_SUSPECT_RE = re.compile(r"[^\n\x20-\x7e]")
+# Leading blockquote markers, list markers and spaces: what a line is nested in.
+LEDGER_CONTAINER_RE = re.compile(r"(?:[ >]|[-*+](?=[ ]|$)|[0-9]{1,9}[.)](?=[ ]|$))*")
+LEDGER_FENCE_RE = re.compile(r"(`{3,}|~{3,})(.*)")
+LEDGER_HTML_START_RE = re.compile(r"<[A-Za-z!?/]")
+LEDGER_FRONT_MATTER = ("---", "+++")
+LedgerRecord = namedtuple("LedgerRecord", "line lines names")
+# The canonical item order the parser enforces, named in the refusal and in the rules doc
+# docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md (I5).
+LEDGER_ITEM_ORDER = (
+    "'- id:' lines before '- path:' lines, each group in ascending byte order, no duplicates")
+# F3: the path item grammar is printable ASCII without spaces; the rules doc states it.
+LEDGER_PATH_RESTRICTION = (
+    "A '- path:' item names one section 7 watched path spelled in printable ASCII "
+    "with no space; a watched path outside that form cannot be named and needs a re-issue.")
+# I4: tokens refused inside a construct above the marker that could render as a record or
+# a banner, and the constructs' shapes (each applied only to a line already under the cap).
+PRE_REGION_TOKENS = ("amendment", "status")
+PRE_SETEXT_RE = re.compile(r" {0,3}(?:=+|-+) *")
+PRE_LINK_REF_RE = re.compile(r" {0,3}\[[^\]]*\]:")
+# A line's container prefix above the ledger: block-quote marks, indentation and list
+# bullets (nested in any order); it is blanked before the emphasis scan.
+PRE_CONTAINER_RE = re.compile(r"(?:[ \t>]|[*+-][ \t]|[0-9]{1,9}[.)][ \t])+")
+PRE_TOKEN_RE = re.compile(r"amendment|status", re.IGNORECASE)
+
 
 class GateError(Exception):
     """Evidence is missing or ambiguous: the gate fails closed."""
+
+
+class LedgerError(GateError):
+    """The amendment ledger on one side of the range is not in the canonical form."""
+
+    def __init__(self, reason, line, side):
+        self.reason = reason
+        self.line = line
+        self.side = side
+        where = f"at {CERT_DOC}:{line}" if line else f"in {CERT_DOC}"
+        super().__init__(f"amendment ledger ({side}): {reason} {where}")
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +416,14 @@ def changed_paths(repo, frm, to):
 
 def extract_fed_ids(repo, tree):
     """Unique AI_MEMORY_FED_* identifiers in src/ at TREE (set of str)."""
-    proc = run_git(repo, "grep", "-h", "-I", "-E", FED_ID_PATTERN, tree, "--", "src")
+    # -a scans every blob as text: -I would take its binary/text decision from
+    # attributes (a head's .gitattributes `binary` line could hide a new id,
+    # #6174). The attributes file is also neutralised and textconv is off, so
+    # the match is on the raw tree-object bytes only.
+    proc = run_git(
+        repo, "-c", "core.attributesFile=/dev/null", "grep", "-h", "-a", "--no-textconv",
+        "-E", FED_ID_PATTERN, tree, "--", "src",
+    )
     if proc.returncode == 1:  # no match
         return set()
     if proc.returncode != 0:
@@ -289,34 +443,397 @@ def wire_drift(repo, frm, to):
     return out
 
 
+def read_blob(repo, tree, path):
+    """The bytes of the regular file PATH at TREE, or None when PATH is provably absent
+    there (#6977). Fail-closed: `git ls-tree` exiting 0 with empty output is the ONLY
+    proof of absence. Any git failure (unresolvable tree, missing or corrupt object,
+    timeout), a non-file entry (directory, symlink, submodule) or an unreadable blob
+    raises GateError, so a read error can never be mistaken for a missing file."""
+    listed = run_git(repo, "ls-tree", "-z", "--full-tree", "--end-of-options", tree, path)
+    if listed.returncode != 0:
+        err = listed.stderr.decode("utf-8", "replace").strip()
+        raise GateError(f"git ls-tree {tree} {path} exited {listed.returncode}: {err}")
+    entries = [e for e in listed.stdout.split(b"\0") if e]
+    if not entries:
+        return None
+    if len(entries) != 1:
+        raise GateError(f"git ls-tree {tree} {path} listed {len(entries)} entries, expected one")
+    meta, _, name = entries[0].partition(b"\t")
+    fields = meta.decode("ascii", "replace").split(" ")
+    if len(fields) != 3 or name.decode("utf-8", "replace") != path:
+        raise GateError(f"git ls-tree {tree} {path} returned an unparseable entry")
+    mode, kind, sha = fields
+    if kind != "blob" or mode not in REGULAR_FILE_MODES:
+        raise GateError(f"{path} at {tree} is a {kind} (mode {mode}), not a regular file")
+    blob = run_git(repo, "cat-file", "blob", sha)
+    if blob.returncode != 0:
+        err = blob.stderr.decode("utf-8", "replace").strip()
+        raise GateError(f"git cat-file blob {sha} ({path} at {tree}) exited {blob.returncode}: {err}")
+    return blob.stdout
+
+
+def loose_fold(text):
+    """TEXT case-folded for the looser detector: format characters (zero-width, bidi)
+    removed and every Unicode space read as one ASCII space."""
+    kept = []
+    for ch in text:
+        if ch.isspace():
+            kept.append(" ")
+        elif unicodedata.category(ch) != "Cf":
+            kept.append(ch)
+    return "".join(kept).casefold()
+
+
+def status_like(folded):
+    """True iff FOLDED names 'status' followed only by separators and then a status word
+    or an emphasis star. Linear: each scan step moves past the previous match."""
+    at = folded.find("status")
+    while at != -1:
+        i = at + len("status")
+        star = False
+        while i < len(folded) and folded[i] in LOOSE_STATUS_SEP:
+            star = star or folded[i] == "*"
+            i += 1
+        if star or folded.startswith(LOOSE_STATUS_WORDS, i):
+            return True
+        at = folded.find("status", i)
+    return False
+
+
+def binds_like(folded):
+    """True iff FOLDED names 'bind' or 'binds', separators, 'to', then ':', '*', '`' or a
+    run of LOOSE_HEX_RUN hex digits. Linear."""
+    at = folded.find("bind")
+    while at != -1:
+        i = at + len("bind")
+        if i < len(folded) and folded[i] == "s":
+            i += 1
+        while i < len(folded) and folded[i] in LOOSE_BINDS_SEP:
+            i += 1
+        if folded.startswith("to", i):
+            j = i + 2
+            while j < len(folded) and folded[j] == " ":
+                j += 1
+            if j < len(folded) and folded[j] in LOOSE_BINDS_AFTER:
+                return True
+            k = j
+            while k < len(folded) and k - j < LOOSE_HEX_RUN and folded[k] in LOOSE_HEX:
+                k += 1
+            if k - j >= LOOSE_HEX_RUN:
+                return True
+        at = folded.find("bind", at + len("bind"))
+    return False
+
+
+def head_fold(text):
+    """(FOLDED, OVER) of TEXT for the head detector: HTML entities decoded to a fixed point,
+    NFKC, then loose_fold. OVER is True when HTML_UNESCAPE_MAX_PASSES passes do not reach
+    the fixed point (an entity nested deeper than that is itself a refusal). Linear in TEXT
+    for a bounded pass count."""
+    over = False
+    for _ in range(HTML_UNESCAPE_MAX_PASSES):
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    else:
+        over = html.unescape(text) != text
+    return loose_fold(unicodedata.normalize("NFKC", text)), over
+
+
+def canon_status(canon):
+    return CANON_STATUS in canon and any(word in canon for word in LOOSE_STATUS_WORDS)
+
+
+def _non_ascii_letter(folded):
+    return any(ord(ch) > 0x7F and unicodedata.category(ch).startswith("L") for ch in folded)
+
+
+def _scan(blob, capped, mode, excuse):
+    """(Banner, flagged) of the cert doc BLOB. FLAGGED counts, by line bytes, the lines the
+    looser detector marked. MODE is SCAN_STRICT, SCAN_LOOSE or SCAN_HEAD; EXCUSE (a Counter
+    of line bytes, SCAN_LOOSE only) skips each listed line once."""
+    if blob is None:
+        return ABSENT_BANNER, Counter()
+    if capped and len(blob) > LEDGER_MAX_DOC_BYTES:
+        reason = f"the document is {len(blob)} bytes, over the {LEDGER_MAX_DOC_BYTES}-byte limit"
+        return Banner("UNPARSEABLE", "-", None, None, None, (), ((reason, None),)), Counter()
+    excuse = Counter(excuse or ())
+    flagged = Counter()
+    statuses = []
+    binds = []
+    loose_status = []
+    loose_binds = []
+    other = []
+    prev_canon = None
+    for number, line in enumerate(blob.split(b"\n"), 1):
+        rest = line
+        strict_here = False
+        over_cap = len(line) > BANNER_MAX_LINE_BYTES
+        if not over_cap:
+            found = STATUS_LINE_RE.match(line)
+            if found:
+                statuses.append((number, line, found.span(1)))
+                rest = line[found.end():]
+                strict_here = True
+            else:
+                found = BINDS_LINE_RE.match(line)
+                if found:
+                    binds.append((number, line, found.group(1).decode("ascii").lower()))
+                    rest = line[found.end():]
+                    strict_here = True
+        if mode == SCAN_STRICT:
+            continue
+        if mode == SCAN_HEAD:
+            if over_cap:
+                other.append((OVER_CAP_HEAD_REASON, number))
+                prev_canon = None
+                continue
+            folded, over = head_fold(rest.decode("utf-8", "replace"))
+            canon = CANON_DROP_RE.sub("", folded)
+            is_status = over or status_like(folded) or canon_status(canon)
+            is_binds = binds_like(folded) or CANON_BINDS in canon
+            # A soft line break: STATUS and a status word on two adjacent non-blank lines,
+            # neither of which reads as STATUS-like alone. A line already flagged ends the
+            # pair, so one banner-like line is reported once.
+            if not is_status and not is_binds and prev_canon is not None:
+                is_status = canon_status(prev_canon + canon)
+            if _non_ascii_letter(folded):
+                other.append((NON_ASCII_LETTER_REASON, number))
+            flagged_here = is_status or is_binds
+            prev_canon = canon if rest.strip() and not flagged_here and not strict_here else None
+        else:
+            folded = loose_fold(rest.decode("utf-8", "replace"))
+            is_status = status_like(folded)
+            is_binds = binds_like(folded)
+            if (is_status or is_binds) and excuse[line] > 0:
+                excuse[line] -= 1
+                continue
+        if is_status or is_binds:
+            flagged[line] += 1
+        if is_status:
+            loose_status.append(number)
+        if is_binds:
+            loose_binds.append(number)
+    problems = []
+    if len(statuses) > 1:
+        problems.append(("a second STATUS line under the strict grammar", statuses[1][0]))
+    if len(binds) > 1:
+        problems.append(("a second Binds-to line under the strict grammar", binds[1][0]))
+    problems.extend((LOOSE_STATUS_REASON, n) for n in loose_status)
+    problems.extend((LOOSE_BINDS_REASON, n) for n in loose_binds)
+    problems.extend(other)
+    problems.sort(key=lambda p: p[1])
+    if not statuses:
+        problems.append(("no STATUS line under the strict grammar", None))
+    if len(statuses) + len(loose_status) > 1:
+        status = "DUPLICATE"
+    elif statuses:
+        status = statuses[0][1][slice(*statuses[0][2])].decode("ascii")
+    else:
+        status = "UNPARSEABLE"
+    if len(binds) + len(loose_binds) > 1:
+        bound = "DUPLICATE"
+    elif binds and not loose_binds:
+        bound = binds[0][2]
+    else:
+        bound = "-"
+    first = statuses[0] if statuses else (None, None, None)
+    return Banner(status, bound, first[1], first[0], first[2],
+                  tuple(b[1] for b in binds), tuple(problems)), flagged
+
+
+def banner_scan(blob, capped, mode=SCAN_LOOSE, excuse=None):
+    """The Banner of the cert doc BLOB (bytes, or None when absent). Every line is read as
+    raw bytes; the strict patterns run only on a line within BANNER_MAX_LINE_BYTES, and the
+    detector MODE runs on what the strict grammar did not consume. PROBLEMS lists
+    (reason, line) for every form the precondition refuses; the size cap applies when
+    CAPPED (the head), before the split."""
+    return _scan(blob, capped, mode, excuse)[0]
+
+
+def base_excuse(blob):
+    """The lines (Counter of line bytes) the looser detector marks in the base doc BLOB:
+    inherited history the head may carry unchanged while the region is frozen."""
+    return _scan(blob, False, SCAN_LOOSE, None)[1]
+
+
+def scan_banner(repo, tree, capped):
+    return banner_scan(read_blob(repo, tree, CERT_DOC), capped)
+
+
 def cert_banner(repo, tree):
     """(STATUS, BINDS) of the cert doc at TREE.
 
-    STATUS: LIVE | VOID | EXPIRED | UNPARSEABLE (doc present, no STATUS line)
-    | DUPLICATE (two or more STATUS lines: a decoy above the real banner must
-    not be read as the banner) | ABSENT (no doc at TREE).
-    BINDS: the lowercase 40-hex bound SHA, "-" when no Binds-to line matches,
-    "DUPLICATE" when two or more do.
+    STATUS: LIVE | VOID | EXPIRED | UNPARSEABLE (doc present, no strict STATUS line)
+    | DUPLICATE (two or more STATUS lines, a STATUS-like decoy included: a decoy above the
+    real banner must not be read as the banner) | ABSENT (no doc at TREE).
+    BINDS: the lowercase 40-hex bound SHA, "-" when no strict Binds-to line matches,
+    "DUPLICATE" when two or more Binds-to or Binds-like lines do.
     """
-    proc = run_git(repo, "show", "--end-of-options", f"{tree}:{CERT_DOC}")
-    if proc.returncode != 0:
-        return ("ABSENT", "-")
-    lines = proc.stdout.decode("utf-8", "replace").split("\n")
-    statuses = [m for m in (STATUS_LINE_RE.match(ln) for ln in lines) if m]
-    binds = [m for m in (BINDS_LINE_RE.match(ln) for ln in lines) if m]
-    if not statuses:
-        status = "UNPARSEABLE"
-    elif len(statuses) == 1:
-        status = statuses[0].group(1).upper()
-    else:
-        status = "DUPLICATE"
-    if not binds:
-        bound = "-"
-    elif len(binds) == 1:
-        bound = binds[0].group(1).lower()
-    else:
-        bound = "DUPLICATE"
-    return (status, bound)
+    found = scan_banner(repo, tree, capped=True)
+    return (found.status, found.bound)
+
+
+BANNER_UNPARSEABLE_TEXT = (
+    "{PREFIX}: ERROR — {CERT_DOC} at {where} has no parseable STATUS line. "
+    "Expected a line shaped like '> ## STATUS — **LIVE as of …**' "
+    "(blockquote, heading level, dash style, spacing and hex case are "
+    "tolerated). If this change reformatted the banner, restore that "
+    "shape; if it removed the banner, the document must say LIVE, VOID "
+    "or EXPIRED. Fail-closed, #3556."
+)
+BANNER_DUPLICATE_TEXT = (
+    "{PREFIX}: ERROR — {CERT_DOC} at {where} has two or more STATUS banner "
+    "lines; the gate reads exactly one and will not guess which is the "
+    "banner (a decoy line above the real banner is how a stale LIVE "
+    "could be read as VOID). Remove the duplicate. Fail-closed, #3556."
+)
+BINDS_DUPLICATE_TEXT = (
+    "{PREFIX}: ERROR — {CERT_DOC} at {where} has two or more Binds-to "
+    "lines; the gate reads exactly one and will not guess which SHA the "
+    "LIVE claim binds to. Remove the duplicate. Fail-closed, #3556."
+)
+BANNER_MALFORMED_TEXT = (
+    "The cert doc at {where} does not carry exactly one STATUS banner line "
+    "and at most one Binds-to line (parsed: {parsed}) — "
+    "the gate reads one banner and will not guess; a duplicated, look-alike or "
+    "unparseable banner is not a re-issue, not a voiding record and not an "
+    "amendment (#3556)."
+)
+
+
+def banner_text(template, where):
+    return template.format(PREFIX=PREFIX, CERT_DOC=CERT_DOC, where=where)
+
+
+class BannerError(GateError):
+    """I1: the banner at one end of the range is not exactly one clean STATUS line and
+    at most one clean Binds-to line."""
+
+    def __init__(self, reason, line, side, banner):
+        self.reason = reason
+        self.line = line
+        self.side = side
+        self.banner = banner
+        where = f"at {CERT_DOC}:{line}" if line else f"in {CERT_DOC}"
+        super().__init__(f"banner ({side}): {reason} {where}")
+
+    def lines(self):
+        where = "HEAD" if self.side == "head" else "the range start"
+        out = [f"{PREFIX}: ERROR — {self}" + " (fail-closed)"]
+        # The #3556 text follows the parsed status, so a lone decoy line (no strict line
+        # at all) reads UNPARSEABLE, never "two or more STATUS banner lines".
+        if self.banner.status == "UNPARSEABLE":
+            out.append(banner_text(BANNER_UNPARSEABLE_TEXT, where))
+        elif self.banner.status == "DUPLICATE":
+            out.append(banner_text(BANNER_DUPLICATE_TEXT, where))
+        elif "Binds" in self.reason:
+            out.append(banner_text(BINDS_DUPLICATE_TEXT, where))
+        out.append(BANNER_MALFORMED_TEXT.format(
+            where=where, parsed=fmt_banner((self.banner.status, self.banner.bound))))
+        return out
+
+
+def clean_banner(banner_mb, banner_head):
+    """I1, the ONE clean-banner precondition: at both ends the doc is absent or carries
+    exactly one strict STATUS line, at most one strict Binds-to line and no banner-like
+    line the strict grammar did not consume. Raises BannerError for the first problem."""
+    for side, banner in (("base", banner_mb), ("head", banner_head)):
+        if banner.problems:
+            reason, line = banner.problems[0]
+            raise BannerError(reason, line, side, banner)
+
+
+def frozen_status(banner_mb, banner_head):
+    """B-1 / B-2: while both ends are VOID or EXPIRED the STATUS line is frozen. It is
+    byte-identical at both ends, or only the status token differs (VOID <-> EXPIRED)."""
+    if banner_mb.status_raw == banner_head.status_raw:
+        return
+    if banner_mb.status != banner_head.status:
+        lo, hi = banner_mb.token_span
+        token = banner_head.status.encode("ascii")
+        if banner_mb.status_raw[:lo] + token + banner_mb.status_raw[hi:] == banner_head.status_raw:
+            return
+    raise GateError(
+        f"the STATUS line at {CERT_DOC}:{banner_head.status_line} is frozen while the "
+        "certification is not LIVE: on an amendment pass it must be byte-identical to the "
+        "range start (only the status word may change, between VOID and EXPIRED); put the "
+        "reason for the change in the amendment ledger record (#6124, 3-agent vote 71472661)"
+    )
+
+
+def pre_region(blob, side):
+    """(REGION, MARKED) of the cert doc BLOB: the bytes above the one exact ledger marker
+    line and True, or the whole doc and False when it has no marker. Two or more marker lines
+    leave the region undefined: GateError. Linear."""
+    marker = LEDGER_MARKER.encode("ascii")
+    offset = 0
+    found = []
+    for line in blob.split(b"\n"):
+        if line == marker:
+            found.append(offset)
+        offset += len(line) + 1
+    if len(found) > 1:
+        raise GateError(REGION_MARKERS_TEXT.format(
+            side="head" if side == "head" else "start", marker=LEDGER_MARKER,
+            count=len(found), doc=CERT_DOC))
+    if not found:
+        return blob, False
+    return blob[:found[0]], True
+
+
+def ledger_join(base_doc):
+    """D-2: the ONE byte string a range start with no marker is followed by in the head's
+    pre-marker region: the shortest that leaves the marker after a blank line."""
+    if base_doc.endswith(b"\n\n") or base_doc == b"\n":
+        return b""
+    if base_doc.endswith(b"\n"):
+        return LEDGER_JOIN
+    return LEDGER_JOIN + LEDGER_JOIN
+
+
+def frozen_region_diff(base_blob, head_blob, banner_mb, banner_head):
+    """D-1 / D-2: the 1-based line of the head doc where its pre-marker region first differs
+    from the one the range start fixes, or None when it is byte-identical. The range start
+    fixes its own pre-marker region; a start with no marker fixes its whole doc followed by
+    LEDGER_JOIN when the head holds the marker, else its whole doc. The one exception is the
+    status token of the base's strict STATUS line, which may change between VOID and EXPIRED
+    (B-2)."""
+    base_region, base_marked = pre_region(base_blob, "base")
+    head_region, head_marked = pre_region(head_blob, "head")
+    if not base_marked and head_marked:
+        base_region += ledger_join(base_region)
+    want = _region_lines(base_region)
+    got = _region_lines(head_region)
+    if banner_mb.status != banner_head.status and banner_mb.status_line is not None:
+        at = banner_mb.status_line - 1
+        lo, hi = banner_mb.token_span
+        if at < len(want) and want[at] == banner_mb.status_raw + b"\n":
+            want[at] = want[at][:lo] + banner_head.status.encode("ascii") + want[at][hi:]
+    if want == got:
+        return None
+    for number, (old, new) in enumerate(zip(want, got), 1):
+        if old != new:
+            return number
+    return min(len(want), len(got)) + 1
+
+
+def _region_lines(region):
+    """The lines of REGION (bytes), each with its line feed, so a region that ends one line
+    early (a moved marker) differs at that line and never matches a blank line."""
+    parts = region.split(b"\n")
+    lines = [part + b"\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def check_frozen_region(base_blob, head_blob, banner_mb, banner_head):
+    """D-1: raise GateError naming the frozen region and the first differing line."""
+    line = frozen_region_diff(base_blob, head_blob, banner_mb, banner_head)
+    if line is not None:
+        raise GateError(REGION_FROZEN_TEXT.format(doc=CERT_DOC, marker=LEDGER_MARKER, line=line))
 
 
 def fmt_banner(banner):
@@ -324,33 +841,508 @@ def fmt_banner(banner):
 
 
 # ---------------------------------------------------------------------------
+# Rule (B) amendment ledger (#6124)
+# ---------------------------------------------------------------------------
+
+
+def _strip_container(line):
+    """(prefix, rest): the leading quote/list/space markers and what follows them."""
+    end = LEDGER_CONTAINER_RE.match(line).end()
+    return line[:end], line[end:]
+
+
+def _names_amendment(rest):
+    return rest.startswith("#") and "amendment" in rest.casefold()
+
+
+def ledger_present(blob, capped=True):
+    """True iff any line of BLOB (bytes) looks like a heading naming an amendment, so
+    the doc must be parsed as carrying a ledger. A doc without one has no records. When
+    CAPPED (the head), a doc over LEDGER_MAX_DOC_BYTES is present, so parse_ledger refuses
+    it on its size before any split (F4)."""
+    if capped and len(blob) > LEDGER_MAX_DOC_BYTES:
+        return True
+    for line in blob.split(b"\n"):
+        rest = line.lstrip(b" >*+-0123456789.)")
+        if rest.startswith(b"#") and b"amendment" in rest.lower():
+            return True
+    return False
+
+
+def _names_token(text):
+    folded = text.casefold()
+    return any(token in folded for token in PRE_REGION_TOKENS)
+
+
+def _blank_code_spans(line):
+    """LINE with every inline code span (a backtick run up to the next run of the same
+    length) replaced by spaces. Linear: each run is visited once per length bucket."""
+    runs = [(m.start(), m.end()) for m in re.finditer(r"`+", line)]
+    by_length = {}
+    for index, (lo, hi) in enumerate(runs):
+        by_length.setdefault(hi - lo, []).append(index)
+    cursor = dict.fromkeys(by_length, 0)
+    out = list(line)
+    index = 0
+    while index < len(runs):
+        lo, hi = runs[index]
+        bucket = by_length[hi - lo]
+        while cursor[hi - lo] < len(bucket) and bucket[cursor[hi - lo]] <= index:
+            cursor[hi - lo] += 1
+        if cursor[hi - lo] == len(bucket):
+            index += 1
+            continue
+        close = bucket[cursor[hi - lo]]
+        for k in range(lo, runs[close][1]):
+            out[k] = " "
+        index = close + 1
+    return "".join(out)
+
+
+def _is_punct(ch):
+    return unicodedata.category(ch)[0] in "PS"
+
+
+def _delimiter_runs(text):
+    """The emphasis delimiter runs of TEXT as [char, start, end, can_open, can_close]:
+    maximal runs of '*' or '_' that are not backslash-escaped, with the CommonMark
+    left/right-flanking rules ('_' may not open or close inside a word). Linear."""
+    runs = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch not in "*_" or (i > 0 and text[i - 1] == "\\"):
+            i += 1
+            continue
+        j = i
+        while j < len(text) and text[j] == ch:
+            j += 1
+        before = text[i - 1] if i > 0 else " "
+        after = text[j] if j < len(text) else " "
+        left = not after.isspace() and (
+            not _is_punct(after) or before.isspace() or _is_punct(before))
+        right = not before.isspace() and (
+            not _is_punct(before) or after.isspace() or _is_punct(after))
+        if ch == "*":
+            can_open, can_close = left, right
+        else:
+            can_open = left and (not right or _is_punct(before))
+            can_close = right and (not left or _is_punct(after))
+        runs.append([ch, i, j, can_open, can_close])
+        i = j
+    return runs
+
+
+def _emphasis_hit(paragraph):
+    """The line number of the first emphasis span in PARAGRAPH ((number, line) pairs)
+    that names an amendment or a status, or None. Container prefixes ('>', a list bullet)
+    are blanked and a line left empty by that ends the paragraph; code spans are blanked.
+    Delimiter runs pair as in the CommonMark process-emphasis step (nearest opener of the
+    same character, the rule of 3, partial consumption of a run, openers between a pair
+    dropped, a per-key bottom so a failed look-back is never repeated): linear in the
+    paragraph. Every byte between a paired opener and closer is emphasis; a token that
+    starts inside any such span is a hit."""
+    for pieces in _emphasis_blocks(paragraph):
+        hit = _emphasis_hit_flat(pieces)
+        if hit:
+            return hit
+    return None
+
+
+def _emphasis_blocks(paragraph):
+    """The inline blocks of PARAGRAPH as lists of (number, prepared text): code spans and
+    the container prefix blanked to spaces (same length), split where a line is empty
+    after that."""
+    blocks = []
+    pieces = []
+    for number, line in paragraph:
+        text = _blank_code_spans(line)
+        container = PRE_CONTAINER_RE.match(text)
+        if container:
+            text = " " * container.end() + text[container.end():]
+        if not text.strip():
+            if pieces:
+                blocks.append(pieces)
+            pieces = []
+            continue
+        pieces.append((number, text))
+    if pieces:
+        blocks.append(pieces)
+    return blocks
+
+
+def _emphasis_spans(pieces):
+    """(joined text, [(offset, line number)], [(opener lo, opener hi, closer lo, closer hi)])
+    for PIECES ((number, prepared text) pairs), offsets in the joined text."""
+    flat = []
+    owner = []
+    runs = []
+    offset = 0
+    for number, text in pieces:
+        for run in _delimiter_runs(text):
+            run[1] += offset
+            run[2] += offset
+            runs.append(run)
+        flat.append(text)
+        owner.append((offset, number))
+        offset += len(text) + 1
+    joined = "\n".join(flat)
+    spans = []
+    # Each run: [char, start, end, can_open, can_close, remaining, original, sequence].
+    stack = []
+    bottom = {}
+    for sequence, run in enumerate(runs):
+        run.extend([run[2] - run[1], run[2] - run[1], sequence])
+        ch, _, _, can_open, can_close = run[:5]
+        if can_close:
+            key = (ch, can_open, run[6] % 3)
+            floor = bottom.get(key, -1)
+            k = len(stack) - 1
+            while run[5] > 0 and k >= 0 and stack[k][7] > floor:
+                opener = stack[k]
+                if opener[0] != ch:
+                    k -= 1
+                    continue
+                both = (opener[3] and opener[4]) or (can_open and can_close)
+                if both and (opener[6] + run[6]) % 3 == 0 and not (
+                        opener[6] % 3 == 0 and run[6] % 3 == 0):
+                    k -= 1
+                    continue
+                used = min(2 if opener[5] >= 2 and run[5] >= 2 else 1, opener[5], run[5])
+                lo = opener[1] + opener[5] - used
+                hi = run[1] + (run[6] - run[5]) + used
+                spans.append((lo, lo + used, hi - used, hi))
+                opener[5] -= used
+                run[5] -= used
+                del stack[k + 1:]
+                if opener[5] == 0:
+                    del stack[k]
+                k = len(stack) - 1
+            if run[5] > 0:
+                bottom[key] = sequence - 1
+        if can_open and run[5] > 0:
+            stack.append(run)
+    return joined, owner, spans
+
+
+def _emphasis_hit_flat(pieces):
+    if not pieces:
+        return None
+    joined, owner, spans = _emphasis_spans(pieces)
+    cover = [0] * (len(joined) + 1)
+    for lo, _, _, hi in spans:
+        cover[lo] += 1
+        cover[hi] -= 1
+    depth = 0
+    covered = [0]  # covered[i]: how many of the first i characters are inside emphasis
+    for i in range(len(joined)):
+        depth += cover[i]
+        covered.append(covered[-1] + (depth > 0))
+    for found in PRE_TOKEN_RE.finditer(joined):
+        if covered[found.end()] > covered[found.start()]:
+            at = found.start()
+            number = pieces[0][0]
+            for start, owner_number in owner:
+                if start <= at:
+                    number = owner_number
+            return number
+    return None
+
+
+def _check_pre_region(lines, side):
+    """Refuse every construct above the marker that could hide or fake a record or a
+    banner (I4): default deny over a fixed safe subset. The per-line byte cap is checked
+    before any regex touches the line."""
+    if lines and lines[0] in LEDGER_FRONT_MATTER:
+        raise LedgerError("front matter on line 1 is not supported", 1, side)
+    for number, line in enumerate(lines, 1):
+        if len(line.encode("utf-8")) > BANNER_MAX_LINE_BYTES:
+            raise LedgerError(
+                f"line longer than {BANNER_MAX_LINE_BYTES} bytes above the ledger", number, side)
+    fence = None  # (char, length, opener line number) while a fence is open
+    paragraph = []
+    for number, line in enumerate(lines, 1):
+        if line.count("<!--") > 1:
+            raise LedgerError("a second '<!--' on one line above the ledger", number, side)
+        prefix, rest = _strip_container(line)
+        found = LEDGER_FENCE_RE.fullmatch(rest)
+        if found and prefix:
+            raise LedgerError(
+                "a fence-like line inside a container or indented is not supported", number, side)
+        if fence is not None:
+            run, info = found.groups() if found else ("", "")
+            if run and run[0] == fence[0] and len(run) >= fence[1] and not info.strip(" "):
+                fence = None
+            elif _names_token(line):
+                raise LedgerError(
+                    "a fence body naming an amendment or a status above the ledger", number, side)
+            continue
+        if found:
+            run, info = found.groups()
+            if run[0] == "`" and "`" in info:
+                raise LedgerError(
+                    "a fence opener with a backtick in its info string is not supported", number, side)
+            fence = (run[0], len(run), number)
+            hit = _emphasis_hit(paragraph)
+            if hit:
+                raise LedgerError(
+                    "emphasis naming an amendment or a status above the ledger", hit, side)
+            paragraph = []
+            continue
+        if LEDGER_HTML_START_RE.match(rest) and not (
+                rest.startswith("<!--") and rest.find("-->", 4) != -1):
+            raise LedgerError(
+                "an HTML block start is not supported (only a one-line <!-- ... --> comment)",
+                number, side)
+        if "<!--" in line and line.rfind("-->") < line.rfind("<!--"):
+            raise LedgerError("an HTML comment not closed on its line above the ledger", number, side)
+        if LEDGER_HTML_START_RE.search(_blank_code_spans(line)) and _names_token(line):
+            raise LedgerError("inline HTML naming an amendment or a status above the ledger",
+                              number, side)
+        if PRE_LINK_REF_RE.match(rest) and _names_token(line):
+            raise LedgerError(
+                "a link reference definition naming an amendment or a status above the ledger",
+                number, side)
+        if (number < len(lines) and line.strip() and PRE_SETEXT_RE.fullmatch(lines[number])
+                and _names_token(line)):
+            raise LedgerError(
+                "a setext heading naming an amendment or a status above the ledger", number, side)
+        if _names_amendment(rest):
+            raise LedgerError("a heading-like line naming an amendment outside the ledger", number, side)
+        if line.strip():
+            paragraph.append((number, line))
+        else:
+            hit = _emphasis_hit(paragraph)
+            if hit:
+                raise LedgerError(
+                    "emphasis naming an amendment or a status above the ledger", hit, side)
+            paragraph = []
+    if fence is not None:
+        raise LedgerError("a fence opened here is still open at the ledger marker", fence[2], side)
+    hit = _emphasis_hit(paragraph)
+    if hit:
+        raise LedgerError("emphasis naming an amendment or a status above the ledger", hit, side)
+    if not lines or lines[-1] != "":
+        raise LedgerError("the ledger marker must follow a blank line", len(lines) + 1, side)
+    found = sum(1 for line in lines if STATUS_LINE_RE.match(line.encode("utf-8")))
+    if found != 1:
+        raise LedgerError(
+            f"the STATUS banner must appear exactly once, above the ledger (found {found})", None, side)
+
+
+def item_reads_like_banner(line):
+    """D-6: True iff the record item LINE, folded like a head line, reads like a STATUS or
+    Binds-to line (the looser detector, or the co-occurrence in its [a-z0-9] fold)."""
+    folded = loose_fold(line)
+    canon = CANON_DROP_RE.sub("", folded)
+    return (status_like(folded) or binds_like(folded) or canon_status(canon)
+            or CANON_BINDS in canon)
+
+
+def _parse_region(lines, first, side, watched_from):
+    """Records of the ledger region LINES (the lines after the marker; FIRST is the
+    1-based number of LINES[0]). The grammar, with no other form accepted:
+        "" then zero or more records separated by one "" line;
+        record = "### Amendment YYYY-MM-DD", "", one or more sorted unique items;
+        item = "- id: AI_MEMORY_FED_*" or "- path: <section 7 watched path>".
+    Record dates never decrease (equal days allowed). A path item of record index
+    WATCHED_FROM or later must be a watched path (None: no record is checked, the base)."""
+    records = []
+    state = "blank"
+    heading = None
+    items = []
+    previous_day = None
+    for number, line in enumerate(lines, first):
+        if len(line.encode("utf-8")) > LEDGER_MAX_LINE_BYTES:
+            raise LedgerError(f"line longer than {LEDGER_MAX_LINE_BYTES} bytes", number, side)
+        if not line.isascii():
+            raise LedgerError("character outside printable ASCII in the ledger", number, side)
+        if state in ("blank", "hblank"):
+            if line != "":
+                raise LedgerError("expected a blank line", number, side)
+            state = "head" if state == "blank" else "item1"
+        elif state == "head":
+            found = LEDGER_RECORD_RE.fullmatch(line)
+            if not found:
+                raise LedgerError("expected '### Amendment YYYY-MM-DD'", number, side)
+            try:
+                day = datetime.date.fromisoformat(found.group(1))
+            except ValueError:
+                raise LedgerError(f"date {found.group(1)} is not a calendar date", number, side) from None
+            if day < LEDGER_DATE_FLOOR:
+                raise LedgerError(
+                    f"date {found.group(1)} is before the ledger floor {LEDGER_DATE_FLOOR.isoformat()}",
+                    number, side)
+            if previous_day is not None and day < previous_day:
+                raise LedgerError(
+                    f"record dated {day.isoformat()} is before the previous record dated "
+                    f"{previous_day.isoformat()}; record dates must not decrease", number, side)
+            previous_day = day
+            heading = (number, line, day)
+            items = []
+            state = "hblank"
+        else:  # "item1" or "items"
+            if line == "" and state == "items":
+                records.append(_record(heading, items))
+                state = "head"
+                continue
+            found = LEDGER_ITEM_RE.fullmatch(line)
+            if not found:
+                raise LedgerError(
+                    "expected an item line '- id: AI_MEMORY_FED_*' or '- path: <watched path>'",
+                    number, side)
+            path = found.group(2)
+            checked = watched_from is not None and len(records) >= watched_from
+            if path is not None and checked and not is_watched_path(path):
+                raise LedgerError(f"path {path} is not a section 7 watched path", number, side)
+            if checked and item_reads_like_banner(line):
+                raise LedgerError(LEDGER_ITEM_BANNER_REASON, number, side)
+            if items and line <= items[-1]:
+                raise LedgerError(
+                    f"item lines must be sorted and unique ({LEDGER_ITEM_ORDER}; "
+                    "this line is not after the previous one)", number, side)
+            items.append(line)
+            state = "items"
+    if state == "items":
+        records.append(_record(heading, items))
+    elif state == "head":
+        raise LedgerError("trailing blank line at the end of the ledger", first + len(lines) - 1, side)
+    elif state in ("hblank", "item1"):
+        raise LedgerError("the record is incomplete at the end of the file", heading[0], side)
+    return records
+
+
+def _record(heading, items):
+    names = tuple(item.split(": ", 1)[1] for item in items)
+    return LedgerRecord(heading[0], (heading[1], *items), names)
+
+
+def record_day(rec):
+    return datetime.date.fromisoformat(LEDGER_RECORD_RE.fullmatch(rec.lines[0]).group(1))
+
+
+def _marker_offset(text):
+    """The offset of the first exact ledger marker line in TEXT, or 0 when there is none."""
+    if text.startswith(LEDGER_MARKER + "\n"):
+        return 0
+    found = text.find("\n" + LEDGER_MARKER + "\n")
+    return found + 1 if found >= 0 else 0
+
+
+def parse_ledger(blob, side, inherited=0, region_frozen=False, region_differs=False):
+    """The records (list of LedgerRecord) of the cert doc BLOB (bytes). Every form the
+    parser does not positively recognise raises LedgerError with a reason and, where one
+    applies, a 1-based line number. Linear in the size of BLOB. The base (F5) is judged
+    for grammar only: no size cap, no watched-path check and no pre-marker construct check
+    (I4; it is inherited history, round 2); the head checks the watched-ness of the records
+    after the INHERITED base records only. REGION_FROZEN (the head only) is True when the
+    caller has proved the head's pre-marker region byte-identical to the range start's
+    (D-1), so I4 is not re-run on bytes the range does not change. REGION_DIFFERS (the head
+    only) is True when VOID or EXPIRED holds at both ends and that region differs, so the
+    caller refuses it for the frozen region (D-1) whatever else is found; the character scan
+    then starts at the marker line, so a CR or a BOM above it is reported as the frozen-region
+    difference it is."""
+    if side == "head" and len(blob) > LEDGER_MAX_DOC_BYTES:
+        raise LedgerError(
+            f"the document is {len(blob)} bytes, over the {LEDGER_MAX_DOC_BYTES}-byte limit", None, side)
+    try:
+        text = blob.decode("utf-8", "strict")
+    except UnicodeDecodeError as exc:
+        raise LedgerError(f"not strict UTF-8 (invalid byte at offset {exc.start})", None, side) from None
+    if not text.endswith("\n"):
+        raise LedgerError("the document does not end with a line feed", None, side)
+    scan_from = _marker_offset(text) if side == "head" and region_differs else 0
+    for suspect in LEDGER_SUSPECT_RE.finditer(text, scan_from):
+        category = unicodedata.category(suspect.group())
+        if category in LEDGER_FORBIDDEN_CATEGORIES:
+            number = text.count("\n", 0, suspect.start()) + 1
+            raise LedgerError(
+                f"forbidden character U+{ord(suspect.group()):04X} ({category})", number, side)
+    lines = text.split("\n")[:-1]
+    markers = lines.count(LEDGER_MARKER)
+    if markers != 1:
+        raise LedgerError(
+            f"the ledger marker line appears {markers} times, expected exactly once", None, side)
+    at = lines.index(LEDGER_MARKER)
+    if side == "head" and not region_frozen:
+        _check_pre_region(lines[:at], side)
+    return _parse_region(lines[at + 1:], at + 2, side, inherited if side == "head" else None)
+
+
+def utc_today():
+    """The runner's UTC date: the record date ceiling (L-1). A commit date is author-set,
+    so it is never the clock. Tests replace this function."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def judge_ledger(repo, mb, judged, region_frozen=False, region_differs=False):
+    """The NEW records (list) the change appends to the ledger, after proving the ledger
+    append-only and every new record dated within [floor, runner UTC date + 1].
+    REGION_FROZEN, REGION_DIFFERS: see parse_ledger."""
+    base_blob = read_blob(repo, mb, CERT_DOC)
+    head_blob = read_blob(repo, judged, CERT_DOC)
+    base_on = base_blob is not None and ledger_present(base_blob, capped=False)
+    head_on = head_blob is not None and ledger_present(head_blob)
+    if not base_on and not head_on:
+        return []
+    base_records = parse_ledger(base_blob, "base") if base_on else []
+    if not head_on:
+        raise LedgerError("the ledger present at the range start is missing", None, "head")
+    head_records = parse_ledger(head_blob, "head", inherited=len(base_records),
+                                region_frozen=region_frozen, region_differs=region_differs)
+    for k, old in enumerate(base_records, 1):
+        if k > len(head_records) or head_records[k - 1].lines != old.lines:
+            raise LedgerError(
+                f"record {k} of the base ledger ({old.lines[0]}) is edited, reordered or removed",
+                old.line, "head")
+    new = head_records[len(base_records):]
+    if new:
+        today = utc_today()
+        ceiling = today + datetime.timedelta(days=LEDGER_DATE_SKEW_DAYS)
+        for rec in new:
+            day = record_day(rec)
+            if day > ceiling:
+                raise LedgerError(
+                    f"record dated {day.isoformat()} is after the runner's UTC date "
+                    f"{today.isoformat()} plus {LEDGER_DATE_SKEW_DAYS} day", rec.line, "head")
+    return new
+
+
+def check_amendment_names(new_records, changed):
+    """The union of names in the new records must equal CHANGED exactly."""
+    named = {name for rec in new_records for name in rec.names}
+    missing = sorted(changed - named)
+    if missing:
+        raise LedgerError(
+            f"the new amendment records do not name changed {', '.join(missing)}", None, "head")
+    extra = sorted(named - changed)
+    if extra:
+        raise LedgerError(
+            f"a new amendment record names {', '.join(extra)}, which this change did not touch",
+            None, "head")
+
+
+# ---------------------------------------------------------------------------
 # The check
 # ---------------------------------------------------------------------------
 
 
-def check_banner_consistency(repo, judged):
+def check_banner_consistency(repo, judged, banner=None):
     """(C) #3556: the doc's own claim at `judged` must be true. STATUS LIVE
     bound to <sha> means no section 7 wire-surface drift between <sha> and
-    `judged`. Returns (ok, lines)."""
-    status, binds = cert_banner(repo, judged)
+    `judged`. BANNER is the head Banner the range was judged with (round 2: the
+    inherited looser-detector lines of a frozen region are excused); None reads
+    cert_banner. Returns (ok, lines)."""
+    if banner is None:
+        status, binds = cert_banner(repo, judged)
+    else:
+        status, binds = banner.status, banner.bound
     if status == "ABSENT":
         return True, [f"{PREFIX}: banner — {CERT_DOC} absent at HEAD; no live claim to check"]
     if status == "UNPARSEABLE":
-        return False, [
-            f"{PREFIX}: ERROR — {CERT_DOC} at HEAD has no parseable STATUS line. "
-            "Expected a line shaped like '> ## STATUS — **LIVE as of …**' "
-            "(blockquote, heading level, dash style, spacing and hex case are "
-            "tolerated). If this change reformatted the banner, restore that "
-            "shape; if it removed the banner, the document must say LIVE, VOID "
-            "or EXPIRED. Fail-closed, #3556."
-        ]
+        return False, [banner_text(BANNER_UNPARSEABLE_TEXT, "HEAD")]
     if status == "DUPLICATE":
-        return False, [
-            f"{PREFIX}: ERROR — {CERT_DOC} at HEAD has two or more STATUS banner "
-            "lines; the gate reads exactly one and will not guess which is the "
-            "banner (a decoy line above the real banner is how a stale LIVE "
-            "could be read as VOID). Remove the duplicate. Fail-closed, #3556."
-        ]
+        return False, [banner_text(BANNER_DUPLICATE_TEXT, "HEAD")]
     if status in ("VOID", "EXPIRED"):
         return True, [
             f"{PREFIX}: banner STATUS={status} — the doc makes no live claim; "
@@ -365,11 +1357,7 @@ def check_banner_consistency(repo, judged):
             "tolerated). Fail-closed, #3556."
         ]
     if binds == "DUPLICATE":
-        return False, [
-            f"{PREFIX}: ERROR — {CERT_DOC} at HEAD has two or more Binds-to "
-            "lines; the gate reads exactly one and will not guess which SHA the "
-            "LIVE claim binds to. Remove the duplicate. Fail-closed, #3556."
-        ]
+        return False, [banner_text(BINDS_DUPLICATE_TEXT, "HEAD")]
     if not ensure_commit(repo, binds):
         return False, [
             f"{PREFIX}: ERROR — banner is LIVE bound to {binds} but that commit "
@@ -393,8 +1381,8 @@ def check_banner_consistency(repo, judged):
         f"re-issue it at HEAD or record VOID/EXPIRED in {CERT_DOC}.",
         "",
         f"Bound: {binds}  HEAD: {judged}",
-        "Federation-wire drift since the bind (paths; +added / -removed "
-        "AI_MEMORY_FED_* identifiers):",
+        ("Federation-wire drift since the bind (paths; +added / -removed "
+         "AI_MEMORY_FED_* identifiers):"),
     ]
     lines.extend("  " + d for d in drift)
     lines.append("")
@@ -484,6 +1472,50 @@ def check_change(repo, base, head, tip=None, base_name=None):
 
 
 def _judge(repo, base, head, judged, mb, tip):
+    """Round 2 (#6124, 3-agent vote (71472661) v9274-detector, option B): the base end is
+    read by the strict grammar only; the head end by the looser detector with the base's own
+    looser lines excused while VOID or EXPIRED is at both ends (the frozen region), else by
+    the head detector. While frozen, every passing verdict also needs the head's pre-marker
+    region byte-identical to the range start's (D-1, D-2).
+
+    #9303: a frozen region that differs is refused FIRST, naming its first differing line,
+    before the looser banner scan, the ledger and its I4 emphasis check can refuse the same
+    input under another reason. That input was refused at every step anyway, so the order
+    changes only the reason, never the outcome. A region with no single defined boundary
+    (two marker lines, frozen_region_diff raises) is not a frozen-region difference: it keeps
+    its own reason from the ledger, and check_frozen_region below stays as the backstop."""
+    base_blob = read_blob(repo, mb, CERT_DOC)
+    head_blob = read_blob(repo, judged, CERT_DOC)
+    banner_mb = banner_scan(base_blob, capped=False, mode=SCAN_STRICT)
+    strict_head = banner_scan(head_blob, capped=True, mode=SCAN_STRICT)
+    frozen = banner_mb.status in LEDGER_STATUSES and strict_head.status in LEDGER_STATUSES
+    if frozen:
+        try:
+            first_diff = frozen_region_diff(base_blob, head_blob, banner_mb, strict_head)
+        except GateError:
+            first_diff, region_same = None, False
+        else:
+            region_same = first_diff is None
+        if first_diff is not None:
+            raise GateError(REGION_FROZEN_TEXT.format(doc=CERT_DOC, marker=LEDGER_MARKER,
+                                                      line=first_diff))
+        # R-6: the base's looser excuse scan runs only within the document cap. A base over
+        # the cap gets no excuses, so any looser line in the head's pre-marker region is
+        # refused at the head, fail closed.
+        excuse = base_excuse(base_blob) if len(base_blob) <= LEDGER_MAX_DOC_BYTES else None
+        banner_head = banner_scan(head_blob, capped=True, mode=SCAN_LOOSE, excuse=excuse)
+    else:
+        banner_head = banner_scan(head_blob, capped=True, mode=SCAN_HEAD)
+        region_same = False
+    ok, text = _judge_banners(repo, base, head, judged, mb, tip, banner_mb, banner_head,
+                              region_same, frozen and not region_same)
+    if ok and frozen:
+        check_frozen_region(base_blob, head_blob, banner_mb, strict_head)
+    return ok, text
+
+
+def _judge_banners(repo, base, head, judged, mb, tip, banner_mb, banner_head, region_same,
+                   region_differs=False):
     watched = []
     cert_touched = False
     for p in changed_paths(repo, mb, judged):
@@ -497,31 +1529,75 @@ def _judge(repo, base, head, judged, mb, tip):
     removed = sorted(base_ids - head_ids)
     id_changed = bool(added or removed)
 
+    # I1 (#6124 round 1): ONE clean-banner precondition, before ANY pass decision, while a
+    # wire change, a strict banner line change, a new ledger record or a banner-like line at
+    # the head is in the range. No pass path below re-checks the banner on its own.
+    strict_changed = (banner_mb.status_raw, banner_mb.binds_raw) != (
+        banner_head.status_raw, banner_head.binds_raw)
+    # The banner is judged BEFORE the ledger, so a malformed STATUS token (B-3) is refused
+    # with the #3556 malformed reason, never with a ledger reason that hides it.
+    banner_due = watched or id_changed or (cert_touched and (
+        strict_changed or banner_head.problems))
+    new_records = []
+    try:
+        if banner_due:
+            clean_banner(banner_mb, banner_head)
+        if cert_touched:
+            new_records = judge_ledger(repo, mb, judged, region_frozen=region_same,
+                                       region_differs=region_differs)
+        if new_records and not banner_due:
+            clean_banner(banner_mb, banner_head)
+    except BannerError as exc:
+        return False, "\n".join(exc.lines())
+    if new_records:
+        check_amendment_names(new_records, set(watched) | set(added) | set(removed))
+    # I2 / I3: while both ends are VOID or EXPIRED, the bind never changes (a drop to "-"
+    # included) and the STATUS line is frozen (B-1, B-2); a word flip is not a re-issue.
+    both_ls = banner_mb.status in LEDGER_STATUSES and banner_head.status in LEDGER_STATUSES
+    flip = both_ls and banner_mb.status != banner_head.status
+    status_words = (f"goes {banner_mb.status} → {banner_head.status}" if flip
+                    else f"stays {banner_head.status}")
+    if cert_touched and both_ls:
+        if banner_mb.bound != banner_head.bound:
+            verb = ("set" if banner_mb.bound == "-" else
+                    "dropped" if banner_head.bound == "-" else "changed")
+            raise GateError(
+                f"Binds-to {verb} ({banner_mb.bound} → {banner_head.bound}) while STATUS "
+                f"{status_words}: an amendment never rebinds; re-issue as LIVE "
+                "(#6774 option B narrowed)"
+            )
+        frozen_status(banner_mb, banner_head)
+
     if not watched and not id_changed:
-        ok, more = check_banner_consistency(repo, judged)
+        ok, more = check_banner_consistency(repo, judged, banner_head)
         lines = [f"{PREFIX}: PASS — federation-wire surface unchanged in {mb}..{judged}"]
         return ok, "\n".join(lines + more)
 
+    pair_mb = (banner_mb.status, banner_mb.bound)
+    pair_head = (banner_head.status, banner_head.bound)
     # (B) #3556: the hatch is a REAL re-issue/voiding only if the banner
     # (STATUS line or Binds-to line) differs between merge-base and judged.
-    incidental = deleted = malformed = False
-    banner_mb = banner_head = ("", "")
-    if cert_touched:
-        banner_mb = cert_banner(repo, mb)
-        banner_head = cert_banner(repo, judged)
-        incidental = banner_mb == banner_head
-        # #3556 ruling, fix 2: a DELETED cert doc is not a voiding record.
-        deleted = banner_head == ("ABSENT", "-")
-        # #3556 ruling, fix 1: a banner the gate cannot read as exactly one
-        # STATUS line and at most one Binds-to line is not a re-issue.
-        malformed = banner_head[0] in ("DUPLICATE", "UNPARSEABLE") or banner_head[1] == "DUPLICATE"
+    incidental = cert_touched and pair_mb == pair_head
+    # #3556 ruling, fix 2: a DELETED cert doc is not a voiding record.
+    deleted = cert_touched and banner_head.status == "ABSENT"
 
-    if cert_touched and not incidental and not deleted and not malformed:
-        ok, more = check_banner_consistency(repo, judged)
+    if both_ls and cert_touched and new_records:
+        # #6124: the names match exactly, the bind is unchanged and the STATUS line is
+        # frozen, so the certification stays non-LIVE (a VOID <-> EXPIRED flip included).
+        ok, more = check_banner_consistency(repo, judged, banner_head)
+        head_line = (
+            f"{PREFIX}: PASS — federation-wire surface changed AND a new amendment record "
+            f"names every change ({mb}..{judged}); the certification {status_words} "
+            "(an amendment never discharges it, #6124)"
+        )
+        return ok, "\n".join([head_line] + more)
+
+    if cert_touched and not both_ls and not incidental and not deleted:
+        ok, more = check_banner_consistency(repo, judged, banner_head)
         head_line = (
             f"{PREFIX}: PASS — federation-wire surface changed AND cert doc "
             f"re-issued/voided in the same change ({mb}..{judged}; banner "
-            f"{fmt_banner(banner_mb)} → {fmt_banner(banner_head)})"
+            f"{fmt_banner(pair_mb)} → {fmt_banner(pair_head)})"
         )
         return ok, "\n".join([head_line] + more)
 
@@ -529,22 +1605,27 @@ def _judge(repo, base, head, judged, mb, tip):
     if incidental:
         out.append(
             "The cert doc WAS edited in this change, but neither its STATUS line "
-            f"nor its Binds-to line changed (banner {fmt_banner(banner_head)} at "
+            f"nor its Binds-to line changed (banner {fmt_banner(pair_head)} at "
             "both ends) — an incidental edit is not a re-issue and not a voiding "
             "record (#3556)."
+        )
+    if flip:
+        out.append(
+            f"The STATUS word changed {banner_mb.status} → {banner_head.status}; a change "
+            "between VOID and EXPIRED is not a re-issue and not a voiding record (#6124)."
+        )
+    if both_ls:
+        out.append(
+            "No new dated amendment record names this change; while the "
+            "certification stays VOID/EXPIRED, a new '### Amendment YYYY-MM-DD' "
+            f"record under the '{LEDGER_MARKER}' line naming every changed path and "
+            "identifier is the only honest pass (#6124)."
         )
     if deleted:
         out.append(
             "The cert doc is ABSENT at HEAD (deleted in this change) while the "
             "federation-wire surface changed — deleting the certification is not "
             "a voiding record; record VOID/EXPIRED in the document instead (#3556)."
-        )
-    if malformed:
-        out.append(
-            "The cert doc at HEAD does not carry exactly one STATUS banner line "
-            f"and at most one Binds-to line (parsed: {fmt_banner(banner_head)}) — "
-            "the gate reads one banner and will not guess; a duplicated or "
-            "unparseable banner is not a re-issue and not a voiding record (#3556)."
         )
     out.append("")
     if tip:
@@ -689,757 +1770,194 @@ def run_gate(repo, env):
     return (0, text, "") if ok else (1, "", text)
 
 
+def platform_path_max():
+    """The platform's PATH_MAX: 1024 on macOS and the BSDs, 4096 elsewhere (R5-F1)."""
+    bsd = ("darwin", "freebsd", "openbsd", "netbsd")
+    return 1024 if sys.platform.startswith(bsd) else 4096
+
+
+def path_max(path):
+    """The PATH_MAX of the filesystem holding path (Linux 4096, macOS 1024),
+    falling back to the platform's value when os.pathconf cannot say (#6145 R4-F1,
+    R5-F1), so the fallback never exceeds the real limit."""
+    try:
+        limit = os.pathconf(str(path), "PC_PATH_MAX")
+    except (OSError, ValueError, AttributeError):
+        return platform_path_max()
+    return limit if isinstance(limit, int) and limit > 0 else platform_path_max()
+
+
+@contextlib.contextmanager
+def directory_descriptor(path, parent=None):
+    """Own one directory descriptor and release it even when traversal fails."""
+    descriptor = os.open(path, os.O_RDONLY, dir_fd=parent)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def deep_scratch(tmp, target_len):
+    """Build an exact-length path with a lexical owner for every descriptor."""
+    base = Path(tempfile.mkdtemp(prefix="gitshim-deep.", dir=str(tmp)))
+
+    def descend(cur, cur_len, component, parent=None):
+        """Unwind every directory owner even if an inner traversal or close fails."""
+        with directory_descriptor(component, parent) as descriptor:
+            if cur_len == target_len:
+                return cur
+            if cur_len > target_len:
+                raise OSError(errno.ENAMETOOLONG,
+                              f"the scratch base is {cur_len} bytes, over the {target_len}-byte target")
+            room = target_len - cur_len
+            step = min(200, room - 1)
+            if room - step - 1 == 1:
+                step -= 1  # a final component needs 2 bytes ('/' + 1 char)
+            if step < 1:
+                raise OSError(errno.ENAMETOOLONG,
+                              f"cannot land on exactly {target_len} bytes from {cur_len}")
+            name = "d" * step
+            os.mkdir(name, dir_fd=descriptor)
+            return descend(cur / name, cur_len + 1 + step, name, descriptor)
+
+    try:
+        return base, descend(base, len(os.fsencode(str(base))), str(base))
+    except BaseException:
+        shutil.rmtree(base, ignore_errors=True)
+        raise
+
+
 # ---------------------------------------------------------------------------
-# Plant-a-violation self-test (scratch repository; never a real branch)
+# Self-test: a thin runner over the external corpus (#6445)
 # ---------------------------------------------------------------------------
 
+CORPUS_HARNESS = Path("scripts") / "ci" / "tests" / "test_check_cert_expiry_corpus.py"
+CORPUS_TIMEOUT_S = 1800
+SELF_TEST_FAIL_RC = 2
+CORPUS_FAIL_PREFIX = "CORPUS-FAIL "
+CORPUS_SUMMARY_PREFIX = "CORPUS-SUMMARY "
+MAX_FAILURES_SHOWN = 20
+SELF_TEST_OK = "check-cert-expiry self-test OK: {summary}; corpus {harness}"
 
-class Fixture:
-    """A throwaway repository the self-test plants violations in."""
 
-    def __init__(self, repo):
-        self.repo = repo
+CORPUS_ENV_PREFIX = "CERT_CORPUS_"  # the harness's debugging knobs; never inherited by the self-test
+CORPUS_FILTER_ENV = "CERT_CORPUS_FILTER"
+CORPUS_NESTED_ENV = "CERT_CORPUS_NESTED"
+CORPUS_MANIFEST = Path("scripts") / "qc-allowlists" / "cert-expiry-corpus-manifest.txt"
+CORPUS_TEST_PREFIX = "test_"  # the harness runs each manifest entry plus every test_ method of its classes
+SUBSET_MIN_CASES = 1
+SUMMARY_RAN_RE = re.compile(r"\bran=(\d+)\b")
+SUMMARY_FAILED_RE = re.compile(r"\bfailed=(\d+)\b")
 
-    def g(self, *args):
-        proc = run_git(self.repo, *args)
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace").strip()
-            raise GateError(f"fixture git {args} failed: {err}")
-        return proc.stdout.decode("utf-8", "replace").strip()
 
-    def write(self, rel, text, append=False):
-        path = self.repo / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a" if append else "w", encoding="utf-8") as fh:
-            fh.write(text)
+def corpus_child_env(environ, subset=""):
+    """The child's environment: every inherited CERT_CORPUS_* knob is dropped, so an
+    ambient filter can never shrink the run (#7975). Only an explicit `subset` (the
+    --self-test-subset flag) sets the filter, and it also marks the run nested."""
+    env = {k: v for k, v in environ.items() if not k.startswith(CORPUS_ENV_PREFIX)}
+    if subset:
+        env[CORPUS_FILTER_ENV] = subset
+        env[CORPUS_NESTED_ENV] = "1"
+    return env
 
-    def commit(self, paths, msg):
-        self.g("add", "--", *paths)
-        self.g("commit", "-q", "-m", msg)
-        return self.g("rev-parse", "HEAD")
 
-    def reset(self, sha):
-        self.g("reset", "-q", "--hard", sha)
+def expected_corpus_cases(repo):
+    """(count, problem): the size of a full corpus run, derived from the tree under test as
+    the manifest entries plus the test_ methods of the harness classes, so it is never a
+    hand-typed floor (#7991). `problem` is set and `count` is None when either file is unreadable."""
+    try:
+        manifest = (Path(repo) / CORPUS_MANIFEST).read_text(encoding="utf-8").splitlines()
+        tree = ast.parse((Path(repo) / CORPUS_HARNESS).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError) as exc:
+        return None, f"expected corpus size cannot be derived ({type(exc).__name__}: {exc})"
+    entries = sum(1 for ln in manifest if ln.strip() and not ln.lstrip().startswith("#"))
+    tests = sum(1 for cls in tree.body if isinstance(cls, ast.ClassDef)
+                for fn in cls.body
+                if isinstance(fn, ast.FunctionDef) and fn.name.startswith(CORPUS_TEST_PREFIX))
+    return entries + tests, None
 
-    def banner(self, status, binds, extra=""):
-        """The cert doc in its real shape (the gate READS the banner)."""
-        self.write(
-            CERT_DOC,
-            "# Enterprise federation certification (fixture)\n\n"
-            f"**Binds to:** `{binds}` (fixture bind)\n\n"
-            f"> ## STATUS — **{status} as of 2026-01-01** (fixture)\n\n"
-            f"Body prose.\n{extra}",
+
+def corpus_size_problem(summary, subset="", expected=None):
+    """None when the corpus summary shows the right number of executed cases and zero failures,
+    else the reason. A full run must execute exactly `expected` cases (manifest entries plus
+    test_ methods); a subset run at least SUBSET_MIN_CASES; ran=0 is never a pass (#7975, #7991)."""
+    ran = SUMMARY_RAN_RE.search(summary)
+    failed = SUMMARY_FAILED_RE.search(summary)
+    if ran is None or failed is None:
+        return f"unreadable corpus summary {summary!r}"
+    if subset:
+        if int(ran.group(1)) < SUBSET_MIN_CASES:
+            return f"only {ran.group(1)} corpus cases ran, expected at least {SUBSET_MIN_CASES}"
+        return None
+    if expected is None:
+        return "expected corpus size cannot be derived"
+    if int(ran.group(1)) != expected:
+        return f"{ran.group(1)} corpus cases ran, expected exactly {expected}"
+    return None
+
+
+def self_test(subset=""):
+    """Run the external corpus (scripts/ci/tests/test_check_cert_expiry_corpus.py)
+    in a child interpreter, one scratch repository per case, and report each failing
+    case by name. rc 0 when every case holds, 2 otherwise. The child's traceback is
+    never relayed: a crashing case is a named failure and the rest still run. The
+    run is fail-closed on size: any count but the derived manifest-plus-tests total is a
+    failure, and inherited CERT_CORPUS_* variables are ignored (#7975)."""
+    harness = Path(__file__).resolve().parent.parent / CORPUS_HARNESS
+    if not harness.is_file():
+        print(f"check-cert-expiry self-test FAILED (corpus missing: {CORPUS_HARNESS})",
+              file=sys.stderr)
+        return SELF_TEST_FAIL_RC
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(harness), "--machine"],
+            capture_output=True, timeout=CORPUS_TIMEOUT_S, check=False,
+            env=corpus_child_env(os.environ, subset),
         )
-
-    def prepend(self, rel, line):
-        path = self.repo / rel
-        path.write_text(line + "\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
-
-    def merge(self, other, msg):
-        self.g("merge", "-q", "--no-ff", "-m", msg, other)
-        return self.g("rev-parse", "HEAD")
-
-
-class SelfTest:
-    def __init__(self):
-        self.failed = False
-
-    def fail(self, msg, out=None):
-        print(f"self-test FAILED {msg}", file=sys.stderr)
-        if out:
-            print(out, file=sys.stderr)
-        self.failed = True
-
-    def expect_red(self, label, desc, repo, base, head, needles, tip=None):
-        ok, out = check_change(repo, base, head, tip)
-        if ok:
-            self.fail(f"({label}): {desc} was NOT rejected", out)
-            return out
-        for needle, why in needles:
-            if needle not in out:
-                self.fail(f"({label}): rejection {why}:", out)
-        return out
-
-    def expect_green(self, label, desc, repo, base, head, needles=(), tip=None):
-        ok, out = check_change(repo, base, head, tip)
-        if not ok:
-            self.fail(f"({label}): {desc} was REJECTED:", out)
-            return out
-        for needle, why in needles:
-            if needle not in out:
-                self.fail(f"({label}): pass output {why}:", out)
-        return out
-
-
-    def gate(self, label, why, repo, env, needle=None):
-        """Run the whole gate. needle None: it must pass. Else it must fail
-        closed (rc 1) AND say `needle` (a fail-closed for the wrong reason, or
-        a wrong remedy, is a defect too)."""
-        rc, out, err = run_gate(repo, env)
-        text = out + err
-        if needle is None:
-            if rc != 0:
-                self.fail(f"({label}): {why} was REJECTED:", text)
-        elif rc == 0:
-            self.fail(f"({label}): {why} did not fail closed", text)
-        elif needle not in text:
-            self.fail(f"({label}): {why} failed for the wrong reason (wanted {needle!r}):", text)
-        return text
-
-
-GIT_SHIM = """#!{python}
-import os, sys
-real, argv = {real!r}, sys.argv[1:]
-if "--version" in argv and {version!r}:
-    print({version!r})
-    sys.exit(0)
-if {fail!r} and {fail!r} in argv:
-    sys.stderr.write("fatal: shim refuses " + {fail!r} + chr(10))
-    sys.exit(128)
-os.execv(real, [real] + argv)
-"""
-
-
-def run_gate_shimmed(tmp, repo, env, version="", fail=""):
-    """run_gate with a PATH shim `git` that reports `version` for --version
-    and exits 128 on any call whose argv contains `fail`, and otherwise
-    delegates to the real git (R2-F2: pins the guarded branches)."""
-    real = shutil.which("git")
-    if real is None:
-        raise GateError("git is not on PATH")
-    shim_dir = Path(tempfile.mkdtemp(prefix="gitshim.", dir=str(tmp)))
-    shim = shim_dir / "git"
-    shim.write_text(GIT_SHIM.format(python=sys.executable, real=real, version=version,
-                                    fail=fail), encoding="utf-8")
-    shim.chmod(0o755)
-    saved = os.environ.get("PATH")
-    os.environ["PATH"] = f"{shim_dir}{os.pathsep}{saved or ''}"
-    try:
-        return run_gate(repo, dict(env, PATH=os.environ["PATH"]))
-    finally:
-        if saved is None:
-            os.environ.pop("PATH", None)
-        else:
-            os.environ["PATH"] = saved
-        shutil.rmtree(shim_dir, ignore_errors=True)
-
-
-def _gate_env(**kw):
-    return {k: v for k, v in kw.items() if v is not None}
-
-
-def self_test():
-    try:
-        require_git_version(REPO_ROOT)
-    except GateError as exc:
-        print(f"{PREFIX}: ERROR — {exc}", file=sys.stderr)
-        return 2
-    scratch_root = REPO_ROOT / ".local-runs"
-    scratch_root.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="cert-expiry-selftest.", dir=str(scratch_root)))
-    try:
-        return _self_test(tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _self_test(tmp):  # noqa: C901 - one linear plant-a-violation corpus
-    repo = tmp / "repo"
-    repo.mkdir()
-    t = SelfTest()
-    fx = Fixture(repo)
-    fx.g("init", "-q", "-b", "main")
-    fx.g("config", "user.name", "Cert Expiry Selftest")
-    fx.g("config", "user.email", "selftest@invalid.example")
-    fx.g("config", "commit.gpgsign", "false")
-
-    fx.write("src/federation/mod.rs", "fn federation_mod() {}\n")
-    fx.write("src/handlers/federation_receive.rs", "fn receive() {}\n")
-    fx.write("src/handlers/federation_signing_check.rs", "fn signing_check() {}\n")
-    fx.write("src/config.rs", 'pub const X: &str = "AI_MEMORY_FED_REQUIRE_SIG";\n')
-    fx.write("src/unrelated.rs", "fn other() {}\n")
-    genesis = fx.commit(["src"], "genesis")
-
-    # The base fixture is LIVE and bound to the genesis tree, so a range from
-    # base carries no wire drift since the bind ((C) is true).
-    fx.banner("LIVE", genesis)
-    base = fx.commit([CERT_DOC], "base: certification LIVE bound to genesis")
-
-    sentence = "federation-wire surface changed → the enterprise-federation certification expires per its §7"
-    mod_rs = "src/federation/mod.rs"
-
-    # (a) RED - watched federation path, no cert-doc touch.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    viol = fx.commit([mod_rs], "violate: touch src/federation without cert doc")
-    t.expect_red("a", "watched-path violation", repo, base, viol, [
-        (sentence, "did not carry the required §7 expiry sentence"),
-        (mod_rs, "did not name the watched path"),
-    ])
-
-    # (b) GREEN - same violation PLUS a REAL re-issue: the doc rebinds to the
-    #     wire-change commit.
-    fx.banner("LIVE", viol)
-    satisfied = fx.commit([CERT_DOC], "satisfy: re-issue cert doc alongside wire change")
-    t.expect_green("b", "cert-doc-touching variant", repo, base, satisfied, [
-        ("cert doc re-issued/voided", "did not name the cert-doc satisfy path"),
-    ])
-    fx.reset(base)
-
-    # (c) RED - AI_MEMORY_FED_* identifier added in src/ OUTSIDE the path watches.
-    fx.write("src/config.rs", 'pub const X: &str = "AI_MEMORY_FED_REQUIRE_SIG";\n'
-             'pub const Y: &str = "AI_MEMORY_FED_NEW_KNOB";\n')
-    id_sha = fx.commit(["src/config.rs"], "violate: add AI_MEMORY_FED_* identifier")
-    t.expect_red("c", "identifier-add violation", repo, base, id_sha, [
-        ("AI_MEMORY_FED_NEW_KNOB", "did not name the added identifier"),
-        (sentence, "did not carry the required §7 expiry sentence"),
-    ])
-
-    # (d) GREEN - identifier add + a real re-issue (rebind to the add).
-    fx.banner("LIVE", id_sha)
-    id_ok = fx.commit([CERT_DOC], "satisfy: re-issue cert doc alongside identifier add")
-    t.expect_green("d", "identifier-add + cert-doc variant", repo, base, id_ok)
-    fx.reset(base)
-
-    # (e) GREEN - unrelated src/ edit.
-    fx.write("src/unrelated.rs", "// unrelated\n", append=True)
-    clean = fx.commit(["src/unrelated.rs"], "clean: unrelated src edit")
-    t.expect_green("e", "unrelated src edit", repo, base, clean, [
-        ("federation-wire surface unchanged", "did not say the surface was unchanged"),
-    ])
-    fx.reset(base)
-
-    # (f) GREEN - cert-doc-only change.
-    fx.write(CERT_DOC, "// docs only\n", append=True)
-    docs = fx.commit([CERT_DOC], "clean: cert-doc only")
-    t.expect_green("f", "cert-doc-only change", repo, base, docs)
-    fx.reset(base)
-
-    # (g) RED - federation_receive.rs.
-    fx.write("src/handlers/federation_receive.rs", "// mutate receive\n", append=True)
-    recv = fx.commit(["src/handlers/federation_receive.rs"], "violate: touch federation_receive.rs")
-    t.expect_red("g", "federation_receive.rs violation", repo, base, recv, [
-        ("src/handlers/federation_receive.rs", "did not name federation_receive.rs"),
-    ])
-    fx.reset(base)
-
-    # (h) RED - federation_signing_check.rs.
-    fx.write("src/handlers/federation_signing_check.rs", "// mutate signing\n", append=True)
-    sign = fx.commit(["src/handlers/federation_signing_check.rs"],
-                     "violate: touch federation_signing_check.rs")
-    t.expect_red("h", "federation_signing_check.rs violation", repo, base, sign, [
-        ("src/handlers/federation_signing_check.rs", "did not name federation_signing_check.rs"),
-    ])
-    fx.reset(base)
-
-    # (h2) RED - nested path under src/federation/** (a non-recursive glob would
-    #      let src/federation/identity/*.rs through).
-    fx.write("src/federation/identity/mod.rs", "fn identity() {}\n")
-    nested = fx.commit(["src/federation/identity/mod.rs"],
-                       "violate: touch nested src/federation/identity")
-    t.expect_red("h2", "nested src/federation/identity/mod.rs", repo, base, nested, [
-        ("src/federation/identity/mod.rs", "did not name the nested watched path"),
-    ])
-    fx.reset(base)
-
-    # (i) RED - rename of a watched file (D of the old path must still trip).
-    (repo / "src/elsewhere").mkdir(parents=True, exist_ok=True)
-    fx.g("mv", mod_rs, "src/elsewhere/mod.rs")
-    fx.g("commit", "-q", "-m", "violate: rename watched federation file away")
-    rename = fx.g("rev-parse", "HEAD")
-    t.expect_red("i", "watched-file rename", repo, base, rename, [
-        (mod_rs, "rename rejection did not name the old watched path"),
-    ])
-    fx.reset(base)
-
-    # (j) RED - identifier RENAME (remove one, add another).
-    fx.write("src/config.rs", 'pub const X: &str = "AI_MEMORY_FED_REQUIRE_SIGNATURE";\n')
-    idren = fx.commit(["src/config.rs"], "violate: rename AI_MEMORY_FED_* identifier")
-    t.expect_red("j", "identifier-rename", repo, base, idren, [
-        ("AI_MEMORY_FED_REQUIRE_SIGNATURE", "did not name the added identifier"),
-        ("AI_MEMORY_FED_REQUIRE_SIG", "did not name the removed identifier"),
-    ])
-    fx.reset(base)
-
-    # (p) RED - non-ASCII path under a watched dir. core.quotePath would
-    #     C-quote it and the path match would MISS; the gate reads raw -z paths.
-    fx.write("src/federation/naïve_wire.rs", "fn wire() {}\n")
-    quoted = fx.commit(["src/federation/naïve_wire.rs"], "violate: non-ASCII watched path")
-    t.expect_red("p", "non-ASCII watched path (core.quotePath bypass)", repo, base, quoted, [
-        ("src/federation/naïve_wire.rs", "did not name the raw (unquoted) non-ASCII path"),
-    ])
-
-    # ---- #3556 predicates (B) and (C) ----------------------------------
-
-    # (q) RED - wire change + an INCIDENTAL cert-doc edit (banner untouched).
-    fx.write(mod_rs, "// mutate\n", append=True)
-    fx.banner("LIVE", genesis, "An incidental prose edit.\n")
-    incidental = fx.commit([mod_rs, CERT_DOC], "violate: wire change + incidental doc edit")
-    t.expect_red("q", "wire change + incidental cert-doc edit (#3556 hole open)", repo, base,
-                 incidental, [
-        ("an incidental edit is not a re-issue and not a voiding record",
-         "did not name the incidental edit"),
-        (sentence, "did not carry the required §7 expiry sentence"),
-    ])
-    fx.reset(base)
-
-    # (r) GREEN - wire change + the STATUS line flipped to VOID.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    fx.banner("VOID", genesis)
-    void = fx.commit([mod_rs, CERT_DOC], "satisfy: wire change + VOID record")
-    t.expect_green("r", "wire change + VOID record", repo, base, void, [
-        ("banner STATUS=VOID", "did not report the VOID banner"),
-    ])
-
-    # (t) GREEN - an unrelated change ON TOP of the VOID record.
-    fx.write("src/unrelated.rs", "// unrelated\n", append=True)
-    over_void = fx.commit(["src/unrelated.rs"], "clean: unrelated edit over a VOID record")
-    t.expect_green("t", "unrelated change over a VOID banner", repo, void, over_void)
-    fx.reset(base)
-
-    # (s) RED - LIVE banner + wire drift since the bind, on a range that touches
-    #     NOTHING watched.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    drifted = fx.commit([mod_rs], "earlier: wire change with no re-issue")
-    fx.write("src/unrelated.rs", "// unrelated\n", append=True)
-    stale_live = fx.commit(["src/unrelated.rs"], "later: unrelated edit over a stale LIVE banner")
-    t.expect_red("s", "LIVE banner over wire drift (#3556 hole open)", repo, drifted, stale_live, [
-        (f"claims LIVE bound to {genesis} but 1 federation-wire change(s) landed since",
-         "did not name the bound SHA and the drift count"),
-        ("while its banner still says LIVE", "did not carry the banner-vs-drift sentence"),
-        (mod_rs, "did not list the drifted path"),
-    ])
-
-    # (u) GREEN - the same stale state HEALED by a STATUS flip to EXPIRED.
-    fx.banner("EXPIRED", genesis)
-    healed = fx.commit([CERT_DOC], "heal: record EXPIRED")
-    t.expect_green("u", "recording EXPIRED over the stale LIVE banner", repo, stale_live, healed)
-    fx.reset(base)
-
-    # (v1) GREEN - LIVE bound to a non-ancestor whose watched tree equals HEAD's
-    #      (squash-merge shape): drift is a tree comparison.
-    fx.g("checkout", "-q", "-b", "side", genesis)
-    fx.write("src/unrelated.rs", "// side\n", append=True)
-    side = fx.commit(["src/unrelated.rs"], "side commit (unwatched)")
-    fx.g("checkout", "-q", "main")
-    fx.banner("LIVE", side)
-    nonanc = fx.commit([CERT_DOC], "bind to a non-ancestor with an identical watched tree")
-    t.expect_green("v1", "a bind to a non-ancestor with an identical watched tree", repo, base,
-                   nonanc, [("federation-wire surface unchanged since the bind",
-                             "did not report zero drift since the bind")])
-    fx.reset(base)
-
-    # (v2) RED - LIVE bound to a non-ancestor whose watched tree DIFFERS.
-    fx.g("checkout", "-q", "-b", "side2", genesis)
-    fx.write(mod_rs, "// side wire\n", append=True)
-    side2 = fx.commit([mod_rs], "side commit (watched)")
-    fx.g("checkout", "-q", "main")
-    fx.banner("LIVE", side2)
-    evasive = fx.commit([CERT_DOC], "bind to a non-ancestor whose watched tree differs")
-    t.expect_red("v2", "a bind to a non-ancestor with a DIFFERENT watched tree (evasion open)",
-                 repo, base, evasive, [
-        (f"claims LIVE bound to {side2}", "did not name the evasive bound SHA"),
-    ])
-    fx.reset(base)
-
-    # (w) fail-closed - the doc exists but its STATUS line is unparseable.
-    fx.write(CERT_DOC, "# cert\nno banner here\n")
-    unparseable = fx.commit([CERT_DOC], "break: banner unparseable")
-    t.expect_red("w", "an unparseable STATUS line (not fail-closed)", repo, base, unparseable, [
-        ("no parseable STATUS line", "did not name the missing STATUS line"),
-    ])
-    fx.reset(base)
-
-    # ---- #3556 ruling: the three fixes, a cell each -----------------------
-
-    # (x1) RED - DECOY STATUS line above the real LIVE banner + wire change.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    fx.banner("LIVE", genesis)
-    fx.prepend(CERT_DOC, "> ## STATUS — **VOID as of 2026-01-02** (decoy)")
-    decoy_status = fx.commit([mod_rs, CERT_DOC],
-                             "violate: decoy STATUS line above the banner + wire change")
-    t.expect_red("x1", "a decoy STATUS line above the real banner", repo, base, decoy_status, [
-        ("not carry exactly one STATUS banner line", "did not name the duplicated banner"),
-    ])
-    fx.reset(base)
-
-    # (x2) RED - DECOY on the Binds-to line.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    wire = fx.commit([mod_rs], "wire change")
-    fx.banner("LIVE", genesis)
-    fx.prepend(CERT_DOC, f"**Binds to:** `{wire}` (decoy)")
-    decoy_binds = fx.commit([CERT_DOC], "violate: decoy Binds-to line above the real one")
-    t.expect_red("x2", "a decoy Binds-to line above the real one", repo, base, decoy_binds, [
-        ("at most one Binds-to line", "did not name the duplicated Binds-to"),
-    ])
-    fx.reset(base)
-
-    # (y) RED - the cert doc DELETED in the same change as a wire change.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    fx.g("rm", "-q", CERT_DOC)
-    deleted = fx.commit([mod_rs], "violate: delete the certification + wire change")
-    t.expect_red("y", "deleting the cert doc alongside a wire change", repo, base, deleted, [
-        ("ABSENT at HEAD (deleted in this change)", "did not name the deletion"),
-    ])
-    fx.reset(base)
-
-    # (z) GREEN - a PURE REFORMAT of the banner on a docs-only change.
-    fx.write(
-        CERT_DOC,
-        "# Enterprise federation certification (fixture)\n\n"
-        f"**Binds  to:**  {genesis.upper()}  (reformatted)\n\n"
-        "#  STATUS  -  **LIVE as of 2026-01-01**  (reformatted)\n\nBody prose.\n",
-    )
-    reformat = fx.commit([CERT_DOC], "docs: reformat the banner")
-    t.expect_green("z", "a pure banner reformat (typographic landmine)", repo, base, reformat, [
-        (f"banner LIVE bound to {genesis}; federation-wire surface unchanged since the bind",
-         "did not parse the reformatted banner to LIVE bound to genesis"),
-    ])
-
-    # (z2) RED - the same reformat carried alongside a wire change is INCIDENTAL.
-    fx.write(mod_rs, "// mutate\n", append=True)
-    reformat_wire = fx.commit([mod_rs], "violate: wire change over the reformatted banner")
-    t.expect_red("z2", "reformat + wire change", repo, base, reformat_wire, [
-        ("an incidental edit is not a re-issue",
-         "did not classify the reformat as incidental (pair unchanged)"),
-    ])
-    fx.reset(base)
-
-    # ---- #6137: pull_request judged at the merge commit ----------------------
-    # History: base (LIVE bound genesis) -> stale_tip (wire change W landed with
-    # no re-issue: banner LIVE with drift, the pre-#6121 carrier state). The
-    # feature branch is cut at stale_tip. The live base then heals to EXPIRED.
-    fx.write(mod_rs, "// W: wire change, banner not re-issued\n", append=True)
-    stale_tip = fx.commit([mod_rs], "carrier before the banner fix: wire change, banner still LIVE")
-    fx.g("checkout", "-q", "-b", "feature", stale_tip)
-    fx.write("src/unrelated.rs", "// feature work\n", append=True)
-    feature = fx.commit(["src/unrelated.rs"], "feature: unrelated change on a stale branch")
-    fx.g("checkout", "-q", "main")
-    fx.banner("EXPIRED", genesis)
-    healed_base = fx.commit([CERT_DOC], "carrier banner fix: record EXPIRED (#6121 shape)")
-    fx.g("update-ref", "refs/remotes/origin/main", healed_base)
-    pr_merge = fx.merge("feature", "Merge feature into main (pull_request merge commit)")
-
-    # (pr1) GREEN at the merge commit; RED if judged at the head in isolation
-    #       (the old semantics), proving the two differ on this very history.
-    t.expect_green("pr1", "stale-LIVE head banner with base banner EXPIRED, judged at the merge commit",
-                   repo, healed_base, feature, [
-        ("federation-wire surface unchanged", "did not pass at the merge commit"),
-        ("banner STATUS=EXPIRED", "did not read the EXPIRED banner at the merge commit"),
-    ], tip=pr_merge)
-    t.expect_red("pr1-head", "head-only judgment of the same stale branch (old semantics)", repo,
-                 healed_base, feature, [
-        ("while its banner still says LIVE", "did not show the stale-LIVE head failure"),
-    ])
-    pr_env = _gate_env(GITHUB_EVENT_NAME="pull_request", PR_HEAD_SHA=feature,
-                       GITHUB_BASE_REF="main", GITHUB_SHA=pr_merge, PATH=os.environ.get("PATH", ""))
-    rc, out, err = run_gate(repo, pr_env)
-    if rc != 0:
-        t.fail("(pr1-gate): pull_request event on the stale branch did not pass end to end:", out + err)
-
-    # (pr3) the payload PR_BASE_SHA is stale (genesis); the LIVE base ref wins.
-    captured = io.StringIO()
-    with contextlib.redirect_stderr(captured):
-        rc, out, err = run_gate(repo, dict(pr_env, PR_BASE_SHA=genesis))
-    err = err + captured.getvalue()
-    if rc != 0:
-        t.fail("(pr3): a stale payload PR_BASE_SHA broke the pull_request verdict:", out + err)
-    elif f"unchanged in {healed_base}..{pr_merge}" not in out:
-        t.fail("(pr3): the live base was NOT used (range should be base tip..merge commit):", out)
-    elif "using the live base" not in err:
-        t.fail("(pr3): the stale payload base was not reported:", err)
-
-    # (pr3b) the stale payload base would have given a different range: prove
-    #        the verdict text changes if the stale sha were honoured.
-    stale_ok, stale_text = check_change(repo, genesis, feature, pr_merge)
-    if stale_ok or "is not on the live base" not in stale_text:
-        t.fail("(pr3b): a base that does not contain the merge commit's first parent did not fail closed", stale_text)
-
-    # (pr2) the head FLIPS the banner (voiding record + wire change) while the
-    #       live base has moved on: detected over merge-base..merge-commit.
-    fx.reset(base)
-    fx.g("checkout", "-q", "-b", "flip", base)
-    fx.write(mod_rs, "// flip branch wire change\n", append=True)
-    fx.banner("VOID", genesis)
-    flip = fx.commit([mod_rs, CERT_DOC], "flip: wire change + VOID record")
-    fx.g("checkout", "-q", "main")
-    fx.write("src/unrelated.rs", "// base moved\n", append=True)
-    moved_base = fx.commit(["src/unrelated.rs"], "base moves on with an unrelated change")
-    fx.g("update-ref", "refs/remotes/origin/main", moved_base)
-    flip_merge = fx.merge("flip", "Merge flip into main")
-    t.expect_green("pr2", "head that flips the banner (VOID) with the base moved on", repo,
-                   moved_base, flip, [
-        ("cert doc re-issued/voided", "did not detect the banner flip over merge-base..merge-commit"),
-        (f"{moved_base}..{flip_merge}", "did not measure base tip..merge-commit"),
-    ], tip=flip_merge)
-    # (pr2b) the same wire change WITHOUT the banner flip is still RED there.
-    fx.reset(moved_base)
-    fx.g("checkout", "-q", "-b", "noflip", base)
-    fx.write(mod_rs, "// noflip branch wire change\n", append=True)
-    noflip = fx.commit([mod_rs], "noflip: wire change, no cert-doc change")
-    fx.g("checkout", "-q", "main")
-    noflip_merge = fx.merge("noflip", "Merge noflip into main")
-    t.expect_red("pr2b", "wire change without a banner flip over a moved base", repo, moved_base,
-                 noflip, [
-        (sentence, "did not carry the required §7 expiry sentence"),
-        (mod_rs, "did not name the watched path"),
-        ("judged at the pull_request merge commit", "did not say it judged the merge commit"),
-    ], tip=noflip_merge)
-
-    # (pr5) conductor decision (#6137): the banner is already EXPIRED at the
-    #       fork point, the base then gained a wire change, and a stale branch
-    #       with no wire change of its own must PASS (the base-side change was
-    #       judged when it landed; the PR's own effect is nil).
-    fx.reset(base)
-    fx.banner("EXPIRED", genesis)
-    fork5 = fx.commit([CERT_DOC], "base: banner EXPIRED at the fork point")
-    fx.g("checkout", "-q", "-b", "stale5", fork5)
-    fx.write("src/unrelated.rs", "// stale5 branch work\n", append=True)
-    stale5 = fx.commit(["src/unrelated.rs"], "stale5: unrelated change, no wire change")
-    fx.g("checkout", "-q", "main")
-    fx.write(mod_rs, "// base-side wire change after the fork\n", append=True)
-    base5 = fx.commit([mod_rs], "base gains a wire change after the fork (banner already EXPIRED)")
-    fx.g("update-ref", "refs/remotes/origin/main", base5)
-    merge5 = fx.merge("stale5", "Merge stale5 into main")
-    if mod_rs not in changed_paths(repo, fork5, merge5):
-        t.fail("(pr5): control: merge-base..merge-commit no longer sees the base-side wire change")
-    t.expect_green("pr5", "stale branch with no wire change over a base that gained one", repo,
-                   base5, stale5, [
-        (f"unchanged in {base5}..{merge5}", "did not measure base tip..merge-commit"),
-    ], tip=merge5)
-    rc, out, err = run_gate(repo, dict(pr_env, PR_HEAD_SHA=stale5, GITHUB_SHA=merge5))
-    if rc != 0:
-        t.fail("(pr5-gate): pull_request event on the stale branch did not pass end to end:", out + err)
-
-    # (pr6) the PR itself adds a wire change, does not flip the banner, base
-    #       unchanged: still RED under (A)/(B).
-    fx.reset(base)
-    fx.g("checkout", "-q", "-b", "wire6", base)
-    fx.write(mod_rs, "// wire6 branch wire change\n", append=True)
-    wire6 = fx.commit([mod_rs], "wire6: wire change, banner untouched")
-    fx.g("checkout", "-q", "main")
-    fx.g("update-ref", "refs/remotes/origin/main", base)
-    merge6 = fx.merge("wire6", "Merge wire6 into main")
-    t.expect_red("pr6", "PR wire change without a banner flip, base unchanged", repo, base, wire6, [
-        (sentence, "did not carry the required section 7 expiry sentence"),
-        (mod_rs, "did not name the watched path"),
-        (f"{base}..{merge6}", "did not measure base tip..merge-commit"),
-    ], tip=merge6)
-
-    # ---- #6138: merge-commit structure cells ------------------------------
-    # main is at `base`; h7 is the PR head, o7 an unrelated branch.
-    fx.reset(base)
-    fx.g("update-ref", "refs/remotes/origin/main", base)
-    fx.g("checkout", "-q", "-b", "h7", base)
-    fx.write("src/unrelated.rs", "// h7 PR work\n", append=True)
-    head7 = fx.commit(["src/unrelated.rs"], "h7: PR work")
-    fx.g("checkout", "-q", "-b", "o7", base)
-    fx.write("src/other7.rs", "fn other7() {}\n")
-    fx.commit(["src/other7.rs"], "o7: an unrelated branch")
-    fx.g("checkout", "-q", "main")
-    good7 = fx.merge("h7", "Merge h7 into main")
-    fx.reset(base)
-    unrel7 = fx.merge("o7", "Merge o7 into main (an unrelated branch, not the PR head)")
-    fx.reset(base)
-    fx.g("merge", "-q", "--no-ff", "-m", "octopus: h7 and o7 into main", "h7", "o7")
-    octo7 = fx.g("rev-parse", "HEAD")
-    fx.reset(base)
-    env7 = _gate_env(GITHUB_EVENT_NAME="pull_request", PR_HEAD_SHA=head7,
-                     GITHUB_BASE_REF="main", GITHUB_SHA=good7, PATH=os.environ.get("PATH", ""))
-    t.gate("pr7-ok", "control: a two-parent merge of the live tip and the PR head", repo, env7)
-    # R2-F2: the version guard and the is-ancestor error branch are pinned.
-    rc, out, err = run_gate_shimmed(tmp, repo, env7, version="git version 2.29.9")
-    if rc != 1 or "git >= 2.30 is required" not in out + err:
-        t.fail("(gitver): git 2.29.9 did not fail closed with the version guard:", out + err)
-    rc, out, err = run_gate_shimmed(tmp, repo, env7, fail="--is-ancestor")
-    if rc != 1 or "merge-base --is-ancestor exited 128" not in out + err:
-        t.fail("(anc-error): an is-ancestor error did not fail closed:", out + err)
-    rc, out, err = run_gate_shimmed(tmp, repo, env7)
-    if rc != 0:
-        t.fail("(shim-control): the pass-through git shim was REJECTED:", out + err)
-    # Each of the next two cells is rejected by exactly one predicate.
-    t.gate("pr7-second", "a two-parent merge whose second parent is an unrelated branch, not "
-           "PR_HEAD_SHA", repo, dict(env7, GITHUB_SHA=unrel7), "is not PR_HEAD_SHA")
-    t.gate("pr7-octopus", "a three-parent (octopus) merge containing the PR head", repo,
-           dict(env7, GITHUB_SHA=octo7), "does not have exactly two parents")
-    # The base moves by an unrelated commit after the merge ref was built.
-    fx.write("src/main7.rs", "fn main7() {}\n")
-    moved7 = fx.commit(["src/main7.rs"], "base moves on with an unrelated commit")
-    fx.g("update-ref", "refs/remotes/origin/main", moved7)
-    out = t.gate("pr4-moved", "base moved by an unrelated commit (first parent on the base)", repo, env7)
-    if f"unchanged in {base}..{good7}" not in out:
-        t.fail("(pr4-moved): the range did not start at the merge commit's first parent:", out)
-    # Reversed parents: the PR head is the first parent, the base the second.
-    fx.g("checkout", "-q", "h7")
-    rev7 = fx.merge("main", "Merge main into h7 (reversed parents)")
-    fx.g("checkout", "-q", "main")
-    t.gate("pr4-reversed", "reversed parents (PR head first)", repo,
-           dict(env7, GITHUB_SHA=rev7), "reversed parents")
-    # The first parent is not on the live base at all.
-    fx.g("update-ref", "refs/remotes/origin/main", side)
-    off = t.gate("pr4-offbase", "first parent not on the live base", repo, env7,
-                 "is not on the live base")
-    if "re-run the job" in off or "push a new commit or sync the branch" not in off:
-        t.fail("(pr4-offbase): the remedy must say to push or sync, never re-run:", off)
-    if "is not on the live base origin/main (tip " not in off:
-        t.fail("(pr4-offbase): the message must name origin/<GITHUB_BASE_REF>:", off)
-    for what, sha in (("first parent", fx.g("rev-parse", f"{good7}^1")), ("live tip", side)):
-        if off.count(sha) != 1:
-            t.fail(f"(pr4-offbase): the {what} sha must be printed exactly once:", off)
-    fx.g("update-ref", "refs/remotes/origin/main", base)
-
-    # (pr4) pull_request fail-closed cells; each asserts the reason.
-    pr_base_env = _gate_env(GITHUB_EVENT_NAME="pull_request", PR_HEAD_SHA=feature,
-                            GITHUB_BASE_REF="main", GITHUB_SHA=pr_merge,
-                            PATH=os.environ.get("PATH", ""))
-    hex_msg = "is not exactly 40 or 64 hex characters"
-    closed = [
-        ("no GITHUB_BASE_REF", {k: v for k, v in pr_base_env.items() if k != "GITHUB_BASE_REF"},
-         "GITHUB_BASE_REF is unset"),
-        ("no PR_HEAD_SHA", {k: v for k, v in pr_base_env.items() if k != "PR_HEAD_SHA"},
-         "PR_HEAD_SHA is unset"),
-        ("unresolvable PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA="1" * 40),
-         "does not resolve to a commit"),
-        ("unresolvable merge commit", dict(pr_base_env, GITHUB_SHA="2" * 40),
-         "does not resolve to a commit"),
-        ("a GITHUB_SHA that is not a two-parent merge", dict(pr_base_env, GITHUB_SHA=base),
-         "does not have exactly two parents"),
-        ("base ref neither local nor fetchable", dict(pr_base_env, GITHUB_BASE_REF="no-such-branch"),
-         "cannot resolve the live base ref"),
-        ("option-shaped base ref", dict(pr_base_env, GITHUB_BASE_REF="--upload-pack=x"),
-         "is not a plain branch name"),
-        ("option-shaped PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA="--upload-pack=x"), hex_msg),
-        ("too-short PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA=feature[:6]), hex_msg),
-        ("12-char abbreviated PR_HEAD_SHA", dict(pr_base_env, PR_HEAD_SHA=feature[:12]), hex_msg),
-        ("40-hex GITHUB_SHA with a trailing newline",
-         dict(pr_base_env, GITHUB_SHA=pr_merge + "\n"), hex_msg),
-        ("non-hex GITHUB_SHA", dict(pr_base_env, GITHUB_SHA="zz" + pr_merge[2:]), hex_msg),
-        ("non-hex PR_BASE_SHA", dict(pr_base_env, PR_BASE_SHA="--oops"), hex_msg),
-        ("option-shaped push GITHUB_EVENT_BEFORE",
-         {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_BEFORE": "--upload-pack=x",
-          "GITHUB_SHA": base, "PATH": os.environ.get("PATH", "")}, hex_msg),
-    ]
-    for why, env, needle in closed:
-        t.gate("pr4", f"pull_request with {why}", repo, env, needle)
-
-    # (k) fail-closed - pull_request with nothing set (missing PR head sha / base ref).
-    t.gate("k", "pull_request with PR_HEAD_SHA and GITHUB_BASE_REF unset", repo,
-           {"GITHUB_EVENT_NAME": "pull_request"}, "PR_HEAD_SHA is unset")
-
-    # ---- #5970 (ported from PR #5871): the event payload is authoritative in CI ----
-    push_env = {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_BEFORE": base, "GITHUB_SHA": docs,
-                "PATH": os.environ.get("PATH", "")}
-    refuse = "refused (#5970, fail-closed)"
-    t.gate("ci1", "control: a push range from the payload under GitHub Actions", repo,
-           dict(push_env, GITHUB_ACTIONS="true"))
-    t.gate("ci2", "CERT_EXPIRY_BASE/HEAD overrides under GitHub Actions", repo,
-           dict(push_env, GITHUB_ACTIONS="true", CERT_EXPIRY_BASE=base, CERT_EXPIRY_HEAD=docs),
-           refuse)
-    t.gate("ci3", "an empty CERT_EXPIRY_BASE under GitHub Actions", repo,
-           dict(push_env, GITHUB_ACTIONS="true", CERT_EXPIRY_BASE=""), refuse)
-    t.gate("ci4", "CERT_EXPIRY_HEAD alone under GitHub Actions", repo,
-           dict(push_env, GITHUB_ACTIONS="true", CERT_EXPIRY_HEAD=viol), refuse)
-    t.gate("ci5", "an empty event name under GitHub Actions", repo,
-           {"GITHUB_ACTIONS": "true", "PATH": os.environ.get("PATH", "")},
-           "GITHUB_EVENT_NAME is empty in a CI run")
-    t.gate("ci6", "the CERT_EXPIRY_BASE override outside CI (honoured, RED range)", repo,
-           {"CERT_EXPIRY_BASE": base, "CERT_EXPIRY_HEAD": viol,
-            "PATH": os.environ.get("PATH", "")}, sentence)
-    t.gate("ci7", "the CERT_EXPIRY_BASE override outside CI (honoured, docs range)", repo,
-           {"CERT_EXPIRY_BASE": base, "CERT_EXPIRY_HEAD": docs,
-            "PATH": os.environ.get("PATH", "")})
-
-    # (l) N/A-skip - workflow_dispatch with no override (must not false-fail).
-    rc, _o, skip_msg = run_gate(repo, {"GITHUB_EVENT_NAME": "workflow_dispatch"})
-    if rc != 0:
-        t.fail("(l): workflow_dispatch without CERT_EXPIRY_BASE did not skip")
-    if "outside CI" not in skip_msg or "refused under GitHub Actions" not in skip_msg:
-        t.fail("(l): the skip message must say the overrides work only outside CI:", skip_msg)
-
-    # (m) N/A-skip - push with all-zero before (new branch / first push).
-    rc, _o, _e = run_gate(repo, {"GITHUB_EVENT_NAME": "push", "GITHUB_SHA": base,
-                                  "GITHUB_EVENT_BEFORE": "0" * 40})
-    if rc != 0:
-        t.fail("(m): push with zero before-SHA did not skip")
-
-    # (n) fail-closed - unresolvable range.
-    if check_change(repo, "0" * 40, base)[0]:
-        t.fail("(n): unresolvable base SHA did not fail closed")
-
-    # (o) GREEN - this PR itself (scripts / workflow / allowlist / CHANGELOG
-    #     only; must not trip the gate). Runs against the REAL worktree so a
-    #     future edit that accidentally touches the watched surface turns the
-    #     self-test red before CI does.
-    own_base = ""
-    for ref in ("origin/release/v1.0.0", "@{upstream}"):
-        if is_commit(REPO_ROOT, ref):
-            own_base = git_text(REPO_ROOT, "rev-parse", ref)
-            break
-    if own_base:
-        own_head = git_text(REPO_ROOT, "rev-parse", "HEAD")
-        ok, out = check_change(REPO_ROOT, own_base, own_head)
-        if not ok:
-            t.fail("(o): THIS change trips the cert-expiry gate without touching the cert doc:", out)
-    else:
-        print("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
-              "and no @{upstream})", file=sys.stderr)
-
-    if t.failed:
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"check-cert-expiry self-test FAILED (corpus could not run: {exc})",
+              file=sys.stderr)
+        return SELF_TEST_FAIL_RC
+    lines = proc.stdout.decode("utf-8", "replace").splitlines()
+    failed = [ln[len(CORPUS_FAIL_PREFIX):] for ln in lines if ln.startswith(CORPUS_FAIL_PREFIX)]
+    summary = [ln[len(CORPUS_SUMMARY_PREFIX):] for ln in lines
+               if ln.startswith(CORPUS_SUMMARY_PREFIX)]
+    expected, derive_problem = (None, None) if subset else expected_corpus_cases(harness.parent.parent.parent.parent)
+    size_problem = derive_problem or (corpus_size_problem(summary[-1], subset, expected) if summary else None)
+    if failed or proc.returncode != 0 or not summary or size_problem:
+        if size_problem:
+            print(f"self-test FAILED ({size_problem})", file=sys.stderr)
+        for entry in failed[:MAX_FAILURES_SHOWN]:
+            print(f"self-test FAILED ({entry})", file=sys.stderr)
+        if len(failed) > MAX_FAILURES_SHOWN:
+            print(f"self-test FAILED (+{len(failed) - MAX_FAILURES_SHOWN} more cases)",
+                  file=sys.stderr)
+        if not failed and not size_problem:
+            print(f"self-test FAILED (corpus exited {proc.returncode} without a summary)",
+                  file=sys.stderr)
         print("check-cert-expiry self-test: FAIL", file=sys.stderr)
-        return 2
-    print(SELF_TEST_OK)
+        return SELF_TEST_FAIL_RC
+    print(SELF_TEST_OK.format(summary=summary[-1], harness=CORPUS_HARNESS))
     return 0
-
-
-SELF_TEST_OK = (
-    "check-cert-expiry self-test OK: (a) watched-path violation RED with the §7 expiry "
-    "sentence; (b) same change + cert-doc GREEN; (c) AI_MEMORY_FED_* identifier-add outside "
-    "the path watches RED; (d) identifier-add + cert-doc GREEN; (e) unrelated src/ edit GREEN; "
-    "(f) cert-doc-only GREEN; (g) federation_receive.rs RED; (h) federation_signing_check.rs "
-    "RED; (h2) nested src/federation/identity/** RED; (i) watched-file rename RED (old path "
-    "still named); (j) identifier-rename RED (both names listed); (k) pull_request missing "
-    "PR_HEAD_SHA / GITHUB_BASE_REF fail-closed with its reason; (l) workflow_dispatch skip naming the outside-CI-only overrides; (m) push with zero before-SHA skip; "
-    "(n) unresolvable range fail-closed; (o) this checkout vs origin/release/v1.0.0 GREEN; "
-    "(p) non-ASCII watched path RED (core.quotePath bypass closed); (q) wire change + "
-    "incidental cert-doc edit RED (#3556 B); (r) wire change + VOID record GREEN; (s) unrelated "
-    "change over a LIVE banner with wire drift since the bind RED (#3556 C, names the bound SHA "
-    "and the drift); (t) unrelated change over a VOID banner GREEN; (u) stale LIVE healed by "
-    "recording EXPIRED GREEN; (v1) LIVE bound to a non-ancestor with an identical watched tree "
-    "GREEN (squash-merge shape, tree diff); (v2) LIVE bound to a non-ancestor whose watched "
-    "tree differs RED (the ancestry hatch would have silenced it); (w) unparseable STATUS line "
-    "fail-closed; (x1) decoy STATUS line above the banner RED (exactly-one rule); (x2) decoy "
-    "Binds-to line RED; (y) cert doc deleted alongside a wire change RED (ABSENT fails closed); "
-    "(z) pure banner reformat on a docs-only change GREEN (tolerant parse); (z2) reformat + "
-    "wire change RED as incidental, not unparseable; (pr1) #6137 stale-LIVE head banner with "
-    "the base EXPIRED GREEN at the merge commit (and RED if judged at the head alone); (pr2) "
-    "head that flips the banner detected over base-tip..merge-commit, and a wire change "
-    "without the flip RED; (pr3) stale payload PR_BASE_SHA ignored, the live base ref used; "
-    "(pr4) pull_request fail-closed, each with its reason, on missing/unresolvable base ref, "
-    "head or merge commit and on non-hex, abbreviated or newline-suffixed shas; (pr4-moved) base moved by an unrelated commit "
-    "GREEN; (pr4-offbase) first parent not on the base RED naming origin/<base ref>, each sha once, "
-    "with the push-or-sync remedy; (gitver) git below 2.30 fail-closed; (anc-error) an is-ancestor "
-    "error fail-closed; "
-    "(pr4-reversed) reversed parents RED; (pr5) stale branch without a wire change "
-    "over a base that gained one GREEN; (pr6) PR wire change without a banner flip RED; "
-    "(pr7) merge with an unrelated branch (second parent is not the PR head) RED and an "
-    "octopus merge RED; (ci1-ci7, #5970) the event payload range is authoritative under "
-    "GitHub Actions and CERT_EXPIRY_BASE/HEAD overrides are refused there but honoured "
-    "outside CI."
-)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Enterprise-federation certification section 7 expiry gate.")
     parser.add_argument("--self-test", action="store_true",
-                        help="plant-a-violation corpus in a scratch repository")
+                        help="run the external corpus (one scratch repository per case)")
+    parser.add_argument("--self-test-subset", default="", metavar="PREFIXES",
+                        help="run only the corpus cases whose names start with one of the "
+                             "comma-separated PREFIXES (used by the corpus's own nested run)")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
-            pass
-    if args.self_test:
-        return self_test()
+            # StringIO and closed streams cannot reconfigure; keep their existing encoding.
+            continue
+    if args.self_test or args.self_test_subset:
+        return self_test(args.self_test_subset)
     rc, out, err = run_gate(REPO_ROOT, dict(os.environ))
     if out:
         print(out)
