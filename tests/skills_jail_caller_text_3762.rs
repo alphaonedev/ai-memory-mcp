@@ -622,7 +622,7 @@ async fn export_both_9174(app: &AppState, skill_id: &str) -> (String, StatusCode
     };
     let resp = ai_memory::handlers::skill_export_route(
         axum::extract::State(app.clone()),
-        admin_headers(),
+        admin_headers().into(),
         axum::extract::Path(skill_id.to_owned()),
         axum::Json(ai_memory::handlers::SkillExportBody {
             target_folder: "out-9174".to_string(),

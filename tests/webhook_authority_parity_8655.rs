@@ -96,7 +96,7 @@ async fn registration_cells(app: &AppState) {
         };
         let response = ai_memory::handlers::subscribe(
             State(app.clone()),
-            headers.clone(),
+            headers.clone().into(),
             Json(SubscribeBody {
                 url: Some(url.clone()),
                 events: Some("*".into()),
