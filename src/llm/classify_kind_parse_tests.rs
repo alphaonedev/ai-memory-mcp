@@ -1,8 +1,8 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Unit tests for `parse_classified_kind`, extracted from `src/llm.rs` for
-//! QUAL-10 module size headroom (behaviour-neutral).
+//! Unit tests for `parse_classified_kind`, extracted from `src/llm.rs`
+//! for QUAL-10 module size headroom (behaviour-neutral).
 
 use super::parse_classified_kind;
 use crate::models::MemoryKind;

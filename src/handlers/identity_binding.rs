@@ -1112,7 +1112,7 @@ mod tests {
     fn enforce_for_request_follows_the_single_snapshot_decision() {
         // #7707: empty -> inert in every mode; armed + claimed -> mode decides.
         let empty = EnrolledAgentKeys::empty();
-        let h = headers_with("shared");
+        let h: IdentityHeaders = headers_with("shared").into();
         for mode in [
             HttpIdentityMode::Off,
             HttpIdentityMode::Advisory,

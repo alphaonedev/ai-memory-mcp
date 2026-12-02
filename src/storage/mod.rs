@@ -926,9 +926,9 @@ mod merge_version_4216;
 mod version_repair_4371;
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
-    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
-    create_link_inbound_authorized, delete_authorized, inbound_by_id_namespace_refused,
-    restore_archived_authorized,
+    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, UNHELD_DELETE_TOMBSTONE_NAMESPACE,
+    archive_memory_authorized, create_link_inbound_authorized, delete_authorized, delete_federated,
+    inbound_by_id_namespace_refused, restore_archived_authorized,
 };
 #[cfg(feature = "sal-postgres")]
 pub(crate) use title_slot_archive::preimage_plaintext;
@@ -18659,7 +18659,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     consult_why_trace_gate_inbound(mem);
 
     // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
-    // the write transaction below (#4029), not here: see `sealed_merge`.
+    // the write transaction below (#4029, #8744), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
     // federation RECEIVE funnel. ALWAYS redact, NEVER refuse: a refused
