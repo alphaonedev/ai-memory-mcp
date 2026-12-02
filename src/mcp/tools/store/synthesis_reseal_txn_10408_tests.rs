@@ -854,9 +854,10 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     let approver = "ai:approver-p3-10408";
     if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {
         let _ = crate::identity::test_key_dir::install();
-        let tmp = tempfile::NamedTempFile::new().expect("tmp db");
+        let tmp_dir = tempfile::tempdir().expect("tmp dir");
+        let db_file = tmp_dir.path().join("p3_pending_10408.db");
         {
-            let conn = db::open(tmp.path()).expect("open seed db");
+            let conn = db::open(&db_file).expect("open seed db");
             db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
             db::register_agent(&conn, approver, "nhi", &[]).expect("register approver");
         }
@@ -866,7 +867,7 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
         );
         cmd.args(["--exact", EXACT_PATH, "--nocapture", "--test-threads=1"])
             .env(CHILD_ROLE_ENV, "child")
-            .env(CHILD_DB_ENV, tmp.path())
+            .env(CHILD_DB_ENV, &db_file)
             .env(db::REQUIRE_WHY_TRACE_ENV, "1")
             .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact");
         let output = cmd.output().expect("spawn isolated child");
@@ -1044,5 +1045,118 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
         ledger_count(&conn),
         2,
         "P3-SEC-2: spoofed write adds 0 ledger rows"
+    );
+    // P4-CODE-M1 / P4-SEC-2: refusal must also append the S5-H4 signed audit event.
+    let audit_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
+            rusqlite::params!["pending_action.refused_agent_id_mismatch"],
+            |r| r.get(0),
+        )
+        .expect("count signed_events");
+    assert_eq!(
+        audit_rows, 1,
+        "P4-CODE-M1: metadata.agent_id mismatch refusal must emit signed_events audit row"
+    );
+
+    // P4-SEC-1: entity_register under SecretScreenMode::Redact must:
+    // (a) match its own redacted canonical_name on idempotent re-register (0 extra ledger rows,
+    //     signature stays strictly valid), and
+    // (b) detect a non-entity row occupying the redacted title, returning UniqueConflict (409)
+    //     without overwriting the victim row or spending a ledger row.
+    let entity_probe = format!("{}-{}-{}", "sk", "proj", "ZyXwVu9876543210ZyXwVu9876");
+    let entity_raw = format!("entity-secret-{entity_probe}");
+    let ent_reg = db::entity_register(
+        &conn,
+        &entity_raw,
+        ns,
+        &[],
+        &json!({ "why_trace": "P4-SEC-1 redact entity seed" }),
+        Some(AGENT_SYNTH_10408),
+    )
+    .expect("P4-SEC-1: initial secret-bearing entity_register must succeed");
+    assert!(ent_reg.created);
+    assert_eq!(ledger_count(&conn), 3);
+    let ent_row = db::get(&conn, &ent_reg.entity_id)
+        .expect("get ent")
+        .expect("ent exists");
+    assert!(
+        !ent_row.title.contains(&entity_probe),
+        "P4-SEC-1: entity title must be redacted: {}",
+        ent_row.title
+    );
+    assert_signature_verifies(&conn, &ent_row, "P4-SEC-1 initial entity");
+
+    let ent_reg_2 = db::entity_register(
+        &conn,
+        &entity_raw,
+        ns,
+        &[],
+        &json!({ "why_trace": "P4-SEC-1 redact entity idempotent replay" }),
+        Some(AGENT_SYNTH_10408),
+    )
+    .expect("P4-SEC-1: re-registering raw secret-bearing entity must be idempotent");
+    assert_eq!(ent_reg_2.entity_id, ent_reg.entity_id);
+    assert!(!ent_reg_2.created);
+    assert_eq!(
+        ledger_count(&conn),
+        3,
+        "P4-SEC-1: idempotent redacted entity_register must spend 0 extra ledger rows"
+    );
+    let ent_after = db::get(&conn, &ent_reg.entity_id)
+        .expect("get ent")
+        .expect("ent exists");
+    assert_signature_verifies(&conn, &ent_after, "P4-SEC-1 post-replay entity");
+
+    // Victim non-entity row occupying the redacted title of a second secret-bearing name.
+    let victim_raw = format!("victim-entity-secret-{entity_probe}");
+    let victim_redacted = crate::secret_screen::redact_for_storage(&victim_raw)
+        .expect("secret screen must redact victim_raw");
+    let victim_now = attest::now_attestable_rfc3339();
+    let victim_mem = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: Tier::Long,
+        namespace: ns.to_string(),
+        title: victim_redacted,
+        content: "Victim non-entity body untouched.".to_string(),
+        created_at: victim_now.clone(),
+        updated_at: victim_now,
+        metadata: json!({
+            crate::META_KEY_AGENT_ID: "ai:victim-owner-10408",
+            "why_trace": "victim row"
+        }),
+        ..Memory::default()
+    };
+    let victim_id = db::insert(&conn, &victim_mem).expect("seed victim non-entity row");
+    let err_collision = db::entity_register(
+        &conn,
+        &victim_raw,
+        ns,
+        &[],
+        &json!({ "why_trace": "P4-SEC-1 collision attempt" }),
+        Some(AGENT_SYNTH_10408),
+    )
+    .expect_err("P4-SEC-1: entity_register colliding with redacted non-entity row must fail");
+    assert!(
+        err_collision
+            .downcast_ref::<db::StorageError>()
+            .is_some_and(|e| matches!(e, db::StorageError::UniqueConflict { .. })),
+        "expected StorageError::UniqueConflict, got: {err_collision:#}"
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        3,
+        "P4-SEC-1: colliding redacted entity_register must spend 0 ledger rows"
+    );
+    let victim_after = db::get(&conn, &victim_id)
+        .expect("get victim")
+        .expect("victim exists");
+    assert_eq!(victim_after.content, "Victim non-entity body untouched.");
+    assert_eq!(
+        victim_after
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str),
+        Some("ai:victim-owner-10408")
     );
 }

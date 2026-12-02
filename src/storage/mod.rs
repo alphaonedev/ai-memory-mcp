@@ -12167,14 +12167,25 @@ pub fn entity_register(
     // failure rolls back the `attested_write_ledger` row, entity memory row,
     // and aliases together so no spent ledger row or partial entity survives.
     let (entity_id, created) = connection::in_write_txn(conn, || -> Result<(String, bool)> {
-        // Look up an existing entity in this namespace by canonical_name +
-        // metadata.kind. If a non-entity memory occupies the same
+        // #2993 / #10408 (P4-SEC-1): compute the storage form of `canonical_name`
+        // BEFORE lookup/collision checks so redact-mode re-registration matches
+        // the existing entity (avoiding duplicate sealing) and detects collisions
+        // with non-entity rows under the redacted title.
+        let stored_canonical = crate::secret_screen::redact_for_storage(canonical_name)
+            .unwrap_or_else(|| canonical_name.to_string());
+
+        // Look up an existing live entity in this namespace by stored_canonical +
+        // metadata.kind. If a live non-entity memory occupies the same
         // (title, namespace), surface a hard error instead of upserting.
         let existing_id: Option<String> = match conn.query_row(
-            "SELECT id FROM memories
-             WHERE namespace = ?1 AND title = ?2
-               AND COALESCE(json_extract(metadata, '$.kind'), '') = ?3",
-            params![namespace, canonical_name, ENTITY_KIND],
+            &format!(
+                "SELECT id FROM memories
+                 WHERE namespace = ?1 AND title = ?2
+                   AND {}
+                   AND COALESCE(json_extract(metadata, '$.kind'), '') = ?3",
+                crate::models::TITLE_SLOT_INDEX_PREDICATE
+            ),
+            params![namespace, &stored_canonical, ENTITY_KIND],
             |r| r.get::<_, String>(0),
         ) {
             Ok(id) => Some(id),
@@ -12186,10 +12197,14 @@ pub fn entity_register(
             (id, false)
         } else {
             let collision: Option<String> = match conn.query_row(
-                "SELECT id FROM memories
-                 WHERE namespace = ?1 AND title = ?2
-                   AND COALESCE(json_extract(metadata, '$.kind'), '') != ?3",
-                params![namespace, canonical_name, ENTITY_KIND],
+                &format!(
+                    "SELECT id FROM memories
+                     WHERE namespace = ?1 AND title = ?2
+                       AND {}
+                       AND COALESCE(json_extract(metadata, '$.kind'), '') != ?3",
+                    crate::models::TITLE_SLOT_INDEX_PREDICATE
+                ),
+                params![namespace, &stored_canonical, ENTITY_KIND],
                 |r| r.get::<_, String>(0),
             ) {
                 Ok(id) => Some(id),
@@ -12200,7 +12215,7 @@ pub fn entity_register(
                 // #962 typed envelope — UniqueConflict (409).
                 return Err(anyhow::Error::new(StorageError::UniqueConflict {
                     reason: format!(
-                        "entity_register: title '{canonical_name}' in namespace '{namespace}' is already used by a non-entity memory"
+                        "entity_register: title '{stored_canonical}' in namespace '{namespace}' is already used by a non-entity memory"
                     ),
                 }));
             }
@@ -12296,7 +12311,7 @@ pub fn entity_register(
                 crate::validate::validate_metadata(&mem.metadata)
                     .context("entity metadata exceeds size limit")?;
             }
-            let id = insert(conn, &mem).context("insert entity memory")?;
+            let id = insert_no_overwrite(conn, &mem).context("insert entity memory")?;
             (id, true)
         };
 
@@ -12309,13 +12324,9 @@ pub fn entity_register(
             // canonical_name is always reachable via entity_get_by_alias.
             // Without this row, registering an entity with no aliases makes
             // it unreachable by name (NHI-P3-T2).
-            // #2993 — persist the STORAGE form of each alias (redact mode masks a
-            // credential; refuse mode already rejected above; off = verbatim) so no
-            // raw secret lands in `entity_aliases`. The canonical_name alias is
-            // masked too for parity with the redact-mode entity title/content.
-            let stored_canonical = crate::secret_screen::redact_for_storage(canonical_name)
-                .unwrap_or_else(|| canonical_name.to_string());
-            stmt.execute(params![entity_id, stored_canonical, now])?;
+            // #2993 — `stored_canonical` computed above holds the STORAGE form
+            // so no raw secret lands in `entity_aliases`.
+            stmt.execute(params![entity_id, &stored_canonical, now])?;
             for alias in aliases {
                 let trimmed = alias.trim();
                 if trimmed.is_empty() || trimmed == canonical_name {
@@ -23698,24 +23709,34 @@ fn emit_pending_action_event(
 /// `execute_pending_action` runs the IDENTICAL check rather than a
 /// hand-copied twin (the copy is what diverged in the first place).
 pub(crate) fn verify_payload_agent_id(pa: &PendingAction) -> Result<()> {
-    let payload_agent_id = pa
+    // Check BOTH top-level `payload.agent_id` AND `payload.metadata.agent_id`
+    // independently (#10408 P3-SEC-2 / P4-CODE-M1) so a matching top-level
+    // `agent_id` cannot shadow a mismatched/non-string `metadata.agent_id`,
+    // and both channels surface through the S5-H4 signed-audit-chain refusal.
+    if let Some(claimed) = pa
         .payload
         .get("agent_id")
         .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            pa.payload
-                .get("metadata")
-                .and_then(|m| m.get("agent_id"))
-                .and_then(serde_json::Value::as_str)
-        });
-    if let Some(claimed) = payload_agent_id
         && claimed != pa.requested_by
     {
-        // #962 typed envelope — ApproverLaundering maps to 403 FORBIDDEN
-        // via MemoryError::RefusedByGovernance (S5-H4 contract).
         return Err(anyhow::Error::new(StorageError::ApproverLaundering {
             pending_id: pa.id.clone(),
             claimed: claimed.to_string(),
+            requester: pa.requested_by.clone(),
+        }));
+    }
+    if let Some(meta_agent) = pa
+        .payload
+        .get("metadata")
+        .and_then(|m| m.get(crate::META_KEY_AGENT_ID))
+        && !meta_agent.is_null()
+        && meta_agent.as_str() != Some(pa.requested_by.as_str())
+    {
+        return Err(anyhow::Error::new(StorageError::ApproverLaundering {
+            pending_id: pa.id.clone(),
+            claimed: meta_agent
+                .as_str()
+                .map_or_else(|| meta_agent.to_string(), str::to_owned),
             requester: pa.requested_by.clone(),
         }));
     }
@@ -24315,46 +24336,27 @@ pub fn execute_pending_action_gated(
                 // Stamp fresh id + timestamps so the execution is idempotent on replay.
                 mem.id = uuid::Uuid::new_v4().to_string();
                 mem.access_count = 0;
-                // #4357 / #10408 — enforce `metadata.agent_id` matches `pa.requested_by`
-                // (even if a top-level `agent_id` field short-circuited `verify_payload_agent_id`),
-                // scrub substrate-stamped attestation keys from the queued payload before
-                // persisting, and stamp `metadata.agent_id` when absent/null.
-                if let Some(meta_agent) = mem.metadata.get(crate::META_KEY_AGENT_ID)
-                    && !meta_agent.is_null()
-                    && meta_agent.as_str() != Some(pa.requested_by.as_str())
-                {
-                    return Err(anyhow::Error::new(StorageError::ApproverLaundering {
-                        pending_id: pa.id.clone(),
-                        claimed: meta_agent
-                            .as_str()
-                            .map_or_else(|| meta_agent.to_string(), str::to_owned),
-                        requester: pa.requested_by.clone(),
-                    }));
-                }
+                // #4357 / #10408 — require `metadata` to be a JSON object (null coerces
+                // to `{}`), scrub substrate-stamped attestation keys, and stamp
+                // `metadata.agent_id = pa.requested_by` (`verify_payload_agent_id` above
+                // already refused any mismatch and emitted the S5-H4 signed audit event).
                 if mem.metadata.is_null() {
                     mem.metadata = serde_json::json!({});
                 }
-                if let Some(obj) = mem.metadata.as_object_mut() {
-                    obj.remove(field_names::ATTEST_LEVEL);
-                    obj.remove(field_names::WRITE_SIGNATURE);
-                    obj.insert(
-                        crate::META_KEY_AGENT_ID.to_string(),
-                        serde_json::Value::String(pa.requested_by.clone()),
-                    );
-                }
+                let Some(obj) = mem.metadata.as_object_mut() else {
+                    return Err(anyhow::Error::new(StorageError::InvalidArgument {
+                        reason: "invalid store payload: metadata must be a JSON object".into(),
+                    }));
+                };
+                obj.remove(field_names::ATTEST_LEVEL);
+                obj.remove(field_names::WRITE_SIGNATURE);
+                obj.insert(
+                    crate::META_KEY_AGENT_ID.to_string(),
+                    serde_json::Value::String(pa.requested_by.clone()),
+                );
                 let session_agent = crate::identity::session_signer::covers(&pa.requested_by)
                     .then_some(pa.requested_by.as_str());
                 let actual_id = if let Some(agent) = session_agent {
-                    if mem
-                        .metadata
-                        .get(crate::META_KEY_AGENT_ID)
-                        .and_then(serde_json::Value::as_str)
-                        != Some(agent)
-                    {
-                        return Err(crate::errors::refusal(
-                            crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
-                        ));
-                    }
                     let now = crate::identity::attest::now_attestable_rfc3339();
                     mem.created_at.clone_from(&now);
                     mem.updated_at = now;
