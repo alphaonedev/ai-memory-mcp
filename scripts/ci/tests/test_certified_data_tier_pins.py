@@ -201,6 +201,8 @@ HISTORY_PREFIXES = {
     "CHANGELOG.md": "released history; each section records the tier of its release",
     "changelog.d/3075.fixed.md": "fragment of an earlier change, history",
     "changelog.d/3552.security.md": "fragment of an earlier change, history",
+    "changelog.d/4616.fixed.md": "fragment of an earlier change, history",
+    "changelog.d/4654.fixed.md": "fragment of an earlier change, history",
     "changelog.d/6161.fixed.md": "fragment of an earlier change, history",
     "changelog.d/8224.changed.md": "fragment of the PG 18.6 move, history",
     "audits/": "dated audit campaign records",
@@ -355,6 +357,30 @@ LINE_ALLOW = {
     ('scripts/test/test_apply_age_patch_9965.py',
      '"AGE_PATCH_SHA256": "0" * 64, "AGE_PATCHED_FILE_SHA256": "0" * 64}'):
         'applier test plants all-zero digests to prove the applier refuses a wrong pin (#9982)',
+    ('scripts/check-cloud-init-serve-flags.py',
+     '("AGE_COMMIT value changed", [("      AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958\\n", "      AGE_COMMIT=c6b043d2c8f4909331b9080d6640b487782fc958\\n")]),'):
+        'self-test plants a mutated AGE_COMMIT to prove the cloud-init gate catches pin drift',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     'r = run_versions_bytes(fs, defs, b"17.2\\nage=1.6.0\\nvector=0.8.5", d, "C.UTF-8")'):
+        'negative fixture proving verify refuses uncertified PG/AGE/pgvector versions',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     'b"NO node 1 pgvector is not 0.8.7 (got 0.8.5)"], repr(r.stdout[:160]))'):
+        'negative fixture asserting verify refusal output for uncertified pgvector 0.8.5',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     'rows = (b"", b"age=1.7.0\\n", b"age=1.7.0\\nage=1.7.0\\n", b"age=\\nage=\\n", b"age=1.6.0\\nage=1.6.0\\n", b"age=1.7.0\\nage=\\n")'):
+        'negative fixture testing refusal of duplicate or stale age=1.6.0 rows',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     '("a reply piped to grep", "echo \\"$versions\\" | grep -qx \'age=1.7.0\'"),'):
+        'negative fixture proving the shell-scan rejects piped grep on version replies',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     '("a non-certified vector line before a certified one", "19.0\\nage=1.7.0\\nvector=0.8.5\\nvector=0.8.7\\n", True, False),'):
+        'negative fixture proving verify refuses mixed stale and certified vector lines',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     '("vector=0.8.7 on the server_version line", "vector=0.8.7\\nage=1.7.0\\nvector=0.8.5\\n", True, False),'):
+        'negative fixture proving verify refuses swapped server_version and vector lines',
+    ('scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py',
+     '("a mid-line age label beside a valid age line, other order", "19.0\\nx age=1.6.0\\nage=1.7.0\\nvector=0.8.7\\n", True, True))'):
+        'negative fixture proving verify ignores mid-line age=1.6.0 beside a valid age=1.7.0 line',
 }
 
 

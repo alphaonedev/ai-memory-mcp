@@ -89,7 +89,8 @@ DISPATCH_CASE = 'case "${TEST_IMPACT:-__ALL__}" in'
 DISPATCH_ARM = re.compile(r"^ {12}([^ #][^)\n]*\))", re.M)
 DISPATCH_ARMS = ('__ALL__|"")', "*)")
 STEP_IF = re.compile(r"^        if:\s*(.*)$")
-CONSUMER_IF = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"  # LEG_SKIP: #9821
+CONSUMER_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+               " && contains(needs.classify.outputs.check_tiers, matrix.tier)")  # LEG_SKIP: #9821, check_tiers: #8174
 EXPECTED_READER = ("ci.yml", "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}")
 REJECTED = "impact-selection-rejected-at-consumer"
 WHOLE_STEP_NAMES = ("alpha_test", "beta_test")
@@ -478,7 +479,7 @@ class ClsStepRunsNoWorkspaceCommand(unittest.TestCase):
         steps, cls_pos, _ = cls_step(CI_YML)
         _, impact_pos, body = step_by_id(CI_YML, "impact")
         self.assertEqual(impact_pos, cls_pos + 1)
-        self.assertIn("scripts/ci-test-impact.sh", body)
+        self.assertIn("scripts/ci/test_impact.py", body)
         text = CI_YML.read_text()
         for key in ("test_impact", "test_impact_count", "test_impact_total", "test_impact_reason"):
             self.assertIn("      %s: ${{ steps.impact.outputs.%s }}" % (key, key), text)
@@ -509,16 +510,23 @@ class ImpactStepOutputAllowList(unittest.TestCase):
         """
         work = scratch_dir()
         try:
-            (work / "scripts").mkdir()
-            script = work / "scripts" / "ci-test-impact.sh"
+            (work / "scripts" / "ci").mkdir(parents=True)
+            script = work / "scripts" / "ci" / "test_impact.py"
             ran = work / "selector-ran"
-            body = ['#!/usr/bin/env bash', 'touch "%s"' % ran]
-            body += ["printf '%%s\\n' '%s' >> \"$GITHUB_OUTPUT\"" % line for line in selector_lines]
-            body += ["printf '%%s\\n' '%s'" % line for line in stdout_lines]
-            if stdout_repeat:
-                body += ['for i in $(seq 1 %d); do echo "selector noise line $i"; done' % stdout_repeat]
-            body += ['exit %d' % rc]
-            script.write_text("\n".join(body) + "\n")
+            body = [
+                "import os, pathlib, sys",
+                f"pathlib.Path({str(ran)!r}).write_text('', encoding='utf-8')",
+                f"out_lines = {list(selector_lines)!r}",
+                "with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as fh:",
+                "    for line in out_lines:",
+                "        fh.write(line + '\\n')",
+                f"for line in {list(stdout_lines)!r}:",
+                "    print(line)",
+                f"for i in range(1, {int(stdout_repeat) + 1}):",
+                "    print(f'selector noise line {i}')",
+                f"sys.exit({int(rc)})",
+            ]
+            script.write_text("\n".join(body) + "\n", encoding="utf-8")
             out = work / "step-output"
             out.write_text("")
             env = dict(os.environ, GITHUB_OUTPUT=str(out), RUNNER_TEMP=str(work),

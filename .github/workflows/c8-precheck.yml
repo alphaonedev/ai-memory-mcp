@@ -389,6 +389,34 @@ jobs:
         # empty sdk scan set both fail CLOSED.
         run: bash scripts/check-sdk-tls-scheme.sh --self-test
 
+  sdk-npm-audit-gate:
+    # #7084. `cargo audit` gates the Rust tree; nothing gated the npm
+    # lockfile under `sdk/typescript`, so a new advisory surfaced as GitHub's
+    # Dependabot banner instead of a CI signal. The gate runs
+    # `npm audit --audit-level=high` and exits 1 on any high/critical finding.
+    # Under CI (CI/GITHUB_ACTIONS set) missing `npm` fails closed (exit 2);
+    # locally it prints an escaped `::notice::` and exits 0. The unit tests
+    # feed canned audit JSON / inert local registry, so they need no network.
+    name: SDK npm audit gate (#7084)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test npm audit reports and real npm coverage (inert local registry)
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          python3 -I scripts/test/test_check_npm_audit_sdk.py
+          python3 -I scripts/test/test_npm_audit_report_integrity_7108.py
+          python3 -I scripts/test/test_npm_audit_coverage_7118.py
+          python3 -I scripts/test/test_npm_audit_duplicate_members_7119.py
+      - name: Run npm audit gate over sdk/typescript (runtime and development dependencies)
+        run: python3 -I scripts/check-npm-audit-sdk.py --dir sdk/typescript
+
   mcp-transport-isolation-gate:
     # #3829 — MCP transport is stdio-only. The src/mcp stdio JSON-RPC loop
     # owns stdin/stdout and MUST bind no server socket and construct no
@@ -597,7 +625,7 @@ jobs:
     # declaration's SHA-256 (scripts/qc-allowlists/declaration.sha256), refuses
     # a change without a `revision:` bump and a dated "revised after miss"
     # line, refuses a re-pin that does not raise the revision (D1b, against
-    # the PR base), refuses placeholders, and checks that every N-id the
+    # the base of the helper's range), refuses placeholders, and checks that every N-id the
     # standard's §6 cites is indexed to a filed issue (§7.4). No toolchain.
     name: "Declaration hash gate (#3557)"
     runs-on: ubuntu-latest
@@ -609,10 +637,16 @@ jobs:
           fetch-depth: 0
       - name: Run declaration hash gate
         env:
-          # D1b compares the pin against its content at the PR base (a push
-          # compares against the previous head); an absent ref is tolerated
-          # only by SKIPPING D1b, never the hash check itself.
-          DECLARATION_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # D1b compares the pin against its content at the base of the range,
+          # which the script takes only from scripts/ci-commit-range.py (#5604):
+          # an undecidable base (creation push, force-push, merge_group without
+          # base_sha, unknown event) is a red job, never a skipped D1b.
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: bash scripts/check-declaration-hash.sh
       - name: Self-test the gate (regression evidence)
         # Plants a softened target without a re-pin (D1), a re-pin without a
@@ -1588,17 +1622,13 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-stale-contract-assertions.sh --range "$range"
       - name: Self-test the gate (regression evidence)
@@ -1623,21 +1653,19 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-count-assertion-declared.sh --range "$range"
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-count-assertion-declared.sh --self-test
+      - name: Self-test the range helper (#5579 regression evidence)
+        run: python3 scripts/ci-commit-range.py --self-test
 
   claude-plugin-gate:
     # The `.claude-plugin/` manifest structural check; existed, ran nowhere.
@@ -1690,3 +1718,21 @@ jobs:
         run: python3 scripts/check-sqlite-write-txn-immediate.py
       - name: Self-test the gate (regression evidence)
         run: python3 scripts/check-sqlite-write-txn-immediate.py --self-test
+
+  cloud-init-serve-flags-gate:
+    # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token
+    # allowlist (5-agent vote (4d3ea1c5)), plus do-hive argv-secret and image-pin
+    # regression probes (#4604, #4866, #4678).
+    name: Cloud-init serve-flags gate (#4616)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run cloud-init serve-flags gate
+        run: python3 -I scripts/check-cloud-init-serve-flags.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 -I scripts/check-cloud-init-serve-flags.py --self-test
+      - name: do-hive argv-secret and image-pin regression probes (#4604, #4866, #4678)
+        run: python3 -I scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py

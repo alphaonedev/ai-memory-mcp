@@ -38,6 +38,7 @@ GATE_ISOLATED_TARGETS = (
 # The scripts/ci/tests modules that import the sibling module workflow_text and load in isolated mode,
 # written out by hand: the gate target plus every other importer this PR edits.
 WORKFLOW_TEXT_IMPORTERS = (
+    "scripts/ci/tests/test_ci_build_outside_slot_9511.py",
     "scripts/ci/tests/test_ci_release_split_9680.py",
     "scripts/ci/tests/test_ci_test_step_exec_6795.py",
     "scripts/ci/tests/test_ci_test_step_timeout_9852.py",

@@ -41,6 +41,9 @@ EXPECTED_STEP_ENV = {
     KILL_SWITCH: "",
     "HOST_SEMAPHORE_SLOTS": "",
     "HOST_SEMAPHORE_MAX_WAIT_SECS": "600",
+    "BUILD_SEMAPHORE_SLOTS": "1",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS": "600",
+    "BUILD_PHASE_TIMEOUT_SECS": "7200",
 }
 # A runner-level value of each step key (and of the kill switch) that must not reach a harness.
 LEAKED = "leaked-from-runner"
@@ -50,6 +53,7 @@ HARNESS_FILES = {
     "9229": "test_suite_budget_9229.py",
     "9229_integrity": "test_suite_budget_9229_integrity.py",
     "8328": "test_impact_cargo_skip_8328.py",
+    "9511": "test_ci_build_outside_slot_9511.py",
 }
 # The keys each harness sets itself for its fixture; every other step key keeps the step value.
 FIXTURE_KEYS = {
@@ -60,6 +64,8 @@ FIXTURE_KEYS = {
     "8328_whole": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "DOCS_ONLY", "TEST_STEP_DEADLINE_MIN",
                    "HOST_SEMAPHORE_SLOTS"},
     "8328_boundary": {"TEST_IMPACT", "DOCS_ONLY"},
+    "9511": {"AI_MEMORY_NO_CONFIG", "TIER", "CI_NODE", "TEST_IMPACT", "DOCS_ONLY", "TEST_STEP_DEADLINE_MIN",
+             "HOST_SEMAPHORE_SLOTS"},
 }
 
 
@@ -233,6 +239,14 @@ class HarnessEnv(unittest.TestCase):
             module.ConsumerBoundary("boundary_block").resolve("__ALL__", "false")
         self.assertEqual(len(rec.envs), 1)
         self.assert_step_env("8328_boundary", rec.envs[0])
+
+    def test_9511_run_step(self):
+        module = load("9511")
+        rec = Recorder()
+        with leaky_environ(), mock.patch.object(module.subprocess, "run", rec):
+            module.run_step(module.CI_YML.read_text())
+        self.assertEqual(len(rec.envs), 1)
+        self.assert_step_env("9511", rec.envs[0])
 
 
 if __name__ == "__main__":

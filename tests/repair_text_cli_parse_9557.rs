@@ -305,6 +305,14 @@ impl Fixture {
             .expect("product binary")
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("HOME", home.path())
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .args(["--db", self.db.to_str().unwrap()])
             .args(args)
             .output()
@@ -340,6 +348,14 @@ fn the_sqlite_repair_command_migrates_an_old_stamp_fixture_9557() {
         .unwrap()
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("HOME", home.path())
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .args(&child_args)
         .output()
         .expect("spawn");

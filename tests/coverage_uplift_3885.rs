@@ -23,6 +23,14 @@ use tempfile::TempDir;
 /// `ai-memory --db <tmp> …` with the uniform test env (no user config).
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    )
+    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["--db", db.to_str().unwrap()]);
@@ -76,6 +84,14 @@ fn doctor_config_health_reports_compiled_defaults_when_config_absent_3885() {
     std::fs::create_dir_all(&empty_xdg).unwrap();
 
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    )
+    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
     let out = cmd
         // NOT AI_MEMORY_NO_CONFIG — we need skip_config() == false so the
         // load_for_boot() Ok arm is reached.
@@ -153,6 +169,14 @@ fn doctor_hooks_json_emits_the_configured_executor_fields_3885() {
     std::fs::write(hooks_dir.join("hooks.toml"), hooks_toml).unwrap();
 
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    )
+    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
     let out = cmd
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("XDG_CONFIG_HOME", &xdg)

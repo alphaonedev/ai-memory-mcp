@@ -243,7 +243,8 @@ FORK_GUARD = ("(github.event_name != 'pull_request' || "
               "github.event.pull_request.head.repo.full_name == github.repository)")
 ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
               "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == 'linux-fed' && "
-              "matrix.tier == 'enterprise-fed' && " + FORK_GUARD)
+              "matrix.tier == 'enterprise-fed' && " + FORK_GUARD
+              + " && contains(needs.classify.outputs.check_tiers, matrix.tier)")
 # #9592 C-M2: the isolated step runs inside the #7914 host semaphore, like Run tests (canonical literal form per #9851/#9879).
 ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
                '--max-wait-secs 600 --label linux-fed/enterprise-fed/iso '

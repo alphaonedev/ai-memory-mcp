@@ -923,8 +923,10 @@ CENSUS_FORMS = (
 )
 CENSUS_ALLOWLIST = {
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'check-npm-audit-sdk.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/build_lock.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_pg_isolate_invariants.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/ci_full_nightly.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/host_semaphore.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -938,6 +940,8 @@ CENSUS_ALLOWLIST = {
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/check_legs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/test_impact.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/clean_job_tmpdir.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -954,6 +958,7 @@ CENSUS_ALLOWLIST = {
     'evidence/mcp-tools-state.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'evidence/prep.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
     'evidence/run_cert.py': (('__import__(non-constant)',), REASON_POSIX_REEXEC),
+    'regen-cloud-init-token-allow.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'test/mutation_sweep_release_features.py': (
         ('import check_release_features', 'spec_from_file_location', 'sys.path.insert'), REASON_TEST_MODULE),
     'test/pg_isolated_binary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),

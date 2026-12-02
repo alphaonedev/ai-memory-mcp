@@ -166,7 +166,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Refuse shared test database references (#7031)",
                      "Runner TMPDIR purge workflow pin (#7748)",
                      "Target sweep unit tests (#7160)",
-                     "Patch applier and generator tests (#9965/#9982/#9983)"),
+                     "Patch applier and generator tests (#9965/#9982/#9983)",
+                     "Decide the Check tiers (#8174)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
@@ -179,6 +180,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "actionlint": (),
         "msrv": (),
         "check": ("Purge runner TMPDIR leftovers (#7748)",
+                  "Enterprise-fed leg inactive on this run (#8174)",
                   "Per-runner cargo target (#7188)",
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
@@ -1481,6 +1483,7 @@ REPO_SLUG = "alphaonedev/ai-memory-mcp"
 # PRs are same-repository; a fork PR never reaches the chain cache). Any other name fails closed.
 HOSTED_PR_CONTEXT: dict[str, object] = {
     "needs.classify.outputs.cargo_skip": "false",
+    "needs.classify.outputs.check_tiers": "sqlite,enterprise-fed",
     "runner.environment": "github-hosted",
     "runner.os": "Linux",
     # #9821 (I5): the hosted leg is never skipped (the skip condition needs a self-hosted runner).
@@ -2317,6 +2320,11 @@ DRAFT_FLIP_CONDITION = (
     "github.event_name == 'pull_request' && github.event.pull_request.draft == true "
     "&& contains(matrix.runner, 'self-hosted') "
     "&& !contains(github.event.pull_request.labels.*.name, 'ci-fix')")
+# #8174: an inactive tier (`!contains(needs.classify.outputs.check_tiers, matrix.tier)`)
+# also reroutes to `["ubuntu-latest"]` (work steps are skipped by the tier guard); exact
+# combined condition only so any looser `||` tail is still refused fail-closed.
+DRAFT_OR_TIER_FLIP_CONDITION = (
+    f"(({DRAFT_FLIP_CONDITION}) || !contains(needs.classify.outputs.check_tiers, matrix.tier))")
 RUNS_ON_DRAFT_FLIP_RE = re.compile(
     r"""^\$\{\{\s*fromJSON\((.+) && '\["ubuntu-latest"\]' \|\| matrix\.(runner)\)\s*\}\}$""")
 MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
@@ -2344,7 +2352,7 @@ def _runs_on(job: Job, leg: dict[str, object]) -> str:
         # `contains(matrix.runner, 'self-hosted')`), so a hosted leg never changes; the leg's
         # own runner is the else branch.
         flip = RUNS_ON_DRAFT_FLIP_RE.match(raw.strip())
-        if flip and flip.group(1) == DRAFT_FLIP_CONDITION:
+        if flip and flip.group(1) in (DRAFT_FLIP_CONDITION, DRAFT_OR_TIER_FLIP_CONDITION):
             match = flip
             is_flip = True
     if not match:
@@ -2581,12 +2589,14 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
         leg = {"os": "ubuntu-latest", "runner": '["self-hosted","linux-fed"]'}
         flip_text = "${{ fromJSON(%s && '[\"ubuntu-latest\"]' || matrix.runner) }}"
         draft_flip_form = flip_text % DRAFT_FLIP_CONDITION
+        draft_or_tier_flip_form = flip_text % DRAFT_OR_TIER_FLIP_CONDITION
         cases = {
             "ubuntu-latest": "ubuntu-latest",
             "[self-hosted, linux-fed]": "[self-hosted, linux-fed]",
             "${{ matrix.os }}": "ubuntu-latest",
             "${{ fromJSON(matrix.runner) }}": '["self-hosted","linux-fed"]',
             draft_flip_form: '["self-hosted","linux-fed"]',
+            draft_or_tier_flip_form: '["self-hosted","linux-fed"]',
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -2605,6 +2615,8 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             DRAFT_FLIP_CONDITION + " || true",
             DRAFT_FLIP_CONDITION.replace("'pull_request'", "'push'"),
             "contains(matrix.runner, 'self-hosted')",
+            DRAFT_OR_TIER_FLIP_CONDITION.replace("!contains(", "contains("),
+            DRAFT_OR_TIER_FLIP_CONDITION + " || true",
         ):
             failures[flip_text % changed] = (
                 "j: unrecognised runs-on form: " + repr(flip_text % changed))
@@ -3592,12 +3604,15 @@ class PairTable:
         raise KeyError(pr_id)
 
 
-# #9821 (I5): every PR-side work step also carries the LEG_SKIP guard; the rows are written out.
-CI_IF_RUNS = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+# #9821 (I5) & #8174: every PR-side work step also carries the LEG_SKIP and check_tiers guards; the rows are written out.
+CI_IF_RUNS = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+              "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
-                "'github-hosted' && env.LEG_SKIP != 'true'")
+                "'github-hosted' && env.LEG_SKIP != 'true' "
+                "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
-                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'")
+                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                 "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
 WARM_CACHE_ID = "rust-cache"
 WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
@@ -3615,6 +3630,9 @@ CI_CARGO_ENV = "\n".join((
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
     "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 CI_RUST_CACHE_ALLOWED = {"if": (CI_IF_HOSTED, None), "id": (None, WARM_CACHE_ID),
                          "name": (None, WARM_CACHE_NAME)}
@@ -3648,6 +3666,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Prune stale runner TMPDIR (#8634)",
             "Purge runner TMPDIR leftovers (#7748)",
             "cargo_skip short-circuit",
+            "Enterprise-fed leg inactive on this run (#8174)",
             "Per-runner cargo target (#7188)",
             "sccache build cache (#7199)",
             "Ensure python3 + node present (self-hosted;",
@@ -3966,6 +3985,9 @@ CI_CARGO_ENV_9770 = "\n".join((
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
     "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 
 
@@ -4368,8 +4390,10 @@ class PairMirrorFixtures9770(unittest.TestCase):
 
     def test_the_hand_table_pins_the_allowed_differences(self) -> None:
         ci_if_hosted = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
-                        "'github-hosted' && env.LEG_SKIP != 'true'")
-        ci_if_runs = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+                        "'github-hosted' && env.LEG_SKIP != 'true' "
+                        "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+        ci_if_runs = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+                      "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
         ci = PAIR_TABLES[("ci.yml", "check")]
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["if"], (ci_if_hosted, None))
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["id"], (None, "rust-cache"))
@@ -4384,7 +4408,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
         self.assertEqual(ci.row_for("Low-mem hosted sqlite link (debuginfo=0, system ld "
                                     "— mold isolation)").allowed["if"],
                          ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
-                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'", None))
+                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                          "&& contains(needs.classify.outputs.check_tiers, matrix.tier)", None))
         self.assertIn("Draft skip (#9821)", ci.pr_only)
         self.assertEqual(ci.env_one_sided,
                          {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",

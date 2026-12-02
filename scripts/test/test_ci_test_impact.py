@@ -6,12 +6,14 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SELECTOR = ROOT / "scripts/ci-test-impact.sh"
+SELECTOR_REL = "scripts/ci/test_impact.py"
+CI_DIR = ROOT / "scripts/ci"
 IMPACT_DIR = ROOT / "scripts/ci/impact"
 IMPACT_FILES = ("__init__.py", "common.py", "cargo_skip.py", "answer_shape.py", "rules.json")
 
@@ -34,12 +36,13 @@ class TestCiTestImpact(unittest.TestCase):
         self.run_command("git", "init", "-q")
         # Token overlap would miss this explicitly named acceptance target.
         self.commit({
-            ".gitignore": "output\noutput-impact\nci-test-impact.out\nci-test-impact.log\ncargo-skip.out\nimpact-trusted/\n",
+            ".gitignore": "output\noutput-impact\nci-test-impact.out\nci-test-impact.log\ntest-impact.out\ncargo-skip.out\nimpact-trusted/\n.local-runs\n",
             "Cargo.toml": '[[test]]\nname = "acceptance_nhi_sqlite"\n'
                           'path = "tests/acceptance/acceptance_nhi_sqlite.rs"\n',
             "tests/acceptance/acceptance_nhi_sqlite.rs": "// fixture\n",
             "tests/cli_subcommand_count_invariant.rs": "// fixture\n",
-            "scripts/ci-test-impact.sh": SELECTOR.read_text(),
+            **{"scripts/ci/" + p.name: p.read_text(encoding="utf-8")
+               for p in sorted(CI_DIR.glob("*.py"))},
             # #8322: the cls block calls the real cargo_skip classifier.
             **{"scripts/ci/impact/" + name: (IMPACT_DIR / name).read_text()
                for name in IMPACT_FILES},
@@ -63,7 +66,7 @@ class TestCiTestImpact(unittest.TestCase):
     def select(self, *args):
         output = self.repo / "output"
         output.unlink(missing_ok=True)
-        self.run_command("bash", str(SELECTOR), *args)
+        self.run_command(sys.executable, "-I", str(self.repo / SELECTOR_REL), *args)
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
     def test_pubkey_bind_diff_runs_full_suite_including_acceptance(self):
