@@ -162,6 +162,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",
+                     "Shared test database reference gate unit tests (#7031)",
+                     "Refuse shared test database references (#7031)",
                      "Runner TMPDIR purge workflow pin (#7748)",
                      "Target sweep unit tests (#7160)"),
         "lint": ("Check formatting", "Clippy",
@@ -185,7 +187,11 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   # #9852: the test step's timeout-minutes is the output of this step.
                   "Test step bound (#9852)",
                   "Run tests (impact-aware)",
+                  # #9592 runs the deferred serial set per binary on isolated clones, then redacts
+                  # the per-binary logs before upload.
+                  "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
                   "Red cause summary (#9709)",
+                  "Redact isolated-lane per-binary logs (issue 9592)",
                   "Cleanup enterprise-fed ephemeral db",
                   "sccache hit-rate summary (#7199)",
                   "sccache stop CI server (#7199)",
@@ -1504,8 +1510,6 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
     ("ci.yml", "check", 'cargo test --doc --no-fail-fast "$@"'): (
         "cargo test --no-run",
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
-    ("ci.yml", "check", 'cargo test --no-run "$@" "${sel[@]}"'): (
-        None, "run_isolated_lane: enterprise-fed tier only, never the hosted sqlite leg"),
     ("ci.yml", "check", 'cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
@@ -3630,6 +3634,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                 {"if": (CI_IF_LOW_MEM, None)}),
             Row("Run tests (impact-aware)", "Build the test targets (no run)", {
                 "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
+                "id": ("run-tests", None),
                 "if": (CI_IF_RUNS, WARM_IF_CACHE_MISS), "env": (CI_CARGO_ENV, None),
                 "timeout-minutes": ("${{ fromJSON(steps.test_step_bound.outputs.minutes) }}", None)}),
         ),
@@ -3653,7 +3658,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Upload test results (durable audit history)",
             "Upload shard logs (#6344)",
             "Upload isolated-lane per-binary logs (#6383)",
+            "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
             "Red cause summary (#9709)",
+            "Redact isolated-lane per-binary logs (issue 9592)",
             "Trim target/debug before the cache save (hosted)",
             "Cleanup enterprise-fed ephemeral db",
             "sccache hit-rate summary (#7199)",
@@ -3668,7 +3675,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "runs-on": ('["ubuntu-latest"]', "ubuntu-latest"),
         },
         env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR,
-                       "LEG_SKIP": ONE_SIDED_PR},
+                       "LEG_SKIP": ONE_SIDED_PR,
+                       "LOAD_GATE_SELF_HOSTED": ONE_SIDED_PR,
+                       "LOAD_GATE_MIN_SUITE_SECS": ONE_SIDED_PR},
     ),
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
@@ -4231,8 +4240,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
             for side in SIDES_9770:
                 ident = pr_cargo if side == "pr" else warm_cargo
                 for key, value, seen in added:
-                    if key == "id" and pair[0] == "coverage.yml":
-                        continue  # pinned by the hand table (id: sweep, #9263); see the test below
+                    if key == "id" and pair[0] in ("ci.yml", "coverage.yml"):
+                        continue  # pinned by the hand table (ci.yml id: run-tests, #9592; coverage.yml id: sweep, #9263); see tests below
                     if PINNED_PR_STEP_KEY_9852.get(pair[0]) == key:
                         continue  # pinned on the PR cargo step (#9852); see the test below
                     with self.subTest(pair=pair[2], side=side, key=key):
@@ -4241,6 +4250,17 @@ class PairMirrorFixtures9770(unittest.TestCase):
                         pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
                         self.assertEqual(problems, [_differs_9770(
                             pair, pr_cargo, warm_cargo, key, pr_value, warm_value)])
+
+    def test_the_run_tests_id_is_pinned_on_the_pr_cargo_step_9592(self) -> None:
+        """#9592 gave `Run tests (impact-aware)` the id `run-tests` that its isolated-binaries step reads."""
+        pair = PAIRS[0]
+        pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+        renamed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _sub_in_lines_9770("id: run-tests", "id: zz")))
+        self.assertEqual(renamed, [_table_9770(pair, "pr", pr_cargo, "id", "zz", "run-tests")])
+        warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+            wf, job, warm_cargo, _add_step_key_9770("id", "run-tests")))
+        self.assertEqual(warm_added, [_table_9770(pair, "warm", warm_cargo, "id", "run-tests", None)])
 
     def test_the_ci_test_step_timeout_is_pinned_9852(self) -> None:
         """#9852 gave `Run tests (impact-aware)` a computed `timeout-minutes`; the warm step has none."""
@@ -4364,7 +4384,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
                           "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'", None))
         self.assertIn("Draft skip (#9821)", ci.pr_only)
         self.assertEqual(ci.env_one_sided,
-                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr"})
+                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",
+                          "LOAD_GATE_SELF_HOSTED": "pr", "LOAD_GATE_MIN_SUITE_SECS": "pr"})
         cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
         self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))
