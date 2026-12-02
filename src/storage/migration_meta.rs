@@ -504,6 +504,13 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // (NoLoss); `CREATE TABLE IF NOT EXISTS` is re-runnable (idempotent);
     // rollback drops the table. Postgres twin is `PostgresStore::migrate_v105`.
     meta(105, "ACTION_TRANSITION_NONCES", true, true, NoLoss, Sqlite),
+    // v106 (#8487, v1.0.0): additive `notify_dedup` table (PRIMARY KEY
+    // `(sender, target, key)`) plus its `memory_id` index, backing the optional
+    // sender idempotency key on `memory_notify`. `CREATE ... IF NOT EXISTS`
+    // makes the batch re-runnable (idempotent); revert is DROP TABLE, and the
+    // table is a derived retry index over the durable inbox rows, so NoLoss.
+    // Postgres twin is `PostgresStore::migrate_v106`.
+    meta(106, "NOTIFY_DEDUP", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.
