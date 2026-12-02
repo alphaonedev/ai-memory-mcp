@@ -1530,7 +1530,7 @@ One-shot bidirectional migration between SAL backends.
 | `--from-url-file <PATH>` | path | one of the pair | Read the source URL from a one-line file, mode `0600` (group/world-readable refused; opt out with `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1`). Conflicts with `--from`. |
 | `--to <URL>` | string | one of `--to` / `--to-url-file` | Same shapes as `--from`. |
 | `--to-url-file <PATH>` | path | one of the pair | Same as `--from-url-file`, for the destination. Conflicts with `--to`. |
-| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
+| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page size (clamped to `1..=LIST_MAX_LIMIT`) for streaming `memories`, embeddings, and `archived_memories` (#9946; capped at `MAX_ROWS` = 1,000,000 per table). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |
