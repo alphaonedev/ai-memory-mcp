@@ -1148,6 +1148,8 @@ SIBLING_SCRIPTS = {
     "scripts/ci/check_legs.py": (),  # #8174 chain-only enterprise-fed tier decider
     "scripts/check-npm-audit-sdk.py": (),  # #7084 TypeScript SDK npm audit gate
     "scripts/ci/test_impact.py": (),  # #8077 Python test-impact selector
+    "scripts/ci/tier_credential.py": (),  # #8187 non-echoing tier credential helper
+    "scripts/ci/check-tier-password.py": ("scripts/ci/tier_credential.py",),  # #8187 tier password gate
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 # Files a script outside SIBLING_SCRIPTS loads by its real path at import (#9750: the wrapper refuses without the
@@ -1415,9 +1417,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 23 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 25 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077 + tier_credential/check-tier-password #8187): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 23)
+        self.assertEqual(len(scripts), 25)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1465,6 +1467,8 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/check_legs.py": 3,  # WA_EXIT_LOAD_REFUSED (#8174)
     "scripts/check-npm-audit-sdk.py": 2,  # WA_EXIT_LOAD_REFUSED (#7084)
     "scripts/ci/test_impact.py": 3,  # WA_EXIT_LOAD_REFUSED (#8077)
+    "scripts/ci/tier_credential.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
+    "scripts/ci/check-tier-password.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
@@ -2311,6 +2315,7 @@ class V1FormNeutralised(unittest.TestCase):
             "annotation": (lambda v: [wa.annotation("warning", v, title=v),
                                       wa.annotation("error", wa.render("##{v}", v=v))], ("::warning", "::error")),
             "end_group_line": (lambda v: [wa.end_group_line()], ("::endgroup::",)),
+            "mask_line": (lambda v: [wa.mask_line(v)], ("::add-mask::",)),
             "env_file_value": (lambda v: [wa.env_file_value(v)], None),
         }
 
@@ -2325,6 +2330,11 @@ class V1FormNeutralised(unittest.TestCase):
     def assert_line_safe(self, name, line, heads):
         self.assertEqual(len(line.splitlines()), 1 if line else 0, (name, line[:200]))
         if name in V1_FILE_ONLY_FUNCTIONS:
+            return
+        if heads == ("::add-mask::",):
+            # ActionCommand.TryParseV2 consumes the entire single line as the secret value to mask;
+            # it never re-parses :: or ##[ inside the masked payload.
+            self.assertTrue(line.startswith("::add-mask::"), (name, line[:200]))
             return
         self.assertNotIn(V1_PREFIX, line, (name, line[:200]))
         if line.lstrip().startswith("::"):
@@ -2398,10 +2408,10 @@ class V1FormNeutralised(unittest.TestCase):
 
 STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT_CODES) | set(SIBLING_LOADER_EXIT_CODES)
                               | {"scripts/ci/" + PRUNE_SCRIPT_NAME}))
-STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
+STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 24  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511) + check_legs (#8174) + check-npm-audit-sdk (#7084) + test_impact (#8077)
+STREAM_SCRIPT_COUNT = 26  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511) + check_legs (#8174) + check-npm-audit-sdk (#7084) + test_impact (#8077) + tier_credential/check-tier-password (#8187)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
