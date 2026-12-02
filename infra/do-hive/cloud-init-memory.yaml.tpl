@@ -1,5 +1,5 @@
 #cloud-config
-# Track E1 -- ai-memory + PostgreSQL 18 + pgvector + Apache AGE bootstrap on the
+# Track E1 -- ai-memory + PostgreSQL 19 + pgvector + Apache AGE bootstrap on the
 # DO substrate droplet. Templated by `infra/do-hive/main.tf`. Operator-triggered.
 #
 # #1842 fix (v0.8.1): the prior template installed postgresql-16 but never
@@ -11,9 +11,12 @@
 # AI_MEMORY_STORE_URL_FILE (#4577; never on argv).
 #
 # #2293 fix (v1.0.0): the noble apt package `postgresql-16-pgvector` pins
-# pgvector 0.6.0, below the daemon's tested 0.7.x-0.8.x range (the v0.9.0 GA
-# reference round certified 0.8.4). pgvector is now built from source, same
-# as AGE, pinned to the certified v0.8.4 tag.
+# pgvector 0.6.0, below the daemon's tested 0.7.x-0.8.x range. pgvector is now
+# built from source, same as AGE, pinned to the certified tag (v0.8.7).
+#
+# #9927: the certified tier is PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector
+# 0.8.7. AGE is fetched at the one pinned upstream commit, unmodified, and the
+# build fails when `git rev-parse HEAD` differs from it.
 #
 # All provisioning is logged to /var/log/ai-memory-provision.log for SSH triage.
 package_update: true
@@ -27,12 +30,12 @@ bootcmd:
   # 0750 root:aimemory mode the fed-bootstrap script sets (install -d) once the
   # service user exists.
   - [bash, -c, "[ -d /etc/ai-memory ] || (umask 077 && mkdir /etc/ai-memory)"]
-  # PG 18 is supplied by PGDG on Ubuntu Noble. Install the signed repository
+  # PG 19 is supplied by PGDG on Ubuntu Noble. Install the signed repository
   # before cloud-init's packages module runs; never fall back to Ubuntu's PG16.
   - [bash, -c, "set -e; install -d -m 0755 /usr/share/postgresql-common/pgdg; rm -f /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new; curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new; echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new' | sha256sum -c -; mv -f /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list; apt-get update"]
 packages:
-  - postgresql-18=18.6-1.pgdg24.04+2
-  - postgresql-server-dev-18=18.6-1.pgdg24.04+2
+  - postgresql-19=19.0-2.pgdg24.04+1
+  - postgresql-server-dev-19=19.0-2.pgdg24.04+1
   - build-essential
   - flex
   - bison
@@ -561,17 +564,15 @@ write_files:
           && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \
           || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
       }
-      # pgvector v0.8.6 (git ls-remote https://github.com/pgvector/pgvector.git
-      # refs/tags/v0.8.6).
-      PGVECTOR_COMMIT=8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c
-      # Apache AGE 1.8.0 for PG18 = tag PG18/v1.8.0-rc0 (AGE tags every release
-      # X.Y.Z-rc0; docs/v1.0.0/release-notes.md:322), the release the certified
-      # pgdg 1.8.0~rc0 package ships (git ls-remote
-      # https://github.com/apache/age.git refs/tags/PG18/v1.8.0-rc0).
-      AGE_COMMIT=e43dc1a12b78fba4acef9835b2b10379b8d243b4
+      # pgvector v0.8.7 (git ls-remote https://github.com/pgvector/pgvector.git
+      # refs/tags/v0.8.7).
+      PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+      # Apache AGE 1.7.0 for PG19 (upstream PG19 branch commit c6b043d plus
+      # upstream fix commit 06ce678d via apply_age_patch.py, #9965).
+      AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 
-      # --- build + install certified pgvector 0.8.6 against PG18 ---
-      # Build the exact certified v0.8.6 commit rather than accepting apt drift.
+      # --- build + install certified pgvector 0.8.7 against PG19 ---
+      # Build the exact certified v0.8.7 commit rather than accepting apt drift.
       if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
         fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
         cd /opt/pgvector-src
@@ -579,16 +580,26 @@ write_files:
         make install PG_CONFIG=/usr/bin/pg_config
       fi
 
-      # --- build + install Apache AGE 1.8.0 (commit AGE_COMMIT, tag PG18/v1.8.0-rc0, not a branch) against PG18 ---
+      # --- build + install certified Apache AGE 1.7.0 against PG19 ---
+      # Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus
+      # upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache
+      # release; upstream has no 1.7.0 release for PostgreSQL 19). HEAD must
+      # equal the pinned commit and apply_age_patch.py must accept the patch
+      # and the patched tree, or the build fails.
       if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/age.so" ]; then
+        install -d -o root -g root -m 0755 /opt/age-provision /opt/age-provision/patches
+        curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/lib.sh -o /opt/age-provision/lib.sh
+        echo 'ecf7a69a172b2c51e9456757a157633036dfc2323a5ff81895ac1301388eeb6a  /opt/age-provision/lib.sh' | sha256sum -c -
+        curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/apply_age_patch.py -o /opt/age-provision/apply_age_patch.py
+        echo '99b4cb1f5516976abedb667c4ad74f993cb9a784ffe368cc005e18a5df32623a  /opt/age-provision/apply_age_patch.py' | sha256sum -c -
+        curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/patches/age-2580-06ce678d.patch -o /opt/age-provision/patches/age-2580-06ce678d.patch
+        echo '7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c  /opt/age-provision/patches/age-2580-06ce678d.patch' | sha256sum -c -
         fetch_pinned https://github.com/apache/age.git /opt/age-src "$AGE_COMMIT"
         cd /opt/age-src
-        # bison 3.8 flags AGE's %pure-parser as deprecated; under -Werror that is
-        # fatal (same fix as the f1 macOS tier build). Drop -Werror outright -
-        # "-Wno-error=other" is not a valid gcc warning name and fails the build.
-        sed -i 's/-Werror//g' Makefile
+        python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src
         make PG_CONFIG=/usr/bin/pg_config
         make install PG_CONFIG=/usr/bin/pg_config
+        python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src --verify
       fi
 
       # --- PostgreSQL server TLS (#4635) ---------------------------------
@@ -601,7 +612,7 @@ write_files:
       # leaf 2048, CA-signed, SAN = dialed host) and the hostssl pg_hba of
       # infra/do-hive/crypto/test-pg-verifyfull.sh (hostssl, scram-sha-256).
       TLSD=/etc/ai-memory/tls
-      PGTLS=/etc/postgresql/18/main/tls
+      PGTLS=/etc/postgresql/19/main/tls
       # #4675/#4698: the CA private key exists only in RAM (/run, tmpfs, no
       # swap) while the leaf is signed, and is wiped on every success, failure
       # or exit, so a compromised node cannot mint certificates the daemon
@@ -643,7 +654,7 @@ write_files:
       chmod 0644 "$TLSD/pg-ca.crt"
 
       # --- preload AGE + TLS settings + restart postgres ---
-      PGCONF="/etc/postgresql/18/main/postgresql.conf"
+      PGCONF="/etc/postgresql/19/main/postgresql.conf"
       if ! grep -q "shared_preload_libraries.*age" "$PGCONF"; then
         echo "shared_preload_libraries = 'age'" >> "$PGCONF"
       fi
@@ -660,7 +671,7 @@ write_files:
       # so the packaged `host all all` and `host replication all` lines below
       # are only reachable over TLS (first matching line wins). Unix-socket
       # `local` lines are unaffected.
-      HBA="/etc/postgresql/18/main/pg_hba.conf"
+      HBA="/etc/postgresql/19/main/pg_hba.conf"
       if ! grep -q "^# ai-memory-tls (#4635)" "$HBA"; then
         { printf '%s\n' "# ai-memory-tls (#4635)" \
             "hostnossl all all all reject" \

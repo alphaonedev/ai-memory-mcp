@@ -59,10 +59,10 @@
       "tools": [
         {
           "name": "certified versions",
-          "desc": "PG 18.6 \u00b7 AGE 1.8.0 \u00b7 pgvector 0.8.6 (cert cell green)",
+          "desc": "PG 19.0 \u00b7 AGE 1.7.0 \u00b7 pgvector 0.8.7 (cert cell green)",
           "status": "ok",
           "cls": "validated",
-          "note": "PG 18.6 \u00b7 AGE 1.8.0 \u00b7 pgvector 0.8.6 (cert cell green)"
+          "note": "PG 19.0 \u00b7 AGE 1.7.0 \u00b7 pgvector 0.8.7 (cert cell green)"
         },
         {
           "name": "signed writes to pg",

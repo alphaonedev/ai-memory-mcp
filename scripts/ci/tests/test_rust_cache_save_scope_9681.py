@@ -169,6 +169,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Refuse shared test database references (#7031)",
                      "Runner TMPDIR purge workflow pin (#7748)",
                      "Target sweep unit tests (#7160)",
+                     "Patch applier and generator tests (#9965/#9982/#9983)",
                      "Decide the Check tiers (#8174)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),

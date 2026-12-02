@@ -141,8 +141,8 @@ function swarmFabric(sw){
   parts.push(box(AG.x,AG.y,AG.w,AG.h,"AI agents (NHIs)",[total+" "+model+" agents",working+" working · "+(total-working)+" idle",fit(sw.run||'',40),"Ed25519-signed writes · own namespace"],live&&working>0,"var(--good)"));
   parts.push(box(AM2.x,AM2.y,AM2.w,AM2.h,"ai-memory · f2 (Linux)",["TLS 1.3 + pinned mTLS + API key",f2.agents+" agents · "+f2.working+" working",f2.calls!=null?Number(f2.calls).toLocaleString()+" calls this run":null],f2.active,"var(--acc)"));
   parts.push(box(AM1.x,AM1.y,AM1.w,AM1.h,"ai-memory · f1 (macOS)",["TLS 1.3 + pinned mTLS + API key",f1.agents+" agents · "+f1.working+" working",f1.calls!=null?Number(f1.calls).toLocaleString()+" calls this run":null],f1.active,"var(--acc)"));
-  parts.push(box(DT2.x,DT2.y,DT2.w,DT2.h,"data tier · f2",["PostgreSQL 18.6 · Apache AGE 1.8.0","pgvector 0.8.6 · TLS verify-full · "+pair(rate(pgLeg),'tx/s'),f2.writes!=null?f2.writes+" signed rows this run":null],f2.active,"var(--p2,#ffb86b)"));
-  parts.push(box(DT1.x,DT1.y,DT1.w,DT1.h,"data tier · f1",["PostgreSQL 18.6 · Apache AGE 1.8.0","pgvector 0.8.6 · TLS verify-full",f1.writes!=null?f1.writes+" signed rows this run":null],f1.active,"var(--p2,#ffb86b)"));
+  parts.push(box(DT2.x,DT2.y,DT2.w,DT2.h,"data tier · f2",["PostgreSQL 19.0 · Apache AGE 1.7.0","pgvector 0.8.7 · TLS verify-full · "+pair(rate(pgLeg),'tx/s'),f2.writes!=null?f2.writes+" signed rows this run":null],f2.active,"var(--p2,#ffb86b)"));
+  parts.push(box(DT1.x,DT1.y,DT1.w,DT1.h,"data tier · f1",["PostgreSQL 19.0 · Apache AGE 1.7.0","pgvector 0.8.7 · TLS verify-full",f1.writes!=null?f1.writes+" signed rows this run":null],f1.active,"var(--p2,#ffb86b)"));
   // flows anchored on box EDGES (never crossing a box)
   parts.push(flow(AG.x+AG.w/2, AG.y, OR.x+OR.w/2, OR.y+OR.h, "decide (prompt → tool call)", live&&working>0, "var(--p3,#c8a2ff)", false));
   parts.push(flow(AG.x+AG.w, AG.y+50, AM2.x, AM2.y+AM2.h-10, "mTLS · "+pair(rate(loopLeg),'/s'), f2.active, "var(--good)"));
