@@ -195,7 +195,8 @@ exec(compile(program, "<impact-step>", "exec"), {"__name__": "__main__"})'''
 IMPACT_SWAP_FORMS = ("fifo", "directory")
 TRUST_DIR_MODE = 0o700
 TRUST_FILES = {"__init__.py": b"", "common.py": b"# trusted common 9434\n",
-               "cargo_skip.py": b"# trusted decider 9434\n", "rules.json": b"{}\n"}
+               "cargo_skip.py": b"# trusted decider 9434\n", "answer_shape.py": b"# trusted answer shape 9263\n",
+               "rules.json": b"{}\n"}
 PARTIAL_PRINT = b"partial-print-no-newline::error::x"
 
 # #9459: every read failure of a shard log fails the step through one named constant, in BOTH branches of the

@@ -81,20 +81,28 @@ def guarded(old=None):
 
 
 # Hand-written expectations (rule d54c4b0e): every job of every touched workflow.
+PURGE_7748_GUARD = (
+    "runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository)"
+)
 EXPECTED = {
     "postgres-ignored.yml": {
         "jobs": {"postgres-ignored": "Postgres ignored tests (sal-postgres --ignored)"},
         "job_if": {"postgres-ignored": SAME_REPO_IF},
         "steps": {"postgres-ignored": [
+            ("Record job start (#7795)", None),
             ("actions/checkout", None),
             ("Prune stale runner TMPDIR (#8634)", SELF_HOSTED),
             (GATE_LABEL, None),
+            ("Purge runner TMPDIR leftovers (#7748)", guarded(PURGE_7748_GUARD)),
             (ASSERT_RUSTUP, guarded(NOT_HOSTED)),
             ("Install Rust 1.99.1 (matches rust-toolchain.toml pin)", guarded()),
             ("Point at the native enterprise-fed tier (per-job ephemeral db)", guarded()),
+            ("Load gate (#7795)", guarded()),
             ("cargo test --features sal-postgres -- --ignored", guarded()),
             ("Cleanup enterprise-fed ephemeral db", ALWAYS),
             ("Sweep target/debug to the size cap (self-hosted)", SWEEP_IF),
+            ("Purge runner TMPDIR leftovers (#7748) (post-job)", "always() && " + PURGE_7748_GUARD),
         ]},
         "tests": {"cargo test --features sal-postgres -- --ignored":
                   ["cargo test --features sal-postgres"]},
@@ -107,6 +115,7 @@ EXPECTED = {
             ("actions/checkout", None),
             ("Prune stale runner TMPDIR (#8634)", SELF_HOSTED),
             (GATE_LABEL, None),
+            ("Purge runner TMPDIR leftovers (#7748)", guarded(PURGE_7748_GUARD)),
             (ASSERT_RUSTUP, guarded(NOT_HOSTED)),
             ("Install Rust 1.99.1 (matches rust-toolchain.toml pin)", guarded()),
             ("Point at the native enterprise-fed tier (per-job ephemeral db)", guarded()),
@@ -122,6 +131,7 @@ EXPECTED = {
             ("Upload cert-bootstrap evidence on failure", FAILURE),
             ("Cleanup enterprise-fed ephemeral db", ALWAYS),
             ("Sweep target/debug to the size cap (self-hosted)", SWEEP_IF),
+            ("Purge runner TMPDIR leftovers (#7748) (post-job)", "always() && " + PURGE_7748_GUARD),
         ]},
         "tests": {
             CERT_RUN:
@@ -431,7 +441,8 @@ class WorkflowShape(unittest.TestCase):
                     else:
                         self.assertTrue(cond == GUARD or cond.endswith(" && " + GUARD),
                                         "%s:%s %s" % (name, label(step), cond))
-                        self.assertNotIn("||", cond, "an || would let the guard be bypassed")
+                        self.assertNotIn("||", cond.replace(SAME_REPO_TERM, ""),
+                                         "an || would let the guard be bypassed")
 
     def test_the_same_tests_still_run_9683(self):
         for name, spec in EXPECTED.items():
@@ -446,6 +457,7 @@ class WorkflowShape(unittest.TestCase):
 
 # The step-level `if:` terms the touched workflows may use, each evaluated by hand. A condition is
 # terms joined by " && "; a term outside this table fails the test, so a new form is never guessed.
+SAME_REPO_TERM = "(%s)" % SAME_REPO_IF
 DOCS_TERM = re.compile(r"^steps\.docs\.outputs\.docs_only (==|!=) '([^']*)'$")
 RUNNER_TERM = re.compile(r"^runner\.environment (==|!=) '([^']*)'$")
 RUNNER_ENVIRONMENTS = ("github-hosted", "self-hosted")
@@ -454,7 +466,9 @@ RUNNER_ENVIRONMENTS = ("github-hosted", "self-hosted")
 DOCS_ONLY_VALUES = ("true", "", "false")
 # The guarded steps that also carry a runner term (by hand); every other guarded step runs on both.
 RUNNER_ONLY = {
+    ("postgres-ignored.yml", "Purge runner TMPDIR leftovers (#7748)"): SELF_HOSTED,
     ("postgres-ignored.yml", ASSERT_RUSTUP): NOT_HOSTED,
+    ("cert-postgres-age.yml", "Purge runner TMPDIR leftovers (#7748)"): SELF_HOSTED,
     ("cert-postgres-age.yml", ASSERT_RUSTUP): NOT_HOSTED,
     ("cert-postgres-age.yml", "Swatinem/rust-cache"): HOSTED,
 }
@@ -469,6 +483,8 @@ def step_runs(cond, docs_only, runner_env, failed=False):
     for term in cond.split(" && "):
         if term in (ALWAYS, FAILURE):
             status = term
+            continue
+        if term == SAME_REPO_TERM:
             continue
         for pattern, actual in ((DOCS_TERM, docs_only), (RUNNER_TERM, runner_env)):
             match = pattern.match(term)

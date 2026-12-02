@@ -104,7 +104,8 @@ build_fixture() {
         # is the thing under test).
         mkdir -p scripts/ci/impact scripts/ci/tests
         cp "$ROOT/scripts/ci/impact/__init__.py" "$ROOT/scripts/ci/impact/common.py" \
-           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/rules.json" \
+           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/answer_shape.py" \
+           "$ROOT/scripts/ci/impact/rules.json" \
            scripts/ci/impact/
         echo "# ci test" > scripts/ci/tests/test_fixture.py
         # Passthrough stub: records the base it was handed, then emits the
@@ -1018,6 +1019,9 @@ fi
 # unit-tested with one mutant per check in scripts/ci/tests/.
 # ===========================================================================
 if python3 "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
+
+# H4 (#7031): no new shared-database references; the gate is wired into the classify job.
+if python3 -I "$ROOT/scripts/ci/check_shared_test_db_refs.py" --root "$ROOT" && grep -q 'check_shared_test_db_refs.py --root' "$CI_YML"; then ok "G: #7031 shared test database reference gate (clean, wired in ci.yml)"; else bad "G: #7031 shared test database reference gate failed" "see output above"; fi
 
 # ===========================================================================
 # SECTION H — #8332: a body-only PR edit never cancels or restarts the required
