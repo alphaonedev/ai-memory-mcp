@@ -251,6 +251,21 @@ fn box_err<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Backend(BoxBackendError::new(e.to_string()))
 }
 
+/// #7099 / #7111 — map the typed `(title, namespace)` slot refusal a routed
+/// create funnel returns (`insert_inner`, the consolidate destination
+/// admission) onto the SAL `Conflict` the postgres adapter returns. The id is
+/// carried verbatim, so a hidden holder (empty id) is never named; write-clock
+/// refusals (#10403) fall through to [`write_funnel_err`]. It DECIDES nothing:
+/// the admission already ran.
+fn slot_conflict_or_backend(e: anyhow::Error) -> StoreError {
+    match e.downcast_ref::<crate::storage::ConflictError>() {
+        Some(c) => StoreError::Conflict {
+            id: c.existing_id.clone(),
+        },
+        None => write_funnel_err(e),
+    }
+}
+
 /// #10403 — a write funnel error: a refused write clock is the ONE
 /// `IntegrityFailed` envelope with the shared reason text the postgres twin
 /// returns (`PgWriteClock`); anything else stays a backend detail.
@@ -280,7 +295,6 @@ fn idempotent_write_err(memory: &Memory, e: String) -> StoreError {
     }
     box_err(e)
 }
-
 /// #4447 — map the typed in-transaction by-id refusal onto the ONE
 /// `PermissionDenied` envelope the postgres adapter returns (error parity);
 /// anything else stays a backend detail.
@@ -639,6 +653,56 @@ mod reclassify_txn_5084_tests;
 // `memory_lease_*` handlers, which hold a bare Connection). Referenced below
 // as `crate::actions::{LEASE_SELECT_BY_ID_SQL, row_to_lease, lease_*}`.
 
+/// #7090 — group a batch by `(quota agent, namespace)` and record one quota
+/// increment per group inside the caller's open transaction. Mirrors the
+/// postgres `store_batch` grouping: every input row counts (in-batch
+/// duplicates included, each was a caller-requested write); the agent is the
+/// row's `metadata.agent_id`, else the caller's; bytes are title + content.
+/// Tenant callers get the in-transaction ceiling guard, admin contexts stay
+/// record-only (per ERRORS-15 the typed quota refusal maps to
+/// `StoreError::QuotaExceeded`).
+fn record_batch_quota(
+    conn: &rusqlite::Connection,
+    ctx: &CallerContext,
+    memories: &[Memory],
+) -> StoreResult<()> {
+    let mut groups: std::collections::BTreeMap<(String, String), (i64, i64)> =
+        std::collections::BTreeMap::new();
+    for memory in memories {
+        let owner = match crate::storage::memory_agent_id(memory) {
+            "" => ctx.agent_id.clone(),
+            claimed => claimed.to_string(),
+        };
+        let bytes = crate::quotas::memory_charge_bytes(memory);
+        let entry = groups
+            .entry((owner, memory.namespace.clone()))
+            .or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(bytes);
+    }
+    for ((agent_id, namespace), (count, bytes)) in &groups {
+        quotas::record_memory_batch_in_tx(
+            conn,
+            agent_id,
+            namespace,
+            *count,
+            *bytes,
+            !ctx.bypass_visibility,
+        )
+        .map_err(|e| match e {
+            quotas::QuotaCheckError::Quota(q) => StoreError::QuotaExceeded {
+                agent_id: q.agent_id,
+                namespace: q.namespace,
+                limit: q.limit.as_str().to_string(),
+                current: q.current,
+                max: q.max,
+            },
+            quotas::QuotaCheckError::Sql(e) => box_err(e),
+        })?;
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl MemoryStore for SqliteStore {
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
@@ -794,20 +858,30 @@ impl MemoryStore for SqliteStore {
         } else {
             None
         };
-        let batch = (|| -> anyhow::Result<Vec<String>> {
+        let batch = (|| -> StoreResult<Vec<String>> {
             let mut ids = Vec::with_capacity(memories.len());
             for memory in memories {
                 // #2110 — same authenticated-origin why_trace stamp `store`
                 // applies, so a batch write and a single write are governed
                 // identically.
-                if ctx.bypass_visibility {
+                // #7099 — the slot admission runs as THIS caller (as `store`
+                // does, #3696), so a `(title, namespace)` holder the caller
+                // cannot read is refused instead of overwritten, and the
+                // typed `ConflictError` maps to `StoreError::Conflict`
+                // (empty id for a hidden holder) like the postgres twin
+                // rather than flattening to `Backend`.
+                let inserted = if ctx.bypass_visibility {
                     let mut stamped = memory.clone();
                     crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-                    ids.push(db::insert(&conn, &stamped)?);
+                    db::insert(&conn, &stamped)
                 } else {
-                    ids.push(db::insert(&conn, memory)?);
-                }
+                    db::insert_as(&conn, memory, Some(ctx.agent_id.as_str()))
+                };
+                ids.push(inserted.map_err(slot_conflict_or_backend)?);
             }
+            // #7090 — record the quota in the SAME transaction, so a batch
+            // that rolls back charges nothing (postgres parity).
+            record_batch_quota(&conn, ctx, memories)?;
             Ok(ids)
         })();
         match batch {
@@ -821,7 +895,7 @@ impl MemoryStore for SqliteStore {
                 if let Some(txn) = write_txn {
                     txn.rollback();
                 }
-                Err(write_funnel_err(e))
+                Err(e)
             }
         }
     }
@@ -1488,6 +1562,29 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        // #10393 — the gates `link` runs (record stop in the gated fn), then
+        // the ONE SQLite link write at the level this destination proves.
+        // #10414 N-2: the link gates check the caller's principal.
+        let conn = self.state.lock().await;
+        crate::portability::link_restore::restore_live_link_gated(
+            &conn,
+            link,
+            ctx.effective_principal(),
+            gates,
+            tally,
+            warnings,
+        )
+        .map_err(box_err)
+    }
+
     async fn lineage_ancestors(
         &self,
         id: &str,
@@ -1710,7 +1807,8 @@ impl MemoryStore for SqliteStore {
         let mut stmt = conn
             .prepare(
                 "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
-                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature
+                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
+                        ml.attest_level, ml.source_cid, ml.target_cid
                  FROM memory_links ml
                  WHERE ?1 IS NULL
                     OR EXISTS (SELECT 1 FROM memories m
@@ -1735,16 +1833,17 @@ impl MemoryStore for SqliteStore {
                     valid_until: row.get::<_, Option<String>>(5)?,
                     observed_by: row.get::<_, Option<String>>(6)?,
                     signature: row.get::<_, Option<Vec<u8>>>(7)?,
-                    // v0.7.0 #860 — SAL migrate path doesn't surface
-                    // attest_level (the federation wire shape stays
-                    // unchanged). `None` + skip_serializing_if keeps
-                    // pre-v0.7 receivers unaware of the new field.
-                    attest_level: None,
-                    // #2215 — the SAL migrate list projection does not
-                    // surface the lineage cid mirror (selective, like
-                    // `attest_level`); `None` keeps the wire unchanged.
-                    source_cid: None,
-                    target_cid: None,
+                    // #10414 F3 — the stored claim and the lineage cid
+                    // mirror, as the PostgreSQL projection already
+                    // returns (#860): migrate hands the claim to the ONE
+                    // restore rule, which stores only what the destination
+                    // proves, and the cids land verbatim. Before #10414
+                    // this projection returned `None` for all three, so a
+                    // migrated signed link always landed `unsigned` and its
+                    // cids were dropped.
+                    attest_level: row.get::<_, Option<String>>(8)?,
+                    source_cid: row.get::<_, Option<String>>(9)?,
+                    target_cid: row.get::<_, Option<String>>(10)?,
                 })
             })
             .map_err(box_err)?;
@@ -2204,10 +2303,9 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        if db::memory_is_tombstoned(&conn, id).map_err(box_err)? {
-            return Ok(false);
-        }
-        db::restore_archived(&conn, id).map_err(box_err)
+        // #4029 — the tombstone gate and the restore share ONE write
+        // transaction (a separate probe raced a forget on another connection).
+        db::restore_archived_unless_tombstoned(&conn, id).map_err(box_err)
     }
 
     async fn recall_hybrid(
@@ -2687,12 +2785,28 @@ impl MemoryStore for SqliteStore {
             ctx.bypass_visibility,
             expected_versions,
         )
-        .map_err(
-            |e| match e.downcast_ref::<crate::storage::VersionConflict>() {
-                Some(vc) => super::consolidation_version_conflict(&vc.id, vc.expected, vc.current),
-                None => box_err(e),
-            },
-        )
+        .map_err(|e| {
+            // #7091 — typed refusals, mirroring the postgres twin (ERRORS-15):
+            // a version mismatch, a hidden source (`InvalidTransition`) and a
+            // missing source (`NotFound`) keep their variant instead of
+            // flattening to `Backend`.
+            if let Some(vc) = e.downcast_ref::<crate::storage::VersionConflict>() {
+                return super::consolidation_version_conflict(&vc.id, vc.expected, vc.current);
+            }
+            if let Some(it) = e.downcast_ref::<crate::storage::InvalidTransition>() {
+                return StoreError::InvalidTransition {
+                    detail: it.to_string(),
+                };
+            }
+            if let Some(crate::storage::StorageError::MemoryNotFound { id, .. }) =
+                e.downcast_ref::<crate::storage::StorageError>()
+            {
+                return StoreError::NotFound { id: id.clone() };
+            }
+            // #7111 — a hidden holder of the summary's title slot is the
+            // typed, unnamed conflict (postgres parity), not `Backend`.
+            slot_conflict_or_backend(e)
+        })
     }
 
     async fn set_row_metadata(
@@ -2764,6 +2878,7 @@ impl MemoryStore for SqliteStore {
 
     async fn list_recall_observations(
         &self,
+        scope: crate::observations::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
@@ -2771,8 +2886,10 @@ impl MemoryStore for SqliteStore {
         limit: usize,
     ) -> StoreResult<Vec<crate::observations::Observation>> {
         let conn = self.state.lock().await;
-        crate::observations::list_observations(&conn, recall_id, consumed, since, until, limit)
-            .map_err(box_err)
+        crate::observations::list_observations(
+            &conn, scope, recall_id, consumed, since, until, limit,
+        )
+        .map_err(box_err)
     }
 
     async fn record_recall_observation(
@@ -4660,6 +4777,27 @@ impl MemoryStore for SqliteStore {
             .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
     }
 
+    /// #4025 — the federated approve-then-effect unit (see
+    /// `db::approve_execute_pending_action`): the approval commits only after
+    /// the effect landed. Store-backed surface ⇒ the Http eligibility posture,
+    /// parity with `approve_with_approver_type` above.
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::approve_execute_pending_action(
+            &conn,
+            pending_id,
+            approver_agent_id,
+            db::ApproveSurface::Http,
+        )
+        .map_err(box_err)
+    }
+
     /// FX-C2-batch5 — Sqlite override matching the nominal SQLite
     /// primitive name. Delegates to `db::approve_with_approver_type`
     /// directly (bypassing the trait's default forward to
@@ -6029,7 +6167,14 @@ mod tests {
             .expect("default recall records the ledger");
         assert!(!recorded.is_empty(), "default recall must hit the row");
         let after_default = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after default");
         assert_eq!(
@@ -6051,7 +6196,14 @@ mod tests {
             .await
             .expect("skipped recall");
         let after_skip = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after skip");
         assert_eq!(

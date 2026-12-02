@@ -210,13 +210,13 @@ const MSG_PG_PROBE_PANIC: &str = "postgres extension probe thread panicked";
 /// exactly the case that must NOT hang it forever. Doubles as the pool's
 /// `acquire_timeout` (which alone bounds only connection checkout).
 #[cfg(feature = "sal-postgres")]
-const PG_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PG_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// #3264 review fix (B4) — the probe exceeded [`PG_PROBE_TIMEOUT`].
 /// Reported as a CRITICAL section, not a silent omission: a store the
 /// daemon cannot reach in time is the fault it would hit at boot.
 #[cfg(feature = "sal-postgres")]
-const MSG_PG_PROBE_TIMEOUT: &str =
+pub(crate) const MSG_PG_PROBE_TIMEOUT: &str =
     "postgres extension probe exceeded its timeout — the configured store did not answer";
 
 /// #3264 review fix (S2) — the configured store URL could not be resolved
@@ -450,6 +450,10 @@ pub struct HooksReportArgs {
     pub json: bool,
 }
 
+/// `schema_version` of every `doctor --tokens --json` / `--raw-table`
+/// document, the hooks-refusal form (#9637) included.
+const TOKENS_SCHEMA_VERSION: &str = "v0.6.4-tokens-1";
+
 /// v0.6.4-004 — token-cost report.
 ///
 /// Walks `crate::sizes::tool_sizes()`, groups by family via
@@ -519,10 +523,25 @@ pub fn run_tokens(args: TokensArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     family_totals.sort_by_key(|(_, _, sum)| std::cmp::Reverse(*sum));
 
     if args.json || args.raw_table {
+        // #9637: with `--hooks` the hooks file is loaded before any
+        // machine-readable output; a file that cannot be loaded is an
+        // error (exit 2) in this form too, with the reason in the JSON.
+        if args.hooks {
+            let path_opt = crate::hooks::config::HookConfig::default_path();
+            if let Err(e) = hooks_for_doctor(path_opt.as_deref()) {
+                writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
+                let payload = serde_json::json!({
+                    (field_names::SCHEMA_VERSION): TOKENS_SCHEMA_VERSION,
+                    "hooks_error": e.to_string(),
+                });
+                writeln!(out.stdout, "{}", serde_json::to_string_pretty(&payload)?)?;
+                return Ok(2);
+            }
+        }
         // Always include the full per-tool table when --raw-table is
         // set; --json gives the rolled-up view.
         let payload = serde_json::json!({
-            (field_names::SCHEMA_VERSION): "v0.6.4-tokens-1",
+            (field_names::SCHEMA_VERSION): TOKENS_SCHEMA_VERSION,
             "tokenizer": "cl100k_base",
             "active_profile": profile.families().iter().map(|f| f.name()).collect::<Vec<_>>(),
             "active_total_tokens": active_total,
@@ -625,7 +644,9 @@ pub fn run_tokens(args: TokensArgs, out: &mut CliOutput<'_>) -> Result<i32> {
     }
     if args.hooks {
         writeln!(out.stdout)?;
-        render_hooks_human(out)?;
+        if !render_hooks_human(out)? {
+            return Ok(2);
+        }
     }
     Ok(0)
 }
@@ -643,15 +664,9 @@ pub fn run_hooks(args: HooksReportArgs, out: &mut CliOutput<'_>) -> Result<i32> 
     use crate::hooks::config::HookConfig;
 
     let path_opt = HookConfig::default_path();
-    let hooks: Vec<HookConfig> = match path_opt.as_ref() {
-        Some(p) if p.exists() => match HookConfig::load_from_file(p) {
-            Ok(h) => h,
-            Err(e) => {
-                writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
-                return Ok(2);
-            }
-        },
-        _ => Vec::new(),
+    // #9637: the fail-closed door; an existing file that cannot be loaded is an error (exit 2).
+    let Some(hooks) = load_hooks_for_doctor(path_opt.as_deref(), out)? else {
+        return Ok(2);
     };
 
     // #1734 PE-1 — resolve the mandatory-hook enforcement posture + the
@@ -724,14 +739,44 @@ pub fn run_hooks(args: HooksReportArgs, out: &mut CliOutput<'_>) -> Result<i32> 
 
 /// Human-readable hooks block. Used by `--hooks` standalone *and*
 /// by the appended block when the operator combines `--tokens --hooks`.
-fn render_hooks_human(out: &mut CliOutput<'_>) -> Result<()> {
+/// Returns `false` when the hooks file exists but cannot be loaded
+/// (#9637); the error is on stderr and the caller exits 2.
+fn render_hooks_human(out: &mut CliOutput<'_>) -> Result<bool> {
     use crate::hooks::config::HookConfig;
     let path_opt = HookConfig::default_path();
-    let hooks: Vec<HookConfig> = match path_opt.as_ref() {
-        Some(p) if p.exists() => HookConfig::load_from_file(p).unwrap_or_default(),
-        _ => Vec::new(),
+    let Some(hooks) = load_hooks_for_doctor(path_opt.as_deref(), out)? else {
+        return Ok(false);
     };
-    render_hooks_human_with(out, path_opt.as_deref(), &hooks)
+    render_hooks_human_with(out, path_opt.as_deref(), &hooks)?;
+    Ok(true)
+}
+
+/// #9637 — doctor's use of the fail-closed door. `Ok(None)` means the
+/// file exists but cannot be loaded; the refusal (path and reason) is
+/// already on stderr.
+fn load_hooks_for_doctor(
+    path: Option<&Path>,
+    out: &mut CliOutput<'_>,
+) -> Result<Option<Vec<crate::hooks::config::HookConfig>>> {
+    match hooks_for_doctor(path) {
+        Ok(hooks) => Ok(Some(hooks)),
+        Err(e) => {
+            writeln!(out.stderr, "ai-memory doctor --hooks: {e}")?;
+            Ok(None)
+        }
+    }
+}
+
+/// #9637 — the hooks doctor reports on: none without a config dir or
+/// a file, the file's hooks when it loads, its refusal otherwise.
+fn hooks_for_doctor(
+    path: Option<&Path>,
+) -> std::result::Result<Vec<crate::hooks::config::HookConfig>, crate::hooks::config::HooksFileError>
+{
+    let Some(p) = path else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::hooks::config::HookConfig::try_load_from_optional(p)?.unwrap_or_default())
 }
 
 fn render_hooks_human_with(
@@ -1756,6 +1801,10 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
     }
     #[cfg(feature = "sal-postgres")]
     if let Some(pg) = over_depth_4715::section_postgres() {
+        sections.push(pg);
+    }
+    #[cfg(feature = "sal-postgres")]
+    if let Some(pg) = super::doctor_effect_marker_4345::postgres_section() {
         sections.push(pg);
     }
 
@@ -4164,6 +4213,21 @@ fn section_governance(conn: &rusqlite::Connection) -> ReportSection {
 
     let pending_count = db::count_pending_actions_by_status(conn, "pending").unwrap_or(0);
     facts.push(("pending_actions_total".into(), pending_count.to_string()));
+
+    // #4345 — `approved` rows with no execution marker: an approval whose
+    // effect cannot be proven landed (legacy rows, failed local executes).
+    match crate::storage::count_approved_without_effect_marker(conn) {
+        Ok(n) => {
+            facts.push(("approved_without_marker".into(), n.to_string()));
+            if let Some(warn) = super::doctor_effect_marker_4345::warning_note(n) {
+                if severity == Severity::Info {
+                    severity = Severity::Warning;
+                }
+                append_note(&mut note, &warn);
+            }
+        }
+        Err(e) => facts.push(("approved_without_marker_error".into(), e.to_string())),
+    }
 
     // v1.0.0 #3430 — the REAL agent-action rule posture. `enabled = 1`
     // is NOT the enforcement state: once an operator pubkey is resolved
@@ -6792,6 +6856,26 @@ mod tests {
     }
 
     #[test]
+    fn governance_section_warns_on_approved_without_marker_4345() {
+        let env = TestEnv::fresh();
+        {
+            let conn = crate::db::open(&env.db_path).unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO pending_actions \
+                 (id, action_type, namespace, payload, requested_by, requested_at, status) \
+                 VALUES ('p4345', 'store', 'ns', '{}', 'agent', ?1, 'approved')",
+                params![now],
+            )
+            .unwrap();
+        }
+        let report = run_local_collect(&env.db_path);
+        let gov = find(&report, "Governance");
+        assert_eq!(fact(gov, "approved_without_marker"), "1");
+        assert_eq!(gov.severity, Severity::Warning, "{gov:?}");
+    }
+
+    #[test]
     fn sync_section_critical_when_skew_exceeds_600s() {
         let env = TestEnv::fresh();
         {
@@ -9129,8 +9213,93 @@ enabled = true
         );
     }
 
+    const SELECTOR_FIXTURE_KEY_7071: &str = "fixture-key-3860";
+
     #[tokio::test(flavor = "multi_thread")]
     async fn llm_reachability_selector_gate_blocks_credentials_3860() {
+        const EXACT_TEST: &str =
+            "cli::doctor::tests::llm_reachability_selector_gate_blocks_credentials_3860";
+        const CHILD_ROLE: &str = "AI_MEMORY_TEST_DOCTOR_SELECTOR_7071";
+        if std::env::var(CHILD_ROLE).as_deref() != Ok("child") {
+            // Copy spawn_test_child's clean-child precedent without its Unix
+            // cfg: this test remains executable on every target. Also retain
+            // run_env_isolated_child_or_spawn's non-vacuity check (#2905).
+            let output = crate::spawn_audit::audited_command(
+                std::env::current_exe().expect("selector test executable"),
+                "doctor::selector_gate_7071",
+            )
+            .args(["--exact", EXACT_TEST, "--test-threads=1", "--nocapture"])
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("TMPDIR", std::env::temp_dir())
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env("AI_MEMORY_LLM_API_KEY", SELECTOR_FIXTURE_KEY_7071)
+            .env(CHILD_ROLE, "child")
+            .output()
+            .expect("spawn selector test child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "selector child failed:\n{stdout}\n{stderr}"
+            );
+            assert!(
+                stdout.contains("1 passed") && !stdout.contains("0 passed"),
+                "selector child must run exactly one test:\n{stdout}"
+            );
+            return;
+        }
+
+        // Positive contamination control: the delayed request actually reaches
+        // the next pooled fixture. Exact-process isolation makes reuse
+        // deterministic even when the surrounding library suite is parallel.
+        let mut delayed = delayed_selector_connection_7071().await;
+        let pooled = wiremock::MockServer::start().await;
+        finish_delayed_selector_request_7071(&mut delayed).await;
+        assert_eq!(
+            pooled.received_requests().await.unwrap().len(),
+            1,
+            "the adversarial client must contaminate a pooled fixture"
+        );
+        drop(pooled);
+        assert_selector_gate_cases_7071().await;
+    }
+
+    async fn delayed_selector_connection_7071() -> tokio::net::TcpStream {
+        let previous = wiremock::MockServer::start().await;
+        let connection = tokio::net::TcpStream::connect(previous.address())
+            .await
+            .expect("connect to previous pooled fixture");
+        drop(previous);
+        connection
+    }
+
+    async fn finish_delayed_selector_request_7071(connection: &mut tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const REQUEST: &[u8] =
+            b"GET /foreign-request-7071 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+        let response = tokio::time::timeout(RESPONSE_TIMEOUT, async {
+            connection
+                .write_all(REQUEST)
+                .await
+                .expect("write delayed request");
+            let mut response = Vec::new();
+            connection
+                .read_to_end(&mut response)
+                .await
+                .expect("read delayed response");
+            response
+        })
+        .await
+        .expect("delayed request completes before counts are checked");
+        assert!(
+            response.starts_with(b"HTTP/1.1 404"),
+            "delayed request was served"
+        );
+    }
+
+    async fn assert_selector_gate_cases_7071() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -9141,7 +9310,11 @@ enabled = true
             (crate::llm::BACKEND_OPENAI_COMPATIBLE, true, true),
             (crate::llm::BACKEND_VLLM, true, true),
         ] {
-            let server = MockServer::start().await;
+            let mut delayed = delayed_selector_connection_7071().await;
+            // Own the listener: a pooled socket can deliver an old fixture's
+            // delayed request into a new fixture's counts (#7071).
+            let server = MockServer::builder().start().await;
+            finish_delayed_selector_request_7071(&mut delayed).await;
             Mock::given(method("GET"))
                 .and(path("/models"))
                 .and(header("authorization", "Bearer fixture-key-3860"))
@@ -9149,22 +9322,15 @@ enabled = true
                 .expect(u64::from(allowed))
                 .mount(&server)
                 .await;
-            let resolved = {
-                // Hold both existing test locks only while resolving, never
-                // across await. Restore the fixture key before network I/O.
-                let _config = crate::config::test_env_lock();
-                let _reach = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-                let _scope = EnvScope::set(&[
-                    ("AI_MEMORY_LLM_API_KEY", "fixture-key-3860"),
-                    ("AI_MEMORY_LLM_BASE_URL", ""),
-                ]);
-                crate::config::AppConfig::default().resolve_llm(
-                    Some(backend),
-                    Some("fixture-model"),
-                    explicit_url.then_some(server.uri()).as_deref(),
-                )
-            };
-            assert!(resolved.api_key().is_some());
+            // The exact-test child receives its fixture environment at spawn:
+            // no process-env writes or blocking locks across await (UNSAFE-01/04,
+            // CONCURRENCY-20).
+            let resolved = crate::config::AppConfig::default().resolve_llm(
+                Some(backend),
+                Some("fixture-model"),
+                explicit_url.then_some(server.uri()).as_deref(),
+            );
+            assert_eq!(resolved.api_key(), Some(SELECTOR_FIXTURE_KEY_7071));
             if !explicit_url {
                 assert!(resolved.base_url.is_empty());
             }
@@ -9182,7 +9348,11 @@ enabled = true
                 }
             );
             let requests = server.received_requests().await.unwrap();
-            assert_eq!(requests.len(), usize::from(allowed));
+            assert_eq!(
+                requests.len(),
+                usize::from(allowed),
+                "all requests: backend={backend}, explicit_url={explicit_url}, allowed={allowed}"
+            );
             if !allowed {
                 let reason = if backend == crate::llm::BACKEND_OPENAI_COMPATIBLE {
                     "no default URL"
