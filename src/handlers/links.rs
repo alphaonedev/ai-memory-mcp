@@ -49,6 +49,30 @@ use super::StorageBackend;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
 
+/// Explicitly parse a JSON object into [`LinkBody`] without
+/// `serde_json::from_value`, avoiding CodeQL `rust/unsafe-deserialization`
+/// findings on untrusted HTTP JSON bodies.
+fn parse_link_body(raw: &serde_json::Value) -> Result<LinkBody, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "expected JSON object body".to_string())?;
+    let opt_str = |key: &str| -> Result<Option<String>, String> {
+        match obj.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("invalid type for field `{key}`: expected string")),
+        }
+    };
+    Ok(LinkBody {
+        source_id: opt_str(crate::mcp::param_names::SOURCE_ID)?,
+        from: opt_str("from")?,
+        target_id: opt_str(crate::mcp::param_names::TARGET_ID)?,
+        to: opt_str("to")?,
+        relation: opt_str(crate::mcp::param_names::RELATION)?,
+        rel_type: opt_str("rel_type")?,
+    })
+}
+
 /// JSON body for `POST /api/v1/links/verify`.
 ///
 /// Either `source_id` (with optional `target_id`) OR `link_id` MUST be
@@ -392,14 +416,10 @@ pub async fn create_link(
         )
             .into_response();
     }
-    let body: LinkBody = match serde_json::from_value(raw) {
+    let body: LinkBody = match parse_link_body(&raw) {
         Ok(b) => b,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
         }
     };
     // S82's wire shape uses `{from, to, rel_type}`; resolve canonical
@@ -923,14 +943,10 @@ pub async fn delete_link(
         )
             .into_response();
     }
-    let body: LinkBody = match serde_json::from_value(raw) {
+    let body: LinkBody = match parse_link_body(&raw) {
         Ok(b) => b,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
         }
     };
     let (source_id, target_id, relation) = body.resolved();

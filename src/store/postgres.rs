@@ -20010,7 +20010,7 @@ fn normalize_app_search_path(search_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod delete_link_owner_9466;
+mod delete_link_owner_9466_tests;
 #[cfg(test)]
 mod normalize_app_search_path_tests;
 

@@ -18,17 +18,148 @@ use crate::store::{
 /// `undefined_table` — the SQLSTATE a read of [`READ_FAULT_TABLE`] fails with.
 const PG_SQLSTATE_UNDEFINED_TABLE: &str = "42P01";
 
-/// The env var that names the scratch database (the CI v2 wrapper mints it).
+/// The env var that names the base Postgres URL.
 const PG_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
 
-/// The store of the scratch database, or `None` (with the house SKIP line,
-/// `src/store/update_atomicity_3152_tests.rs` `pg_url`) when it is unset.
-async fn pg_store_9466(test: &str) -> Option<PostgresStore> {
-    let Ok(url) = std::env::var(PG_URL_ENV) else {
-        eprintln!("SKIP {test}: {PG_URL_ENV} unset");
-        return None;
+fn with_database(url: &str, db: &str) -> String {
+    let (base, query) = url.split_once('?').map_or((url, ""), |(b, q)| (b, q));
+    let trimmed = base.trim_end_matches('/');
+    let cut = trimmed.rfind('/').expect("postgres url has a path segment");
+    let mut out = format!("{}/{db}", &trimmed[..cut]);
+    if !query.is_empty() {
+        out.push('?');
+        out.push_str(query);
+    }
+    out
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+struct OwnedScratchDb {
+    admin_url: String,
+    db_name: String,
+}
+
+impl OwnedScratchDb {
+    async fn create(base_url: &str) -> Self {
+        let admin_url = with_database(base_url, "postgres");
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let db_name = format!("ai_memory_9466_{}_{}", std::process::id(), &suffix[..8]);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&admin_url)
+            .await
+            .expect("connect postgres admin db");
+        sqlx::query(&format!("CREATE DATABASE {}", quote_ident(&db_name)))
+            .execute(&pool)
+            .await
+            .expect("create scratch db");
+        pool.close().await;
+
+        let scratch_url = with_database(base_url, &db_name);
+        let ext_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&scratch_url)
+            .await
+            .expect("connect scratch db for extensions");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
+            .execute(&ext_pool)
+            .await
+            .expect("create extension age");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(&ext_pool)
+            .await
+            .expect("create extension vector");
+        ext_pool.close().await;
+
+        Self { admin_url, db_name }
+    }
+
+    fn url(&self) -> String {
+        with_database(&self.admin_url, &self.db_name)
+    }
+}
+
+impl Drop for OwnedScratchDb {
+    fn drop(&mut self) {
+        let admin_url = self.admin_url.clone();
+        let db_name = self.db_name.clone();
+        let _ = std::thread::Builder::new()
+            .name("drop-9466-scratch-db".to_string())
+            .spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async {
+                        if let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
+                            .max_connections(1)
+                            .connect(&admin_url)
+                            .await
+                        {
+                            let _ = sqlx::query(
+                                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                                 WHERE datname = $1 AND pid <> pg_backend_pid()",
+                            )
+                            .bind(&db_name)
+                            .execute(&pool)
+                            .await;
+                            let _ = sqlx::query(&format!(
+                                "DROP DATABASE IF EXISTS {}",
+                                quote_ident(&db_name)
+                            ))
+                            .execute(&pool)
+                            .await;
+                            pool.close().await;
+                        }
+                    });
+                }
+            })
+            .and_then(|h| {
+                let _ = h.join();
+                Ok(())
+            });
+    }
+}
+
+/// Isolated per-test Postgres store; `store` drops BEFORE `_db` (declaration order).
+struct IsolatedPg {
+    store: PostgresStore,
+    _db: OwnedScratchDb,
+}
+
+impl std::ops::Deref for IsolatedPg {
+    type Target = PostgresStore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.store
+    }
+}
+
+/// Mint an isolated scratch database for `test`, failing closed under `CI` or
+/// `AI_MEMORY_TEST_PG_ISOLATE` when `AI_MEMORY_TEST_POSTGRES_URL` is absent.
+async fn pg_store_9466(test: &str) -> Option<IsolatedPg> {
+    let url = match std::env::var(PG_URL_ENV) {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            let required = ["CI", "AI_MEMORY_TEST_PG_ISOLATE"].iter().any(|k| {
+                std::env::var(k)
+                    .ok()
+                    .is_some_and(|v| !v.is_empty() && v != "0")
+            });
+            assert!(
+                !required,
+                "{test}: {PG_URL_ENV} must be set when CI or AI_MEMORY_TEST_PG_ISOLATE is active"
+            );
+            eprintln!("SKIP {test}: {PG_URL_ENV} unset");
+            return None;
+        }
     };
-    Some(PostgresStore::connect(&url).await.expect("connect"))
+    let db = OwnedScratchDb::create(&url).await;
+    let store = PostgresStore::connect(&db.url()).await.expect("connect");
+    Some(IsolatedPg { store, _db: db })
 }
 
 async fn set_metadata(store: &PostgresStore, id: &str, state: Endpoint) {
@@ -103,26 +234,6 @@ async fn seed_pair(store: &PostgresStore, source: Endpoint, target: Endpoint) ->
     (source_id, target_id)
 }
 
-/// Remove exactly the rows one [`seed_pair`] call created, by its own ids: the
-/// edge between the two ids (which may be an orphan with no endpoint row) and
-/// the endpoint rows themselves. The shared coverage database is one database
-/// for every binary, and an unembedded ordinary row left behind here is
-/// offered by `list_unembedded` (oldest first, capped) ahead of rows later
-/// tests seed, so a cell must leave no row of its own.
-async fn reap_pair(store: &PostgresStore, source_id: &str, target_id: &str) {
-    sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
-        .bind(source_id)
-        .bind(target_id)
-        .execute(&store.pool)
-        .await
-        .expect("reap seeded edge");
-    sqlx::query("DELETE FROM memories WHERE id = ANY($1)")
-        .bind(vec![source_id.to_string(), target_id.to_string()])
-        .execute(&store.pool)
-        .await
-        .expect("reap seeded endpoints");
-}
-
 async fn edge_count(store: &PostgresStore, source_id: &str, target_id: &str) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM memory_links WHERE source_id = $1 AND target_id = $2")
         .bind(source_id)
@@ -151,7 +262,6 @@ async fn delete_link_owner_table_pg_9466() {
             .delete_link(&case.caller.ctx(), &source_id, &target_id)
             .await;
         let left = edge_count(&store, &source_id, &target_id).await;
-        reap_pair(&store, &source_id, &target_id).await;
         if let Err(mismatch) = judge(case, &got, left) {
             failures.push(mismatch.to_string());
         }
@@ -209,7 +319,6 @@ async fn delete_link_owner_read_error_pg_9466() {
                 ),
             }
             let left = edge_count(&store, &source_id, &target_id).await;
-            reap_pair(&store, &source_id, &target_id).await;
             assert_eq!(
                 left, 1,
                 "{state:?} / {caller:?}: a failed {what} must remove nothing"
@@ -304,7 +413,6 @@ async fn delete_link_owner_read_waits_for_owner_change_pg_9466() {
             observe
         );
         let left = edge_count(&store, &source_id, &target_id).await;
-        reap_pair(&store, &source_id, &target_id).await;
         assert!(
             queued,
             "restamp source={restamp_source}: delete_link must queue behind the uncommitted \
