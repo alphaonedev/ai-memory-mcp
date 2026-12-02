@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (#10111 — write-seal verification against retired anchored keys)
+
+- In-row write seals (`write_signature`) now verify against the out-of-database trust anchor (`TrustAnchor::verify_key_for_span`), accepting retired keys within their signed upper bound (`created_at <= valid_to`) after key rotation without consulting unsigned `updated_at` (#10170, #10174). The write-seal funnel carries typed `StoredSealCheck` end-to-end with a single anchor load per write so an unusable trust anchor surfaces its exact `Unanchored` reason instead of `Tampered` (#10172, #10173); `install_from_env` and `bound_identity` refuse keys absent from the trust anchor, and `MemoryStore::verify` records exact `SealDefect` reasons in `VerifyReport.findings` (#10171). Fragment: `changelog.d/10111.changed.md`.
+
 ### Security (#10082, #10180, #10181 — reflection export sealed re-check runs inside one read snapshot with row-version binding)
 
 - `memory_export_reflection` now runs its pre-read sealed classification, member read, outbound `reflects_on` edge walk, and post-read re-check inside one SQLite read snapshot (`with_read_snapshot`) and binds all three steps to the same `RowVersion` (`id`, `owner`, `updated_at`, `version`, and `content` BLAKE3 digest; sealed rows carrying an `encrypted_envelope` are classified as `Sealed` and refused before `RowVersion` comparison) via an unforgeable `RecheckedRow` proof type, closing both seal-inside-read and seal-then-unseal races (#10082, #10180, #10236). Returned rows are also verified against the requested `member_id`, and the reader injection test seam is restricted to `#[cfg(any(test, feature = "test-support"))]` (#10181). Fragment: `changelog.d/10082.fixed.md`.
