@@ -22,14 +22,57 @@ fn snapshot_anchor_dir(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>
     out
 }
 
+const CHILD_ROOT_ENV_10110: &str = "AI_MEMORY_TEST_10110_ROOT";
+
 /// #10110 — importing a DIFFERENT key over a present key MUST be refused
 /// (naming `ai-memory identity succeed`), leave the key files, trust
 /// anchor, and database byte-identical (with unchanged row counts), and
 /// preserve verification of rows signed by the present key.
 #[test]
 fn import_refuses_different_key_and_preserves_anchor_and_signed_row_10110() {
-    let (mut env, dir) = fresh_env();
-    let dir_path = dir.path().to_path_buf();
+    let Some(root_os) = std::env::var_os(CHILD_ROOT_ENV_10110) else {
+        let root = crate::identity::test_key_dir::private_tempdir();
+        let key_dir = root.path().join("keys");
+        let witness_dir = root.path().join("witness");
+        let home_dir = root.path().join("home");
+        let xdg_dir = root.path().join("xdg");
+        for d in [&key_dir, &witness_dir, &home_dir, &xdg_dir] {
+            std::fs::create_dir_all(d).expect("mkdir");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+                    .expect("chmod 0700");
+            }
+        }
+        let exe = std::env::current_exe().expect("current test binary");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "cli::identity::import_10110_tests::import_refuses_different_key_and_preserves_anchor_and_signed_row_10110",
+                "--nocapture",
+            ])
+            .env("HOME", &home_dir)
+            .env("XDG_CONFIG_HOME", &xdg_dir)
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env("AI_MEMORY_KEY_DIR", &key_dir)
+            .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
+            .env(CHILD_ROOT_ENV_10110, root.path())
+            .output()
+            .expect("spawn 10110 child");
+        assert!(
+            out.status.success(),
+            "10110 child failed: status={:?}\nstdout:\n{}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+    let _ = root_os;
+    let (mut env, _unused_dir) = fresh_env();
+    let dir_path =
+        std::path::PathBuf::from(std::env::var_os("AI_MEMORY_KEY_DIR").expect("child key dir"));
     let db_path = env.db_path.clone();
 
     // 1. Generate K0 for `alice`, register her, enroll lineage (binds K0),
@@ -77,14 +120,22 @@ fn import_refuses_different_key_and_preserves_anchor_and_signed_row_10110() {
     }
     {
         let conn = crate::db::open(&db_path).unwrap();
-        crate::storage::row_attest::sqlite::arm_with_key(
-            &conn,
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
+        let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+            &txn,
             "alice",
             k0.private.as_ref().unwrap(),
         )
-        .expect("arm connection with K0");
-        crate::db::register_agent(&conn, "alice-signed-row-10110", "ai:test", &[])
+        .expect("verify bound arm proof with K0");
+        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_with_bound_proof(txn, proof)
+            .expect("arm connection with K0");
+        crate::db::register_agent(armed.txn().conn(), "alice-signed-row-10110", "ai:test", &[])
             .expect("write attested row under K0");
+        armed
+            .commit()
+            .expect("commit armed txn")
+            .into_result()
+            .expect("seal advance after commit");
         let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(&dir_path);
         let report =
             crate::storage::row_attest::sqlite::verify_sqlite_with(&conn, &anchor).unwrap();

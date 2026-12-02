@@ -1072,8 +1072,8 @@ pub use connection::open_read_only;
 pub use connection::{MISSING_DATABASE_REFUSAL, open_existing_read_only};
 // v1.0.0 #2445 — the EGRESS + guard surface (see `schema_guard` module docs).
 pub use connection::{assert_schema_not_ahead, open_unmigrated, probe_schema_stamp};
-// v1.0.0 #3152 — one write transaction for a multi-statement logical write.
-pub use connection::in_write_txn;
+// v1.0.0 #3152 / #10141 — one write transaction for a multi-statement logical write.
+pub use connection::{WriteTxn, in_write_txn};
 // #1579 B7 — mmap_size knob. `set_db_mmap_size` is the boot-time
 // seeding hook (`daemon_runtime::run`); the DEFAULT const is the
 // compiled fallback the `AppConfig::resolve_storage()` ladder bottoms
@@ -15675,12 +15675,21 @@ fn lineage_witness_event_type(reason: crate::identity::lineage::LineageReason) -
 /// Any pre-flight violation, an unregistered agent (the pubkey sync
 /// requires a `_agents` row), the C5 duplicate-epoch constraint, or an
 /// underlying SQL failure — all of which roll the whole append back.
-pub fn append_lineage_record(
-    conn: &Connection,
+/// #10141 — In-transaction lineage append: runs the chain-consistency head
+/// check, signature/quorum verification, body insert, flat-binding sync, and
+/// audit-witness append under the caller's already-open [`connection::WriteTxn`].
+///
+/// # Errors
+///
+/// Any pre-flight violation, an unregistered agent, the C5 duplicate-epoch
+/// constraint, or an underlying SQL failure.
+pub fn append_lineage_record_in_tx(
+    txn: &connection::WriteTxn<'_>,
     agent_id: &str,
     record: &crate::identity::lineage::LineageRecord,
     signature: &[u8],
 ) -> Result<()> {
+    let conn = txn.conn();
     crate::storage::record_stop::gate_storage_conn(conn)?;
     use crate::identity::lineage::{LineageReason, RecoveryPolicy, verify_succession};
 
@@ -15690,19 +15699,12 @@ pub fn append_lineage_record(
             record.agent_id
         );
     }
-    // v1.0.0 #1831 (G17) — recovery records ARE now mintable: they are
-    // attested by an M-of-N guardian quorum (verified below) instead of a
-    // single predecessor signature. The recovery VERIFY path landed in v1.0
-    // (the key-LOSS half of gap G13).
-    // v1.0.0 #1949 — the CODE refuse-guard: the OSS build STRUCTURALLY
-    // REFUSES to mint any non-`software-file` custody class (the reserved
-    // hardware classes are verify-only this train). Fail-closed BEFORE
-    // any write; nothing persisted on violation.
     record
         .custody_class
         .ensure_oss_mintable()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // Chain-consistency pre-flight against the current head.
+    // #10141: chain-consistency pre-flight runs INSIDE the open WriteTxn so
+    // two racing writers serialize on the SQLite write lock before reading head.
     let head = lineage_head(conn, agent_id)?;
     match (&head, record.reason) {
         (None, LineageReason::Genesis) => {}
@@ -15715,14 +15717,14 @@ pub fn append_lineage_record(
         (Some((head_rec, _)), _) => {
             if record.epoch != head_rec.epoch + 1 {
                 anyhow::bail!(
-                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}'",
+                    "lineage epoch {} does not succeed the head epoch {} for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}",
                     record.epoch,
                     head_rec.epoch
                 );
             }
             if record.predecessor_pubkey_b64 != head_rec.successor_pubkey_b64 {
                 anyhow::bail!(
-                    "lineage record predecessor is not the current head key for '{agent_id}'"
+                    "lineage record predecessor is not the current head key for '{agent_id}' — {SUCCESSION_ERR_NOT_HEAD}"
                 );
             }
             if record.prev_record_hash != head_rec.record_hash()? {
@@ -15733,11 +15735,6 @@ pub fn append_lineage_record(
             }
         }
     }
-    // The signature must already verify — never persist a record the walk
-    // would reject. Recovery (#1831 G17) is authorized by the M-of-N
-    // guardian quorum (the stored `signature` blob is the CBOR quorum, NOT
-    // a single Ed25519 sig); every other reason is a single predecessor
-    // signature.
     if record.reason == LineageReason::Recovery {
         let policy = RecoveryPolicy::from_env().ok_or_else(|| {
             anyhow::anyhow!(
@@ -15745,9 +15742,6 @@ pub fn append_lineage_record(
                  (set AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS)"
             )
         })?;
-        // Verification reads the trust bar (threshold + guardian-set id)
-        // from the record's SIGNED body, not `policy` — `policy` supplies
-        // only the guardian KEY MATERIAL (#1831 ratification delta A).
         crate::identity::lineage::verify_recovery_record(record, signature, &policy).map_err(
             |e| anyhow::anyhow!("refusing to persist unverifiable recovery record: {e}"),
         )?;
@@ -15763,62 +15757,54 @@ pub fn append_lineage_record(
     let witness_hash = record.witness_payload_hash()?;
     let now = Utc::now().to_rfc3339();
 
-    // C4 — one IMMEDIATE transaction for body + pubkey sync + witness
-    // (clone of the capture_turn_idempotent single-tx contract).
+    recovery_rebind::insert_agent_lineage_row(conn, record, signature, &record_bytes, &now)
+        .context("append_lineage_record: insert body")?;
+
+    let proof = if record.reason == LineageReason::Recovery {
+        crate::identity::pubkey_bind::PossessionProof::from_verified_guardian_recovery(
+            agent_id,
+            &record.predecessor_pubkey_b64,
+            &record.successor_pubkey_b64,
+        )?
+    } else {
+        crate::identity::pubkey_bind::PossessionProof::from_verified_lineage_succession(
+            agent_id,
+            &record.predecessor_pubkey_b64,
+            &record.successor_pubkey_b64,
+        )?
+    };
+    let successor_pubkey =
+        crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)?;
+    let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
+
+    let witness = crate::signed_events::SignedEvent {
+        id: uuid::Uuid::new_v4().to_string(),
+        agent_id: agent_id.to_string(),
+        event_type: lineage_witness_event_type(record.reason).to_string(),
+        payload_hash: witness_hash,
+        signature: Some(signature.to_vec()),
+        attest_level: crate::models::AttestLevel::LineageSigned
+            .as_str()
+            .to_string(),
+        timestamp: now,
+        ..crate::signed_events::SignedEvent::default()
+    };
+    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &witness)
+        .context("append_lineage_record: witness append")?;
+    escalation_deferral::defer_audit_anchor(conn, anchor);
+    Ok(())
+}
+
+pub fn append_lineage_record(
+    conn: &Connection,
+    agent_id: &str,
+    record: &crate::identity::lineage::LineageRecord,
+    signature: &[u8],
+) -> Result<()> {
+    // C4 / #10141 — open IMMEDIATE WriteTxn BEFORE reading lineage_head so
+    // head check, body insert, pubkey sync, and witness share one atomic tx.
     let write_txn = connection::WriteTxn::begin(conn).context("append_lineage_record: begin tx")?;
-    let tx_result = (|| -> Result<()> {
-        recovery_rebind::insert_agent_lineage_row(conn, record, signature, &record_bytes, &now)
-            .context("append_lineage_record: insert body")?;
-
-        // Flat-binding sync — attest_write keeps trusting this key (C6).
-        //
-        // #3464 — the authority here is the SUCCESSION RECORD, not a
-        // possession proof: the pre-flight above has already `verify_strict`ed
-        // this record under the PREDECESSOR key (or, for a recovery record,
-        // under the M-of-N guardian quorum), so an existing trust authority
-        // authorised this exact successor key. The history row distinguishes
-        // predecessor-signed `lineage_succession` from `guardian_recovery`:
-        // only the latter may advance a closed/revoked history head. Both
-        // constructors are crate-private and reachable only after the
-        // corresponding verification above.
-        let proof = if record.reason == LineageReason::Recovery {
-            crate::identity::pubkey_bind::PossessionProof::from_verified_guardian_recovery(
-                agent_id,
-                &record.predecessor_pubkey_b64,
-                &record.successor_pubkey_b64,
-            )?
-        } else {
-            crate::identity::pubkey_bind::PossessionProof::from_verified_lineage_succession(
-                agent_id,
-                &record.predecessor_pubkey_b64,
-                &record.successor_pubkey_b64,
-            )?
-        };
-        let successor_pubkey =
-            crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)?;
-        let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
-
-        // Append-only witness (C1/C3 anchor), in THIS transaction.
-        let witness = crate::signed_events::SignedEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            agent_id: agent_id.to_string(),
-            event_type: lineage_witness_event_type(record.reason).to_string(),
-            payload_hash: witness_hash,
-            signature: Some(signature.to_vec()),
-            attest_level: crate::models::AttestLevel::LineageSigned
-                .as_str()
-                .to_string(),
-            timestamp: now.clone(),
-            ..crate::signed_events::SignedEvent::default()
-        };
-        // #7241 - the anchor is emitted when `write_txn` commits.
-        let anchor = crate::signed_events::append_signed_event_no_tx(conn, &witness)
-            .context("append_lineage_record: witness append")?;
-        escalation_deferral::defer_audit_anchor(conn, anchor);
-        Ok(())
-    })();
-
-    match tx_result {
+    match append_lineage_record_in_tx(&write_txn, agent_id, record, signature) {
         Ok(()) => {
             write_txn
                 .commit()
@@ -16121,23 +16107,21 @@ pub fn enroll_lineage(
     if !keypair.can_sign() {
         anyhow::bail!("keypair for '{agent_id}' is public-only — cannot self-sign a genesis");
     }
-    if lineage_head(conn, agent_id)?.is_some() {
-        anyhow::bail!("lineage already enrolled for '{agent_id}'");
-    }
-    // v1.0.0 #1949 — recovery_pubkey is REQUIRED at genesis for NEW
-    // chains so the stolen-AND-lost-key case is coverable (the recovery
-    // signer lands in v1.0; the FORMAT ships now). Existing v76 chains
-    // are grandfathered: `verify_lineage` never requires it, so a legacy
-    // genesis with no recovery key keeps verifying — only fresh
-    // enrollment is gated.
     if recovery_pubkey_b64.is_none() {
         anyhow::bail!(
             "a recovery_pubkey is REQUIRED to enroll a new lineage for '{agent_id}' (#1949) — \
              pass --recovery-pubkey so a stolen-and-lost key is recoverable"
         );
     }
+    if let Some(rec) = recovery_pubkey_b64 {
+        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
+    }
+    let txn = connection::WriteTxn::begin(conn).context("enroll_lineage: begin tx")?;
+    if lineage_head(txn.conn(), agent_id)?.is_some() {
+        anyhow::bail!("lineage already enrolled for '{agent_id}'");
+    }
     let k0_b64 = keypair.public_base64();
-    if let Some(bound) = agent_pubkey(conn, agent_id)? {
+    if let Some(bound) = agent_pubkey(txn.conn(), agent_id)? {
         let bound_key = crate::identity::keypair::decode_public_base64(&bound)
             .context("decoding bound agent_pubkey")?;
         if bound_key.to_bytes() != keypair.public.to_bytes() {
@@ -16147,9 +16131,6 @@ pub fn enroll_lineage(
             );
         }
     }
-    if let Some(rec) = recovery_pubkey_b64 {
-        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
-    }
     let record = crate::identity::lineage::LineageRecord::genesis(
         agent_id,
         &k0_b64,
@@ -16157,14 +16138,16 @@ pub fn enroll_lineage(
         &Utc::now().to_rfc3339(),
     );
     let sig = crate::identity::sign::sign_succession(keypair, &record.to_signable())?;
-    append_lineage_record(conn, agent_id, &record, &sig)?;
+    append_lineage_record_in_tx(&txn, agent_id, &record, &sig)?;
+    txn.commit().context("enroll_lineage: commit")?;
     Ok(record)
 }
 
 mod succession_preconditions;
 pub use succession_preconditions::{
-    SuccessionChecked, append_revocation, append_revocation_checked, append_succession,
-    append_succession_checked, succession_preconditions,
+    SuccessionChecked, append_revocation, append_revocation_checked, append_revocation_in_tx,
+    append_succession, append_succession_checked, append_succession_in_tx,
+    succession_preconditions, succession_preconditions_in_tx,
 };
 
 /// v1.0.0 #1831 (G17) — deterministically mint the recovery record that

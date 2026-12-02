@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 732;
+const STATICS_TABLE_ROWS: usize = 736;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -6520,6 +6520,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/cli/boot.rs", "LOCK"),
     ("src/cli/governance_install_defaults.rs", "LOCK"),
     ("src/cli/helpers.rs", "LOCK"),
+    (
+        "src/cli/identity/succession_txn_10141_tests.rs",
+        "RACE_BARRIERS",
+    ),
     ("src/cli/install.rs", "LOCK"),
     ("src/cli/install.rs", "PATH_LOCK"),
     ("src/cli/shell.rs", "STDIN_LOCK"),
@@ -6855,6 +6859,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/http_capture_attestation_3406.rs", "TEST_LOCK"),
     ("tests/i4_memory_replay_authz.rs", "RULES_GUARD"),
     ("tests/identity_e2e.rs", "ENV_GUARD"),
+    (
+        "tests/identity_lineage_succession.rs",
+        "SQLITE_RACE_BARRIERS_10141",
+    ),
     ("tests/inference_egress_proxy_redirect_4193.rs", "ENV_LOCK"),
     ("tests/integration.rs", "MINT_LOCK"),
     ("tests/issue_1213_atttypmod_age_schema_scope.rs", "LOCK"),
@@ -6975,7 +6983,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 361, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 363, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

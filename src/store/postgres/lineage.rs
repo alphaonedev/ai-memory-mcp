@@ -423,3 +423,147 @@ fn lineage_relation_in_list() -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+impl PostgresStore {
+    /// #10112 (C-F2 / R-13) / #10141 — whether the Postgres store carries any
+    /// signed `row_attestations` cutover watermark on the supplied executor
+    /// (allows checking inside an active `FOR UPDATE` transaction).
+    pub(super) async fn pg_row_attestations_armed_on<'e, E>(&self, executor: E) -> StoreResult<bool>
+    where
+        E: sqlx::PgExecutor<'e>,
+    {
+        let _ = self;
+        // Single query via `to_regclass` so we only consume the executor once.
+        let armed: Option<(bool,)> = sqlx::query_as(
+            "SELECT CASE WHEN to_regclass(format('%I.row_attestations', current_schema())) IS NULL \
+             THEN FALSE \
+             ELSE EXISTS (SELECT 1 FROM row_attestations WHERE op = 'cutover' AND signature IS NOT NULL) \
+             END",
+        )
+        .fetch_optional(executor)
+        .await
+        .map_err(|e| super::to_store_err("pg_row_attestations_armed", e))?;
+        Ok(armed.is_some_and(|(b,)| b))
+    }
+
+    pub(super) async fn pg_row_attestations_armed(&self) -> StoreResult<bool> {
+        self.pg_row_attestations_armed_on(&self.pool).await
+    }
+
+    /// #10141 — Read `agent_lineage` rows on the supplied executor (allows
+    /// running the chain-consistency head check inside an active `FOR UPDATE`
+    /// transaction).
+    pub(super) async fn read_lineage_on<'e, E>(
+        executor: E,
+        agent_id: &str,
+    ) -> StoreResult<Vec<(crate::identity::lineage::LineageRecord, Vec<u8>)>>
+    where
+        E: sqlx::PgExecutor<'e>,
+    {
+        use crate::identity::lineage::{LineageReason, LineageRecord};
+        let rows: Vec<(
+            String,
+            i64,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            Vec<u8>,
+            Vec<u8>,
+            Option<String>,
+            Option<i64>,
+            Option<Vec<u8>>,
+            Option<i64>,
+        )> = sqlx::query_as(
+            "SELECT agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
+                    recovery_pubkey, not_before, prev_record_hash, signature, \
+                    custody_class, suspected_compromise_from_seq, \
+                    guardian_set_id, recovery_threshold \
+             FROM agent_lineage WHERE agent_id = $1 ORDER BY epoch ASC",
+        )
+        .bind(agent_id)
+        .fetch_all(executor)
+        .await
+        .map_err(|e| super::to_store_err("read_lineage", e))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (
+            aid,
+            epoch,
+            reason,
+            pred,
+            succ,
+            recovery,
+            not_before,
+            prev_hash,
+            sig,
+            custody,
+            from_seq,
+            guardian_set_id,
+            recovery_threshold,
+        ) in rows
+        {
+            let reason =
+                LineageReason::from_str(&reason).ok_or_else(|| StoreError::IntegrityFailed {
+                    detail: format!("unknown lineage reason '{reason}' for '{aid}'"),
+                })?;
+            let epoch = u64::try_from(epoch).map_err(|_| StoreError::IntegrityFailed {
+                detail: format!("negative lineage epoch for '{aid}'"),
+            })?;
+            let custody_class =
+                crate::identity::lineage::CustodyClass::from_stored(custody.as_deref())
+                    .ok_or_else(|| StoreError::IntegrityFailed {
+                        detail: format!(
+                            "unknown lineage custody_class '{}' for '{aid}'",
+                            custody.as_deref().unwrap_or("")
+                        ),
+                    })?;
+            out.push((
+                LineageRecord {
+                    agent_id: aid,
+                    epoch,
+                    reason,
+                    predecessor_pubkey_b64: pred,
+                    successor_pubkey_b64: succ,
+                    recovery_pubkey_b64: recovery,
+                    not_before,
+                    prev_record_hash: prev_hash,
+                    custody_class,
+                    suspected_compromise_from_seq: from_seq.map(|s| u64::try_from(s).unwrap_or(0)),
+                    guardian_set_id,
+                    recovery_threshold: recovery_threshold.map(|m| u64::try_from(m).unwrap_or(0)),
+                },
+                sig,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// #10141 — Read `signed_events` lineage witness payload hashes on the
+    /// supplied executor (allows running inside an active `FOR UPDATE` tx).
+    pub(super) async fn lineage_witness_hashes_on<'e, E>(
+        executor: E,
+        agent_id: &str,
+    ) -> StoreResult<Vec<Vec<u8>>>
+    where
+        E: sqlx::PgExecutor<'e>,
+    {
+        let [t_genesis, t_succession, t_recovery, t_revocation] =
+            crate::signed_events::IDENTITY_LINEAGE_EVENT_TYPES;
+        let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT payload_hash FROM signed_events \
+             WHERE agent_id = $1 AND event_type IN ($2, $3, $4, $5) \
+             ORDER BY COALESCE(sequence, 0) ASC",
+        )
+        .bind(agent_id)
+        .bind(t_genesis)
+        .bind(t_succession)
+        .bind(t_recovery)
+        .bind(t_revocation)
+        .fetch_all(executor)
+        .await
+        .map_err(|e| super::to_store_err("lineage_witness_hashes", e))?;
+        Ok(rows.into_iter().map(|(h,)| h).collect())
+    }
+}
