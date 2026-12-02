@@ -954,8 +954,10 @@ rather than parking a forever-un-approvable pending — then **20 → 21 when
 #3553 landed check #21**, the `PRAGMA synchronous` durability posture, and
 **21 → 22 when #3199 landed check #22 backup-manifest-signing**: the operator public key
 `restore` verifies backup manifests against resolves, and any local operator
-signing key matches it; `N/A` PASS on a postgres backend, where `ai-memory
-backup` is SQLite-only), then **22 → 23 when #9996 landed check #23
+signing key matches it; in a `sal-postgres` build a postgres backend is checked
+the same way, because its PostgreSQL-native backups are signed with the same
+keys (#10021); in any other build a postgres backend is `N/A` PASS, where
+`ai-memory backup` is SQLite-only), then **22 → 23 when #9996 landed check #23
 outbound-scope**: every configured peer has an explicit outbound namespace
 scope narrower than all namespaces: an unscoped peer or an explicit `**`
 scope fails the row). The four-leg capture

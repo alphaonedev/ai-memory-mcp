@@ -339,7 +339,7 @@ PYTHONPATH=sdk/python python -m swarm
 infra/do-hive/teardown.sh
 ```
 
-The substrate is PostgreSQL 18.6, AGE 1.8.0, and pgvector 0.8.6. The daemon
+The substrate is PostgreSQL 19.0, AGE 1.7.0, and pgvector 0.8.7. The daemon
 connects straight to PostgreSQL on port 5432 over TLS with `sslmode=verify-full`
 (#4654); there is no PgBouncer on the path. Earlier campaign rounds ran the
 daemon through a transaction-pooling PgBouncer (`127.0.0.1:6432`, 2000 client

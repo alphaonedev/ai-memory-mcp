@@ -375,7 +375,7 @@ SHAPE_STEPS: List[Spec] = [
      "with": {"toolchain": "1.99.1"}},
     {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
      "with": {"save-if": "${{ github.event_name == 'push' }}"}},
-    {"name": "Release feature declaration guard", "run": "python3 scripts/check_release_features.py"},
+    {"name": "Release feature declaration guard", "run": "python3 -I scripts/check_release_features.py"},
     Unit("build"),
     {"name": "No OpenSSL / libpq / native-tls in the shipped dependency graph", "shell": "bash",
      "run": Block((
@@ -408,9 +408,10 @@ SHAPE_STEPS: List[Spec] = [
          'echo "::add-mask::$pw"',
          'echo "PGTLS_DIR=$d" >> "$GITHUB_ENV"',
          'echo "PGTLS_PW=$pw" >> "$GITHUB_ENV"',
-         '# Image: pgvector/pgvector 0.8.7-pg18 (canonical PostgreSQL 18.6 + pgvector 0.8.7',
-         '# stack of the repo SSOT), pinned by digest; no Apache AGE in this image.',
-         'docker run -d --name release-shape-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=proof -v "$d:/certs:ro" pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c hba_file=/certs/pg_hba.conf',
+         '# Image: pgvector/pgvector 0.8.7-pg19-trixie (PostgreSQL 19.0 + pgvector 0.8.7, the',
+         '# certified major and pgvector of the repo SSOT), pinned by digest; no Apache AGE',
+         '# in this image.',
+         'docker run -d --name release-shape-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=proof -v "$d:/certs:ro" pgvector/pgvector@sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08 -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c hba_file=/certs/pg_hba.conf',
          'for _ in $(seq 1 60); do',
          '  if docker exec release-shape-pg pg_isready -U postgres -d proof >/dev/null 2>&1; then',
          '    ready=1; break',
@@ -1338,7 +1339,7 @@ ON_PINS: Dict[str, str] = {
     'c8-precheck.yml':
         '{"merge_group":{"types":"checks_requested"},"pull_request":{"branches":"main, develop, \\"release/**\\", \\"rehearsal/**\\", \\"chain/**\\""},"push":{"branches":"main, develop, \\"release/**\\""}}',
     'publish-ci-image.yml':
-        '{"push":{"branches":"\\"release/**\\"","paths":[".github/Dockerfile.ci",".github/workflows/publish-ci-image.yml","deploy/docker-1461/provision/lib.sh"]},"workflow_dispatch":null}',
+        '{"push":{"branches":"\\"release/**\\"","paths":[".github/Dockerfile.ci",".github/workflows/publish-ci-image.yml","deploy/docker-1461/provision/lib.sh","deploy/docker-1461/provision/apply_age_patch.py","deploy/docker-1461/provision/patches/**"]},"workflow_dispatch":null}',
 }
 
 
@@ -5155,13 +5156,13 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "4941 SR10 last path filter changed": ("fail", [_shape('      - "migrations/**"\n', '      - "other/**"\n')]),
     "4941 SR10 later pull_request branch changed": ("fail", [_shape('"chain/**", "main"]', '"chain/**", "mainx"]')]),
     "4943 SR10 BASH_ENV in the env of an unpinned shape step": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
-        "        run: python3 scripts/check_release_features.py\n        env:\n          BASH_ENV: x\n")]),
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: python3 -I scripts/check_release_features.py\n        env:\n          BASH_ENV: x\n")]),
     "4943 SR10 BASH_ENV written to GITHUB_ENV by an unpinned shape step": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
-        "        run: |\n          echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n          python3 scripts/check_release_features.py\n")]),
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: |\n          echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n          python3 -I scripts/check_release_features.py\n")]),
     "4944 SR10 run line ending in a backslash and a space": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
+        "        run: python3 -I scripts/check_release_features.py\n",
         "        run: |\n          echo a \\ \n          echo b\n")]),
     "4945 SR10 top-level keys reordered": ("fail", [
         _shape("\npermissions:\n  contents: read\n", ""),

@@ -29,6 +29,7 @@ from ai_memory._common import (
     prep_json,
     wrap_transport_error,
 )
+from ai_memory._tls import gate_transports
 from ai_memory.attestation import sign_bind_challenge
 from ai_memory.errors import AiMemoryError
 from ai_memory.models import (
@@ -67,17 +68,17 @@ class AsyncAiMemoryClient:
         cert: str | tuple[str, str] | None = None,
         headers: dict[str, str] | None = None,
     ) -> None:
-        self._client = httpx.AsyncClient(
-            **build_httpx_kwargs(
-                base_url=base_url,
-                api_key=api_key,
-                agent_id=agent_id,
-                timeout=timeout,
-                verify=verify,
-                cert=cert,
-                extra_headers=headers,
-            )
+        kwargs = build_httpx_kwargs(
+            base_url=base_url,
+            api_key=api_key,
+            agent_id=agent_id,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            extra_headers=headers,
         )
+        self._client = httpx.AsyncClient(**kwargs)
+        gate_transports(self._client, kwargs["verify"])
 
     # -- lifecycle ----------------------------------------------------------
     async def aclose(self) -> None:

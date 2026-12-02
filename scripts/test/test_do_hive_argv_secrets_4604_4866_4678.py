@@ -724,7 +724,7 @@ def hostile_replies():
     pool = [c for c in range(1, 256) if c != 10]
     return (("the node API key", SECRET.encode()),
             ("a postgres URL with a password", pad(b'{"e":"postgres://aimemory:x9zQ@10.20.0.5:5432/aimemory"}')),
-            ("ESC and control bytes that forge a PASS line", pad(b"\x1b[2K\r\x1b[32mPASS: node 1 PostgreSQL 18.6\x1b[0m\x07\x08\x7f\x01")),
+            ("ESC and control bytes that forge a PASS line", pad(b"\x1b[2K\r\x1b[32mPASS: node 1 PostgreSQL 19.0\x1b[0m\x07\x08\x7f\x01")),
             ("seeded random bytes", bytes(rnd.choice(pool) for _ in range(HOSTILE_LEN))),
             ("a 2xx-looking value that carries the key", pad(b"204 x-api-key: " + SECRET[:40].encode())))
 
@@ -754,10 +754,10 @@ def failure_lines_4999():
                         (b"\xef\xbc\x92\xef\xbc\x90\xef\xbc\x90", b"non-status"), (b" 200", b"non-status"),
                         (b"200\n500", b"non-status"), (b"2\xc3\xa90", b"non-status"), (b"2x0", b"non-status"))
         # reply_version: 1 to 3 dot-separated groups of 1 to 3 ASCII digits; anything else is a byte count.
-        ver_ok = (b"1", b"18", b"180", b"18.6", b"1.8.0", b"0.8.6", b"999.999.999")
-        ver_bad = (b"", b"1234", b"1.2.3.4", b"18.6.1.0", b"1..2", b".1", b"1.", b" 18.6", b"18.6 ", b"1e3",
-                   b"\xd9\xa1\xd9\xa8.6", b"\xef\xbc\x91\xef\xbc\x98", b"18.6x", b"-1", b"18,6", b"12345678901234567890",
-                   b"1.2345", b"18.6\x1b[0m", b"18.\xc3\xa96", b"1\n2", b"*", b"[0-9]", b"?")
+        ver_ok = (b"1", b"18", b"180", b"19.0", b"1.7.0", b"0.8.7", b"999.999.999")
+        ver_bad = (b"", b"1234", b"1.2.3.4", b"19.0.1.0", b"1..2", b".1", b"1.", b" 19.0", b"19.0 ", b"1e3",
+                   b"\xd9\xa1\xd9\xa8.6", b"\xef\xbc\x91\xef\xbc\x98", b"19.0x", b"-1", b"18,6", b"12345678901234567890",
+                   b"1.2345", b"19.0\x1b[0m", b"18.\xc3\xa96", b"1\n2", b"*", b"[0-9]", b"?")
         for lc in ("C.UTF-8", "C"):
             sc = "set -u\n" + defs + "\n"
             for raw, _ in status_cases:
@@ -836,38 +836,38 @@ def failure_lines_4999():
               and all(l.endswith(b"(got %d bytes)" % (3 * HOSTILE_LEN + 16)) for l in one), repr(one))
         probe("#5152 version failure lines never print the URL password or the key",
               all(clean_line(v.replace(b"\n", b" ").replace(b"|", b" ")) for v in outs.values()))
-        r = run_versions_bytes(fs, defs, b"17.2\nage=1.7.0\nvector=0.8.5", d, "C.UTF-8")
+        r = run_versions_bytes(fs, defs, b"17.2\nage=1.6.0\nvector=0.8.5", d, "C.UTF-8")
         probe("V1 a benign version mismatch names the version token", r.stdout.splitlines() == [
-            b"NO node 1 PostgreSQL is not 18.6 (got 17.2)", b"NO node 1 AGE is not 1.8.0 (got 1.7.0)",
-            b"NO node 1 pgvector is not 0.8.6 (got 0.8.5)"], repr(r.stdout[:160]))
-        r = run_versions_bytes(fs, defs, b"17.2.1.0\nage=1.8.0.1\nvector=12345", d, "C.UTF-8")
+            b"NO node 1 PostgreSQL is not 19.0 (got 17.2)", b"NO node 1 AGE is not 1.7.0 (got 1.6.0)",
+            b"NO node 1 pgvector is not 0.8.7 (got 0.8.5)"], repr(r.stdout[:160]))
+        r = run_versions_bytes(fs, defs, b"17.2.1.0\nage=1.7.0.1\nvector=12345", d, "C.UTF-8")
         probe("V1 an over-long version token prints the byte count, not the token", r.stdout.splitlines() == [
-            b"NO node 1 PostgreSQL is not 18.6 (got 33 bytes)", b"NO node 1 AGE is not 1.8.0 (got 33 bytes)",
-            b"NO node 1 pgvector is not 0.8.6 (got 33 bytes)"], repr(r.stdout[:160]))
+            b"NO node 1 PostgreSQL is not 19.0 (got 33 bytes)", b"NO node 1 AGE is not 1.7.0 (got 33 bytes)",
+            b"NO node 1 pgvector is not 0.8.7 (got 33 bytes)"], repr(r.stdout[:160]))
         # #5417: a label count other than 1 is one fixed line that prints no version token and no count.
-        cnt_age = b"NO node 1 AGE is not 1.8.0 (the labelled row count is not 1)"
-        cnt_vec = b"NO node 1 pgvector is not 0.8.6 (the labelled row count is not 1)"
-        ok_age, ok_vec = b"OK node 1 AGE 1.8.0", b"OK node 1 pgvector 0.8.6"
-        pg = b"NO node 1 PostgreSQL is not 18.6 (got 17.2)"
+        cnt_age = b"NO node 1 AGE is not 1.7.0 (the labelled row count is not 1)"
+        cnt_vec = b"NO node 1 pgvector is not 0.8.7 (the labelled row count is not 1)"
+        ok_age, ok_vec = b"OK node 1 AGE 1.7.0", b"OK node 1 pgvector 0.8.7"
+        pg = b"NO node 1 PostgreSQL is not 19.0 (got 17.2)"
         for label, reply, want in (
-                ("age twice", b"17.2\nage=1.8.0\nage=1.8.0\nvector=0.8.6", [pg, cnt_age, ok_vec]),
-                ("age twice, the second empty", b"17.2\nage=1.8.0\nage=\nvector=0.8.6", [pg, cnt_age, ok_vec]),
-                ("age twice, both empty", b"17.2\nage=\nage=\nvector=0.8.6", [pg, cnt_age, ok_vec]),
-                ("no age row", b"17.2\nvector=0.8.6", [pg, cnt_age, ok_vec]),
+                ("age twice", b"17.2\nage=1.7.0\nage=1.7.0\nvector=0.8.7", [pg, cnt_age, ok_vec]),
+                ("age twice, the second empty", b"17.2\nage=1.7.0\nage=\nvector=0.8.7", [pg, cnt_age, ok_vec]),
+                ("age twice, both empty", b"17.2\nage=\nage=\nvector=0.8.7", [pg, cnt_age, ok_vec]),
+                ("no age row", b"17.2\nvector=0.8.7", [pg, cnt_age, ok_vec]),
                 ("no rows at all", b"17.2", [pg, cnt_age, cnt_vec]),
-                ("vector twice", b"17.2\nage=1.8.0\nvector=0.8.6\nvector=0.8.6", [pg, ok_age, cnt_vec]),
-                ("one empty age label", b"17.2\nage=\nvector=0.8.6", [pg, b"NO node 1 AGE is not 1.8.0 (got 22 bytes)", ok_vec]),
-                ("one wrong age version", b"17.2\nage=1.7.0\nvector=0.8.6", [pg, b"NO node 1 AGE is not 1.8.0 (got 1.7.0)", ok_vec]),
-                ("one right row each", b"17.2\nage=1.8.0\nvector=0.8.6", [pg, ok_age, ok_vec])):
+                ("vector twice", b"17.2\nage=1.7.0\nvector=0.8.7\nvector=0.8.7", [pg, ok_age, cnt_vec]),
+                ("one empty age label", b"17.2\nage=\nvector=0.8.7", [pg, b"NO node 1 AGE is not 1.7.0 (got 22 bytes)", ok_vec]),
+                ("one wrong age version", b"17.2\nage=1.6.0\nvector=0.8.7", [pg, b"NO node 1 AGE is not 1.7.0 (got 1.6.0)", ok_vec]),
+                ("one right row each", b"17.2\nage=1.7.0\nvector=0.8.7", [pg, ok_age, ok_vec])):
             r = run_versions_bytes(fs, defs, reply, d, "C.UTF-8")
             probe("#5417 %s: exact lines" % label, bool(vb) and r.stdout.splitlines() == want, repr(r.stdout.splitlines()[:3]))
         # No output line may say a value is not X while showing X as what it got, for any row layout.
-        rows = (b"", b"age=1.8.0\n", b"age=1.8.0\nage=1.8.0\n", b"age=\nage=\n", b"age=1.7.0\nage=1.7.0\n", b"age=1.8.0\nage=\n")
-        vrows = (b"", b"vector=0.8.6\n", b"vector=0.8.6\nvector=0.8.6\n", b"vector=\nvector=\n", b"vector=0.8.6\nvector=\n")
+        rows = (b"", b"age=1.7.0\n", b"age=1.7.0\nage=1.7.0\n", b"age=\nage=\n", b"age=1.6.0\nage=1.6.0\n", b"age=1.7.0\nage=\n")
+        vrows = (b"", b"vector=0.8.7\n", b"vector=0.8.7\nvector=0.8.7\n", b"vector=\nvector=\n", b"vector=0.8.7\nvector=\n")
         bad_lines, seen = [], 0
         for a in rows:
             for v in vrows:
-                for first in (b"18.6", b"17.2"):
+                for first in (b"19.0", b"17.2"):
                     r = run_versions_bytes(fs, defs, first + b"\n" + a + v, d, "C.UTF-8")
                     for ln in r.stdout.splitlines():
                         seen += 1
@@ -958,7 +958,7 @@ def verify_cost_5247():
     fs = FED.read_text()
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
-        out, secs = verify_harness(fs, d, b"18.6 " + b"x" * (512 * 1024), False)
+        out, secs = verify_harness(fs, d, b"19.0 " + b"x" * (512 * 1024), False)
         probe("#5247 whole verify on a 512 KiB one-line reply finishes in under 20 s", b"rc=" in out and secs < 20,
               "%.1fs" % secs)
     body = "\n".join(l for l in section(fs, "verify() {", "\n}\n").splitlines() if not l.lstrip().startswith("#"))
@@ -973,7 +973,7 @@ def verify_trace_5237():
     mark = "7a11" + "fe" * 30  # synthetic 64-hex marker carried by every node reply
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
-        for label, h in (("a reply", mark), ("a version reply", "18.6 " + mark)):
+        for label, h in (("a reply", mark), ("a version reply", "19.0 " + mark)):
             out, _ = verify_harness(fs, d, h.encode(), True)
             why = "reply in trace" if mark.encode() in out else ("key in trace" if SECRET.encode() in out else "")
             probe("#5237 whole verify under bash -x traces no byte of %s and no key" % label,
@@ -3087,7 +3087,7 @@ def closed_world_taint(fs):
     # Accepted by design (#5236): reply_status prints only a 3-digit status or the word non-status, so a
     # reply body passed to it reaches the terminal as one of those 1001 closed values, never as its bytes.
     for label, body in (("helpers only", 'no "x $(reply_status "$qcode") ($(reply_len "$qjson"))"'),
-                        ("a reply piped to grep", "echo \"$versions\" | grep -qx 'age=1.8.0'"),
+                        ("a reply piped to grep", "echo \"$versions\" | grep -qx 'age=1.7.0'"),
                         ("a reply captured through sed", "age_ver=\"$(printf '%s\\n' \"$versions\" | sed -n 's/^age=//p')\""),
                         ("the status helper given a reply body", 'no "x $(reply_status "$qjson")"'),
                         ("a test after then", 'if true; then [ "$qjson" = x ] && :; fi'),
@@ -3986,21 +3986,21 @@ def run_versions(fs, defs, reply, d):
 
 
 def pg_version_5172():
-    """#5172: PostgreSQL passes only when the server_version token is exactly 18.6."""
+    """#5172: PostgreSQL passes only when the server_version token is exactly 19.0."""
     fs = FED.read_text()
     defs = reply_defs(fs)
-    tail = "\nage=1.8.0\nvector=0.8.6\n"
+    tail = "\nage=1.7.0\nvector=0.8.7\n"
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
-        for first, want in (("18.6", True), ("18.6 (Debian 18.6-1.pgdg)", True), ("18.60", False),
-                            ("18.61 (Debian)", False), ("18.6.1", False), ("18.6beta", False), ("17.2", False)):
+        for first, want in (("19.0", True), ("19.0 (Debian 19.0-1.pgdg)", True), ("19.00", False),
+                            ("19.01 (Debian)", False), ("19.0.1", False), ("19.0beta", False), ("17.2", False)):
             r = run_versions(fs, defs, first + tail, d)
             pg = [l for l in r.stdout.splitlines() if "PostgreSQL" in l]
             probe("#5172 server_version %r gives %s" % (first, "PASS" if want else "FAIL"), bool(version_block(fs)) and len(pg) == 1
                   and pg[0].startswith("OK" if want else "NO"), "%s" % pg)
-        r = run_versions(fs, defs, "17.2\n18.6\n" + tail, d)
+        r = run_versions(fs, defs, "17.2\n19.0\n" + tail, d)
         pg = [l for l in r.stdout.splitlines() if "PostgreSQL" in l]
-        probe("#5172 18.6 on a line after server_version does not pass", len(pg) == 1 and pg[0].startswith("NO"), "%s" % pg)
+        probe("#5172 19.0 on a line after server_version does not pass", len(pg) == 1 and pg[0].startswith("NO"), "%s" % pg)
 
 
 def reply_len_padded_wc():
@@ -4027,28 +4027,28 @@ def ext_pin_5275():
     """#5275: AGE and pgvector pass only on their own labelled line after server_version, exactly once."""
     fs = FED.read_text()
     defs = reply_defs(fs)
-    cases = (("the certified reply", "18.6\nage=1.8.0\nvector=0.8.6\n", True, True),
-             ("a non-certified age line before a certified one", "18.6\nage=1.7.0\nage=1.8.0\nvector=0.8.6\n", False, True),
-             ("age=1.8.0 on the server_version line", "age=1.8.0\nage=1.7.0\nvector=0.8.6\n", False, True),
-             ("age=1.8.0 on the server_version line and no age row", "age=1.8.0\nvector=0.8.6\n", False, True),
-             ("the age line twice", "18.6\nage=1.8.0\nage=1.8.0\nvector=0.8.6\n", False, True),
-             ("no age row", "18.6\nvector=0.8.6\n", False, True),
-             ("a non-certified vector line before a certified one", "18.6\nage=1.8.0\nvector=0.8.5\nvector=0.8.6\n", True, False),
-             ("vector=0.8.6 on the server_version line", "vector=0.8.6\nage=1.8.0\nvector=0.8.5\n", True, False),
-             ("vector=0.8.6 on the server_version line and no vector row", "vector=0.8.6\nage=1.8.0\n", True, False),
-             ("the vector line twice", "18.6\nage=1.8.0\nvector=0.8.6\nvector=0.8.6\n", True, False),
-             ("a trailing byte after the version", "18.6\nage=1.8.0 \nvector=0.8.6\r\n", False, False),
+    cases = (("the certified reply", "19.0\nage=1.7.0\nvector=0.8.7\n", True, True),
+             ("a non-certified age line before a certified one", "19.0\nage=1.6.0\nage=1.7.0\nvector=0.8.7\n", False, True),
+             ("age=1.7.0 on the server_version line", "age=1.7.0\nage=1.6.0\nvector=0.8.7\n", False, True),
+             ("age=1.7.0 on the server_version line and no age row", "age=1.7.0\nvector=0.8.7\n", False, True),
+             ("the age line twice", "19.0\nage=1.7.0\nage=1.7.0\nvector=0.8.7\n", False, True),
+             ("no age row", "19.0\nvector=0.8.7\n", False, True),
+             ("a non-certified vector line before a certified one", "19.0\nage=1.7.0\nvector=0.8.5\nvector=0.8.7\n", True, False),
+             ("vector=0.8.7 on the server_version line", "vector=0.8.7\nage=1.7.0\nvector=0.8.5\n", True, False),
+             ("vector=0.8.7 on the server_version line and no vector row", "vector=0.8.7\nage=1.7.0\n", True, False),
+             ("the vector line twice", "19.0\nage=1.7.0\nvector=0.8.7\nvector=0.8.7\n", True, False),
+             ("a trailing byte after the version", "19.0\nage=1.7.0 \nvector=0.8.7\r\n", False, False),
              # #5357: command substitution strips trailing newlines, so a repeated empty label must still count.
-             ("the age label repeated empty and last", "18.6\nage=1.8.0\nage=\nvector=0.8.6\n", False, True),
-             ("the vector label repeated empty and last", "18.6\nage=1.8.0\nvector=0.8.6\nvector=", True, False),
-             ("both labels repeated empty and last", "18.6\nage=1.8.0\nage=\nvector=0.8.6\nvector=\n\n", False, False),
+             ("the age label repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=0.8.7\n", False, True),
+             ("the vector label repeated empty and last", "19.0\nage=1.7.0\nvector=0.8.7\nvector=", True, False),
+             ("both labels repeated empty and last", "19.0\nage=1.7.0\nage=\nvector=0.8.7\nvector=\n\n", False, False),
              # #5358: a label in the middle of a line is not a labelled line.
-             ("a mid-line vector label", "18.6 (Ubuntu)\nage=1.8.0\n0.8.vector=6\n", True, False),
-             ("a mid-line age label", "18.6 (Ubuntu)\n1.8.age=0\nvector=0.8.6\n", False, True),
+             ("a mid-line vector label", "19.0 (Ubuntu)\nage=1.7.0\n0.8.vector=6\n", True, False),
+             ("a mid-line age label", "19.0 (Ubuntu)\n1.7.age=0\nvector=0.8.7\n", False, True),
              # #5415: label text in the middle of a line beside a valid labelled line must not fail a healthy node.
-             ("a mid-line age label beside a valid age line", "18.6\nage=1.8.0\nx age=1.8.0\nvector=0.8.6\n", True, True),
-             ("a mid-line vector label beside a valid vector line", "18.6\nage=1.8.0\nvector=0.8.6\nx vector=0.8.6\n", True, True),
-             ("a mid-line age label beside a valid age line, other order", "18.6\nx age=1.7.0\nage=1.8.0\nvector=0.8.6\n", True, True))
+             ("a mid-line age label beside a valid age line", "19.0\nage=1.7.0\nx age=1.7.0\nvector=0.8.7\n", True, True),
+             ("a mid-line vector label beside a valid vector line", "19.0\nage=1.7.0\nvector=0.8.7\nx vector=0.8.7\n", True, True),
+             ("a mid-line age label beside a valid age line, other order", "19.0\nx age=1.6.0\nage=1.7.0\nvector=0.8.7\n", True, True))
     with tempfile.TemporaryDirectory(dir=str(ROOT / ".local-runs")) as t:
         d = pathlib.Path(t)
         for label, reply, want_age, want_vec in cases:

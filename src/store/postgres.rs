@@ -81,6 +81,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
 // qual_10 budget reason as `parity_3064` above.
@@ -134,6 +135,8 @@ mod forensic_outage_4199;
 mod lock_order_4209;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
+// v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
+mod native_backup;
 
 use crate::models::field_names;
 use std::time::Duration;
@@ -8630,8 +8633,8 @@ impl PostgresStore {
                     let signatures: Vec<Option<Vec<u8>>> = deleted
                         .iter()
                         .map(|(id, ns, _)| {
-                            let signable = crate::storage::forget_tombstone_signable_bytes(id, ns, &now);
-                            crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s)
+                            let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now);
+                            crate::governance::daemon_signer::sign(crate::governance::daemon_signer::DaemonDomain::Tombstone, &signable).map(|(s, _)| s)
                         })
                         .collect();
                     sqlx::query(
@@ -13036,7 +13039,12 @@ impl PostgresStore {
         // That is the #2511 follow-up regression; NULL means "no previous
         // valid_until", which is exactly `None`.
         let prior_raw = age_cell_text_opt(&prior_rows[0], "prior", "read prior valid_until")?;
-        let previous_valid_until = prior_raw.as_deref().and_then(agtype_optional_string);
+        // #10049 — the graph stores the AGE stamp form (`+00:00`); the wire
+        // value is the canonical `Z` form, as for `valid_until` below.
+        let previous_valid_until = prior_raw
+            .as_deref()
+            .and_then(agtype_optional_string)
+            .map(|p| crate::storage::canonicalize_valid_until_stamp(Some(&p)));
 
         // Step 2: SET r.valid_until = $now and count the affected
         // edge. We rely on AGE's identity to atomically rewrite the
@@ -13059,11 +13067,18 @@ impl PostgresStore {
         // rejected the statement and the dispatcher re-ran the whole
         // invalidation through `kg_invalidate_cte`, leaving the AGE-side
         // edge property un-invalidated while the relational mirror moved.
+        // #10049 — the AGE edge stores the instant in the one AGE stamp form
+        // ([`age_stamp`], `+00:00`) that every other AGE writer and a native
+        // restore's re-projection use; the canonical `Z` form `stamp` stays the
+        // relational value and the returned wire value. A stamp that does not
+        // parse is bound unchanged (the relational write below refuses it).
+        let age_now = chrono::DateTime::parse_from_rfc3339(&stamp)
+            .map_or_else(|_| stamp.clone(), |dt| age_stamp(dt.with_timezone(&Utc)));
         let write_params = age_params_jsonb(&[
             ("src", source_id),
             ("dst", target_id),
             ("rel", relation),
-            ("now", &stamp),
+            ("now", &age_now),
         ]);
         let write_sql = format!(
             "SELECT affected FROM cypher('memory_graph', $$ {write_cypher} $$, $1) AS \
@@ -13212,14 +13227,16 @@ impl PostgresStore {
         // `build_find_paths_current_view_cypher` (DELETED, #2613) emitted
         // an `ALL(e IN relationships(p) WHERE …)` guard. On AGE **1.7.0**
         // that was a PARSE rejection (`syntax error at or near "("`).
-        // The certified pin is now AGE **1.8.0** (`EXPECTED_AGE_VERSION`;
-        // `deploy/docker-1461/provision/lib.sh`). Re-verified #3297 on a
+        // #3297 re-verified this on the pin of that time, a
         // live 1.8.0 extversion: `ALL(x IN [1,2,3] WHERE …)` and
         // `ANY(…)` now PARSE and return; `filter(…)` still parse-rejects;
         // the find_paths `ALL(e IN relationships(p) WHERE e.valid_until
         // IS NULL)` still does NOT succeed — it fails at RUNTIME
         // (`ERROR: no relation entry for relid 2`) on a seeded
         // two-vertex graph. Capture: `docs/kg-find-paths-engine.md`.
+        // The certified pin is `EXPECTED_AGE_VERSION`
+        // (`deploy/docker-1461/provision/lib.sh`, #9927); the traversal
+        // below never relies on either list predicate, on any version.
         // Restoring an AGE `find_paths` reader is follow-up #3609, not
         // this path: the dispatcher stays the relational CTE on BOTH
         // `KgBackend` values because even a PARSEABLE AGE walk is a
@@ -13945,8 +13962,8 @@ impl PostgresStore {
                     &link.target_id,
                     link.relation.as_str(),
                     // #2377 (FIX #9) — the just-bound relational validity.
-                    Some(valid_from_str.as_str()),
-                    valid_until_str.as_deref(),
+                    Some(valid_from_dt),
+                    valid_until_dt,
                 )
                 .await
                 {
@@ -14180,15 +14197,13 @@ impl PostgresStore {
                         .map_err(|e| to_store_err("commit drop deleted-link outbox row", e))?;
                     continue;
                 };
-                let valid_from_str = valid_from.map(|t| t.to_rfc3339());
-                let valid_until_str = valid_until.map(|t| t.to_rfc3339());
                 project_link_into_age(
                     &mut tx,
                     &source_id,
                     &target_id,
                     &relation,
-                    valid_from_str.as_deref(),
-                    valid_until_str.as_deref(),
+                    valid_from,
+                    valid_until,
                 )
                 .await
             };
@@ -16556,12 +16571,20 @@ impl PostgresStore {
         let in_process = crate::governance::audit::resolve_daemon_verifying_key();
         let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
             audit_pubkey.or(in_process.as_ref());
+        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
+            &self.pool,
+            daemon_verifier,
+            watermark_db_id.as_deref(),
+        )
+        .await?;
         let recorder_verifier = crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
+        let mut agent_signed_rows_not_verified: u64 = 0;
 
         let total_events = rows.len();
         let mut chain_intact = true;
@@ -16592,6 +16615,7 @@ impl PostgresStore {
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
+                &cutoff,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;
@@ -16601,6 +16625,10 @@ impl PostgresStore {
             }
             if rv.role_separation_failure() {
                 role_separation_failures.push(seq);
+            }
+            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+            if rv.is_agent_signed_skip() {
+                agent_signed_rows_not_verified += 1;
             }
             let mut h = Sha256::new();
             h.update(canonical_chain_bytes(&ev));
@@ -16844,6 +16872,7 @@ impl PostgresStore {
             head_hash,
             cause_binding,
             signature_failures,
+            agent_signed_rows_not_verified,
             role_separation,
             lineage,
             rollback,
@@ -17152,9 +17181,12 @@ async fn pg_tombstone_and_erase_in_tx(
     let purge_victim = [id.to_owned()];
     pg_purge_dlq_dedup_in_tx(tx, &purge_victim).await?;
 
-    let signable = crate::storage::forget_tombstone_signable_bytes(id, &ns, &now_str);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s);
+    let signable = crate::storage::forget_tombstone_signing_body(id, &ns, &now_str);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(s, _)| s);
     sqlx::query(SQL_INSERT_FORGET_TOMBSTONE)
         .bind(id)
         .bind(&ns)
@@ -17254,7 +17286,7 @@ async fn pg_emit_revision_leaf_if_enabled(
     if !crate::config::append_only_enabled() {
         return Ok(());
     }
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17262,7 +17294,11 @@ async fn pg_emit_revision_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17683,7 +17719,7 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         return Ok(());
     }
     let kind = crate::revisions::RecordKind::Consolidate;
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17691,7 +17727,11 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -19795,8 +19835,8 @@ fn age_vertex_ids(entities: &[serde_json::Value]) -> Vec<String> {
 /// The comparison is a lexicographic string compare against an RFC3339
 /// `+00:00` stamp, which orders chronologically because the invalidate
 /// write path (`kg_invalidate_cypher`) and the projection
-/// (`project_link_into_age`, #2377) both store `valid_until` in the same
-/// `to_rfc3339()` form byte-for-byte.
+/// (`project_link_into_age`, #2377) both store `valid_until` through the one
+/// stamp SSOT [`age_stamp`] (#10049), byte-for-byte.
 ///
 /// Fail-CLOSED on a malformed stamp: a `valid_until` that is present but
 /// not a string is treated as INVALIDATING the path. A derived-graph read
@@ -20294,15 +20334,21 @@ async fn project_link_into_age(
     source_id: &str,
     target_id: &str,
     relation: &str,
-    // #2377 (FIX #9) — the relational row's temporal-validity, already in
-    // `to_rfc3339()` form so the agtype STRING comparison in the current-view
-    // Cypher filter (`e.valid_until IS NULL OR e.valid_until > $now`,
-    // `build_kg_query_current_view_cypher`) matches the dual-written mirror
-    // BYTE-for-byte. `None` => the property is not set on the MERGEd edge (so
-    // `e.valid_until IS NULL` keeps a never-invalidated edge visible).
-    valid_from: Option<&str>,
-    valid_until: Option<&str>,
+    // #2377 (FIX #9) — the relational row's temporal-validity. #10049: the
+    // instants are typed and rendered HERE through the one stamp SSOT
+    // [`age_stamp`] (microsecond-truncated `to_rfc3339()`, `+00:00`), so every
+    // writer (link, outbox drainer, consolidate, federation, archive restore,
+    // native restore) stores the byte-identical text the current-view Cypher
+    // filter (`e.valid_until IS NULL OR e.valid_until > $now`,
+    // `build_kg_query_current_view_cypher`) compares, and a native restore
+    // re-projects exactly the text the live writer stored. `None` => the
+    // property is not set on the MERGEd edge (so `e.valid_until IS NULL` keeps
+    // a never-invalidated edge visible).
+    valid_from: Option<DateTime<Utc>>,
+    valid_until: Option<DateTime<Utc>>,
 ) -> StoreResult<()> {
+    let valid_from = valid_from.map(age_stamp);
+    let valid_until = valid_until.map(age_stamp);
     // Defence-in-depth: confirm the relation is in the
     // validator's accepted shape before interpolating it into the
     // Cypher body. Upstream validators already gate this, but the
@@ -20442,11 +20488,11 @@ async fn project_link_into_age(
     let mut set_clauses: Vec<&str> = Vec::new();
     let mut edge_pairs: Vec<(&str, &str)> =
         vec![("src", source_id), ("dst", target_id), ("rel", relation)];
-    if let Some(vf) = valid_from {
+    if let Some(vf) = valid_from.as_deref() {
         set_clauses.push("r.valid_from = $valid_from");
         edge_pairs.push(("valid_from", vf));
     }
-    if let Some(vu) = valid_until {
+    if let Some(vu) = valid_until.as_deref() {
         set_clauses.push("r.valid_until = $valid_until");
         edge_pairs.push(("valid_until", vu));
     }
@@ -20746,6 +20792,16 @@ fn parse_rfc3339_required(s: &str) -> StoreResult<DateTime<Utc>> {
         .map_err(|e| StoreError::IntegrityFailed {
             detail: format!("invalid rfc3339 timestamp {s}: {e}"),
         })
+}
+
+/// #10049 — the one AGE edge stamp SSOT: the microsecond-truncated
+/// `to_rfc3339()` text (`...+00:00`) every AGE writer stores in an edge's
+/// `valid_from` / `valid_until` property and binds as the current-view `$now`.
+/// PostgreSQL `timestamptz` keeps microseconds, so a stamp re-rendered from
+/// the relational row (outbox drain, native restore) is byte-identical to the
+/// one the live writer stored.
+pub(crate) fn age_stamp(t: DateTime<Utc>) -> String {
+    truncate_to_microseconds(t).to_rfc3339()
 }
 
 /// v0.7.0.1 G3 — clamp a `DateTime<Utc>` to microsecond precision.
@@ -21520,6 +21576,20 @@ impl PostgresStore {
 
 #[async_trait]
 impl MemoryStore for PostgresStore {
+    async fn native_backup(
+        &self,
+        data: std::fs::File,
+    ) -> StoreResult<crate::store::native_backup::NativeDumpBody> {
+        native_backup::native_backup_pg(&self.pool, data).await
+    }
+
+    async fn native_restore(
+        &self,
+        backup: crate::store::native_backup::VerifiedPgBackup,
+    ) -> StoreResult<crate::store::native_backup::NativeRestoreReport> {
+        native_backup::native_restore_pg(&self.pool, backup).await
+    }
+
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
         let (fsync, synchronous_commit): (String, String) = sqlx::query_as(
             "SELECT current_setting('fsync'), current_setting('synchronous_commit')",
@@ -28835,13 +28905,12 @@ impl MemoryStore for PostgresStore {
                         // #2377 (FIX #9) — the consolidate lineage edge is
                         // born at `now` with no `valid_until` (unbounded); pass
                         // the same validity the relational INSERT bound above.
-                        let consolidate_vf = now.to_rfc3339();
                         match project_link_into_age(
                             &mut tx,
                             &new_id,
                             id,
                             crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
-                            Some(consolidate_vf.as_str()),
+                            Some(now),
                             None,
                         )
                         .await

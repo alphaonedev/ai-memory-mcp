@@ -68,14 +68,21 @@ How it holds:
 from __future__ import annotations
 
 import inspect
+import ipaddress
 import os
 import ssl
 import stat
 import sys
 import threading
+import time
 import types
 from collections.abc import Mapping
+from types import TracebackType
 from typing import Any, Final, NamedTuple
+
+import httpx
+
+from ai_memory import _acl
 
 #: The C base of ``ssl.SSLContext``. Its descriptors read and write the real
 #: OpenSSL state, whatever a subclass's Python properties claim.
@@ -620,14 +627,30 @@ def _kind(value: object) -> str:
 
 
 def _read_bundle(label: str, path: str) -> str:
-    """Read a regular file as PEM text, without blocking on a FIFO."""
+    """Read a regular file as PEM text via ``O_NOFOLLOW`` without blocking on a FIFO."""
+    resolved = os.path.realpath(path)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(resolved, flags)
     except OSError as exc:
         raise ValueError(MSG_UNREADABLE.format(label=label, reason=exc.strerror)) from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(MSG_NOT_FILE.format(label=label))
+        if _acl.reads_acls():
+            try:
+                granted = _acl.foreign_acl_rights(fd, _acl.CHANGE_RIGHTS)
+            except _acl.AclUnreadable as exc:
+                raise ValueError(
+                    MSG_UNREADABLE.format(label=label, reason=f"unreadable extended ACL: {exc}")
+                ) from None
+            if granted:
+                raise ValueError(
+                    MSG_UNREADABLE.format(
+                        label=label,
+                        reason=f"extended ACL grants {_acl.describe(granted)} to another principal (#6934)",
+                    )
+                )
         chunks: list[bytes] = []
         total = 0
         while total <= MAX_CA_BUNDLE_BYTES:
@@ -990,5 +1013,471 @@ def build_owned_context(verify: object, cert: object = None) -> OwnedTLSContext:
     if not _verifying(owned._sdk_handshake_ctx()):
         # Unreachable by construction; fail closed if a future edit breaks it.
         raise ValueError(MSG_USE_TIME)
+    if not _suites_authenticate_server(owned._sdk_handshake_ctx()):
+        raise ValueError(MSG_WEAK_CIPHERS)
     owned._sdk_freeze()
     return owned  # type: ignore[no-any-return]
+
+
+# ---------------------------------------------------------------------------
+# #8195 additive hardening: 112-bit cipher floor, C _ssl._SSLSocket identity,
+# _SessionFacts C-descriptor reading, and post-handshake transport session gate.
+# ---------------------------------------------------------------------------
+
+_MINIMUM_SUITE_STRENGTH_BITS: Final = 112
+_UNAUTHENTICATED_SUITE_AUTH: Final = frozenset({"None", "aNULL", "NULL"})
+_MODERN_TLS_NAMES: Final = frozenset({"TLSv1.2", "TLSv1.3"})
+
+MSG_WEAK_CIPHERS: Final = (
+    "verify=<ssl.SSLContext> is refused: its cipher list offers an anonymous, "
+    "NULL-encryption, or below-112-bit cipher suite (#6305, #8195)"
+)
+_SESSION_MESSAGE: Final = (
+    "TLS handshake session check refused the connection: expected a verified "
+    "TLS 1.2+ session with a >=112-bit cipher suite on the SDK-owned context "
+    "naming the request host within its validity period (#6349, #6350, #8195)"
+)
+_GATE_UNSUPPORTED: Final = (
+    "the SDK TLS session gate requires httpx transports to be exposed on the "
+    "client (#6537, #8195)"
+)
+
+
+def _suites_authenticate_server(context: ssl.SSLContext) -> bool:
+    """Whether ``context`` offers no anonymous, NULL-encryption or <112-bit suite (#6305, #8195)."""
+    suites = ssl.SSLContext.get_ciphers(context)
+    if not suites:
+        return False
+    for suite in suites:
+        if not isinstance(suite, dict):
+            return False
+        auth = suite.get("auth")
+        if not isinstance(auth, str) or auth in _UNAUTHENTICATED_SUITE_AUTH:
+            return False
+        if not isinstance(suite.get("symmetric"), str):
+            return False
+        strength = suite.get("strength_bits")
+        if (
+            not isinstance(strength, int)
+            or isinstance(strength, bool)
+            or strength < _MINIMUM_SUITE_STRENGTH_BITS
+        ):
+            return False
+    return True
+
+
+def _capture_sslobj_type() -> Any | None:
+    """The non-subclassable C ``_ssl._SSLSocket`` type behind every SSLSocket/SSLObject (#8195)."""
+    wrap = None if _C_BASE is None else _C_BASE.__dict__.get("_wrap_bio")
+    if wrap is None:
+        return None
+    try:
+        probe = wrap(
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+            ssl.MemoryBIO(),
+            ssl.MemoryBIO(),
+            False,
+            None,
+        )
+    except (TypeError, ValueError, ssl.SSLError):
+        return None
+    return type(probe)
+
+
+_C_SSLOBJ: Final[Any | None] = _capture_sslobj_type()
+
+
+def _c_sslobj(session: object) -> Any | None:
+    """The C ``_SSLSocket`` object of ``session``, or ``None`` when it is not one (#8195 r8)."""
+    if _C_SSLOBJ is None:
+        return None
+    if type(session) is _C_SSLOBJ:
+        return session  # httpcore's sync stream hands over the C object itself
+    try:
+        raw = object.__getattribute__(session, "_sslobj")
+    except AttributeError:
+        return None
+    return raw if type(raw) is _C_SSLOBJ else None
+
+
+class _SessionFacts:
+    """Handshake facts read directly through C ``_ssl._SSLSocket`` method descriptors (#8195)."""
+
+    __slots__ = ("context", "negotiated", "peer", "version")
+
+    def __init__(self, raw: Any) -> None:
+        kind: Any = _C_SSLOBJ
+        self.context = kind.context.__get__(raw)
+        self.peer = kind.getpeercert(raw, False)
+        self.negotiated = kind.cipher(raw)
+        self.version = kind.version(raw)
+
+
+def _session_facts(session: object) -> _SessionFacts | None:
+    """The C-level facts of ``session``, or ``None`` when it has no readable C session."""
+    raw = _c_sslobj(session)
+    if raw is None:
+        return None
+    try:
+        return _SessionFacts(raw)
+    except (TypeError, ValueError, ssl.SSLError):
+        return None
+
+
+def _ip_or_none(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+
+
+def _dns_name_matches(pattern: object, host: str) -> bool:
+    """RFC 6125 name match: a wildcard only as the whole left-most label."""
+    if not isinstance(pattern, str):
+        return False
+    labels = pattern.rstrip(".").lower().split(".")
+    if "*" not in pattern:
+        return labels == host.split(".")
+    if labels[0] != "*" or len(labels) < 3 or any("*" in label for label in labels[1:]):
+        return False
+    host_labels = host.split(".")
+    return (
+        len(host_labels) == len(labels)
+        and bool(host_labels[0])
+        and host_labels[1:] == labels[1:]
+    )
+
+
+def _peer_matches_host(peer: dict[str, Any], host: str, context: ssl.SSLContext) -> bool:
+    """Whether the validated peer certificate ``peer`` names ``host`` (#6350)."""
+    host = host.rstrip(".").lower()
+    if not host:
+        return False
+    sans = peer.get("subjectAltName", ())
+    if not isinstance(sans, tuple):
+        return False
+    entries = [entry for entry in sans if isinstance(entry, tuple) and len(entry) == 2]
+    address = _ip_or_none(host)
+    if address is not None:
+        return any(
+            kind == "IP Address" and _ip_or_none(value) == address for kind, value in entries
+        )
+    dns = [value for kind, value in entries if kind == "DNS"]
+    if dns:
+        return any(_dns_name_matches(value, host) for value in dns)
+    common_name = ssl.SSLContext.__dict__.get("hostname_checks_common_name")
+    if not isinstance(common_name, property) or common_name.fget is None:
+        return False
+    if common_name.fget(context) is not True:
+        return False
+    subject = peer.get("subject", ())
+    if not isinstance(subject, tuple):
+        return False
+    return any(
+        isinstance(attribute, tuple)
+        and len(attribute) == 2
+        and attribute[0] == "commonName"
+        and _ip_or_none(attribute[1]) is None
+        and _dns_name_matches(attribute[1], host)
+        for rdn in subject
+        if isinstance(rdn, tuple)
+        for attribute in rdn
+    )
+
+
+def _assert_negotiated_session(session: object, context: ssl.SSLContext, host: str) -> None:
+    """Raise ``ValueError`` unless ``session`` is a verified TLS 1.2+ >=112-bit session of ``context``."""
+    facts = _session_facts(session)
+    if facts is None or facts.context is not context:
+        raise ValueError(_SESSION_MESSAGE)
+    peer = facts.peer
+    if not isinstance(peer, dict) or not peer:
+        raise ValueError(_SESSION_MESSAGE)
+    if not _peer_matches_host(peer, host, context):
+        raise ValueError(_SESSION_MESSAGE)
+    if facts.version not in _MODERN_TLS_NAMES:
+        raise ValueError(_SESSION_MESSAGE)
+    negotiated = facts.negotiated
+    if (
+        not isinstance(negotiated, tuple)
+        or len(negotiated) != 3
+        or not isinstance(negotiated[2], int)
+        or isinstance(negotiated[2], bool)
+        or negotiated[2] < _MINIMUM_SUITE_STRENGTH_BITS
+    ):
+        raise ValueError(_SESSION_MESSAGE)
+
+
+def _assert_leaf_current(session: object) -> None:
+    """Raise ``ValueError`` unless the peer leaf certificate is inside its validity period (#6375)."""
+    facts = _session_facts(session)
+    peer = None if facts is None else facts.peer
+    if not isinstance(peer, dict):
+        raise ValueError(_SESSION_MESSAGE)
+    not_before, not_after = peer.get("notBefore"), peer.get("notAfter")
+    if not isinstance(not_before, str) or not isinstance(not_after, str):
+        raise ValueError(_SESSION_MESSAGE)
+    try:
+        start, end = ssl.cert_time_to_seconds(not_before), ssl.cert_time_to_seconds(not_after)
+    except ValueError:
+        raise ValueError(_SESSION_MESSAGE) from None
+    if not start <= time.time() <= end:
+        raise ValueError(_SESSION_MESSAGE)
+
+
+def _request_host(url: httpx.URL) -> str:
+    return url.raw_host.decode("ascii", "replace")
+
+
+def _with_trace(request: httpx.Request, trace: Any) -> None:
+    """Install ``trace`` on ``request``, chaining any trace the caller set."""
+    inherited = request.extensions.get("trace")
+    if inherited is None:
+        request.extensions["trace"] = trace
+        return
+    if inspect.iscoroutinefunction(trace):
+
+        async def chained_async(event: str, info: dict[str, Any]) -> None:
+            await trace(event, info)
+            result = inherited(event, info)
+            if inspect.isawaitable(result):
+                await result
+
+        request.extensions["trace"] = chained_async
+        return
+
+    def chained(event: str, info: dict[str, Any]) -> None:
+        trace(event, info)
+        inherited(event, info)
+
+    request.extensions["trace"] = chained
+
+
+_TLS_DONE: Final = "start_tls.complete"
+_DIRECT_TLS: Final = "connection"
+_FIRST_WRITE_EVENTS: Final = frozenset(
+    {
+        "http11.send_request_headers.started",
+        "http2.send_connection_init.started",
+        "http2.send_request_headers.started",
+    }
+)
+_TUNNEL_CONNECT_EVENT: Final = "http11.send_request_headers.started"
+_TUNNEL_CONNECT_HEADERS: Final = frozenset({b"host", b"accept", b"proxy-authorization"})
+
+
+def _session_of(stream: object) -> object:
+    extra = getattr(stream, "get_extra_info", None)
+    return None if extra is None else extra("ssl_object")
+
+
+class _SessionGate:
+    """Post-handshake session check for ONE request (#6349, #6350, #8195)."""
+
+    def __init__(self, context: ssl.SSLContext, request: httpx.Request) -> None:
+        self._context = context
+        url = request.url
+        self._host = _request_host(url)
+        self._tunnel_target = b"%b:%d" % (url.raw_host, url.port or 443)
+        self._pending: list[object] = []
+
+    def refused(self, event: str, info: dict[str, Any]) -> list[object] | None:
+        leg, _, name = event.partition(".")
+        if name == _TLS_DONE:
+            stream = info.get("return_value")
+            session = _session_of(stream)
+            facts = None if session is None else _session_facts(session)
+            if (
+                leg == _DIRECT_TLS
+                and session is not None
+                and (facts is None or facts.context is not self._context)
+            ):
+                self._pending.append(stream)
+                return None
+            try:
+                _assert_negotiated_session(session, self._context, self._host)
+                _assert_leaf_current(session)
+            except ValueError:
+                return [*self._pending, stream]
+            if leg != _DIRECT_TLS:
+                self._pending.clear()
+            return None
+        if event in _FIRST_WRITE_EVENTS and self._pending:
+            if event == _TUNNEL_CONNECT_EVENT and self._is_tunnel_connect(info.get("request")):
+                return None
+            return list(self._pending)
+        return None
+
+    def _is_tunnel_connect(self, request: object) -> bool:
+        if getattr(request, "method", None) != b"CONNECT":
+            return False
+        if getattr(getattr(request, "url", None), "target", None) != self._tunnel_target:
+            return False
+        headers = getattr(request, "headers", None)
+        if not isinstance(headers, list):
+            return False
+        return all(
+            isinstance(name, bytes) and name.lower() in _TUNNEL_CONNECT_HEADERS
+            for name, _value in headers
+        )
+
+
+def _close_quietly(stream: object) -> None:
+    close = getattr(stream, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except OSError:
+        pass
+
+
+async def _aclose_quietly(stream: object) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except OSError:
+        pass
+
+
+def _session_trace(context: ssl.SSLContext, request: httpx.Request) -> Any:
+    gate = _SessionGate(context, request)
+
+    def _trace(event: str, info: dict[str, Any]) -> None:
+        streams = gate.refused(event, info)
+        if streams is None:
+            return
+        for stream in streams:
+            _close_quietly(stream)
+        raise ValueError(_SESSION_MESSAGE)
+
+    return _trace
+
+
+def _async_session_trace(context: ssl.SSLContext, request: httpx.Request) -> Any:
+    gate = _SessionGate(context, request)
+
+    async def _atrace(event: str, info: dict[str, Any]) -> None:
+        streams = gate.refused(event, info)
+        if streams is None:
+            return
+        for stream in streams:
+            await _aclose_quietly(stream)
+        raise ValueError(_SESSION_MESSAGE)
+
+    return _atrace
+
+
+_HTTPX_CLIENT: type = httpx.Client
+_HTTPX_ASYNC_CLIENT: type = httpx.AsyncClient
+
+
+class _GatedTransport(httpx.BaseTransport):
+    """Installs the post-handshake session trace after request hooks run (#6537, #8195)."""
+
+    def __init__(self, inner: httpx.BaseTransport, context: ssl.SSLContext) -> None:
+        self._inner = inner
+        self._context = context
+
+    @property
+    def _pool(self) -> Any:
+        return getattr(self._inner, "_pool", None)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        original = request.extensions
+        request.extensions = dict(original)
+        _with_trace(request, _session_trace(self._context, request))
+        try:
+            return self._inner.handle_request(request)
+        finally:
+            request.extensions = original
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def __enter__(self) -> _GatedTransport:
+        self._inner.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        self._inner.__exit__(exc_type, exc_value, traceback)
+
+
+class _AsyncGatedTransport(httpx.AsyncBaseTransport):
+    """Async counterpart of :class:`_GatedTransport` (#6537, #8195)."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, context: ssl.SSLContext) -> None:
+        self._inner = inner
+        self._context = context
+
+    @property
+    def _pool(self) -> Any:
+        return getattr(self._inner, "_pool", None)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        original = request.extensions
+        request.extensions = dict(original)
+        _with_trace(request, _async_session_trace(self._context, request))
+        try:
+            return await self._inner.handle_async_request(request)
+        finally:
+            request.extensions = original
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def __aenter__(self) -> _AsyncGatedTransport:
+        await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_value: BaseException | None = None,
+        traceback: TracebackType | None = None,
+    ) -> None:
+        await self._inner.__aexit__(exc_type, exc_value, traceback)
+
+
+def gate_transports(
+    client: httpx.Client | httpx.AsyncClient,
+    owned_context: OwnedTLSContext,
+) -> None:
+    """Wrap every transport of ``client`` with the post-handshake C-session gate (#6537, #8195)."""
+    context = owned_context._sdk_handshake_ctx()
+    if not isinstance(context, ssl.SSLContext):
+        raise ValueError(_GATE_UNSUPPORTED)
+    if not isinstance(client, (_HTTPX_CLIENT, _HTTPX_ASYNC_CLIENT)):
+        return
+    is_async = isinstance(client, _HTTPX_ASYNC_CLIENT)
+    base: type = httpx.AsyncBaseTransport if is_async else httpx.BaseTransport
+    gated: Any = _AsyncGatedTransport if is_async else _GatedTransport
+    transport = getattr(client, "_transport", None)
+    mounts = getattr(client, "_mounts", None)
+    wrapped: dict[Any, Any] = {}
+    supported = isinstance(transport, base) and isinstance(mounts, dict)
+    if supported and isinstance(mounts, dict):
+        for pattern, mounted in mounts.items():
+            if isinstance(mounted, base):
+                wrapped[pattern] = gated(mounted, context)
+            elif mounted is not None:
+                supported = False
+                break
+    if not supported or not isinstance(mounts, dict):
+        if not is_async:
+            owned = [transport, *(mounts.values() if isinstance(mounts, dict) else ())]
+            for candidate in owned:
+                if isinstance(candidate, httpx.BaseTransport):
+                    candidate.close()
+        raise ValueError(_GATE_UNSUPPORTED)
+    client._transport = gated(transport, context)  # noqa: SLF001
+    mounts.update(wrapped)
