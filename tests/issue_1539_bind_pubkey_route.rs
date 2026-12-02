@@ -1565,12 +1565,19 @@ async fn sqlite_armed_bind_matrix_admin_and_non_admin_10109() {
     // attestation, and the trust anchor seals this DB file.
     let db_path = file.path().to_path_buf();
     let arm_conn = ai_memory::db::open(&db_path).expect("open db to arm");
-    ai_memory::storage::row_attest::sqlite::arm_with_key(
-        &arm_conn,
+    let arm_txn = ai_memory::storage::WriteTxn::begin(&arm_conn).expect("begin arm txn");
+    let arm_proof = ai_memory::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+        &arm_txn,
         TARGET_AGENT,
         kp.private.as_ref().expect("agent signing key"),
     )
-    .expect("#10228: arm SQLite store with bound key");
+    .expect("#10228: verify bound arm proof");
+    ai_memory::storage::row_attest::sqlite::TxnArmed::arm_with_bound_proof(arm_txn, arm_proof)
+        .expect("#10228: arm SQLite store with bound key")
+        .commit()
+        .expect("#10228: commit armed txn")
+        .into_result()
+        .expect("#10228: seal advance after commit");
     drop(arm_conn);
 
     // Prove the store is genuinely armed: a fresh connection without a session

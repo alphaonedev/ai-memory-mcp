@@ -38,6 +38,7 @@ src/cli/commands/export_reflections/private_file.rs	STALE_REMOVAL_ATTEMPTED	thre
 src/cli/curator.rs	READY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/cli/governance_install_defaults.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v0.7.0 #1042 lock — env-var manipulation in these tests races when run in parallel.)
 src/cli/helpers.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide cwd guard.)
+src/cli/identity/succession_txn_10141_tests.rs	RACE_BARRIERS	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
 src/cli/install.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
 src/cli/install.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Serialise env-var mutation across snippet tests.)
 src/cli/install.rs	PATH_LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock
@@ -289,6 +290,8 @@ src/storage/mod.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held 
 src/storage/record_stop.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
 src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
+src/storage/row_attest/sqlite.rs	TEST_INJECT_DISARM_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated disarm failure for #10375 poison path)
+src/storage/row_attest/sqlite.rs	TEST_INJECT_RECONCILE_FAILURE	thread-local: thread-local state; orders nothing across threads (Test hook: simulated reconcile failure for #10375 poison path)
 src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -581,6 +584,7 @@ tests/http_pre_event_gate_1924.rs	ONCE	once: value computed once; no lock is hel
 tests/http_routing_shim_coverage.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/i4_memory_replay_authz.rs	RULES_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-wide gate so the rules registry mutations don't race against other integration tests that also seed ...)
 tests/identity_e2e.rs	ENV_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Single-process gate against parallel `env::set_var` racing.)
+tests/identity_lineage_succession.rs	SQLITE_RACE_BARRIERS_10141	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
 tests/import_attestation_3421.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this binary to the permissive store-path attestation posture;)
 tests/inference_egress_proxy_redirect_4193.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialises every env-mutating cell in this binary.)
 tests/integration.rs	FED_LEGACY_BYPASS_INIT	once: value computed once; no lock is held after init (v0.7.0 #238/#239 — set the federation legacy-bypass env vars once per test process so the integration suite's ...)

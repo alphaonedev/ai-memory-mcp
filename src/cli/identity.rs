@@ -793,36 +793,7 @@ fn succeed(
 ) -> Result<()> {
     let id = resolve_lineage_id(explicit_agent_id)?;
     let conn = crate::db::open(db_path)?;
-    // #10118: check the three lineage preconditions via the one shared
-    // function BEFORE rotate_with_succession or arm_with_key so every refusal
-    // preserves the exact canonical order and message without arming or
-    // touching disk.
-    let preloaded = keypair::load(&id, dir)?;
-    let _prechecked = crate::db::succession_preconditions(&conn, &id, &preloaded)?;
-    let recorded: std::cell::RefCell<Option<crate::identity::lineage::LineageRecord>> =
-        std::cell::RefCell::new(None);
-    // Sign-then-rotate seam: the succession is signed by K_old and
-    // durably persisted (body + pubkey sync + witness, one tx) BEFORE
-    // `save` destroys K_old on disk.
-    let outcome = keypair::rotate_with_succession(&id, dir, |k_old, k_new| {
-        // #10118 / #10089: re-verify on the exact `k_old` loaded for rotation
-        // (eliminating TOCTOU) and require the `SuccessionChecked` proof to
-        // supply the signing key to `arm_with_key` and `append_succession_checked`.
-        let checked = crate::db::succession_preconditions(&conn, &id, k_old)?;
-        crate::storage::row_attest::sqlite::arm_with_key(
-            &conn,
-            checked.agent_id(),
-            checked.signing_key(),
-        )
-        .context("succession: row attestation could not be armed with K_old (#10089)")?;
-        let record =
-            crate::db::append_succession_checked(&conn, checked, &k_new.public_base64(), None)?;
-        recorded.replace(Some(record));
-        Ok(())
-    })?;
-    let record = recorded
-        .into_inner()
-        .context("succession closure did not run")?;
+    let (outcome, record) = succeed_on_conn(&conn, dir, &id)?;
     if json_out {
         writeln!(
             out.stdout,
@@ -847,6 +818,85 @@ fn succeed(
     Ok(())
 }
 
+fn succeed_on_conn(
+    conn: &rusqlite::Connection,
+    dir: &Path,
+    id: &str,
+) -> Result<(
+    keypair::RotateOutcome,
+    crate::identity::lineage::LineageRecord,
+)> {
+    succeed_on_conn_with_hook(conn, dir, id, |_| Ok(()))
+}
+
+fn succeed_on_conn_with_hook(
+    conn: &rusqlite::Connection,
+    dir: &Path,
+    id: &str,
+    after_arm_hook: impl FnOnce(&rusqlite::Connection) -> Result<()>,
+) -> Result<(
+    keypair::RotateOutcome,
+    crate::identity::lineage::LineageRecord,
+)> {
+    // #10118: fast-fail check BEFORE rotating on disk so a non-racing refusal
+    // preserves the exact canonical order and message without touching disk.
+    let preloaded = keypair::load(id, dir)?;
+    let _prechecked = crate::db::succession_preconditions(conn, id, &preloaded)?;
+    let recorded: std::cell::RefCell<Option<crate::identity::lineage::LineageRecord>> =
+        std::cell::RefCell::new(None);
+    let post_commit_err: std::cell::RefCell<Option<anyhow::Error>> = std::cell::RefCell::new(None);
+    let mut hook_slot = Some(after_arm_hook);
+    // Sign-then-rotate seam: the succession is checked, armed, signed by K_old,
+    // and durably persisted in ONE IMMEDIATE transaction BEFORE `save`
+    // replaces K_old on disk (#10141).
+    let outcome = keypair::rotate_with_succession(id, dir, |k_old, k_new| {
+        // #10141: open the IMMEDIATE WriteTxn FIRST, then validate
+        // preconditions, arm via `TxnArmed`, and append — ALL inside one
+        // atomic unit. Any refusal, error, or panic drops `TxnArmed`, rolling
+        // back cutovers + writes and disarming/poisoning `conn`.
+        let txn = crate::storage::connection::WriteTxn::begin(conn).map_err(|err| {
+            if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+                anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+            } else {
+                anyhow::Error::new(err).context("succession: begin write transaction (#10141)")
+            }
+        })?;
+        let checked = crate::db::succession_preconditions_in_tx(&txn, id, k_old)?;
+        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession(txn, &checked)
+            .context("succession: row attestation could not be armed with K_old (#10089)")?;
+        if let Some(hook) = hook_slot.take() {
+            hook(armed.conn())?;
+        }
+        let record =
+            crate::db::append_succession_in_tx(armed.txn(), checked, &k_new.public_base64(), None)?;
+        match armed
+            .commit()
+            .context("succession: commit transaction (#10141)")?
+        {
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::Clean => {}
+            crate::storage::row_attest::sqlite::TxnCommitOutcome::CommittedPostCommitFailed {
+                error,
+            } => {
+                // #10141 / PR #10207 F2: DB commit is ALREADY DURABLE; let
+                // `rotate_with_succession` finish rotating on-disk keys to
+                // K_new (preventing DB/disk divergence), then surface `error`.
+                post_commit_err.replace(Some(error));
+            }
+        }
+        recorded.replace(Some(record));
+        Ok(())
+    })?;
+    if let Some(err) = post_commit_err.into_inner() {
+        return Err(err.context(
+            "succession committed and on-disk key rotated, but post-commit seal/funnel reconcile failed (#10141)",
+        ));
+    }
+    let record = recorded
+        .into_inner()
+        .context("succession closure did not run")?;
+    Ok((outcome, record))
+}
+
 fn register_recovery_key(
     db_path: &Path,
     dir: &Path,
@@ -861,14 +911,24 @@ fn register_recovery_key(
     let conn = crate::db::open(db_path)?;
     // Self-succession: the head key re-signs itself carrying the new
     // recovery commitment — the head does not change, the epoch does.
-    // #10118: validate via the one shared `succession_preconditions` proof.
-    let checked = crate::db::succession_preconditions(&conn, &id, &kp)?;
-    let record = crate::db::append_succession_checked(
-        &conn,
+    // #10118 / #10141: validate and append inside ONE IMMEDIATE WriteTxn.
+    let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(|err| {
+        if crate::storage::connection::is_sqlite_busy_or_locked(&err) {
+            anyhow::Error::new(crate::storage::connection::StoreBusyRefusal { source: err })
+        } else {
+            anyhow::Error::new(err)
+                .context("register_recovery_key: begin write transaction (#10141)")
+        }
+    })?;
+    let checked = crate::db::succession_preconditions_in_tx(&txn, &id, &kp)?;
+    let record = crate::db::append_succession_in_tx(
+        &txn,
         checked,
         &kp.public_base64(),
         Some(recovery_pubkey),
     )?;
+    txn.commit()
+        .context("register_recovery_key: commit transaction (#10141)")?;
     if json_out {
         writeln!(
             out.stdout,
@@ -2153,7 +2213,7 @@ mod tests {
         use crate::storage::row_attest::Outcome;
         use crate::storage::row_attest::anchor::TrustAnchor;
         use crate::storage::row_attest::sqlite::{
-            REFUSE_RECOVERY_MISSING_PRIV, arm_with_key, verify_sqlite_with,
+            REFUSE_RECOVERY_MISSING_PRIV, TxnArmed, verify_sqlite_with,
         };
 
         const ROLE_ENV: &str = "AI_MEMORY_TEST_RECOVER_10112_ROLE";
@@ -2260,12 +2320,20 @@ mod tests {
         // Arm the store with K_old and write an attested pre-recovery memory row.
         let pre_mem_id = {
             let conn = crate::db::open(&db_path).unwrap();
-            arm_with_key(&conn, agent, k_old.private.as_ref().unwrap()).unwrap();
+            let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+                &txn,
+                agent,
+                k_old.private.as_ref().unwrap(),
+            )
+            .unwrap();
+            let armed = TxnArmed::arm_with_bound_proof(txn, proof).unwrap();
             let mut mem = crate::models::Memory::default();
             mem.namespace = "recovery-10112".to_string();
             mem.title = "pre-recovery-row".to_string();
             mem.content = "signed under K_old before loss".to_string();
-            crate::db::insert(&conn, &mem).unwrap();
+            crate::db::insert(armed.conn(), &mem).unwrap();
+            armed.commit().unwrap().into_result().unwrap();
             let anchor = TrustAnchor::load_dir(&dir_path);
             let pre_report = verify_sqlite_with(&conn, &anchor).unwrap();
             assert!(
@@ -2455,7 +2523,7 @@ mod tests {
         "only the head key can hand the identity off (key-LOSS recovery lands in v1.0)";
     const ATTESTATION_FAILED_MARKER_10118: &str = "ATTESTATION_FAILED";
 
-    fn lineage_row_count(db_path: &Path, agent_id: &str) -> i64 {
+    pub(super) fn lineage_row_count(db_path: &Path, agent_id: &str) -> i64 {
         let conn = crate::db::open(db_path).expect("open db for lineage count");
         conn.query_row(
             "SELECT COUNT(*) FROM agent_lineage WHERE agent_id = ?1",
@@ -2465,7 +2533,7 @@ mod tests {
         .expect("count agent_lineage rows")
     }
 
-    fn signed_attestation_count(db_path: &Path) -> i64 {
+    pub(super) fn signed_attestation_count(db_path: &Path) -> i64 {
         let conn = crate::db::open(db_path).expect("open db for attestation count");
         conn.query_row(
             "SELECT COUNT(*) FROM row_attestations WHERE signature IS NOT NULL",
@@ -2475,7 +2543,7 @@ mod tests {
         .expect("count signed row_attestations")
     }
 
-    fn seal_state_for(
+    pub(super) fn seal_state_for(
         anchor_dir: &Path,
         db_path: &Path,
     ) -> crate::storage::row_attest::seal::SealState {
@@ -2555,7 +2623,7 @@ mod tests {
         );
     }
 
-    fn head_summary(db_path: &Path, agent_id: &str) -> Option<(u64, String)> {
+    pub(super) fn head_summary(db_path: &Path, agent_id: &str) -> Option<(u64, String)> {
         let conn = crate::db::open(db_path).expect("open db for lineage head");
         crate::db::lineage_head(&conn, agent_id)
             .expect("read lineage_head")
@@ -3111,3 +3179,5 @@ mod tests {
 
 #[cfg(test)]
 mod import_10110_tests;
+#[cfg(test)]
+mod succession_txn_10141_tests;

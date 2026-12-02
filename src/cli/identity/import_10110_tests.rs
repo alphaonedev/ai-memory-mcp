@@ -77,14 +77,22 @@ fn import_refuses_different_key_and_preserves_anchor_and_signed_row_10110() {
     }
     {
         let conn = crate::db::open(&db_path).unwrap();
-        crate::storage::row_attest::sqlite::arm_with_key(
-            &conn,
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).unwrap();
+        let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+            &txn,
             "alice",
             k0.private.as_ref().unwrap(),
         )
-        .expect("arm connection with K0");
-        crate::db::register_agent(&conn, "alice-signed-row-10110", "ai:test", &[])
+        .expect("verify bound arm proof with K0");
+        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_with_bound_proof(txn, proof)
+            .expect("arm connection with K0");
+        crate::db::register_agent(armed.txn().conn(), "alice-signed-row-10110", "ai:test", &[])
             .expect("write attested row under K0");
+        armed
+            .commit()
+            .expect("commit armed txn")
+            .into_result()
+            .expect("seal advance after commit");
         let anchor = crate::storage::row_attest::anchor::TrustAnchor::load_dir(&dir_path);
         let report =
             crate::storage::row_attest::sqlite::verify_sqlite_with(&conn, &anchor).unwrap();

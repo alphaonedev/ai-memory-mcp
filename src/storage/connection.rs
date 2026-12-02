@@ -185,6 +185,44 @@ pub struct WriteTxn<'c> {
     frame_id: u64,
 }
 
+/// #10141 / PR #10207 item 5 — named refusal text when `WriteTxn::begin`
+/// hits `SQLITE_BUSY` or `SQLITE_LOCKED` on a succession path.
+pub const SUCCESSION_ERR_STORE_BUSY: &str =
+    "store write lock is busy — retry succession once the concurrent writer finishes";
+
+/// #10141 / PR #10207 item 5 — typed refusal wrapping `SQLITE_BUSY` /
+/// `SQLITE_LOCKED` from `WriteTxn::begin`.
+#[derive(Debug)]
+pub struct StoreBusyRefusal {
+    /// Underlying SQLite busy/locked error.
+    pub source: rusqlite::Error,
+}
+
+impl std::fmt::Display for StoreBusyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{SUCCESSION_ERR_STORE_BUSY}: {}", self.source)
+    }
+}
+
+impl std::error::Error for StoreBusyRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Whether `err` is `SQLITE_BUSY` or `SQLITE_LOCKED`.
+#[must_use]
+pub fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(f, _)
+            if matches!(
+                f.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 /// Own the BEGIN until frame registration can transfer it to `WriteTxn`.
 /// Like the existing transaction drop guard, this covers panic unwinds
 /// without catching them (OWNERSHIP-24/25).
@@ -235,6 +273,13 @@ impl<'c> WriteTxn<'c> {
         Ok(Self::opened(conn))
     }
 
+    /// Borrow the underlying SQLite connection bound to this open write
+    /// transaction (#10141).
+    #[must_use]
+    pub const fn conn(&self) -> &'c Connection {
+        self.conn
+    }
+
     /// Commit the transaction, consuming the guard.
     ///
     /// # Errors
@@ -243,12 +288,27 @@ impl<'c> WriteTxn<'c> {
     /// ARMED on failure, so the drop that follows this call rolls the
     /// transaction back — a half-committed connection is never handed on.
     pub fn commit(mut self) -> rusqlite::Result<()> {
+        self.commit_in_place()
+    }
+
+    /// #10141 / PR #10207 item 4 — commit in place for [`TxnArmed`] so
+    /// `TxnArmed` holds `WriteTxn` directly without `Option` or `.expect()`.
+    pub(crate) fn commit_in_place(&mut self) -> rusqlite::Result<()> {
+        if self.finished {
+            return Ok(());
+        }
         self.conn.execute_batch(SQL_COMMIT)?;
         // Only a SUCCESSFUL commit disarms the guard. On the error path we
-        // fall through with `finished == false` so `Drop` rolls back.
+        // fall through with `finished == false` so `rollback_in_place` / `Drop`
+        // rolls back.
         self.finished = true;
         let _settled = super::escalation_deferral::settle_frame(self.conn, self.frame_id, true);
         Ok(())
+    }
+
+    /// #10141 / PR #10207 item 4 — roll back in place for [`TxnArmed`].
+    pub(crate) fn rollback_in_place(&mut self) {
+        let _settled = self.finish();
     }
 
     /// #7241 - commit, then record the off-table audit anchors that the
