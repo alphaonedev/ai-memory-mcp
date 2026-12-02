@@ -134,7 +134,7 @@ jobs:
         env:
           AI_MEMORY_NO_CONFIG: '1'
         run: |
-          cargo test --test boot_primitive_contract --test recipe_contract --test boot_lifecycle
+          cargo test --locked --test boot_primitive_contract --test recipe_contract --test boot_lifecycle
 
       # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
       - name: Purge runner TMPDIR leftovers (#7748) (post-job)

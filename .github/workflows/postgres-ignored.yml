@@ -168,12 +168,12 @@ jobs:
           mkdir -p .local-runs
           LIST_OUT=".local-runs/postgres-ignored-list.txt"
           TEST_OUT=".local-runs/postgres-ignored-run.txt"
-          cargo test --features sal-postgres -- --ignored --list | tee "$LIST_OUT"
+          cargo test --locked --features sal-postgres -- --ignored --list | tee "$LIST_OUT"
           LISTED="$(grep -c ': test$' "$LIST_OUT" || true)"
           # Listing prebuilds all binaries; charge that time before execution.
           python3 -I scripts/ci/load_gate.py --label linux-fed/postgres-ignored-pre-test --max-wait-secs 0 --job-timeout-minutes 120 --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"
           set +e
-          cargo test --features sal-postgres -- --ignored --test-threads=1 2>&1 | tee "$TEST_OUT"
+          cargo test --locked --features sal-postgres -- --ignored --test-threads=1 2>&1 | tee "$TEST_OUT"
           rc="${PIPESTATUS[0]}"
           set -e
           bash scripts/check-cert-leg-nonvacuity.sh \

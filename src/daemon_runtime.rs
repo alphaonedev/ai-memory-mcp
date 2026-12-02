@@ -43,6 +43,7 @@
 //! mirroring #2088's api-key-dispatch move).
 
 use crate::models::field_names;
+use crate::url_display::db_path_display;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -226,7 +227,7 @@ fn resolve_store_binding(
             anyhow::bail!(
                 "--db and --store-url are mutually exclusive. \
                  Pass exactly one. Got --db={} and --store-url={}",
-                db_path.display(),
+                db_path_display(&db_path),
                 crate::url_display::store_url_display(url),
             );
         }
@@ -3959,7 +3960,7 @@ pub(crate) fn load_boot_index_entries(
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(
-                db_path = %db_path.display(),
+                db_path = %db_path_display(db_path),
                 err = %e,
                 "HNSW boot warm-up: could not open DB; semantic index stays cold (#1579 B3)"
             );
@@ -4907,11 +4908,11 @@ pub struct ServeBootstrap {
 ///   > legacy flat `embedding_model` > tier preset). Keyword tier (no
 ///   preset, no constructible model) → `None`.
 ///
-/// Returns `None` when no embedder is active (keyword tier / embeddings
-/// disabled). The postgres bootstrap then falls back to
-/// `DEFAULT_EMBEDDING_DIM` (via `build_store_handle`'s
-/// `connect_with_dim` arm — which does NOT auto-migrate), so a keyword
-/// daemon never ALTERs the embedding column.
+/// Returns `None` when no embedder is active (keyword tier); the postgres
+/// bootstrap then uses `connect_with_dim` (no auto-migrate). #9933/#9952 —
+/// the dim carries its source: `Configured` for an operator pin (API:
+/// `[embeddings].dim` / env; local: an honoured configured model), else
+/// `Defaulted`; never `Explicit`, which only the schema-init argv makes.
 ///
 /// # \#1882 — root-cause fix
 ///
@@ -4933,18 +4934,23 @@ pub struct ServeBootstrap {
 fn resolve_configured_embedding_dim(
     app_config: &crate::config::AppConfig,
     tier_config: &crate::config::TierConfig,
-) -> Option<u32> {
+) -> Option<crate::store::embedding_dim_policy::EmbeddingDimIntent> {
+    use crate::store::embedding_dim_policy as policy;
     let resolved = app_config.resolve_embeddings();
     if crate::config::is_api_embed_backend(&resolved.backend) {
         // API backend: gated by the tier preset (Some/None), dim from the
         // resolver (explicit override or canonical lookup).
-        return tier_config.embedding_model.and(resolved.embedding_dim);
+        let chosen = policy::api_dim_is_configured(resolved.dim_source);
+        let dim = tier_config.embedding_model.and(resolved.embedding_dim);
+        return dim.map(|d| policy::intent_for(d, chosen));
     }
     // Ollama backend: the produced dim is whatever `resolve_boot_embedder_model`
     // — the SAME precedence `build_embedder` loads — resolves to.
-    resolve_boot_embedder_model(tier_config, app_config)
-        .model
-        .map(|m| u32::try_from(m.dim()).unwrap_or(384))
+    let boot = resolve_boot_embedder_model(tier_config, app_config);
+    let chosen =
+        boot.unhonoured_config_model.is_none() && policy::config_names_embedder_model(app_config);
+    let dim = boot.model.and_then(|m| u32::try_from(m.dim()).ok());
+    dim.map(|d| policy::intent_for(d, chosen))
 }
 
 /// v0.7.0 #1548 — resolve the curator's SAL store handle from the same
@@ -4992,14 +4998,11 @@ async fn build_store_handle(
     store_url: Option<&str>,
     db_path: &Path,
     postgres_statement_timeout_secs: Option<u64>,
-    // Issue #877: configured embedder dim. `None` keeps the legacy
-    // `DEFAULT_EMBEDDING_DIM` (384, MiniLM) behaviour for callers that
-    // explicitly do not load an embedder (keyword-only deployments).
-    // When `Some(dim)` is passed, the postgres adapter takes the
-    // auto-migrate path so a fresh-container schema bootstrapped at the
-    // default 384 is converted in-place to match the configured
-    // embedder's actual dimension (e.g. 768 for `nomic_embed_v15`).
-    configured_embedding_dim: Option<u32>,
+    // Issue #877 / #9933: the embedder dim and its source. `None` keeps
+    // `DEFAULT_EMBEDDING_DIM` (keyword-only). `Some(intent)` takes the
+    // auto-migrate path: an EMPTY column at another dim is converted, a
+    // populated one refuses the boot (never NULLed).
+    configured_embedding_dim: Option<crate::store::embedding_dim_policy::EmbeddingDimIntent>,
     // #2567 — the caller's TRUTHFUL runtime embedder-constructibility
     // signal (in `serve` this is `build_embedder(...).is_some()`), NOT the
     // config-derived `configured_embedding_dim.is_some()` proxy. Only when
@@ -5049,7 +5052,8 @@ async fn build_store_handle(
                     // `--store-url` (credential included) to journald
                     // at INFO.
                     let display_url = crate::url_display::store_url_display(url);
-                    let store = if let Some(dim) = configured_embedding_dim {
+                    let store = if let Some(intent) = configured_embedding_dim {
+                        let dim = intent.dim();
                         tracing::info!(
                             "Wave-3 (issue #877): opening Postgres SAL store at {display_url} \
                              (statement_timeout={timeout}s, embedding_dim={dim}, auto_migrate=on, \
@@ -5059,7 +5063,7 @@ async fn build_store_handle(
                             pool.acquire_timeout_secs
                         );
                         crate::store::postgres::PostgresStore::connect_with_dim_and_timeout_auto_migrate(
-                            url, dim, timeout, pool, embedder_available,
+                            url, intent, timeout, pool, embedder_available,
                         )
                         .await
                         .context("connect postgres adapter (auto-migrate dim)")?
@@ -5795,7 +5799,7 @@ fn governance_consultation_unavailable_inner(
     use crate::governance::agent_action::Decision as RuleDecision;
     let reason = format!(
         "governance:consultation_unavailable: rules DB at {} could not be opened at hook install",
-        rules_db_path.display(),
+        db_path_display(rules_db_path),
     );
     // Chain-log the consultation failure regardless of the open/closed
     // decision so an audit can detect that the gate ran degraded.
@@ -5813,14 +5817,14 @@ fn governance_consultation_unavailable_inner(
         tracing::warn!(
             "{surface}: hook consultation connection unavailable (rules DB at {}); \
              {ENV_GOVERNANCE_FAIL_OPEN}=1 — degrading to ALLOW (UNSAFE, legacy posture)",
-            rules_db_path.display(),
+            db_path_display(rules_db_path),
         );
         outcome
     } else {
         tracing::warn!(
             "{surface}: hook consultation connection unavailable (rules DB at {}); failing CLOSED \
              (#1455 secure default — set {ENV_GOVERNANCE_FAIL_OPEN}=1 to revert)",
-            rules_db_path.display(),
+            db_path_display(rules_db_path),
         );
         outcome
     }
@@ -6612,7 +6616,7 @@ pub async fn bootstrap_serve(
                     "v0.7.0 #1017: failed to open hook consultation connection at {}: {}; \
                      governance hooks will fail closed unless the explicit consultation-only \
                      fail-open override is enabled and durable audit admission succeeds",
-                    db_path.display(),
+                    db_path_display(db_path),
                     e,
                 );
                 None
@@ -6974,8 +6978,7 @@ pub async fn bootstrap_serve(
     // pick, with no log signal because the parse arm silently fell
     // through to the preset.
     #[cfg(feature = "sal")]
-    let configured_embedding_dim: Option<u32> =
-        resolve_configured_embedding_dim(app_config, &tier_config);
+    let configured_embedding_dim = resolve_configured_embedding_dim(app_config, &tier_config);
     #[cfg(feature = "sal")]
     let (storage_backend, store_handle) = build_store_handle(
         args.store_url.as_deref(),
@@ -7568,7 +7571,7 @@ pub async fn bootstrap_serve(
                 Err(e) => {
                     tracing::warn!(
                         target: "ai_memory::identity::replay",
-                        db_path = %db_path.display(),
+                        db_path = %db_path_display(db_path),
                         err = %e,
                         "#1255: FederationNonceCache persistence open failed; falling back to \
                          in-memory cache. Daemon restarts will reopen the replay window until \
@@ -8168,7 +8171,7 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     let addr = format!("{}:{}", args.host, args.port);
     // #8444 r2: the Agent Card URL is configured or daemon-derived, never from headers.
     crate::a2a::init_card_base_url(args.tls_cert.is_some() && args.tls_key.is_some(), &addr);
-    tracing::info!("database: {}", db_path.display());
+    tracing::info!("database: {}", db_path_display(&db_path));
 
     // v1.0.0 #2166 — SIGHUP live `[llm]` reload. On unix, install a SIGHUP
     // handler that re-resolves + rebuilds the `[llm]` client and atomically
@@ -8961,6 +8964,10 @@ pub async fn sync_cycle_once(
     // `sync_state.peer_id`, every backup or every `VACUUM INTO` snapshot.
     let peer_key = crate::url_display::url_origin_and_path(peer_url);
     let peer_key = peer_key.as_str();
+    if let Some(why) = crate::url_display::durable_key_refusal(peer_url) {
+        // #6101: a redacted / unparseable URL is a non-unique key; refuse rather than share a cursor.
+        anyhow::bail!("peer {peer_key} refused: no unique sync key; {why}");
+    }
 
     // --- PULL --------------------------------------------------------
     let since = {
@@ -9561,6 +9568,8 @@ mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
     use crate::config::ResolvedTtl;
+    #[cfg(feature = "sal")]
+    use crate::store::embedding_dim_policy::EmbeddingDimIntent as Edi;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
@@ -13524,7 +13533,7 @@ decision = "allow"
         let dim = resolve_configured_embedding_dim(&cfg, &tier_config);
         assert_eq!(
             dim,
-            Some(768),
+            Some(Edi::Defaulted(768)),
             "ollama can't construct bge-large-en; the live embedder is the \
              Autonomous preset (Nomic, 768) — the schema dim must track it"
         );
@@ -13550,7 +13559,7 @@ decision = "allow"
         let dim = resolve_configured_embedding_dim(&cfg, &tier_config);
         assert_eq!(
             dim,
-            Some(768),
+            Some(Edi::Configured(768)),
             "legacy alias nomic_embed_v15 canonicalises to nomic-embed-text-v1.5 (768)"
         );
     }
@@ -13566,11 +13575,9 @@ decision = "allow"
         let cfg = AppConfig::default();
         let tier_config = FeatureTier::Autonomous.config();
         let dim = resolve_configured_embedding_dim(&cfg, &tier_config);
-        // Autonomous tier preset is NomicEmbedV15 (768). The resolver
-        // also defaults to nomic-embed-text-v1.5 → 768 via the
-        // KNOWN_EMBEDDING_DIMS table, so either arm gives the same
-        // answer for the no-config case.
-        assert_eq!(dim, Some(768));
+        // Autonomous tier preset NomicEmbedV15 (768); either arm gives
+        // 768 for the no-config case. #9933: a preset is Defaulted.
+        assert_eq!(dim, Some(Edi::Defaulted(768)));
     }
 
     /// \#1882 — keyword tier has no embedder, so the resolver returns
@@ -13620,8 +13627,8 @@ decision = "allow"
         };
         let tier_config = FeatureTier::Autonomous.config();
         let dim = resolve_configured_embedding_dim(&cfg, &tier_config);
-        // Autonomous tier preset (NomicEmbedV15) → 768.
-        assert_eq!(dim, Some(768));
+        // Autonomous tier preset (NomicEmbedV15) → 768, Defaulted (#9933).
+        assert_eq!(dim, Some(Edi::Defaulted(768)));
     }
 
     // ===========================================================================
@@ -14218,7 +14225,7 @@ decision = "allow"
         let tier_cfg = FeatureTier::Semantic.config();
         let dim = resolve_configured_embedding_dim(&cfg, &tier_cfg);
         assert!(
-            matches!(dim, Some(d) if d == 768),
+            dim == Some(Edi::Configured(768)),
             "canonical lookup MUST return 768 for nomic-embed-text-v1.5; got: {dim:?}"
         );
     }
@@ -14241,7 +14248,7 @@ decision = "allow"
         let tier_cfg = FeatureTier::Semantic.config();
         let dim = resolve_configured_embedding_dim(&cfg, &tier_cfg);
         assert!(
-            matches!(dim, Some(d) if d == 384),
+            dim == Some(Edi::Configured(384)),
             "legacy flat-field path MUST resolve mini_lm_l6_v2 to 384; got: {dim:?}"
         );
     }
@@ -14263,9 +14270,10 @@ decision = "allow"
         // function comment.
         let tier_cfg = FeatureTier::Semantic.config();
         let dim = resolve_configured_embedding_dim(&cfg, &tier_cfg);
-        assert!(
-            dim.is_some(),
-            "Semantic tier preset MUST yield a dim via the fallback arm"
+        assert_eq!(
+            dim,
+            Some(Edi::Defaulted(384)),
+            "Semantic tier preset MUST yield a Defaulted dim via the fallback arm"
         );
     }
 
@@ -14291,10 +14299,11 @@ decision = "allow"
         // semantic tier has an embedding model preset). The test pins
         // the silent-drop behaviour: the function does NOT panic /
         // bail on an unparseable legacy override.
-        assert!(
-            dim.is_some(),
+        assert_eq!(
+            dim,
+            Some(Edi::Defaulted(384)),
             "unparseable legacy embedding_model MUST be dropped silently \
-             (the .ok() arm), preset fallback fires"
+             (the .ok() arm), preset fallback fires, Defaulted (#9933)"
         );
     }
 

@@ -1100,7 +1100,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
+        run: cargo clippy --locked -- -D warnings -D clippy::all -D clippy::pedantic
       # #1986 — widened pass at the STRIPPED feature combo. Test files gated
       # `#![cfg(feature = "sal-postgres")]` lose their file-level
       # `#![allow(clippy::*)]` attributes when that cfg is false, but their
@@ -1108,7 +1108,7 @@ jobs:
       # ONLY in this configuration — invisible to both the default-features
       # pass above and the postgres-feature job's fully-compiled pass.
       - name: Clippy (all targets, sal — cfg-stripped doc-lint class)
-        run: cargo clippy --all-targets --features sal -- -D warnings -D clippy::all -D clippy::pedantic
+        run: cargo clippy --locked --all-targets --features sal -- -D warnings -D clippy::all -D clippy::pedantic
       # (#2635) The build-script vetting gate used to run HERE, as a step of
       # this job. It now has its own job below — see the note there for why a
       # step of `lint` was the wrong place for it.
@@ -1243,9 +1243,54 @@ jobs:
         with:
           persist-credentials: false
       - name: actionlint
-        uses: docker://rhysd/actionlint:1.7.1
+        uses: docker://rhysd/actionlint:1.7.1@sha256:435ecdb63b1169e80ca3e136290072548c07fc4d76a044cf5541021712f8f344
         with:
           args: -shellcheck= -color
+
+  # #8473 item 5, round 3: OSV-backed dependency floor gate in its OWN job.
+  # Catches GHSA-only records cargo audit lacks; every finding needs a dated
+  # acceptance in scripts/ci/dependency-floors-accepted.toml. It lived as a step
+  # in `check`, where a skipped matrix leg or a skipped `check` job (the
+  # `needs.classify` chain) hid it: a step-level `!cancelled()` cannot rescue a
+  # job-level skip. Python only, no Rust toolchain, hosted runner. It runs on
+  # every change that classify did not skip, including docs-only ones, because
+  # a new advisory can land at any time. The second part runs the Python test
+  # suites of scripts/ci/tests on python 3.12 and the current stable 3.x. The
+  # runner is pinned to ubuntu-24.04 and the gate runs on setup-python 3.12,
+  # never on the runner's system python.
+  dependency-floors:
+    name: Dependency floors (OSV)
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.result != 'skipped' }}
+    # RUNNER PLACEMENT - GitHub-hosted: python only, one HTTPS call to api.osv.dev.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # full history: the cert-expiry corpus tests resolve a base ref and need real ancestry
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Dependency floor gate (OSV)
+        run: python3 -I scripts/check-dependency-floors.py --lock Cargo.lock --accepted scripts/ci/dependency-floors-accepted.toml
+      - name: Python 3.12 suite (scripts/ci/tests)
+        run: |
+          python3 --version
+          python3 -I -m pip install pyyaml
+          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
+      - if: ${{ !cancelled() }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.x'
+      - name: Python current stable suite (scripts/ci/tests)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 --version
+          python3 -I -m pip install pyyaml
+          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
 
   # MSRV gate — ai-memory standardizes on Rust 1.98, declared in
   # Cargo.toml `rust-version`. CI's other jobs build on `@stable` (which
@@ -1282,7 +1327,7 @@ jobs:
         # `+1.98.0` is explicit because rust-toolchain.toml (1.99.1, #8473)
         # overrides the action's `rustup default`; without it this gate would
         # check on 1.99.1 and stop exercising the declared floor.
-        run: cargo +1.98.0 check --all-targets
+        run: cargo +1.98.0 check --locked --all-targets
 
   # Cross-platform correctness matrix. These job names are required by
   # branch protection on main/develop/release/**, so the jobs MUST run
@@ -1923,7 +1968,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --quiet --release \
+          cargo build --locked --quiet --release \
             --manifest-path tools/t0-orchestrate/Cargo.toml \
             --target-dir .local-runs/ci-prebuilt-t0
           BIN="$PWD/.local-runs/ci-prebuilt-t0/release/ai-memory-t0"
@@ -2531,7 +2576,7 @@ jobs:
             # suite runs to completion). The step-level `timeout-minutes` of this
             # step (#9852, leg timeout - 12) bounds the build. A genuine runtime hang still trips the
             # $WATCHDOG_SECS cap below.
-            cargo test --no-run "$@" || return "$?"
+            cargo test --locked --no-run "$@" || return "$?"
             # Sharded enterprise runs check once before the whole shard group.
             if [ "${TIER:-sqlite}" != "enterprise-fed" ]; then
               check_suite_budget || return "$?"
@@ -2565,9 +2610,9 @@ jobs:
               timer_pid=$!
             fi
             if [ -n "$TIMEOUT_BIN" ]; then
-              "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo test --no-fail-fast "$@" || rc=$?
+              "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo test --locked --no-fail-fast "$@" || rc=$?
             else
-              cargo test --no-fail-fast "$@" || rc=$?
+              cargo test --locked --no-fail-fast "$@" || rc=$?
             fi
             elapsed=$(( $(date +%s) - started ))
             if [ -n "$timer_pid" ]; then
@@ -2625,7 +2670,7 @@ jobs:
             local WATCHDOG_SECS="$(cap_to_job_left "$WATCHDOG_SECS")"
             # `cargo test --doc --no-run` is rejected by cargo, so the prebuild
             # is the plain `--no-run` of the same feature set (lib + doc deps).
-            cargo test --no-run "$@" || return "$?"
+            cargo test --locked --no-run "$@" || return "$?"
             started=$(date +%s)
             # #9229: the same opt-in suite margin gate as run_tests.
             local timer_pid="" log_offset=0 gate_rc=0 timer_rc=0
@@ -2635,9 +2680,9 @@ jobs:
               timer_pid=$!
             fi
             if [ -n "$TIMEOUT_BIN" ]; then
-              "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo test --doc --no-fail-fast "$@" || rc=$?
+              "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo test --locked --doc --no-fail-fast "$@" || rc=$?
             else
-              cargo test --doc --no-fail-fast "$@" || rc=$?
+              cargo test --locked --doc --no-fail-fast "$@" || rc=$?
             fi
             elapsed=$(( $(date +%s) - started ))
             if [ -n "$timer_pid" ]; then
@@ -2659,7 +2704,7 @@ jobs:
           # own per-invocation budget and the margin gate: lib unit tests (--lib), every
           # other target of cargo's default test selection (derived from cargo metadata
           # by suite_budget.py shard-args, so a new tests/*.rs is never missed) in two
-          # round-robin parts, then doc tests. Same test set as one `cargo test`;
+          # round-robin parts, then doc tests. Same test set as one `cargo test --locked`;
           # ceilings unchanged, check names unchanged (same step). A failed shard does
           # not stop the later ones (#2500 evidence, precedent run_shard); the function
           # returns the first failure. When a derivation is refused it warns and runs
@@ -2795,13 +2840,13 @@ jobs:
               # #9511: the build phase has its own timeout, capped by the job time left.
               if [ "$phase" = "build" ] && [ -n "$TIMEOUT_BIN" ]; then
                 build_t="$(cap_to_job_left "$BUILD_PHASE_TIMEOUT_SECS")"
-                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$build_t" cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@" > "$sd/build.jsonl" || build_rc=$?
+                "$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$build_t" cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@" > "$sd/build.jsonl" || build_rc=$?
                 if [ "$build_rc" -eq 124 ] || [ "$build_rc" -eq 137 ]; then
                   echo "::error::[#9511] build phase exceeded the ${build_t}s build timeout (BUILD_PHASE_TIMEOUT_SECS) and was terminated; no test ran"
                 fi
                 [ "$build_rc" -eq 0 ] || return "$build_rc"
               else
-                cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@" > "$sd/build.jsonl" || return "$?"
+                cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@" > "$sd/build.jsonl" || return "$?"
               fi
               python3 scripts/ci/partition_test_binaries.py --build-json "$sd/build.jsonl" --repo-root . --out-dir "$sd" --with-doc "$with_doc" || return "$?"
               if [ "$PG_ISO_DEFER" = "1" ]; then
@@ -3496,7 +3541,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Clippy (sal-postgres feature, lib + tests)
-        run: cargo clippy --features sal-postgres --tests -- -D warnings -D clippy::all -D clippy::pedantic
+        run: cargo clippy --locked --features sal-postgres --tests -- -D warnings -D clippy::all -D clippy::pedantic
 
   # v0.7.0 Posture-1a (issue #1068) — mobile cross-compile gate.
   # Verifies that the `--features sqlite-bundled --lib` build cross-compiles
@@ -3653,7 +3698,7 @@ jobs:
       - name: cargo check (--lib --features sqlite-bundled)
         if: needs.classify.outputs.cargo_skip != 'true'
         run: |
-          cargo check \
+          cargo check --locked \
             --target ${{ matrix.target }} \
             --no-default-features \
             --features sqlite-bundled \
@@ -3672,7 +3717,7 @@ jobs:
       # `cargo install --locked` at the #3138 pin; the step runs beside the
       # test legs, off the critical path, so no prebuilt is downloaded.
       - name: Security audit
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
+        if: ${{ !cancelled() && needs.classify.outputs.cargo_skip != 'true' && matrix.once }}
         run: |
           # #3138: install when cargo-audit is missing OR its version differs
           # from the pin (a stale preinstalled one on a warm self-hosted runner
@@ -3703,7 +3748,7 @@ jobs:
       # batman-mode-acceptance.yml run on ubuntu-latest without swap.
       - name: Build release (once leg — release-profile smoke)
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
-        run: cargo build --release
+        run: cargo build --locked --release
 
   # v0.7.0 Phase D regression closeout — `sal`-only feature gate. The
   # `check` matrix above builds the default (sqlite-bundled only) and
@@ -3777,7 +3822,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo clippy --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-clippy.log"
+          cargo clippy --locked --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-clippy.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3787,7 +3832,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo build --release --features sal 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-build.log"
+          cargo build --locked --release --features sal 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-build.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3799,7 +3844,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo test --features sal --lib 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-lib.log"
+          cargo test --locked --features sal --lib 2>&1 | tee "${RUNNER_TEMP}/red-cause/sal-lib.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3866,7 +3911,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo clippy --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-clippy.log"
+          cargo clippy --locked --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-clippy.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3878,7 +3923,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo test --features vectorlite --test vectorlite_1860 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
+          cargo test --locked --features vectorlite --test vectorlite_1860 2>&1 | tee "${RUNNER_TEMP}/red-cause/vectorlite-1860.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3890,7 +3935,7 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/red-cause" || true
           set +e
-          cargo test --features vectorlite --test config_precedence 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
+          cargo test --locked --features vectorlite --test config_precedence 2>&1 | tee "${RUNNER_TEMP}/red-cause/config-precedence.log"
           status="${PIPESTATUS[0]}"
           set -e
           exit "$status"
@@ -3981,6 +4026,7 @@ jobs:
       - select
       - classify
       - build-script-vetting
+      - dependency-floors
       - check
       - mobile-cross-compile
     # RUNNER PLACEMENT - GitHub-hosted: it only reads the needs context.
