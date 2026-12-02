@@ -119,13 +119,9 @@ where
                 llm.as_ref(),
                 kp.as_deref(),
             ) {
-                tracing::warn!(
-                    target: "post_reflect.auto_persona",
-                    "auto-persona for reflection {} (ns={}) failed: {}",
-                    outcome_id,
-                    namespace,
-                    e,
-                );
+                warn_auto_persona(format_args!(
+                    "auto-persona for reflection {outcome_id} (ns={namespace}) failed: {e}"
+                ));
             }
         });
     });
@@ -142,6 +138,10 @@ where
         // inside `storage::reflect_with_hooks` sees the keypair too.
         active_keypair: None,
     }
+}
+
+fn warn_auto_persona(msg: std::fmt::Arguments<'_>) {
+    tracing::warn!(target: "post_reflect.auto_persona", "{msg}");
 }
 
 /// Worker-thread entry-point.
@@ -321,13 +321,11 @@ fn write_persona_export(
     let (mut screened, _ledger) =
         crate::export_taxonomy::screen_memories_for_export_audited(vec![row], Some(conn));
     let Some(screened) = screened.pop() else {
-        tracing::warn!(
-            target: "post_reflect.auto_persona",
+        warn_auto_persona(format_args!(
             "persona export for entity {} (ns={}) withheld by the export confidentiality \
              boundary; nothing written (#9606)",
-            persona.entity_id,
-            persona.namespace,
-        );
+            persona.entity_id, persona.namespace,
+        ));
         return Ok(());
     };
     let persona = crate::persona::Persona {
