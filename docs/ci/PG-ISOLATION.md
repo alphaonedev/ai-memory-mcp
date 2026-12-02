@@ -57,7 +57,9 @@ run id, ledger, kill switch or `GITHUB_ENV` is red, never "nothing to do".
    binary the wrapper mints `ai_memory_t_<run id>_<unix seconds>_<8 hex>`,
    holds a keepalive session on it, points `AI_MEMORY_TEST_POSTGRES_URL` (and
    `AI_MEMORY_TEST_AGE_URL` when set) at it and runs
-   `cargo test --no-fail-fast --test <bin> -- --test-threads=1 --show-output`.
+   `cargo test --no-fail-fast --test <bin> -- --test-threads=1 --show-output`
+   (or `cargo nextest run --profile ci --no-fail-fast --test <bin> --test-threads 1`, #7259,
+   mapping `--test-arg=--test-threads=1` through `scripts/ci/nextest_args.py`).
    Admission re-reads the live connection budget on every acquire and reserves
    the sessions of every binary in flight (PR 8230 defect 1 closed by
    construction), so the width falls to what the budget allows instead of
