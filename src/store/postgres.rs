@@ -21930,25 +21930,26 @@ impl PostgresStore {
         let clone_id = self.pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
         // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
         // layer's self-link short-circuit can never fire.
-        self.link_internal_in_tx(
-            &mut tx,
-            ctx,
-            &MemoryLink {
-                source_id: clone_id.clone(),
-                target_id: source_id.to_string(),
-                relation: crate::models::MemoryLinkRelation::DerivedFrom,
-                created_at: Utc::now().to_rfc3339(),
-                signature: None,
-                observed_by: None,
-                valid_from: None,
-                valid_until: None,
-                attest_level: None,
-                source_cid: None,
-                target_cid: None,
-            },
-            PgLinkWrite::Sign(None),
-        )
-        .await?;
+        let _ = self
+            .link_internal_in_tx(
+                &mut tx,
+                ctx,
+                &MemoryLink {
+                    source_id: clone_id.clone(),
+                    target_id: source_id.to_string(),
+                    relation: crate::models::MemoryLinkRelation::DerivedFrom,
+                    created_at: Utc::now().to_rfc3339(),
+                    signature: None,
+                    observed_by: None,
+                    valid_from: None,
+                    valid_until: None,
+                    attest_level: None,
+                    source_cid: None,
+                    target_cid: None,
+                },
+                PgLinkWrite::Sign(None),
+            )
+            .await?;
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit promote tx", e))?;
