@@ -4073,7 +4073,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install the pinned PyYAML
-        run: python3 -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
+        run: python3 -I -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
 
       - name: Run the tier credential pin tests
         # TIER_CANARY_8187_SKIP=1 is set here and nowhere else: the canary runs whenever it is absent (fail-closed).
@@ -4105,7 +4105,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install the pinned PyYAML
-        run: python3 -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
+        run: python3 -I -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
 
       - name: Run the tier credential runtime canary
         run: python3 -I -m unittest discover -s scripts/test -p 'test_ci_tier_password_check_6181.py' -k TestRuntimeCanary
