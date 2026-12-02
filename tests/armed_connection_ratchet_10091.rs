@@ -422,6 +422,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("tests/k7_replay_tool.rs", 5, 5, WHY_TEST_FIXTURE),
     ("tests/k8_daily_reset.rs", 2, 2, WHY_TEST_FIXTURE),
     ("tests/k8_quota_enforcement.rs", 11, 11, WHY_TEST_FIXTURE),
+    (
+        "tests/issue_1539_bind_pubkey_route.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     ("tests/k8_quota_status_tool.rs", 3, 3, WHY_TEST_FIXTURE),
     ("tests/keys_escrow_recovery_3717.rs", 1, 1, WHY_TEST_FIXTURE),
     (
@@ -546,7 +552,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
-    ("tests/row_attestations_10040.rs", 17, 17, WHY_TEST_FIXTURE),
+    ("tests/row_attestations_10040.rs", 21, 21, WHY_TEST_FIXTURE),
     ("tests/rules_store_isolation_pin.rs", 1, 1, WHY_TEST_FIXTURE),
     (
         "tests/schema_downgrade_guard_parent_probe_2445.rs",

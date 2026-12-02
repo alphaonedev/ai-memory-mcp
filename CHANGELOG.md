@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (#10109, #10196, #10197, #10198, #10199 — same-key pubkey rebind and lineage genesis skip redundant `_agents` writes on both backends)
+
+- `PUT /api/v1/agents/{id}/pubkey` and the shared `bind_agent_pubkey` / `append_lineage_record` funnel now return typed `LineageKeySync::{KeyWritten(BindWriteCap), KeyUnchanged(KeyUnchangedSource)}` across both SQLite and PostgreSQL so idempotent same-key rebinds and same-key lineage genesis/self-succession preserve `_agents` (`write_signature`, `attest_level`, `updated_at`, `pubkey_bound_at`), `agent_pubkey_history`, `memory_revisions`, and `row_attestations` byte-for-byte on both armed and unarmed stores while recording the lineage record when requested (#10109, #10196, #10197, #10198, #10199). Refusals keep the opaque HTTP 403 `BIND_PROOF_REFUSED` wire contract while emitting an exact per-cause operator warning and forensic audit reason. Fragment: `changelog.d/10109.fixed.md`.
+
 ### Security (#10082, #10180, #10181 — reflection export sealed re-check runs inside one read snapshot with row-version binding)
 
 - `memory_export_reflection` now runs its pre-read sealed classification, member read, outbound `reflects_on` edge walk, and post-read re-check inside one SQLite read snapshot (`with_read_snapshot`) and binds all three steps to the same `RowVersion` (`id`, `owner`, `updated_at`, `version`, and `content` BLAKE3 digest; sealed rows carrying an `encrypted_envelope` are classified as `Sealed` and refused before `RowVersion` comparison) via an unforgeable `RecheckedRow` proof type, closing both seal-inside-read and seal-then-unseal races (#10082, #10180, #10236). Returned rows are also verified against the requested `member_id`, and the reader injection test seam is restricted to `#[cfg(any(test, feature = "test-support"))]` (#10181). Fragment: `changelog.d/10082.fixed.md`.
