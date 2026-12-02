@@ -379,6 +379,9 @@ fn certified_pg_config_reaches_all_pass() {
                 ai_memory::approvals::signed::APPROVER_PUBKEYS_ENV,
                 &approver_pubkey,
             ),
+            // #10021 check #22 — backup manifest signing requires an operator
+            // public key on PostgreSQL under `--features sal,sal-postgres`.
+            ("AI_MEMORY_OPERATOR_PUBKEY", &approver_pubkey),
             (REQUIRE_POSTURE_ENV, "1"),
         ],
     );
