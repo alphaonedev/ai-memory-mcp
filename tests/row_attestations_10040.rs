@@ -1217,6 +1217,7 @@ fn unattested_writes_mark_only_the_written_rows_10094() {
         .map(|c| match c.as_str() {
             "id" => "?1".to_string(),
             "title" => "title || ' raw'".to_string(),
+            "sync_seq" => "(SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM memories)".to_string(),
             other => format!("\"{other}\""),
         })
         .collect();
