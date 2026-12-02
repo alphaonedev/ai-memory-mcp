@@ -95,7 +95,16 @@ fn cmd(binary: &str) -> std::process::Command {
     // file sets either var, so this is the sole, uniform source.
     let (isolated_home, isolated_keys) = isolated_home_and_keys();
     c.env("HOME", isolated_home)
-        .env("AI_MEMORY_KEY_DIR", isolated_keys);
+        .env("XDG_CONFIG_HOME", isolated_home.join(".config"))
+        .env("AI_MEMORY_KEY_DIR", isolated_keys)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
     // Spawned CLI `--json` reports must be a single JSON document on
     // stdout. GitHub-hosted Check runners (and some local shells) inherit
     // `RUST_LOG=info`; curator then prefixes stdout with a tracing INFO

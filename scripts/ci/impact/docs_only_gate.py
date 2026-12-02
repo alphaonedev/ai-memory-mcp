@@ -12,12 +12,13 @@ Two subcommands:
         Reads NUL-separated `git diff --name-status -z` bytes on stdin as
         data (no path is ever evaluated, expanded or passed to a shell) and
         exits with the decision:
-            EXIT_FULL_RUN   0  run the job in full
-            EXIT_USAGE      2  bad arguments (argparse)
-            EXIT_DOCS_ONLY  3  every changed path is docs no test reads
-            EXIT_UNREADABLE 4  the list cannot be trusted; the caller runs in full
+            EXIT_FULL_RUN             0  run the job in full
+            EXIT_USAGE                2  bad arguments (argparse)
+            EXIT_DOCS_ONLY            3  every changed path is docs no test reads
+            EXIT_UNREADABLE           4  the list cannot be trusted; the caller runs in full
+            SIBLING_EXIT_LOAD_REFUSED 5  sibling module load refused (fail-closed full run)
         Only EXIT_DOCS_ONLY ever lets a job skip work, so every other exit,
-        including a crash, is a full run.
+        including a crash or a refused sibling load, is a full run.
 
     step
         The composite action (.github/actions/docs-only-gate) runs this, and
@@ -29,10 +30,12 @@ Two subcommands:
         GITHUB_WORKSPACE, GITHUB_OUTPUT and RUNNER_TEMP, extracts the base
         decider and rules again into its own RUNNER_TEMP directory, runs that
         decider on the whole-PR diff, and writes exactly one line,
-        docs_only=true or docs_only=false, to GITHUB_OUTPUT. It always exits
-        0: a doubt (an error, a timeout, an exit code other than
-        EXIT_DOCS_ONLY, an unreadable diff, RUNNER_TEMP unset or not a
-        directory, an exception) is docs_only=false, which runs the job in
+        docs_only=true or docs_only=false, to GITHUB_OUTPUT. Once its siblings
+        load, it always exits 0 (a refused sibling load exits
+        SIBLING_EXIT_LOAD_REFUSED = 5 before step runs, leaving docs_only empty
+        so the job runs in full): a doubt (an error, a timeout, an exit code
+        other than EXIT_DOCS_ONLY, an unreadable diff, RUNNER_TEMP unset or not
+        a directory, an exception) is docs_only=false, which runs the job in
         full. So the decider, its rules and the step that maps its exit code
         to the output all come from the base commit. What still comes from
         the PR head is the action file and the workflow YAML that call it;
@@ -55,10 +58,116 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-sys.path.append(str(Path(__file__).resolve().parents[1]))
+# The siblings load from this file's own folder by path, never through sys.path (#9399). The composite action
+# runs this file from a copy of the base commit's gate files, so the PR head cannot supply either module.
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
 
-from impact import cargo_skip  # noqa: E402
-from impact import common  # noqa: E402
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
+    import os
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "docs_only_gate"
+# Not EXIT_DOCS_ONLY (3): only that code lets a job skip work, so a refused load must end any other way.
+SIBLING_EXIT_LOAD_REFUSED = 5
+
+# common.py first: a refusal inside cargo_skip's own load of it is then this file's refusal line, not cargo_skip's.
+try:
+    common = _load_sibling("common.py", "impact.common")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "common.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
+
+try:
+    cargo_skip = _load_sibling("cargo_skip.py", "impact.cargo_skip")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "cargo_skip.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 EXIT_FULL_RUN = 0
 EXIT_USAGE = 2

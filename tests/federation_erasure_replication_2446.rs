@@ -234,6 +234,10 @@ fn memory_exists(path: &std::path::Path, id: &str) -> bool {
 /// and return the JSON-RPC response for it.
 fn mcp_tool_call(db_path: &std::path::Path, tool: &str, arguments: &serde_json::Value) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .arg("mcp")
         .arg("--profile")
         .arg("full")

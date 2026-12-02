@@ -25,6 +25,10 @@ const MAX: usize = 8;
 
 fn ai_memory(db: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").expect("ai-memory binary");
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     let keys = db.parent().expect("db in a tempdir").join("keys-4715");
     std::fs::create_dir_all(&keys).expect("key sandbox");
     #[cfg(unix)]

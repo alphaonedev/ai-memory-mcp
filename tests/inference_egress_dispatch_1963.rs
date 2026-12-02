@@ -72,6 +72,10 @@ use std::process::Output;
 /// Returns the captured [`Output`].
 fn run_ai_memory_in(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.current_dir(dir);
     cmd.arg("--db").arg(dir.join("ai-memory.db"));
     for a in args {

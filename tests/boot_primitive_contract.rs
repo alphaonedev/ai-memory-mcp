@@ -24,6 +24,10 @@ use tempfile::TempDir;
 /// bypassed in CI.
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         // #1751 — pin the explicit permissive attestation opt-out so the
         // suite's unsigned `store` seeding keeps exercising boot behavior.
