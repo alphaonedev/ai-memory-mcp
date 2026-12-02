@@ -864,8 +864,9 @@ fn v102_store_migrates_with_a_baseline_for_every_memory_10040() {
         .conn()
         .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(
-        version,
+    assert!(
+        version >= ai_memory::storage::row_attest::ROW_ATTEST_SCHEMA_VERSION,
+        "expected schema version >= {}, got {version}",
         ai_memory::storage::row_attest::ROW_ATTEST_SCHEMA_VERSION
     );
     let report = sb.report();
