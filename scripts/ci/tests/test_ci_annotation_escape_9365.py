@@ -1150,12 +1150,15 @@ SIBLING_SCRIPTS = {
     "scripts/ci/test_impact.py": (),  # #8077 Python test-impact selector
     "scripts/ci/tier_credential.py": (),  # #8187 non-echoing tier credential helper
     "scripts/ci/check-tier-password.py": ("scripts/ci/tier_credential.py",),  # #8187 tier password gate
+    "scripts/ci/install_nextest.py": (),  # #7259 per-job cargo-nextest installer
+    "scripts/ci/nextest_args.py": (),  # #7259 cargo-test -> cargo-nextest arg translator
+    "scripts/ci/compare_test_sets.py": (),  # #7259 cargo-test vs nextest parity comparator
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 # Files a script outside SIBLING_SCRIPTS loads by its real path at import (#9750: the wrapper refuses without the
 # redaction funnel), copied next to it in every layout.
 SCRIPT_COMPANIONS = {
-    "scripts/test/pg_isolated_binary.py": ("scripts/ci/secret_redact.py",),
+    "scripts/test/pg_isolated_binary.py": ("scripts/ci/secret_redact.py", "scripts/ci/nextest_args.py"),
 }
 
 
@@ -1419,7 +1422,7 @@ class OsPlantNeverRuns(unittest.TestCase):
     def test_sibling_scripts_os_plant_table_9365(self):
         """Table over the 25 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077 + tier_credential/check-tier-password #8187): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 25)
+        self.assertEqual(len(scripts), 28)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1469,6 +1472,9 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/test_impact.py": 3,  # WA_EXIT_LOAD_REFUSED (#8077)
     "scripts/ci/tier_credential.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
     "scripts/ci/check-tier-password.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
+    "scripts/ci/install_nextest.py": 2,  # WA_EXIT_LOAD_REFUSED (#7259)
+    "scripts/ci/nextest_args.py": 2,  # WA_EXIT_LOAD_REFUSED (#7259)
+    "scripts/ci/compare_test_sets.py": 2,  # WA_EXIT_LOAD_REFUSED (#7259)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
@@ -2457,7 +2463,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 40  # 26 on release/v1.0.0 (incl. #8187) + 14 scripts outside scripts/ci/impact routed in #9365 PR-1a
+STREAM_SCRIPT_COUNT = 43  # 40 on release/v1.0.0 (incl. #8187 + #9365 PR-1a) + install_nextest, nextest_args, compare_test_sets (#7259)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

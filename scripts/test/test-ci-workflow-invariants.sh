@@ -551,11 +551,11 @@ echo "  --- Section B: #2500 test-invocation completeness ---"
 # timeout. Exactly ONE form is classified as such (BUILD_TIMEOUT_RE: the
 # `"$build_t"` duration AND `--no-run`); every other wrapped `cargo test`,
 # a `--no-run` one with any other duration included, stays under B and D.
-BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test --no-run '
+BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test (--locked )?--no-run '
 # test_run_watchdogs <file> — the grep -n lines of every watchdog-wrapped
-# `cargo test` that is a test RUN (all of them except the build-timeout form).
+# `cargo test` / `cargo nextest run` that is a test RUN (all of them except the build-timeout form).
 test_run_watchdogs() {
-    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
+    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo (test|nextest run)' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
 }
 build_timeout_lines="$(grep -nE "$BUILD_TIMEOUT_RE" "$CI_YML" || true)"
 if [ -n "$build_timeout_lines" ]; then
@@ -596,7 +596,8 @@ else
                "a single transient flake would discard every later binary's result (#2500)"
     # The un-wrapped fallback arm of each wrapper must match its wrapped twin,
     # or a runner without GNU timeout silently reverts to fail-fast.
-    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)"
+    # #7259: the nextest fallback arm must carry the flag too.
+    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)$(grep -nE '^\s+cargo nextest run' "$CI_YML" | grep -v -e '--no-fail-fast' || true)"
     [ -z "$fallback_bad" ] \
         && ok "B: no watchdog-fallback 'cargo test \"\$@\"' arm reverts to fail-fast" \
         || bad "B: a watchdog-fallback arm lacks --no-fail-fast" "$fallback_bad"

@@ -939,7 +939,11 @@ MARGIN_GATE_SCRIPTS = ("scripts/ci/suite_budget.py", "scripts/ci/workflow_annota
 # #9592: the step reads the kill switch through scripts/ci/pg_isolate_serial_step.py, which fails closed
 # when CI_PG_ISOLATE_OFF is absent; the step env always carries it (ci.yml `CI_PG_ISOLATE_OFF: ${{ vars... }}`).
 # #9750: the serial step loads its redaction funnel by path at import and refuses without it.
-STEP_HELPER_SCRIPTS = MARGIN_GATE_SCRIPTS + ("scripts/ci/pg_isolate_serial_step.py", "scripts/ci/secret_redact.py")
+STEP_HELPER_SCRIPTS = MARGIN_GATE_SCRIPTS + (
+    "scripts/ci/pg_isolate_serial_step.py",
+    "scripts/ci/secret_redact.py",
+    "scripts/ci/nextest_args.py",
+)
 STEP_ENV_DROP = ("TEST_IMPACT", "TEST_IMPACT_REASON", "TEST_IMPACT_COUNT", "TEST_IMPACT_TOTAL",
                  "DOCS_ONLY", "TIER", "CI_NODE", "JOB_T0", "HOST_SEMAPHORE_HELD",
                  "CI_PG_ISOLATE_OFF", "AI_MEMORY_TEST_PG_ISOLATE", "TEST_RESULT_LOG")
@@ -1013,10 +1017,11 @@ EXPECTED_ARGV = {
     # #9229: the full suite first asks cargo metadata for its shard list; the fake cargo prints
     # none, so the step warns and runs the one unsharded invocation (the fail-closed fallback).
     ("sqlite", "full"): [["metadata", "--no-deps", "--format-version", "1"], ["test", "--locked", "--no-run"],
-                         ["test", "--locked", "--no-fail-fast"]],
-    ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"], ["test", "--locked", "--no-fail-fast", "--lib"],
+                         ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"]],
+    ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"],
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast", "--lib"],
                           ["test", "--locked", "--no-run"] + NAME_ARGS,
-                          ["test", "--locked", "--no-fail-fast"] + NAME_ARGS],
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"] + NAME_ARGS],
     # enterprise-fed shards after one build; the scratch tree has no
     # partition script, so only the build argv (the selection) is compared.
     ("enterprise-fed", "full"): [SHARD_BUILD],

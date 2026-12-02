@@ -81,6 +81,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
 // qual_10 budget reason as `parity_3064` above.
@@ -8632,8 +8633,8 @@ impl PostgresStore {
                     let signatures: Vec<Option<Vec<u8>>> = deleted
                         .iter()
                         .map(|(id, ns, _)| {
-                            let signable = crate::storage::forget_tombstone_signable_bytes(id, ns, &now);
-                            crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s)
+                            let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now);
+                            crate::governance::daemon_signer::sign(crate::governance::daemon_signer::DaemonDomain::Tombstone, &signable).map(|(s, _)| s)
                         })
                         .collect();
                     sqlx::query(
@@ -9514,7 +9515,14 @@ impl PostgresStore {
         // it and fire the hook BEFORE the archive step destroys the
         // OLD live row. A refusal returns `PermissionDenied` and the
         // tx ROLLBACK in the caller leaves the substrate clean.
-        let now_dt = Utc::now();
+        // #9949 — ONE clock read for the new row: normalised by
+        // `PgWriteClock` (the rule every caller clock takes) and bound for
+        // `created_at` / `updated_at`
+        // below, so the stored row, `candidate` and the version-vector stamp
+        // all name the same instant (the sqlite twin stores the string it
+        // stamps).
+        let now_clock = PgWriteClock::now()?;
+        let now_dt = now_clock.instant();
         let now_rfc = now_dt.to_rfc3339();
         // #3420 — the SUPERSEDING row is a FRESH row with a FRESH `created_at`,
         // which is inside the signed `SignableWrite` envelope, so a carried
@@ -9559,6 +9567,11 @@ impl PostgresStore {
                 new_metadata = reconciled;
             }
         }
+        // #9949 — the superseding row is a LOCAL write: stamp this node's
+        // version-vector component at the new row's `updated_at` (the sqlite
+        // twin stamps the same row in `storage::insert_inner`). Applied
+        // before `candidate` so the hooks and the INSERT see one blob.
+        let new_metadata = local_stamped_metadata(&new_metadata, now_clock);
         let candidate = Memory {
             id: new_id.clone(),
             tier: new_tier.clone(),
@@ -9767,7 +9780,7 @@ impl PostgresStore {
                  confidence_source, confidence_signals, confidence_decayed_at,
                  mentioned_entity_id, version, cid, cid_genesis, encrypted_envelope,
                  kind_provenance)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, NOW(), NOW(), NULL,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $27, $27, NULL,
                      $10, $11, $12, $13,
                      $14, $15, $16, $17, $18,
                      $19, $20, $21,
@@ -9813,6 +9826,9 @@ impl PostgresStore {
         // closed for `store_batch`. `candidate.metadata` inherits the old row's
         // metadata (or the patch's), so the carrier survives the supersede.
         .bind(crate::storage::extract_kind_provenance(&candidate))
+        // #9949 — `created_at` / `updated_at` ($27): the instant `candidate`
+        // carries and the version-vector stamp names.
+        .bind(now_dt)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("insert new on supersede", e))?;
@@ -16565,12 +16581,20 @@ impl PostgresStore {
         let in_process = crate::governance::audit::resolve_daemon_verifying_key();
         let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
             audit_pubkey.or(in_process.as_ref());
+        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
+            &self.pool,
+            daemon_verifier,
+            watermark_db_id.as_deref(),
+        )
+        .await?;
         let recorder_verifier = crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
+        let mut agent_signed_rows_not_verified: u64 = 0;
 
         let total_events = rows.len();
         let mut chain_intact = true;
@@ -16601,6 +16625,7 @@ impl PostgresStore {
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
+                &cutoff,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;
@@ -16610,6 +16635,10 @@ impl PostgresStore {
             }
             if rv.role_separation_failure() {
                 role_separation_failures.push(seq);
+            }
+            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+            if rv.is_agent_signed_skip() {
+                agent_signed_rows_not_verified += 1;
             }
             let mut h = Sha256::new();
             h.update(canonical_chain_bytes(&ev));
@@ -16853,6 +16882,7 @@ impl PostgresStore {
             head_hash,
             cause_binding,
             signature_failures,
+            agent_signed_rows_not_verified,
             role_separation,
             lineage,
             rollback,
@@ -17161,9 +17191,12 @@ async fn pg_tombstone_and_erase_in_tx(
     let purge_victim = [id.to_owned()];
     pg_purge_dlq_dedup_in_tx(tx, &purge_victim).await?;
 
-    let signable = crate::storage::forget_tombstone_signable_bytes(id, &ns, &now_str);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s);
+    let signable = crate::storage::forget_tombstone_signing_body(id, &ns, &now_str);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(s, _)| s);
     sqlx::query(SQL_INSERT_FORGET_TOMBSTONE)
         .bind(id)
         .bind(&ns)
@@ -17263,7 +17296,7 @@ async fn pg_emit_revision_leaf_if_enabled(
     if !crate::config::append_only_enabled() {
         return Ok(());
     }
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17271,7 +17304,11 @@ async fn pg_emit_revision_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17692,7 +17729,7 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         return Ok(());
     }
     let kind = crate::revisions::RecordKind::Consolidate;
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17700,7 +17737,11 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17766,6 +17807,112 @@ const COL_CONFIDENCE_SIGNALS: &str = "confidence_signals";
 /// inline `format!` at every site.
 fn serialize_err(field: &str, e: impl std::fmt::Display) -> String {
     format!("serialize {field}: {e}")
+}
+
+/// #9949 — nanoseconds in one second: a chrono leap second carries a
+/// nanosecond field of at least this.
+const NANOS_PER_SEC: u32 = 1_000_000_000;
+
+/// #9949 — the UTC years an RFC 3339 timestamp can name (four digits). A
+/// stored instant outside them reads back as text no RFC 3339 parser
+/// takes, so a backup of the row could never be restored.
+const RFC3339_YEARS: std::ops::RangeInclusive<i32> = 0..=9999;
+
+/// #9949 — the `updated_at` instant a postgres write funnel binds to the
+/// `timestamptz` column, and the ONLY value [`local_stamped_metadata`]
+/// stamps (CBC-03: the field is private, so the two constructors below are
+/// the only way in, and both normalise in [`PgWriteClock::normalise`]).
+///
+/// The value is the instant the column stores, so its RFC 3339 rendering
+/// is the text a postgres read gives back: a leap second (`:60`, a chrono
+/// nanosecond field of one second or more) is folded into the next whole
+/// second with its fraction kept, which is what the `timestamptz` input
+/// function does with it; sub-microsecond digits are floored (flooring
+/// here, rather than leaving it to the driver, keeps a pre-2000
+/// sub-microsecond instant from being stored one microsecond later than
+/// the stamp: sqlx rounds the offset from the 2000 epoch toward zero,
+/// which is upward before 2000). An instant whose UTC year is outside
+/// [`RFC3339_YEARS`] is refused with an exact `IntegrityFailed` reason
+/// before any write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PgWriteClock(DateTime<Utc>);
+
+impl PgWriteClock {
+    /// The caller's `updated_at`: parsed (fail closed on a malformed
+    /// timestamp, per ERRORS-02), then normalised.
+    fn from_caller(updated_at: &str) -> StoreResult<Self> {
+        Self::normalise(
+            parse_rfc3339_required(updated_at)?,
+            crate::models::field_names::UPDATED_AT,
+            updated_at,
+        )
+    }
+
+    /// The wall clock, for a funnel that mints its own `updated_at`
+    /// (supersede), normalised by the same rule.
+    fn now() -> StoreResult<Self> {
+        let now = Utc::now();
+        Self::normalise(now, "wall clock", &now.to_rfc3339())
+    }
+
+    /// Fold a leap second, floor to the microsecond, refuse a year outside
+    /// [`RFC3339_YEARS`]. `what` and `shown` name the input in the reason.
+    fn normalise(t: DateTime<Utc>, what: &str, shown: &str) -> StoreResult<Self> {
+        use chrono::Timelike;
+        let unrepresentable = || StoreError::IntegrityFailed {
+            detail: format!("{what} {shown} names no instant a timestamptz column stores"),
+        };
+        let nanos = t.nanosecond();
+        let folded = if nanos >= NANOS_PER_SEC {
+            t.with_nanosecond(nanos - NANOS_PER_SEC)
+                .and_then(|t| t.checked_add_signed(chrono::TimeDelta::seconds(1)))
+                .ok_or_else(unrepresentable)?
+        } else {
+            t
+        };
+        let floored = truncate_to_microseconds(folded);
+        if !RFC3339_YEARS.contains(&chrono::Datelike::year(&floored)) {
+            return Err(StoreError::IntegrityFailed {
+                detail: format!(
+                    "{what} {shown} is {} in UTC, outside the years 0000 to 9999 an RFC 3339 \
+                     timestamp can name",
+                    floored.to_rfc3339()
+                ),
+            });
+        }
+        Ok(Self(floored))
+    }
+
+    /// The instant to bind to the `timestamptz` column.
+    fn instant(self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// #1757 / #9949 — the ONE local-authorship version-vector stamp for every
+/// postgres write funnel that lands a row of `memories` (postgres twin of
+/// the sqlite `storage::insert_inner` stamp): advance THIS node's own
+/// component of `metadata.version_vector` to `updated_at` (monotonic
+/// per-node max). The federation RECEIVE path (`apply_remote_memory`)
+/// never calls it, so a remote-applied row keeps its source clock.
+///
+/// `updated_at` is the [`PgWriteClock`] the funnel binds to the
+/// `timestamptz` column, already normalised to the instant the column
+/// stores. The stamp is its RFC 3339 UTC rendering, the exact text a
+/// postgres read gives back for that column, so for every caller clock
+/// the column accepts the stamp equals the stored `updated_at` and a
+/// backup and restore re-stamps the same value.
+fn local_stamped_metadata(
+    metadata: &serde_json::Value,
+    updated_at: PgWriteClock,
+) -> serde_json::Value {
+    let mut stamped = metadata.clone();
+    crate::models::stamp_version_vector(
+        &mut stamped,
+        crate::federation::identity::resolver::local_node_identity(),
+        &updated_at.instant().to_rfc3339(),
+    );
+    stamped
 }
 
 /// #2288 — shared constructor for the at-rest content-seal failure
@@ -21851,7 +21998,8 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -21869,15 +22017,7 @@ impl MemoryStore for PostgresStore {
         // / `merge_inbound`, so a remote-applied row never bumps this node.
         // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
         // preserved), so a re-store persists the advanced clock too.
-        let store_stamped_metadata = {
-            let mut m = memory.metadata.clone();
-            crate::models::stamp_version_vector(
-                &mut m,
-                crate::federation::identity::resolver::local_node_identity(),
-                &memory.updated_at,
-            );
-            m
-        };
+        let store_stamped_metadata = local_stamped_metadata(&memory.metadata, write_clock);
 
         // v0.7.0.1 G1 — INSERT memories + record quota usage in a single
         // transaction so the postgres path matches the SQLite parity laid
@@ -22464,13 +22604,14 @@ impl MemoryStore for PostgresStore {
                     return;
                 }
             };
-            let updated_at = match parse_rfc3339_required(&memory.updated_at) {
+            let write_clock = match PgWriteClock::from_caller(&memory.updated_at) {
                 Ok(v) => v,
                 Err(e) => {
                     push_err.get_or_insert(e);
                     return;
                 }
             };
+            let updated_at = write_clock.instant();
             let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
             let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
             let tags_json = match serde_json::to_value(&memory.tags) {
@@ -22554,7 +22695,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(updated_at)
                 .push_bind(last_accessed_at)
                 .push_bind(expires_at)
-                .push_bind(memory.metadata.clone())
+                .push_bind(local_stamped_metadata(&memory.metadata, write_clock))
                 .push_bind(memory.reflection_depth)
                 .push_bind(memory.memory_kind.as_str().to_string())
                 .push_bind(citations_json)
@@ -22940,7 +23081,8 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -23194,7 +23336,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, write_clock))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -23377,7 +23519,8 @@ impl MemoryStore for PostgresStore {
         consult_why_trace_gate_pg(memory)?;
 
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
         let tags_json =
@@ -23587,7 +23730,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(&memory.metadata)
+        .bind(local_stamped_metadata(&memory.metadata, write_clock))
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -25612,7 +25755,10 @@ impl MemoryStore for PostgresStore {
         //      one.
         //   3. Else NOOP — return the existing id.
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        // #9949 — the receive path stamps nothing, but binds the same
+        // normalised instant, so an `updated_at` no RFC 3339 timestamp
+        // can name is refused here as on every local funnel.
+        let updated_at = PgWriteClock::from_caller(&memory.updated_at)?.instant();
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -34554,7 +34700,8 @@ impl PostgresStore {
         // without an embedding column the `recall_hybrid` cosine
         // search filters out every row (`WHERE embedding IS NOT NULL`).
         let created_at = parse_rfc3339_required(&memory.created_at)?;
-        let updated_at = parse_rfc3339_required(&memory.updated_at)?;
+        let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
+        let updated_at = write_clock.instant();
         let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
@@ -34894,7 +35041,7 @@ impl PostgresStore {
             .bind(updated_at)
             .bind(last_accessed_at)
             .bind(expires_at)
-            .bind(&memory.metadata)
+            .bind(local_stamped_metadata(&memory.metadata, write_clock))
             .bind(memory.reflection_depth)
             .bind(memory.memory_kind.as_str())
             .bind(&citations_json)
