@@ -144,6 +144,36 @@ pub fn now_attestable_rfc3339() -> String {
     canonical_created_at_stamp(chrono::Utc::now())
 }
 
+/// #7565 / #7658 — payload hash of the `memory_link.created` audit row for a
+/// consolidate tombstone `derived_from` edge written at `edge_instant`.
+///
+/// The edge column keeps microseconds, so the pre-image commits to the
+/// microsecond-truncated stamp (for `created_at` and `valid_from`); a hash over
+/// the untruncated `to_rfc3339()` could not be re-derived from the stored edge.
+/// Pure, so a test can feed a fixed instant with sub-microsecond nanoseconds.
+///
+/// # Errors
+///
+/// Returns the CBOR encode error.
+pub fn consolidate_edge_audit_payload_hash(
+    src_id: &str,
+    dst_id: &str,
+    edge_instant: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<u8>> {
+    let stamp = canonical_created_at_stamp(edge_instant);
+    let signable = crate::identity::sign::SignableLink {
+        src_id,
+        dst_id,
+        relation: crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
+        observed_by: None,
+        created_at: Some(stamp.as_str()),
+        valid_from: Some(stamp.as_str()),
+        valid_until: None,
+    };
+    let cbor = crate::identity::sign::canonical_cbor(&signable)?;
+    Ok(crate::signed_events::payload_hash(&cbor))
+}
+
 /// The API surface a store-path write arrived on (#1985).
 ///
 /// The compiled default for `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` is
@@ -192,8 +222,34 @@ pub enum WriteSurface {
 /// SCOPE: direct CLI/MCP/HTTP store writes only; the federation receive
 /// boundary attests via the peer-authorship allowlist
 /// (`resolve_inbound_attribution`, #1464), not this flag.
+/// Test-only in-process override for [`require_agent_attestation_for`] and
+/// [`global_strict_attestation_enabled`] (#9390 M1): lets integration tests
+/// opt into permissive attestation without calling `unsafe { std::env::set_var }`
+/// inside multi-threaded Tokio runtimes. Tri-state: 0 = read env (production
+/// default), 1 = force permissive (`false`), 2 = force global-strict (`true`).
+static REQUIRE_ATTESTATION_TEST_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+/// Test-only in-process override for store-path attestation posture (#9390 M1).
+/// `Some(false)` forces permissive; `Some(true)` forces global-strict; `None`
+/// restores reading `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` from the environment.
+#[doc(hidden)]
+pub fn set_require_agent_attestation_for_test(forced: Option<bool>) {
+    let v = match forced {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    REQUIRE_ATTESTATION_TEST_OVERRIDE.store(v, std::sync::atomic::Ordering::Release);
+}
+
 #[must_use]
 pub fn require_agent_attestation_for(surface: WriteSurface) -> bool {
+    match REQUIRE_ATTESTATION_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     resolve_require_agent_attestation(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         surface,
@@ -221,6 +277,11 @@ pub const ENV_REQUIRE_AGENT_ATTESTATION: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTA
 /// unsigned MCP/CLI store.
 #[must_use]
 pub fn global_strict_attestation_enabled() -> bool {
+    match REQUIRE_ATTESTATION_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     matches!(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         Some(v) if crate::security_profile::is_truthy(v)

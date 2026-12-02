@@ -108,7 +108,7 @@ Post-v0.7.0 #987 (D1.6) the source-of-truth lives in `registered_tools()` — a 
 - Notification handling: all JSON-RPC notifications (requests without an `id` field) are correctly skipped without sending a response, per the JSON-RPC 2.0 specification
 - `run_mcp_server()` -- main loop: reads lines from stdin, parses JSON-RPC, dispatches, writes responses to stdout
 
-Protocol version: `2024-11-05`. All tool responses are wrapped in MCP content blocks (`{"content": [{"type": "text", "text": "..."}]}`). The protocol is AI-agnostic -- any MCP client can connect.
+Protocol version: negotiated at `initialize` against `SUPPORTED_PROTOCOL_REVISIONS` (`src/mcp/jsonrpc.rs`), currently `["2024-11-05"]`. A client `protocolVersion` in that list is echoed back; an unsupported, missing or non-string value is answered with the newest supported revision (the spec's downgrade) and a stderr `MCP initialize downgrade` diagnostic. Later revisions (the next one requires JSON-RPC batch receipt, which the stdio loop does not implement) are listed only once every delta is implemented (#6157). All tool responses are wrapped in MCP content blocks (`{"content": [{"type": "text", "text": "..."}]}`). The protocol is AI-agnostic -- any MCP client can connect.
 
 **MCP Prompts:** The server exposes 2 prompts via `prompts/list`:
 - **recall-first** -- System prompt with 8 behavioral rules for proactive memory use. Supports an optional `namespace` argument for scoped recall.
@@ -285,7 +285,7 @@ v1.0.0 wake plane (EPIC #3466) — a same-host, CONTENT-FREE push lane that turn
 
 ### `src/migrate.rs`
 
-Cross-backend migration tool — streams memories from one SAL backend to another (v0.7 track B, PR 2 of N). Gated behind `--features sal`; extended transparently by `--features sal-postgres`. Supported URLs: `sqlite:///abs/path.db`, `sqlite://./relative.db`, `postgres://user:pass@host:port/db`. CLI: `ai-memory migrate --from <url> --to <url> [--batch 1000] [--dry-run] [--namespace foo]`. Reads via `MemoryStore::list`, writes via `MemoryStore::store` with the source memory's id verbatim — adapter upsert-on-id semantics make repeated migration idempotent.
+Cross-backend migration tool — streams memories from one SAL backend to another (v0.7 track B, PR 2 of N). Gated behind `--features sal`; extended transparently by `--features sal-postgres`. Supported URLs: `sqlite:///abs/path.db`, `sqlite://./relative.db`, `postgres://user:pass@host:port/db`. CLI: `ai-memory migrate (--from <url> | --from-url-file <path>) (--to <url> | --to-url-file <path>) [--batch 1000] [--dry-run] [--namespace foo]`. Reads via `MemoryStore::list`, writes via `MemoryStore::store` with the source memory's id verbatim — adapter upsert-on-id semantics make repeated migration idempotent.
 
 ### `src/metrics.rs`
 
