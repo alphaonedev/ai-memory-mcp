@@ -614,31 +614,18 @@ impl PolicyEnv {
 
     #[allow(clippy::unused_self)]
     fn set(&self, guardians: Option<&[AgentKeypair]>, threshold: Option<usize>) {
-        use crate::identity::lineage::{RECOVERY_GUARDIAN_PUBKEYS_ENV, RECOVERY_THRESHOLD_ENV};
-        let keys = guardians.map(|g| {
-            g.iter()
-                .map(AgentKeypair::public_base64)
-                .collect::<Vec<_>>()
-                .join(",")
+        use crate::identity::lineage::{RecoveryPolicy, set_test_recovery_policy_override};
+        let policy = guardians.filter(|g| !g.is_empty()).map(|g| RecoveryPolicy {
+            guardians: g.iter().map(|kp| kp.public).collect(),
+            threshold: threshold.filter(|&t| t > 0),
         });
-        // SAFETY: test-only env mutation, serialised by the key_dir_env_lock
-        // this value holds.
-        unsafe {
-            match keys {
-                Some(k) => std::env::set_var(RECOVERY_GUARDIAN_PUBKEYS_ENV, k),
-                None => std::env::remove_var(RECOVERY_GUARDIAN_PUBKEYS_ENV),
-            }
-            match threshold {
-                Some(t) => std::env::set_var(RECOVERY_THRESHOLD_ENV, t.to_string()),
-                None => std::env::remove_var(RECOVERY_THRESHOLD_ENV),
-            }
-        }
+        set_test_recovery_policy_override(Some(policy));
     }
 }
 
 impl Drop for PolicyEnv {
     fn drop(&mut self) {
-        self.set(None, None);
+        crate::identity::lineage::set_test_recovery_policy_override(None);
     }
 }
 

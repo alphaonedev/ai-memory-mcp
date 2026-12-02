@@ -501,7 +501,7 @@ const PRIOR_STATE_TABLES: [&str; 5] = [
     "archived_memories",
     "agent_pubkey_history",
     "agent_lineage",
-    "signed_events",
+    crate::storage::schema_integrity::TABLE_SIGNED_EVENTS,
 ];
 
 /// #10027 (F1) — whether `table` exists. A failed probe propagates (an
@@ -568,7 +568,7 @@ fn destination_prior_state(conn: &Connection, env: &ExportEnvelope) -> Result<Ve
         };
         let title = crate::models::agent_registration_title(id);
         let registered: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
+            crate::storage::SQL_COUNT_MEMORY_BY_NS_TITLE,
             params![crate::models::AGENTS_NAMESPACE, title],
             |r| r.get(0),
         )?;

@@ -198,6 +198,13 @@ pub(crate) struct LineageRebindStep {
 /// The agent is not registered, a step is not authorized by the current
 /// ledger, a `bound_at` is malformed or not after the previous version, or a
 /// storage call fails.
+/// Shared registration-count probe on `memories` by `(namespace, title)`.
+pub(crate) const SQL_COUNT_MEMORY_BY_NS_TITLE: &str =
+    "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2";
+/// Shared registration-id lookup on `memories` by `(namespace, title)`.
+const SQL_SELECT_MEMORY_ID_BY_NS_TITLE: &str =
+    "SELECT id FROM memories WHERE namespace = ?1 AND title = ?2";
+
 pub(crate) fn restore_lineage_bindings_no_tx(
     conn: &Connection,
     agent_id: &str,
@@ -206,7 +213,7 @@ pub(crate) fn restore_lineage_bindings_no_tx(
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let title = crate::models::agent_registration_title(agent_id);
     let registered: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
+        SQL_COUNT_MEMORY_BY_NS_TITLE,
         params![AGENTS_NAMESPACE, &title],
         |r| r.get(0),
     )?;
@@ -275,7 +282,7 @@ pub(crate) fn restore_lineage_bindings_no_tx(
 /// object keeps the cid the import derived.
 fn restamp_registration_genesis_cid(conn: &Connection, title: &str) -> Result<()> {
     let id: String = conn.query_row(
-        "SELECT id FROM memories WHERE namespace = ?1 AND title = ?2",
+        SQL_SELECT_MEMORY_ID_BY_NS_TITLE,
         params![AGENTS_NAMESPACE, title],
         |r| r.get(0),
     )?;
@@ -319,7 +326,7 @@ pub(super) fn bind_agent_pubkey_no_tx(
     // enforced this, and it still does — this probe only moves the refusal
     // ahead of the append so the two cannot disagree).
     let registered: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
+        SQL_COUNT_MEMORY_BY_NS_TITLE,
         params![AGENTS_NAMESPACE, &title],
         |r| r.get(0),
     )?;
@@ -366,7 +373,7 @@ pub(super) fn bind_agent_pubkey_no_tx(
     // flag-OFF skips even the id lookup (byte-identical legacy path).
     if crate::config::append_only_enabled() {
         let mid: String = conn.query_row(
-            "SELECT id FROM memories WHERE namespace = ?1 AND title = ?2",
+            SQL_SELECT_MEMORY_ID_BY_NS_TITLE,
             params![AGENTS_NAMESPACE, &title],
             |r| r.get(0),
         )?;
