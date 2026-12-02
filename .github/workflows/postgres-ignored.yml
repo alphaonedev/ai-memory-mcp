@@ -114,7 +114,7 @@ jobs:
           export PATH
           url_file="$HOME/.ai-memory-ci-fed-url"
           if [ ! -f "$url_file" ]; then
-            echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"
+            echo "::error::$RUNNER_NAME is missing $url_file - the native cert tier URL is not provisioned on this node"
             exit 1
           fi
           CI_FED_DB="$(printf '%s' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_ignored" | cut -c1-63)"

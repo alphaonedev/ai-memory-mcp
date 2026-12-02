@@ -151,8 +151,15 @@ def end_group_line():
 
 def mask_line(value):
     """One ``::add-mask::`` line using Actions percent-encoding (``%25``, ``%0D``, ``%0A``) so the runner registers
-    the exact raw secret value verbatim while never allowing a line break to start another command."""
-    return "::add-mask::" + str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    the exact raw secret value verbatim while never allowing any line break to start another command."""
+    encoded = str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    pieces = []
+    for char in encoded:
+        if char in LINE_BREAK_CHARS:
+            pieces.append("\\x%02x" % ord(char) if ord(char) < 0x100 else "\\u%04x" % ord(char))
+        else:
+            pieces.append(char)
+    return "::add-mask::" + "".join(pieces)
 
 
 def log_line(text):

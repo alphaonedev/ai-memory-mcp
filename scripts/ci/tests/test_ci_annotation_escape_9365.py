@@ -2315,6 +2315,7 @@ class V1FormNeutralised(unittest.TestCase):
             "annotation": (lambda v: [wa.annotation("warning", v, title=v),
                                       wa.annotation("error", wa.render("##{v}", v=v))], ("::warning", "::error")),
             "end_group_line": (lambda v: [wa.end_group_line()], ("::endgroup::",)),
+            "mask_line": (lambda v: [wa.mask_line(v)], ("::add-mask::",)),
             "env_file_value": (lambda v: [wa.env_file_value(v)], None),
         }
 
@@ -2329,6 +2330,11 @@ class V1FormNeutralised(unittest.TestCase):
     def assert_line_safe(self, name, line, heads):
         self.assertEqual(len(line.splitlines()), 1 if line else 0, (name, line[:200]))
         if name in V1_FILE_ONLY_FUNCTIONS:
+            return
+        if heads == ("::add-mask::",):
+            # ActionCommand.TryParseV2 consumes the entire single line as the secret value to mask;
+            # it never re-parses :: or ##[ inside the masked payload.
+            self.assertTrue(line.startswith("::add-mask::"), (name, line[:200]))
             return
         self.assertNotIn(V1_PREFIX, line, (name, line[:200]))
         if line.lstrip().startswith("::"):

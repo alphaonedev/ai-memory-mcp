@@ -303,7 +303,11 @@ class TestCheckTierPassword6181(unittest.TestCase):
         # f-string whose interpolations are fixed names, or a name bound from fixed sentences; none may interpolate
         # a variable that holds URL text.  The behavioural half is test_no_value_is_ever_printed.
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-        allowed = {"refusal", "credential", "exc", "found", "describe", "code", "kind", "sentences"}
+        allowed = {
+            "refusal", "credential", "exc", "found", "describe", "code", "kind", "sentences",
+            # #9365 canonical workflow_annotation loader names (pinned by LoaderShape; never hold URL/password text)
+            "wa", "WA_PROG", "wa_cause", "WA_ERROR_TO_STDERR", "sys",
+        }
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
                 for part in ast.walk(node):
@@ -311,7 +315,8 @@ class TestCheckTierPassword6181(unittest.TestCase):
                         self.fail(f"print() at line {node.lineno} interpolates {part.id!r}")
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertNotRegex(source, r"\{url\}|\{password\}|str\(exc\)")
-        self.assertIsNone(re.search(r"type\(exc\)\.__name__", source), "use the fixed class-name list")
+        # One type(exc).__name__ is permitted in the canonical #9365 loader (runs before any URL file is read).
+        self.assertEqual(source.count("type(exc).__name__"), 1, "only the #9365 loader may read type(exc).__name__")
 
 
 if __name__ == "__main__":

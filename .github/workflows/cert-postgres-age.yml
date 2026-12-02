@@ -223,7 +223,7 @@ jobs:
           export PATH
           url_file="$HOME/.ai-memory-ci-fed-url"
           if [ ! -f "$url_file" ]; then
-            echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"
+            echo "::error::$RUNNER_NAME is missing $url_file - the native cert tier URL is not provisioned on this node"
             exit 1
           fi
           # Unique db name: valid pg identifier (lowercase, [a-z0-9_], <=63
