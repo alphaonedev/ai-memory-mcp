@@ -51,9 +51,9 @@ choice. Switch to postgres+AGE when one or more of these is true:
   sharing the same store. Postgres is the supported topology;
   sqlite-over-NFS is not.
 
-The two backends are at **schema parity at v102**
-(`CURRENT_SCHEMA_VERSION = 102` on both ladders — the postgres upgrade
-ladder ends at `migrate_v102()`).
+The two backends are at **schema parity at v103**
+(`CURRENT_SCHEMA_VERSION = 103` on both ladders — the postgres upgrade
+ladder ends at `migrate_v103()`).
 
 **Schema parity is NOT feature parity.** Some postgres ladder arms are
 version-stamp no-ops rather than real DDL, so a matching version number
@@ -358,7 +358,7 @@ What it does (see `src/cli/schema_init.rs`):
    `migrate` verb uses — the open itself runs `INIT_SCHEMA` (the
    bundled `src/store/postgres_schema.sql`, idempotent `CREATE TABLE
    IF NOT EXISTS` throughout) plus the in-process upgrade ladder up to
-   schema v102 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
+   schema v103 (the current `CURRENT_SCHEMA_VERSION`) as a side effect. The
    `vector` (pgvector) extension is
    **required** — `CREATE EXTENSION IF NOT EXISTS vector` failing
    aborts the bootstrap.

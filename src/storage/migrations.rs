@@ -7,7 +7,7 @@
 //! constant, and the `migrate` function out of `src/db.rs` into
 //! this sub-module. Pure refactor — semantics unchanged. The
 //! `MAX_SUPPORTED_SCHEMA` constant in `cli::boot` must still bump
-//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 102).
+//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 103).
 //! Versions 45/46 are reserved for sibling provenance-write landings
 //! (Gaps 1+2, #884/#885); this crate jumps 44 → 47 for Gap 3 (#886).
 //! v48 (Track D #933) adds the `federation_push_dlq` table so quorum-
@@ -1002,7 +1002,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_api_keys_agent ON agent_api_keys(agent_id);
 /// for schema reporting and compatibility checks. Settled ladder arms still
 /// gate on their own literal rung so adding v98 cannot make a v96 database
 /// skip v97.
-const CURRENT_SCHEMA_VERSION: i64 = 102;
+const CURRENT_SCHEMA_VERSION: i64 = 103;
 
 /// v1.0.0 #2555 — the ABSOLUTE upper ceiling for a `schema_version` stamp,
 /// the single source of truth shared by the SQL-side `CHECK` constraint (the
@@ -1852,6 +1852,22 @@ pub(super) fn repair_under_writer_lock(conn: &Connection) -> Result<bool> {
     embed_skip::repair_sqlite_after_trigger_gap(conn)?;
     repair_txn.commit()?;
     Ok(true)
+}
+
+// v103 (#4024, security / data-integrity): durable operation identity for
+// federated action transitions — `action_transition_nonces`, written by
+// `actions::transition_cas_once` in the SAME transaction as the CAS, so an
+// op's identity is recorded iff the op was applied. Additive
+// `CREATE TABLE IF NOT EXISTS`, idempotent, reversible (NoLoss). The postgres
+// twin is `PostgresStore::migrate_v103`.
+const MIGRATION_V103_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0087_v103_action_transition_nonces.sql");
+
+fn migrate_v103(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V103_SQLITE)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (103)", [])?;
+    Ok(())
 }
 
 // COVERAGE: per-version ALTER/CREATE branches inside this function
@@ -4583,9 +4599,14 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
             super::a2a_tasks::migrate_v101(conn)?;
         }
 
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 102 {
             // v102 (#8341): the v97 projection triggers become abort guards.
             super::agent_projection::migrate_v102(conn)?;
+        }
+
+        if version < CURRENT_SCHEMA_VERSION {
+            // v103 (#4024): federated transition identity, atomic with the CAS.
+            migrate_v103(conn)?;
         }
 
         // v88 (#2578, v1.0.0: composite list/archive ordering indexes on

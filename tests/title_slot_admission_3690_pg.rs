@@ -134,7 +134,8 @@ async fn pg_schema_tip_carries_the_partial_title_slot_index_3690() {
         .await
         .expect("schema_version");
     // #8341: tip pin moved 101 -> 102 with the FTS projection guard.
-    assert_eq!(version, 102);
+    // Tip moved to v103 (#4024, additive table); the v100 index is unchanged.
+    assert_eq!(version, 103);
     let indexdef: String = sqlx::query_scalar(
         "SELECT indexdef FROM pg_indexes WHERE indexname = 'memories_title_ns_uidx'",
     )
