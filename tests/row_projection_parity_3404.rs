@@ -336,10 +336,6 @@ async fn postgres_get_search_recall_project_the_stored_row_3404() {
     let mut vec = vec![0.0_f32; dim];
     vec[0] = 1.0;
     let space = embedding_space_fingerprint("parity-3404-model");
-    store
-        .update_embedding(&ctx, &id, Some(&vec), &space)
-        .await
-        .expect("stamp embedding");
 
     for n in [2_i64, 3_i64] {
         store
@@ -354,6 +350,12 @@ async fn postgres_get_search_recall_project_the_stored_row_3404() {
             .await
             .expect("update");
     }
+    // #8907: content edits clear stale vectors, so stamp the v3 vector AFTER
+    // the two updates (matching the sqlite twin above).
+    store
+        .update_embedding(&ctx, &id, Some(&vec), &space)
+        .await
+        .expect("stamp embedding");
 
     let truth = store.get(&ctx, &id).await.expect("get");
     assert_eq!(truth.version, 3, "pg get must report the stored version 3");
