@@ -92,8 +92,9 @@ pub(crate) fn group_indices_by_partition(
     groups
 }
 
-// Only the sal-gated reflection pass derives a row from a cluster today.
-#[cfg(any(feature = "sal", test))]
+// Retained under `#[cfg(test)]` for the `#8758` unit test now that `#8850`
+// routes curator reflection visibility through the full partition helper.
+#[cfg(test)]
 /// Breadth rank of a visibility arm: lower is narrower. An out-of-range
 /// subtree index ranks with owner-private, the narrowest arm (fail closed).
 fn breadth_rank(arm: ScopeArm) -> u8 {
@@ -106,7 +107,7 @@ fn breadth_rank(arm: ScopeArm) -> u8 {
     }
 }
 
-#[cfg(any(feature = "sal", test))]
+#[cfg(test)]
 /// The canonical `metadata.scope` token of the narrowest visibility arm among
 /// `rows`, for a row derived from them. Empty input yields `private`.
 pub(crate) fn narrowest_scope_token<'m>(
