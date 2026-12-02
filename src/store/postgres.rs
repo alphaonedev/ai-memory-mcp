@@ -31672,13 +31672,21 @@ impl MemoryStore for PostgresStore {
                             });
                         }
                     };
-                    // Stamp fresh id + timestamps for idempotent replay.
-                    mem.id = uuid::Uuid::new_v4().to_string();
-                    let now = Utc::now().to_rfc3339();
-                    mem.created_at.clone_from(&now);
-                    mem.updated_at = now;
-                    mem.access_count = 0;
-                    Some(self.store(ctx, &mem).await?)
+                    // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                    // `created_at` verbatim for attested payloads (SQLite parity).
+                    let has_signed_attestation =
+                        crate::storage::prepare_pending_store_memory(&mut mem).map_err(|e| {
+                            StoreError::IntegrityFailed {
+                                detail: e.to_string(),
+                            }
+                        })?;
+                    let actual_id = if has_signed_attestation {
+                        self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
+                            .await?
+                    } else {
+                        self.store(ctx, &mem).await?
+                    };
+                    Some(actual_id)
                 }
             }
             "delete" => {

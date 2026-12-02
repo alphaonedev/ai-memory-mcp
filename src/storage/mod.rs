@@ -896,6 +896,8 @@ pub use merge_inbound_authorized_4023::{
 mod federation_by_id_4447;
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
 mod title_slot_archive;
+// #10011 — the attested-update entry point the session-signer re-seal uses.
+pub mod row_attestation;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
@@ -1053,6 +1055,8 @@ pub use reflect::{
 // parity with pre-L0.5-3.
 #[allow(unused_imports)]
 pub(crate) use reflect::emit_reflection_depth_exceeded_audit;
+#[cfg(feature = "sal")]
+pub(crate) use reflect::reflect_with_hooks_internal;
 
 /// v1.0.0 #2383 (N1) — operator knob that reverts the read path to the
 /// pre-#2383 uniform fail-CLOSED posture: when truthy, an undecryptable
@@ -10393,7 +10397,15 @@ pub fn consolidate_with_expected_versions(
     // REFUSED (before any write). Substrate / curator consolidates
     // (`substrate_authored`, the SAL `for_admin` ConsolidationPass) are exempt,
     // exactly like the SAL `store()` surface (env #48).
-    if !substrate_authored && crate::identity::attest::global_strict_attestation_enabled() {
+    // #9926 — a consolidate by the stdio session agent is sealed (signed and
+    // verified) below, so it is not unsigned and is admitted here; a seal
+    // failure refuses it inside the write transaction.
+    let session_sealed =
+        !substrate_authored && crate::identity::session_signer::covers(consolidator_agent_id);
+    if !substrate_authored
+        && !session_sealed
+        && crate::identity::attest::global_strict_attestation_enabled()
+    {
         return Err(anyhow::anyhow!(
             "{}",
             crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE
@@ -10656,16 +10668,46 @@ pub fn consolidate_with_expected_versions(
         consult_why_trace_gate(&candidate)?;
         // #8341 - the ledger projection, inside this write txn.
         let projected = agent_projection::projected(conn, &candidate)?;
-        let (summary, metadata_json) = match &projected {
-            Some(p) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
-            None => (summary, metadata_json),
+        // #9926 — seal the row exactly as it will be persisted (after the
+        // ledger projection), so the signed title and content are the
+        // inserted ones. The replay-ledger admission runs inside this write
+        // transaction and rolls back with it.
+        let session_row = if session_sealed {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            let mut row = projected.clone().unwrap_or_else(|| candidate.clone());
+            // The unsigned gate was skipped because the signer covers this
+            // agent, so anything but `Signed` refuses (fail closed).
+            match seal_sync(conn, &mut row, consolidator_agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => {
+                    return Err(crate::errors::refusal(
+                        crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                    ));
+                }
+                SealOutcome::Refused(reason) => {
+                    return Err(crate::errors::refusal(reason));
+                }
+            }
+            crate::validate::validate_metadata(&row.metadata)
+                .context("merged metadata exceeds size limit")?;
+            Some(row)
+        } else {
+            None
+        };
+        let title = session_row.as_ref().map_or(title, |row| row.title.as_str());
+        let (summary, metadata_json) = match (&session_row, &projected) {
+            (Some(row), _) => (row.content.as_str(), serde_json::to_string(&row.metadata)?),
+            (None, Some(p)) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
+            (None, None) => (summary, metadata_json),
         };
         // v0.9.0 G8 (#1825) — a consolidated memory is a fresh genesis, so
         // it mints its own content-id from the (plaintext) summary + the
         // candidate's genesis identity. Minted BEFORE the #228 seal swap
         // below so the cid always hashes the plaintext summary, never the
         // ciphertext placeholder (mirrors the `db::insert` ordering).
-        let cid_stamp = crate::identity::cid::stamp_memory_cid(&candidate);
+        // #9926 — a sealed row hashes the bytes it signed and persists.
+        let cid_stamp =
+            crate::identity::cid::stamp_memory_cid(session_row.as_ref().unwrap_or(&candidate));
         // #228/#2301 Commit B — at-rest content encryption on the consolidate
         // funnel. This raw INSERT bypasses the `db::insert` chokepoint (where
         // the SQLite seal normally lands), so without this call a curator
@@ -12179,10 +12221,19 @@ pub fn entity_register(
         // stamped `attest_level="claimed"` so an attestation census is truthful.
         // Refuses BEFORE the insert below, so no partial row is written.
         let mut metadata = serde_json::Value::Object(meta_map);
-        crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+        // #9926 — an entity registered by the stdio session agent is sealed
+        // (signed and verified) below instead of crossing the unsigned gate.
+        let session_agent = agent_id.filter(|a| crate::identity::session_signer::covers(a));
+        if session_agent.is_none() {
+            crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+        }
 
-        let now = Utc::now().to_rfc3339();
-        let mem = Memory {
+        let now = if session_agent.is_some() {
+            crate::identity::attest::now_attestable_rfc3339()
+        } else {
+            Utc::now().to_rfc3339()
+        };
+        let mut mem = Memory {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
             valid_from: None,
             valid_until: None,
@@ -12214,6 +12265,20 @@ pub fn entity_register(
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
         };
+        if let Some(agent) = session_agent {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            // The unsigned gate was skipped because the signer covers this
+            // agent, so anything but `Signed` refuses (fail closed).
+            match seal_sync(conn, &mut mem, agent) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => {
+                    return Err(crate::errors::refusal(
+                        crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                    ));
+                }
+                SealOutcome::Refused(reason) => return Err(crate::errors::refusal(reason)),
+            }
+        }
         let id = insert(conn, &mem).context("insert entity memory")?;
         (id, true)
     };
@@ -24245,13 +24310,16 @@ pub fn execute_pending_action_gated(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
-                // Stamp fresh id + timestamps so the execution is idempotent on replay.
-                mem.id = uuid::Uuid::new_v4().to_string();
-                let now = Utc::now().to_rfc3339();
-                mem.created_at.clone_from(&now);
-                mem.updated_at = now;
-                mem.access_count = 0;
-                let actual_id = insert(conn, &mem)?;
+                // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                // `created_at` verbatim for attested payloads and insert
+                // without silent upsert-overwrite so a pre-existing row's
+                // older `created_at` cannot invalidate `write_signature`.
+                let has_signed_attestation = prepare_pending_store_memory(&mut mem)?;
+                let actual_id = if has_signed_attestation {
+                    insert_no_overwrite(conn, &mem)?
+                } else {
+                    insert(conn, &mem)?
+                };
                 Some(actual_id)
             }
         }
@@ -24331,6 +24399,45 @@ pub fn execute_pending_action_gated(
         pa.decided_by.as_deref(),
     );
     Ok(memory_id)
+}
+
+/// #9953 F2 — prepare a deserialised `PendingAction` `"store"` payload for
+/// execution on either SQLite or PostgreSQL.
+///
+/// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
+/// When the queued payload carries a persisted `write_signature` or
+/// `attest_level == "agent_attested"`, `created_at` MUST be preserved verbatim
+/// so the signature (which commits to `created_at`) stays verifiable; a signed
+/// payload missing a valid RFC3339 `created_at` fails closed rather than
+/// overwriting `created_at` and landing an `agent_attested` row with a forged
+/// signature. Returns `true` when the payload carries a signed attestation.
+pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let has_signed_attestation = mem
+        .metadata
+        .get(field_names::WRITE_SIGNATURE)
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+        || mem
+            .metadata
+            .get(field_names::ATTEST_LEVEL)
+            .and_then(|v| v.as_str())
+            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    mem.id = uuid::Uuid::new_v4().to_string();
+    if has_signed_attestation {
+        if mem.created_at.trim().is_empty()
+            || chrono::DateTime::parse_from_rfc3339(&mem.created_at).is_err()
+        {
+            return Err(anyhow::Error::new(StorageError::InvalidArgument {
+                reason: "invalid store payload: signed memory missing valid created_at".into(),
+            }));
+        }
+    } else {
+        mem.created_at.clone_from(&now);
+    }
+    mem.updated_at = now;
+    mem.access_count = 0;
+    Ok(has_signed_attestation)
 }
 
 /// v0.7.0 S5-H1 — replay an approved reflect pending action through
