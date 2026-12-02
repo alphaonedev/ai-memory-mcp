@@ -188,7 +188,7 @@ jobs:
       # (its own cache key), so this job builds neither.
       - name: Build the test targets (no run)
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo test --no-run
+        run: cargo test --locked --no-run
 
   coverage:
     name: Rust cache warm (Per-Module Coverage deps)
@@ -379,6 +379,8 @@ jobs:
       - name: Install cargo-llvm-cov
         if: steps.rust-cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@6001e75680da9482e125349961b715573ec77af8 # cargo-llvm-cov
+        with:
+          tool: cargo-llvm-cov@0.9.1
 
       # The instrumented build of the PR job's first llvm-cov call, same features and
       # targets. The test filter matches no test, so the binaries start and exit at once
@@ -387,6 +389,7 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           cargo llvm-cov \
+            --locked \
             --no-report \
             --features sal,sal-postgres \
             --lib --tests \
@@ -471,6 +474,7 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           cargo check \
+            --locked \
             --target aarch64-linux-android \
             --no-default-features \
             --features sqlite-bundled \
@@ -494,4 +498,4 @@ jobs:
 
       - name: Build release (release-profile smoke)
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo build --release
+        run: cargo build --locked --release

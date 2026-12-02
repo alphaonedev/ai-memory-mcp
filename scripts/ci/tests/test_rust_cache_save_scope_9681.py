@@ -98,6 +98,7 @@ JOBS: dict[str, dict[str, str]] = {
         "lint": "Lint (fmt + clippy)",
         "build-script-vetting": "Build-script custom-build ledger gate (#2635)",
         "actionlint": "actionlint (workflow-injection guard)",
+        "dependency-floors": "Dependency floors (OSV)",
         "msrv": "MSRV (Rust 1.98)",
         "check": "Check (${{ matrix.leg }})",
         "postgres-feature": "Postgres feature gate",
@@ -145,7 +146,7 @@ JOBS: dict[str, dict[str, str]] = {
 
 # ci-gate folds these jobs (the others are required contexts by their own names); a step moved
 # into a job outside this list and outside the required contexts stops failing a required context.
-CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "check", "mobile-cross-compile")
+CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "dependency-floors", "check", "mobile-cross-compile")
 
 # Job -> ordered labels of its test and gate steps (run text matching TEST_RUN_RE). A plain YAML
 # step name ends at ` #`, so some labels below stop mid-parenthesis exactly as GitHub shows them.
@@ -1504,24 +1505,24 @@ NON_PRODUCING_SUBCOMMANDS: dict[str, str] = {
 # PR-leg cargo lines a static read cannot resolve (shell variables, or a second call over the
 # same build): (workflow, job, exact line) -> (the warm command it needs, or None, reason).
 RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
-    ("ci.yml", "check", 'cargo test --no-run "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --no-run "$@"'): (
+        "cargo test --locked --no-run",
         ("run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
         "full suite passes no argument and the impact path passes --lib / --test names, a subset "
         "of the same build")),
-    ("ci.yml", "check", 'cargo test --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --no-fail-fast "$@"'): (
+        "cargo test --locked --no-run",
         "runs the binaries the prebuild line above it built, with the same arguments"),
-    ("ci.yml", "check", 'cargo test --doc --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --doc --no-fail-fast "$@"'): (
+        "cargo test --locked --no-run",
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
-    ("ci.yml", "check", 'cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
+    ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
-     ("cargo llvm-cov --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
+     ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
      "--test-threads=1")): (
-        ("cargo llvm-cov --no-report --features sal,sal-postgres --lib --tests --workspace -- "
+        ("cargo llvm-cov --locked --no-report --features sal,sal-postgres --lib --tests --workspace -- "
         "--test-threads=1"),
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
