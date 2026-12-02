@@ -1424,7 +1424,7 @@ fn canonical_cell_bytes_are_written_out_10092() {
     for (ty, cell, want) in refused {
         let mut got = Vec::new();
         assert_eq!(
-            encode_cell(ty, &cell, &mut got),
+            encode_cell(ty, &cell, &mut got).map_err(|e| e.0),
             Err(want.to_string()),
             "{ty:?} {cell:?}"
         );
