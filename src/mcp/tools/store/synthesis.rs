@@ -900,7 +900,9 @@ mod tests {
 
     /// #10011 synthesis sibling: a signed store re-seals the merged candidate
     /// and the provenance row inside the merge txn; with no signer for the
-    /// owner it is refused and nothing of the merge is committed.
+    /// owner it is refused and nothing of the merge is committed. Runs in an
+    /// isolated child process so the process-global `SESSION_SIGNER` `OnceLock`
+    /// never collides with sibling lib tests (#9953 F4).
     #[test]
     fn synthesis_update_reseals_or_refuses_and_rolls_back_10011() {
         // #10012: installing the process-wide session signer arms every later
@@ -911,7 +913,6 @@ mod tests {
         ) {
             return;
         }
-        crate::identity::attest::permissive_attestation_for_lib_tests();
         let kp = crate::identity::keypair::generate(KEYED_OWNER_10011).expect("keypair");
         // The session agent is registered and bound BEFORE the signer exists,
         // as the stdio boot requires (#9926 REFUSE_UNBOUND); the rows then

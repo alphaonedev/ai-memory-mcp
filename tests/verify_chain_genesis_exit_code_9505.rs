@@ -172,6 +172,10 @@ fn run_bin(dir: &Path, path: &Path, json_mode: bool) -> Output {
 /// The built binary; `cid` adds the fleet-wide `--cid` sweep.
 fn run_bin_with(dir: &Path, path: &Path, json_mode: bool, cid: bool) -> Output {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.current_dir(dir)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
@@ -464,6 +468,10 @@ fn binary_unknown_root_still_exits_1_9505() {
     let dir = scratch_dir("bin-unknown");
     let path = seeded_db(dir.path(), None);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .current_dir(dir.path())
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")

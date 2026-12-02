@@ -35,7 +35,6 @@ use std::io::Read as _;
 use std::sync::OnceLock;
 
 use anyhow::Result;
-use zeroize::Zeroize as _;
 
 use crate::identity::keypair::{AgentKeypair, canonical_public_base64, encode_public_base64};
 use crate::models::Memory;
@@ -85,6 +84,9 @@ pub const REFUSE_FORWARD: &str = "mcp session signer (#9926): AI_MEMORY_MCP_SIGN
 /// A second install in one process.
 pub const REFUSE_ALREADY_INSTALLED: &str =
     "mcp session signer (#9926): a session signer is already installed; refusing to start";
+/// Non-Unix build where `O_NOFOLLOW` / `uid` / `mode` custody checks are unavailable (#9953 F6).
+pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
+    "mcp session signer (#9926): signing key file custody checks require Unix; refusing to start";
 
 /// Prefix of every per-write refusal [`seal_sync`] returns.
 pub const SEAL_REFUSAL_PREFIX: &str =
@@ -94,6 +96,14 @@ pub const SEAL_REFUSAL_PREFIX: &str =
 fn seal_refusal(reason: impl std::fmt::Display) -> String {
     format!("{SEAL_REFUSAL_PREFIX}: {reason}")
 }
+
+/// Closed-vocabulary per-write refusal reasons (#9953 F5): internal SQLite /
+/// storage error text is logged via `tracing::error!` and never interpolated
+/// into caller-facing MCP error payloads (`#3688`, `ERRORS-15`).
+pub const REFUSE_SEAL_SIGNING: &str = "signing failed";
+pub const REFUSE_SEAL_BOUND_LOOKUP: &str = "bound key lookup failed";
+pub const REFUSE_RESEAL_ROW_READ: &str = "merged row read failed";
+pub const REFUSE_RESEAL_PERSIST: &str = "persisting the seal failed";
 
 /// The process-global signer. Set at most once, by [`install_from_env`].
 static SESSION_SIGNER: OnceLock<SessionSigner> = OnceLock::new();
@@ -954,27 +964,32 @@ fn stored_seal_verifies(
 
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
-/// zeroized. The error is one `REFUSE_*` reason; it never carries key bytes.
+/// stack-allocated and wrapped in [`zeroize::Zeroizing`] (zero heap
+/// reallocation). Non-Unix targets fail closed with
+/// [`REFUSE_UNSUPPORTED_PLATFORM`] (#9953 F6). The error is one `REFUSE_*`
+/// reason; it never carries key bytes.
 fn read_session_key(
     path: &std::path::Path,
 ) -> std::result::Result<ed25519_dalek::SigningKey, &'static str> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(REFUSE_UNSUPPORTED_PLATFORM)
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
         // O_NONBLOCK: a fifo planted at the path cannot park the boot.
         options
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let file = options.open(path).map_err(|error| open_refusal(&error))?;
-    let meta = file.metadata().map_err(|_| REFUSE_READ)?;
-    if !meta.is_file() {
-        return Err(REFUSE_NOT_REGULAR);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
+        let mut file = options.open(path).map_err(|error| open_refusal(&error))?;
+        let meta = file.metadata().map_err(|_| REFUSE_READ)?;
+        if !meta.is_file() {
+            return Err(REFUSE_NOT_REGULAR);
+        }
         // SAFETY: geteuid is always defined on unix and has no preconditions (UNSAFE-01).
         let euid = unsafe { libc::geteuid() };
         if meta.uid() != euid {
@@ -983,23 +998,27 @@ fn read_session_key(
         if meta.mode() & 0o077 != 0 {
             return Err(REFUSE_MODE);
         }
+        // Bounded read into a fixed stack buffer (#9953 F6): zero heap
+        // allocation (so `read_to_end` can never reallocate and leave an
+        // unzeroed copy on the heap), and one byte over the key length proves
+        // an over-long file without reading it whole.
+        let mut raw = zeroize::Zeroizing::new([0u8; SECRET_KEY_BYTES + 1]);
+        let mut total = 0usize;
+        while total < raw.len() {
+            match file.read(&mut raw[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(REFUSE_READ),
+            }
+        }
+        if total != SECRET_KEY_BYTES {
+            return Err(REFUSE_LENGTH);
+        }
+        let mut key = zeroize::Zeroizing::new([0u8; SECRET_KEY_BYTES]);
+        key.copy_from_slice(&raw[..SECRET_KEY_BYTES]);
+        Ok(ed25519_dalek::SigningKey::from_bytes(&key))
     }
-    // Bounded read: one byte over the key length proves an over-long file
-    // without reading it whole; the buffer is sized up front so it never
-    // reallocates (a reallocation would leave an unwiped copy).
-    let mut raw = zeroize::Zeroizing::new(Vec::with_capacity(SECRET_KEY_BYTES + 1));
-    let cap = u64::try_from(SECRET_KEY_BYTES + 1).map_err(|_| REFUSE_READ)?;
-    file.take(cap)
-        .read_to_end(&mut raw)
-        .map_err(|_| REFUSE_READ)?;
-    let mut key = [0u8; SECRET_KEY_BYTES];
-    if raw.len() != SECRET_KEY_BYTES {
-        return Err(REFUSE_LENGTH);
-    }
-    key.copy_from_slice(&raw);
-    let signing = ed25519_dalek::SigningKey::from_bytes(&key);
-    key.zeroize();
-    Ok(signing)
 }
 
 /// Map an open failure to its exact refusal.
@@ -1060,10 +1079,23 @@ fn seal_with(
         mem.created_at = attest::now_attestable_rfc3339();
     }
     attest::redact_before_sign(mem);
-    let signature = attest::sign_memory_write(&signer.keypair, mem, &signer.agent_id)
-        .map_err(|e| format!("signing failed: {e}"))?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id)
-        .map_err(|e| format!("bound key lookup failed: {e}"))?;
+    let signature =
+        attest::sign_memory_write(&signer.keypair, mem, &signer.agent_id).map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                error = %e,
+                "mcp session signer (#9926): signing failed"
+            );
+            REFUSE_SEAL_SIGNING.to_string()
+        })?;
+    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            error = %e,
+            "mcp session signer (#9926): bound key lookup failed"
+        );
+        REFUSE_SEAL_BOUND_LOOKUP.to_string()
+    })?;
     let level = attest::stamp_attestation(
         mem,
         &signer.agent_id,
@@ -1163,7 +1195,15 @@ fn reseal_with(
     // `get_any`: a quarantined or tombstoned row still has an owner and a
     // stored envelope to seal (#10012); `get` would hide it.
     let mut row = crate::db::get_any(conn, id)
-        .map_err(|e| format!("merged row read failed: {e}"))?
+        .map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                row_id = %id,
+                error = %e,
+                "mcp session signer (#10011): merged row read failed"
+            );
+            REFUSE_RESEAL_ROW_READ.to_string()
+        })?
         .ok_or_else(|| "the merged row is gone".to_string())?;
     let owner = row
         .metadata
@@ -1182,10 +1222,25 @@ fn reseal_with(
     if (&row.title, &row.content, &row.tags) != (&stored.0, &stored.1, &stored.2) {
         return Err("the merged row bytes differ from their redacted form".to_string());
     }
-    let signature = attest::sign_memory_write(&signer.keypair, &row, &signer.agent_id)
-        .map_err(|e| format!("signing failed: {e}"))?;
-    let bound = crate::db::agent_pubkey(conn, &signer.agent_id)
-        .map_err(|e| format!("bound key lookup failed: {e}"))?;
+    let signature =
+        attest::sign_memory_write(&signer.keypair, &row, &signer.agent_id).map_err(|e| {
+            tracing::error!(
+                agent_id = %signer.agent_id,
+                row_id = %id,
+                error = %e,
+                "mcp session signer (#10011): re-seal signing failed"
+            );
+            REFUSE_SEAL_SIGNING.to_string()
+        })?;
+    let bound = crate::db::agent_pubkey(conn, &signer.agent_id).map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            row_id = %id,
+            error = %e,
+            "mcp session signer (#10011): re-seal bound key lookup failed"
+        );
+        REFUSE_SEAL_BOUND_LOOKUP.to_string()
+    })?;
     let level = attest::stamp_attestation(
         &mut row,
         &signer.agent_id,
@@ -1210,226 +1265,22 @@ fn reseal_with(
         AttestLevel::AgentAttested.as_str(),
         &signature_b64,
     )
-    .map_err(|e| format!("persisting the seal failed: {e}"))?;
+    .map_err(|e| {
+        tracing::error!(
+            agent_id = %signer.agent_id,
+            row_id = %id,
+            error = %e,
+            "mcp session signer (#10011): persisting the seal failed"
+        );
+        REFUSE_RESEAL_PERSIST.to_string()
+    })?;
     Ok(Resealed)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "session_signer_reseal_10379_tests.rs"]
+mod reseal_10379_tests;
 
-    /// Per-session key isolation: the signer covers exactly its own agent.
-    /// No stdio funnel reaches `covers` with a foreign agent (the identity
-    /// layer refuses the mismatch first), so this guard is pinned here.
-    #[test]
-    fn signer_covers_only_its_session_agent_9926() {
-        let signer = SessionSigner {
-            agent_id: "agent-a-9926".to_string(),
-            keypair: crate::identity::keypair::generate("agent-a-9926").expect("keypair"),
-        };
-        assert!(signer.covers("agent-a-9926"));
-        for other in [
-            "agent-b-9926",
-            "agent-a-9926x",
-            "agent-a-992",
-            "",
-            "AGENT-A-9926",
-        ] {
-            assert!(!signer.covers(other), "signer must not cover {other:?}");
-        }
-    }
-
-    #[test]
-    fn open_refusal_maps_each_kind_9926() {
-        let rows: [(std::io::Error, &str); 3] = [
-            (
-                std::io::Error::from(std::io::ErrorKind::NotFound),
-                REFUSE_MISSING,
-            ),
-            (
-                std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-                REFUSE_OPEN,
-            ),
-            (
-                std::io::Error::from_raw_os_error(libc::ELOOP),
-                REFUSE_SYMLINK,
-            ),
-        ];
-        for (error, expected) in rows {
-            assert_eq!(open_refusal(&error), expected);
-        }
-    }
-
-    #[test]
-    fn read_session_key_refuses_wrong_lengths_9926() {
-        let dir = tempfile::tempdir_in(
-            std::env::var_os("TMPDIR")
-                .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from),
-        )
-        .expect("tempdir");
-        for len in [0usize, 1, 31, 33, 64, 4096] {
-            let path = dir.path().join(format!("k{len}"));
-            std::fs::write(&path, vec![7u8; len]).expect("write");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                    .expect("chmod");
-            }
-            assert_eq!(
-                read_session_key(&path).err(),
-                Some(REFUSE_LENGTH),
-                "len {len}"
-            );
-        }
-        let ok = dir.path().join("k32");
-        std::fs::write(&ok, [7u8; 32]).expect("write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-        }
-        assert!(read_session_key(&ok).is_ok());
-        assert_eq!(read_session_key(dir.path()).err(), Some(REFUSE_NOT_REGULAR));
-    }
-
-    const SIDE_SESSION_AGENT_10012: &str = "agent-side-session-10012";
-    const SIDE_OTHER_AGENT_10012: &str = "agent-side-other-10012";
-
-    /// The decision a side-row signer test row expects (#10012).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum SideExpect {
-        NoSession,
-        SessionKey,
-        NotCoveredPermissive,
-        Refused,
-    }
-
-    /// #10012: the full truth table of the side-row signer decision over
-    /// (signer installed?, side row's agent, strict mode). The expected column
-    /// is written by hand; the refusal is the exact text.
-    #[test]
-    fn side_row_decision_truth_table_10012() {
-        const ROWS: [(bool, &str, bool, SideExpect); 8] = [
-            (
-                false,
-                SIDE_SESSION_AGENT_10012,
-                false,
-                SideExpect::NoSession,
-            ),
-            (false, SIDE_SESSION_AGENT_10012, true, SideExpect::NoSession),
-            (false, SIDE_OTHER_AGENT_10012, false, SideExpect::NoSession),
-            (false, SIDE_OTHER_AGENT_10012, true, SideExpect::NoSession),
-            (
-                true,
-                SIDE_SESSION_AGENT_10012,
-                false,
-                SideExpect::SessionKey,
-            ),
-            (true, SIDE_SESSION_AGENT_10012, true, SideExpect::SessionKey),
-            (
-                true,
-                SIDE_OTHER_AGENT_10012,
-                false,
-                SideExpect::NotCoveredPermissive,
-            ),
-            (true, SIDE_OTHER_AGENT_10012, true, SideExpect::Refused),
-        ];
-        let kp = crate::identity::keypair::generate(SIDE_SESSION_AGENT_10012).expect("keypair");
-        let signer = SessionSigner {
-            agent_id: SIDE_SESSION_AGENT_10012.to_string(),
-            keypair: kp.clone(),
-        };
-        let session_public = encode_public_base64(&kp.public);
-        for (installed, agent, strict, expected) in ROWS {
-            let what = format!("installed={installed} agent={agent} strict={strict}");
-            let got = side_row_decision(installed.then_some(&signer), agent, strict);
-            let observed = match got {
-                Ok(SideRowSigner::NoSession) => SideExpect::NoSession,
-                Ok(SideRowSigner::Session(used)) => {
-                    assert_eq!(
-                        encode_public_base64(&used.public),
-                        session_public,
-                        "{what}: signs with the session key"
-                    );
-                    SideExpect::SessionKey
-                }
-                Ok(SideRowSigner::NotCoveredPermissive) => SideExpect::NotCoveredPermissive,
-                Err(text) => {
-                    assert_eq!(text, SIDE_ROW_STRICT_REFUSAL, "{what}: exact refusal");
-                    SideExpect::Refused
-                }
-            };
-            assert_eq!(observed, expected, "{what}");
-        }
-    }
-
-    const OPEN_ARM_AGENT_10012: &str = "agent-open-arm-10012";
-
-    /// #10012: a connection opened AFTER the signer is installed (the
-    /// governance and backfill connections of the stdio server, any later
-    /// `db::open`) is armed by `storage::connection::open` itself, so a
-    /// session-agent row written through it is stored sealed. Runs alone in a
-    /// child process because the signer is process-wide.
-    #[test]
-    fn every_later_db_open_seals_session_rows_10012() {
-        use base64::Engine as _;
-        if crate::test_support::run_env_isolated_child_or_spawn_home(
-            "identity::session_signer::tests::every_later_db_open_seals_session_rows_10012",
-        ) {
-            return;
-        }
-        // Security LOW-1: the child never sees the operator's home.
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("child HOME"));
-        let config =
-            std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("child XDG"));
-        assert!(
-            home.starts_with(std::env::temp_dir()) && config == home.join(".config"),
-            "child HOME {home:?} / XDG_CONFIG_HOME {config:?} are not the isolated per-run dir"
-        );
-        crate::identity::attest::permissive_attestation_for_lib_tests();
-        let kp = crate::identity::keypair::generate(OPEN_ARM_AGENT_10012).expect("keypair");
-        // Registered and bound before the signer exists, as the stdio boot
-        // requires (REFUSE_UNBOUND); the write goes through a LATER open.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("open-arm-10012.db");
-        {
-            let boot = crate::db::open(&path).expect("boot open");
-            crate::db::register_agent(&boot, OPEN_ARM_AGENT_10012, "nhi", &[]).expect("register");
-            crate::db::bind_agent_pubkey_with_keypair(&boot, OPEN_ARM_AGENT_10012, &kp)
-                .expect("bind");
-        }
-        assert_eq!(
-            install_for_lib_test(OPEN_ARM_AGENT_10012, kp.clone()),
-            OPEN_ARM_AGENT_10012
-        );
-        let conn = crate::db::open(&path).expect("open after install");
-        let now = crate::identity::attest::now_attestable_rfc3339();
-        let mem = Memory {
-            id: uuid::Uuid::new_v4().to_string(),
-            namespace: "open-arm-10012".to_string(),
-            title: "open arm 10012".to_string(),
-            content: "written through a later connection".to_string(),
-            created_at: now.clone(),
-            updated_at: now,
-            metadata: serde_json::json!({ crate::META_KEY_AGENT_ID: OPEN_ARM_AGENT_10012 }),
-            ..Memory::default()
-        };
-        let id = crate::db::insert(&conn, &mem).expect("insert");
-        let row = crate::db::get(&conn, &id).expect("read").expect("row");
-        assert_eq!(
-            row.metadata[crate::models::field_names::ATTEST_LEVEL].as_str(),
-            Some("agent_attested"),
-            "attest_level of a row written through a later db::open"
-        );
-        let stored = row.metadata[crate::models::field_names::WRITE_SIGNATURE]
-            .as_str()
-            .expect("write_signature");
-        let stored = base64::engine::general_purpose::STANDARD
-            .decode(stored)
-            .expect("base64 signature");
-        let expected = crate::identity::attest::sign_memory_write(&kp, &row, OPEN_ARM_AGENT_10012)
-            .expect("re-sign stored row");
-        assert_eq!(stored, expected, "signature over the stored row");
-    }
-}
+#[cfg(test)]
+#[path = "session_signer_tests.rs"]
+mod tests;

@@ -151,7 +151,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CERT_DOC = "docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"
 FED_ID_PATTERN = "AI_MEMORY_FED_[A-Z0-9_]+"
 FED_ID_RE = re.compile(FED_ID_PATTERN)
-ZERO_SHA_RE = re.compile(r"^0+$")
+# The only skip-worthy before-sha: exactly 40 (SHA-1) or 64 (SHA-256) zeros, matched
+# with `fullmatch`; a zero value of any other length is malformed and reaches the
+# hex validator (#6201).
+ZERO_SHA_RE = re.compile(r"0{40}(?:0{24})?")
 PREFIX = "check-cert-expiry"
 # Every sha taken from the environment is exactly 40 (SHA-1) or 64 (SHA-256)
 # hex chars (#6138 S-F2, R2-1), matched with `fullmatch` so a trailing newline
@@ -187,9 +190,12 @@ STATUS_LINE_RE = re.compile(
 )
 BINDS_LINE_RE = re.compile(
     rb"^>?" + _SB + rb"*\*\*" + _SB + rb"*Binds" + _SB + rb"+to" + _SB + rb"*(?::" + _SB
-    + rb"*)?\*\*" + _SB + rb"*(?::" + _SB + rb"*)?`?([0-9a-fA-F]{40})`?",
+    + rb"*)?\*\*" + _SB + rb"*(?::" + _SB + rb"*)?`?([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)(?![0-9A-Za-z_])`?",
     re.IGNORECASE,
 )
+# #6862: bytes regex `\w` is ASCII-only; also refuse any Unicode word character (e.g.
+# Arabic-Indic / fullwidth digits) immediately following the 40- or 64-hex capture.
+UNICODE_WORD_START_RE = re.compile(r"\w")
 BANNER_MAX_LINE_BYTES = 4096
 STATUS_TOKENS = (b"LIVE", b"VOID", b"EXPIRED")
 # The looser detector (I1): after case-folding (format characters removed, every Unicode
@@ -579,6 +585,10 @@ def _scan(blob, capped, mode, excuse):
             else:
                 found = BINDS_LINE_RE.match(line)
                 if found:
+                    after_hex = line[found.end(1):].decode("utf-8", "replace")
+                    if after_hex and UNICODE_WORD_START_RE.match(after_hex):
+                        found = None
+                if found:
                     binds.append((number, line, found.group(1).decode("ascii").lower()))
                     rest = line[found.end():]
                     strict_here = True
@@ -668,7 +678,7 @@ def cert_banner(repo, tree):
     STATUS: LIVE | VOID | EXPIRED | UNPARSEABLE (doc present, no strict STATUS line)
     | DUPLICATE (two or more STATUS lines, a STATUS-like decoy included: a decoy above the
     real banner must not be read as the banner) | ABSENT (no doc at TREE).
-    BINDS: the lowercase 40-hex bound SHA, "-" when no strict Binds-to line matches,
+    BINDS: the lowercase 40- or 64-hex bound SHA, "-" when no strict Binds-to line matches,
     "DUPLICATE" when two or more Binds-to or Binds-like lines do.
     """
     found = scan_banner(repo, tree, capped=True)
@@ -1353,7 +1363,7 @@ def check_banner_consistency(repo, judged, banner=None):
         return False, [
             f"{PREFIX}: ERROR — {CERT_DOC} at HEAD says STATUS LIVE but has no "
             "parseable Binds-to line. Expected a line shaped like "
-            "'**Binds to:** `<40-hex sha>`' (spacing, backticks and hex case are "
+            "'**Binds to:** `<40- or 64-hex sha>`' (spacing, backticks and hex case are "
             "tolerated). Fail-closed, #3556."
         ]
     if binds == "DUPLICATE":
@@ -1729,7 +1739,7 @@ def resolve_range(repo, env):
 
     if event == "push":
         before = env.get("GITHUB_EVENT_BEFORE", "")
-        if not before or ZERO_SHA_RE.match(before):
+        if not before or ZERO_SHA_RE.fullmatch(before):
             raise Skip("push has no previous tip (new branch / first push); skip")
         before = env_sha(env, "GITHUB_EVENT_BEFORE")
         after = env_sha(env, "GITHUB_SHA") if env.get("GITHUB_SHA") else "HEAD"
