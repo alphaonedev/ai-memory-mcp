@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,7 +19,18 @@ sys.path.insert(0, str(HERE.parent))
 import partition_test_binaries as pt  # noqa: E402
 
 REPO = HERE.parents[2]
-SCRATCH = Path(os.environ.get('CI_UNIT_MODULE_SCRATCH') or (REPO / '.local-runs')) / f'partition-unittests-{os.getpid()}'
+SCRATCH_PARENT = Path(os.environ.get('CI_UNIT_MODULE_SCRATCH') or (REPO / '.local-runs'))
+SCRATCH = None  # per-run mkdtemp dir, set by setUpModule (#8024)
+
+
+def setUpModule():
+    global SCRATCH
+    SCRATCH_PARENT.mkdir(parents=True, exist_ok=True)
+    SCRATCH = Path(tempfile.mkdtemp(prefix='partition-unittests-', dir=str(SCRATCH_PARENT)))
+
+
+def tearDownModule():
+    shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
 def artifact(kind, name, src, executable=None, test=True):

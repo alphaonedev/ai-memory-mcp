@@ -308,9 +308,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run doc symbol-anchor gate
-        run: bash scripts/check-doc-symbol-anchors.sh
+        run: python3 -I scripts/check-doc-symbol-anchors.py
       - name: Check maintained debt-register anchors (#8599)
-        run: python3 scripts/ci/check_debt_doc_anchors.py
+        run: python3 -I scripts/ci/check_debt_doc_anchors.py
       - name: Test maintained debt-register anchors (#8599)
         run: python3 -I scripts/ci/tests/test_debt_doc_anchors_8599.py
       - name: Self-test the gate (regression evidence)
@@ -324,7 +324,7 @@ jobs:
         # so the rule is proven to fire on the defect and not on its
         # neighbourhood. Both allowlist directions are exercised, and an
         # empty src/ tree must fail CLOSED rather than green a no-op.
-        run: bash scripts/check-doc-symbol-anchors.sh --self-test
+        run: python3 -I scripts/check-doc-symbol-anchors.py --self-test
 
   sdk-route-path-gate:
     # 3x7 claims register 3.3.2 — C-19 and C-20. NOTHING pinned the SDK
@@ -1280,6 +1280,10 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: python3 -I scripts/check_cert_expiry.py
+      - name: Compliance documents name only existing scripts (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py
+      - name: Self-test the compliance script-name gate (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py --self-test
       # #7988: case_7988_prefix_replay reads the PR 7393 commits the probes were verified against.
       - name: Fetch the corpus replay objects (#7988)
         run: python3 -I scripts/ci/tests/test_check_cert_expiry_corpus.py --print-replay-shas | xargs git fetch --no-tags --depth=1 origin

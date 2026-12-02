@@ -297,7 +297,9 @@ class StepBoundWiringTests(unittest.TestCase):
         self.assertEqual(text.count("%s * 60" % DEADLINE_ENV), 2, "job_left and the serial budget, nothing else")
         self.assertNotIn(OLD_BUDGET_ENV, text)
         self.assertNotIn(OLD_LEG_KEY, text)
-        self.assertEqual(text.count("matrix.timeout"), 1, "only the job's own timeout-minutes reads the leg timeout")
+        # Job-level timeout-minutes plus Load gate (#6795/#7795), which runs before Test step bound (#9852).
+        self.assertEqual(text.count("matrix.timeout"), 2, "only the job timeout-minutes and Load gate read the leg timeout")
+        self.assertNotIn("matrix.timeout", str(step(TEST_STEP)))
 
     def test_each_leg_states_the_expected_job_limit(self):
         legs = matrix_legs(read_text())
