@@ -927,6 +927,7 @@ CENSUS_ALLOWLIST = {
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/build_lock.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/check-tier-password.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_cargo_audit.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_codeql_alerts.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_debt_doc_anchors.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -953,6 +954,7 @@ CENSUS_ALLOWLIST = {
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/sibling_import.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_legs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/test_impact.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -965,6 +967,7 @@ CENSUS_ALLOWLIST = {
     'ci/tests/tmp_runtime_guard_7393.py': (('sys.path.insert',), REASON_TEST_HELPER),
     'ci/tests/workflow_text.py': (('spec_from_file_location',), REASON_TEST_HELPER),
     'ci/tier_cred_preflight.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/tier_credential.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/watchdog_margin.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'claude-md-rule-compare.py': (('exec', 'spec_from_file_location'), REASON_OUTSIDE_FILE_9857),
     'evidence/build_bundle.py': (('__import__(non-constant)', 'spec_from_file_location'), REASON_LEFT_TO_9857),
@@ -977,8 +980,12 @@ CENSUS_ALLOWLIST = {
     'test/pg_isolated_binary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'test/test_cert_gate_evidence_7181.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_ci_sweep_target.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_ci_tier_password_check_6181.py': (
+        ('exec', 'import tier_canary_8187', 'import tier_yaml_8187', 'sys.path.append'), REASON_TEST_MODULE),
+    'test/test_tier_credential_8187.py': (('sys.path.append',), REASON_TEST_MODULE),
     'test/test_ensure_age_extension_6161.py': (('load_module', 'spec_from_file_location'), REASON_TEST_MODULE),
     'test/test_pr_retarget_check_8332.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_workflow_python_isolation_8202.py': (('spec_from_file_location',), REASON_TEST_MODULE),
 }
 
 

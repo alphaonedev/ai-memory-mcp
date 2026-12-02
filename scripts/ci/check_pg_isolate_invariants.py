@@ -112,7 +112,7 @@ ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 't
               "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == '%s' && "
               "matrix.tier == '%s' && %s && contains(needs.classify.outputs.check_tiers, matrix.tier)"
               % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
-ENTRY_RUN = 'python3 scripts/ci/%s run' % ENTRY
+ENTRY_RUN = 'python3 -I scripts/ci/%s run' % ENTRY
 ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
                '--max-wait-secs 600 --label %s/%s/iso -- %s' % (DEFER_NODE, DEFER_TIER, ENTRY_RUN))
 RUN_TESTS_STEP = 'Run tests (impact-aware)'
@@ -123,7 +123,7 @@ KILL_VALUE = '${{ vars.CI_PG_ISOLATE_OFF }}'
 # The lines of the "Run tests" run script that decide the kill switch, the
 # deferral and the mode (G10). Pins 1 and 2 name the leg of ALLOWED_IF.
 DEFER_PINS = (
-    'PG_ISO_KILL="$(python3 scripts/ci/%s killswitch)"' % ENTRY,
+    'PG_ISO_KILL="$(python3 -I scripts/ci/%s killswitch)"' % ENTRY,
     'if [ "${CI_NODE:-}" = "%s" ] && [ "${TIER:-}" = "%s" ] && [ "$PG_ISO_KILL" = "off" ]; then'
     % (DEFER_NODE, DEFER_TIER),
     'if [ "${CI_NODE:-}" = "%s" ] && [ "${TIER:-}" = "%s" ] && [ "$PG_ISO_KILL" = "on" ]; then'
@@ -132,10 +132,10 @@ DEFER_PINS = (
     'if [ "$PG_ISO_DEFER" = "1" ]; then',
     'echo deferred > "$PG_ISO_MODE_FILE"',
 )
-CLEANUP_CALL = 'python3 scripts/ci/%s cleanup || iso_rc=$?' % ENTRY
+CLEANUP_CALL = 'python3 -I scripts/ci/%s cleanup || iso_rc=$?' % ENTRY
 CLEANUP_EXIT = 'exit "$iso_rc"'
 ALWAYS_PREFIX = 'always() && '
-REDACT_RUN = 'python3 scripts/ci/%s redact-logs' % ENTRY
+REDACT_RUN = 'python3 -I scripts/ci/%s redact-logs' % ENTRY
 SEMAPHORE_ENV = ('CI_NODE', 'TIER')
 NO_CONTINUE_STEPS = (RUN_TESTS_STEP, ALLOWED_STEP, REDACT_STEP, CLEANUP_STEP)
 FLAG_ENV_WINDOW = 3
