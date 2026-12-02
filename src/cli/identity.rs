@@ -1696,7 +1696,7 @@ mod tests {
             run(
                 &db_path,
                 IdentityArgs {
-                    key_dir: Some(dir_path),
+                    key_dir: Some(dir_path.clone()),
                     action: IdentityAction::RegisterRecoveryKey {
                         agent_id: Some("lin-bob".to_string()),
                         recovery_pubkey: recovery.public_base64(),
@@ -1710,6 +1710,35 @@ mod tests {
         let stdout = env.stdout_str().to_string();
         assert!(stdout.contains("registered recovery key"), "got: {stdout}");
         assert!(stdout.contains("v1.0"), "got: {stdout}");
+        // succeed with a keypair on disk that is NOT the enrolled lineage head
+        // must return the lineage precondition refusal rather than an
+        // attestation arming error (#10083 M5).
+        let wrong_key = keypair::generate("lin-bob").unwrap();
+        keypair::save(&wrong_key, &dir_path).unwrap();
+        {
+            let mut out = env.output();
+            let err = run(
+                &db_path,
+                IdentityArgs {
+                    key_dir: Some(dir_path),
+                    action: IdentityAction::Succeed {
+                        agent_id: Some("lin-bob".to_string()),
+                    },
+                },
+                false,
+                &mut out,
+            )
+            .unwrap_err();
+            let rendered = format!("{err:#}");
+            assert!(
+                rendered.contains("not the current lineage head"),
+                "got: {rendered}"
+            );
+            assert!(
+                !rendered.contains("ATTESTATION_FAILED"),
+                "precondition must run before arming: {rendered}"
+            );
+        }
     }
 
     // ----- v1.0.0 G17 (#1831) M-of-N recovery ceremony (CLI) ----------
