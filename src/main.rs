@@ -159,10 +159,12 @@ fn main() -> Result<()> {
             }
         }
     };
-    // #9620 — only a command that WRITES state seeds the default config, and
-    // a refused write is reported by path (rust-1-98 ERRORS-19), never
-    // dropped. Read-only and diagnostic verbs do not write the config file.
-    if writes_default_config(&cli.command)
+    // #7192 + #9620 — under `AI_MEMORY_NO_CONFIG` no config file is consulted,
+    // so none is created either (mirrors `AppConfig::load`). Otherwise only a
+    // command that WRITES state seeds the default config, and a refused write
+    // is reported by path (rust-1-98 ERRORS-19), never dropped.
+    if !config::skip_config()
+        && writes_default_config(&cli.command)
         && let Err(e) = config::AppConfig::write_default_if_missing()
     {
         let path = config::AppConfig::config_path()

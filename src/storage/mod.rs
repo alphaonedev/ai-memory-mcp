@@ -195,14 +195,29 @@ pub(crate) fn canonicalize_valid_until_stamp(valid_until: Option<&str>) -> Strin
         // suffix changes (#3322, 2026-08-31).
         Some(raw) => chrono::DateTime::parse_from_rfc3339(raw).map_or_else(
             |_| raw.to_string(),
-            |dt| {
-                truncate_to_microseconds(dt.with_timezone(&Utc))
-                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-            },
+            |dt| render_valid_until_stamp(dt.with_timezone(&Utc)),
         ),
-        None => truncate_to_microseconds(Utc::now())
-            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        None => render_valid_until_stamp(Utc::now()),
     }
+}
+
+/// Canonical-on-read rule for a stored link `valid_until` (#3809): re-render a
+/// parseable stamp as the canonical `Z` form, pass an unparseable one through,
+/// and keep `None`. The STORED text is untouched, so the H2 signature bytes
+/// stay intact; only the KG reader output is normalised.
+#[must_use]
+pub(crate) fn canonical_valid_until_on_read(stored: Option<String>) -> Option<String> {
+    stored.map(|raw| canonicalize_valid_until_stamp(Some(&raw)))
+}
+
+/// Render an instant as the canonical `valid_until` wire stamp (UTC,
+/// microsecond precision, RFC3339 `Z` suffix). The single renderer shared by
+/// [`canonicalize_valid_until_stamp`] and the postgres KG read paths (#3809),
+/// which decode `TIMESTAMPTZ` into a `DateTime<Utc>` and must emit the same
+/// bytes sqlite and AGE emit rather than chrono's `+00:00` default.
+#[must_use]
+pub(crate) fn render_valid_until_stamp(instant: DateTime<Utc>) -> String {
+    truncate_to_microseconds(instant).to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
 }
 
 use crate::models::{
@@ -859,6 +874,9 @@ pub(crate) fn escape_like_pattern(s: &str) -> String {
 // only the re-exports below form the public surface. The
 // `pub use storage as db;` shim in `src/lib.rs` preserves the
 // historical `crate::db::*` paths used elsewhere.
+/// v1.0.0 #4029 — `test-support` pause point in the federation admission
+/// funnels (after the negative forget-tombstone probe).
+pub mod admission_hook;
 pub(crate) mod connection;
 mod governance_read;
 #[cfg(feature = "sal-postgres")]
@@ -895,6 +913,8 @@ pub use merge_inbound_authorized_4023::{
 // the same qual_10 reason as `merge_inbound_authorized_4023`.
 mod federation_by_id_4447;
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
+mod consolidate_dest;
+pub(crate) mod link_savepoint;
 mod title_slot_archive;
 // #10011 — the attested-update entry point the session-signer re-seal uses.
 pub mod row_attestation;
@@ -3007,6 +3027,15 @@ pub fn capture_turn_idempotent(
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
+        // #7029 (H1) — test-only fault point between the memories INSERT and
+        // the signed-event append; the closure's Err rolls the whole tx back.
+        #[cfg(test)]
+        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+            ));
+        }
         // #7241 - the anchor is emitted when `write_txn` commits.
         let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
@@ -3155,6 +3184,15 @@ where
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
+        // #7029 (H1) — test-only fault point between the memories INSERT and
+        // the signed-event append; the closure's Err rolls the whole tx back.
+        #[cfg(test)]
+        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+            ));
+        }
         // #7241 - the anchor is emitted when `write_txn` commits.
         let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
@@ -6227,6 +6265,17 @@ pub const FORGET_TOMBSTONE_TRACE_TARGET: &str = "forget.tombstone";
 pub const FORGET_TOMBSTONE_DROP_MSG: &str =
     "rejected inbound federation write for a forgotten id (resurrection guard)";
 
+/// v1.0.0 #4029 — the ONE audit line every resurrection-guard drop site
+/// emits (sqlite admission funnels + the postgres `tombstone_serial_4029`
+/// gate), so the target and message cannot drift between sites.
+pub(crate) fn log_forget_tombstone_drop(memory_id: &str) {
+    tracing::info!(
+        target: FORGET_TOMBSTONE_TRACE_TARGET,
+        memory_id = %memory_id,
+        "{FORGET_TOMBSTONE_DROP_MSG}"
+    );
+}
+
 /// `forget_tombstones` row exists)? The federation RECEIVE funnel consults
 /// this BEFORE accepting an inbound write so a peer that still holds a
 /// forgotten row cannot resurrect it via LWW. Tombstone-WINS: once an id is
@@ -8441,7 +8490,7 @@ pub fn recall(
     // `None` = no valid-time filter (bound to ?13, NULL-guarded in the SQL).
     valid_at: Option<&str>,
 ) -> Result<(Vec<(Memory, f64)>, BudgetOutcome)> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::eval_clock::now().to_rfc3339();
     let fts_query = sanitize_fts_query(context, true);
     // Pre-ship 3x7 (#1834) — canonicalize the AS-OF instant before the ?13
     // TEXT bind so byte comparison against the canonical stored bounds is
@@ -9831,6 +9880,7 @@ pub fn create_link_signed_with_window(
     // entirely, so a caller-supplied expiry could never land), and
     // `created_at` / `valid_from` bind SEPARATE parameters instead of sharing
     // `?4` — the postgres twin has always bound all three independently.
+    let savepoint = link_savepoint::LinkSavepoint::open(conn)?; // #7559
     let inserted = conn.execute(
         "INSERT OR IGNORE INTO memory_links \
             (source_id, target_id, relation, created_at, valid_from, valid_until, signature, attest_level, observed_by, source_cid, target_cid) \
@@ -9848,7 +9898,8 @@ pub fn create_link_signed_with_window(
             source_cid,
             target_cid
         ],
-    )?;
+    )
+    .map_err(|e| savepoint.abort(e))?;
 
     // v0.7.0 S4-INFO2 — append a `memory_link.created` row to
     // `signed_events` so the audit ledger reflects every new link
@@ -9885,7 +9936,7 @@ pub fn create_link_signed_with_window(
             valid_from: Some(valid_from_str.as_str()),
             valid_until: valid_until_str.as_deref(),
         };
-        match crate::identity::sign::canonical_cbor(&signable) {
+        match link_savepoint::encode_audit_preimage(&signable) {
             Ok(cbor) => {
                 let event = crate::signed_events::SignedEvent {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -9897,21 +9948,37 @@ pub fn create_link_signed_with_window(
                     timestamp: Utc::now().to_rfc3339(),
                     ..crate::signed_events::SignedEvent::default()
                 };
-                if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
-                    tracing::warn!(
-                        target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                        source_id, target_id, relation,
-                        "failed to append memory_link.created audit row: {e}"
-                    );
+                if conn.is_autocommit() {
+                    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
+                        tracing::warn!(
+                            target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                            source_id, target_id, relation,
+                            "failed to append memory_link.created audit row: {e}"
+                        );
+                    }
+                } else {
+                    // #7092 — inside a caller-owned transaction (the
+                    // consolidate tombstone edge) `append_signed_event`
+                    // cannot open its own `BEGIN IMMEDIATE`: the nested
+                    // BEGIN failed and the warn-drop above lost the audit
+                    // row. Append on the caller's transaction instead and
+                    // fail CLOSED: the error unwinds the owner, so a link
+                    // never commits without its audit row. The off-table
+                    // anchor rides the owner's frame and is emitted only
+                    // after its COMMIT.
+                    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
+                        .context("append memory_link.created audit row in the caller transaction")
+                        .map_err(|e| savepoint.abort(e))?;
+                    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
                 }
             }
-            Err(e) => {
-                tracing::warn!(
-                    target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                    source_id, target_id, relation,
-                    "failed to encode canonical CBOR for memory_link.created audit: {e}"
-                );
-            }
+            // #7657 - fail closed inside a caller transaction (rolls the link back).
+            Err(e) if !conn.is_autocommit() => return Err(savepoint.abort(e)),
+            Err(e) => tracing::warn!(
+                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
+                source_id, target_id, relation,
+                "failed to encode canonical CBOR for memory_link.created audit: {e}"
+            ),
         }
     }
 
@@ -9925,6 +9992,7 @@ pub fn create_link_signed_with_window(
     // what is ACTUALLY STORED instead. Fail closed: an unreadable, missing, or
     // unrecognised column reports `unsigned` — the weakest honest claim — and
     // never the stronger computed one.
+    savepoint.release()?;
     if inserted == 0 {
         return Ok(stored_link_attest_level(
             conn, source_id, target_id, relation,
@@ -10240,7 +10308,7 @@ pub fn get_links(conn: &Connection, id: &str) -> Result<Vec<MemoryLink>> {
             // every existing caller would have to ignore.
             signature: None,
             valid_from: row.get::<_, Option<String>>(4)?,
-            valid_until: row.get::<_, Option<String>>(5)?,
+            valid_until: canonical_valid_until_on_read(row.get::<_, Option<String>>(5)?),
             observed_by: row.get::<_, Option<String>>(6)?,
             // #3171 — COALESCE to `unsigned` in the SQL above. `attest_level`
             // is nullable (`memory_links.attest_level TEXT`, no NOT NULL / no
@@ -10552,7 +10620,16 @@ pub fn consolidate_with_expected_versions(
                     }
                 }
                 None => {
-                    // #962 typed envelope.
+                    // #7091 — `get` folds a hidden lifecycle state
+                    // (quarantined / contaminated / tombstoned) into
+                    // `None`, so tell "absent" from "hidden" with the
+                    // unfiltered authz read: a hidden source is the typed
+                    // `InvalidTransition` refusal postgres returns (the
+                    // same shape the tombstone guard below uses), an absent
+                    // one the #962 typed `MemoryNotFound`.
+                    if get_any(conn, id)?.is_some() {
+                        return Err(consolidate_source_hidden(id).into());
+                    }
                     return Err(anyhow::Error::new(StorageError::MemoryNotFound {
                         id: id.to_string(),
                         role: None,
@@ -10763,9 +10840,25 @@ pub fn consolidate_with_expected_versions(
         // the envelope is NULL — byte-identical to pre-#2301 behaviour.
         // `consolidator_agent_id` is the authoritative NHI owner stamped into
         // `metadata.agent_id` above, so it is the correct seal key.
-        let sealed = seal_content_guarded(conn, summary, consolidator_agent_id)?;
-        let content_to_store = sealed.as_ref().map_or(summary, |(_, ph)| ph.as_str());
-        let encrypted_envelope: Option<&[u8]> = sealed.as_ref().map(|(env, _)| env.as_slice());
+        //
+        // #7111 — the summary can now MERGE into an existing destination row
+        // (postgres parity), so the seal is keyed to the identity the
+        // SURVIVING row retains (#2383), exactly like `insert_inner`, and the
+        // post-write `reconcile_envelope_owner` below repairs a concurrent
+        // first creation.
+        let seal = seal_content_for_upsert(conn, &candidate)?;
+        let content_to_store = seal.content_to_store.as_str();
+        let encrypted_envelope: Option<&[u8]> = seal.envelope_bytes();
+
+        // #7111 — destination slot admission (typed, unnamed refusal of a hidden
+        // holder) and the pre-image version for the #2948 SUPERSEDE leaf.
+        let dest_prior_version = consolidate_dest::admit_destination(
+            conn,
+            title,
+            namespace,
+            &new_id,
+            (!substrate_authored).then_some(consolidator_agent_id),
+        )?;
 
         // v0.7.0 #1466 — consolidate mints a fresh memory via this raw
         // INSERT, so it must carry the tier-default expiry too; otherwise a
@@ -10774,13 +10867,56 @@ pub fn consolidate_with_expected_versions(
         // here matches the `?10` bound below.
         // v1.0.0 #2935 — the `confidence` column binds `?17` (min over the
         // source confidences, captured above), NOT the former hardcoded 1.0.
-        conn.execute(
-            // v1.0.0 #2935 — bind `memory_kind` (?18); the pre-fix INSERT
-            // omitted it so the row fell to the schema default ('observation').
-            "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, expires_at, metadata, confidence_source, cid, cid_genesis, encrypted_envelope, memory_kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?17, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?18)",
-            params![new_id, tier.as_str(), namespace, title, content_to_store, tags_json, max_priority, source, total_access, now, candidate.effective_expires_at(), metadata_json, candidate.confidence_source.as_str(), cid_stamp.cid, cid_stamp.genesis, encrypted_envelope, min_confidence, candidate.memory_kind.as_str()],
-        )?;
+        //
+        // #7111 — `ON CONFLICT` upsert onto the live `(title, namespace)` slot
+        // (postgres parity): an existing visible destination is overwritten in
+        // place and its surviving id returned; a hidden holder that landed
+        // after the admission probe updates NOTHING (merge backstop) and
+        // surfaces as the typed unnamed conflict.
+        let inserted_id: String = match conn
+            .prepare_cached(&consolidate_dest::CONSOLIDATE_UPSERT_SQL)?
+            .query_row(
+                params![
+                    new_id,
+                    tier.as_str(),
+                    namespace,
+                    title,
+                    content_to_store,
+                    tags_json,
+                    max_priority,
+                    source,
+                    total_access,
+                    now,
+                    candidate.effective_expires_at(),
+                    metadata_json,
+                    candidate.confidence_source.as_str(),
+                    cid_stamp.cid,
+                    cid_stamp.genesis,
+                    encrypted_envelope,
+                    min_confidence,
+                    candidate.memory_kind.as_str()
+                ],
+                |r| r.get(0),
+            ) {
+            Ok(id) => id,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(ConflictError {
+                    existing_id: String::new(),
+                    title: title.to_string(),
+                    namespace: namespace.to_string(),
+                }
+                .into());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // #2383 (N1) — invariant backstop, same tx.
+        reconcile_envelope_owner(conn, &inserted_id, summary, &seal)?;
+        // The surviving row's id (a fresh row keeps `new_id`).
+        let new_id = inserted_id;
+        // #2948 — a destination overwritten in place is a COW SUPERSEDE
+        // distinct from the per-source CONSOLIDATE leaves; `None` on a fresh
+        // consolidate or with the spine off.
+        emit_upsert_supersede_leaf_if_enabled(conn, dest_prior_version, &new_id, &candidate)?;
 
         // v0.9.0 G13-mem (#1859, COND 1) — the SINGLE consolidate-leaf
         // emission site, shared-predicate-keyed with the Postgres twin
@@ -10812,6 +10948,12 @@ pub fn consolidate_with_expected_versions(
             // multi-hop store -> reflect -> consolidate lineage stays
             // navigable across the consolidation boundary.
             for (id, _cid, _version, _source_ns) in &source_rows {
+                // #7111 — a source that IS the upserted destination row is
+                // the surviving summary itself: never link it to itself or
+                // tombstone it (postgres parity).
+                if id == &new_id {
+                    continue;
+                }
                 // C -> source `derived_from`, routed through the UNSIGNED
                 // `create_link` wrapper -> `create_link_signed(.., None)`
                 // (COND 6): that path populates `source_cid`/`target_cid`.
@@ -10855,6 +10997,9 @@ pub fn consolidate_with_expected_versions(
             // `metadata.derived_from` (non-navigable, plus the cid twin
             // above when the master flag is on) instead.
             for id in ids {
+                if id == &new_id {
+                    continue;
+                }
                 delete(conn, id)?;
             }
         }
@@ -12543,7 +12688,7 @@ pub fn kg_timeline(
         binds.push(Box::new(u.to_string()));
     }
     sql.push_str(&format!(
-        " ORDER BY {valid_time_fn}(ml.valid_from) ASC, ml.created_at ASC LIMIT ?"
+        " ORDER BY {valid_time_fn}(ml.valid_from) ASC, ml.created_at ASC, ml.target_id ASC, ml.relation ASC LIMIT ?"
     ));
     sql.push_str(&(binds.len() + 1).to_string());
     binds.push(Box::new(i64::try_from(cap).unwrap_or(i64::MAX)));
@@ -12555,7 +12700,7 @@ pub fn kg_timeline(
             target_id: row.get(0)?,
             relation: row.get(1)?,
             valid_from: row.get(2)?,
-            valid_until: row.get(3)?,
+            valid_until: canonical_valid_until_on_read(row.get(3)?),
             observed_by: row.get(4)?,
             title: row.get(5)?,
             target_namespace: row.get(6)?,
@@ -12892,10 +13037,13 @@ pub const KG_QUERY_MAX_SUPPORTED_DEPTH: usize = 5;
 /// that pass every filter on every hop.
 ///
 /// Ordering is `depth ASC, COALESCE(valid_from, created_at) ASC,
-/// created_at ASC` — shallower hops first, then time-ordered within
-/// each level. For depth=1 callers this collapses to the original
-/// time ordering. The `depth` field reflects the actual hop count and
-/// `path` is the full `src->mid->target` chain.
+/// created_at ASC` — shallower hops first, then time-ordered within each
+/// level — followed by the deterministic tie-break `target_id ASC,
+/// relation ASC, path ASC` (byte order, #3810, #3893), so a tied group
+/// straddling the row cap keeps the same survivor on every run. The
+/// postgres CTE and AGE readers use their own documented key. The `depth`
+/// field reflects the actual hop count and `path` is the full
+/// `src->mid->target` chain.
 pub fn kg_query(
     conn: &Connection,
     source_id: &str,
@@ -13032,13 +13180,14 @@ pub fn kg_query(
          ) \
          SELECT t.target_id, t.relation, t.valid_from, t.valid_until, \
                 t.observed_by, m.title, m.namespace, t.depth, \
-                (SELECT group_concat(value, '->') FROM json_each(t.path)) \
+                (SELECT group_concat(value, '->') FROM json_each(t.path)) AS path_str \
          FROM traversal t \
          JOIN memories m ON m.id = t.target_id \
          WHERE 1=1 {lifecycle_vis} \
-         ORDER BY t.depth ASC,
+         ORDER BY t.depth ASC, \
                   COALESCE({valid_time_fn}(t.valid_from), {valid_time_fn}(t.link_created_at)) ASC, \
-                  t.link_created_at ASC \
+                  t.link_created_at ASC, \
+                  t.target_id ASC, t.relation ASC, path_str ASC \
          LIMIT ?{limit_ph}",
         // v1.0.0 R19/A3 (#1948) — fail-closed lifecycle allow-list on the
         // general KG graph traversal. (The lineage-DAG walk `lineage_traverse`
@@ -13056,7 +13205,7 @@ pub fn kg_query(
             target_id,
             relation: row.get(1)?,
             valid_from: row.get(2)?,
-            valid_until: row.get(3)?,
+            valid_until: canonical_valid_until_on_read(row.get(3)?),
             observed_by: row.get(4)?,
             title: row.get(5)?,
             target_namespace: row.get(6)?,
@@ -16347,7 +16496,9 @@ pub(crate) fn gc_for_caller(
             Err(e) => tracing::warn!("expired bind-challenge reap failed (in gc): {e}"),
         }
     }
-    let now = Utc::now().to_rfc3339();
+    let real = Utc::now();
+    let cutoff = crate::eval_clock::at(real).to_rfc3339();
+    let now = real.to_rfc3339();
     let expired_chunk_ids =
         format!("SELECT id FROM memories WHERE {SQL_GC_EXPIRED_WHERE} ORDER BY rowid LIMIT ?3");
     // #1579 B6 (F5.7) — bounded-lock-hold chunked sweep. Each loop
@@ -16382,7 +16533,7 @@ pub(crate) fn gc_for_caller(
               cid, cid_genesis)
                      SELECT id, tier, namespace, title, content, tags, priority, confidence,
                             source, access_count, created_at, updated_at, last_accessed_at,
-                            expires_at, ?1, 'ttl_expired', metadata,
+                            expires_at, ?4, 'ttl_expired', metadata,
                             embedding, embedding_dim, embedding_space, tier, expires_at,
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
@@ -16392,7 +16543,7 @@ pub(crate) fn gc_for_caller(
                      FROM memories
                      WHERE id IN ({expired_chunk_ids})"
                 ))?;
-                archive_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+                archive_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS, now])?;
                 // #3161 (v1.0.0) — DATA-LOSS CLOSE. The archive copy above
                 // moves only the memory ROW; `memory_links` carries an
                 // `ON DELETE CASCADE` FK on both endpoints, so the DELETE at
@@ -16410,7 +16561,7 @@ pub(crate) fn gc_for_caller(
                 // the `DELETE` below both target — so the three statements
                 // provably pin to the identical row set inside this
                 // `BEGIN IMMEDIATE`, with no materialized id list to drift.
-                // The edge's `archived_at` binds `?1`, the same stamp the
+                // The edge's `archived_at` binds `?4`, the same real stamp the
                 // memory row's archive copy takes, so a row and its edges
                 // carry ONE archive timestamp.
                 //
@@ -16430,13 +16581,13 @@ pub(crate) fn gc_for_caller(
                           valid_until, observed_by, signature, attest_level, archived_at,
                           source_cid, target_cid)
                      SELECT source_id, target_id, relation, created_at, valid_from,
-                            valid_until, observed_by, signature, attest_level, ?1,
+                            valid_until, observed_by, signature, attest_level, ?4,
                             source_cid, target_cid
                      FROM memory_links
                      WHERE source_id IN ({expired_chunk_ids})
                         OR target_id IN ({expired_chunk_ids})"
                 ))?;
-                links_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+                links_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS, now])?;
             }
             // APPEND-ONLY-SANCTIONED (#1823 G6) — capture-then-compact:
             // append ONE identity-only EXPIRE leaf per doomed row IN THIS
@@ -16449,7 +16600,7 @@ pub(crate) fn gc_for_caller(
                      WHERE id IN ({expired_chunk_ids})"
                 ))?;
                 let doomed: Vec<(String, String, i64)> = leaf_stmt
-                    .query_map(params![now, caller, GC_CHUNK_ROWS], |r| {
+                    .query_map(params![cutoff, caller, GC_CHUNK_ROWS], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
@@ -16477,7 +16628,7 @@ pub(crate) fn gc_for_caller(
                      FROM memories WHERE id IN ({expired_chunk_ids})"
                 ))?;
                 let evicted: Vec<(String, String, Option<String>)> = evict_stmt
-                    .query_map(params![now, caller, GC_CHUNK_ROWS], |r| {
+                    .query_map(params![cutoff, caller, GC_CHUNK_ROWS], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
@@ -16488,7 +16639,7 @@ pub(crate) fn gc_for_caller(
             let mut delete_stmt = conn.prepare_cached(&format!(
                 "DELETE FROM memories WHERE id IN ({expired_chunk_ids})"
             ))?;
-            let deleted = delete_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+            let deleted = delete_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS])?;
             Ok(deleted)
         })();
         match result {
@@ -17010,22 +17161,67 @@ fn canonical_archived_expiry(conn: &Connection, id: &str) -> Result<Option<Strin
 }
 
 pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
-    restore_archived_impl(conn, id, None)
+    restore_archived_impl(conn, id, None, RestoreTombstoneGate::OperatorUnforget)
 }
 
-/// Body of [`restore_archived`] and (#4447) [`restore_archived_authorized`]:
-/// `authorize` is `None` for the unchecked operator restore and `Some` for the
-/// federated `restores[]` lane's in-transaction peer-scope re-check.
+/// v1.0.0 #4029 — whether a restore honours the G30 forget tombstone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestoreTombstoneGate {
+    /// The OPERATOR un-forget (#1771 recoverable-delete contract): no gate.
+    OperatorUnforget,
+    /// An AUTOMATIC federated `restores[]` apply: a tombstoned id is a no-op.
+    Federated,
+}
+
+/// v1.0.0 #4029 (SEC, erasure) — the federated `restores[]` apply: the G30
+/// forget-tombstone gate runs INSIDE the restore's `BEGIN IMMEDIATE`, so a
+/// forget committing on another connection between a separate probe and the
+/// restore can no longer leave a restored LIVE row beside its tombstone.
+/// Returns `Ok(false)` (the lane's no-op) for a tombstoned id.
+///
+/// # Errors
+///
+/// As [`restore_archived`].
+pub fn restore_archived_unless_tombstoned(conn: &Connection, id: &str) -> Result<bool> {
+    restore_archived_impl(conn, id, None, RestoreTombstoneGate::Federated)
+}
+
+/// v1.0.0 #4029 + #4447 — federated `restores[]` apply with BOTH the
+/// in-transaction G30 forget-tombstone gate AND the in-transaction peer-scope
+/// namespace re-check.
+///
+/// # Errors
+///
+/// As [`restore_archived_authorized`].
+pub fn restore_archived_authorized_unless_tombstoned(
+    conn: &Connection,
+    id: &str,
+    authorize: ByIdNamespaceAuthorizer<'_>,
+) -> Result<bool> {
+    restore_archived_impl(conn, id, Some(authorize), RestoreTombstoneGate::Federated)
+}
+
+/// Body of [`restore_archived`], [`restore_archived_authorized`] (#4447),
+/// [`restore_archived_unless_tombstoned`] (#4029), and
+/// [`restore_archived_authorized_unless_tombstoned`].
 fn restore_archived_impl(
     conn: &Connection,
     id: &str,
     authorize: Option<ByIdNamespaceAuthorizer<'_>>,
+    gate: RestoreTombstoneGate,
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     let _erasure_guard = crate::erasure::archive_sync::coordination_lock_if_enabled(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {
+        if gate == RestoreTombstoneGate::Federated {
+            if memory_is_tombstoned(conn, id)? {
+                log_forget_tombstone_drop(id);
+                return Ok(false);
+            }
+            crate::storage::admission_hook::checkpoint(id);
+        }
         let exists: bool = conn
             .query_row(
                 "SELECT COUNT(*) > 0 FROM archived_memories WHERE id = ?1",
@@ -18310,18 +18506,8 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // degrade on this same funnel).
     consult_why_trace_gate_inbound(mem);
 
-    // v0.8.1 W2.3 (#1821 / gap G30) — resurrection guard. If this id has a
-    // FORGET tombstone, a peer that still holds the row is trying to revive it
-    // via LWW; DROP the inbound write (tombstone-wins) so the erasure holds.
-    // Idempotent no-op return (the row stays forgotten); logged for audit.
-    if memory_is_tombstoned(conn, &mem.id)? {
-        tracing::info!(
-            target: FORGET_TOMBSTONE_TRACE_TARGET,
-            memory_id = %mem.id,
-            "{FORGET_TOMBSTONE_DROP_MSG}"
-        );
-        return Ok(mem.id.clone());
-    }
+    // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
+    // the write transaction below (#4029), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
     // federation RECEIVE funnel. ALWAYS redact, NEVER refuse: a refused
@@ -18412,7 +18598,15 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // in the same write transaction as that rewrite (probe → snapshot → upsert
     // atomic, no window in which the text is neither archived nor live). So the
     // write lock is now taken whenever this call owns the connection (above).
+    //
+    // v1.0.0 #4029 (SEC, erasure) — the G30 forget-tombstone guard also runs
+    // under this write lock so a concurrent forget/hard-delete cannot race.
     let sealed_merge = (|| -> Result<String> {
+        if memory_is_tombstoned(conn, &mem.id)? {
+            log_forget_tombstone_drop(&mem.id);
+            return Ok(mem.id.clone());
+        }
+        crate::storage::admission_hook::checkpoint(&mem.id);
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite (`None` when no live row holds the slot). Read under the
         // `BEGIN IMMEDIATE` write lock above so it cannot race the upsert whose
@@ -20693,7 +20887,7 @@ fn prepare_hybrid_query<'a>(
     // v0.8.0 #1720 A3 — read-path visibility caller. See [`HybridPrep`].
     caller: Option<&str>,
 ) -> HybridPrep<'a> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::eval_clock::now().to_rfc3339();
     let fts_query = sanitize_fts_query(context, true);
     let prefixes = compute_visibility_prefixes(as_agent);
     let (fts_hierarchy_in, hierarchy_active) = hierarchy_in_clause(namespace);
@@ -22015,8 +22209,14 @@ pub fn sync_peer_record_contact(
     Ok(())
 }
 
+/// #8743 — the pull cursor a row created by the PUSH half carries: the RFC
+/// 3339 floor, lexically below every real stamp, so it claims no pull progress.
+pub const SYNC_STATE_NO_PULL_CURSOR: &str = "0001-01-01T00:00:00Z";
+
 /// Record that local memories up to `updated_at = pushed_at` have been
 /// accepted by `peer_id`. Creates the row if it doesn't exist; monotonic.
+/// #8743 — a created row's pull cursor is [`SYNC_STATE_NO_PULL_CURSOR`],
+/// never `now`: a push must not move the pull past rows not yet received.
 #[allow(dead_code)] // called via lib crate (daemon_runtime); bin sees it as unused
 pub fn sync_state_record_push(
     conn: &Connection,
@@ -22027,14 +22227,14 @@ pub fn sync_state_record_push(
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO sync_state (agent_id, peer_id, last_seen_at, last_pulled_at, last_pushed_at) \
-         VALUES (?1, ?2, ?3, ?3, ?4) \
+         VALUES (?1, ?2, ?5, ?3, ?4) \
          ON CONFLICT(agent_id, peer_id) DO UPDATE SET \
             last_pushed_at = CASE \
                 WHEN excluded.last_pushed_at IS NULL THEN last_pushed_at \
                 WHEN last_pushed_at IS NULL THEN excluded.last_pushed_at \
                 WHEN excluded.last_pushed_at > last_pushed_at THEN excluded.last_pushed_at \
                 ELSE last_pushed_at END",
-        params![agent_id, peer_id, now, pushed_at],
+        params![agent_id, peer_id, now, pushed_at, SYNC_STATE_NO_PULL_CURSOR],
     )?;
     Ok(())
 }
@@ -24858,6 +25058,8 @@ pub fn reflect_input_from_pending(
 mod forensic_ident_namespace_3774_tests;
 #[cfg(test)]
 mod governance_read_fault_4043_tests;
+#[cfg(test)]
+mod lifecycle_erasure_tests;
 #[cfg(test)]
 mod lifecycle_tombstone_tests;
 #[cfg(all(test, unix))]
@@ -30744,9 +30946,10 @@ mod tests {
         let events = kg_timeline(&conn, &src.id, None, None, None).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].observed_by.as_deref(), Some("agent-pm-1"));
+        // #3809 - the reader emits the canonical `Z` stamp.
         assert_eq!(
             events[0].valid_until.as_deref(),
-            Some("2026-12-31T23:59:59+00:00")
+            Some("2026-12-31T23:59:59Z")
         );
     }
 
@@ -31873,7 +32076,7 @@ mod tests {
 
         let nodes = kg_query(&conn, &src.id, 1, None, None, None, false).unwrap();
         assert_eq!(nodes.len(), 2);
-        // Ordered by COALESCE(valid_from, created_at) ASC.
+        // #3893 - the sqlite temporal key (valid_from) stays the primary order.
         assert_eq!(nodes[0].target_id, n1.id);
         assert_eq!(nodes[1].target_id, n2.id);
         assert_eq!(nodes[0].title, "kickoff");
@@ -32046,7 +32249,12 @@ mod tests {
         .unwrap();
         assert_eq!(timeline.len(), 1);
         assert_eq!(timeline[0].valid_from, signed_start);
-        assert_eq!(timeline[0].valid_until.as_deref(), Some(signed_end));
+        // #3809 - readers emit the canonical `Z` stamp; the stored signed
+        // bytes are asserted unchanged below.
+        assert_eq!(
+            timeline[0].valid_until.as_deref(),
+            Some("2026-01-01T01:00:00Z")
+        );
 
         let (stored_start, stored_end, stored_signature): (String, String, Vec<u8>) = conn
             .query_row(

@@ -135,31 +135,18 @@ impl PostgresStore {
         self.apply_remote_restore_pg_with(ctx, id, None).await
     }
 
-    /// #4447 — [`Self::apply_remote_restore_pg`] with the optional in-transaction
-    /// peer-scope re-check (`Some` from the `*_authorized` trait arm).
+    /// #4447 + #4029 — [`Self::apply_remote_restore_pg`] with BOTH the
+    /// in-transaction peer-scope re-check (`Some` from the `*_authorized` trait
+    /// arm) AND the in-transaction G30 forget-tombstone gate (`federated=true`).
     pub(super) async fn apply_remote_restore_pg_with(
         &self,
         ctx: &CallerContext,
         id: &str,
         authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
-        let tombstoned: bool = sqlx::query_scalar(SQL_FORGET_TOMBSTONE_EXISTS)
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| to_store_err("apply_remote_restore tombstone check", e))?;
-        if tombstoned {
-            tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
-                memory_id = %id,
-                "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
-            );
-            return Ok(false);
-        }
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
-        self.archive_restore_inner(&op_ctx, id, authorize_stored)
+        self.archive_restore_inner(&op_ctx, id, authorize_stored, true)
             .await
     }
 }
@@ -330,18 +317,24 @@ impl PostgresStore {
 
 /// Whether a `StoreError` carries a postgres UNIQUE / PRIMARY-KEY violation —
 /// the shape a losing concurrent INSERT of the same checkpoint id takes
-/// (`checkpoints.id` is the PRIMARY KEY). The sqlite twin asks the same
-/// question of `rusqlite::ErrorCode::ConstraintViolation`; both turn a lost
-/// insert race into the documented first-resolution-wins disposition instead of
-/// a hard error.
+/// (`checkpoints.id` is the PRIMARY KEY, and the table has no other unique
+/// index, so SQLSTATE `23505` from the single `checkpoint_create` INSERT can
+/// only be that key). The sqlite twin asks the same question of
+/// `rusqlite::ErrorCode::ConstraintViolation`; both turn a lost insert race
+/// into the documented first-resolution-wins disposition instead of a hard
+/// error.
+///
+/// #4370 — classified on the STRUCTURED SQLSTATE `to_store_err` preserves on
+/// `BackendUnavailable`. The previous body matched only `StoreError::Backend`
+/// and searched its rendered message, but this adapter never builds that
+/// variant for a database error, so the arm was unreachable and a lost race
+/// surfaced as a hard error (counted `skipped`).
 fn is_unique_violation(err: &super::StoreError) -> bool {
-    let super::StoreError::Backend(source) = err else {
-        return false;
-    };
-    // sqlx surfaces the SQLSTATE in the rendered message; the class is
-    // `23505 unique_violation`. Matching the CODE (not prose) keeps this
-    // independent of the server's locale and of sqlx's wrapper wording.
-    source.to_string().contains(PG_UNIQUE_VIOLATION_SQLSTATE)
+    matches!(
+        err,
+        super::StoreError::BackendUnavailable { sqlstate: Some(code), .. }
+            if code == PG_UNIQUE_VIOLATION_SQLSTATE
+    )
 }
 
 /// SQLSTATE `23505` — `unique_violation`.
