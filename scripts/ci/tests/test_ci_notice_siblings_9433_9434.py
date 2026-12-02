@@ -269,7 +269,8 @@ def changed_span():
 
 def impact_span(workflow_text=None):
     return span(step_run(*IMPACT, workflow_text=workflow_text),
-                lambda l: 'scripts/ci-test-impact.sh "$IMPACT_BASE"' in l,
+                lambda l: 'scripts/ci/test_impact.py "$IMPACT_BASE"' in l
+                or 'scripts/ci-test-impact.sh "$IMPACT_BASE"' in l,
                 lambda l: l.strip().startswith("# Allow-list: four keys"), start_inclusive=False)
 
 

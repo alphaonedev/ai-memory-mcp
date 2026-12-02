@@ -874,7 +874,7 @@ jobs:
       # one consumer, `Run tests (impact-aware)` in `check`, never honours
       # __SKIP__ and accepts only validated existing test names (the boundary
       # block there); the docs_only check below is a second layer.
-      # scripts/ci-test-impact.sh is self-contained bash; its discipline and the
+      # scripts/ci/test_impact.py is self-contained Python 3; its discipline and the
       # foundational list are documented inline there. Token SELECTION uses the
       # impact base (may be the incremental previous head). The foundational
       # safety check uses the classification base so a follow-up commit cannot
@@ -905,14 +905,13 @@ jobs:
             emit_all "$IMPACT_FORCED_REASON"
             exit 0
           fi
-          chmod +x scripts/ci-test-impact.sh
           # SECOND-ORDER FAIL-OPEN, closed here (#2496). Splitting the two
           # bases is NECESSARY BUT NOT SUFFICIENT, and this was caught by
           # probing the fix's own CI run rather than by reading it. The
           # `__SKIP__` sentinel is a DOCS-ONLY VERDICT - the consumer steps of
           # that time treated it as "no-op the test step" (today the one
           # consumer, `Run tests (impact-aware)`, never does). But
-          # `ci-test-impact.sh` derives it from the INCREMENTAL base, so on a
+          # `test_impact.py` derives it from the INCREMENTAL base, so on a
           # code PR whose last push is docs-only it still emitted `__SKIP__`
           # even with `docs_only=false`. Measured on this very fix's first
           # run (head 13f0b53d, a CHANGELOG-only last commit over 9 non-docs
@@ -937,7 +936,7 @@ jobs:
           : > "$impact_out"
           : > "$impact_log"
           selector_rc=0
-          GITHUB_OUTPUT="$impact_out" scripts/ci-test-impact.sh "$IMPACT_BASE" "HEAD" "$CLS_BASE" > "$impact_log" 2>&1 || selector_rc=$?
+          GITHUB_OUTPUT="$impact_out" python3 -I scripts/ci/test_impact.py "$IMPACT_BASE" "HEAD" "$CLS_BASE" > "$impact_log" 2>&1 || selector_rc=$?
           # #9433 class: the selector runs from the PR tree, so its log is PR bytes.
           # The first 200 lines are printed with every "::" spaced to ": :" (as the
           # sed this replaces did) and every "##[" (the legacy command form, read
@@ -1940,7 +1939,7 @@ jobs:
       #               every word names an existing tests/<word>.rs; any
       #               other value runs the full suite (#8338 round 5)
       # The `classify` job's foundational-fallback list (in
-      # scripts/ci-test-impact.sh) HARD-FORCES __ALL__ on any change
+      # scripts/ci/test_impact.py) HARD-FORCES __ALL__ on any change
       # to a cross-cutting surface (Cargo.toml, src/lib.rs, schema
       # migrations, SAL trait, MCP dispatch, etc.) — false-positive
       # is always preferred over false-negative per discipline rule.

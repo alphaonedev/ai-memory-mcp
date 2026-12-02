@@ -26,7 +26,7 @@
 # WHAT THIS TEST DOES. It EXTRACTS the classifier shell block verbatim from
 # `.github/workflows/ci.yml` and executes it against throwaway git fixtures, so
 # the assertions cannot drift from the workflow the way a hand-copied snippet
-# would. `scripts/ci-test-impact.sh` is stubbed with a passthrough that records
+# would. `scripts/ci/test_impact.py` is stubbed with a passthrough that records
 # the base it was handed — that is what lets scenario 1 assert BOTH halves of
 # the fix at once: classification widened to the PR base WHILE selection stayed
 # incremental.
@@ -117,24 +117,20 @@ build_fixture() {
         # script did exactly this on the live run and no-op'd `cargo test` on a
         # 9-non-docs-file PR. It also records the base it was handed, which is
         # how we prove SELECTION stayed incremental while CLASSIFICATION widened.
-        cat > scripts/ci-test-impact.sh <<'STUB'
-#!/usr/bin/env bash
-echo "impact_base_received=$1"
-echo "$1" > .impact_base_received
-inc="$(git diff --name-only "$1" HEAD)"
-if [ -n "$inc" ] && ! printf '%s\n' "$inc" | grep -qvE '^(docs/|.*\.md$)'; then
-  echo "test_impact=__SKIP__" >> "$GITHUB_OUTPUT"
-  echo "test_impact_count=0" >> "$GITHUB_OUTPUT"
-  echo "test_impact_total=0" >> "$GITHUB_OUTPUT"
-  echo "test_impact_reason=docs-only" >> "$GITHUB_OUTPUT"
-else
-  echo "test_impact=__STUB__" >> "$GITHUB_OUTPUT"
-  echo "test_impact_count=1" >> "$GITHUB_OUTPUT"
-  echo "test_impact_total=1" >> "$GITHUB_OUTPUT"
-  echo "test_impact_reason=stub" >> "$GITHUB_OUTPUT"
-fi
+        mkdir -p scripts/ci
+        cat > scripts/ci/test_impact.py <<'STUB'
+import os, re, subprocess, sys
+base = sys.argv[1]
+print("impact_base_received=" + base)
+with open(".impact_base_received", "w", encoding="utf-8") as marker:
+    marker.write(base + "\n")
+inc = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], capture_output=True, text=True).stdout.split()
+with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+    if inc and all(re.match(r"(docs/|.*\.md$)", p) for p in inc):
+        out.write("test_impact=__SKIP__\ntest_impact_count=0\ntest_impact_total=0\ntest_impact_reason=docs-only\n")
+    else:
+        out.write("test_impact=__STUB__\ntest_impact_count=1\ntest_impact_total=1\ntest_impact_reason=stub\n")
 STUB
-        chmod +x scripts/ci-test-impact.sh
         git add -A && git commit -qm base
 
         case "$c1_kind" in
@@ -440,9 +436,10 @@ OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BA
 # selector output degrades to the full selection.
 F="$SCRATCH/s18"; build_fixture "$F" docs citests
 B="$(git -C "$F" rev-parse HEAD~2)"; C1="$(git -C "$F" rev-parse HEAD~1)"
-printf '%s\n' '#!/usr/bin/env bash' \
-    'printf "%s\n" "x<""<EOF" >> "$GITHUB_OUTPUT"' \
-    'printf "%s\n" "docs_only=true" "cargo_skip=true" >> "$GITHUB_OUTPUT"' > "$F/scripts/ci-test-impact.sh"
+mkdir -p "$F/scripts/ci"
+printf '%s\n' 'import os, pathlib' \
+    'with pathlib.Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:' \
+    '    fh.write("x<" "<EOF\ndocs_only=true\ncargo_skip=true\n")' > "$F/scripts/ci/test_impact.py"
 git -C "$F" add -A >/dev/null 2>&1
 git -C "$F" commit -q -m "s18 selector edit" >/dev/null 2>&1
 OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1")"
@@ -453,10 +450,11 @@ OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BA
     || bad "s18 hostile selector output must leave the verdicts and degrade" \
            "docs_only=$(getout "$OUT" docs_only) cargo_skip=$(getout "$OUT" cargo_skip) impact=$(getout "$OUT" test_impact) reason=$(getout "$OUT" test_impact_reason)"
 CLS_ONLY="$(IMPACT_BLOCK= run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1")"
-case "$CLS_ONLY" in
-    *test_impact*) bad "s18 the cls step must not emit test_impact keys" "$(printf '%s' "$CLS_ONLY" | grep test_impact | head -1)" ;;
-    *) ok "s18 the cls step output carries no test_impact key (they come from the impact step)" ;;
-esac
+if printf '%s\n' "$CLS_ONLY" | grep -qE '^test_impact[^=]*='; then
+    bad "s18 the cls step must not emit test_impact keys" "$(printf '%s\n' "$CLS_ONLY" | grep -E '^test_impact[^=]*=' | head -1)"
+else
+    ok "s18 the cls step output carries no test_impact key (they come from the impact step)"
+fi
 
 # s19 (#8338 class; REVIEW-8328-*-r3 F1, REVIEW-8328-*-r4 F1/F2): the consumer
 # is the boundary, and it is tested as the WHOLE step, not an extracted block.
@@ -479,9 +477,12 @@ S19_CLEAN="$(printf '%s\n' "$S19_OUT" | grep -cE '^consumer-check rows=[1-9][0-9
 # s20 (REVIEW-8328-code-r3 F2, REVIEW-8328-security-r3 F2/INFO-a): the impact
 # step defuses workflow commands in the selector's STDOUT, and a long selector
 # log (the `head` SIGPIPE under pipefail) does not fail the step.
-F="$SCRATCH/s20"; mkdir -p "$F/scripts"
-printf '%s\n' '#!/usr/bin/env bash' 'echo "::set-output name=x::y"' 'for i in $(seq 1 20000); do echo "noise $i"; done' \
-    'printf "%s\n" "test_impact=a_test" "test_impact_count=1" "test_impact_total=2" "test_impact_reason=r" >> "$GITHUB_OUTPUT"' > "$F/scripts/ci-test-impact.sh"
+F="$SCRATCH/s20"; mkdir -p "$F/scripts/ci"
+printf '%s\n' 'import os, pathlib' \
+    'print("::set-output name=x::y")' \
+    'for i in range(1, 20001): print(f"noise {i}")' \
+    'with pathlib.Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:' \
+    '    fh.write("test_impact=a_test\ntest_impact_count=1\ntest_impact_total=2\ntest_impact_reason=r\n")' > "$F/scripts/ci/test_impact.py"
 S20_RC=0
 S20_STDOUT="$(cd "$F" && : > out && env GITHUB_OUTPUT="$F/out" RUNNER_TEMP="$F" CLS_BASE=b IMPACT_BASE=b DOCS_ONLY=false IMPACT_FORCED_REASON= \
     bash --noprofile --norc -eo pipefail "$IMPACT_BLOCK" 2>&1)" || S20_RC=$?
