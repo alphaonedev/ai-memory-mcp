@@ -237,6 +237,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "cert-postgres-age.yml": {
         "cert-postgres-age": ("Purge runner TMPDIR leftovers (#7748)",
+                              "Point at the native enterprise-fed tier (per-job ephemeral db)",
                               "Run", "Cluster-A cert-posture armability gate (#3061",
                               "Redact cert-bootstrap evidence on failure",
                               "Sweep target/debug to the size cap (self-hosted)",
