@@ -73,6 +73,7 @@ def _load_workflow_annotation():
     """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
     sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
     import importlib.util
+    import os
     path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
     loaded = sys.modules.get("workflow_annotation")
     if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
@@ -80,7 +81,7 @@ def _load_workflow_annotation():
     else:
         spec = importlib.util.spec_from_file_location("workflow_annotation", path)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
     missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
     if missing:
         raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
@@ -91,7 +92,7 @@ def _load_workflow_annotation():
 
 WA_PROG = "check_shared_test_db_refs"
 WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "render")
+WA_REQUIRED = ("annotation", "render", "log_line")
 WA_EXIT_LOAD_REFUSED = 2
 WA_ERROR_TO_STDERR = False
 
@@ -392,21 +393,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     root = Path(args.root)
     allow_path = Path(args.allowlist) if args.allowlist else root / DEFAULT_ALLOWLIST
     if not root.is_dir():
-        print('usage: --root %s is not a directory' % root, file=sys.stderr)
+        print(wa.log_line('usage: --root %s is not a directory' % root), file=sys.stderr)
         return 2
     try:
         entries = load_allowlist(allow_path)
     except (OSError, UnicodeDecodeError) as exc:
-        print('usage: cannot read allowlist %s: %s' % (allow_path, exc), file=sys.stderr)
+        print(wa.log_line('usage: cannot read allowlist %s: %s' % (allow_path, exc)), file=sys.stderr)
         return 2
     except AllowlistError as exc:
-        print('usage: %s: %s' % (allow_path, exc), file=sys.stderr)
+        print(wa.log_line('usage: %s: %s' % (allow_path, exc)), file=sys.stderr)
         return 2
     paths = args.paths if args.paths else default_scan_paths(root)
     try:
         hits, scanned, unreadable = scan(root, paths)
     except (OSError, ValueError) as exc:
-        print('usage: bad --paths entry: %s' % exc, file=sys.stderr)
+        print(wa.log_line('usage: bad --paths entry: %s' % exc), file=sys.stderr)
         return 2
     for rel in unreadable:
         print(wa.annotation('error', 'unreadable file or directory, cannot be checked (fail closed)', file=rel))
@@ -414,7 +415,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     hit_lines = {(h[0], h[1]) for h in hits}
     if args.list:
         for rel, number, rule in hits:
-            print('%s:%d %s%s' % (rel, number, rule, ' [allowed]' if (rel, number) in pinned else ''))
+            print(wa.log_line('%s:%d %s%s' % (rel, number, rule, ' [allowed]' if (rel, number) in pinned else '')))
         return 2 if unreadable else 0
     stale = []  # type: List[str]
     for name, line in entries:
@@ -432,7 +433,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             line=str(number),
         ))
     for entry in stale:
-        print('stale allowlist entry (no longer matches a hit): %s' % entry, file=sys.stderr)
+        print(wa.log_line('stale allowlist entry (no longer matches a hit): %s' % entry), file=sys.stderr)
     if stale or unreadable:
         return 2
     if violations:
