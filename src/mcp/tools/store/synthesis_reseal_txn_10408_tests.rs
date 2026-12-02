@@ -649,6 +649,89 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         .expect("stored exists");
     assert_signature_verifies(&conn, &stored, "SEC-1 approved pending store");
 
+    // P2-SEC-1 / HIGH-1: replaying the same approved store (or approving a second
+    // store with the same `(title, namespace)`) must re-seal over the surviving row's
+    // preserved `created_at` so strict cryptographic verification still passes.
+    let queued_dup = call_mcp_store(
+        &conn,
+        &json!({
+            "title": "pending-store-10408",
+            "content": "Updated pending store body on collision 10408.",
+            "namespace": ns,
+            "agent_id": AGENT_SYNTH_10408,
+        }),
+    )
+    .expect("queue duplicate-title pending store");
+    let pending_dup_id = queued_dup["pending_id"]
+        .as_str()
+        .expect("pending_dup_id")
+        .to_string();
+    db::decide_pending_action(&conn, &pending_dup_id, true, approver)
+        .expect("approve duplicate pending store");
+    let replayed_id = db::execute_pending_action(&conn, &pending_dup_id)
+        .expect("same-owner duplicate pending store must update and re-seal")
+        .expect("replayed id");
+    assert_eq!(replayed_id, stored_id);
+    let replayed = db::get(&conn, &replayed_id)
+        .expect("get replayed")
+        .expect("replayed exists");
+    assert_eq!(replayed.created_at, stored.created_at);
+    assert_eq!(
+        replayed.content,
+        "Updated pending store body on collision 10408."
+    );
+    assert_signature_verifies(&conn, &replayed, "P2-SEC-1 pending collision reseal");
+    assert_eq!(ledger_count(&conn), 2);
+
+    // Cross-agent `(title, namespace)` collision during pending store execute must fail closed.
+    let foreign_now = attest::now_attestable_rfc3339();
+    let foreign_row = Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        tier: Tier::Mid,
+        namespace: ns.to_string(),
+        title: "foreign-owned-pending-10408".to_string(),
+        content: "Foreign agent row 10408.".to_string(),
+        created_at: foreign_now.clone(),
+        updated_at: foreign_now,
+        metadata: json!({ crate::META_KEY_AGENT_ID: "ai:other-owner-10408" }),
+        ..Memory::default()
+    };
+    let foreign_id = db::insert(&conn, &foreign_row).expect("seed foreign row");
+    let queued_foreign = call_mcp_store(
+        &conn,
+        &json!({
+            "title": "foreign-owned-pending-10408",
+            "content": "Attempted cross-owner overwrite via pending approval.",
+            "namespace": ns,
+            "agent_id": AGENT_SYNTH_10408,
+        }),
+    )
+    .expect("queue cross-owner pending store");
+    let pending_foreign_id = queued_foreign["pending_id"]
+        .as_str()
+        .expect("pending_foreign_id")
+        .to_string();
+    db::decide_pending_action(&conn, &pending_foreign_id, true, approver)
+        .expect("approve foreign collision pending");
+    let err_foreign = db::execute_pending_action(&conn, &pending_foreign_id)
+        .expect_err("cross-owner collision during pending execute must fail closed");
+    assert!(
+        format!("{err_foreign:#}").contains(session_signer::SEAL_REFUSAL_PREFIX),
+        "expected SEAL_REFUSAL_PREFIX on cross-owner collision, got: {err_foreign:#}"
+    );
+    assert_eq!(
+        db::get(&conn, &foreign_id)
+            .expect("get foreign")
+            .expect("foreign exists")
+            .content,
+        "Foreign agent row 10408."
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        2,
+        "cross-owner refusal adds 0 ledger rows"
+    );
+
     // Revoking key before approving a second pending store must fail closed (0 new rows).
     let queued2 = call_mcp_store(
         &conn,
@@ -672,7 +755,7 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         format!("{err_revoked:#}").contains(session_signer::SEAL_REFUSAL_PREFIX),
         "expected SEAL_REFUSAL_PREFIX, got: {err_revoked:#}"
     );
-    assert_eq!(ledger_count(&conn), 1, "no new ledger row on revoked key");
+    assert_eq!(ledger_count(&conn), 2, "no new ledger row on revoked key");
     crate::config::override_active_permissions_mode_for_test(crate::config::PermissionsMode::Off);
 }
 
@@ -727,9 +810,10 @@ fn stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408() 
     assert!(!attest::created_at_is_storage_stable(
         &incoming_mem.created_at
     ));
-    if !attest::created_at_is_storage_stable(&incoming_mem.created_at) {
-        incoming_mem.created_at = attest::now_attestable_rfc3339();
-    }
+    super::super::prepare_session_sealed_memory(&mut incoming_mem);
+    assert!(attest::created_at_is_storage_stable(
+        &incoming_mem.created_at
+    ));
     let outcome = SynthesisOutcome {
         updates: vec![(candidate.id.clone(), "Merged nano body 10408.".to_string())],
         ..SynthesisOutcome::empty()

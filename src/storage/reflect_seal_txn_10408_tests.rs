@@ -629,8 +629,10 @@ fn prod_code_only(src: &str) -> String {
             let attr = &stripped[i..j];
             let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
             let is_cfg_test = compact == "#[cfg(test)]"
-                || compact.starts_with("#[cfg(all(test,")
-                || compact.contains(",test))");
+                || (compact.starts_with("#[cfg(all(")
+                    && (compact.contains("(test,")
+                        || compact.contains(",test)")
+                        || compact.contains(",test,")));
             if is_cfg_test {
                 let mut k = j;
                 loop {
@@ -780,7 +782,10 @@ fn check_txn_enclosure_write_txn(fn_body: &str, call_needle: &str, expected_call
     let Some(&txn_pos) = call_offsets(fn_body, "WriteTxn::begin(").first() else {
         return false;
     };
-    calls.iter().all(|&pos| txn_pos < pos)
+    let Some((commit_pos, _)) = fn_body.match_indices(".commit(").last() else {
+        return false;
+    };
+    calls.iter().all(|&pos| txn_pos < pos && pos < commit_pos)
 }
 
 fn check_txn_enclosure_in_write_txn(
@@ -855,10 +860,12 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         "#10408 unexpected production seal_sync( call-site map"
     );
 
-    let expected_reseal_raw: std::collections::BTreeMap<String, usize> =
-        [("src/mcp/tools/store/mod.rs".to_string(), 1)]
-            .into_iter()
-            .collect();
+    let expected_reseal_raw: std::collections::BTreeMap<String, usize> = [
+        ("src/mcp/tools/store/mod.rs".to_string(), 1),
+        ("src/storage/mod.rs".to_string(), 1),
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(
         reseal_raw_counts, expected_reseal_raw,
         "#10408 unexpected production reseal_row_sync( call-site map"
@@ -902,6 +909,10 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     assert!(
         check_txn_enclosure_in_write_txn(pending_fn, "seal_sync(", 1),
         "#10408: execute_pending_action_gated store arm must call seal_sync inside in_write_txn"
+    );
+    assert!(
+        check_txn_enclosure_in_write_txn(pending_fn, "reseal_row_sync(", 1),
+        "#10408: execute_pending_action_gated store arm must call reseal_row_sync inside in_write_txn"
     );
 
     let store_prod = prod_code_only(
@@ -973,5 +984,44 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     assert!(
         !check_txn_enclosure_in_write_txn(m_comment_body, "seal_sync(", 1),
         "ratchet must reject // in_write_txn comment spoof"
+    );
+
+    let m_cfg_any_prod = r#"
+        #[cfg(any(feature = "sal", test))]
+        pub fn dual_gated() {
+            let _ = seal_sync(c, m, a);
+        }
+    "#;
+    assert_eq!(
+        call_offsets(&prod_code_only(m_cfg_any_prod), "seal_sync(").len(),
+        1,
+        "ratchet must scan #[cfg(any(feature = \"sal\", test))] production items"
+    );
+
+    let m_post_commit = r#"
+        fn sneaky() {
+            let tx = WriteTxn::begin(conn)?;
+            tx.commit()?;
+            let _ = seal_sync(conn, &mut mem, agent);
+        }
+    "#;
+    let m_post_commit_prod = prod_code_only(m_post_commit);
+    let m_post_commit_body = extract_fn_body(&m_post_commit_prod, "sneaky");
+    assert!(
+        !check_txn_enclosure_write_txn(m_post_commit_body, "seal_sync(", 1),
+        "ratchet must reject seal_sync placed AFTER WriteTxn::commit()"
+    );
+    let m_inside_commit = r#"
+        fn ok_fn() {
+            let tx = WriteTxn::begin(conn)?;
+            let _ = seal_sync(conn, &mut mem, agent);
+            tx.commit()?;
+        }
+    "#;
+    let m_inside_commit_prod = prod_code_only(m_inside_commit);
+    let m_inside_commit_body = extract_fn_body(&m_inside_commit_prod, "ok_fn");
+    assert!(
+        check_txn_enclosure_write_txn(m_inside_commit_body, "seal_sync(", 1),
+        "ratchet must accept seal_sync strictly between WriteTxn::begin and tx.commit()"
     );
 }

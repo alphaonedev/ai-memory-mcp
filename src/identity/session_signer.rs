@@ -478,6 +478,14 @@ fn reseal_with(
         attest::AttestedWriteAdmission::Fresh | attest::AttestedWriteAdmission::Replay => {}
     }
     let signature_b64 = base64::engine::general_purpose::STANDARD.encode(signature);
+    if let Some(obj) = row.metadata.as_object_mut() {
+        obj.insert(
+            crate::models::field_names::WRITE_SIGNATURE.to_string(),
+            serde_json::Value::String(signature_b64.clone()),
+        );
+    }
+    crate::validate::validate_metadata(&row.metadata)
+        .map_err(|e| format!("persisting the seal failed: {e}"))?;
     crate::storage::row_attestation::set_row_attestation(
         conn,
         id,

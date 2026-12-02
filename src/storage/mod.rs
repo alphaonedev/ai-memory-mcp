@@ -24331,8 +24331,46 @@ pub fn execute_pending_action_gated(
                     mem.updated_at = now;
                     connection::in_write_txn(conn, || {
                         use crate::identity::session_signer::{
-                            SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync,
+                            SEAL_REFUSAL_PREFIX, SealOutcome, reseal_row_sync, seal_sync,
                         };
+                        // #10408 (P2-SEC-1): under the write lock, if a live `(title, namespace)`
+                        // row already exists (e.g. idempotent pending replay or updating the
+                        // requester's own title), verify ownership, update in place, and re-seal
+                        // over the surviving row's preserved `created_at` instead of signing a
+                        // new `created_at` and letting SQLite's `ON CONFLICT DO UPDATE` discard it.
+                        if let Some(existing_id) =
+                            find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
+                            && let Some(dup) = get(conn, &existing_id)?
+                        {
+                            let existing_owner = dup
+                                .metadata
+                                .get("agent_id")
+                                .and_then(serde_json::Value::as_str);
+                            if existing_owner != Some(agent) {
+                                return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));
+                            }
+                            crate::identity::attest::redact_before_sign(&mut mem);
+                            let preserved = crate::identity::preserve_provenance_keys_for_merge(
+                                &dup.metadata,
+                                &mem.metadata,
+                            );
+                            let _ = update(
+                                conn,
+                                &dup.id,
+                                None,
+                                Some(mem.content.as_str()),
+                                Some(&mem.tier),
+                                None,
+                                Some(&mem.tags),
+                                Some(mem.priority),
+                                Some(mem.confidence),
+                                None,
+                                Some(&preserved),
+                            )?;
+                            let _ = reseal_row_sync(conn, &dup.id, agent)
+                                .map_err(crate::errors::refusal)?;
+                            return Ok(dup.id);
+                        }
                         match seal_sync(conn, &mut mem, agent) {
                             SealOutcome::Signed => {}
                             SealOutcome::UnsignedOtherAgent => {
@@ -24344,13 +24382,13 @@ pub fn execute_pending_action_gated(
                         }
                         crate::validate::validate_metadata(&mem.metadata)
                             .context("pending store metadata exceeds size limit")?;
-                        insert(conn, &mem)
+                        insert_with_conflict(conn, &mem, ConflictMode::Error)
                     })?
                 } else {
                     let now = Utc::now().to_rfc3339();
                     mem.created_at.clone_from(&now);
                     mem.updated_at = now;
-                    crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
+                    crate::identity::attest::gate_unsigned_surface_attestation(&mut mem.metadata)?;
                     insert(conn, &mem)?
                 };
                 Some(actual_id)

@@ -77,6 +77,28 @@ impl IncomingAttestation {
     }
 }
 
+/// #9926 / #10408 — pure, ledger-free pre-seal normalizations for a
+/// `SessionSealed` `memory_store` write before permissions, governance,
+/// synthesis, exact-dup merge, or embedding run:
+/// 1. scrub caller-supplied `attest_level` / `write_signature` and stamp
+///    `claimed` so `mem_payload` entering K9 / governance / `pending_actions`
+///    can never carry forged attestation metadata;
+/// 2. normalize `created_at` to storage-stable µs-RFC3339 so synthesis
+///    provenance rows pass `reseal_row_sync`'s stability check;
+/// 3. run `redact_before_sign` so exact-dup merges and cached `source_embedding`
+///    vectors operate on the storage-redacted form.
+pub(super) fn prepare_session_sealed_memory(mem: &mut crate::models::Memory) {
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.remove(crate::models::field_names::ATTEST_LEVEL);
+        obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+    }
+    crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
+    if !crate::identity::attest::created_at_is_storage_stable(&mem.created_at) {
+        mem.created_at = crate::identity::attest::now_attestable_rfc3339();
+    }
+    crate::identity::attest::redact_before_sign(mem);
+}
+
 // pm-v3.1 hardcoded-literal ratchet: a string spelled 2+ times in this file is named once.
 const SITE_HANDLE_STORE_INNER: &str = "handle_store_inner";
 
@@ -578,25 +600,7 @@ fn handle_store_inner(
             crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
             IncomingAttestation::CallerSigned
         } else if crate::identity::session_signer::covers(&agent_id) {
-            // #9926 / #10408 — defer `seal_sync` (and its `attested_write_ledger`
-            // admission) into the write transaction that persists the row, while
-            // running the pure, ledger-free pre-seal normalizations up front:
-            // 1. scrub caller-supplied `attest_level` / `write_signature` and
-            //    stamp `claimed` so `mem_payload` entering K9 / governance /
-            //    `pending_actions` can never carry forged attestation metadata;
-            // 2. normalize `created_at` to storage-stable µs-RFC3339 so synthesis
-            //    provenance rows pass `reseal_row_sync`'s stability check;
-            // 3. run `redact_before_sign` so exact-dup merges and cached
-            //    `source_embedding` vectors operate on the storage-redacted form.
-            if let Some(obj) = mem.metadata.as_object_mut() {
-                obj.remove(crate::models::field_names::ATTEST_LEVEL);
-                obj.remove(crate::models::field_names::WRITE_SIGNATURE);
-            }
-            crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
-            if !crate::identity::attest::created_at_is_storage_stable(&mem.created_at) {
-                mem.created_at = crate::identity::attest::now_attestable_rfc3339();
-            }
-            crate::identity::attest::redact_before_sign(&mut mem);
+            prepare_session_sealed_memory(&mut mem);
             IncomingAttestation::SessionSealed
         } else {
             // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
@@ -1168,8 +1172,12 @@ fn handle_store_inner(
                 incoming,
                 IncomingAttestation::SessionSealed | IncomingAttestation::CallerSigned
             )
-            && let Some(existing_id) =
-                db::find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
+            && let Some(existing_id) = db::find_by_title_namespace(
+                conn,
+                &mem.title,
+                &mem.namespace,
+                store_viewer.as_deref(),
+            )?
             && let Some(dup) = db::get(conn, &existing_id)?
         {
             if let Some(caller) = mutation_caller.as_deref()
@@ -1219,6 +1227,10 @@ fn handle_store_inner(
             if let Err(e) = crate::validate::validate_metadata(&mem.metadata) {
                 anyhow::bail!(seal_refusal.insert(e.to_string()).clone());
             }
+        } else if matches!(incoming, IncomingAttestation::CallerSigned)
+            && let Err(e) = crate::validate::validate_metadata(&mem.metadata)
+        {
+            anyhow::bail!(seal_refusal.insert(e.to_string()).clone());
         }
         if matches!(on_conflict, OnConflict::Error)
             || matches!(
