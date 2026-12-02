@@ -1197,7 +1197,7 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "transient node-local federation push dead-letter queue",
     ),
     (
-        "subscription_events",
+        crate::models::field_names::SUBSCRIPTION_EVENTS,
         "transient node-local subscription delivery queue",
     ),
     (
@@ -1298,7 +1298,7 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "tracked in #10036 and #8908: entity canonical-name alias table",
     ),
     (
-        "memory_transcripts",
+        crate::models::field_names::MEMORY_TRANSCRIPTS,
         "tracked in #10036: conversation transcript storage",
     ),
     (

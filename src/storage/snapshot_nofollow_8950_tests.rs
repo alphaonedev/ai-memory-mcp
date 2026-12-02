@@ -393,7 +393,7 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/hooks/pre_store/auto_atomise.rs", 1),
     ("src/identity/key_inventory.rs", 4),
     ("src/identity/keypair.rs", 20),
-    // #9953 / #9926: the one site is the READ-only key-file open of
+    // #9953 / #9926 / #10083 M2: the one site is the READ-only key-file open of
     // `read_session_key` (src/identity/session_signer.rs, `.read(true)` +
     // `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY`, no create/truncate/write
     // flag): it creates and replaces nothing. Guard:

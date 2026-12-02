@@ -127,6 +127,10 @@ pub fn funnel_refusal(text: &str) -> Option<String> {
     {
         return Some(text.to_string());
     }
+    // #10040 — a row-attestation refusal keeps its exact reason (C-4).
+    if text.starts_with(crate::storage::row_attest::sqlite::ROW_ATTEST_REFUSAL_PREFIX) {
+        return Some(text.to_string());
+    }
     text.starts_with(SEAL_REFUSAL_PREFIX)
         .then(|| SEAL_REFUSAL_PREFIX.to_string())
 }
@@ -256,6 +260,14 @@ pub fn install_write_seal_funnel(conn: &rusqlite::Connection) -> Result<FunnelSt
             .map(|_recorded| 0_i64)
             .map_err(|reason| rusqlite::Error::UserFunctionError(reason.into()))
     })?;
+    let peek_ledger = std::sync::Arc::clone(&ledger);
+    conn.create_scalar_function(PEEK_FN, 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let id: String = ctx.get(0)?;
+        // SAFETY: as above (rusqlite `Context::get_connection` contract).
+        let conn = unsafe { ctx.get_connection() }?;
+        pending_seal_refusal(&conn, &peek_ledger, &id)
+            .map_err(|reason| rusqlite::Error::UserFunctionError(reason.into()))
+    })?;
     conn.create_scalar_function(SEAL_FN, 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let id: String = ctx.get(0)?;
         let inserted: i64 = ctx.get(1)?;
@@ -383,6 +395,43 @@ fn record_prior_seal(
         state.prior.entry(id.to_string()).or_default().push(prior);
     })?;
     Ok(Some(prior))
+}
+
+/// The SQL function the #10040 row-attestation funnel calls when a memory
+/// row it is about to attest changed outside the funnel: it returns the
+/// refusal the pending AFTER UPDATE seal check of row `id` will return, or
+/// NULL. SQLite does not fix the order TEMP triggers of one table fire in,
+/// so this makes the refusal of a tampered row the same whichever fires
+/// first.
+pub const PEEK_FN: &str = "ai_memory_session_seal_peek_10012";
+
+/// [`PEEK_FN`] body: the refusal [`seal_stored_row`] would return for the
+/// update of row `id` now in flight (its prior state is peeked, not popped),
+/// or `None` when it would not refuse or no update of `id` is in flight.
+fn pending_seal_refusal(
+    conn: &rusqlite::Connection,
+    ledger: &SharedLedger,
+    id: &str,
+) -> std::result::Result<Option<String>, String> {
+    use crate::identity::attest;
+    let Some(signer) = session_signer() else {
+        return Ok(None);
+    };
+    let Some(prior) = with_ledger(ledger, |state| {
+        state.prior.get(id).and_then(|stack| stack.last().copied())
+    })?
+    else {
+        return Ok(None);
+    };
+    let row = read_row(conn, id)?;
+    let strict = attest::require_agent_attestation_for(attest::WriteSurface::Mcp);
+    Ok(match decide_update(conn, signer, &row, prior)? {
+        SealDecision::Refuse(refusal) => Some(refusal.text(id)),
+        SealDecision::NotSessionBytes(refusal) if strict => Some(refusal.text(id)),
+        SealDecision::AlreadySealed | SealDecision::Seal(_) | SealDecision::NotSessionBytes(_) => {
+            None
+        }
+    })
 }
 
 /// The #10012 funnel body: seal row `id` when the session authored its
@@ -541,6 +590,20 @@ fn decide_insert(
     } else {
         SealDecision::NotSessionBytes(RowRefusal::Unsealed)
     })
+}
+
+/// Whether the in-row seal of `row` verifies against its owner's CURRENT
+/// bound key (NOTICE 4c / E-3: the seal half of `MemoryStore::verify`).
+///
+/// # Errors
+///
+/// The bound-key lookup failed; the caller fails closed.
+#[cfg(feature = "sal")]
+pub(crate) fn row_seal_verifies(
+    conn: &rusqlite::Connection,
+    row: &Memory,
+) -> std::result::Result<bool, String> {
+    stored_seal_verifies(conn, row, row_owner(row))
 }
 
 /// Whether `row` carries `agent_attested` and a `write_signature` that

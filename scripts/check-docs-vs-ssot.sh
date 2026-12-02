@@ -2184,11 +2184,24 @@ run_all_rules() {
     # captures actually rendered at the tree they were taken on. Those
     # are TRUE statements about a past capture; a broader anchor would
     # "fix" them into a lie about the evidence bundle.
-    check_narrative_count_rule \
-        "ENTERPRISE_FEDERATION_CHECK_COUNT" \
-        "$CANONICAL_EF_CHECK_COUNT" \
-        'returns \*\*0 iff all ([0-9]+) checks pass' \
-        "${CERT_CHECK_DOC_FILES[@]}"
+    # #6124 freezes the pre-marker region of a cert doc whose banner is
+    # `STATUS=VOID` (`## STATUS — **VOID`), so skip VOID cert docs here
+    # while keeping every LIVE cert doc strictly enforced.
+    local live_cert_check_docs=()
+    local _cert_doc
+    for _cert_doc in "${CERT_CHECK_DOC_FILES[@]}"; do
+        if [[ -f "$_cert_doc" ]] && grep -qE '^## STATUS — \*\*VOID\b' "$_cert_doc"; then
+            continue
+        fi
+        live_cert_check_docs+=("$_cert_doc")
+    done
+    if [[ ${#live_cert_check_docs[@]} -gt 0 ]]; then
+        check_narrative_count_rule \
+            "ENTERPRISE_FEDERATION_CHECK_COUNT" \
+            "$CANONICAL_EF_CHECK_COUNT" \
+            'returns \*\*0 iff all ([0-9]+) checks pass' \
+            "${live_cert_check_docs[@]}"
+    fi
 
     if [[ "$fail_count" -gt 0 ]]; then
         printf '\n❌ docs-vs-SSOT drift gate: %d violation(s)\n' "$fail_count" >&2

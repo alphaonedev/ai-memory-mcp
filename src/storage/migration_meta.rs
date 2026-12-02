@@ -474,7 +474,7 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // lower: the reconcile writes rows of a pre-existing table. NoLoss: the
     // values written are the ledger's, which v97 already made authoritative,
     // and the FTS index is regenerable. Postgres twin is a version stamp
-    // (`PostgresStore::migrate_v102`). Settled literal rung; v103 now owns the
+    // (`PostgresStore::migrate_v102`). Settled literal rung; v104 now owns the
     // moving tip.
     meta(102, "FTS_PROJECTION_GUARD", true, false, NoLoss, Sqlite),
     // v103 (#4371, v1.0.0, data-integrity): one-time clamp of `memories.version`
@@ -486,6 +486,17 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // restorable by a rollback (the clamp discards it), so not reversible.
     // Postgres twin is `PostgresStore::migrate_v103`.
     meta(103, "REPAIR_POISONED_VERSION", true, false, ColumnLoss, Sqlite),
+    // v104 (#10040, v1.0.0, GA standard 3): additive `row_attestations` side
+    // table, its store-identity row and one cutover watermark per attested
+    // table; no existing row is touched. Re-runnable (`IF NOT EXISTS` DDL and
+    // the identity/cutover rows are written only when absent). Reversible: a
+    // revert lowers the version and leaves `row_attestations` in place, so no
+    // attestation is lost and no code path drops the table. NoLoss holds only
+    // for that revert: dropping the table by hand would destroy every signed
+    // attestation, which cannot be regenerated without the signing key, and
+    // verify then reports each attested row as having no attestation. Postgres
+    // twin is `PostgresStore::migrate_v104`.
+    meta(104, "ROW_ATTESTATIONS", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.
