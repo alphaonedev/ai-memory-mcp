@@ -1,6 +1,10 @@
+## Erratum (#6141)
+
+Erratum (#6141): N30's enforcer `check-cert-expiry.sh` is `scripts/check_cert_expiry.py` since #6137; its verdict and output are identical on every push payload GitHub Actions delivers, and it fails closed on malformed SHAs, CERT_EXPIRY_* overrides (#5970) or git older than 2.30. The same erratum covers the historical mentions in docs/compliance/ listed in scripts/qc-allowlists/compliance-script-names-allow.txt.
+
 <!-- #3557 (N22) — ADOPTED COPY. This is the reviewed text of
 docs/reviews/AI-MEMORY-V1.0.0-MISSION-CRITICAL-CERTIFICATION-STANDARD-2026-09-09.md
-(revision 4.2), adopted verbatim into docs/compliance/ as the normative standard for the
+(revision 4.3), adopted verbatim into docs/compliance/ as the normative standard for the
 v1.0.0 certification decision. The §0.2 declaration this standard requires is
 docs/compliance/v1.0.0-DECLARATION.md; its SHA-256 is pinned in
 scripts/qc-allowlists/declaration.sha256 and enforced by scripts/check-declaration-hash.sh.
@@ -14,7 +18,15 @@ Edits to the standard's text go through a new revision of the reviews/ source, n
 # ai-memory v1.0.0 — Mission-Critical Certification Standard (v1)
 
 **Author:** Claude Fable 5.1 (Conductor, sole merger of `release/v1.0.0`)
-**Date:** 2026-09-09 (revision 4.2: freeze line recorded in §6 and §7)
+**Date:** 2026-09-09 (revision 4.3: pgvector 0.8.7 in §0.1, 2026-10-23; revision 4.2: freeze line recorded in §6 and §7)
+**Revision 4.3 (2026-10-23):** the certified backend is advanced from pgvector 0.8.6 to
+pgvector 0.8.7 (PostgreSQL 18.6 and Apache AGE 1.8.0 unchanged). Reason: operator-set
+certified stack, "certified PostgreSQL 18.6 · Apache AGE 1.8.0 · pgvector 0.8.7 => ai-memory
+v1.0.0 GA release" (tracked in #8228). Revision 4.2 named pgvector 0.8.6 in §0.1.
+The hash-pinned v1.0.0 declaration (docs/compliance/v1.0.0-DECLARATION.md, registered
+revision 1) keeps its pgvector 0.8.6 label: its acceptance targets apply unchanged to
+pgvector 0.8.7, a patch-level upgrade that revises no target, so the declaration is not
+re-registered.
 **Status:** NORMATIVE for the v1.0.0 certification decision. Supersedes Phase 6
 ("release and adoption decision") of `GPT-6-ASTRA-AI-NHI-TEST-PLAN-2026-09-05.md` and
 prepends a scope-and-envelope section that plan lacked. Phases 1–5 of that plan remain
@@ -46,7 +58,7 @@ A certificate is void outside its envelope. The envelope enumerates:
 
 | Axis | Declared values (v1.0.0 candidate) |
 |---|---|
-| Backends | SQLite (bundled, WAL) with `PRAGMA synchronous=FULL` — **not the compiled default**, which is `NORMAL` ([`DEFAULT_DB_SYNCHRONOUS`](../../src/storage/connection.rs), the documented #1579 B7 posture); the certified posture requires `AI_MEMORY_DB_SYNCHRONOUS=FULL` ([`ENV_DB_SYNCHRONOUS`](../../src/storage/connection.rs)) or the `asi-hard` profile, `ai-memory doctor --posture` attests it (N26), and a `NORMAL` node is inside the envelope only under the `local-only` durability class with its RPO declared accordingly · PostgreSQL 18.6 + Apache AGE 1.8.0 (apt package `1.8.0~rc0`, extension version 1.8.0) + pgvector 0.8.6; pins are the package SHA-256s mirrored in the bundle, the apt strings are informational |
+| Backends | SQLite (bundled, WAL) with `PRAGMA synchronous=FULL` — **not the compiled default**, which is `NORMAL` ([`DEFAULT_DB_SYNCHRONOUS`](../../src/storage/connection.rs), the documented #1579 B7 posture); the certified posture requires `AI_MEMORY_DB_SYNCHRONOUS=FULL` ([`ENV_DB_SYNCHRONOUS`](../../src/storage/connection.rs)) or the `asi-hard` profile, `ai-memory doctor --posture` attests it (N26), and a `NORMAL` node is inside the envelope only under the `local-only` durability class with its RPO declared accordingly · PostgreSQL 18.6 + Apache AGE 1.8.0 (apt package `1.8.0~rc0`, extension version 1.8.0) + pgvector 0.8.7; pins are the package SHA-256s mirrored in the bundle, the apt strings are informational |
 | Feature builds | exactly the Cargo feature sets certified: `default` (sqlite-bundled) · `sal` · `sal-postgres` (implies `sal`) · `vectorlite`. The CI lane named `enterprise-fed` is `sal-postgres` run against the certified PG/AGE/pgvector pins; it is not a Cargo feature |
 | Transports and principals | HTTP with per-agent enrolled keys is the only **multi-principal** transport. MCP over stdio resolves its caller from the launcher's `AI_MEMORY_AGENT_ID` environment ([`resolve_read_visibility_caller`](../../src/identity/mod.rs); absent → single-tenant trust-all) and is certified as a **single trust domain**: one launcher, one principal. A swarm of N agents is certifiable only over HTTP, or over stdio when an orchestrator provably controls each child's environment and is itself the certified principal |
 | Hosts / adapters | an adapter contract with a tested version **range** per host, recorded in the N4 matrix; `ai-memory doctor --host <name>` (new, item 21) runs the wrapper self-test on the installed node; a node outside the range is NOT CERTIFIED for that host |
@@ -243,7 +255,7 @@ Each gate binds to `daemon_binary_sha256` as defined in §0.
 | G5 | **Capacity envelope with soak.** Growth/cost budget pre-registered under §0.2; repeated short ramps with the load generator proven not to be the bottleneck; 24 h steady and 72 h qualification at declared size with maintenance concurrent; measured on hardware not weaker than the buyer's declared node, or after a site-acceptance ramp on the buyer's node. | raw samples + growth ledger |
 | G6 | **Release provenance.** Annotated and signed tag verified; every job checks out the resolved immutable commit; that commit carries G1–G5; tools and archives pinned and digest-verified; four negative fixtures (lightweight/unsigned tag · tag moved between jobs · unqualified source · altered tool archive) each proven to REFUSE, under `act` for hosted jobs and on a fork with a mutable release asset for the self-hosted legs; no binary-changing merge after the soak (the tagged binary is the soaked binary). | release workflow evidence |
 | G7 | **Integrity guards proven load-bearing.** `append_only_spine_guard_g6/g7`, `record_stop_structural_b7`, `spawn_audit_gate_1937` green; `scripts/check-cert-removal-proof.sh` green; every control cited by the certificate has a mutation row and the count is published (#2912 lists the open gaps). | removal-proof log |
-| G8 | **Certificate current.** `scripts/check-cert-expiry.sh` widened to the §5 watch set with a banner-and-ancestor check (today it fires only on federation-path diffs and is green with a VOID certificate; N30), its context present in live branch protection (N27), and the certificate re-issued at the artifact SHA (VOID today, #3501). | cert document |
+| G8 | **Certificate current.** `scripts/check_cert_expiry.py` widened to the §5 watch set with a banner-and-ancestor check (today it fires only on federation-path diffs and is green with a VOID certificate; N30), its context present in live branch protection (N27), and the certificate re-issued at the artifact SHA (VOID today, #3501). | cert document |
 
 ## 4. Review waves and independence
 

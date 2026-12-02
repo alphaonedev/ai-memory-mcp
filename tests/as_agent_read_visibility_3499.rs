@@ -5,12 +5,14 @@
 //! CLI and MCP run in child processes so caller identities never mutate this
 //! test process's environment. HTTP uses explicit request headers on both stores.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
 
 use ai_memory::models::{Memory, Tier};
 use serde_json::{Value, json};
 
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 #[cfg(feature = "sal")]
 #[path = "as_agent_read_visibility_3499/http.rs"]
 mod http;
@@ -95,6 +97,14 @@ impl Fixture {
         cmd.arg("--db")
             .arg(&self.path)
             .env("HOME", self.dir.path().join("home"))
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("AI_MEMORY_KEY_DIR", self.dir.path().join("keys"))
             .env("AI_MEMORY_NO_CONFIG", "1")
@@ -252,8 +262,13 @@ impl Mcp {
     }
 
     fn request(&mut self, request: &Value) -> Value {
-        writeln!(self.input, "{request}").expect("MCP request");
-        self.input.flush().expect("flush");
+        child_stdin_report::write_line_or_report(
+            &mut self.input,
+            &mut self.child,
+            None,
+            "MCP request",
+            &request.to_string(),
+        );
         loop {
             let line = mcp_wait::recv_mcp_response(&self.output, "scope3499");
             let response: Value = serde_json::from_str(&line).expect("JSON RPC");

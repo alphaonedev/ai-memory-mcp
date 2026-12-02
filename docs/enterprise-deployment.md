@@ -3,11 +3,11 @@ layout: doc
 ---
 # Enterprise deployment topologies for ai-memory v1.0.0
 
-> ## Certified trust boundary (canonical)
->
+## Certified trust boundary (canonical)
+
 > **This is the canonical statement of the federation trust boundary. Where it conflicts with anything else in this or any other federation document, this statement supersedes.**
 >
-> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (#1968). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
+> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
 
 > **Version currency.** This document was authored against v0.7.0 and
 > carries v0.7.0-era references throughout. It has been re-adjudicated
@@ -114,7 +114,7 @@ right when a constraint listed in the "use case" column is breached.
 |---|---|---|---|---|---|---|---|---|---|
 | **T1 — Singleton** | Solo developer; 1 NHI experimentation; offline | SQLite (WAL) | One process; one host | 1 | 1 | <10 ms | none | none | `ai-memory backup --keep 48` |
 | **T2 — Multi-agent / single server** | Engineering team (≤5 agents) on a shared workstation or single VM | SQLite (WAL) shared | Many agents → one daemon | 2–10 | 1 | <15 ms | none (local mTLS optional) | none | hourly local + weekly off-host |
-| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 18.6 + AGE 1.8.0 + pgvector 0.8.6 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
+| **T3 — Single-rack / same DC** | Team or small product cluster; HA pair or 3-node | Postgres 18.6 + AGE 1.8.0 + pgvector 0.8.7 (single primary) | Hub-spoke OR W-of-N (3 peers) | 5–50 | 2–5 | <30 ms (LAN RTT-bound) | mandatory between peers | hub-spoke or W-of-N | pg_basebackup + WAL archive |
 | **T4 — Multi-rack / same DC** | Production cluster with rack-affinity routing | Postgres primary + ≥1 streaming replicas; AGE on primary | Rack-affinity W-of-N; per-rack ai-memory replicas | 50–250 | 5–15 | <50 ms (cross-rack RTT) | mandatory | rack-aware W-of-N | pg_basebackup + WAL archive + rack-tagged snapshots |
 | **T5 — Multi-DC / same region** | Multi-AZ within a region; DR ready | Postgres primary + sync replica in second DC (or async-with-RPO) + AGE | Cross-DC federation peers; quorum spans DCs | 250–1000 | 15–50 | 50–150 ms (intra-region WAN) | mandatory | cross-DC W-of-N with quorum tuned for partition | pg_basebackup + WAL ship + off-region | 
 | **T6 — Multi-region / global** | Global product; data-residency requirements | Postgres + AGE **per region**; federation peers between regions | Regional clusters federate; local-first recall | 1000+ | 50–500 | <30 ms local recall; 150–500 ms global propagation | mandatory; per-region CA | regional clusters peer via signed `X-Memory-Sig` + `X-Memory-Nonce` | regional pg snapshots + cross-region object store |
@@ -465,7 +465,7 @@ production Dockerfile. Quick summary:
 |---|---|
 | PostgreSQL | **18.6** (canonical; SSOT `deploy/docker-1461/provision/lib.sh` `EXPECTED_PG_VERSION`). PG 16 + AGE 1.6.0 is a tested alternate matrix (`infra/lan-parity-test/`). |
 | Apache AGE | **1.8.0** (canonical extversion; SSOT `EXPECTED_AGE_VERSION`) — overlaid via a pinned pgdg apt install on top of the `apache/age:release_PG18_1.7.0` base image (the Docker Hub image ships AGE 1.7.0; the bundled `deploy/docker-1461/Dockerfile.pg-age-vector` bumps `age.control` to 1.8.0, so `CREATE EXTENSION age` reports extversion 1.8.0) |
-| pgvector | **0.8.6** (`PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`; Rust binding crate `pgvector = "0.4"`) |
+| pgvector | **0.8.7** (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1`; Rust binding crate `pgvector = "0.4"`) |
 | ai-memory build | `cargo build --release --features sal-postgres` |
 
 Bootstrap a fresh postgres backend with:
@@ -813,11 +813,23 @@ PgBouncer.
 > **Caveat — server-side prepared statements.** `transaction` mode
 > shares server connections across clients, so session-scoped
 > server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's sqlx layer pins query plans via the
-> generic-plan path (#1472 follow-on, see CLAUDE.md) rather than
-> relying on long-lived named prepared statements, so it is compatible;
-> if you add a custom query path, do not assume a named prepared
-> statement persists beyond its transaction under PgBouncer.
+> transactions. ai-memory's `sqlx` layer uses named prepared statements
+> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
+> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
+> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
+> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
+> prepared on one server connection is missing on the next one
+> PgBouncer assigns, and queries fail with "prepared statement does not
+> exist" errors. That is not the only outcome: `sqlx` names its
+> statements `sqlx_s_<n>` from a counter that starts at the same value
+> on every client connection, so two clients that share one server
+> connection also reuse the same names. Without tracking this can fail
+> with "prepared statement ... already exists", or run a same-named
+> statement that another client prepared, so a different query executes
+> instead of the request failing. Treat `max_prepared_statements > 0`
+> as mandatory wherever server connections are shared between clients,
+> not as tuning. If you add a custom query path, do not assume a named
+> prepared statement persists beyond its transaction under PgBouncer.
 
 > **Caveat — `statement_timeout` / `lock_timeout` under transaction
 > mode (REQUIRED ops step).** The daemon installs its query-safety
@@ -835,12 +847,12 @@ PgBouncer.
 > transaction-mode PgBouncer, you MUST also pin the envelope at the
 > Postgres role level so every backend inherits it as its server
 > default:**
->
-> ```sql
-> ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
-> ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
-> ```
->
+
+```sql
+ALTER ROLE aimemory SET statement_timeout = '30s';   -- match DEFAULT_STATEMENT_TIMEOUT_SECS
+ALTER ROLE aimemory SET lock_timeout      = '5s';    -- match DEFAULT_LOCK_TIMEOUT_SECS
+```
+
 > Keep the two values in lockstep with the compiled
 > `DEFAULT_STATEMENT_TIMEOUT_SECS` / `DEFAULT_LOCK_TIMEOUT_SECS` (or
 > your `postgres_statement_timeout_secs` override) so the direct-connect
@@ -1417,7 +1429,7 @@ For an operator piloting a hive in v0.7.0, the responsible shape is:
    "one per region **or per tenant**", which contradicts §8.8 of this
    same document: *"if subsets of peers should NOT see each other's
    data, the swarm shape is wrong."* Cross-cluster federation replicates
-   **plaintext** memory content ([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968))
+   **plaintext** memory content (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262))
    — every inbound write lane now consults
    `PeerScope.allowed_namespaces` under an enrolled posture
    (#2489/#2480, see [`federation.md`](federation.html) §"Layer 3 — Peer
@@ -1498,7 +1510,7 @@ for the AGE from-source recipe. The bundled
 `deploy/docker-1461/Dockerfile.pg-age-vector` (#1065) does NO source
 build — it overlays pinned pgdg `.deb`s on top of the
 `apache/age:release_PG18_1.7.0` base image: the server minor is bumped to
-PG 18.6, AGE to 1.8.0 (extversion), and pgvector 0.8.6 is installed — so
+PG 18.6, AGE to 1.8.0 (extversion), and pgvector 0.8.7 is installed — so
 K8s / ECS / Cloud Run users don't have to build AGE themselves.
 
 Permissions:
@@ -1551,7 +1563,7 @@ Retention sizing reference:
 
 **Pin AGE to a specific minor.** The v1.0.0 reference builds on the
 `apache/age:release_PG18_1.7.0` base image but pins AGE to **1.8.0**
-(extversion) and pgvector to **0.8.6** via the bundled
+(extversion) and pgvector to **0.8.7** via the bundled
 `Dockerfile.pg-age-vector` apt overlay (SSOT `provision/lib.sh`
 `AGE_APT_VERSION` / `PGVECTOR_APT_VERSION`). Do not let your Postgres
 host's apt-update silently upgrade AGE across a minor — the Cypher
@@ -1568,7 +1580,7 @@ Upgrade procedure:
 5. Start Postgres; verify `SELECT extversion FROM pg_extension WHERE
    extname='age';` reports the new version (expect `1.8.0`).
 6. Start the ai-memory daemons.
-7. Run the `tests/recall_scoring_parity.rs` + `tests/age_vs_cte.rs`
+7. Run the `tests/recall_scoring_parity.rs` + `benches/age_vs_cte.rs`
    parity suite against the upgraded host (operator-side, against a
    non-production copy) to confirm AGE Cypher still wins the S76 perf
    gate.
@@ -1989,7 +2001,7 @@ it, and flip it back.
 ### 14.6 At-rest encryption (regulated workloads)
 
 > ⚠️ **At-rest encryption is NOT end-to-end across federation**
-> ([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968)).
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)).
 > Federation catch-up **decrypts** content and the receiving peer
 > **re-seals under its own per-node key**, so a federated peer holds
 > **plaintext transiently at apply time**, and the ciphertext at rest on
@@ -2084,7 +2096,7 @@ configuration.
 > [`compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md`](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md);
 > where this checklist and that document disagree, the certification
 > document supersedes. Federation is **not** end-to-end encrypted
-> (#1968) — see §14.6.
+> (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)) — see §14.6.
 
 ### 14.10 Cross-references
 

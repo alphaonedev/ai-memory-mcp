@@ -44,6 +44,10 @@ fn read_json(path: &std::path::Path) -> Value {
 /// `ai-memory --agent-id <id> install <target> --config <cfg> ...`
 fn install_cmd(target: &str, cfg: &std::path::Path, extra: &[&str]) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--agent-id")
         .arg(AGENT_ID)
@@ -178,6 +182,10 @@ fn install_capture_hook_rejection_does_not_touch_config_3587() {
     write(&cfg, original);
 
     let out = StdCommand::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "install",

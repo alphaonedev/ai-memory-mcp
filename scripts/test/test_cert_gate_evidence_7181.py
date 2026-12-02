@@ -19,6 +19,7 @@
 
 Stdlib only. Run: ``python3 -I scripts/test/test_cert_gate_evidence_7181.py``
 """
+import contextlib
 import importlib.util
 import io
 import os
@@ -72,6 +73,8 @@ CLEARED_ENVS = (
     "AI_MEMORY_EMBED_BASE_URL",
     "AI_MEMORY_LLM_BASE_URL",
 )
+# #7182: the earliest points at which the gate runs (or builds) a binary.
+FIRST_BINARY_MARKERS = ("mkstub()", "cargo build", "probe_features()")
 PINNED_UPLOAD = re.compile(r"actions/upload-artifact@[0-9a-f]{40}\b")
 REDACTED_DIR = ".local-runs/cert-bootstrap-evidence-redacted"
 
@@ -221,6 +224,65 @@ class HelperRedactsAndBounds(unittest.TestCase):
             buf = io.StringIO()
             mod.finalize(state, ev, TAIL_LINES, buf)
             self.assertEqual(buf.getvalue(), "")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any file")
+    def test_finalize_unreadable_rows_writes_unavailable_line_7893(self):
+        mod = _load_helper()
+        with _scratch() as td:
+            td = Path(td)
+            ev, state = td / "ev", td / "state"
+            ev.mkdir()
+            state.mkdir()
+            rows = state / "fail-rows"
+            rows.write_text("B\tleg b row\n", encoding="utf-8")
+            rows.chmod(0)
+            buf = io.StringIO()
+            try:
+                rc = mod.finalize(state, ev, TAIL_LINES, buf)
+            finally:
+                if rows.exists():
+                    rows.chmod(0o600)
+        self.assertEqual(rc, 0)
+        self.assertRegex(buf.getvalue(), r"== LEG B evidence unavailable: .+ ==")
+
+    def test_finalize_unavailable_line_write_failure_never_raises_7893(self):
+        mod = _load_helper()
+
+        class Broken(io.StringIO):
+            def write(self, _s):
+                raise OSError("stream closed")
+
+        with _scratch() as td:
+            td = Path(td)
+            ev, state = td / "ev", td / "state"
+            ev.mkdir()
+            state.mkdir()
+            (state / "fail-rows").write_text("B\tleg b row\n", encoding="utf-8")
+            (ev / "bring-up.out").write_text("hello\n", encoding="utf-8")
+            self.assertEqual(mod.finalize(state, ev, TAIL_LINES, Broken()), 0)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root removes anything")
+    def test_finalize_reports_unremovable_cleanup_paths_7894(self):
+        mod = _load_helper()
+        with _scratch() as td:
+            td = Path(td)
+            ev, state, locked = td / "ev", td / "state", td / "locked"
+            ev.mkdir()
+            state.mkdir()
+            locked.mkdir()
+            stuck = locked / "stuck.txt"
+            stuck.write_text("x", encoding="utf-8")
+            locked.chmod(0o500)
+            (state / "cleanup-list").write_text("%s\n" % stuck, encoding="utf-8")
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    rc = mod.finalize(state, ev, TAIL_LINES, io.StringIO())
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(rc, 0)
+        self.assertIn("could not remove 1 cleanup paths", err.getvalue())
+        self.assertIn(str(stuck), err.getvalue())
 
     def test_tail_is_bounded_with_header(self):
         mod = _load_helper()
@@ -548,6 +610,49 @@ class RedactorRound6(unittest.TestCase):
             self.assertEqual(mod.redact_line(ln), ln)
 
 
+class MacOsPathRoots8174(unittest.TestCase):
+    """sec r1 F2 (#8174): f1 workspace paths stay readable; a base64 secret under a root is masked."""
+
+    VOL_ROOT = "/" + "Volumes"
+
+    def _red(self, line):
+        return _load_helper().redact_line(line)
+
+    def test_f1_runner_paths_survive(self):
+        for path in (
+            self.VOL_ROOT + "/vol-a/runners/runner-3/_work/ai-memory-mcp/ai-memory-mcp/.local-runs/cert-gate/bootstrap.log",
+            "/Users/f1dev/runner-3/_work/ai-memory-mcp/ai-memory-mcp/.local-runs/cert-gate/x.log",
+            "/private/var/db/postgresql18/cert-gate-evidence-run/bootstrap-failure.log",
+            "/Library/postgresql/18/data/log/postgresql-2026-10-25_000000.log",
+            "/opt/homebrew/opt/postgresql@18/share/postgresql@18/extension/age--1.8.0.sql",
+        ):
+            self.assertEqual(self._red("log: " + path), "log: " + path)
+
+    def test_base64_under_macos_root_still_masked(self):
+        sec = "Qx7Kp2" + "Lm9Zr4Tv8Wy3Bn6Hc1Dj5Fg0AaZ" + "+Uv3Wx5Yz7Ab9Cd1Ef=="
+        for root in ("/Users", self.VOL_ROOT, "/Library"):
+            for line in (root + sec, root + "/" + sec, "dir=" + root + "/x/" + sec, root + "+" + sec):
+                self.assertNotIn(sec, self._red(line), line)
+                self.assertNotIn(sec[:30], self._red(line), line)
+
+    def test_sub32_mixed_case_run_near_a_root_is_masked(self):
+        """sec r2 F1: the whole-path 32+ floor spans the peeled root (masked at base)."""
+        tok = "Qx7Kp2" + "Lm9Zr4Tv8Wy3Bn6Hc1Dj5Fg"
+        self.assertEqual(len(tok), 29)
+        for line in (
+            "/home/" + tok,
+            "/home/x/" + tok,
+            "/Users/" + tok,
+            "/Users/x/" + tok,
+            self.VOL_ROOT + "/x/" + tok,
+        ):
+            self.assertNotIn(tok, self._red("dir=" + line), line)
+
+    def test_uppercase_only_allowed_in_the_root_segment(self):
+        sec = "AbCdEfGhIjKlMnOpQrStUvWxYz012345" + "67"
+        self.assertNotIn(sec, self._red(self.VOL_ROOT + "/vol-a/" + sec + "/x"))
+
+
 class GateScriptPins(unittest.TestCase):
     def test_witness_recorder_generate_is_sandboxed_and_not_silenced(self):
         leg_b = _leg_b_text()
@@ -596,6 +701,49 @@ class GateScriptPins(unittest.TestCase):
         self.assertIn(".local-runs/tmp", text[export : export + 160])
         self.assertLess(export, text.index("mktemp"))
         self.assertIn("chmod 700", text[export : export + 320])
+
+    def test_7182_hermetic_config_exported_before_first_binary_invocation(self):
+        text = GATE.read_text(encoding="utf-8")
+        no_config = text.index("export AI_MEMORY_NO_CONFIG=1")
+        xdg = text.index("export XDG_CONFIG_HOME")
+        self.assertIn('mktemp -d "$TMPDIR/xdg-config-XXXXXX"', text[xdg - 200 : xdg])
+        first_binary = min(text.index(marker) for marker in FIRST_BINARY_MARKERS if marker in text)
+        self.assertLess(no_config, first_binary)
+        self.assertLess(xdg, first_binary)
+        # the env block is never stripped or unset anywhere in the gate
+        self.assertNotRegex(text, r"env\s+-i\b")
+        self.assertNotRegex(text, r"env\s+-u\s+(AI_MEMORY_NO_CONFIG|XDG_CONFIG_HOME)")
+        self.assertNotRegex(text, r"unset\s+(AI_MEMORY_NO_CONFIG|XDG_CONFIG_HOME)")
+        # cleanup: registered for the main path and removed by the self-test trap
+        self.assertRegex(text, r'printf .*"\$XDG_CONFIG_HOME".*cleanup-list')
+        self.assertRegex(text, r"trap 'rm -rf -- \"\$ST\" \"\$\{XDG_CONFIG_HOME:\?\}\"' EXIT")
+        # the python3 early exit precedes the dir creation, so it cannot leak it
+        self.assertLess(text.index("python3 -c 'import json,sys'"), text.index('XDG_CONFIG_HOME="$(mktemp -d'))
+
+    def test_7182_prologue_executes_hermetic_env_for_a_stub_binary(self):
+        # decision: the behavioural check runs the gate's real env prologue (TMPDIR through
+        # export XDG_CONFIG_HOME) against a stub that records its environment; the full gate
+        # is not run because it builds and starts real binaries.
+        text = GATE.read_text(encoding="utf-8")
+        start = text.index('export TMPDIR="$REPO_ROOT')
+        end_marker = "export XDG_CONFIG_HOME\n"
+        prologue = text[start : text.index(end_marker) + len(end_marker)]
+        with _scratch() as scratch:
+            root = Path(scratch)
+            record = root / "env.out"
+            stub = root / "stub-bin"
+            stub.write_text(
+                '#!/bin/sh\nprintf "%s\\n%s\\n" "$AI_MEMORY_NO_CONFIG" "$XDG_CONFIG_HOME" > "$1"\n',
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            script = 'REPO_ROOT="%s"\n%s\n"%s" "%s"\n' % (root, prologue, stub, record)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root)}
+            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            lines = record.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[0], "1")
+            self.assertTrue(lines[1].startswith(str(root / ".local-runs" / "tmp" / "xdg-config-")))
 
     def test_f4_no_shell_control_flow_for_cleanup(self):
         text = GATE.read_text(encoding="utf-8")
