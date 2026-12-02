@@ -22228,7 +22228,6 @@ impl PostgresStore {
     }
 }
 
-
 impl PostgresStore {
     /// #4025 — the side-effecting half of
     /// [`MemoryStore::execute_pending_action`], split out so the federated
@@ -22684,7 +22683,6 @@ impl MemoryStore for PostgresStore {
             .map_err(|e| to_store_err("read schema_version max", e))?;
         Ok(i64::from(v.unwrap_or(0)))
     }
-
 
     async fn store(&self, ctx: &CallerContext, memory: &Memory) -> StoreResult<String> {
         self.store_inner(ctx, memory, None).await
