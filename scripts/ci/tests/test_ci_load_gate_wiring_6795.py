@@ -32,8 +32,11 @@ class LoadGateStep(unittest.TestCase):
         self.assertIsNotNone(m, 'Load gate step must be immediately before Run tests')
         body = m.group(1)
         self.assertIn("contains(matrix.runner, 'self-hosted')", body)
-        self.assertIn("needs.classify.outputs.docs_only != 'true'", body)
-        self.assertIn('python3 -I scripts/ci/load_gate.py --label "${{ matrix.node }}/${{ matrix.tier }}"', body)
+        # #8322: the cargo legs gate on cargo_skip (a superset of docs_only).
+        self.assertIn("needs.classify.outputs.cargo_skip != 'true'", body)
+        # #9879: the label reaches the script through env (the check job's run text holds no ${{ expression).
+        self.assertIn('LOAD_GATE_LABEL: ${{ matrix.node }}/${{ matrix.tier }}', body)
+        self.assertIn('python3 -I scripts/ci/load_gate.py --label "$LOAD_GATE_LABEL"', body)
 
     def test_exactly_one_gate_step(self):
         self.assertEqual(CI.count('- name: Load gate (#6795)'), 1)
@@ -66,7 +69,7 @@ class SerialBudget(unittest.TestCase):
         self.assertIn('SHARD_BUDGET="$(cap_to_job_left "$SERIAL_BUDGET_SECS")"', body)
         left = function_body(CI, 'job_left')
         self.assertIn('JOB_T0', left)
-        self.assertIn('JOB_TIMEOUT_MIN * 60', left)
+        self.assertIn('TEST_STEP_DEADLINE_MIN * 60', left)  # the test step deadline, #9852
 
     def test_non_sharded_watchdog_is_capped_too(self):
         self.assertIn('local WATCHDOG_SECS="$(cap_to_job_left "$WATCHDOG_SECS")"',
@@ -76,8 +79,8 @@ class SerialBudget(unittest.TestCase):
         self.assertIn('echo $(( SHARD_BUDGET - ($(date +%s) - $1) ))', function_body(CI, 'shard_left'))
 
     def test_timeout_comment_table_matches_matrix(self):
-        for row in ('ubuntu-latest,sqlite      95', 'linux-fed,enterprise-fed 160',
-                    'macos-fed,sqlite          80', 'macos-fed,enterprise-fed 160'):
+        for row in ('ubuntu-latest,sqlite      95', 'linux-fed,enterprise-fed 300',
+                    'macos-fed,sqlite          87', 'macos-fed,enterprise-fed 160'):
             self.assertIn(row, CI)
 
 

@@ -10,7 +10,21 @@ import sys
 import tempfile
 import unittest
 
-from scripts.test.test_npm_audit_report_integrity_7108 import report_for
+SEVERITIES = ('info', 'low', 'moderate', 'high', 'critical')
+
+
+def report_for(*severities):
+    """Supply a complete report with matching counts and package severities."""
+    counts = {level: severities.count(level) for level in SEVERITIES}
+    counts['total'] = len(severities)
+    return {
+        'auditReportVersion': 2,
+        'metadata': {'vulnerabilities': counts},
+        'vulnerabilities': {
+            'fixture-' + str(index): {'severity': level, 'range': '*'}
+            for index, level in enumerate(severities)
+        },
+    }
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts' / 'check-npm-audit-sdk.py'

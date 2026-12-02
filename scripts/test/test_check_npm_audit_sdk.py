@@ -72,15 +72,28 @@ class NpmAuditGate(unittest.TestCase):
         self.assertNotIn("Traceback", out)
 
     def test_npm_absent_exits_0_with_notice(self):
-        env = dict(os.environ, PATH=str(self.directory()))
+        env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+        env["PATH"] = str(self.directory())
         rc, out = run([], env=env)
         self.assertEqual(rc, 0, out)
         self.assertIn("::notice::", out)
 
+    def test_npm_absent_under_ci_fails_closed_exits_2(self):
+        for var in ("CI", "GITHUB_ACTIONS"):
+            with self.subTest(var=var):
+                env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+                env["PATH"] = str(self.directory())
+                env[var] = "true"
+                rc, out = run([], env=env)
+                self.assertEqual(rc, 2, out)
+                self.assertIn("::error::", out)
+                self.assertNotIn("::notice::", out)
+
     def test_omit_dev_passes_flag_to_npm(self):
-        spec = importlib.util.spec_from_file_location("gate", str(SCRIPT))
+        spec = importlib.util.spec_from_loader("gate", loader=None)
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod.__file__ = str(SCRIPT)
+        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), mod.__dict__)
         out = json.dumps({"metadata": {"vulnerabilities": {"info": 0, "low": 0, "moderate": 0,
                                                           "high": 0, "critical": 0, "total": 0}},
                           "vulnerabilities": {}})

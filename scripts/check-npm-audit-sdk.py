@@ -7,17 +7,59 @@
 `sdk/typescript/package-lock.json`. It runs `npm audit --json` and exits 1
 when the count of findings at or above --level is non-zero.
 
-Exit codes: 0 clean (or npm absent, announced with a ::notice::), 1 findings,
-2 usage / parse / npm failure. Fails closed: an unparseable report is never
-treated as clean. `--json-file PATH` reads a canned report (used by the unit
-test, no network).
+Exit codes: 0 clean (or npm absent outside CI, announced with an escaped
+::notice::), 1 findings, 2 usage / parse / npm failure / npm absent under CI
+(CI or GITHUB_ACTIONS set) / shared workflow_annotation.py load refusal.
+Fails closed: an unparseable report or missing npm under CI is never treated
+as clean. `--json-file PATH` reads a canned report (used by the unit test,
+no network).
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check-npm-audit-sdk"
+WA_RELATIVE_PATH = "ci/workflow_annotation.py"
+WA_REQUIRED = ("annotation", "log_line")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check-npm-audit-sdk refused::check-npm-audit-sdk: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 LEVELS = ("info", "low", "moderate", "high", "critical")
 DEFAULT_SDK_DIR = "sdk/typescript"
@@ -36,6 +78,10 @@ FULL_INCLUDE_CLASSES = ("dev", "optional", "peer")
 RUNTIME_INCLUDE_CLASSES = ("optional", "peer")
 
 
+def _running_in_ci():
+    return bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+
+
 def decode_report(raw):
     """Reject duplicate decoded member names before any report data is lost."""
     def unique_members(pairs):
@@ -51,12 +97,20 @@ def decode_report(raw):
 
 
 def load_report(args):
-    """Return report and process status, or the distinct announced-skip marker."""
+    """Return report and process status, or the distinct announced-skip marker (non-CI only)."""
     if args.json_file:
         return decode_report(Path(args.json_file).read_text(encoding="utf-8")), None
     if shutil.which(NPM_BINARY) is None:
-        print("::notice::npm not found on PATH; skipping npm audit gate for "
-              "%s (gate NOT evaluated)" % args.dir)
+        if args.require_npm or _running_in_ci():
+            print(wa.annotation(
+                "error",
+                "npm not found on PATH under CI; refusing to skip npm audit gate for %s" % args.dir,
+            ), flush=True)
+            raise OSError("npm not found on PATH under CI")
+        print(wa.annotation(
+            "notice",
+            "npm not found on PATH; skipping npm audit gate for %s (gate NOT evaluated)" % args.dir,
+        ), flush=True)
         return REPORT_UNAVAILABLE
     cmd = [NPM_BINARY, "audit", "--audit-level=%s" % args.level, "--json"]
     # CLI include policy overrides NODE_ENV, aliases and inherited .npmrc lists.
@@ -111,11 +165,13 @@ def main(argv=None):
                     help="read a canned npm audit JSON instead of running npm")
     ap.add_argument("--omit-dev", action="store_true",
                     help="pass --omit=dev: gate the shipped runtime tree only")
+    ap.add_argument("--require-npm", action="store_true",
+                    help="fail closed (exit 2) if npm is not found on PATH")
     args = ap.parse_args(argv)
     try:
         result = load_report(args)
     except (OSError, ValueError) as exc:
-        sys.stderr.write("check-npm-audit-sdk: cannot obtain report: %s\n" % exc)
+        print(wa.log_line("check-npm-audit-sdk: cannot obtain report: %s" % exc), file=sys.stderr)
         return EXIT_ERROR
     if result is REPORT_UNAVAILABLE:
         return EXIT_CLEAN
@@ -128,19 +184,19 @@ def main(argv=None):
         if process_status is not None and process_status != expected_status:
             raise ValueError("npm audit process status disagrees with report")
     except (KeyError, TypeError, ValueError) as exc:
-        sys.stderr.write("check-npm-audit-sdk: malformed report: %r\n" % (exc,))
+        print(wa.log_line("check-npm-audit-sdk: malformed report: %r" % (exc,)), file=sys.stderr)
         return EXIT_ERROR
-    print("npm audit (%s): %s" % (args.dir, ", ".join(
-        "%s=%s" % (lv, counts[lv]) for lv in LEVELS)))
+    print(wa.log_line("npm audit (%s): %s" % (args.dir, ", ".join(
+        "%s=%s" % (lv, counts[lv]) for lv in LEVELS))))
     if failing > 0:
         for name, info in sorted(vulns.items()):
             sev = info[KEY_SEVERITY]
             if sev in LEVELS and LEVELS.index(sev) >= floor:
                 rng = info.get("range", "?")
-                print("FAIL: %s severity=%s range=%s" % (name, sev, rng))
-        print("FAIL: %d finding(s) at or above %s" % (failing, args.level))
+                print(wa.log_line("FAIL: %s severity=%s range=%s" % (name, sev, rng)))
+        print(wa.log_line("FAIL: %d finding(s) at or above %s" % (failing, args.level)))
         return EXIT_FINDINGS
-    print("OK: no findings at or above %s" % args.level)
+    print(wa.log_line("OK: no findings at or above %s" % args.level))
     return EXIT_CLEAN
 
 

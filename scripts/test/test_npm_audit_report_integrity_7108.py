@@ -105,9 +105,10 @@ class AuditReportIntegrity(unittest.TestCase):
                 self.assert_gate_error(self.invoke_report(report))
 
     def invoke_npm(self, report, returncode):
-        spec = importlib.util.spec_from_file_location("gate", str(SCRIPT))
+        spec = importlib.util.spec_from_loader("gate", loader=None)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module.__file__ = str(SCRIPT)
+        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), module.__dict__)
         fake = mock.Mock(stdout=json.dumps(report), stderr="", returncode=returncode)
         output = io.StringIO()
         with mock.patch.object(module.shutil, "which", return_value="/fixture/npm"), \
