@@ -3095,9 +3095,11 @@ fn armed_open_with_an_unreadable_seal_still_refuses_l4() {
         .root
         .join("keys")
         .join(ai_memory::storage::row_attest::seal::SEAL_DIR);
+    // #10193: each seal has a sibling `<seal>.lock` lock file; count seals.
     let files: Vec<PathBuf> = std::fs::read_dir(&seals)
         .expect("seal dir")
         .map(|e| e.expect("seal entry").path())
+        .filter(|p| p.extension().is_none_or(|x| x != "lock"))
         .collect();
     assert_eq!(files.len(), 1, "one seal for the one store: {files:?}");
     std::fs::remove_file(&files[0]).expect("remove the seal");
@@ -3268,7 +3270,7 @@ fn seal_file_id_10116(sb: &Sandbox) -> (Vec<u8>, u64, std::time::SystemTime) {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&seals).expect("seal dir") {
         let path = entry.expect("seal entry").path();
-        if path.is_file() {
+        if path.is_file() && path.extension().and_then(std::ffi::OsStr::to_str) != Some("lock") {
             files.push(path);
         }
     }
