@@ -553,10 +553,8 @@ pub async fn dispatch(args: &WakeHubArgs, app_config: &AppConfig) -> Result<i32>
     // is the order an operator debugs in.
     match WakeHubMode::of(args) {
         WakeHubMode::Posture => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = std::io::stdout();
+            let mut se = std::io::stderr();
             let mut out = CliOutput::from_std(&mut so, &mut se);
             print_posture(&cfg, args, &mut out)?;
             // #3643 admit-readiness gate. `--posture` alone is a non-interacting
@@ -572,10 +570,8 @@ pub async fn dispatch(args: &WakeHubArgs, app_config: &AppConfig) -> Result<i32>
             return Ok(0);
         }
         WakeHubMode::Health => {
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = std::io::stdout();
+            let mut se = std::io::stderr();
             let mut out = CliOutput::from_std(&mut so, &mut se);
             return run_health(&cfg, args.json, &mut out).await;
         }

@@ -831,6 +831,11 @@ static SQL_SELECT_MEMORY_ROW_BY_ID: std::sync::LazyLock<String> = std::sync::Laz
 /// lock is held to commit, so the merge is computed from the row it overwrites.
 static SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{} FOR UPDATE", *SQL_SELECT_MEMORY_ROW_BY_ID));
+/// #9185 (L-F) — the derived-reflection write-time re-read: a SHARE lock held
+/// to commit, so no UPDATE can narrow or move a source between the check and
+/// the reflection INSERT (KEY SHARE alone does not block a non-key UPDATE).
+static SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{} FOR SHARE", *SQL_SELECT_MEMORY_ROW_BY_ID));
 
 /// The same-id federation merge's full-row UPDATE (`merge_inbound`). The
 /// node-local metadata keys are overlaid from the row being updated by an
@@ -15313,6 +15318,13 @@ impl PostgresStore {
         // bypass (admin / substrate) context may write as the curator id.
         validate::validate_reflect_writer(&input.agent_id, ctx.bypass_visibility)
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
+        // #9185 (L-G) — the SAME author check as the sqlite funnel.
+        let derived_principal = if ctx.bypass_visibility {
+            ctx.as_agent.as_deref()
+        } else {
+            None
+        };
+        crate::storage::validate_reflection_author(&input.agent_id, derived_principal)?;
         if input.source_ids.is_empty() {
             return Err(ReflectError::Validation(
                 "source_ids cannot be empty — a reflection must reflect on at least one source memory".into(),
@@ -15582,6 +15594,38 @@ impl PostgresStore {
         lock_order_4209::lock_memories_in_id_order(&mut tx, &src_locks)
             .await
             .map_err(|e| ReflectError::Database(format!("lock reflect sources: {e}")))?;
+        // #9185 (L-F, I-3) — a DERIVED write (admin write context naming the
+        // principal it read as: the curator reflection pass) re-reads every
+        // source under this tx with a SHARE lock, ascending by id like the
+        // locks above, and refuses on drift through the SAME verifier the
+        // sqlite funnel runs (`crate::storage::verify_derived_sources`).
+        if let (true, Some(principal)) = (ctx.bypass_visibility, ctx.as_agent.as_deref()) {
+            let mut ids: Vec<&str> = input.source_ids.iter().map(String::as_str).collect();
+            ids.sort_unstable();
+            let mut by_id = std::collections::HashMap::with_capacity(ids.len());
+            for id in ids {
+                let row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE)
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ReflectError::Database(format!("re-read reflect source: {e}")))?
+                    .ok_or_else(|| ReflectError::SourceNotFound(id.to_string()))?;
+                let fresh = Self::row_to_memory(&row)
+                    .map_err(|e| ReflectError::Database(format!("re-read reflect source: {e}")))?;
+                by_id.insert(id, fresh);
+            }
+            let fresh: Vec<Memory> = input
+                .source_ids
+                .iter()
+                .filter_map(|id| by_id.remove(id.as_str()))
+                .collect();
+            crate::storage::verify_derived_sources(
+                principal,
+                &target_namespace,
+                &input.metadata,
+                &fresh,
+            )?;
+        }
 
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
         // existing (title, namespace) row's version BEFORE the reflection upsert
@@ -17791,6 +17835,35 @@ async fn pg_advisory_lock_action_edges(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), sqlx::Error> {
     pg_advisory_xact_lock_key(tx, PG_ACTION_EDGES_LOCK_KEY).await
+}
+
+/// #8557 / #8790 — the ONE owner gate (`authorize_owner_mutation_on`) on
+/// the context principal, as the `PermissionDenied` envelope the sqlite twin
+/// returns (`target` = the namespace or the `from` action the caller named).
+///
+/// # Errors
+/// `PermissionDenied` with reason `CALLER_DOES_NOT_OWN_OBJECT`.
+fn pg_owner_gate(
+    ctx: &CallerContext,
+    owner_metadata: &serde_json::Value,
+    object_id: &str,
+    funnel: &'static str,
+    target: &str,
+) -> StoreResult<()> {
+    use crate::identity::object_owner::{
+        MutationPrincipal, OWNER_GATE_ACTION, authorize_owner_mutation_on,
+    };
+    authorize_owner_mutation_on(
+        &MutationPrincipal::from_context(ctx),
+        owner_metadata,
+        object_id,
+        crate::identity::owner_stamp::MutationSite::postgres(funnel),
+    )
+    .map_err(|refusal| StoreError::PermissionDenied {
+        action: OWNER_GATE_ACTION.to_string(),
+        target: target.to_string(),
+        reason: refusal.to_string(),
+    })
 }
 
 /// v1.0.0 #3535 — the ONE single-key transaction-scoped advisory lock.
@@ -30606,7 +30679,7 @@ impl MemoryStore for PostgresStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -30621,6 +30694,28 @@ impl MemoryStore for PostgresStore {
         pg_advisory_lock_action_edges(&mut tx)
             .await
             .map_err(|e| to_store_err("action_add_edge advisory lock", e))?;
+        // #8790 — the caller must own both existing endpoints (the sqlite
+        // twin's `authorize_action_edge`); a missing endpoint keeps its
+        // shipped answer from the insert below.
+        if !ctx.bypass_visibility {
+            for endpoint in [from_action, to_action] {
+                let owner: Option<Option<String>> =
+                    sqlx::query_scalar("SELECT agent_id FROM actions WHERE id = $1")
+                        .bind(endpoint)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("action_add_edge owner lookup", e))?;
+                if let Some(owner) = owner {
+                    pg_owner_gate(
+                        ctx,
+                        &crate::identity::object_owner::optional_owner_metadata(owner.as_deref()),
+                        endpoint,
+                        crate::identity::object_owner::funnel::ACTION_ADD_EDGE,
+                        from_action,
+                    )?;
+                }
+            }
+        }
         self.add_action_edge_in_transaction(&mut tx, from_action, to_action, edge_type, now)
             .await?;
         tx.commit()
@@ -35072,6 +35167,18 @@ impl MemoryStore for PostgresStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| to_store_err("entity_register prior lookup", e))?;
+
+        // #8557 — merging aliases into an EXISTING entity is owner-gated on
+        // the context principal (the sqlite twin's `entity_register_as`).
+        if let Some((prior_id, prior_meta)) = prior.as_ref() {
+            pg_owner_gate(
+                ctx,
+                prior_meta,
+                prior_id,
+                crate::identity::object_owner::funnel::ENTITY_REGISTER,
+                namespace,
+            )?;
+        }
 
         // Detect a colliding non-entity row at (title, namespace).
         // The list-then-filter above only finds entity rows; a
