@@ -60,18 +60,58 @@ pub fn handle_export_reflection(
     handle_export_reflection_for_caller(conn, params, caller.as_deref()).map_err(map_export_error)
 }
 
-/// #10082 / #10181 — test-only function-boundary seam for
-/// `memory_export_reflection` taking the member read step as a closure so
-/// deterministic race tests can mutate a reflection or source row inside the
-/// read step without any test-only branch in the shipped path.
-///
-/// Not a stable public API (`#[cfg(any(test, feature = "test-support"))]`,
-/// `#[doc(hidden)]`).
+/// Typed caller-facing refusal returned by [`handle_export_reflection_with_reader`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportReflectionError(String);
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Display for ExportReflectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::error::Error for ExportReflectionError {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::ops::Deref for ExportReflectionError {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl AsRef<str> for ExportReflectionError {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq<&str> for ExportReflectionError {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq<String> for ExportReflectionError {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == *other
+    }
+}
+
+/// Test seam for `memory_export_reflection` with an injected member reader
+/// (#10082).
 ///
 /// # Errors
 ///
-/// Returns the same closed-vocabulary error string as
-/// [`handle_export_reflection`] (missing/empty `memory_id`, unsupported
+/// Returns the caller-facing refusal text on validation failure (invalid
 /// format, hidden/missing member, non-reflection kind, version/identity
 /// mismatch, or `SEALED_EXPORT_REFUSED`).
 #[cfg(any(test, feature = "test-support"))]
@@ -81,7 +121,7 @@ pub fn handle_export_reflection_with_reader<F>(
     params: &Value,
     caller: Option<&str>,
     read_member: F,
-) -> Result<Value, String>
+) -> Result<Value, ExportReflectionError>
 where
     F: FnMut(
         &rusqlite::Connection,
@@ -91,7 +131,7 @@ where
     ) -> anyhow::Result<crate::models::Memory>,
 {
     handle_export_reflection_for_caller_with_reader(conn, params, caller, read_member)
-        .map_err(map_export_error)
+        .map_err(|e| ExportReflectionError(map_export_error(e)))
 }
 
 /// HTTP passes its already resolved caller; `None` retains the local read posture.
