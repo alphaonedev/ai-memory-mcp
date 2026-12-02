@@ -426,11 +426,11 @@ fn session_identity(conn: &Connection) -> Result<Signer, String> {
 /// `signing` as the identity of `agent_id`, refused unless it is the key
 /// the store binds to that agent right now AND the out-of-database trust
 /// anchor holds it as the agent's current key (#10171).
-fn bound_identity(
+fn verify_bound_key(
     conn: &Connection,
     agent_id: &str,
-    signing: ed25519_dalek::SigningKey,
-) -> Result<Signer, String> {
+    signing: &ed25519_dalek::SigningKey,
+) -> Result<ed25519_dalek::VerifyingKey, String> {
     let bound = crate::db::agent_pubkey(conn, agent_id)
         .map_err(|_| refusal(REFUSE_KEY_MISMATCH))?
         .ok_or_else(|| refusal(REFUSE_KEY_MISMATCH))?;
@@ -439,6 +439,19 @@ fn bound_identity(
     if bound != signing.verifying_key() {
         return Err(refusal(REFUSE_KEY_MISMATCH));
     }
+    Ok(bound)
+}
+
+fn refuse_anchor_unusable(why: &str) -> String {
+    refusal(&format!("{REFUSE_ANCHOR_UNUSABLE}: {why}"))
+}
+
+fn bound_identity(
+    conn: &Connection,
+    agent_id: &str,
+    signing: ed25519_dalek::SigningKey,
+) -> Result<Signer, String> {
+    let bound = verify_bound_key(conn, agent_id, &signing)?;
     match super::anchor::TrustAnchor::from_key_dir() {
         super::anchor::AnchorLoad::Anchored(anchor) => {
             if !anchor.holds_current_key(agent_id, &bound) {
@@ -446,7 +459,7 @@ fn bound_identity(
             }
         }
         super::anchor::AnchorLoad::Unanchored(why) => {
-            return Err(refusal(&format!("{REFUSE_ANCHOR_UNUSABLE}: {why}")));
+            return Err(refuse_anchor_unusable(&why));
         }
     }
     Ok(Signer {
@@ -959,15 +972,30 @@ impl<'a> BoundArmProof<'a> {
         signing: &ed25519_dalek::SigningKey,
     ) -> Result<Self> {
         let conn = txn.conn();
-        let who = bound_identity(conn, agent_id, signing.clone()).map_err(anyhow::Error::msg)?;
-        let anchor = super::anchor::TrustAnchor::from_key_dir();
-        if let super::anchor::AnchorLoad::Anchored(ref anchored) = anchor {
-            crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
-                conn, anchored,
-            )?;
+        // 1. Verify the signing key matches `_agents.pubkey` (`REFUSE_KEY_MISMATCH`).
+        let bound = verify_bound_key(conn, agent_id, signing).map_err(anyhow::Error::msg)?;
+        // 2. Verify anchor-vs-lineage consistency (`REFUSE_ANCHOR_UNATTESTED_KEY_SWAP`)
+        //    BEFORE #10171 `holds_current_key` so a bare anchor swap surfaces its
+        //    specific diagnostic while keeping #10171 enforcement intact.
+        match super::anchor::TrustAnchor::from_key_dir() {
+            super::anchor::AnchorLoad::Anchored(ref anchored) => {
+                crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
+                    conn, anchored,
+                )?;
+                if !anchored.holds_current_key(agent_id, &bound) {
+                    anyhow::bail!("{}", refusal(REFUSE_KEY_NOT_ANCHORED));
+                }
+            }
+            super::anchor::AnchorLoad::Unanchored(why) => {
+                anyhow::bail!("{}", refuse_anchor_unusable(&why));
+            }
         }
         Ok(Self {
-            who,
+            who: Signer {
+                agent_id: agent_id.to_string(),
+                key_id: key_id_of(&bound),
+                signing: signing.clone(),
+            },
             _txn_lifetime: std::marker::PhantomData,
         })
     }
