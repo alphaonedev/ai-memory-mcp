@@ -48,13 +48,16 @@ Dockerfile build (no push)
 # coverage.yml's `per-module-thresholds`. Its classifier already used the PR
 # base (the correct shape ci.yml now matches), so its fail-open window was
 # narrower than the ci.yml seven — but the empty-diff arm was still open until
-# #2494/#2496, and it is still `skipped`-on-docs-only today.
+# #2494/#2496. Since #9263 its job-level `if:` reads
+# `needs.classify.outputs.cargo_skip != 'true'` (the decider's superset verdict:
+# docs and scripts/ci/tests only), so it is `skipped` on those diffs and RUNS on
+# every other, an unreadable, empty or over-cap path list included.
 Per-Module Coverage Thresholds
 #
 # ---------------------------------------------------------------------------
 # 2026-09-11 (#3552) — certified-pin jobs. Same-repo-only job-level `if:`
 # (`github.event.pull_request.head.repo.full_name == github.repository`)
-# because forks cannot be scheduled onto the self-hosted linux-fed pg
+# because forks cannot be scheduled onto the self-hosted fed pg
 # tier. Skipped-on-fork counts as SATISFIED; that is a dated fail-open
 # for external PRs, not for same-repo traffic (the merge train). Not a
 # matrix, so not a (b1) wedge.
