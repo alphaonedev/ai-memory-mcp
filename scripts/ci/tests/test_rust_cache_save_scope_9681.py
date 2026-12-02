@@ -164,6 +164,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "AGE self-heal helper unit test (#6161)",
                      "Shared test database reference gate unit tests (#7031)",
                      "Refuse shared test database references (#7031)",
+                     "Runner TMPDIR purge workflow pin (#7748)",
                      "Target sweep unit tests (#7160)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
@@ -176,7 +177,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                  "Dashboard in a real browser, Trusted Types enforced (#7634"),
         "actionlint": (),
         "msrv": (),
-        "check": ("Per-runner cargo target (#7188)",
+        "check": ("Purge runner TMPDIR leftovers (#7748)",
+                  "Per-runner cargo target (#7188)",
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
@@ -196,7 +198,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "sccache stop CI server (#7199)",
                   "Prune stale runner artifacts (#7188)",
                   "Sweep target/debug to the size cap (self-hosted)",
-                  "Sweep per-runner cargo target to the size cap (self-hosted,"),
+                  "Sweep per-runner cargo target to the size cap (self-hosted,",
+                  "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         "postgres-feature": ("Clippy (sal-postgres feature, lib + tests)",),
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
@@ -232,9 +235,11 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "regenerate-baseline": ("Build release binary", "Capture median-of-3 baseline"),
     },
     "cert-postgres-age.yml": {
-        "cert-postgres-age": ("Run", "Cluster-A cert-posture armability gate (#3061",
+        "cert-postgres-age": ("Purge runner TMPDIR leftovers (#7748)",
+                              "Run", "Cluster-A cert-posture armability gate (#3061",
                               "Redact cert-bootstrap evidence on failure",
-                              "Sweep target/debug to the size cap (self-hosted)"),
+                              "Sweep target/debug to the size cap (self-hosted)",
+                              "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "mobile-runtime.yml": {
         "ios-simulator": ("Build mobile_runtime test binary for iOS Simulator",),
@@ -248,7 +253,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                           "verify-full")),
     },
     "session-boot-lifetime.yml": {
-        "lifetime-tests": ("Run lifetime suite",),
+        "lifetime-tests": ("Purge runner TMPDIR leftovers (#7748)",
+                           "Run lifetime suite",
+                           "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "token-budget.yml": {
         "budget": ("per-tool ceiling (1500 tokens cl100k_base)",
@@ -3637,6 +3644,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Fork-PR refusal (self-hosted legs never run fork code)",
             "Draft skip (#9821)",
             "Prune stale runner TMPDIR (#8634)",
+            "Purge runner TMPDIR leftovers (#7748)",
             "cargo_skip short-circuit",
             "Per-runner cargo target (#7188)",
             "sccache build cache (#7199)",
@@ -3661,6 +3669,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Prune stale runner artifacts (#7188)",
             "Sweep target/debug to the size cap (self-hosted)",
             "Sweep per-runner cargo target to the size cap (self-hosted,",
+            "Purge runner TMPDIR leftovers (#7748) (post-job)",
         ),
         job_allowed={
             "name": (ANY, ANY), "needs": ("classify", None), "strategy": (ANY, None),
