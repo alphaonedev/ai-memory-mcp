@@ -2,16 +2,12 @@
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 """Unit test for scripts/check-npm-audit-sdk.py (#7084). No network."""
-import contextlib
-import importlib.util
-import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-npm-audit-sdk.py"
@@ -21,7 +17,7 @@ SCRATCH_ROOT = Path(os.environ.get("TMPDIR") or ROOT / ".local-runs")
 def run(argv, env=None):
     """Run the gate in a subprocess; returns (rc, stdout)."""
     import subprocess
-    proc = subprocess.run([sys.executable, str(SCRIPT)] + argv,
+    proc = subprocess.run([sys.executable, "-I", str(SCRIPT)] + argv,
                           capture_output=True, text=True, env=env, check=False)
     return proc.returncode, proc.stdout + proc.stderr
 
@@ -90,21 +86,29 @@ class NpmAuditGate(unittest.TestCase):
                 self.assertNotIn("::notice::", out)
 
     def test_omit_dev_passes_flag_to_npm(self):
-        spec = importlib.util.spec_from_loader("gate", loader=None)
-        mod = importlib.util.module_from_spec(spec)
-        mod.__file__ = str(SCRIPT)
-        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), mod.__dict__)
-        out = json.dumps({"metadata": {"vulnerabilities": {"info": 0, "low": 0, "moderate": 0,
-                                                          "high": 0, "critical": 0, "total": 0}},
-                          "vulnerabilities": {}})
-        fake = mock.Mock(stdout=out, stderr="", returncode=0)
-        with mock.patch.object(mod.shutil, "which", return_value="/x/npm"), \
-                mock.patch.object(mod.subprocess, "run", return_value=fake) as r, \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(mod.main(["--omit-dev"]), 0)
-            self.assertIn("--omit=dev", r.call_args[0][0])
-            self.assertEqual(mod.main([]), 0)
-            self.assertNotIn("--omit=dev", r.call_args[0][0])
+        bin_dir = self.directory()
+        args_file = bin_dir / "argv.json"
+        shim = bin_dir / "npm"
+        report = json.dumps({
+            "metadata": {"vulnerabilities": {"info": 0, "low": 0, "moderate": 0,
+                                             "high": 0, "critical": 0, "total": 0}},
+            "vulnerabilities": {},
+        })
+        shim.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(args_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            f"print({report!r})\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        env = dict(os.environ, PATH=str(bin_dir))
+        rc, out = run(["--omit-dev"], env=env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--omit=dev", json.loads(args_file.read_text(encoding="utf-8")))
+        rc, out = run([], env=env)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--omit=dev", json.loads(args_file.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

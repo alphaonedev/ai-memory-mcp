@@ -2,9 +2,6 @@
 # Copyright 2026 AlphaOne LLC
 # SPDX-License-Identifier: Apache-2.0
 """Reject malformed audit data and process failures (#7108, #7109, #7110)."""
-import contextlib
-import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-npm-audit-sdk.py"
@@ -105,17 +101,28 @@ class AuditReportIntegrity(unittest.TestCase):
                 self.assert_gate_error(self.invoke_report(report))
 
     def invoke_npm(self, report, returncode):
-        spec = importlib.util.spec_from_loader("gate", loader=None)
-        module = importlib.util.module_from_spec(spec)
-        module.__file__ = str(SCRIPT)
-        exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), module.__dict__)
-        fake = mock.Mock(stdout=json.dumps(report), stderr="", returncode=returncode)
-        output = io.StringIO()
-        with mock.patch.object(module.shutil, "which", return_value="/fixture/npm"), \
-                mock.patch.object(module.subprocess, "run", return_value=fake), \
-                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            rc = module.main([])
-        return rc, output.getvalue()
+        payload = json.dumps(report)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            bin_dir = Path(tmp)
+            shim = bin_dir / "npm"
+            shim.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys\n"
+                f"sys.stdout.write({payload!r})\n"
+                "sys.stdout.flush()\n"
+                f"rc = {returncode!r}\n"
+                "if rc < 0:\n"
+                "    os.kill(os.getpid(), -rc)\n"
+                "sys.exit(rc)\n",
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            env = dict(os.environ, PATH=str(bin_dir))
+            proc = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT)],
+                capture_output=True, text=True, env=env, check=False,
+            )
+        return proc.returncode, proc.stdout + proc.stderr
 
     def test_operational_exit_is_not_clean(self):
         for returncode in (2, -15):
