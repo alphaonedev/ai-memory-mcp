@@ -17,6 +17,11 @@ use super::schema_guard::{BACKEND_SQLITE, SchemaBehindReadOnly, SchemaStamp};
 /// rather than repeated as a literal — pm-v3.1 no-hardcoded-literals.
 const MSG_REGISTER_VALID_TIME_FNS: &str = "register valid-time SQL functions";
 
+/// Shared `anyhow` context when opening the SQLite connection fails,
+/// referenced by name at every writer open funnel (`open_unmigrated`,
+/// `open_armed`, `open`) — pm-v3.1 no-hardcoded-literals (#10083 M1).
+const MSG_FAILED_OPEN_DB: &str = "failed to open database";
+
 /// v1.0.0 #2445 — probe for the presence of the `schema_version` relation.
 ///
 /// A missing relation is a genuinely FRESH database; a relation that is
@@ -1145,7 +1150,7 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
 /// Propagates connection-open failures, the SQLCipher unlock failure, any
 /// PRAGMA failure, or a failure to install the refusal triggers.
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1167,7 +1172,7 @@ pub fn open_unmigrated(path: &Path) -> Result<Connection> {
 /// #2445 downgrade refusal (checked before anything is armed or written), or
 /// the arm failure (fail closed: the caller gets no handle).
 pub fn open_armed(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     apply_writer_pragmas(&conn)?;
     assert_schema_not_ahead(&conn, &path.display().to_string())?;
@@ -1199,7 +1204,7 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;

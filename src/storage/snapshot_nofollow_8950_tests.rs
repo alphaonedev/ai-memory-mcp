@@ -393,6 +393,11 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/hooks/pre_store/auto_atomise.rs", 1),
     ("src/identity/key_inventory.rs", 4),
     ("src/identity/keypair.rs", 20),
+    // #10083 M2: the one site is the READ-only `O_NOFOLLOW` open in
+    // `read_session_key` (`src/identity/session_signer.rs`, `.read(true)`, no
+    // create/truncate/write flag): it creates and replaces nothing. Guard:
+    // `identity::session_signer::tests::read_session_key_refuses_wrong_lengths_9926`.
+    ("src/identity/session_signer.rs", 1),
     ("src/inference/mod.rs", 3),
     ("src/keys/roles.rs", 1),
     ("src/log_paths.rs", 5),

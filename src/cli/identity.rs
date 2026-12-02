@@ -668,6 +668,10 @@ fn succeed(
     // durably persisted (body + pubkey sync + witness, one tx) BEFORE
     // `save` destroys K_old on disk.
     let outcome = keypair::rotate_with_succession(&id, dir, |k_old, k_new| {
+        // #10083 M5 — verify lineage enrollment and head-key ownership BEFORE
+        // arming row attestation so rejected rotations surface the exact
+        // lineage precondition refusal instead of `ATTESTATION_FAILED`.
+        let _ = crate::db::succession_head(&conn, &id, k_old)?;
         // #10089: the succession re-binds the agent row of `memories`, an
         // attested table. This process runs no session signer, so the row
         // funnel is armed with K_old (the bound key, checked here) before

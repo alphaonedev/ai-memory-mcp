@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 
 #[path = "common/child_stdin_report.rs"]
 mod child_stdin_report;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/mcp_wait.rs"]
 mod mcp_wait;
 
@@ -80,8 +82,7 @@ impl Sandbox {
             .expect("tempdir under .local-runs");
         let root = dir.path().to_path_buf();
         let keys = root.join("keys");
-        std::fs::create_dir_all(&keys).expect("key dir");
-        set_mode(&keys, 0o700);
+        key_dir_sandbox::mkdir_0700(&keys);
         Self { _dir: dir, root }
     }
 
@@ -2608,14 +2609,12 @@ fn audit_verify_rows_reports_unanchored_distinct_from_clean_10086() {
 
     let missing = sb.root.join("no-such-key-dir");
     let empty = sb.root.join("empty-keys");
-    std::fs::create_dir_all(&empty).expect("empty key dir");
-    set_mode(&empty, 0o700);
+    key_dir_sandbox::mkdir_0700(&empty);
     let malformed = sb.root.join("malformed-keys");
-    std::fs::create_dir_all(&malformed).expect("malformed key dir");
-    set_mode(&malformed, 0o700);
+    key_dir_sandbox::mkdir_0700(&malformed);
     std::fs::write(malformed.join(MARKER_FILE), "999\n").expect("bad marker");
     let unreadable = sb.root.join("unreadable-keys");
-    std::fs::create_dir_all(&unreadable).expect("unreadable key dir");
+    key_dir_sandbox::mkdir_0700(&unreadable);
     set_mode(&unreadable, 0o000);
     let cases = [
         (&missing, "missing"),
@@ -2736,6 +2735,73 @@ fn armed_open_with_an_unreadable_seal_still_refuses_l4() {
     assert!(
         stderr.contains(REFUSE_SEAL_UNREADABLE),
         "exact seal refusal: {stderr}"
+    );
+}
+
+/// #10086 A-4 / #10083 M4: check #23 (`row attestation trust anchor`) under
+/// `ai-memory --json doctor --posture enterprise-federation` fails with an
+/// `unanchored:` reason when `AI_MEMORY_KEY_DIR` holds no public key and
+/// passes with `anchored at` once an agent public key is present (process-
+/// isolated via `Command::env`, zero `unsafe set_var` in `src/**`).
+#[test]
+fn doctor_posture_check_23_reflects_row_attest_anchor_10086() {
+    let sb = Sandbox::new();
+    let empty_keys = sb.root.join("posture-empty-keys");
+    key_dir_sandbox::mkdir_0700(&empty_keys);
+    // Keep the empty key directory owner-only and read-only (0o500) during the
+    // unanchored probe so CLI boot-key auto-provisioning cannot mint a key into
+    // it before `doctor --posture` evaluates check #23.
+    set_mode(&empty_keys, 0o500);
+
+    let run_posture = |key_dir: &Path| -> Value {
+        let out = sb
+            .base_command(AGENT, "0")
+            .env("AI_MEMORY_KEY_DIR", key_dir)
+            .args(["--json", "doctor", "--posture", "enterprise-federation"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("run doctor --posture");
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "doctor --posture JSON ({e}); stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    };
+
+    let find_check23 = |report: &Value| -> Value {
+        report["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .find(|c| c["control"] == "row attestation trust anchor")
+            .cloned()
+            .expect("check #23 present in enterprise-federation posture")
+    };
+
+    let unanchored_report = run_posture(&empty_keys);
+    set_mode(&empty_keys, 0o700);
+    assert_eq!(unanchored_report["pass"], false, "{unanchored_report}");
+    let row = find_check23(&unanchored_report);
+    assert_eq!(row["pass"], false, "{row}");
+    assert!(
+        row["actual"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("unanchored: ")),
+        "expected unanchored actual, got: {row}"
+    );
+
+    // Seed one agent public key in the 0700 key dir: check #23 now passes.
+    let key = ed25519_dalek::SigningKey::from_bytes(&[23; 32]).verifying_key();
+    std::fs::write(empty_keys.join("ai:posture-10086.pub"), key.to_bytes()).expect("anchor key");
+    let anchored_report = run_posture(&empty_keys);
+    let row = find_check23(&anchored_report);
+    assert_eq!(row["pass"], true, "{row}");
+    assert!(
+        row["actual"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("anchored at ")),
+        "expected anchored actual, got: {row}"
     );
 }
 
