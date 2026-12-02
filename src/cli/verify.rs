@@ -2175,8 +2175,7 @@ mod tests {
         );
         assert!(
             !run.stdout.contains("ok=true") && !run.stdout.contains("\"ok\": true"),
-            "no passing summary:\n{}",
-            run.stdout
+            "no passing summary for stage={stage} format={format}"
         );
         if format == "json" {
             let mut docs =
@@ -2211,7 +2210,10 @@ mod tests {
         }
         for (name, stream) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
             for leak in leaks {
-                assert!(!stream.contains(leak), "{name} leaks {leak:?}:\n{stream}");
+                assert!(
+                    !stream.contains(leak),
+                    "{name} leaked forbidden substring (stage={stage} format={format})"
+                );
             }
         }
     }
