@@ -37,7 +37,7 @@ RUNNER = "ubuntu-24.04"
 PY_LEGS = ("3.12", "3.x")
 GATE_NAME = "Dependency floor gate (OSV)"
 AUDIT_NAME = "Security audit"
-AUDIT_JOB = "check"
+AUDIT_JOB = "mobile-cross-compile"
 JOB_TERMS = ("!cancelled()", "needs.classify.result != 'skipped'")
 AUDIT_TERMS = ("!cancelled()", "needs.classify.outputs.cargo_skip != 'true'", "matrix.once")
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")

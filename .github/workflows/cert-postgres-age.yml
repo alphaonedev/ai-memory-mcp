@@ -1,7 +1,8 @@
 # Certified Postgres + Apache AGE + pgvector tier — IN-PR cert evidence (#2548).
 #
 # v1.0.0 SELF-HOSTED REWRITE (chore/ci-self-hosted-2x2). This job now runs on
-# `[self-hosted, linux-fed]` and points AI_MEMORY_TEST_POSTGRES_URL /
+# `[self-hosted, fed]` (either fed node, label `fed`: f2 linux-fed or
+# f1 macos-fed; native tier via the per-node URL file) and points AI_MEMORY_TEST_POSTGRES_URL /
 # AI_MEMORY_TEST_AGE_URL at the node's ALWAYS-UP native cert tier (pg18.6 +
 # AGE 1.8.0 + pgvector 0.8.7, TLS verify-full, port 5445), read from
 # $HOME/.ai-memory-ci-fed-url. The former per-PR `docker build`/pull of
@@ -114,10 +115,15 @@ env:
   # Declaring it at workflow level also means no job depends on the runner
   # `.env` supplying it.
   CARGO_INCREMENTAL: "0"
-  # No dev debug info to keep the heavy sal-postgres test-compile lean. No
+  # No debug info to keep the heavy sal-postgres test-compile lean. No
   # `-fuse-ld=mold` RUSTFLAGS: mold was a GitHub-hosted-runner headroom hack;
-  # the self-hosted node uses its provisioned system linker.
+  # the self-hosted node uses its provisioned system linker. #8216: TEST is
+  # stated next to DEV (the `test` profile inherits `dev` only while nothing
+  # overrides it), so the pair is declared and equal; backtraces on this
+  # self-hosted job carry no file:line (rerun locally with both set to
+  # line-tables-only to get them).
   CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   # AI_MEMORY_TEST_POSTGRES_URL / AI_MEMORY_TEST_AGE_URL are NO LONGER hardcoded
   # here — they are read at runtime from the node's $HOME/.ai-memory-ci-fed-url
   # (the always-up native cert tier: pg18.6 + AGE 1.8.0 + pgvector 0.8.7, TLS
@@ -127,14 +133,14 @@ env:
 jobs:
   cert-postgres-age:
     name: "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"
-    # v1.0.0 self-hosted rewrite. Re-homed onto the enterprise-fed Linux node,
-    # whose ALWAYS-UP native tier IS the certified triple. The former per-PR
+    # v1.0.0 self-hosted rewrite. Re-homed onto the enterprise-fed nodes (either
+    # fed node, label `fed`), whose ALWAYS-UP native tier IS the certified triple. The former per-PR
     # `docker build`/pull of deploy/docker-1461/Dockerfile.pg-age-vector +
     # `docker run` container is GONE (the tier the job used to construct now
     # exists continuously); the cert EVIDENCE is unchanged — the "Assert
     # certified stack versions" step still hard-fails on ANY drift from the
     # SSOT-pinned 18.6 / 1.8.0 / 0.8.7, now read off the live native tier.
-    runs-on: [self-hosted, linux-fed]
+    runs-on: [self-hosted, fed]
     # 2026-08-26 rigid-security-controls: never schedule a fork PR onto the
     # self-hosted enterprise-fed node (defence-in-depth behind the Actions
     # "require approval for all external contributors" policy). Required
@@ -148,20 +154,44 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Prune stale runner TMPDIR (#8634)
+        if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/prune-runner-tmp
+
+      # Docs-only short-circuit (#9683): every later step except the
+      # always()/failure() housekeeping is guarded on docs_only != 'true';
+      # any doubt is docs_only=false, a full run.
+      - name: Docs-only short-circuit (#9683)
+        id: docs
+        uses: ./.github/actions/docs-only-gate
+        with:
+          base-sha: ${{ github.event.pull_request.base.sha }}
+          event-name: ${{ github.event_name }}
+          base-ref: ${{ github.base_ref }}
+
+      # #7748 - pre-job purge of the marked runner TMPDIR: one job runs per runner at a
+      # time, so anything left there is a leftover of a failed, killed or cancelled job.
+      # Opt-in by the .ai-memory-ci-purgeable marker the node operator writes; an unmarked
+      # or unset TMPDIR is a notice and exit 0. Same-repo only (fork code never runs here).
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.docs.outputs.docs_only != 'true'
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
       # FAIL CLOSED if rustup is missing on a self-hosted node — see the
       # `lint` job in ci.yml for the full rationale (#3128 / restore #3293).
       - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)
-        if: runner.environment != 'github-hosted'
+        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'
         shell: bash
         run: |
           test -x "$HOME/.cargo/bin/rustup" || {
             echo "::error::rustup is not provisioned at \$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."
             exit 1
           }
-      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
+        if: steps.docs.outputs.docs_only != 'true'
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
+          toolchain: 1.99.1
           components: clippy
 
       # v1.0.0 per-job ephemeral database (concurrent-runner safety). With
@@ -175,6 +205,7 @@ jobs:
       # connection to issue CREATE/DROP DATABASE. Fail-closed: a missing URL
       # file or a failed CREATE reds the job.
       - name: Point at the native enterprise-fed tier (per-job ephemeral db)
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           # psql for the native tier lives under a versioned prefix. Prepend it
@@ -215,6 +246,19 @@ jobs:
             *)    q=""; head="$base_url" ;;
           esac
           new_url="${head%/*}/${CI_FED_DB}${q}"
+          # #6161 - the macos-fed AGE install is hand-built; a Homebrew upgrade
+          # relinks the postgresql@18 trees and drops its files. These two
+          # workflows run on EITHER fed node (#8174), so mirror the ci.yml
+          # `Configure enterprise-fed tier` branch: on macOS self-heal from the
+          # node-local copy BEFORE CREATE EXTENSION (five sha256-pinned files;
+          # one-line reason on stderr). Linux is unchanged.
+          # python3 -I (#6339): the helper builds PGPASSWORD, so no sys.path[0] or PYTHONPATH.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            if ! python3 -I scripts/ci/ensure-age-extension.py --url-file "$url_file"; then
+              echo "::error::$RUNNER_NAME: AGE self-heal failed (#6161), see the ensure-age-extension line above"
+              exit 1
+            fi
+          fi
           # Provision the ephemeral db's extensions (the tier role is SUPERUSER).
           if ! psql "$new_url" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;"; then
             echo "::error::$RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"
@@ -242,9 +286,13 @@ jobs:
       # so nothing is lost. CARGO_INCREMENTAL=0 — which this action used to
       # export — is now declared in the workflow `env:` block above.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && steps.docs.outputs.docs_only != 'true'
+        with:
+          # #9681: a pull_request or merge_group run restores, never writes.
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Resolve certified stack pins from deploy SSOT
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           # ONE declaration source (#B1): every version literal this job
@@ -267,6 +315,7 @@ jobs:
       # (no per-PR docker build/pull/run). Wait for it to answer, then assert
       # its versions against the SSOT below.
       - name: Wait for native tier readiness
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           attempt=1
@@ -282,6 +331,7 @@ jobs:
           exit 1
 
       - name: Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           # The native cert tier is provisioned with the pinned extensions +
@@ -296,6 +346,7 @@ jobs:
           $PSQL -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');" || echo "memory_graph already exists / no priv / AGE init handled by ladder"
 
       - name: Assert certified stack versions (cert evidence, hard-fail on drift)
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           PSQL="psql $AI_MEMORY_TEST_POSTGRES_URL -tAX"
@@ -342,6 +393,7 @@ jobs:
           esac
 
       - name: Run #[ignore]-gated pg + AGE cells against the certified stack
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           # The pg-parity binaries are the cross-backend parity cells (they do
@@ -392,6 +444,7 @@ jobs:
           exit "$rc"
 
       - name: Cluster-A cert-posture armability gate (#3061 #3016 #3067)
+        if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           # Load-bearing end-to-end proof (sibling to
@@ -468,3 +521,8 @@ jobs:
       - name: Sweep target/debug to the size cap (self-hosted)
         if: always() && runner.environment == 'self-hosted'
         run: python3 scripts/ci-sweep-target.py --target target --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}
+
+      # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply

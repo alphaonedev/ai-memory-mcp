@@ -104,7 +104,8 @@ build_fixture() {
         # is the thing under test).
         mkdir -p scripts/ci/impact scripts/ci/tests
         cp "$ROOT/scripts/ci/impact/__init__.py" "$ROOT/scripts/ci/impact/common.py" \
-           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/rules.json" \
+           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/answer_shape.py" \
+           "$ROOT/scripts/ci/impact/rules.json" \
            scripts/ci/impact/
         echo "# ci test" > scripts/ci/tests/test_fixture.py
         # Passthrough stub: records the base it was handed, then emits the
@@ -542,7 +543,39 @@ echo "  --- Section B: #2500 test-invocation completeness ---"
 # Every `cargo test` that is wrapped by the #1492 watchdog runs a MULTI-binary
 # selection and must not fail fast. Single-target invocations (`--lib`,
 # `--test <one>`) are unaffected by the flag and are not required to carry it.
-watchdog_lines="$(grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$CI_YML" || true)"
+#
+# #9511: the build phase of the linux-fed leg bounds its compile-only prebuild
+# with its own timeout (BUILD_PHASE_TIMEOUT_SECS). That is not a test-run
+# watchdog: it runs no test (`--no-run`) and its ::error:: names the build
+# timeout. Exactly ONE form is classified as such (BUILD_TIMEOUT_RE: the
+# `"$build_t"` duration AND `--no-run`); every other wrapped `cargo test`,
+# a `--no-run` one with any other duration included, stays under B and D.
+BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test --no-run '
+# test_run_watchdogs <file> — the grep -n lines of every watchdog-wrapped
+# `cargo test` that is a test RUN (all of them except the build-timeout form).
+test_run_watchdogs() {
+    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
+}
+build_timeout_lines="$(grep -nE "$BUILD_TIMEOUT_RE" "$CI_YML" || true)"
+if [ -n "$build_timeout_lines" ]; then
+    n_bt="$(printf '%s\n' "$build_timeout_lines" | grep -c .)"
+    bt_fail=""
+    [ "$n_bt" -eq 1 ] || bt_fail="expected exactly 1 build-timeout invocation, found $n_bt"
+    grep -qE 'build_t="\$\(cap_to_job_left "\$BUILD_PHASE_TIMEOUT_SECS"\)"' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }build_t is not cap_to_job_left \"\$BUILD_PHASE_TIMEOUT_SECS\""
+    case "$build_timeout_lines" in
+        *'> "$sd/build.jsonl" || build_rc=$?') ;;
+        *) bt_fail="${bt_fail:+$bt_fail; }the build-timeout invocation does not record its code in build_rc" ;;
+    esac
+    grep -qE '^\s+\[ "\$build_rc" -eq 0 \] \|\| return "\$build_rc"$' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }no short-circuiting '[ \"\$build_rc\" -eq 0 ] || return \"\$build_rc\"' after the build timeout"
+    grep -qF '::error::[#9511] build phase exceeded the ${build_t}s build timeout (BUILD_PHASE_TIMEOUT_SECS)' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }the build-timeout ::error:: does not name the build timeout"
+    [ -z "$bt_fail" ] \
+        && ok "B/D #9511: the one build-phase timeout is compile-only, capped by BUILD_PHASE_TIMEOUT_SECS, short-circuits and names itself" \
+        || bad "B/D #9511: build-phase timeout shape" "$bt_fail"
+fi
+watchdog_lines="$(test_run_watchdogs "$CI_YML")"
 if [ -z "$watchdog_lines" ]; then
     bad "B: found no watchdog-wrapped 'cargo test' invocation in $CI_YML" \
         "the #1492 watchdog wrapper was removed or renamed — this guard has gone blind"
@@ -844,7 +877,7 @@ d_scan() {
             printf '         no short-circuiting `cargo test --no-run "$@" || return "$?"` between the function opener (line %s) and the timed invocation (line %s)\n' \
                 "$opener" "$w" >&2
         fi
-    done <<< "$(grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$file" || true)"
+    done <<< "$(test_run_watchdogs "$file")"
     printf '%s/%s' "$bad" "$total"
 }
 
@@ -879,6 +912,22 @@ if [ "$d_total" -gt 0 ]; then
     fi
 fi
 
+# #9511 regression leg: the build-timeout classification is exact. The same
+# line with any other duration (here the test watchdog's) is a test-run
+# watchdog again, and B and D must both catch it.
+if [ -n "$build_timeout_lines" ]; then
+    BT_MUT="$SCRATCH/ci-9511-mutant.yml"
+    sed 's/"\$build_t" cargo test --no-run /"$WATCHDOG_SECS" cargo test --no-run /' "$CI_YML" > "$BT_MUT"
+    bt_mut_result="$(d_scan "$BT_MUT" 2>/dev/null)"
+    bt_mut_b="$(test_run_watchdogs "$BT_MUT" | grep -vc -- '--no-fail-fast' || true)"
+    if [ "$bt_mut_result" = "$((d_bad + 1))/$((d_total + 1))" ] && [ "$bt_mut_b" -eq "$((n_bad + 1))" ]; then
+        ok "B/D #9511 regression: a --no-run prebuild under any other duration is a test-run watchdog and fails both B and D"
+    else
+        bad "B/D #9511 regression: the duration-swapped mutant was not caught (D $bt_mut_result, B bad $bt_mut_b)" \
+            "the build-timeout exemption is wider than its one exact form"
+    fi
+fi
+
 # ===========================================================================
 # SECTION E — #3496: coverage profile aggregation stays executable and exact.
 #
@@ -891,19 +940,19 @@ echo "  --- Section E: #3496 coverage profile aggregation ---"
 
 COVERAGE_YML="$ROOT/.github/workflows/coverage.yml"
 COVERAGE_SH="$ROOT/scripts/coverage.sh"
-RUST_ACTION_PIN="f8be11a05b1d4f3fcebe6410cc16743212b999b0"
+RUST_ACTION_PIN="4360b52568e2003a75bf9bc1d59f33a8e3fc893c"
 
 coverage_toolchain_ok() {
     local file="$1"
-    [ "$(grep -Fxc "        uses: dtolnay/rust-toolchain@$RUST_ACTION_PIN # 1.98.0" "$file" || true)" -eq 1 ] \
-        && [ "$(grep -Fxc '          toolchain: "1.98.0"' "$file" || true)" -eq 1 ]
+    [ "$(grep -Fxc "        uses: dtolnay/rust-toolchain@$RUST_ACTION_PIN # stable" "$file" || true)" -eq 1 ] \
+        && [ "$(grep -Fxc '          toolchain: "1.99.1"' "$file" || true)" -eq 1 ]
 }
 
 if coverage_toolchain_ok "$COVERAGE_YML"; then
-    ok "E: coverage pins the action revision and Rust toolchain to exact 1.98.0"
+    ok "E: coverage pins the action revision and Rust toolchain to exact 1.99.1"
 else
     bad "E: coverage Rust toolchain is floating or mis-pinned" \
-        "pin dtolnay/rust-toolchain@$RUST_ACTION_PIN and toolchain 1.98.0"
+        "pin dtolnay/rust-toolchain@$RUST_ACTION_PIN and toolchain 1.99.1"
 fi
 
 # R-203: prove both halves of the pin are load-bearing. A floating action ref
@@ -924,14 +973,14 @@ fi
 
 E_TOOLCHAIN_MUT="$SCRATCH/coverage-3496-toolchain-mutant.yml"
 awk '
-  !mutated && /toolchain: "1\.98\.0"/ {
-    sub(/toolchain: "1\.98\.0"/, "toolchain: \"stable\""); mutated = 1
+  !mutated && /toolchain: "1\.99\.1"/ {
+    sub(/toolchain: "1\.99\.1"/, "toolchain: \"stable\""); mutated = 1
   }
   { print }
 ' "$COVERAGE_YML" > "$E_TOOLCHAIN_MUT"
 if coverage_toolchain_ok "$E_TOOLCHAIN_MUT"; then
     bad "E regression: floating Rust toolchain mutant passed" \
-        "the exact 1.98.0 toolchain input check is vacuous"
+        "the exact 1.99.1 toolchain input check is vacuous"
 else
     ok "E regression: floating Rust toolchain mutant is rejected"
 fi
@@ -1019,6 +1068,9 @@ fi
 # ===========================================================================
 if python3 "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
 
+# H4 (#7031): no new shared-database references; the gate is wired into the classify job.
+if python3 -I "$ROOT/scripts/ci/check_shared_test_db_refs.py" --root "$ROOT" && grep -q 'check_shared_test_db_refs.py --root' "$CI_YML"; then ok "G: #7031 shared test database reference gate (clean, wired in ci.yml)"; else bad "G: #7031 shared test database reference gate failed" "see output above"; fi
+
 # ===========================================================================
 # SECTION H — #8332: a body-only PR edit never cancels or restarts the required
 # checks. Any workflow that lists `edited` on a pull_request(_target) trigger
@@ -1044,7 +1096,35 @@ else
 fi
 
 # ===========================================================================
-# SECTION I — #8473 round 3: the OSV dependency floor gate is its own job
+# SECTION I — #9263: the coverage job runs by default and short-circuits only
+# on a read, non-empty, fully allow-listed path list; it reports success with a
+# reason line, keeps both required context names and the job-level `if:`, and
+# its last step names the sweep outcome and elapsed minutes on cancel or
+# failure. The extracted `cls` block is run against git fixtures (renames, a
+# newline name, an unreadable base, an edited classifier, a merge group) by
+# scripts/ci/tests/test_coverage_classify_9263.py; the decider table and the
+# 5000-path cap are in the same file.
+# ===========================================================================
+if python3 -I "$ROOT/scripts/ci/tests/test_coverage_classify_9263.py" >"$SCRATCH/i-9263.out" 2>&1; then
+    ok "I: coverage classify runs by default, skips only on an allow-listed list, names the sweep end (#9263)"
+else
+    bad "I: coverage classify short-circuit contract failed (#9263)" \
+        "$(grep -E '^(FAIL|ERROR)|AssertionError' "$SCRATCH/i-9263.out" | head -12)"
+fi
+
+# The two required context names the coverage workflow owns stay byte-equal, and
+# only the per-module job carries a job-level `if:` (so a skip reads `skipped`).
+if [ "$(grep -Fxc '    name: Coverage classify (docs-only short-circuit)' "$COVERAGE_YML" || true)" -eq 1 ] \
+    && [ "$(grep -Fxc '    name: Per-Module Coverage Thresholds' "$COVERAGE_YML" || true)" -eq 1 ] \
+    && [ "$(grep -Fxc "    if: needs.classify.outputs.cargo_skip != 'true'" "$COVERAGE_YML" || true)" -eq 1 ]; then
+    ok "I: coverage required context names unchanged; the job-level gate reads cargo_skip (#9263)"
+else
+    bad "I: coverage required context names or the job-level gate drifted (#9263)" \
+        "expect one classify name, one Per-Module name and one cargo_skip job-level if"
+fi
+
+# ===========================================================================
+# SECTION J — #8473 round 3: the OSV dependency floor gate is its own job
 # `dependency-floors` (needs classify, if: !cancelled() && classify not
 # skipped, python 3.12 and 3.x legs), and the Security audit step of Check carries
 # !cancelled() as well, so a skipped Check leg or a red earlier step can never
@@ -1052,9 +1132,9 @@ fi
 # scripts/test/check_ci_floor_gate_step_8473.py.
 # ===========================================================================
 if python3 -I "$ROOT/scripts/test/check_ci_floor_gate_step_8473.py" --ci-yml "$CI_YML" >"$SCRATCH/i-8473.out" 2>&1; then
-    ok "I: dependency-floors is its own job under !cancelled() and the audit step carries !cancelled() (#8473)"
+    ok "J: dependency-floors is its own job under !cancelled() and the audit step carries !cancelled() (#8473)"
 else
-    bad "I: the OSV floor gate job or the Security audit condition can be skipped (#8473)" \
+    bad "J: the OSV floor gate job or the Security audit condition can be skipped (#8473)" \
         "$(grep -E 'ci-floor-gate-step' "$SCRATCH/i-8473.out" | head -12)"
 fi
 

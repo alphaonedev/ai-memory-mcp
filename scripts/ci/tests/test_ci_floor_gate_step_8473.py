@@ -49,7 +49,7 @@ def workflow(job_if=GOOD_JOB_IF, audit_if=GOOD_AUDIT_IF, needs="classify", runs_
     if suite and not py:
         lines += ["      - name: Suite", "        run: |",
                   "          python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'"]
-    lines += ["  check:", "    needs: classify", "    steps:"]
+    lines += ["  mobile-cross-compile:", "    needs: classify", "    steps:"]
     if gate_in_check:
         lines += ["      - name: Dependency floor gate (OSV)", "        run: echo gate"]
     lines += ["      - name: Security audit"]

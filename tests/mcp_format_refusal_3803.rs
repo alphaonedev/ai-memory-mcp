@@ -20,13 +20,15 @@
 //!     vocabulary: `format:"md"` there is NOT refused by the rendering-format
 //!     gate (its own handler decides).
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
 
 use ai_memory::models::{Memory, Tier};
 use ai_memory::toon::invalid_format_msg;
 use serde_json::{Value, json};
 
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 #[path = "common/mcp_wait.rs"]
 mod mcp_wait;
 
@@ -72,6 +74,14 @@ impl Fixture {
         cmd.arg("--db")
             .arg(&self.path)
             .env("HOME", self.dir.path().join("home"))
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("AI_MEMORY_KEY_DIR", self.dir.path().join("keys"))
             .env("AI_MEMORY_NO_CONFIG", "1")
@@ -128,8 +138,13 @@ impl Mcp {
         let mut request = request.clone();
         request["id"] = json!(self.next_id);
         self.next_id += 1;
-        writeln!(self.input, "{request}").expect("MCP request");
-        self.input.flush().expect("flush");
+        child_stdin_report::write_line_or_report(
+            &mut self.input,
+            &mut self.child,
+            None,
+            "MCP request",
+            &request.to_string(),
+        );
         loop {
             let line = mcp_wait::recv_mcp_response(&self.output, "fmt3803");
             let response: Value = serde_json::from_str(&line).expect("JSON RPC");

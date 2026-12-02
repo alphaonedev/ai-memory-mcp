@@ -7,9 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (#8574, umbrella #8493 — header-trust opt-in is bootstrap-only on credential routes)
+
+- `AI_MEMORY_ADMIN_HEADER_TRUST=1` no longer admits a claimed admin on pubkey bind, bind challenge, api-key mint and api-key revoke once any per-agent api key is enrolled, in every identity mode (403 plus a deny row, reason `header_trust_refused_registry_enrolled`); it remains the bootstrap while the registry is empty (bootstrap, or after every key is revoked), confirmed by an authoritative store read; a store error refuses, with deny reason `header_trust_refused_registry_unreadable`.
+
+### Security (#8496, umbrella #8493 — forwarded `memory_signal_send` sender bound to the verified caller)
+
+- `forward_signal_send_to_http` resolved the forwarded `X-Agent-Id` from the wire `from_agent` through `resolve_agent_id`, so an MCP caller could forge the sender of a forwarded signal. It now uses `resolve_governance_subject` (the #3171 store-forward precedent): under an enforced caller a mismatching `from_agent` is refused with `agent_id mismatch` before any network I/O, and an absent value is filled from the caller. The HTTP handler already stamps `from_agent` from the header and ignores the body field.
+### Security (#8497, #8493 — entity_register owner is the verified subject)
+
+- `memory_entity_register` and `POST /api/v1/entities` own the entity by the verified caller on both backends. A body `agent_id` or inline `metadata.agent_id` that differs from the verified subject is refused (HTTP 403 `AGENT_ID_MISMATCH`, MCP mismatch error, SAL `PermissionDenied`) with an `outcome: deny` audit row; the postgres funnel now stamps the resolved owner with `insert` like sqlite (#3171). Shared rule in `identity::entity_owner`; fragment `changelog.d/8497.security.md`.
+### Security (#8495 — approver identity bound into the approval HMAC)
+
+- **The approver is inside the approval HMAC (#8495).** The K10 decide signature on `POST /api/v1/approvals/{pending_id}`, `POST /api/v1/pending/{id}/approve` and `POST /api/v1/pending/{id}/reject` is now signed over the versioned layout 2 subject `<n>:<pending_id>@<m>:<X-Agent-Id>` (`<n>`, `<m>` the decimal byte lengths of the two ids, #8546; the subject the agent api-key approval route uses), so a signature names the approver it was made for and a request that presents it under another `X-Agent-Id` is refused `401`. A layout 1 signature (subject `<pending_id>` alone) is refused `401 {"error":"legacy_unbound_approver","signature_layout_version":2}` with a hint naming the new subject, and its nonce is not consumed, so the client can re-sign. Under `identity_mode = enforce` the three decide routes also refuse a caller whose `X-Agent-Id` is not bound to its credential (`403 identity_binding_mismatch` when a per-agent api-key is bound to a different agent, raised first by the transport middleware; `403 attested_identity_required` with the shared api-key, #8549), so one shared secret cannot cast every vote of a consensus quorum. Signers must move to the new subject.
+- **The approval signature subject is length-prefixed (#8546).** The layout 2 subject shared by the K10 decide routes and the agent api-key approval route is now `<n>:<pending_id>@<m>:<approver>`, where `<n>` and `<m>` are the decimal byte lengths of the two ids. Before this change two different (pending id, approver, body) triples could produce the same signed bytes, so a signature could be read as naming a different approver. `POST /api/v1/pending/{id}/approve` and `POST /api/v1/pending/{id}/reject` also refuse a non-empty body that is not JSON with `400` before the signature is checked. Signers must sign the length-prefixed subject; the layout version stays `2` because layout 2 has not been released.
+- **Refused approval signatures are recorded on the forensic chain (#8547).** Every signature refusal on `POST /api/v1/approvals/{pending_id}`, `POST /api/v1/pending/{id}/approve`, `POST /api/v1/pending/{id}/reject` and the agent api-key approval route now writes one `refuse` row of kind `approval_decide_signature`, naming the presented agent, the pending id, the endpoint and the refusal class (`invalid_signature` or `legacy_unbound_approver`). Before this change a mismatched, legacy, stale, future or replayed signature left no audit record. The row never carries the signature or the secret. An accepted decide still writes only its existing `allow` row.
+- **A non-JSON approval decide body is recorded on the forensic chain (#8563).** When `POST /api/v1/pending/{id}/approve` or `POST /api/v1/pending/{id}/reject` refuses a non-empty body that is not JSON with `400`, it now writes one `refuse` row of kind `approval_decide_signature` with reason `non_json_body`, naming the presented agent (or `anonymous`), the pending id and the endpoint. Before this change that refusal left no audit record. The row never carries the body, the signature or the secret.
+- **Approved deletes and promotions on SQLite are owner-gated for tenant contexts (#8564).** On the SQLite store, the SAL `execute_pending_action` delete arm and tier-bump `promote` arm executed on the target row whoever owned it. Under a tenant context both arms now run under the requester's owner gate, the same as the Postgres backend: a row owned by another agent, or a row with no owner stamp, is refused with `PermissionDenied` and left unchanged, and the requester's own row executes. A bypass context (the federated decide path, after its peer-scope check) keeps its bypass. The remaining ungated SQLite callers, `governance.rs`, `approvals.rs`, `src/mcp/tools/pending.rs` and `src/cli/agents.rs`, are tracked in #8571.
+- **Tenant decide surfaces refuse before the approval commit when the requester does not own the target row (#8577).** On the store-backed decide entries (`governance_approve_with_consensus`, `approve_with_approver_type`) an approve of a pending `delete` or tier-bump `promote` is checked against the row owner through the requester context BEFORE the approval vote is written. A refusal returns the owner-gate `PermissionDenied`, writes a `pending_action.refused_owner_gate` audit row, and leaves the pending row `pending`, instead of committing `approved` and then failing the execute. The execute-time gate stays as defence in depth; bypass contexts (federation) are untouched.
+
+### Fixed (#8548 — approved delete and promote on Postgres)
+
+- **Approved deletes and promotions execute on Postgres (#8548).** On the Postgres backend the SAL `execute_pending_action` delete arm and tier-bump `promote` arm ran under the approver's context, so the owner gate refused them and the decide answered `500 approved but execution failed` and the memory was left in place. Under a tenant context both arms now run as the requester, the same as the reflect arm, under the requester's owner gate: a row the requester owns executes, and another agent's row or an unstamped row is refused. A bypass context (the federated decide path) keeps its bypass. The SQLite backend applies the same gate to tenant contexts (#8564); its remaining ungated callers are tracked in #8571.
+
+### Security (#8357 — mTLS client certificate bound to agent identity)
+
+- New `AI_MEMORY_MTLS_AGENT_BINDING_MAP` binds each pinned client-certificate SHA-256 fingerprint to one agent id; `AI_MEMORY_MTLS_AGENT_BINDING=off|warn|enforce` (default `enforce` with a map, `off` without) refuses a differing `X-Agent-Id` with `403 agent_id_certificate_mismatch` or serves the request as the certificate's agent, and writes a forensic audit row for every mismatch. Under `enforce` the certificate also wins over an enrolled per-agent api key for a different agent (refused `403 agent_id_certificate_mismatch`, header present or not), and an allowlisted certificate that is not in the map cannot claim an agent id the map binds (refused the same way on every route; an unbound claimed id is kept). An explicit `warn` or `enforce` with no map refuses boot. With a map, a `/api/v1/sync/*` peer certificate must map to an agent, which becomes the caller id. Boot refuses a bad map or a map without `--mtls-allowlist`; `ai-memory serve --check` prints the parsed map. Details: `changelog.d/8357.security.md`.
+
 ### Docs (#8262 — certification scope statement for v1.0.0 GA)
 
 - Add a "Certification scope statement" to `docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md` listing what the GA candidate certifies, what is in scope and certified on landing, and what it does not claim, each with its tracking issue and enforcing `file:line`; the open fail-closed controls (#8260, #8265) are listed as claimed only once landed, and the quarantine of unattributed inbound writes (#2967, closed by PR #8269) is listed as landed. The end-to-end content encryption work is tracked in #8278 (supersedes the closed #1968). Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262). Pointers and corrections added across `README.md`, `ROADMAP.md`, `SECURITY.md`, `docs/SECURITY.md`, `docs/compliance/honest-limitations.md`, `docs/compliance/nsa-csi-mcp-security-mapping.md`, `docs/encryption.html`, `docs/enterprise-deployment.md`, `docs/federation-identity.md`, `docs/federation.md`, `docs/production-deployment.md`, `docs/reference/ARCHITECTURE_REFERENCE.md`, `docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md`, `CHANGELOG.md`; guard `scripts/ci/tests/test_certification_scope_8262.py` (round 19: the mention views keep intra-word underscores so an escaped or emphasised identifier is still counted, rule 5 covers YAML front matter, the one-line comment pattern is anchored, the lexer reads each line in one pass (a single-pass lexer), and an unused regex is removed).
+### Security (#8472, #7302 — zip advisories resolved by the candle 0.11.1 bump)
+
+- Update `candle-core`, `candle-nn` and `candle-transformers` from 0.10.2 to
+  0.11.1, which moves the locked `zip` dependency from 7.2.0 to 9.2.2 and
+  resolves RUSTSEC-2026-0429 (`ZipArchive::extract` denial of service on a
+  symlink entry) together with the related zip advisories RUSTSEC-2026-0367,
+  RUSTSEC-2026-0368 and RUSTSEC-2026-0369. The three `.cargo/audit.toml`
+  ignores for them and the `scripts/check-zip-extract-unreachable.py` guard
+  are retired. The build-script ledger follows libc 0.2.191 and nix 0.31.3.
+  `src/` is unchanged.
+
 ### Security (#4734 — pgbouncer smoke stack binds loopback and takes its password from env)
 
 - #8312: consume both smoke scripts with a strict shell subset, refuse K25–K29 and INFO-5 constructs by name, and validate decimal knee thresholds before use.
@@ -118,6 +156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Round 23: the six guarded smoke files are content-pinned, and a pin mismatch names the file and requires a
   full review of its diff before the pin moves; `${v:-a@b}` defaults are no longer refused as
   transformations; and measure-envelope.sh validates its numeric environment inputs as digits-only.
+### Fixed (#8599 - maintained debt-register anchors are guarded)
+
+- **The maintained debt register `docs/internal/v070-accepted-debt.md` is checked against the current source tree in CI.** `scripts/ci/check_debt_doc_anchors.py` (run in the `doc-symbol-anchor-gate` job; the frozen internal review records stay excluded) reads every backticked span in the register that contains `.rs` or starts with `src/`. A span must be fully consumed by one known anchor form (path, unprefixed module path resolved under `src/`, `path:N` or `path:N-M`, `path::symbol`, `path::{a, b}`, or a markdown symbol link) and is then resolved exactly; any other span is a finding named `unclassified anchor`. Symbols that appear only inside a line or (nested) block comment do not resolve, an empty `::{}` list is a finding, and a line range is bounded at both ends and must not run backwards. A missing, symlinked or unreadable register or source file, and an empty check, fail closed. The checker is linear in the size of the register and the cited sources; `scripts/ci/tests/test_debt_doc_anchors_8599.py` asserts the exact diagnostic for each case and holds a 100K-line register under a wall-clock ceiling.
+
 ### Fixed (#8291 — public docs relative links are guarded)
 
 - **Broken relative links in the public docs are repaired and guarded in CI.** `scripts/ci/tests/test_docs_relative_links_8291.py` (run by the `scripts/ci/tests` discover root) fails on any relative link in `CHANGELOG.md`, `SECURITY.md`, `README.md`, `CLAUDE.md` and `docs/security` whose target does not exist inside the checkout; markdown files that are themselves symlinks are skipped as sources; a link to a symlinked markdown file inside the checkout resolves; `..` is resolved lexically (never through a directory symlink); protocol-relative `//` targets, climbs out of the repository root, targets the operating system cannot resolve (such as an over-long name) and a trailing `/` on a file target are broken and named as such.
@@ -496,7 +538,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **The `deepseek` LLM provider alias is removed from the product and from
+- **A retired third-party LLM provider alias is removed from the product and from
   every current doc** ([#3627](https://github.com/alphaonedev/ai-memory-mcp/issues/3627),
   operator directive 2026-09-11).
 
@@ -515,8 +557,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxy) — use `openai-compatible` with an explicit `AI_MEMORY_LLM_BASE_URL`
   / `[llm].base_url`, which is the documented escape hatch and is
   unaffected. The accepted set is unchanged otherwise: `ollama`,
-  `openai-compatible`, `openai`, `xai`, `anthropic`, `gemini`, `kimi`
-  (`moonshot`), `qwen` (`dashscope`), `mistral`, `groq`, `together`,
+  `openai-compatible`, `openai`, `xai`, `anthropic`, `gemini`,
+  `mistral`, `groq`, `together`,
   `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`.
 
   **It degrades, it does not die.** `ai-memory serve` and `ai-memory mcp`
@@ -542,7 +584,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `src/identity/model_family.rs` classifier. The live consequence is not the
   removed provider: an **Ollama-served open-weights model whose name carries
   that stem** (e.g. `AI_MEMORY_LLM_BACKEND=ollama` with
-  `AI_MEMORY_LLM_MODEL=deepseek-r1:8b`) previously received a
+  `AI_MEMORY_LLM_MODEL=<model-with-that-stem>`) previously received a
   `loader_observed` family attestation from
   `cli/curator.rs::capture_loader_attestation` and now records as CLAIMED
   with no family. Existing rows keep their stamped family — nothing durable
@@ -2822,15 +2864,6 @@ write is permission-evaluated as; see the operator note below.
   already-existing edge reports the level that is actually STORED on the row
   rather than the signature level it computed but never persisted (the write
   is an `INSERT OR IGNORE` no-op).
-- **#2988 — the recall ledger bound a NAMESPACE into the identity column.**
-  Both CLI recall paths wrote `--as-agent` (a namespace) into
-  `recall_observations.agent_id`: `src/cli/recall.rs` passed
-  `args.as_agent`, and the interactive shell passed `None`. The #1705
-  cross-agent replay guard keys on that column (`agent_id IS NULL OR agent_id
-  = ?`), so it was inert on both paths — a namespace cannot gate an identity.
-  Both now bind `resolve_read_visibility_caller()`, the same value the MCP/HTTP
-  writer stamps. `--as-agent` remains the namespace-scope visibility knob.
-
 ### Security
 
 - **#3192 — single-row `delete` wrote no `forget_tombstone` and did not crypto-erase, so every MCP `memory_delete` / HTTP DELETE / inbound federation `deletions[]` was LWW-resurrectable.** `db::delete` (`delete_inner`) now reuses the existing `tombstone_and_erase` primitive (the same helper `gc` / `size_gc` already call via `evict_tombstone_and_erase`) *inside* the caller's transaction: forget-tombstone INSERT, envelope crypto-erase + attestation, `cid_genesis` scrub, DLQ/dedup remanence purge, then DELETE. `insert_if_newer`'s G30 resurrection guard therefore sees the tombstone and drops a fresher peer re-push. Postgres `PostgresStore::delete` and `apply_remote_deletion` share one `pg_hard_delete_in_tx` so the two funnels cannot drift. A delete of a never-seen id stays a no-op with no tombstone and no `namespace_meta` sever (probe-then-write). Delete also discards undelivered federation DLQ pushes for that memory. Tombstone `signature` is NULL when no daemon keypair is present (unsigned resurrection guard); refuse-under-enforced-posture is the shared rule with #3240 and must not fork here. The MCP/CLI erasure-outbox remains best-effort + infallible (documented contract; an outbox failure still WARNs and does not fail the local delete). Distinct from #3177 (pg gc).
@@ -3223,7 +3256,7 @@ backend and missing or divergently implemented on its twin). Pinned by
   `store/sqlite.rs` (the SAL store's separate shared writer), `quotas.rs` (2),
   `atomisation/mod.rs`, `federation/push_dlq.rs`,
   `mcp/tools/store/synthesis.rs`, and `cli/io.rs` (2 — the `mine` importer's
-  chunked `BEGIN`/`COMMIT` loop, via `WriteTxn::begin_deferred`).
+  chunked `BEGIN`/`COMMIT` loop, opened IMMEDIATE via `WriteTxn::begin` since #5084).
   `mcp/tools/skill_register.rs` and `mcp/tools/skill_retire.rs` already used
   RAII `rusqlite::Transaction` and are unchanged.
 - **A failed `COMMIT` no longer strands the connection either.** The house
@@ -3794,7 +3827,7 @@ backend and missing or divergently implemented on its twin). Pinned by
   corpus into a space the daemon refuses to score. Both now call
   `daemon_runtime::resolve_boot_embedder_model`. That resolver additionally
   REPORTS a configured `[embeddings].model` it could not construct (the reported
-  case: `backend = "ollama"`, `model = "qwen3-embedding:4b"`, silently swapped
+  case: `backend = "ollama"`, `model = "<unconstructible-id>"`, silently swapped
   for the `all-MiniLM-L6-v2` tier preset behind a `tracing::warn!` a CLI one-shot
   renders nowhere), and `reembed` now REFUSES rather than rewriting every vector
   under a substitute model. The daemon keeps its warn-and-degrade boot posture.
@@ -3802,7 +3835,7 @@ backend and missing or divergently implemented on its twin). Pinned by
   configured non-API `[embeddings].model` is unconstructible, the Embeddings
   Reachability section now WARNs and adds `effective_model` /
   `model_honoured: false` facts. (The reporter's confusion started there —
-  `doctor` echoed `qwen3-embedding:4b` while both the daemon and `reembed`
+  `doctor` echoed the configured id while both the daemon and `reembed`
   actually used `all-MiniLM-L6-v2`.)
 ### Security (CLI destructive-op guards + tamper-evidence preservation; R-405 cluster — #3013 #3012 #3021)
 
@@ -4297,27 +4330,6 @@ backend and missing or divergently implemented on its twin). Pinned by
   the measurement match its published methodology and makes the two job names
   (`ai-memory bench (ubuntu-latest)`, `Regenerate bench baseline (ubuntu-latest,
   median-of-3)`) true again without a rename, so no required-context churn.
-
-- **CI moved to a self-hosted enterprise-fed fleet with a 2x2 `Check` matrix.**
-  All compute/gate jobs re-home from GitHub-hosted `ubuntu-latest`/`macos-latest`
-  onto two self-hosted runner labels — `[self-hosted, linux-fed]` (host pop-os/f2)
-  and `[self-hosted, macos-fed]` (host f1/FROSTYi) — EXCEPT the two mobile
-  cross-compile jobs (`Cross-compile (aarch64-linux-android)` / `(aarch64-apple-ios)`),
-  which stay GitHub-hosted. The `Check` job becomes a **2x2 matrix** over
-  {`linux-fed`, `macos-fed`} × {`sqlite` (default features), `enterprise-fed`
-  (`sal-postgres` against each node's always-up native pg18.6 + AGE 1.8.0 +
-  pgvector 0.8.6 tier, read from `$HOME/.ai-memory-ci-fed-url`)}. This **renames**
-  the two former required contexts `Check (ubuntu-latest)` / `Check (macos-latest)`
-  to the four `Check (linux-fed,sqlite)`, `Check (linux-fed,enterprise-fed)`,
-  `Check (macos-fed,sqlite)`, `Check (macos-fed,enterprise-fed)` — the mirror
-  `scripts/qc-allowlists/required-contexts-release.txt` is updated in lockstep and
-  branch protection must be updated to match. The `enterprise-fed` Check legs
-  absorb the old `Postgres feature gate` test run (now against the real cert tier);
-  that job is slimmed to the `sal-postgres` clippy-parity leg (name unchanged).
-  GitHub-hosted-only disk-freeing / swap / simulator-purge steps and all
-  `services: postgres:` blocks + per-PR pg image builds are removed (they would
-  delete real files on the persistent hosts; the native tier is always up).
-  JUnit-style durable test-result log artifacts are uploaded per leg.
 
 ### Fixed (data integrity: merge field-set coherence, long-tier permanence, archive identity, low-end schema guard; #2399 #2395 #2394 #2385 #2564)
 
@@ -5377,32 +5389,6 @@ truthful.
   `mcp::tests::chunkc_forget_invalid_tier_string_silently_dropped`, and the
   "silently falls through" arm of
   `mcp::tools::list::tests::filters_by_tier`.
-- **Record-stop enforcement no longer silently degrades at the SAL layer when
-  the sqlite DB path resolves through a symlink** (e.g. the macOS
-  `/var -> /private/var` temp dir). The `SqliteStore` write-funnel gate keyed
-  the shared record-stop registry off the raw path passed to `open`, while the
-  actuator, the `db::` funnel gate, the status read and the open-time seed all
-  key off the connection's OWN resolved path (`conn.path()`, which SQLite's VFS
-  symlink-follows). When the two diverged the SAL gate read a stale RUNNING
-  entry, so a write issued under an engaged stop fell through to the deeper
-  `db::` gate and surfaced `StoreError::Backend` instead of the intended
-  `StoreError::Stopped` — a single-layer, fail-closed-ONLY degradation of the
-  SAL 503 refusal contract. The gate now caches and keys off the connection's
-  resolved path at open, restoring one source of truth across every layer.
-  Surfaced by the macOS `enterprise-fed` CI leg (`record_stop_r45_1955`); a
-  symlinked-open-path regression test pins it.
-- **The self-hosted `enterprise-fed` Check legs no longer kill a still-passing
-  sal-postgres suite at the hung-test watchdog.** The 2x2 `check` job reused the
-  sqlite-oriented 1500s per-invocation watchdog for the `enterprise-fed` legs,
-  which run the sal-postgres suite SINGLE-THREADED (`--test-threads=1`) and
-  CPU-contended by the sibling `sqlite` leg on the same self-hosted host — a
-  ~2231s measured runtime that the 1500s cap terminated mid-run (the same
-  regression the release `postgres-feature` job already fixed by raising its
-  cap to 2100s on its dedicated runner; the self-hosted leg runs both linux
-  legs on ONE host, so its ~2231s is the normal max-contention case). The
-  watchdog is now TIER-AWARE (`enterprise-fed` = 3300s, `sqlite` = 1500s) and
-  the `check` job's `timeout-minutes` is raised 45 -> 80 so the watchdog — not
-  the outer job cap — remains what fires on a genuine hang.
 ### Fixed (cross-backend parity — write funnels: archive / delete / update)
 
 A parity audit of the sqlite and postgres write funnels found four
@@ -12188,7 +12174,7 @@ Closes [#1174](https://github.com/alphaonedev/ai-memory-mcp/issues/1174) (parent
 
 **Wave 2 — static-state extraction + cross-surface containers (5 PRs).** `ACTIVE/OVERRIDE_PERMISSIONS_MODE` dual-source-of-truth collapsed into a single `RwLock` ([#1191](https://github.com/alphaonedev/ai-memory-mcp/pull/1191)); Class A SHOULD statics extracted into `AppState` / metrics registry ([#1195](https://github.com/alphaonedev/ai-memory-mcp/pull/1195)); test fixtures deflaked from vendor-specific `"claude"` literals via fresh canonical `"nhi"`/`"api"` constants in `tests/common::FIXTURE_SOURCE` ([#1189](https://github.com/alphaonedev/ai-memory-mcp/pull/1189)); per-vendor CLI-binary `WrapStrategy` table extracted from `src/cli/wrap.rs` into a new sibling `src/llm_cli_wrap.rs` module ([#1199](https://github.com/alphaonedev/ai-memory-mcp/pull/1199), closes [#1183](https://github.com/alphaonedev/ai-memory-mcp/issues/1183)); **NEW** `src/runtime_context.rs` with `pub struct RuntimeContext` + process-wide `OnceLock<Arc<RuntimeContext>>` singleton (`RuntimeContext::global()` / `global_arc()`) carrying MUST-class statics (`hooks_hmac_secret`, `max_decompressed_bytes`, `audit: Arc<AuditState>`) + SHOULD-class statics (`recall_tracker`, `keypair_cache`) — `AppState.runtime: Arc<RuntimeContext>` threads the singleton onto the HTTP daemon (73 `AppState { ... }` literals updated across production + test trees), MCP stdio + CLI reach the same singleton via the `OnceLock` ([#1204](https://github.com/alphaonedev/ai-memory-mcp/pull/1204), closes [#1192](https://github.com/alphaonedev/ai-memory-mcp/issues/1192) + [#1196](https://github.com/alphaonedev/ai-memory-mcp/issues/1196) + [#1205](https://github.com/alphaonedev/ai-memory-mcp/issues/1205)).
 
-**Wave 3 — load-bearing lint-gate enforcement (1 PR).** `scripts/check-vendor-literals.sh` ([#1200](https://github.com/alphaonedev/ai-memory-mcp/pull/1200)) HARD-BLOCKs (a) vendor-monoculture literals (`"claude" | "openai" | "xai" | "anthropic" | "gemini" | "deepseek" | "groq" | "ollama" | "grok" | "mistral" | "cohere" | "huggingface"`) outside the 7-file substrate carve-out (`src/llm.rs`, `src/config.rs`, `src/mine.rs`, `src/validate.rs`, `src/cli/wrap.rs`, `src/llm_cli_wrap.rs`, `src/harness.rs`) and (b) `Duration::from_secs(3600 | 86400 | 604800 | 3_600 | 86_400 | 604_800 | 7200 | 21600 | 172800)` magic numbers anywhere in production code. The gate's own `--self-test` mode injects a contrived `"anthropic"` literal, verifies the gate trips, then cleans up — providing a CI-side canary against future detection-logic decay. Wired into `.github/workflows/c8-precheck.yml` alongside the existing four cargo gates (fmt + clippy + test + audit). Documented in `CLAUDE.md` §"Lint gates (issue #1174 PR10)".
+**Wave 3 — load-bearing lint-gate enforcement (1 PR).** `scripts/check-vendor-literals.sh` ([#1200](https://github.com/alphaonedev/ai-memory-mcp/pull/1200)) HARD-BLOCKs (a) vendor-monoculture literals (`"claude" | "openai" | "xai" | "anthropic" | "gemini" | "groq" | "ollama" | "grok" | "mistral" | "cohere" | "huggingface"`) outside the 7-file substrate carve-out (`src/llm.rs`, `src/config.rs`, `src/mine.rs`, `src/validate.rs`, `src/cli/wrap.rs`, `src/llm_cli_wrap.rs`, `src/harness.rs`) and (b) `Duration::from_secs(3600 | 86400 | 604800 | 3_600 | 86_400 | 604_800 | 7200 | 21600 | 172800)` magic numbers anywhere in production code. The gate's own `--self-test` mode injects a contrived `"anthropic"` literal, verifies the gate trips, then cleans up — providing a CI-side canary against future detection-logic decay. Wired into `.github/workflows/c8-precheck.yml` alongside the existing four cargo gates (fmt + clippy + test + audit). Documented in `CLAUDE.md` §"Lint gates (issue #1174 PR10)".
 
 **Wire impact.** The PR9 ([#1189](https://github.com/alphaonedev/ai-memory-mcp/pull/1189)) `source: "claude"` → `source: "nhi"` / `"api"` test-fixture flip changes the `source` field on memories stored by the test harness only — production daemons preserve caller-supplied `source` verbatim (no live wire change). The PR4 ([#1184](https://github.com/alphaonedev/ai-memory-mcp/pull/1184)) `"ollama"` substrate sweep is internal-only — all wire surfaces continue to accept and emit the literal string `"ollama"` as a backend name. The PR #1199 WrapStrategy module move is purely internal — `src/cli/wrap.rs`'s public surface is unchanged (the move split detection logic from the per-vendor table).
 
@@ -12364,14 +12350,13 @@ code path each.
   `AI_MEMORY_LLM_MODEL` (vendor-specific identifier). Per-vendor
   fallback API-key env vars honoured: `OPENAI_API_KEY`,
   `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or
-  `GOOGLE_API_KEY`), `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY` (or
-  `KIMI_API_KEY`), `DASHSCOPE_API_KEY` (or `QWEN_API_KEY`),
+  `GOOGLE_API_KEY`),
   `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`,
   `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`.
 - **`OllamaClient::new_openai_compatible(base_url, model, api_key)`**
   constructor for direct instantiation.
 - **15 pre-filled vendor aliases**: `openai`, `xai`, `anthropic`,
-  `gemini`, `deepseek`, `kimi` (= `moonshot`), `qwen` (= `dashscope`),
+  `gemini`,
   `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
   `fireworks`, `lmstudio`, plus the generic `openai-compatible`
   escape hatch.
@@ -12407,8 +12392,8 @@ wiremock test refresh at
 [`06c3965a8`](https://github.com/alphaonedev/ai-memory-mcp/commit/06c3965a8)).**
 The IronClaw-on-Grok-4.3 Docker runtime smoke surfaced that pre-fix
 `auto_tag` routed through `generate_with_body` (hardcoded to Ollama's
-`/api/generate` text-completion endpoint). xAI / OpenAI / DeepSeek /
-Kimi / Qwen / etc. don't expose `/api/generate` — only
+`/api/generate` text-completion endpoint). xAI / OpenAI /
+etc. don't expose `/api/generate` — only
 `/v1/chat/completions`. Fix routes `auto_tag` through the new
 `generate_with_model_override` helper which uses the provider-aware
 chat-shape (`/api/chat` for Ollama, `/v1/chat/completions` for
@@ -13698,7 +13683,7 @@ The v0.7.0 surface previously documented a 7-level provenance framework (Identit
 
 ## [0.7.0] — 2026-05-15 — `attested-cortex` (grand-slam, reconciled)
 
-**Headline:** v0.7.0 closes the `attested-cortex` epic in its final reconciled shape — **69/69 attested-cortex tasks across 11 tracks** (A/B/C/D/E/F/G/H/I/J/K), the **grand-slam wave** (L1-5/L1-6/L1-7/L2-1…L2-8 recursive-learning + Agent Skills + substrate-rules), the **WT-1 atomisation primitive** (A through G, issues #748-#752), the **QW Tencent quick wins** (1-4, including QW-2 PR #749), the **Batman 6-form write-time-investment closeout + 7th-form Layer-4 wiring** (issues #754-#760, PRs #761-#766), the **procurement-grade audit deliverable** ([`docs/internal/batman-framework-audit.md`](docs/internal/batman-framework-audit.md), PR #753), and the **release-branch security-hardening sweep** (16 commits reconciled into the feature trunk at merge `64528b1`). Final substrate surface: **73 MCP tools at full profile** (Family::Power: 23 at v0.7.0 release HEAD after the post-grand-slam atomisation + persona tools landed), schema **v50** (single logical version both backends, `CURRENT_SCHEMA_VERSION = 50` in `src/storage/migrations.rs` + `src/store/postgres.rs`; v50 = per-namespace K8 quota dimension extension, #1156), capabilities-v3 with three new application blocks (`atomisation`, `memory_kinds_vocab`, `confidence_calibration`), eight new namespace-policy fields on `GovernancePolicy`, and a programmable 25-event hook pipeline. **postgres + Apache AGE remains a first-class storage backend** with live daemon support (`ai-memory serve --store-url postgres://…`), 6-factor recall scoring parity, link migration, and the `ai-memory schema-init` CLI verb. The substrate is both **more articulate** (capabilities v3 with pre-computed calibration strings, named loaders, the 52% MCP-tool token reduction on the full profile maintained even at 73 tools, three new application blocks) and **cryptographically trustworthy** (per-agent Ed25519 attestation with append-only `signed_events` audit chain — including V-4 cross-row hash chain at sqlite v34, sidechain transcripts with `memory_replay`, programmable hook pipeline, opt-in Apache AGE acceleration, K1/G1 namespace-inheritance enforcement, deny-first permission system, A2A maturity, K10 HMAC method+`pending_id` binding with single-use nonce cache, SSRF v4-mapped + NAT64 rejection, secret-redacting hooks, `BEGIN IMMEDIATE` `invalidate_link` wrap). Canonical scope: [`docs/v0.7/V0.7-EPIC.md`](docs/v0.7/V0.7-EPIC.md). Audit (adversarial, code-evidence-based): [`docs/internal/batman-framework-audit.md`](docs/internal/batman-framework-audit.md). Migration: [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) + [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md). Operator how-to: [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md). Release notes: [`docs/v0.7.0/release-notes.md`](docs/v0.7.0/release-notes.md). What's new: [`docs/whats-new-v07.html`](docs/whats-new-v07.html). RFC: [`docs/v0.7/rfc-attested-cortex.md`](docs/v0.7/rfc-attested-cortex.md).
+**Headline:** v0.7.0 closes the `attested-cortex` epic in its final reconciled shape — **69/69 attested-cortex tasks across 11 tracks** (A/B/C/D/E/F/G/H/I/J/K), the **grand-slam wave** (L1-5/L1-6/L1-7/L2-1…L2-8 recursive-learning + Agent Skills + substrate-rules), the **WT-1 atomisation primitive** (A through G, issues #748-#752), the **QW System Y quick wins** (1-4, including QW-2 PR #749), the **Batman 6-form write-time-investment closeout + 7th-form Layer-4 wiring** (issues #754-#760, PRs #761-#766), the **procurement-grade audit deliverable** ([`docs/internal/batman-framework-audit.md`](docs/internal/batman-framework-audit.md), PR #753), and the **release-branch security-hardening sweep** (16 commits reconciled into the feature trunk at merge `64528b1`). Final substrate surface: **73 MCP tools at full profile** (Family::Power: 23 at v0.7.0 release HEAD after the post-grand-slam atomisation + persona tools landed), schema **v50** (single logical version both backends, `CURRENT_SCHEMA_VERSION = 50` in `src/storage/migrations.rs` + `src/store/postgres.rs`; v50 = per-namespace K8 quota dimension extension, #1156), capabilities-v3 with three new application blocks (`atomisation`, `memory_kinds_vocab`, `confidence_calibration`), eight new namespace-policy fields on `GovernancePolicy`, and a programmable 25-event hook pipeline. **postgres + Apache AGE remains a first-class storage backend** with live daemon support (`ai-memory serve --store-url postgres://…`), 6-factor recall scoring parity, link migration, and the `ai-memory schema-init` CLI verb. The substrate is both **more articulate** (capabilities v3 with pre-computed calibration strings, named loaders, the 52% MCP-tool token reduction on the full profile maintained even at 73 tools, three new application blocks) and **cryptographically trustworthy** (per-agent Ed25519 attestation with append-only `signed_events` audit chain — including V-4 cross-row hash chain at sqlite v34, sidechain transcripts with `memory_replay`, programmable hook pipeline, opt-in Apache AGE acceleration, K1/G1 namespace-inheritance enforcement, deny-first permission system, A2A maturity, K10 HMAC method+`pending_id` binding with single-use nonce cache, SSRF v4-mapped + NAT64 rejection, secret-redacting hooks, `BEGIN IMMEDIATE` `invalidate_link` wrap). Canonical scope: [`docs/v0.7/V0.7-EPIC.md`](docs/v0.7/V0.7-EPIC.md). Audit (adversarial, code-evidence-based): [`docs/internal/batman-framework-audit.md`](docs/internal/batman-framework-audit.md). Migration: [`docs/MIGRATION_v0.7.md`](docs/MIGRATION_v0.7.md) + [`docs/migration-v0.7.0-postgres.md`](docs/migration-v0.7.0-postgres.md). Operator how-to: [`docs/postgres-age-guide.md`](docs/postgres-age-guide.md). Release notes: [`docs/v0.7.0/release-notes.md`](docs/v0.7.0/release-notes.md). What's new: [`docs/whats-new-v07.html`](docs/whats-new-v07.html). RFC: [`docs/v0.7/rfc-attested-cortex.md`](docs/v0.7/rfc-attested-cortex.md).
 
 ### v0.7.0 WT-1 atomisation primitive (PRs #748-#752, branch `feat/v0.7.0-grand-slam`)
 
@@ -13712,14 +13697,14 @@ The WT-1 atomisation primitive lets the substrate decompose a long memory into a
 - **WT-1-F — `ai-memory atomise` CLI subcommand** ([commit `27f3fe8`](https://github.com/alphaonedev/ai-memory-mcp/commit/27f3fe8)). New `ai-memory atomise <memory-id>` verb shells the WT-1-B path from the CLI; `--dry-run` previews the proposed atom set without writing; `--json` returns the structured envelope for scripting. Composes cleanly with `ai-memory recall` for the recall-atom-preference checkpoint. Acceptance suite at [`tests/cli/atomise.rs`](tests/cli/atomise.rs).
 - **WT-1-G — capabilities-v3 + cookbook + docs** ([commit `9c8be0c`](https://github.com/alphaonedev/ai-memory-mcp/commit/9c8be0c), PR #752). Capabilities-v3 gains a new `atomisation` block (`CapabilityAtomisation` in `src/config.rs`) reporting `status` (`stub` / `implemented`), curator backend, token caps, and the `auto_atomise` namespace policy surface. Cookbook entry [`cookbook/atomisation/01-basic-flow.sh`](cookbook/atomisation/01-basic-flow.sh) walks store → atomise → recall round-trip. Docs: [`docs/atomisation.md`](docs/atomisation.md). Example: [`examples/atomise_roundtrip.rs`](examples/atomise_roundtrip.rs). Test pins at [`tests/capabilities_v3_l3_5.rs`](tests/capabilities_v3_l3_5.rs).
 
-### v0.7.0 QW Tencent quick wins (PRs #749 + commits on `feat/v0.7.0-grand-slam`)
+### v0.7.0 QW System Y quick wins (PRs #749 + commits on `feat/v0.7.0-grand-slam`)
 
-Four quick-win primitives surfaced by the Tencent positioning analysis. Each lands as a substrate primitive (not a doc-only patch) so the capability is testable and exposed via MCP / CLI / HTTP.
+Four quick-win primitives surfaced by the System Y positioning analysis. Each lands as a substrate primitive (not a doc-only patch) so the capability is testable and exposed via MCP / CLI / HTTP.
 
 - **QW-1 — file-backed reflection chain export** ([commit `6d32633`](https://github.com/alphaonedev/ai-memory-mcp/commit/6d32633)). New `ai-memory export-reflections` CLI verb + `memory_export_reflection` MCP tool walks a reflection's `reflects_on` chain and emits a deterministic POSIX-ustar archive (the L2-5 forensic-bundle discipline applied at the per-reflection scope). Namespace policy field `auto_export_reflections_to_filesystem` + new `post_reflect::auto_export` hook automate the export at write time when a namespace opts in. Cookbook: [`cookbook/file-backed-export/01-export-and-inspect.sh`](cookbook/file-backed-export/01-export-and-inspect.sh).
 - **QW-2 — persona-as-artifact substrate primitive** ([commit `53b4d39`](https://github.com/alphaonedev/ai-memory-mcp/commit/53b4d39), PR #749). New `MemoryKind::Persona` (Form 6 vocabulary expansion lands the kind; QW-2 ships the substrate plumbing). Per-`(entity_id, namespace)` persona row indexed by `idx_personas_by_entity` (schema sqlite v37 / postgres v36). Two MCP tools: `memory_persona` (read most recent persona) returns the structured envelope `{id, entity_id, namespace, body_md, sources, generated_at, version, attest_level}` and `memory_persona_generate` mints the artefact from a cluster of `MemoryKind::Reflection` memories via the reflection-pass curator (300-500 word Markdown distillation with `[^N]: <reflection-id>` footnoted citations). `post_reflect::auto_persona` hook automates regeneration every N memories per namespace policy (`auto_persona_trigger_every_n_memories`). Docs: [`docs/persona.md`](docs/persona.md). Cookbook: [`cookbook/persona/01-build-persona-from-observations.sh`](cookbook/persona/01-build-persona-from-observations.sh).
 - **QW-3 — context-offload substrate primitive** ([commit `2a85db2`](https://github.com/alphaonedev/ai-memory-mcp/commit/2a85db2), follow-up [`20b6be1`](https://github.com/alphaonedev/ai-memory-mcp/commit/20b6be1)). New `offloaded_blobs` substrate table (schema sqlite v35 → carried forward through subsequent bumps) stores verbatim content under a namespace with optional `ttl_seconds`; the caller keeps the short `ref_id` in their context window and dereferences on demand. Two MCP tools under `Family::Power`: `memory_offload(content, ttl_seconds?)` returns `{ref_id, content_sha256, stored_at}`; `memory_deref(ref_id)` verifies the sha256 and returns `{ref_id, content, stored_at, sha256}` (refuses tampered rows). Background TTL sweep at [`src/background/offload_ttl_sweep.rs`](src/background/offload_ttl_sweep.rs). Docs: [`docs/context-offload.md`](docs/context-offload.md). Substrate-only at v0.7.0; the v0.8.0 short-term-context-compression patch wires the pair into the auto-compaction loop.
-- **QW-4 — Tencent competitive positioning** ([commit `f34a225`](https://github.com/alphaonedev/ai-memory-mcp/commit/f34a225)). **Docs-only deliverable, no code path** (per [`docs/internal/v070-ship-readiness-adrs.md` ADR-1](docs/internal/v070-ship-readiness-adrs.md#adr-1--qw-4-disposition-docs-only-no-code-feature)). Positioning page update at [`docs/positioning.md`](docs/positioning.md) adds the TencentDB Agent Memory entry alongside the existing landscape comparison. The three code-bearing QW items are QW-1 (file-backed reflection export), QW-2 (persona-as-artifact), and QW-3 (context-offload).
+- **QW-4 — System Y competitive positioning** ([commit `f34a225`](https://github.com/alphaonedev/ai-memory-mcp/commit/f34a225)). **Docs-only deliverable, no code path** (per [`docs/internal/v070-ship-readiness-adrs.md` ADR-1](docs/internal/v070-ship-readiness-adrs.md#adr-1--qw-4-disposition-docs-only-no-code-feature)). Positioning page update at [`docs/positioning.md`](docs/positioning.md) adds the System Y entry alongside the existing landscape comparison. The three code-bearing QW items are QW-1 (file-backed reflection export), QW-2 (persona-as-artifact), and QW-3 (context-offload).
 
 ### v0.7.0 Batman 6-form write-time-investment closeout (issues #754-#759, PRs #762-#766)
 
@@ -14034,7 +14019,7 @@ Each field is `Option<...>` and inherits leaf-first through the existing `resolv
 - [`docs/atomisation.md`](docs/atomisation.md) — WT-1 atomisation primitive overview + WT-1-G capability block reference.
 - [`docs/persona.md`](docs/persona.md) — QW-2 persona-as-artifact substrate primitive.
 - [`docs/context-offload.md`](docs/context-offload.md) — QW-3 context-offload substrate primitive + `memory_offload` / `memory_deref` reference.
-- [`docs/positioning.md`](docs/positioning.md) — QW-4 competitive landscape including TencentDB Agent Memory entry.
+- [`docs/positioning.md`](docs/positioning.md) — QW-4 competitive landscape including System Y entry.
 - [`docs/v0.7.0/test-config.md`](docs/v0.7.0/test-config.md) — pins grok-4.3 + `reasoning_effort=medium` as the canonical xAI config for the v0.7.0 test fleet ([commit `41229d1`](https://github.com/alphaonedev/ai-memory-mcp/commit/41229d1)).
 - [`docs/multistep-ingest.md`](docs/multistep-ingest.md) — Form 3 multi-step ingest orchestrator (two-phase deterministic + LLM with prompt-cache reuse).
 - [`docs/provenance.md`](docs/provenance.md) — Form 4 fact-provenance citations + source-as-URI + atom-grain span.

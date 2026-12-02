@@ -33,6 +33,8 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent))  # by-path runs: siblings import by bare name (#9705)
+
 import gha_expr
 import impact_fixture as fx
 import workflow_text
@@ -457,6 +459,24 @@ class BaseCase(unittest.TestCase):
         head = fx.git(self.repo, "rev-parse", "HEAD")
         return run_snippet(source or snippet_of(step), self.repo,
                            dict(derived_env(base, head), IMPACT_FILES=files))
+
+
+class BoundNamesCache9705(unittest.TestCase):
+    """The per-node cache of _bound_names must never hand out a stale or a shared result."""
+
+    def test_the_cache_returns_a_fresh_list_and_does_not_follow_a_copy_9705(self):
+        tree = ast.parse("def f(a):\n    b = 1\n")
+        first = _bound_names(tree)
+        self.assertEqual([(n, k) for n, k, _ in first], [("f", "def"), ("a", "arg"), ("b", "store")])
+        second = _bound_names(tree)  # served from the cache
+        second.clear()
+        self.assertEqual(len(_bound_names(tree)), 3, "a caller emptied the cached list")
+        fn = tree.body[0]
+        self.assertEqual(len(_bound_names(fn)), 3)  # fn now carries a cache of its own
+        clone = copy.copy(fn)
+        clone.body = [ast.Pass()]
+        self.assertEqual([n for n, _, _ in _bound_names(clone)], ["f", "a"], "a copy reused its original's bindings")
+        self.assertEqual(len(_bound_names(tree)), 3)
 
 
 class WorkflowShape(unittest.TestCase):
@@ -1079,6 +1099,10 @@ WINDOWS = {SELECT_JOB: (SELECT_ALLOW, "Select jobs"),
 # The whole effective environment a pre-trust step may inherit: workflow env + job env + step env.
 WORKFLOW_ENV_VALUES = {"CARGO_TERM_COLOR": "always",
                        "SELF_HOSTED_TARGET_CAP_BYTES": "42949672960",
+                       # #8216: two inert cargo build knobs (debuginfo level); neither reaches a shell,
+                       # a loader or a path, so the pre-trust window stays an exact allow-list.
+                       "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+                       "CARGO_PROFILE_TEST_DEBUG": "line-tables-only",
                        "CARGO_INCREMENTAL": "0"}
 WORKFLOW_ENV_ALLOW = set(WORKFLOW_ENV_VALUES)
 JOB_ENV_VALUES = {SELECT_JOB: {"RUSTUP_TOOLCHAIN": "stable"}, GATE_JOB: {}}
@@ -1613,7 +1637,19 @@ def _chain(node):
 
 
 def _bound_names(tree):
-    """(name, kind, statement) for every binding in the tree; kind is store, def, arg, import."""
+    """(name, kind, statement) for every binding in the tree; kind is store, def, arg, import.
+
+    Every caller asks about the same few trees again and again (38k calls, 18M ast.walk steps for one test), so
+    the result is kept on the node, tagged with the node's id so a copy.copy of it never reuses a stale one (#9705)."""
+    cached = tree.__dict__.get("bound_names_9705")
+    if cached is not None and cached[0] == id(tree):
+        return list(cached[1])
+    found = _bound_names_walk(tree)
+    tree.bound_names_9705 = (id(tree), found)
+    return list(found)
+
+
+def _bound_names_walk(tree):
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -2591,8 +2627,10 @@ class TrustDecisionFirst(unittest.TestCase):
                          JOB_TIMEOUT_MINUTES)
         for job, minutes in JOB_TIMEOUT_MINUTES.items():
             with self.subTest(job=job):
-                widened = CI_YML.read_text().replace(
-                    "    timeout-minutes: %s\n" % minutes, "    timeout-minutes: 600\n", 1)
+                # Scoped to the job's own block: a step-level `timeout-minutes` of an
+                # earlier job (8 spaces) also contains the 4-space text (#9709).
+                widened = self.mutated(job, "    timeout-minutes: %s\n" % minutes,
+                                       "    timeout-minutes: 600\n")
                 self.assertNotEqual(widened, CI_YML.read_text())
                 again = yaml_subset_load(widened)["jobs"]
                 self.assertNotEqual(again[job].get("timeout-minutes"), minutes)
