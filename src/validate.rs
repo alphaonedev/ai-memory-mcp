@@ -1193,12 +1193,16 @@ pub fn canonical_valid_time_opt(v: Option<&str>) -> Option<String> {
 /// RFC3339 → micros+`Z` ([`render_canonical_utc`]); unparseable values
 /// pass through byte-for-byte (fail-safe).
 ///
-/// Wave-2 B12' / #2207: `updated_at` uses this at every sqlite
-/// row-write funnel so local-won vs inbound-won provenance cannot store
-/// two renderings of the same instant. `created_at` stays
-/// caller-signed-verbatim. Does **not** change the C1 LWW comparison
-/// key ([`crate::models::crdt_merge`] already canonicalizes the
-/// tiebreak).
+/// Used for query bounds (`since` / `until` filters), never for a stored
+/// write clock: since #10403 every caller- or peer-clock write funnel on
+/// both backends stores `updated_at`, `last_accessed_at` and
+/// `confidence_decayed_at` through the one write clock
+/// ([`crate::models::write_clock::WriteClock`]; on `SQLite` via
+/// [`crate::models::write_clock::canonical_memory_clocks`]): one
+/// canonical form, an unparseable value refused, never passed through.
+/// `created_at` stays caller-signed-verbatim. The
+/// newer-wins comparison is on the instant
+/// ([`crate::models::write_clock::clock_newer`]), not on this text.
 #[must_use]
 pub fn canonical_rfc3339(ts: &str) -> String {
     canonicalize_valid_time(ts).unwrap_or_else(|| ts.to_string())

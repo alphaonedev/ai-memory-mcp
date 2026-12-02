@@ -298,8 +298,9 @@ pub(crate) async fn read_capped_sync_json_inner(
 /// un-persisted row — which would silently drop it from every future delta.
 #[inline]
 fn advance_catchup_watermark(latest_ts: &mut Option<String>, halted: bool, row_ts: &str) {
-    if !halted && latest_ts.as_deref().is_none_or(|cur| row_ts > cur) {
-        *latest_ts = Some(row_ts.to_string());
+    // #10403 — by instant, kept in the canonical form.
+    if !halted {
+        crate::models::write_clock::advance_clock_watermark(latest_ts, row_ts);
     }
 }
 

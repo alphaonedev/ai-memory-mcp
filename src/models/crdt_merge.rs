@@ -392,9 +392,9 @@ fn merge_counter<T: PartialOrd + Clone>(local: T, remote: T) -> T {
 /// preventing a same-`updated_at` unsigned edit from clobbering a
 /// locally-attested row by `id` manipulation.
 fn lww_updated_at_key(m: &Memory) -> Option<chrono::DateTime<chrono::Utc>> {
-    // #4030 — the SAME instant order the merged `updated_at` is chosen by
-    // ([`super::crdt_field_clock::later`]), so the content winner and the
-    // stamped clock can never disagree.
+    // #4030 / #10403 — the SAME instant order the merged `updated_at` is
+    // chosen by ([`super::crdt_field_clock::later`]), so the content winner
+    // and the stamped clock can never disagree.
     super::crdt_field_clock::instant_of(&m.updated_at)
 }
 
@@ -809,13 +809,13 @@ pub fn merge_memory(local: &Memory, remote: &Memory) -> Memory {
         source: lww(local, remote, &local.source, &remote.source),
         // `access_count` — max (PN-Counter).
         access_count: merge_counter(local.access_count, remote.access_count),
-        // `created_at` — min (earliest creation), by INSTANT (#4030); the
-        // winner keeps its original (signed) bytes.
+        // `created_at` — min (earliest creation), by INSTANT (#4030 / #10403);
+        // the winner keeps its original (signed) bytes.
         created_at: super::crdt_field_clock::earlier(&local.created_at, &remote.created_at)
             .to_string(),
         // `updated_at` — max (latest update), by the SAME instant order the
-        // content LWW uses (#4030): the merged row's clock can never regress
-        // below the content it carries.
+        // content LWW uses (#4030 / #10403): the merged row's clock can never
+        // regress below the content it carries.
         updated_at: super::crdt_field_clock::later(&local.updated_at, &remote.updated_at)
             .to_string(),
         // `last_accessed_at` — max; absence is the floor, so a present
@@ -921,7 +921,7 @@ pub fn merge_lifecycle_local_taint_wins(local: &Memory, remote: &Memory) -> Life
 /// `old` = the stored row alias), so sqlite and postgres cannot drift. The
 /// state lists are built from [`NODE_LOCAL_LIFECYCLE_STATES`] (one source).
 #[must_use]
-pub fn lifecycle_local_taint_wins_case(new: &str, old: &str) -> String {
+pub fn lifecycle_local_taint_wins_case(new: &str, old: &str, newer_wins: &str) -> String {
     let local_wins = NODE_LOCAL_LIFECYCLE_STATES
         .map(|s| format!("'{}'", s.as_str()))
         .join(", ");
@@ -930,8 +930,7 @@ pub fn lifecycle_local_taint_wins_case(new: &str, old: &str) -> String {
         "CASE WHEN {old}.lifecycle_state IN ({local_wins}) \
               OR {new}.lifecycle_state = '{contaminated}' \
          THEN {old}.lifecycle_state \
-         WHEN {new}.updated_at > {old}.updated_at \
-              OR ({new}.updated_at = {old}.updated_at AND {new}.id > {old}.id) \
+         WHEN {newer_wins} \
          THEN {new}.lifecycle_state ELSE {old}.lifecycle_state END"
     )
 }
@@ -1030,7 +1029,7 @@ pub fn normalise_inbound_node_local_overlay(mem: &mut Memory) -> bool {
 /// (later) stamp wins. Used for `last_accessed_at`.
 fn max_opt_string(local: &Option<String>, remote: &Option<String>) -> Option<String> {
     match (local, remote) {
-        // #4030 — by instant, not bytes.
+        // #4030 / #10403 — by instant, not bytes.
         (Some(l), Some(r)) => Some(super::crdt_field_clock::later(l, r).to_string()),
         (Some(l), None) => Some(l.clone()),
         (None, Some(r)) => Some(r.clone()),
@@ -1406,7 +1405,11 @@ mod tests {
 
     #[test]
     fn lifecycle_case_sql_twin_names_only_the_variant_b_set_3266() {
-        let case = lifecycle_local_taint_wins_case("excluded", "memories");
+        let case = lifecycle_local_taint_wins_case(
+            "excluded",
+            "memories",
+            &crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", true),
+        );
         assert!(case.contains("memories.lifecycle_state IN ('contaminated', 'quarantined')"));
         assert!(case.contains("excluded.lifecycle_state = 'contaminated'"));
         assert!(
