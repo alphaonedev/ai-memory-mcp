@@ -718,69 +718,70 @@ fn assert_full_table(table: &[String]) {
 
 /// `GET /api/v1/sync/since` checks the per-message federation signature
 /// BEFORE it reads `X-Agent-Id` (default on, `AI_MEMORY_FED_REQUIRE_SIG`).
-/// The census sends no signature, so this binary runs with the check off to
-/// let the request reach the caller resolution the cell pins. Set once, for
-/// the life of this test process (its own binary), before any request.
+/// The census sends no signature, so this binary uses the lock-free in-process
+/// atomic override (#9661 M1) instead of mutating process env inside
+/// multi-threaded Tokio tests.
 fn unsigned_sync_since_for_tests() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        // SAFETY: `Once`-gated process-global env write before the calling
-        // test issues any request; never mutated again in this process.
-        unsafe {
-            std::env::set_var(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0");
-        }
-    });
+    ai_memory::federation::signing::set_require_sig_for_test(Some(false));
 }
 
-async fn sqlite_census(leg: Leg, build: impl FnOnce(AppState) -> axum::Router) {
+fn sqlite_census_setup() -> (tempfile::TempDir, AppState) {
     common::permissive_attestation_for_tests();
     unsigned_sync_since_for_tests();
     std::fs::create_dir_all(".local-runs").unwrap();
     let dir = tempfile::tempdir_in(".local-runs").unwrap();
-    let (table, broken) = census(
-        build(sqlite_app_state(&dir.path().join("memories.db"))),
-        "sqlite",
-        leg,
-    )
-    .await;
-    report(&table, &broken);
-    assert_full_table(&table);
+    let app = sqlite_app_state(&dir.path().join("memories.db"));
+    (dir, app)
 }
 
-#[cfg(feature = "sal-postgres")]
-async fn postgres_census(leg: Leg, build: impl FnOnce(AppState) -> axum::Router) {
-    let Some(url) = common::postgres_url() else {
-        return;
-    };
-    common::permissive_attestation_for_tests();
-    unsigned_sync_since_for_tests();
-    let (table, broken) = census(build(postgres_app_state(&url).await), "postgres", leg).await;
+async fn run_census(r: axum::Router, backend: &str, leg: Leg) {
+    let (table, broken) = census(r, backend, leg).await;
     report(&table, &broken);
     assert_full_table(&table);
 }
 
 #[tokio::test]
 async fn sqlite_invalid_agent_id_is_one_named_400_on_every_route_9616() {
-    sqlite_census(Leg::Full, router).await;
+    let (_dir, app) = sqlite_census_setup();
+    run_census(router(app), "sqlite", Leg::Full).await;
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_invalid_agent_id_is_one_named_400_on_every_route_9616() {
-    postgres_census(Leg::Full, router).await;
+    let Some(url) = common::postgres_url() else {
+        return;
+    };
+    common::permissive_attestation_for_tests();
+    unsigned_sync_since_for_tests();
+    let app = postgres_app_state(&url).await;
+    run_census(router(app), "postgres", Leg::Full).await;
 }
 
 /// The handler's own refusal, with no authority layer in front of it.
+/// Built directly in the `#[tokio::test]` body (no closure or helper fn) so
+/// `CodeQL` sees `.route(...)` directly inside the test function (#9661 H1).
 #[tokio::test]
 async fn sqlite_handler_refuses_every_form_without_the_authority_layer_9616() {
-    sqlite_census(Leg::HandlerOnly, |app| handler_router!(app)).await;
+    let (_dir, app) = sqlite_census_setup();
+    let r = handler_router!(app);
+    run_census(r, "sqlite", Leg::HandlerOnly).await;
 }
 
 /// The handler's own refusal, with no authority layer in front of it.
+/// Built directly in the `#[tokio::test]` body (no closure or helper fn) so
+/// `CodeQL` sees `.route(...)` directly inside the test function (#9661 H1).
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_handler_refuses_every_form_without_the_authority_layer_9616() {
-    postgres_census(Leg::HandlerOnly, |app| handler_router!(app)).await;
+    let Some(url) = common::postgres_url() else {
+        return;
+    };
+    common::permissive_attestation_for_tests();
+    unsigned_sync_since_for_tests();
+    let app = postgres_app_state(&url).await;
+    let r = handler_router!(app);
+    run_census(r, "postgres", Leg::HandlerOnly).await;
 }
 
 /// The reflect body refusal a request past the caller step meets, written by
