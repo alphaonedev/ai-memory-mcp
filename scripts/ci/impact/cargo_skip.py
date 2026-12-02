@@ -538,7 +538,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="github.event_name; a push always runs the full pipeline")
     parser.add_argument("--base-ref", default="",
                         help="github.base_ref; release/*, main and develop run in full")
+    parser.add_argument("--judge-answer", metavar="FILE", default=None,
+                        help="judge the three-line answer FILE byte-wise with answer_shape "
+                             "(exit 0 accept and print it, 1 reject and print one reason "
+                             "token, 2 error) and do nothing else (#9263)")
     args = parser.parse_args(argv)
+    if args.judge_answer is not None:
+        # Loaded here through the checked sibling loader (#9399), not at the top:
+        # docs_only_gate.py and older base trees never need answer_shape.py, and the
+        # workflow keeps this ONE trusted-dir script as the only interpreter operand of
+        # the classify step (the taint boundary pins that operand, #9537).
+        try:
+            answer_shape = _load_sibling("answer_shape.py", "impact.answer_shape")
+        except (Exception, SystemExit) as exc:
+            _sibling_refusal(SIBLING_PROG, "answer_shape.py", exc)
+            return SIBLING_EXIT_LOAD_REFUSED
+        return answer_shape.main(["answer_shape", args.judge_answer])
     try:
         section = load_section(Path(args.rules))
         truncated = False
