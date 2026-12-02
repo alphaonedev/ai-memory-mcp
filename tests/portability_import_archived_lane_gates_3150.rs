@@ -126,6 +126,7 @@ fn envelope_with_archived(rows: Vec<ArchivedMemoryDto>) -> ExportEnvelope {
         archived_memories: rows,
         namespace_meta: Vec::new(),
         archived_memory_links: Vec::new(),
+        memory_atom_columns: Vec::new(),
         portability_complete: false,
         conformance_level: "L1".into(),
         conformance_by_class: BTreeMap::new(),

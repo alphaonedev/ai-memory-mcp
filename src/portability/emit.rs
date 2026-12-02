@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Memory, MemoryLink};
 use crate::portability::dto::{
-    ArchivedMemoryDto, ArchivedMemoryLinkDto, ForgetTombstoneDto, GovernanceRuleDto, LineageDto,
-    ModelAttestationDto, NamespaceMetaDto, RevisionDto, SignedEventDto, TrustAnchorDto,
+    ArchivedMemoryDto, ArchivedMemoryLinkDto, AtomColumnsDto, ForgetTombstoneDto,
+    GovernanceRuleDto, LineageDto, ModelAttestationDto, NamespaceMetaDto, RevisionDto,
+    SignedEventDto, TrustAnchorDto,
 };
 use crate::portability::read;
 
@@ -123,6 +124,14 @@ pub struct ExportEnvelope {
     /// restore can re-attach the edges an archived memory carried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archived_memory_links: Vec<ArchivedMemoryLinkDto>,
+    /// `memory_atom_columns[]` (#10031) — the four restore-only atomisation
+    /// columns of the rows `memories[]` carries, one entry per row with at
+    /// least one column set. Absent when no such row exists, so a bundle
+    /// without one is byte-identical to the pre-#10031 shape. A bundle that
+    /// carries it is REFUSED by a binary older than this field (this struct
+    /// is `deny_unknown_fields`): that is the named format boundary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_atom_columns: Vec<AtomColumnsDto>,
     /// `true` iff the achieved [`ConformanceLevel`] is L3 (the legacy #1944
     /// bool — kept, and honestly `false` for any sub-L3 export).
     pub portability_complete: bool,
@@ -279,9 +288,12 @@ pub fn build_full_envelope_audited(
     // NOT a new envelope field — `ExportEnvelope` is parsed with
     // `deny_unknown_fields`, so adding one would make every already-shipped
     // binary refuse the new bundle (#2490 objection O2).
+    // #9948 — each link also carries its stored attest_level (omitted when
+    // `unsigned`, 3-agent vote (71472661) L-1), a VALUE on the existing
+    // `MemoryLink.attest_level` field, so the destination proves it again.
     let (links, dangling_edges) = crate::export_scope::retain_resolvable_links(
         &memories,
-        crate::storage::export_links(conn)?,
+        crate::portability::link_restore::export_links_with_attestation(conn)?,
     );
     ledger.dangling_link_edges = dangling_edges;
 
@@ -446,6 +458,11 @@ pub fn build_full_envelope_audited(
         ConformanceLevel::L2
     };
 
+    // #10031 — the atomisation columns of the SCREENED rows only (vote A-2):
+    // a row the screen dropped, or one with all four columns NULL, gets no
+    // entry.
+    let carried_ids: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+    let memory_atom_columns = crate::portability::atom_columns::read(conn, &carried_ids)?;
     let count = memories.len();
     Ok((
         ExportEnvelope {
@@ -465,6 +482,7 @@ pub fn build_full_envelope_audited(
             archived_memories,
             namespace_meta,
             archived_memory_links,
+            memory_atom_columns,
             portability_complete: conformance_level == ConformanceLevel::L3 && !ledger.is_partial(),
             conformance_level: conformance_level.as_str().to_string(),
             conformance_by_class: by_class,

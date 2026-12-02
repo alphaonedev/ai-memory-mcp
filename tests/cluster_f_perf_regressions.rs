@@ -368,6 +368,8 @@ fn pre_store_hooks_share_caller_connection() {
             "agent_id": "ai:test",
             "governance": serde_json::to_value(&policy).unwrap(),
         }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..Default::default()
     };
     let std_id = db::insert(&conn, &std_mem).unwrap();

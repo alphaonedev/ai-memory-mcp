@@ -459,14 +459,25 @@ pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'
                 None => String::new(),
             }
         ));
-        std::fs::copy(&config_path, &backup).with_context(|| {
+        // v1.0.0 #8950 — the backup is a NEW owner-only file: a symlink
+        // planted at the timestamped name is refused, never written through;
+        // a backup already taken in the same millisecond keeps its copy and
+        // this one takes the next numbered name.
+        let original = std::fs::read(&config_path)
+            .with_context(|| format!("reading {} to back it up", config_path.display()))?;
+        let written = crate::storage::snapshot_file::write_new_private_unique(
+            &backup,
+            "install backup",
+            &original,
+        )
+        .with_context(|| {
             format!(
                 "backing up {} to {}",
                 config_path.display(),
                 backup.display()
             )
         })?;
-        Some(backup)
+        Some(written)
     } else {
         None
     };
@@ -675,7 +686,8 @@ fn write_system_prompt_snippet_to(target: Target, dir: &std::path::Path) -> Resu
         .with_context(|| format!("creating snippet directory {}", dir.display()))?;
     let path = dir.join(format!("system-prompt-{}.md", target.name()));
     let body = snippet_body(target);
-    std::fs::write(&path, body)
+    // v1.0.0 #8950 — replaced by a rename; a symlink at the name is refused.
+    crate::storage::snapshot_file::write_replacing(&path, "snippet", body.as_bytes())
         .with_context(|| format!("writing snippet to {}", path.display()))?;
     Ok(path)
 }
@@ -2947,7 +2959,7 @@ mod tests {
         let stderr = env.stderr_str();
         assert!(
             !stderr.contains("system-prompt snippet"),
-            "uninstall must not announce a snippet write; got:\n{stderr}",
+            "uninstall must not announce a snippet write",
         );
 
         unsafe {
@@ -3202,11 +3214,11 @@ mod tests {
         let stderr = env.stderr_str().to_string();
         assert!(
             !stdout.contains(INSTALL_SECRET_3432),
-            "the client config's API key leaked on STDOUT:\n{stdout}"
+            "the client config's API key leaked on STDOUT"
         );
         assert!(
             !stderr.contains(INSTALL_SECRET_3432),
-            "the client config's API key leaked on STDERR:\n{stderr}"
+            "the client config's API key leaked on STDERR"
         );
         // ALLOWED: the diff is still a diff — the structure an operator
         // reviews survives, only the value is masked.
@@ -3249,7 +3261,7 @@ mod tests {
         );
         assert!(
             !written.contains(crate::config_redact::CONFIG_REDACTION_MASK),
-            "the mask must never reach the durable file:\n{written}"
+            "the mask must never reach the durable file"
         );
     }
 
@@ -3708,8 +3720,7 @@ mod tests {
         run(&args_for_pretool_apply(path.clone()), &mut env.output()).unwrap();
         assert!(
             !env.stderr_str().contains("system-prompt snippet"),
-            "stderr should NOT mention the system-prompt snippet under --hook pretool: {}",
-            env.stderr_str()
+            "stderr should NOT mention the system-prompt snippet under --hook pretool"
         );
     }
 }

@@ -65,7 +65,7 @@ AGE + pgvector storage backend.
 
 > **Certified-backend scope — read this before choosing Postgres.** The
 > two backends are **not one identical API**: **Postgres supports at least
-> one registered method on 76 of the 89 unique production HTTP paths; 13
+> one registered method on 78 of the 91 unique production HTTP paths; 13
 > paths are wholly unsupported on Postgres and fail closed with a uniform
 > `501 NOT IMPLEMENTED`** (the eight Agent Skills paths, `/api/v1/share`,
 > and four `memory_*` MCP-parity routes with no pg SAL trait method yet).
@@ -76,8 +76,8 @@ AGE + pgvector storage backend.
 > supported. **MCP-stdio is
 > structurally SQLite-only** ([#1675](https://github.com/alphaonedev/ai-memory-mcp/issues/1675)):
 > a Postgres-backed deployment serves MCP clients through the HTTP daemon,
-> not `ai-memory mcp`. The certified **PG 18.6 / AGE 1.8.0 / pgvector
-> 0.8.6** stack is now exercised in-PR on every `release/**` PR: the
+> not `ai-memory mcp`. The certified **PG 19.0 / AGE 1.7.0 / pgvector
+> 0.8.7** stack is now exercised in-PR on every `release/**` PR: the
 > `.github/workflows/cert-postgres-age.yml` workflow runs the pg-parity and
 > AGE suites against a per-job database on the runner's native
 > PostgreSQL/AGE/pgvector tier and checks its live versions against the pins
@@ -91,12 +91,14 @@ The "defaults stop lying" lane (Gate 1′) is the centerpiece: six knobs
 that shipped OFF (or non-functional) through v0.10.0 now resolve to their
 secure posture by default, each riding the one-cycle deprecation-WARN
 discipline the v0.10.0 `warn-carrier` release delivered. The release also
-advances the schema **v78 → v100**. The ladder is not uniformly additive:
+advances the schema **v78 → v102**. The ladder is not uniformly additive:
 v86/v87 normalize stored timestamp renderings, v97 rewrites existing
 agent-registration memory rows (take a backup before upgrading), v89 rebuilds the derived
-PostgreSQL FTS column, v92 rebuilds SQLite's `schema_version` table to add
-its bound, and v100 replaces the title-slot unique index with a partial
-index. Other additions and backfills are described per rung in
+PostgreSQL FTS column, v100 replaces the title-slot unique index with a
+partial index, v101 adds the A2A task store, v102 (#8341) replaces SQLite's
+v97 `_agents` projection triggers with abort guards (reconciles drifted rows
+and rebuilds the FTS index; a no-op on postgres), and v92 rebuilds the SQLite `schema_version`
+table to add its bound. Other additions and backfills are described per rung in
 §"Schema ladder v78 → v100"; historical migration trials attest only their
 stated version range. The release also adds an M-of-N
 threshold key-recovery lane, human-key-signed m-of-n approvals, an
@@ -114,10 +116,10 @@ CLI subcommands):
 |---|---|
 | MCP tools (`--profile full`) | **103 advertised** (102 callable + the always-on `memory_capabilities` bootstrap) |
 | MCP tools (`--profile core`) | **7** (original 5 + `memory_load_family` + `memory_smart_load`) + the `memory_capabilities` bootstrap |
-| HTTP routes | **103 production `.route(...)` registrations** / 89 unique URL paths |
+| HTTP routes | **105 production `.route(...)` registrations** / 91 unique URL paths |
 | CLI subcommands | **90 default build** / **92 under `--features sal`** (the `capability init` sub-verb rides the existing `Capability` command, so the top-level count is unchanged) |
 | `MemoryKind` variants | **16** (adds v1.0.0 epistemic typing `Told` / `Instruction` / `Intervention`, [#1945](https://github.com/alphaonedev/ai-memory-mcp/issues/1945)) |
-| Schema | **v100** (`CURRENT_SCHEMA_VERSION`, both adapters). Not uniformly additive: v79–v85 are additive, **v86 and v87 rewrite stored rows**, v88 is index-only, v89 redefines the postgres FTS `tsv` generated column (derived data, no stored-row rewrite), v90–v97 add tables/columns, except that **v97 also rewrites existing `_agents` registration rows in `memories`** (removes `metadata.write_signature`, sets `attest_level=claimed`; sqlite `0081_v97_agent_pubkey_history.sql:118-140`, postgres `0054_v97_agent_pubkey_history.sql:118-132` — take a backup first) and v92 rebuilds SQLite's `schema_version` table (create + copy + drop + rename) to add its `version <= 100000` bound (postgres: `ADD CONSTRAINT`) — a version-table rebuild, not a `memories` rewrite; v98 adds legacy inbox namespace aliases; v99 (#3655) adds the per-peer contact stamp; v100 (#3690) makes the `(title, namespace)` unique index PARTIAL (`WHERE lifecycle_state <> 'tombstoned'`) so a consolidation tombstone gives its slot up — index-only, no stored-row rewrite. Per-rung detail + the true bound of the migration evidence: §"Schema ladder v78 → v100" |
+| Schema | **v103** (`CURRENT_SCHEMA_VERSION`, both adapters). Not uniformly additive: v79–v85 are additive, **v86 and v87 rewrite stored rows**, v88 is index-only, v89 redefines the postgres FTS `tsv` generated column (derived data, no stored-row rewrite), v90–v97 add tables/columns, except that **v97 also rewrites existing `_agents` registration rows in `memories`** (removes `metadata.write_signature`, sets `attest_level=claimed`; sqlite `0081_v97_agent_pubkey_history.sql:118-140`, postgres `0054_v97_agent_pubkey_history.sql:118-132` — take a backup first) and v92 rebuilds SQLite's `schema_version` table (create + copy + drop + rename) to add its `version <= 100000` bound (postgres: `ADD CONSTRAINT`) — a version-table rebuild, not a `memories` rewrite; v98 adds legacy inbox namespace aliases; v99 (#3655) adds the per-peer contact stamp; v100 (#3690) makes the `(title, namespace)` unique index PARTIAL (`WHERE lifecycle_state <> 'tombstoned'`) so a consolidation tombstone gives its slot up — index-only, no stored-row rewrite; v101 (#8444) adds the `a2a_tasks` table; v103 (#8341) replaces the SQLite v97 `_agents` projection triggers with RAISE(ABORT) guards and **reconciles drifted `_agents` registration rows** to the open `agent_pubkey_history` row, then rebuilds `memories_fts` (postgres: version stamp only). Per-rung detail + the true bound of the migration evidence: §"Schema ladder v78 → v100" |
 
 ## Before upgrading — run `ai-memory config check` (#3715)
 
@@ -307,21 +309,25 @@ green under `--features sal,sal-postgres --include-ignored` against the
 pgvector layered in at service start via the `postgresql-16-pgvector` apt
 package. This PG 16 / AGE 1.6.0 combination is the documented **alternate**
 matrix — the stack `coverage.yml` measures line coverage against; the
-certified PG 18.6 / AGE 1.8.0 / pgvector 0.8.6 stack is exercised in-PR
+certified PG 19.0 / AGE 1.7.0 / pgvector 0.8.7 stack is exercised in-PR
 separately by `.github/workflows/cert-postgres-age.yml` (next paragraph).
 
-**CI-asserted in-PR on `release/**` (SSOT-pinned): PostgreSQL 18.6 + Apache
-AGE 1.8.0 + pgvector 0.8.6.** These are the pins
+**CI-asserted in-PR on `release/**` (SSOT-pinned): PostgreSQL 19.0 + Apache
+AGE 1.7.0 + pgvector 0.8.7.** These are the pins
 the deployment SSOT carries — `deploy/docker-1461/provision/lib.sh`
-(`EXPECTED_PG_VERSION=18.6`, `EXPECTED_AGE_VERSION=1.8.0`,
-`PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`,
-`AGE_BASE_IMAGE=apache/age:release_PG18_1.7.0` with AGE upgraded to 1.8.0
-via a pinned pgdg apt install; the pgvector Rust binding
-is the `pgvector` crate `0.4`, `features = ["sqlx"]`) — standardized to the
-current-stable line by operator directive 2026-08-18. **Apache AGE 1.8.0 is
-the newest RELEASED AGE for PG18** (tagged `PG18/v1.8.0-rc0` per Apache
-AGE's release-vote convention; `CREATE EXTENSION age` reports extversion
-1.8.0), installed via the pinned pgdg `postgresql-18-age` `.deb`. As of
+(`PG_BASE_IMAGE=postgres:19-trixie@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60`, `EXPECTED_PG_VERSION=19.0`,
+`AGE_SOURCE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958`,
+`AGE_PATCH_UPSTREAM_COMMIT=06ce678d74210539705c77e2dc7c9fa861e2a331`,
+`AGE_PATCH_SHA256=7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c`,
+`EXPECTED_AGE_VERSION=1.7.0`, `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+2`; the
+pgvector Rust binding is the `pgvector` crate `0.4`, `features = ["sqlx"]`)
+— set by operator directives c4f4d408 and 111f59db ([#9927](https://github.com/alphaonedev/ai-memory-mcp/issues/9927)).
+**Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit
+06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for
+PostgreSQL 19).** The image build checks `git rev-parse HEAD` against the pin, applies that one
+fix through `deploy/docker-1461/provision/apply_age_patch.py` (which refuses any other patch
+bytes or patched result and checks the `IsTransactionState()` guard after the build, #9965),
+and `CREATE EXTENSION age` reports extversion 1.7.0. As of
 [#2548](https://github.com/alphaonedev/ai-memory-mcp/issues/2548) /
 [#2512](https://github.com/alphaonedev/ai-memory-mcp/issues/2512) the
 AGE/KG + recall-purity suites run against this exact stack in-PR: the
@@ -329,8 +335,8 @@ AGE/KG + recall-purity suites run against this exact stack in-PR: the
 AGE suites (`--include-ignored`) against a per-job database on the
 runner's native PostgreSQL/AGE/pgvector tier and checks its live versions
 against the pins in `deploy/docker-1461/provision/lib.sh` — the EXACT
-pinned minors (PostgreSQL 18.6, Apache AGE 1.8.0, pgvector 0.8.6 — not
-merely "PG 18" or "pgvector >= 0.8.6") — so the certified version triple
+pinned minors (PostgreSQL 19.0, Apache AGE 1.7.0, pgvector 0.8.7 — not
+merely "PG 19" or "pgvector >= 0.8.7") — so the certified version triple
 is proven by execution on the cert branch, not merely claimed. The
 workflow does NOT build or run the
 `deploy/docker-1461/Dockerfile.pg-age-vector` image: the former per-PR
@@ -339,12 +345,32 @@ rewrite, so CI certifies the pinned versions, not the deploy image
 artifact itself. The PG 16 / AGE 1.6.0 combination in
 `coverage.yml` remains as the documented alternate matrix.
 
+> **PostgreSQL 19.0 + Apache AGE 1.7.0 (2026-11-22, [#9927](https://github.com/alphaonedev/ai-memory-mcp/issues/9927)).**
+> v1.0.0 GA is certified on PostgreSQL 19.0 · Apache AGE 1.7.0 · pgvector 0.8.7
+> (operator directives c4f4d408 and 111f59db). Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release;
+> upstream has no 1.7.0 release for PostgreSQL 19).
+> Both fleet nodes carry this one triple (operator 618908f7); the macos-fed rebuild
+> is [#9929](https://github.com/alphaonedev/ai-memory-mcp/issues/9929). The
+> hash-pinned v1.0.0 declaration keeps its registered labels: the move revises no
+> acceptance target, so it is not re-registered.
+
+<!-- tier-history: begin (pgvector 0.8.7 and #2872 notes on the PG 18 tier of that time) -->
+> **pgvector 0.8.6 to 0.8.7 (2026-10-23, [#8224](https://github.com/alphaonedev/ai-memory-mcp/issues/8224)).**
+> v1.0.0 GA is certified on PostgreSQL 18.6 · Apache AGE 1.8.0 · pgvector 0.8.7
+> (operator directive). Both fleet nodes serve this triple; the SSOT pins below
+> were advanced from the 0.8.6 patch.
+>
+> The hash-pinned v1.0.0 declaration (docs/compliance/v1.0.0-DECLARATION.md,
+> registered revision 1) keeps its pgvector 0.8.6 label: its acceptance targets
+> apply unchanged to pgvector 0.8.7, a patch-level upgrade that revises no target,
+> so the declaration is not re-registered.
+
 > **Cross-lane pgvector pin — reconciled ([#2872](https://github.com/alphaonedev/ai-memory-mcp/issues/2872)).**
-> Both certified provisioning SSOTs now pin pgvector **0.8.6**:
-> `deploy/docker-1461/provision/lib.sh` (`PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1`,
+> Both certified provisioning SSOTs now pin pgvector **0.8.7**:
+> `deploy/docker-1461/provision/lib.sh` (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1`,
 > the container lane on Debian 13) and `deploy/do-1461/provision/lib.sh`
-> (`PGVECTOR_APT_VERSION=0.8.6-1.pgdg24.04+1`,
-> `EXPECTED_PGVECTOR_VERSION=0.8.6`, the NATIVE lane on Ubuntu 24.04). Only
+> (`PGVECTOR_APT_VERSION=0.8.7-1.pgdg24.04+1`,
+> `EXPECTED_PGVECTOR_VERSION=0.8.7`, the NATIVE lane on Ubuntu 24.04). Only
 > the pgdg distro suffix differs by lane (`pgdg13` vs `pgdg24.04`); the
 > patch version is identical and both distro builds exist in the live pgdg
 > apt repo. The earlier `do-1461` pin of `0.8.2` was accidental drift and
@@ -358,6 +384,7 @@ artifact itself. The PG 16 / AGE 1.6.0 combination in
 > certified AGE 1.8.0 / PG 18 canonical stack is now exercised in-PR by
 > `.github/workflows/cert-postgres-age.yml`, while `coverage.yml`'s
 > PG 16 / AGE 1.6.0 run is the documented alternate matrix.
+<!-- tier-history: end -->
 
 ### What those AGE greens attest — read this before relying on them
 
@@ -394,9 +421,9 @@ per-call fallback WARN that removal left silent). `find_paths` results
 were and remain correct (the CTE reads the durable `memory_links`);
 `kg_query` / `kg_timeline` / `lineage` still use AGE Cypher.
 
-### CI posture for the SSOT-pinned (18.6) stack — exercised in-PR on `release/**`
+### CI posture for the SSOT-pinned (19.0) stack — exercised in-PR on `release/**`
 
-**The certified PG 18.6 + AGE 1.8.0 + pgvector 0.8.6 stack is now
+**The certified PG 19.0 + AGE 1.7.0 + pgvector 0.8.7 stack is now
 exercised in-PR.** `.github/workflows/cert-postgres-age.yml`
 ([#2548](https://github.com/alphaonedev/ai-memory-mcp/issues/2548))
 triggers on `pull_request` + `push` to `release/**`, resolves every
@@ -409,8 +436,8 @@ that path was removed in the v1.0.0 self-hosted CI rewrite), runs the
 AGE-backed cells (`AI_MEMORY_TEST_AGE_URL` set, so they stop
 self-skipping) under `--features sal-postgres --include-ignored`, and a
 version-assert step hard-fails on ANY drift from the exact pinned minors
-— PostgreSQL 18.6, Apache AGE 1.8.0, pgvector 0.8.6, not a looser "PG 18"
-/ "pgvector >= 0.8.6" match. This is what makes the 2026-08-01 cutline
+— PostgreSQL 19.0, Apache AGE 1.7.0, pgvector 0.8.7, not a looser "PG 19"
+/ "pgvector >= 0.8.7" match. This is what makes the 2026-08-01 cutline
 ruling §5.4(3) executable — the certified tier is proven by execution on
 the cert branch, at the exact certified minors the docs cite.
 
@@ -430,7 +457,7 @@ against an `apache/age:release_PG16_1.6.0` service container — **PG 16 +
 AGE 1.6.0**, retained as the documented alternate matrix (a line-coverage
 measurement, not the certified tier). The former CI-vs-SSOT AGE drift
 ([#2512](https://github.com/alphaonedev/ai-memory-mcp/issues/2512) defect
-2) is **resolved**: CI now exercises the certified AGE 1.8.0 canonical
+2) is **resolved**: CI now exercises the certified AGE 1.7.0 canonical
 tier via `cert-postgres-age.yml` and honestly labels the PG 16 alternate.
 
 ## Additive surfaces
@@ -601,13 +628,16 @@ supersedes ROADMAP §11.6's "public security audit by named third-party
 firm" line for this epic). ROADMAP §27 sequences it as a five-step
 program:
 
-1. **DigitalOcean full-spectrum testing + attestation.** The then-SSOT-pinned
+1. **DigitalOcean full-spectrum testing + attestation.**
+   <!-- tier-history: begin (DO campaign on the then-pinned PG 18.4 stack) -->
+   The then-SSOT-pinned
    PG 18.4 + AGE 1.7.0 + pgvector 0.8.5 stack was exercised full-spectrum
    on DigitalOcean (the off-CI validation host — at the time this campaign
    ran, DO was the only place that exact triple had been exercised end to
    end; CI has since begun exercising the certified triple in-PR on
-   `release/**` — now standardized to PG 18.6 / AGE 1.8.0 / pgvector 0.8.6
-   (operator directive 2026-08-18) — the `cert-postgres-age.yml` workflow
+   <!-- tier-history: end -->
+   `release/**` — now standardized to PG 19.0 / AGE 1.7.0 / pgvector 0.8.7
+   (operator directives c4f4d408 and 111f59db, #9927) — the `cert-postgres-age.yml` workflow
    runs the pg-parity and AGE suites against a per-job database on the
    runner's native PostgreSQL/AGE/pgvector tier and checks its live
    versions against the pins in `deploy/docker-1461/provision/lib.sh` — see
@@ -704,9 +734,9 @@ those two review lanes raised, and no tag has been cut.
 
 ## Schema ladder v78 → v100
 
-`CURRENT_SCHEMA_VERSION = 100` on both adapters
-(`src/storage/migrations.rs`, `src/store/postgres.rs`); CLAUDE.md
-§Database is the SSOT. Both adapters mirror via
+`CURRENT_SCHEMA_VERSION = 103` on both adapters
+(`src/storage/migrations.rs`, `src/store/postgres.rs`); the "Database" subsection of
+`docs/reference/ARCHITECTURE_REFERENCE.md` is the SSOT. Both adapters mirror via
 `src/store/postgres.rs::{migrate_v79 … migrate_v100}`.
 
 **The ladder is not uniformly additive, and this document previously
@@ -733,6 +763,21 @@ pubkey disagrees with the live history anchor
 `migrations/postgres/0054_v97_agent_pubkey_history.sql:118-132`). **Take a
 backup before upgrading across v97.** **v100 replaces the
 `(title, namespace)` unique index with a partial index** (index-only).
+v101 (#8444) adds the `a2a_tasks` table. **v102 (#8341) is row-changing on
+SQLite only:** it drops the v97 projection triggers (which rewrote a row
+after `memories_fts` had indexed it), reconciles every drifted `_agents`
+registration row to the open `agent_pubkey_history` row, installs
+RAISE(ABORT) guards and rebuilds `memories_fts`
+(`migrations/sqlite/0086_v102_fts_projection_guard.sql`); postgres only
+stamps the version. **Rolling back across v102 is refused, not silent:** a
+binary built before v102 (schema v101) opening a v102 database prints
+`database schema is AHEAD of this binary: <db> (<backend>) is on schema v102
+... this binary ... supports schema v101; upgrade ai-memory to the build that
+wrote this database, or open a backup copy ...`
+(`src/storage/schema_guard.rs` `render`) and writes nothing; the daemon
+(`serve`) exits 75 (EX_TEMPFAIL), a one-shot CLI command exits 1. Take a
+backup (`ai-memory backup`) before upgrading so a rollback has a v101 copy
+to open.
 The v86 and v87 rungs are
 instant/value-preserving, idempotent, and fail-safe on an unparseable
 value (left byte-untouched rather than destroyed), but they are row
@@ -815,8 +860,9 @@ or overclaim).
   head-hash anchor's `canonical_chain_bytes` deliberately excludes
   `prev_hash`, so it commits only to the anchored row, not the whole
   prefix — nor the up-to-`WATERMARK_INTERVAL`−1 (=63) un-anchored
-  rows above the last watermark. See `CLAUDE.md`'s `signed_events`
-  paragraph for the full residual-2 scoping; the off-host
+  rows above the last watermark. See the `signed_events.rs` row of the
+  Key Modules table in `docs/reference/ARCHITECTURE_REFERENCE.md` for
+  the full residual-2 scoping; the off-host
   `AI_MEMORY_LOG_SINK=syslog` tier (or a future rolling/accumulator
   hash committing the whole prefix) is the residual-closing control
   for a hostile host.

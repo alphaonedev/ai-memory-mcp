@@ -34,6 +34,14 @@
 //!    + an honest `excluded_for_scope` count.
 //! 3. **No allowlist + env bypass = full dump (legacy)**.
 //! 4. **No allowlist + no bypass = empty + WARN** (default-deny).
+//!
+//! #9996 / #10037 — the pull serves only an authenticated peer its
+//! outbound scope names, so every pull here is signed with an enrolled
+//! key and runs under the all-namespaces outbound scope for that peer:
+//! the attestation allowlist these cases pin is the layer that decides.
+
+#[path = "common/signed_pull.rs"]
+mod signed_pull;
 
 #[path = "common/tmp_retain.rs"]
 mod tmp_retain;
@@ -199,14 +207,22 @@ fn reset_env() {
 async fn sync_since_body(router: axum::Router, peer_id: Option<&str>) -> Value {
     let mut req_builder = Request::builder()
         .method("GET")
-        .uri("/api/v1/sync/since")
+        .uri(signed_pull::SYNC_SINCE_PATH)
         .header("content-type", "application/json");
-    if let Some(p) = peer_id {
+    // #9996 — the peer signs its pull and its outbound scope names it.
+    let pullers = peer_id.map(|p| {
+        signed_pull::set_outbound_scope_all(&[p]);
+        signed_pull::EnrolledPullers::enrol(&[p])
+    });
+    if let (Some(p), Some(pullers)) = (peer_id, pullers.as_ref()) {
         req_builder =
             req_builder.header(ai_memory::federation::peer_attestation::PEER_ID_HEADER, p);
+        req_builder = pullers.sign_get(req_builder, p, signed_pull::SYNC_SINCE_PATH, "");
     }
     let req = req_builder.body(Body::empty()).unwrap();
     let resp = router.oneshot(req).await.unwrap();
+    signed_pull::clear();
+    drop(pullers);
     assert_eq!(resp.status(), StatusCode::OK, "sync_since must always 200");
     let bytes = axum::body::to_bytes(resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
         .await
@@ -216,7 +232,7 @@ async fn sync_since_body(router: axum::Router, peer_id: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn case_1_allowlist_match_returns_in_scope_excludes_others() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let allowlist = r#"{
         "peer-1": {
@@ -246,7 +262,6 @@ async fn case_1_allowlist_match_returns_in_scope_excludes_others() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     let mems = body["memories"].as_array().unwrap();
     assert_eq!(
         mems.len(),
@@ -266,7 +281,7 @@ async fn case_1_allowlist_match_returns_in_scope_excludes_others() {
 
 #[tokio::test]
 async fn case_2_allowlist_mismatch_returns_empty() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     // peer-1's allowlist doesn't intersect anything we seed.
     let allowlist = r#"{
@@ -287,7 +302,6 @@ async fn case_2_allowlist_mismatch_returns_empty() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
     }
-    drop(env_guard);
     assert_eq!(
         body["memories"].as_array().unwrap().len(),
         0,
@@ -301,7 +315,7 @@ async fn case_2_allowlist_mismatch_returns_empty() {
 
 #[tokio::test]
 async fn case_3_no_allowlist_with_bypass_is_full_dump() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     // Legacy posture: operator deliberately opted out.
     unsafe {
@@ -317,7 +331,6 @@ async fn case_3_no_allowlist_with_bypass_is_full_dump() {
     unsafe {
         std::env::remove_var(ai_memory::federation::peer_attestation::SYNC_TRUST_PEER_ENV);
     }
-    drop(env_guard);
     assert_eq!(
         body["memories"].as_array().unwrap().len(),
         2,
@@ -328,13 +341,12 @@ async fn case_3_no_allowlist_with_bypass_is_full_dump() {
 
 #[tokio::test]
 async fn case_4_no_allowlist_no_bypass_default_denies() {
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     seed(&db, "public/alpha", "a").await;
     seed(&db, "private/secret", "b").await;
     let body = sync_since_body(router, Some("peer-1")).await;
-    drop(env_guard);
     assert_eq!(
         body["memories"].as_array().unwrap().len(),
         0,
@@ -347,12 +359,11 @@ async fn case_4_no_allowlist_no_bypass_default_denies() {
 async fn case_5_no_peer_header_default_denies() {
     // Defense-in-depth — even a peer that skips the header gets
     // default-deny rather than the legacy full dump.
-    let env_guard = ENV_LOCK.lock().await;
+    let _env_guard = ENV_LOCK.lock().await;
     reset_env();
     let (router, db) = build_router_with_db();
     seed(&db, "public/alpha", "a").await;
     let body = sync_since_body(router, None).await;
-    drop(env_guard);
     assert_eq!(
         body["memories"].as_array().unwrap().len(),
         0,

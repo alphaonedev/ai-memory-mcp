@@ -146,7 +146,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
     // exercises the read path AND the recall_id predicate.
     let absent_recall = format!("sal-cov-absent-recall-{}", uuid_like());
     let obs = store
-        .list_recall_observations(Some(&absent_recall), None, None, None, 50)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&absent_recall),
+            None,
+            None,
+            None,
+            50,
+        )
         .await
         .expect("list_recall_observations ok");
     assert!(
@@ -175,7 +182,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         "one identity-stamped ledger row written via the SAL trait"
     );
     let listed = store
-        .list_recall_observations(Some(&rid), None, None, None, 10)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&rid),
+            None,
+            None,
+            None,
+            10,
+        )
         .await
         .expect("list after record ok");
     assert_eq!(listed.len(), 1, "the written row is listed");
@@ -207,7 +221,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         .expect("mark_recall_consumed ok");
     assert_eq!(flipped, 1, "the owning agent's citation flips the row");
     let consumed = store
-        .list_recall_observations(Some(&rid), Some(true), None, None, 10)
+        .list_recall_observations(
+            ai_memory::observations::ObservationScope::All,
+            Some(&rid),
+            Some(true),
+            None,
+            None,
+            10,
+        )
         .await
         .expect("list consumed ok");
     assert_eq!(
@@ -714,7 +735,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
             .apply_remote_signal(&ctx, &signed_remote)
             .await
             .expect("apply_remote_signal signed ok"),
-        "self_signed"
+        ai_memory::store::RemoteSignalApply::Inserted(ai_memory::models::AttestLevel::SelfSigned)
     );
     assert!(
         ai_memory::signals::verify(
@@ -726,11 +747,14 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
         ),
         "applied remote signal verifies"
     );
-    // Replay → idempotent no-op (still present, no error).
-    store
-        .apply_remote_signal(&ctx, &signed_remote)
-        .await
-        .expect("apply_remote_signal replay ok");
+    // Replay → idempotent no-op (still present, no error, nothing written).
+    assert_eq!(
+        store
+            .apply_remote_signal(&ctx, &signed_remote)
+            .await
+            .expect("apply_remote_signal replay ok"),
+        ai_memory::store::RemoteSignalApply::AlreadyPresent
+    );
     // Forged → refused (signature present but does not verify).
     let forged_id = format!("sal-cov-forged-{}", uuid_like());
     let mut forged = make_signal(&forged_id);
@@ -756,7 +780,7 @@ async fn exercise_sal_surface(store: &dyn MemoryStore) {
             .apply_remote_signal(&ctx, &unsigned)
             .await
             .expect("apply_remote_signal unsigned ok"),
-        "unsigned"
+        ai_memory::store::RemoteSignalApply::Inserted(ai_memory::models::AttestLevel::Unsigned)
     );
 
     // #1709 Pillar 1 — checkpoint_create / checkpoint_get / checkpoint_list /

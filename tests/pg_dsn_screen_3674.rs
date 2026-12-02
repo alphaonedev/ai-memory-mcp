@@ -23,6 +23,9 @@
 //! Each capture is proven non-vacuous: the same sink, handed the RAW DSN
 //! through sqlx directly, does contain the secret.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -105,10 +108,13 @@ impl Capture {
 }
 
 fn assert_no_secret(sink: &str, filter: &str, what: &str) {
-    for secret in SECRETS {
+    // #6601 — a failure names the fixture by index; neither the fixture nor
+    // the sink that would carry it is echoed.
+    for (fixture_idx, fixture) in SECRETS.iter().enumerate() {
         assert!(
-            !sink.contains(secret),
-            "#3674: {what} leaked {secret:?} into the log sink under filter {filter:?}:\n{sink}"
+            !sink.contains(fixture),
+            "#3674: {what} leaked credential fixture #{fixture_idx} into the log sink under \
+             filter {filter:?}"
         );
     }
 }
@@ -298,6 +304,7 @@ const LEDGER: &[(&str, usize, usize)] = &[
     ("src/cli/keys.rs", 1, 1),
     ("src/cli/over_depth_4715.rs", 1, 1),
     ("src/cli/schema_init.rs", 1, 1),
+    ("src/failure_hook_tests/scenarios.rs", 1, 1),
     ("src/store/postgres.rs", 1, 1),
 ];
 
@@ -463,7 +470,10 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 fn every_production_sqlx_connect_goes_through_the_dsn_funnel_3674() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    walk_rs(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     files.sort();
 
     let mut observed: Vec<(String, usize, usize)> = Vec::new();

@@ -36,7 +36,7 @@
 //!   the `429` envelope).
 //! - **`src/cli/schema_init.rs`** — the live-Postgres `embedding_dim`
 //!   in-place conversion arm (`init_and_enumerate_postgres` →
-//!   `migrate_embedding_dim` returning `true`) + the AGE-bootstrap branch
+//!   `migrate_embedding_dim_for` returning `true`) + the AGE-bootstrap branch
 //!   when the `age` extension is present, via the public
 //!   [`ai_memory::cli::schema_init::run`] entry-point.
 //!
@@ -244,6 +244,7 @@ fn peer(id: &str, url: String) -> ai_memory::federation::PeerEndpoint {
     ai_memory::federation::PeerEndpoint {
         id: id.to_string(),
         sync_push_url: url,
+        outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     }
 }
 
@@ -325,9 +326,13 @@ async fn broadcast_store_partial_quorum_warns_when_one_of_two_peers_silent() {
 async fn broadcast_restore_quorum_peer_ack_meets_quorum() {
     let url = spawn_mock_peer("200 OK", "{}").await;
     let cfg = quorum_config_w2(vec![peer("peer-restore-ack", url)]);
-    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(&cfg, "restore-ack")
-        .await
-        .expect("restore quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(
+        &cfg,
+        "restore-ack",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("restore quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -335,9 +340,13 @@ async fn broadcast_restore_quorum_peer_ack_meets_quorum() {
 async fn broadcast_restore_quorum_id_drift_does_not_meet_quorum() {
     let url = spawn_mock_peer("200 OK", "{\"ids\":[\"some-other-id\"]}").await;
     let cfg = quorum_config_w2(vec![peer("peer-restore-drift", url)]);
-    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(&cfg, "restore-drift")
-        .await
-        .expect("restore quorum returns tracker on id-drift");
+    let tracker = ai_memory::federation::sync::broadcast_restore_quorum(
+        &cfg,
+        "restore-drift",
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("restore quorum returns tracker on id-drift");
     assert!(matches!(
         tracker.finalise(std::time::Instant::now()),
         Err(ai_memory::replication::QuorumError::QuorumNotMet { .. })
@@ -398,9 +407,13 @@ async fn broadcast_pending_decision_quorum_peer_ack_meets_quorum() {
         approved: true,
         decider: "ai:ga2-r4-sender".to_string(),
     };
-    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(&cfg, &decision)
-        .await
-        .expect("pending-decision quorum returns tracker");
+    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(
+        &cfg,
+        &decision,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("pending-decision quorum returns tracker");
     assert!(tracker.finalise(std::time::Instant::now()).is_ok());
 }
 
@@ -415,9 +428,13 @@ async fn broadcast_pending_decision_quorum_peer_fail_does_not_meet_quorum() {
         approved: false,
         decider: "ai:ga2-r4-sender".to_string(),
     };
-    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(&cfg, &decision)
-        .await
-        .expect("pending-decision quorum returns tracker even when peer 500s");
+    let tracker = ai_memory::federation::sync::broadcast_pending_decision_quorum(
+        &cfg,
+        &decision,
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
+    )
+    .await
+    .expect("pending-decision quorum returns tracker even when peer 500s");
     assert!(matches!(
         tracker.finalise(std::time::Instant::now()),
         Err(ai_memory::replication::QuorumError::QuorumNotMet { .. })
@@ -803,7 +820,7 @@ async fn pg_sync_push_quota_refusal_returns_429() {
 
 // ===================================================================
 // cli::schema_init — live-postgres embedding-dim in-place conversion arm
-// (init_and_enumerate_postgres → migrate_embedding_dim returning `true`).
+// (init_and_enumerate_postgres → migrate_embedding_dim_for returning `true`).
 // ===================================================================
 
 #[tokio::test]
@@ -823,7 +840,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
             let mut stderr = Vec::<u8>::new();
             let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
             let args = ai_memory::cli::schema_init::SchemaInitArgs {
-                store_url: url,
+                store_url: Some(url),
                 json: true,
                 embedding_dim: Some(dim),
                 // This test deliberately drives the destructive in-place
@@ -846,7 +863,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
     let v0 = run_at(384).await;
     assert_eq!(v0["embedding_dim"].as_i64(), Some(384), "init at 384: {v0}");
 
-    // Step 2 — convert to 768. migrate_embedding_dim alters the column,
+    // Step 2 — convert to 768. migrate_embedding_dim_for alters the column,
     // NULLs embeddings, and returns true → embedding_dim_migrated=true
     // (the live-conversion arm init_and_enumerate_postgres:413-425). When the
     // DB was already at 768 from a prior run this is a no-op (false); accept
@@ -859,7 +876,7 @@ async fn schema_init_postgres_embedding_dim_conversion_round_trip() {
     );
 
     // Step 3 — re-run at 768: idempotent no-op (embedding_dim_migrated=false),
-    // exercising the migrate_embedding_dim Ok(false) arm.
+    // exercising the migrate_embedding_dim_for Ok(false) arm.
     let idempotent_rerun = run_at(768).await;
     assert_eq!(
         idempotent_rerun["embedding_dim"].as_i64(),
@@ -891,7 +908,7 @@ async fn schema_init_postgres_reports_age_projection_field() {
     let mut stderr = Vec::<u8>::new();
     let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
     let args = ai_memory::cli::schema_init::SchemaInitArgs {
-        store_url: url,
+        store_url: Some(url),
         json: true,
         embedding_dim: Some(384),
         force_reembed: false,

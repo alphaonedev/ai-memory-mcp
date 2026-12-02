@@ -12,8 +12,8 @@ use rusqlite::Connection;
 // Reverse the documented additive v97-v99 migrations and the v100 index
 // migration, rather than merely stamping an otherwise-current schema v96.
 const SQLITE_V96_SHAPE: &str = "
-DROP TRIGGER agent_pubkey_history_authoritative_insert_v97;
-DROP TRIGGER agent_pubkey_history_authoritative_update_v97;
+DROP TRIGGER agent_pubkey_history_projection_guard_insert;
+DROP TRIGGER agent_pubkey_history_projection_guard_update;
 DROP TABLE agent_pubkey_history;
 DROP TABLE agent_pubkey_challenges;
 DROP VIEW inbox_namespace_aliases;
@@ -31,10 +31,13 @@ fn seed(conn: &Connection) {
         [&"x".repeat(2_000_000)],
     )
     .expect("seed oversize row");
-    assert!(
-        db::get_unembedded_ids_batch(conn, 10)
-            .expect("scan")
-            .is_empty()
+    assert_eq!(
+        db::get_unembedded_ids_batch(conn, 10).expect("scan"),
+        [] as [(
+            std::string::String,
+            std::string::String,
+            std::string::String
+        ); 0]
     );
     let count: i64 = conn
         .query_row("SELECT count(*) FROM embed_skip", [], |r| r.get(0))
@@ -114,7 +117,14 @@ fn sqlite_upgrade_preserves_embed_skip_healing(version: i64) {
         [&"x".repeat(2_000_000)],
     )
     .unwrap();
-    assert!(db::get_unembedded_ids_batch(&conn, 10).unwrap().is_empty());
+    assert_eq!(
+        db::get_unembedded_ids_batch(&conn, 10).unwrap(),
+        [] as [(
+            std::string::String,
+            std::string::String,
+            std::string::String
+        ); 0]
+    );
     assert_heals(&conn);
 }
 
@@ -247,12 +257,13 @@ mod postgres {
         .await
         .expect("seed oversize");
         let admin = CallerContext::for_admin("ai:upgrade-4078");
-        assert!(
-            store
-                .list_unembedded(&admin, 10)
-                .await
-                .expect("scan")
-                .is_empty()
+        assert_eq!(
+            store.list_unembedded(&admin, 10).await.expect("scan"),
+            [] as [(
+                std::string::String,
+                std::string::String,
+                std::string::String
+            ); 0]
         );
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM embed_skip WHERE memory_id='upgrade-4078'")

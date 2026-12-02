@@ -36,6 +36,7 @@
 //! non-Reflection rows. Tying the hook to the reflect path makes the
 //! "what counts toward cadence" question trivial.
 
+use anyhow::Context as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -118,13 +119,9 @@ where
                 llm.as_ref(),
                 kp.as_deref(),
             ) {
-                tracing::warn!(
-                    target: "post_reflect.auto_persona",
-                    "auto-persona for reflection {} (ns={}) failed: {}",
-                    outcome_id,
-                    namespace,
-                    e,
-                );
+                warn_auto_persona(format_args!(
+                    "auto-persona for reflection {outcome_id} (ns={namespace}) failed: {e}"
+                ));
             }
         });
     });
@@ -141,6 +138,10 @@ where
         // inside `storage::reflect_with_hooks` sees the keypair too.
         active_keypair: None,
     }
+}
+
+fn warn_auto_persona(msg: std::fmt::Arguments<'_>) {
+    tracing::warn!(target: "post_reflect.auto_persona", "{msg}");
 }
 
 /// Worker-thread entry-point.
@@ -207,7 +208,7 @@ pub fn run_auto_persona(
     };
 
     if policy.effective_auto_export_personas_to_filesystem() {
-        write_persona_export(&persona, &config.out_dir)?;
+        write_persona_export(&conn, &persona, &config.out_dir)?;
     }
     Ok(())
 }
@@ -301,17 +302,54 @@ fn count_entity_reflections(
 /// persona. Sanitises namespace path components the way QW-1's
 /// reflection export does — replaces every `/` with `_` to keep the
 /// path flat.
+///
+/// #9606 — the persona is a memory row, so its durable row runs through the
+/// export taxonomy screen before render and before any path is opened: a
+/// forbidden-class persona is dropped (one signed refusal row) and nothing
+/// is written; a secret value in the body is written redacted.
 fn write_persona_export(
+    conn: &rusqlite::Connection,
     persona: &crate::persona::Persona,
     out_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
+    use crate::cli::commands::export_reflections::private_file::{
+        PrivateExportDir, validate_component,
+    };
+
+    let row = db::get(conn, &persona.id)?
+        .with_context(|| format!("persona row {} vanished before export", persona.id))?;
+    let (mut screened, _ledger) =
+        crate::export_taxonomy::screen_memories_for_export_audited(vec![row], Some(conn));
+    let Some(screened) = screened.pop() else {
+        warn_auto_persona(format_args!(
+            "persona export for entity {} (ns={}) withheld by the export confidentiality \
+             boundary; nothing written (#9606)",
+            persona.entity_id, persona.namespace,
+        ));
+        return Ok(());
+    };
+    let persona = crate::persona::Persona {
+        body_md: screened.content,
+        ..persona.clone()
+    };
+    let persona = &persona;
+
     let ns_safe = persona.namespace.replace('/', "_");
-    let ns_dir = out_dir.join(&ns_safe);
-    std::fs::create_dir_all(&ns_dir)?;
     let entity_safe = persona.entity_id.replace('/', "_");
-    let path = ns_dir.join(format!("{entity_safe}.md"));
+    validate_component(&ns_safe)?;
+    validate_component(&entity_safe)?;
+    let root = PrivateExportDir::open(out_dir)?;
+    let namespace = root
+        .namespace(std::path::Path::new(&ns_safe))
+        .with_context(|| {
+            crate::cli::commands::export_reflections::private_file::namespace_context(
+                &out_dir.join(&ns_safe),
+            )
+        })?;
+    // Same stale-stage cleanup as the reflection writers (warn-only).
+    namespace.sweep_stale_staging();
     let body = render_persona_md(persona);
-    std::fs::write(&path, body)?;
+    namespace.write(&format!("{entity_safe}.md"), body.as_bytes())?;
     Ok(())
 }
 

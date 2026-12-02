@@ -26,6 +26,8 @@ async fn sqlite_list_clamps_limit_to_list_max_limit_1877() {
     // Seed LIST_MAX_LIMIT + 25 rows in one namespace via the low-level insert.
     for i in 0..(max + 25) {
         let mut m = Memory::default();
+        m.created_at = chrono::Utc::now().to_rfc3339();
+        m.updated_at = chrono::Utc::now().to_rfc3339();
         m.id = format!("clamp-{i:05}");
         m.namespace = "clamp_ns_1877".to_string();
         m.title = format!("row {i}");

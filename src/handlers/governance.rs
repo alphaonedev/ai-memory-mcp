@@ -9,11 +9,13 @@
 //! to resolve). The K10 SSE approval stream lives in [`super::approvals`]
 //! because it carries its own state (subscriber map).
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -25,7 +27,6 @@ use crate::validate;
 use super::AppState;
 #[cfg(feature = "sal")]
 use super::StorageBackend;
-use super::fanout_or_pending;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
 
@@ -47,7 +48,7 @@ fn default_pending_limit() -> Option<usize> {
 
 pub async fn list_pending(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(p): Query<PendingListQuery>,
 ) -> impl IntoResponse {
     let limit = p.limit.unwrap_or(100).min(1000);
@@ -90,11 +91,10 @@ pub async fn list_pending(
     // legitimate operator queue-view surface. Non-admin callers see
     // only their OWN pending rows; cross-tenant rows are silently
     // dropped (no enumeration / count leak).
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| crate::identity::sentinels::ANONYMOUS_INVALID.to_string());
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     let is_admin = crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
 
     // v0.7.0 Wave-3 Continuation 5 — postgres-backed daemons read
@@ -189,7 +189,7 @@ fn audit_pending_verdict(agent_id: &str, id: &str, decision: &str) {
 #[allow(clippy::too_many_lines)]
 pub async fn approve_pending(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body_bytes: axum::body::Bytes,
 ) -> impl IntoResponse {
@@ -202,20 +202,45 @@ pub async fn approve_pending(
     // We mirror the K10 SSE handler's posture and require
     // `X-AI-Memory-Signature` on every inbound approve request,
     // regardless of `api_key` configuration. Without a server-wide
-    // `[hooks.subscription].hmac_secret`, `verify_approval_hmac`
+    // `[hooks.subscription].hmac_secret`, `verify_approver_bound_hmac`
     // refuses every request — the safe default.
-    if let Err(status) = super::verify_approval_hmac(&headers, &body_bytes, "POST", &id) {
-        return (
-            status,
-            Json(json!({
-                "error": crate::errors::msg::INVALID_OR_MISSING_SIGNATURE,
-                "hint": "POST /api/v1/pending/{id}/approve requires HMAC signing per K7's pattern. \
-                        Set [hooks.subscription] hmac_secret in config and send \
-                        X-AI-Memory-Signature: sha256=<HMAC-SHA256(SHA256(secret), \"<ts>.<METHOD>.<pending_id>.<body>\")> \
-                        with X-AI-Memory-Timestamp: <unix-epoch-secs>."
-            })),
-        )
-            .into_response();
+    //
+    // #8546: a non-empty body that is not JSON is refused BEFORE the HMAC,
+    // so it never spends a signature and is never read as "no approvals".
+    // #8563: the refusal writes one forensic row, like the HMAC refusals.
+    if let Some(resp) = super::approvals::refuse_non_json_body(
+        &headers,
+        &body_bytes,
+        &id,
+        super::approvals::APPROVE_PENDING_ENDPOINT,
+    ) {
+        return resp;
+    }
+    // #9616 — the approver header through the one reader: a non-UTF-8
+    // or repeated header is the named 400, never "no approver".
+    let approver_header = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if let Err(refusal) = super::approvals::verify_approver_bound_hmac(
+        &headers,
+        &body_bytes,
+        "POST",
+        &id,
+        approver_header,
+    ) {
+        return refusal.refuse(&headers, &id, super::approvals::APPROVE_PENDING_ENDPOINT);
+    }
+    // #8495: under `identity_mode = enforce` the approver the signature
+    // names must also be the principal the credential is bound to, so one
+    // shared secret cannot cast every vote of a consensus quorum.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "approve_pending",
+    ) {
+        return resp;
     }
     let state = app.db.clone();
     if let Err(e) = validate::validate_id(&id) {
@@ -225,18 +250,9 @@ pub async fn approve_pending(
         )
             .into_response();
     }
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(a) => a,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // #2355 — presented R40 approver signatures ride the request body as
@@ -271,10 +287,8 @@ pub async fn approve_pending(
     // - audit emit + structured response envelope (Approved / Pending
     //   with vote count + quorum / Rejected with reason)
     //
-    // Federation fanout for the decision + executed memory remains
-    // sqlite-only (the broadcast_pending_decision_quorum path uses
-    // sqlite-coupled fed-tracker state); postgres operators relying on
-    // multi-node consistency should poll peers.
+    // #8741 (#9152): both arms fan out the decision and the executed
+    // memory through the ONE funnel.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
         use crate::store::ApproveOutcome as SalOutcome;
@@ -331,15 +345,50 @@ pub async fn approve_pending(
                             None
                         }
                     };
-                Json(json!({
+                // #8741 (#9152) — fan out the decision AND the produced
+                // memory exactly as the SQLite arm does, through the ONE
+                // funnel; no PostgreSQL write path returns before it.
+                // #8741 round 1 (F3 / sec-F2) — unfiltered read (not the
+                // approver's visibility); a failed read-back is Unread.
+                let produced_mem = match executed_id
+                    .as_deref()
+                    .filter(|_| super::fed_fanout::Produced::leaves_row(pending_snapshot.as_ref()))
+                {
+                    Some(mid) => super::fed_fanout::Produced::from_read(
+                        mid,
+                        super::consolidate_federation::store_get_any(&*app.store, mid).await,
+                    ),
+                    None => super::fed_fanout::Produced::Nothing,
+                };
+                let mut body = json!({
                     "approved": true,
                     "id": id,
                     (field_names::DECIDED_BY): agent_id,
                     "executed": executed_id.is_some(),
                     "memory_id": executed_id,
                     (field_names::STORAGE_BACKEND): "postgres",
-                }))
-                .into_response()
+                });
+                let decision = PendingDecision {
+                    id: id.clone(),
+                    approved: true,
+                    decider: agent_id.clone(),
+                };
+                // #9996 — admitted against the pending action's namespace.
+                let pending_ns = pending_snapshot
+                    .as_ref()
+                    .map_or("", |p| p.namespace.as_str());
+                match super::fed_fanout::fanout_decision(
+                    &app,
+                    &decision,
+                    pending_ns,
+                    &produced_mem,
+                    &mut body,
+                )
+                .await
+                {
+                    Ok(()) => Json(body).into_response(),
+                    Err(resp) => resp,
+                }
             }
             Ok(SalOutcome::Pending { votes, quorum }) => {
                 // #2634 — the approval vote was accepted (awaiting quorum).
@@ -410,51 +459,44 @@ pub async fn approve_pending(
                     // memory so approve on one node makes the governed write
                     // visible on every peer. Drop the DB lock before any
                     // outbound HTTP.
+                    // #8741 round 1 (F3) — a failed read-back is Unread.
                     let produced_mem = memory_id
                         .as_deref()
-                        .and_then(|mid| db::get(&lock.0, mid).ok().flatten());
+                        .filter(|_| {
+                            super::fed_fanout::Produced::leaves_row(pending_snapshot.as_ref())
+                        })
+                        .map_or(super::fed_fanout::Produced::Nothing, |mid| {
+                            super::fed_fanout::Produced::from_read(mid, db::get(&lock.0, mid))
+                        });
                     drop(lock);
-                    if let Some(fed) = app.federation.as_ref() {
-                        let decision = PendingDecision {
-                            id: id.clone(),
-                            approved: true,
-                            decider: agent_id.clone(),
-                        };
-                        match crate::federation::broadcast_pending_decision_quorum(fed, &decision)
-                            .await
-                        {
-                            Ok(tracker) => {
-                                if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                                    // #869 — typed 503 envelope via the shared helper.
-                                    let payload =
-                                        crate::federation::QuorumNotMetPayload::from_err(&err);
-                                    return super::under_replicated_response(&payload);
-                                }
-                            }
-                            Err(err) => {
-                                let payload =
-                                    crate::federation::QuorumNotMetPayload::from_err(&err);
-                                return super::under_replicated_response(&payload);
-                            }
-                        }
-                        // If approval produced a brand-new memory (store
-                        // path), also broadcast it so peers have the row.
-                        // delete / promote paths produce no new memory
-                        // (the pending payload carries memory_id).
-                        if let Some(ref mem) = produced_mem
-                            && let Some(resp) = fanout_or_pending(&app, mem).await
-                        {
-                            return resp;
-                        }
-                    }
-                    Json(json!({
+                    // #8741 (#9152) — the decision and the produced memory
+                    // through the ONE funnel, as on the PostgreSQL arm.
+                    let decision = PendingDecision {
+                        id: id.clone(),
+                        approved: true,
+                        decider: agent_id.clone(),
+                    };
+                    let mut body = json!({
                         "approved": true,
                         "id": id,
                         (field_names::DECIDED_BY): agent_id,
                         "executed": true,
                         "memory_id": memory_id,
-                    }))
-                    .into_response()
+                    });
+                    match super::fed_fanout::fanout_decision(
+                        &app,
+                        &decision,
+                        pending_snapshot
+                            .as_ref()
+                            .map_or("", |p| p.namespace.as_str()),
+                        &produced_mem,
+                        &mut body,
+                    )
+                    .await
+                    {
+                        Ok(()) => Json(body).into_response(),
+                        Err(resp) => resp,
+                    }
                 }
                 Err(e) => {
                     tracing::error!("execute pending error: {e}");
@@ -506,7 +548,7 @@ pub async fn approve_pending(
 
 pub async fn reject_pending(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body_bytes: axum::body::Bytes,
 ) -> impl IntoResponse {
@@ -515,18 +557,42 @@ pub async fn reject_pending(
     // Legacy reject endpoint MUST verify HMAC for the same reason — an
     // unsigned reject is just as dangerous (denial-of-service against
     // governance state, write-amplifies pending row churn).
-    if let Err(status) = super::verify_approval_hmac(&headers, &body_bytes, "POST", &id) {
-        return (
-            status,
-            Json(json!({
-                "error": crate::errors::msg::INVALID_OR_MISSING_SIGNATURE,
-                "hint": "POST /api/v1/pending/{id}/reject requires HMAC signing per K7's pattern. \
-                        Set [hooks.subscription] hmac_secret in config and send \
-                        X-AI-Memory-Signature: sha256=<HMAC-SHA256(SHA256(secret), \"<ts>.<METHOD>.<pending_id>.<body>\")> \
-                        with X-AI-Memory-Timestamp: <unix-epoch-secs>."
-            })),
-        )
-            .into_response();
+    //
+    // #8546: same body-shape refusal as approve, BEFORE the HMAC.
+    // #8563: and the same one forensic row.
+    if let Some(resp) = super::approvals::refuse_non_json_body(
+        &headers,
+        &body_bytes,
+        &id,
+        super::approvals::REJECT_PENDING_ENDPOINT,
+    ) {
+        return resp;
+    }
+    // #9616 — the approver header through the one reader: a non-UTF-8
+    // or repeated header is the named 400, never "no approver".
+    let approver_header = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if let Err(refusal) = super::approvals::verify_approver_bound_hmac(
+        &headers,
+        &body_bytes,
+        "POST",
+        &id,
+        approver_header,
+    ) {
+        return refusal.refuse(&headers, &id, super::approvals::REJECT_PENDING_ENDPOINT);
+    }
+    // #8495: under `identity_mode = enforce` the approver the signature
+    // names must also be the principal the credential is bound to, so one
+    // shared secret cannot cast every vote of a consensus quorum.
+    if let Some(resp) = crate::handlers::identity_binding::enforce_idor_identity(
+        &app.enrolled_agent_keys,
+        app.http_identity_mode,
+        &headers,
+        "reject_pending",
+    ) {
+        return resp;
     }
     let state = app.db.clone();
     if let Err(e) = validate::validate_id(&id) {
@@ -536,18 +602,9 @@ pub async fn reject_pending(
         )
             .into_response();
     }
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(a) => a,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response();
-        }
+    let agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // #913 (security-medium / SOC2, 2026-05-19) — admin governance audit.
@@ -570,6 +627,16 @@ pub async fn reject_pending(
         // `pending_decide(.., false, ..)`, which asks nothing about WHO is
         // deciding, so any `X-Agent-Id` principal — including the requester,
         // whom approve refuses — could veto any other tenant's queued action.
+        // #9996 — the pending action's namespace, read before the reject
+        // so the decision fan-out is admitted against it.
+        let pending_ns = app
+            .store
+            .get_pending(&ctx, &id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.namespace)
+            .unwrap_or_default();
         return match app
             .store
             .reject_with_approver_type(&ctx, &id, &agent_id)
@@ -587,13 +654,31 @@ pub async fn reject_pending(
                         crate::audit::target_memory(id.clone(), String::new(), None, None, None),
                     ));
                 }
-                Json(json!({
+                // #8741 (#9152) — the reject travels to the peers as the
+                // same `pending_decisions` entry the SQLite arm sends.
+                let mut body = json!({
                     "rejected": true,
                     "id": id,
                     (field_names::DECIDED_BY): agent_id,
                     (field_names::STORAGE_BACKEND): "postgres",
-                }))
-                .into_response()
+                });
+                let decision = PendingDecision {
+                    id: id.clone(),
+                    approved: false,
+                    decider: agent_id.clone(),
+                };
+                match super::fed_fanout::fanout_decision(
+                    &app,
+                    &decision,
+                    &pending_ns,
+                    &super::fed_fanout::Produced::Nothing,
+                    &mut body,
+                )
+                .await
+                {
+                    Ok(()) => Json(body).into_response(),
+                    Err(resp) => resp,
+                }
             }
             Ok(crate::store::RejectOutcome::NotFound) => (
                 StatusCode::NOT_FOUND,
@@ -617,32 +702,35 @@ pub async fn reject_pending(
     // this surface is multi-tenant via per-request X-Agent-Id and sets no
     // process AI_MEMORY_AGENT_ID, so the storage-layer env opt-in would never
     // fire here.
+    // #9996 — the pending action's namespace, read before the reject.
+    let pending_ns = db::get_pending_action(&lock.0, &id)
+        .ok()
+        .flatten()
+        .map(|p| p.namespace)
+        .unwrap_or_default();
     match db::reject_with_approver_type(&lock.0, &id, &agent_id, db::ApproveSurface::Http) {
         Ok(db::RejectOutcome::Rejected) => {
             drop(lock);
-            // v0.6.2 (S34): fan out the reject so peers converge.
-            if let Some(fed) = app.federation.as_ref() {
-                let decision = PendingDecision {
-                    id: id.clone(),
-                    approved: false,
-                    decider: agent_id.clone(),
-                };
-                match crate::federation::broadcast_pending_decision_quorum(fed, &decision).await {
-                    Ok(tracker) => {
-                        if let Err(err) = crate::federation::finalise_quorum(&tracker) {
-                            // #869 — typed 503 envelope via the shared helper.
-                            let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                            return super::under_replicated_response(&payload);
-                        }
-                    }
-                    Err(err) => {
-                        let payload = crate::federation::QuorumNotMetPayload::from_err(&err);
-                        return super::under_replicated_response(&payload);
-                    }
-                }
+            // v0.6.2 (S34) / #8741 (#9152): fan out the reject through the
+            // ONE funnel so peers converge and the receipt carries quorum.
+            let decision = PendingDecision {
+                id: id.clone(),
+                approved: false,
+                decider: agent_id.clone(),
+            };
+            let mut body = json!({"rejected": true, "id": id, (field_names::DECIDED_BY): agent_id});
+            match super::fed_fanout::fanout_decision(
+                &app,
+                &decision,
+                &pending_ns,
+                &super::fed_fanout::Produced::Nothing,
+                &mut body,
+            )
+            .await
+            {
+                Ok(()) => Json(body).into_response(),
+                Err(resp) => resp,
             }
-            Json(json!({"rejected": true, "id": id, (field_names::DECIDED_BY): agent_id}))
-                .into_response()
         }
         Ok(db::RejectOutcome::NotFound) => (
             StatusCode::NOT_FOUND,

@@ -145,6 +145,8 @@ async fn metadata_eq_pushdown_matches_rust_predicate_on_every_json_shape_2580() 
     let matrix = shape_matrix();
     for (label, metadata, _) in &matrix {
         let mut m = Memory::default();
+        m.created_at = chrono::Utc::now().to_rfc3339();
+        m.updated_at = chrono::Utc::now().to_rfc3339();
         m.id = format!("shape-{label}");
         m.namespace = NS.to_string();
         m.title = format!("shape {label}");
@@ -205,6 +207,8 @@ async fn metadata_eq_key_is_bound_never_json_path_interpolated_2580() {
     // A row whose metadata carries a benign key, plus a row with a key
     // full of JSON-path metacharacters holding a DIFFERENT value.
     let mut plain = Memory::default();
+    plain.created_at = chrono::Utc::now().to_rfc3339();
+    plain.updated_at = chrono::Utc::now().to_rfc3339();
     plain.id = "inject-plain".to_string();
     plain.namespace = NS.to_string();
     plain.title = "plain".to_string();
@@ -213,6 +217,8 @@ async fn metadata_eq_key_is_bound_never_json_path_interpolated_2580() {
     ai_memory::db::insert(&conn, &plain).expect("insert");
 
     let mut weird = Memory::default();
+    weird.created_at = chrono::Utc::now().to_rfc3339();
+    weird.updated_at = chrono::Utc::now().to_rfc3339();
     weird.id = "inject-weird".to_string();
     weird.namespace = NS.to_string();
     weird.title = "weird".to_string();
@@ -264,6 +270,8 @@ async fn unset_metadata_eq_is_byte_identical_legacy_list_2580() {
     let conn = ai_memory::db::open(f.path()).expect("db::open");
     for (label, metadata, _) in shape_matrix() {
         let mut m = Memory::default();
+        m.created_at = chrono::Utc::now().to_rfc3339();
+        m.updated_at = chrono::Utc::now().to_rfc3339();
         m.id = format!("legacy-{label}");
         m.namespace = NS.to_string();
         m.title = format!("legacy {label}");

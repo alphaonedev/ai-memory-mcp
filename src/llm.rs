@@ -11,7 +11,7 @@
 //! | Variant                    | Wire shape                                        | Auth                              | Vendors                                                                                                                                                                                                                       |
 //! |----------------------------|---------------------------------------------------|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | [`LlmProvider::Ollama`]    | `POST /api/chat`, `POST /api/embed`               | none                              | Ollama (native)                                                                                                                                                                                                                |
-//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), Kimi (Moonshot), Qwen (Alibaba), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
+//! | [`LlmProvider::OpenAiCompatible`] | `POST /v1/chat/completions`, `POST /v1/embeddings` | `Authorization: Bearer <key>`  | OpenAI, xAI Grok, Anthropic (via OpenAI shim), Google Gemini (`/v1beta/openai`), Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, …  |
 //!
 //! ## Operator configuration
 //!
@@ -19,7 +19,7 @@
 //!     - `ollama` (default; backward compat)
 //!     - `openai-compatible` — generic; requires `AI_MEMORY_LLM_BASE_URL` set explicitly
 //!     - alias values that pre-fill `AI_MEMORY_LLM_BASE_URL` for known vendors:
-//!       `xai`, `openai`, `anthropic`, `gemini`, `kimi`, `qwen`,
+//!       `xai`, `openai`, `anthropic`, `gemini`,
 //!       `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
 //!       `fireworks`, `lmstudio`, `vllm`
 //!     - any other value is REFUSED (#3627) — no silent fallback
@@ -30,7 +30,7 @@
 //!   if backend=`openai`, `ANTHROPIC_API_KEY` if backend=`anthropic`,
 //!   `GEMINI_API_KEY` if backend=`gemini`, etc.).
 //! - `AI_MEMORY_LLM_MODEL` — model name passed through verbatim. The
-//!   selection is vendor-specific (e.g. `grok-4` for xAI, `qwen-max` for Qwen).
+//!   selection is vendor-specific (e.g. `grok-4` for xAI).
 //! - Legacy `OLLAMA_BASE_URL` is still honored when backend=ollama.
 //!
 //! # Function / tool calling (#1866, §11.5 B7-FC)
@@ -371,8 +371,6 @@ pub(crate) fn default_base_url_for_alias(alias: &str) -> Option<&'static str> {
         "xai" => Some("https://api.x.ai/v1"),
         "anthropic" => Some("https://api.anthropic.com/v1"),
         "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-        "kimi" | "moonshot" => Some("https://api.moonshot.cn/v1"),
-        "qwen" | "dashscope" => Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
         "mistral" => Some("https://api.mistral.ai/v1"),
         "groq" => Some("https://api.groq.com/openai/v1"),
         "together" => Some("https://api.together.xyz/v1"),
@@ -405,8 +403,6 @@ fn alias_api_key_env_vars(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -442,7 +438,7 @@ pub enum LlmProvider {
     /// OpenAI-compatible API: `POST /v1/chat/completions`, `POST
     /// /v1/embeddings`. `Authorization: Bearer <api_key>` header.
     /// Covers xAI Grok, OpenAI, Anthropic (via OpenAI shim), Google
-    /// Gemini, Kimi, Qwen, Mistral, Groq, Together, Cerebras,
+    /// Gemini, Mistral, Groq, Together, Cerebras,
     /// OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server, and any
     /// other vendor following the spec.
     OpenAiCompatible { api_key: String },
@@ -656,6 +652,22 @@ pub enum ChatOutcome {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// #8945 / #8963 — reply completion status and the contradiction verdict
+/// parser live in `src/llm/reply_integrity.rs`.
+mod reply_integrity;
+/// #9213 — degraded-outcome markers of the best-effort LLM hooks.
+pub use reply_integrity::{
+    DEGRADED_HOOK_AUTO_TAG, DEGRADED_HOOK_DETECT_CONTRADICTION, DEGRADED_HOOK_SESSION_SUMMARY,
+    DEGRADED_REASON_LLM_ERROR, DEGRADED_WARN_MESSAGE, REPLY_FAILURE_REASONS, degraded_hook_entry,
+    record_degraded_hook,
+};
+pub use reply_integrity::{
+    ERR_CONTRADICTION_UNCLASSIFIABLE, ERR_OLLAMA_NO_CONTENT, ERR_OPENAI_NO_CONTENT,
+    ERR_REPLY_EMPTY, ERR_REPLY_FILTERED, ERR_REPLY_NO_STOP_REASON, ERR_REPLY_NOT_DONE,
+    ERR_REPLY_TOOL_STOP, ERR_REPLY_TRUNCATED, ERR_REPLY_UNRECOGNISED_STOP, ReplyCompletion,
+    parse_contradiction_verdict, reply_failure_reason,
+};
+
 /// #1866 — parse an assistant `message` object's `tool_calls` array into
 /// typed [`ToolCall`]s.
 ///
@@ -699,6 +711,10 @@ const PULL_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// v0.7.0 F6 — health-probe timeout. Quick check at /api/tags.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// #4193 — the one posture-aware reqwest builder every inference client
+/// starts from (proxies refused + redirects disabled outside `allow`).
+mod egress_policy;
 
 /// v1.0.0 #3140 — multiplier applied to the largest *inner* reqwest
 /// timeout of a call to derive that call's **bridge budget**, the outer
@@ -1089,7 +1105,7 @@ impl BreakerState {
 pub struct OllamaClient {
     /// #1066 (2026-05-21) — LLM provider wire shape. `Ollama` for the
     /// historical native API path; `OpenAiCompatible` for xAI, OpenAI,
-    /// Anthropic (OpenAI shim), Google Gemini, Kimi, Qwen, Mistral,
+    /// Anthropic (OpenAI shim), Google Gemini, Mistral,
     /// Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM,
     /// llama.cpp server, and any other vendor that follows the OpenAI
     /// chat-completions spec. The legacy struct
@@ -1201,16 +1217,16 @@ impl OllamaClient {
     /// Reads:
     /// - `AI_MEMORY_LLM_BACKEND` — `ollama` (default) | `openai-compatible`
     ///   | one of the per-vendor aliases (`xai`, `openai`, `anthropic`,
-    ///   `gemini`, `kimi`, `qwen`, `mistral`, `groq`, `together`,
+    ///   `gemini`, `mistral`, `groq`, `together`,
     ///   `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`).
     /// - `AI_MEMORY_LLM_BASE_URL` — overrides the default per-alias URL.
     /// - `AI_MEMORY_LLM_API_KEY` — Bearer auth secret for the
     ///   OpenAI-compatible path. Per-alias fallback env vars are also
     ///   consulted (`XAI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-    ///   `GEMINI_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`,
+    ///   `GEMINI_API_KEY`, `MISTRAL_API_KEY`,
     ///   etc.).
     /// - `AI_MEMORY_LLM_MODEL` — model name (`grok-4`, `gpt-5`,
-    ///   `claude-opus-4.7`, `gemini-2.0-flash`, `qwen-max`, etc.).
+    ///   `claude-opus-4.7`, `gemini-2.0-flash`, etc.).
     /// - Legacy `OLLAMA_BASE_URL` is still honored when backend is
     ///   `ollama` (or unset).
     ///
@@ -1238,8 +1254,6 @@ impl OllamaClient {
                 "openai" => "gpt-5".to_string(),
                 "anthropic" => "claude-opus-4.7".to_string(),
                 "gemini" => "gemini-2.0-flash".to_string(),
-                "kimi" | "moonshot" => "moonshot-v1-8k".to_string(),
-                "qwen" | "dashscope" => "qwen-max".to_string(),
                 "mistral" => "mistral-large-latest".to_string(),
                 "groq" => "llama-3.3-70b-versatile".to_string(),
                 "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string(),
@@ -1491,7 +1505,7 @@ impl OllamaClient {
 
     /// #1066 — Construct an OpenAI-compatible client for any vendor whose
     /// `/v1/chat/completions` endpoint follows the OpenAI spec (xAI Grok,
-    /// OpenAI, Anthropic via OpenAI shim, Google Gemini, Kimi, Qwen,
+    /// OpenAI, Anthropic via OpenAI shim, Google Gemini,
     /// Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks,
     /// LMStudio, vLLM, llama.cpp server, …).
     ///
@@ -1499,9 +1513,9 @@ impl OllamaClient {
     ///
     /// Returns an error if the HTTP client fails to build.
     pub fn new_openai_compatible(base_url: &str, model: &str, api_key: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
         Ok(Self {
@@ -1587,9 +1601,9 @@ impl OllamaClient {
     /// time validation is required (e.g. CLI commands that fail
     /// fast on bring-up).
     pub fn new_with_url_no_health_check(base_url: &str, model: &str) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(GENERATE_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
+        // #4193 — one posture-aware builder: proxies refused and redirects
+        // disabled outside `allow` (byte-identical legacy under `allow`).
+        let client = egress_policy::inference_client_builder()
             .build()
             .context("Failed to build HTTP client")?;
 
@@ -1638,15 +1652,10 @@ impl OllamaClient {
         host: &str,
         addrs: &[std::net::SocketAddr],
     ) -> Result<Self> {
-        let client = Self::apply_internal_egress_pin(
-            reqwest::Client::builder()
-                .timeout(GENERATE_TIMEOUT)
-                .connect_timeout(CONNECT_TIMEOUT),
-            host,
-            addrs,
-        )
-        .build()
-        .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
         Ok(Self {
             provider: LlmProvider::OpenAiCompatible {
                 api_key: api_key.to_string(),
@@ -1669,15 +1678,10 @@ impl OllamaClient {
         host: &str,
         addrs: &[std::net::SocketAddr],
     ) -> Result<Self> {
-        let client = Self::apply_internal_egress_pin(
-            reqwest::Client::builder()
-                .timeout(GENERATE_TIMEOUT)
-                .connect_timeout(CONNECT_TIMEOUT),
-            host,
-            addrs,
-        )
-        .build()
-        .context("Failed to build pinned HTTP client (internal-only egress)")?;
+        let client =
+            Self::apply_internal_egress_pin(egress_policy::inference_client_builder(), host, addrs)
+                .build()
+                .context("Failed to build pinned HTTP client (internal-only egress)")?;
         Ok(Self {
             provider: LlmProvider::Ollama,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -1847,6 +1851,48 @@ impl OllamaClient {
         }
     }
 
+    /// #8963 — accept a chat reply only when its stop reason proves it is
+    /// complete, then return its text, refusing an empty one.
+    ///
+    /// `tool_stop_ok` is true only on the tool-calling path after a
+    /// structured tool call was parsed. The endpoint answered well-formed
+    /// JSON, so the breaker records a success either way: the breaker
+    /// measures endpoint liveness, and a length-capped reply proves it.
+    ///
+    /// # Errors
+    ///
+    /// An `invalid_response` error naming the incomplete form (one of the
+    /// `ERR_REPLY_*` constants) for a truncated, filtered, unfinished,
+    /// stop-reason-less, unrecognised or empty reply, and the
+    /// `missing_content` description when the content field is absent.
+    fn accept_complete_reply(
+        &self,
+        body: &Value,
+        content: Option<&str>,
+        missing_content: &'static str,
+    ) -> Result<String> {
+        let Some(text) = content else {
+            self.note_failure();
+            return Err(self.provider.invalid_response(missing_content));
+        };
+        self.note_success();
+        self.require_complete(body, false)?;
+        if text.trim().is_empty() {
+            return Err(self.provider.invalid_response(ERR_REPLY_EMPTY));
+        }
+        Ok(text.to_string())
+    }
+
+    /// #8963 — map the body's [`ReplyCompletion`] to `Ok(())` only for a
+    /// normal stop (or a tool-call stop when `tool_stop_ok`).
+    fn require_complete(&self, body: &Value, tool_stop_ok: bool) -> Result<()> {
+        match ReplyCompletion::of(&self.provider, body) {
+            ReplyCompletion::Complete => Ok(()),
+            ReplyCompletion::ToolCalls if tool_stop_ok => Ok(()),
+            other => Err(self.provider.invalid_response(other.error_text())),
+        }
+    }
+
     /// Inspect the breaker state for tests and observability.
     #[doc(hidden)]
     pub fn circuit_breaker_open(&self) -> bool {
@@ -1964,13 +2010,14 @@ impl OllamaClient {
         );
 
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-
-        let resp = pull_client
+        // #4193 / #3822 — the pull reuses this client (posture policy and,
+        // when pinned, the internal-only address pin); a fresh builder would
+        // honour env proxies, follow redirects and resolve the host again.
+        // The per-request timeout overrides the client's GENERATE_TIMEOUT.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": self.model }))
             .send()
             .await
@@ -2103,29 +2150,19 @@ impl OllamaClient {
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' field in chat output")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — a reply is used only when its stop reason is a normal stop.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// #1866 (§11.5 B7-FC-1) — tool/function-calling variant of
@@ -2268,32 +2305,18 @@ impl OllamaClient {
         // ignored the tools) → fall back to the prose text path.
         if let Some(calls) = parse_tool_calls(message) {
             self.note_success();
+            // #8963 — a tool call cut at the token limit carries truncated
+            // arguments: only a normal or tool-call stop is dispatched.
+            self.require_complete(&body, true)?;
             return Ok(ChatOutcome::ToolCalls(calls));
         }
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => message["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' field in chat output")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => message["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
+        let missing_content = match &self.provider {
+            LlmProvider::Ollama => ERR_OLLAMA_NO_CONTENT,
+            LlmProvider::OpenAiCompatible { .. } => ERR_OPENAI_NO_CONTENT,
         };
-
-        self.note_success();
-        Ok(ChatOutcome::Text(response_text))
+        self.accept_complete_reply(&body, message["content"].as_str(), missing_content)
+            .map(ChatOutcome::Text)
     }
 
     /// Uses the LLM to expand a search query into additional search terms.
@@ -2523,29 +2546,19 @@ impl OllamaClient {
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' in chat response")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — same completeness contract as `generate_async`.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// v0.7.0 L15 — issue a `/api/generate` call with a fully-formed JSON
@@ -2597,7 +2610,7 @@ impl OllamaClient {
     /// through [`Self::generate`] or [`Self::generate_with_model_override`]
     /// (the chat-shape `/v1/chat/completions`-compatible path) which
     /// works across Ollama AND every OpenAI-compatible vendor (xAI
-    /// Grok, OpenAI, Kimi, Qwen, etc.).
+    /// Grok, OpenAI, etc.).
     ///
     /// Retained as a private helper for tests that exercise the
     /// legacy code path (wire_check_sole_path_pin verifies the
@@ -2667,17 +2680,13 @@ impl OllamaClient {
             }
         };
 
-        let response_text = parsed["response"]
-            .as_str()
-            .ok_or_else(|| {
-                self.note_failure();
-                self.provider
-                    .invalid_response("Missing 'response' field in generate output")
-            })?
-            .to_string();
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — `/api/generate` carries the same `done` / `done_reason`
+        // stop fields as `/api/chat` (this path is Ollama-only).
+        self.accept_complete_reply(
+            &parsed,
+            parsed["response"].as_str(),
+            "Missing 'response' field in generate output",
+        )
     }
 
     /// Generate an embedding vector via Ollama's /api/embed endpoint.
@@ -3125,12 +3134,12 @@ impl OllamaClient {
 
         tracing::info!("Pulling Ollama embedding model '{}'...", model);
         let pull_url = format!("{}/api/pull", self.base_url);
-        let pull_client = reqwest::Client::builder()
-            .timeout(PULL_TIMEOUT)
-            .build()
-            .context("Failed to build pull client")?;
-        let resp = pull_client
+        // #4193 / #3822 — reuse this client (posture policy + pin), see
+        // `ensure_model_async`; the per-request timeout overrides the client's.
+        let resp = self
+            .client
             .post(&pull_url)
+            .timeout(PULL_TIMEOUT)
             .json(&json!({ "name": model }))
             .send()
             .await
@@ -3179,9 +3188,12 @@ impl OllamaClient {
             .replace("{b}", mem_b);
 
         let response = self.generate_async(&prompt, None).await?;
-        let answer = response.trim().to_lowercase();
-
-        Ok(answer.starts_with("yes"))
+        // #8945 — only an unambiguous yes or no is a verdict; anything else
+        // is an error, never a silent `false` ("no contradiction").
+        parse_contradiction_verdict(&response).ok_or_else(|| {
+            self.provider
+                .invalid_response(ERR_CONTRADICTION_UNCLASSIFIABLE)
+        })
     }
 }
 
@@ -3375,10 +3387,10 @@ mod tests {
 
     /// v0.7.0 #1067 + #1113 — per-alias default base URL pin. Walks
     /// every vendor alias the LLM client advertises and asserts
-    /// `default_base_url_for_alias` returns the documented host. v0.8.0
-    /// #1709 §11.4.C added the 16th; #3627 retired one, leaving 15.
+    /// `default_base_url_for_alias` returns the documented host: 12
+    /// vendor aliases (vLLM included) plus two unrecognised controls.
     #[test]
-    fn default_base_url_for_alias_covers_all_15_aliases_1067() {
+    fn default_base_url_for_alias_covers_all_12_aliases_1067() {
         let cases: &[(&str, Option<&str>)] = &[
             ("openai", Some("https://api.openai.com/v1")),
             ("xai", Some("https://api.x.ai/v1")),
@@ -3386,16 +3398,6 @@ mod tests {
             (
                 "gemini",
                 Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-            ),
-            ("kimi", Some("https://api.moonshot.cn/v1")),
-            ("moonshot", Some("https://api.moonshot.cn/v1")),
-            (
-                "qwen",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            ),
-            (
-                "dashscope",
-                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
             ),
             ("mistral", Some("https://api.mistral.ai/v1")),
             ("groq", Some("https://api.groq.com/openai/v1")),
@@ -3425,10 +3427,6 @@ mod tests {
             ("xai", &["XAI_API_KEY"]),
             ("anthropic", &["ANTHROPIC_API_KEY"]),
             ("gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
-            ("kimi", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-            ("qwen", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
-            ("dashscope", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
             ("mistral", &["MISTRAL_API_KEY"]),
             ("groq", &["GROQ_API_KEY"]),
             ("together", &["TOGETHER_API_KEY"]),
@@ -3581,7 +3579,7 @@ pub mod test_support {
                     Ok("no".to_string())
                 }
             } else {
-                Ok("Mock response for: ".to_string() + &prompt[..prompt.len().min(50)])
+                Ok("Mock response for: ".to_string() + &prompt[..prompt.floor_char_boundary(50)])
             }
         }
 
@@ -4547,7 +4545,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello"},
+                "message": {"role": "assistant", "content": "hello"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)
@@ -4631,7 +4629,7 @@ mod wiremock_tests {
                 "stream": false,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "ok"},
+                "message": {"role": "assistant", "content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4807,7 +4805,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 // Trailing newline + blank line should be filtered out.
-                "message": {"content": "term1\nterm2\nterm3\n\n"},
+                "message": {"content": "term1\nterm2\nterm3\n\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4843,7 +4841,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Tag1\nTAG2\ntag3"},
+                "message": {"content": "Tag1\nTAG2\ntag3"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4871,7 +4869,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes\n"},
+                "message": {"content": "yes\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4892,7 +4890,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no"},
+                "message": {"content": "no"}, "done_reason": "stop",
             })))
             .mount(&server_no)
             .await;
@@ -4905,13 +4903,14 @@ mod wiremock_tests {
         .unwrap();
         assert!(!no.unwrap(), "'no' should NOT be detected as contradiction");
 
-        // Garbage input should fall through `starts_with("yes")` → false.
+        // #8945 — an unclassifiable answer is an explicit error, never a
+        // default false.
         let server_garbage = MockServer::start().await;
         mount_tags_ok(&server_garbage, json!({"models": []})).await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "definitely-not-yes-or-no"},
+                "message": {"content": "definitely-not-yes-or-no"}, "done_reason": "stop",
             })))
             .mount(&server_garbage)
             .await;
@@ -4922,9 +4921,10 @@ mod wiremock_tests {
         })
         .await
         .unwrap();
-        assert!(
-            !garbage.unwrap(),
-            "garbage answer should default to non-contradiction"
+        assert_eq!(
+            garbage.map_err(|e| e.to_string()),
+            Err(super::ERR_CONTRADICTION_UNCLASSIFIABLE.to_string()),
+            "garbage answer is unclassifiable, not a default false"
         );
     }
 
@@ -4940,7 +4940,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4971,7 +4971,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5040,7 +5040,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "gemma3:4b"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "alpha\nbeta\ngamma"},
+                "message": {"content": "alpha\nbeta\ngamma"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -5076,7 +5076,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo"},
+                "message": {"content": "one\ntwo"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -5733,7 +5733,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello world"},
+                "message": {"role": "assistant", "content": "hello world"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5757,7 +5757,7 @@ mod perf9_async_tests {
                 ],
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "ok"},
+                "message": {"content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5882,7 +5882,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}}]
+                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}, "finish_reason": "stop"}]
             })))
             .mount(&server)
             .await;
@@ -5973,7 +5973,9 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": {"city": "London"}}
                     }]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6001,7 +6003,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}
+                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6029,7 +6031,9 @@ mod perf9_async_tests {
                     "role": "assistant",
                     "content": "fallback text",
                     "tool_calls": [{"function": {}}]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6058,7 +6062,7 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
                     }]
-                }}]
+                }, "finish_reason": "tool_calls"}]
             })))
             .mount(&server)
             .await;
@@ -6085,7 +6089,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"stream": false})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "plain reply"}
+                "message": {"role": "assistant", "content": "plain reply"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6367,7 +6371,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo\n\nthree"},
+                "message": {"content": "one\ntwo\n\nthree"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6388,7 +6392,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "summarized"},
+                "message": {"content": "summarized"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6413,7 +6417,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"},
+                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6438,7 +6442,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "fast-model"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb\nc"},
+                "message": {"content": "a\nb\nc"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -6463,7 +6467,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Yes."},
+                "message": {"content": "Yes."}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6480,7 +6484,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no, they don't"},
+                "message": {"content": "no, they don't"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6545,7 +6549,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "bridge ok"},
+                "message": {"content": "bridge ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6666,7 +6670,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb"},
+                "message": {"content": "a\nb"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6684,7 +6688,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "compacted"},
+                "message": {"content": "compacted"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6704,7 +6708,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "x\ny\nz"},
+                "message": {"content": "x\ny\nz"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6725,7 +6729,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6777,6 +6781,8 @@ mod perf9_async_tests {
             .and(path("/api/generate"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "response": "legacy text",
+                "done": true,
+                "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6930,7 +6936,7 @@ mod perf9_async_tests {
             Mock::given(method("POST"))
                 .and(path("/api/chat"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "message": {"content": "no-rt bridge ok"},
+                    "message": {"content": "no-rt bridge ok"}, "done_reason": "stop",
                 })))
                 .mount(&s)
                 .await;

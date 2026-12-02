@@ -20,6 +20,9 @@ use ai_memory::models::{ConfidenceSource, LifecycleState, Memory, MemoryKind, Ti
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore, StoreError};
 
+mod common;
+use common::pg_barrier::ScratchDb;
+
 fn mem(id: &str, ns: &str, title: &str, content: &str) -> Memory {
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
@@ -68,7 +71,7 @@ async fn connect() -> Option<PostgresStore> {
     )
 }
 
-fn uid(prefix: &str) -> String {
+fn fresh_name(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::new_v4())
 }
 
@@ -120,17 +123,18 @@ fn conflict_id(err: &StoreError) -> &str {
     }
 }
 
-/// #3690 — the schema claim on the pg side: the ladder tip is 100 and the
-/// SHIPPED index (after the ladder, which runs on every connect) is PARTIAL
-/// on the ONE predicate.
+/// #3690 — the schema claim on the pg side: the ladder tip (v102 since
+/// #8341; the index landed at v100) carries the SHIPPED index (after the
+/// ladder, which runs on every connect), PARTIAL on the ONE predicate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pg_schema_v100_carries_the_partial_title_slot_index_3690() {
+async fn pg_schema_tip_carries_the_partial_title_slot_index_3690() {
     let Some(store) = connect().await else { return };
     let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
         .fetch_one(store.pool())
         .await
         .expect("schema_version");
-    assert_eq!(version, 100);
+    // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
+    assert_eq!(version, 103);
     let indexdef: String = sqlx::query_scalar(
         "SELECT indexdef FROM pg_indexes WHERE indexname = 'memories_title_ns_uidx'",
     )
@@ -152,8 +156,8 @@ async fn pg_schema_v100_carries_the_partial_title_slot_index_3690() {
 async fn pg_store_beside_a_tombstone_lands_as_a_fresh_visible_row_3690() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
-    let ns = uid("ns");
-    let (a, b) = (uid("a"), uid("b"));
+    let ns = fresh_name("ns");
+    let (a, b) = (fresh_name("a"), fresh_name("b"));
     store
         .store(&ctx, &mem(&a, &ns, "slot", "consolidated away"))
         .await
@@ -174,14 +178,14 @@ async fn pg_store_beside_a_tombstone_lands_as_a_fresh_visible_row_3690() {
         ("consolidated away".to_string(), "tombstoned".to_string(), 1)
     );
     // the embedded hot path too (`store_with_embedding_inner`, Merge arm)
-    let c = uid("c");
+    let c = fresh_name("c");
     let id = store
         .store_with_embedding(&ctx, &mem(&c, &ns, "slot-emb", "x"), None, None)
         .await
         .expect("seed emb");
     assert_eq!(id, c);
     set_state(&store, &c, "tombstoned").await;
-    let d = uid("d");
+    let d = fresh_name("d");
     let id = store
         .store_with_embedding(&ctx, &mem(&d, &ns, "slot-emb", "fresh"), None, None)
         .await
@@ -197,8 +201,8 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
     for hidden in ["quarantined", "contaminated"] {
-        let ns = uid("ns");
-        let a = uid("a");
+        let ns = fresh_name("ns");
+        let a = fresh_name("a");
         store
             .store(&ctx, &mem(&a, &ns, "slot", "peer text"))
             .await
@@ -206,7 +210,7 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
         set_state(&store, &a, hidden).await;
 
         let err = store
-            .store(&ctx, &mem(&uid("b"), &ns, "slot", "local"))
+            .store(&ctx, &mem(&fresh_name("b"), &ns, "slot", "local"))
             .await
             .expect_err("store: refused");
         assert_eq!(
@@ -215,7 +219,12 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
             "{hidden}: store never names the hidden row"
         );
         let err = store
-            .store_with_embedding(&ctx, &mem(&uid("c"), &ns, "slot", "local"), None, None)
+            .store_with_embedding(
+                &ctx,
+                &mem(&fresh_name("c"), &ns, "slot", "local"),
+                None,
+                None,
+            )
             .await
             .expect_err("store_with_embedding: refused");
         assert_eq!(
@@ -226,7 +235,7 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
         let err = store
             .store_with_embedding_no_overwrite(
                 &ctx,
-                &mem(&uid("d"), &ns, "slot", "local"),
+                &mem(&fresh_name("d"), &ns, "slot", "local"),
                 None,
                 None,
             )
@@ -238,7 +247,7 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
             "{hidden}: no-overwrite never names the hidden row"
         );
         let err = store
-            .store_batch(&ctx, &[mem(&uid("e"), &ns, "slot", "local")])
+            .store_batch(&ctx, &[mem(&fresh_name("e"), &ns, "slot", "local")])
             .await
             .expect_err("store_batch: refused");
         assert_eq!(
@@ -267,8 +276,8 @@ async fn pg_store_onto_a_hidden_holder_is_a_typed_unnamed_conflict_3695() {
 async fn pg_find_by_title_namespace_reports_only_the_visible_occupant_3690() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     store
         .store(&ctx, &mem(&a, &ns, "slot", "x"))
         .await
@@ -317,8 +326,8 @@ async fn pg_restore_same_id_dispositions_across_hidden_rows_2887_3690_3695() {
     // snapshot's state via the ONE re-open predicate
     // (`LifecycleState::restore_reopens_row`, rendered into the restore arm
     // by `models::restore_reopen_lifecycle_assignment` on both adapters).
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     store
         .store(&ctx, &mem(&a, &ns, "slot", "pre-tombstone"))
         .await
@@ -365,14 +374,14 @@ async fn pg_restore_same_id_dispositions_across_hidden_rows_2887_3690_3695() {
     // a different live row holds the key → refused, naming it. (Fresh
     // namespace: since #2894 the tombstone above re-opened, so it holds its
     // own key again - the holder scenario needs its own key.)
-    let ns_hold = uid("ns");
-    let t = uid("t");
+    let ns_hold = fresh_name("ns");
+    let t = fresh_name("t");
     store
         .store(&ctx, &mem(&t, &ns_hold, "slot", "original"))
         .await
         .expect("seed tombstone-to-be");
     set_state(&store, &t, "tombstoned").await;
-    let h = uid("h");
+    let h = fresh_name("h");
     store
         .store(&ctx, &mem(&h, &ns_hold, "slot", "live holder"))
         .await
@@ -393,8 +402,8 @@ async fn pg_restore_same_id_dispositions_across_hidden_rows_2887_3690_3695() {
     );
 
     // quarantined same id → refused unnamed
-    let ns2 = uid("ns");
-    let q = uid("q");
+    let ns2 = fresh_name("ns");
+    let q = fresh_name("q");
     store
         .store(&ctx, &mem(&q, &ns2, "slot", "peer text"))
         .await
@@ -417,8 +426,8 @@ async fn pg_restore_same_id_dispositions_across_hidden_rows_2887_3690_3695() {
 async fn pg_merge_store_reusing_a_tombstones_id_is_refused_3690() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     store
         .store(&ctx, &mem(&a, &ns, "slot", "old"))
         .await
@@ -445,8 +454,8 @@ async fn pg_merge_store_reusing_a_tombstones_id_is_refused_3690() {
 async fn pg_plain_embed_merge_onto_own_tombstone_never_reopens_2894() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     store
         .store_with_embedding(&ctx, &mem(&a, &ns, "slot", "old"), None, None)
         .await
@@ -487,8 +496,8 @@ async fn pg_consolidate_aborts_the_cluster_when_a_source_is_quarantined_after_sn
     ai_memory::config::set_lineage_dag(true);
     ai_memory::config::set_consolidate_tombstone_sources(true);
     let ctx = CallerContext::for_admin("ai:consolidator");
-    let ns = uid("ns");
-    let (a, b) = (uid("a"), uid("b"));
+    let ns = fresh_name("ns");
+    let (a, b) = (fresh_name("a"), fresh_name("b"));
     store
         .store(&ctx, &mem(&a, &ns, "a-3691", "alpha"))
         .await
@@ -497,7 +506,7 @@ async fn pg_consolidate_aborts_the_cluster_when_a_source_is_quarantined_after_sn
         .store(&ctx, &mem(&b, &ns, "b-3691", "beta"))
         .await
         .expect("seed b");
-    let summary_title = uid("C-3691");
+    let summary_title = fresh_name("C-3691");
     let fn_name = format!("quarantine_b_{}", uuid::Uuid::new_v4().simple());
     sqlx::raw_sql(&format!(
         "CREATE FUNCTION {fn_name}() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -564,8 +573,8 @@ async fn pg_find_contradictions_skips_hidden_rows_3693() {
     let Some(store) = connect().await else { return };
     let ctx = CallerContext::for_agent("ai:tester-3690");
     for hidden in ["quarantined", "contaminated", "tombstoned"] {
-        let ns = uid("ns");
-        let (hid, vis) = (uid("hid"), uid("vis"));
+        let ns = fresh_name("ns");
+        let (hid, vis) = (fresh_name("hid"), fresh_name("vis"));
         store
             .store(&ctx, &mem(&hid, &ns, "deploy strategy canary", "peer text"))
             .await
@@ -626,19 +635,19 @@ async fn pg_upsert_merge_onto_an_unstamped_row_leaves_it_unstamped_3626() {
         serde_json::json!({"agent_id": ""}),
     ] {
         // plain store
-        let ns = uid("ns");
-        let legacy = uid("legacy");
+        let ns = fresh_name("ns");
+        let legacy = fresh_name("legacy");
         let mut seed = mem(&legacy, &ns, "slot", "legacy text");
         seed.metadata = unstamped.clone();
         store.store(&ctx, &seed).await.expect("seed unstamped");
         let err = store
-            .store(&named, &mem(&uid("claimer"), &ns, "slot", "claimed"))
+            .store(&named, &mem(&fresh_name("claimer"), &ns, "slot", "claimed"))
             .await
             .expect_err("a named caller cannot read an owner-less private row: refused");
         assert_eq!(conflict_id(&err), "", "seed {unstamped}: refused unnamed");
         assert_eq!(raw(&store, &legacy).await.0, "legacy text");
         let id = store
-            .store(&ctx, &mem(&uid("claimer"), &ns, "slot", "claimed"))
+            .store(&ctx, &mem(&fresh_name("claimer"), &ns, "slot", "claimed"))
             .await
             .expect("merge (trust-all viewer)");
         assert_eq!(id, legacy);
@@ -653,7 +662,7 @@ async fn pg_upsert_merge_onto_an_unstamped_row_leaves_it_unstamped_3626() {
             "the merge itself still happened"
         );
         // embedded store + batch
-        let legacy2 = uid("legacy2");
+        let legacy2 = fresh_name("legacy2");
         let mut seed = mem(&legacy2, &ns, "slot-emb", "legacy text");
         seed.metadata = unstamped.clone();
         store
@@ -663,7 +672,7 @@ async fn pg_upsert_merge_onto_an_unstamped_row_leaves_it_unstamped_3626() {
         let id = store
             .store_with_embedding(
                 &ctx,
-                &mem(&uid("claimer"), &ns, "slot-emb", "claimed"),
+                &mem(&fresh_name("claimer"), &ns, "slot-emb", "claimed"),
                 None,
                 None,
             )
@@ -676,7 +685,10 @@ async fn pg_upsert_merge_onto_an_unstamped_row_leaves_it_unstamped_3626() {
             "store_with_embedding: seed {unstamped}"
         );
         let ids = store
-            .store_batch(&ctx, &[mem(&uid("claimer"), &ns, "slot-emb", "batched")])
+            .store_batch(
+                &ctx,
+                &[mem(&fresh_name("claimer"), &ns, "slot-emb", "batched")],
+            )
             .await
             .expect("batch merge");
         assert_eq!(ids, vec![legacy2.clone()]);
@@ -687,13 +699,13 @@ async fn pg_upsert_merge_onto_an_unstamped_row_leaves_it_unstamped_3626() {
         );
     }
     // stamped control
-    let ns = uid("ns");
-    let owned = uid("owned");
+    let ns = fresh_name("ns");
+    let owned = fresh_name("owned");
     store
         .store(&named, &mem(&owned, &ns, "slot", "owned text"))
         .await
         .expect("seed");
-    let mut other = mem(&uid("other"), &ns, "slot", "x");
+    let mut other = mem(&fresh_name("other"), &ns, "slot", "x");
     other.metadata = serde_json::json!({ "agent_id": "ai:someone-else" });
     store.store(&ctx, &other).await.expect("merge");
     assert_eq!(
@@ -713,12 +725,12 @@ async fn pg_store_onto_another_agents_private_row_is_a_typed_unnamed_conflict_36
     let Some(store) = connect().await else { return };
     let alice = CallerContext::for_agent("ai:alice-3696");
     let bob = CallerContext::for_agent("ai:bob-3696");
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     let mut seed = mem(&a, &ns, "slot", "alice's text");
     seed.metadata = serde_json::json!({ "agent_id": "ai:alice-3696", "scope": "private" });
     store.store(&alice, &seed).await.expect("seed");
-    let mut bobs = mem(&uid("b"), &ns, "slot", "bob's text");
+    let mut bobs = mem(&fresh_name("b"), &ns, "slot", "bob's text");
     bobs.metadata = serde_json::json!({ "agent_id": "ai:bob-3696", "scope": "private" });
 
     let err = store.store(&bob, &bobs).await.expect_err("store: refused");
@@ -758,7 +770,7 @@ async fn pg_store_onto_another_agents_private_row_is_a_typed_unnamed_conflict_36
         Some(a.clone())
     );
     // the owner's re-store still merges
-    let mut again = mem(&uid("c"), &ns, "slot", "alice v2");
+    let mut again = mem(&fresh_name("c"), &ns, "slot", "alice v2");
     again.metadata = serde_json::json!({ "agent_id": "ai:alice-3696", "scope": "private" });
     let id = store.store(&alice, &again).await.expect("owner merges");
     assert_eq!(id, a);
@@ -777,12 +789,12 @@ async fn pg_refused_conflict_keeps_its_typed_shape_and_a_visible_occupant_keeps_
     let alice = CallerContext::for_agent("ai:alice-3696");
     let bob = CallerContext::for_agent("ai:bob-3696");
     let admin = CallerContext::for_admin("ai:substrate-3696");
-    let ns = uid("ns");
-    let a = uid("a");
+    let ns = fresh_name("ns");
+    let a = fresh_name("a");
     let mut seed = mem(&a, &ns, "slot", "alice's text");
     seed.metadata = serde_json::json!({ "agent_id": "ai:alice-3696", "scope": "private" });
     store.store(&alice, &seed).await.expect("seed");
-    let mut bobs = mem(&uid("b"), &ns, "slot", "bob's text");
+    let mut bobs = mem(&fresh_name("b"), &ns, "slot", "bob's text");
     bobs.metadata = serde_json::json!({ "agent_id": "ai:bob-3696", "scope": "private" });
     // hidden to bob: typed Conflict, id EMPTY
     let err = store
@@ -819,4 +831,185 @@ async fn pg_refused_conflict_keeps_its_typed_shape_and_a_visible_occupant_keeps_
         "alice's text",
         "never written into"
     );
+}
+
+// ------------------------------------------------- #8341 INV-4: pg tsv parity
+
+const TSV_SCRATCH_PREFIX: &str = "ai_memory_tsv8341_";
+/// The v101 shape: v102 is stamp-only on postgres, so dropping its stamp is
+/// the whole of the v101-equivalent rewind.
+const V101_EQUIVALENT: i32 = 101;
+const V103_TIP: i32 = 103;
+const TSV_AMENDED_TITLE: &str = "plain ascii";
+/// `(title, content)`; titles are unique so they key the snapshot.
+const TSV_CORPUS: [(&str, &str); 5] = [
+    ("plain ascii", "the quick brown fox jumps over the lazy dog"),
+    ("Unicode Title Éé", "café naïve straße 東京 São Paulo"),
+    ("punctuation", "a-b c_d e.f 'quoted' \"double\" 50% x/y"),
+    (
+        "agent shaped",
+        r#"{"agent_pubkey":"key-8341","pubkey_bound_at":"2026-01-01T00:00:00Z"}"#,
+    ),
+    ("empty body", ""),
+];
+const TSV_LONG_TITLE: &str = "long body";
+const TSV_LONG_WORDS: usize = 4_000;
+
+async fn tsv_pool(url: &str) -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(15))
+        .connect(url)
+        .await
+        .expect("pool connect")
+}
+
+/// Raw writes, so the v101-equivalent store is written without the binary's
+/// ladder: what is compared is the database-side `tsv` projection.
+async fn write_tsv_corpus(pool: &sqlx::PgPool, ns: &str) {
+    let long: String = (0..TSV_LONG_WORDS)
+        .map(|i| format!("word{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rows = TSV_CORPUS
+        .iter()
+        .map(|(t, c)| ((*t).to_string(), (*c).to_string()))
+        .chain(std::iter::once((TSV_LONG_TITLE.to_string(), long)));
+    for (title, content) in rows {
+        sqlx::query(
+            "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
+             confidence, source, metadata, access_count, created_at, updated_at) \
+             VALUES ($1, 'long', $2, $3, $4, '[]', 5, 1.0, 'api', '{}', 0, \
+             '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .bind(fresh_name("tsv8341"))
+        .bind(ns)
+        .bind(&title)
+        .bind(&content)
+        .execute(pool)
+        .await
+        .expect("insert corpus row");
+    }
+    sqlx::query(
+        "UPDATE memories SET content = content || ' amended' WHERE namespace = $1 AND title = $2",
+    )
+    .bind(ns)
+    .bind(TSV_AMENDED_TITLE)
+    .execute(pool)
+    .await
+    .expect("amend one row");
+}
+
+/// `(title, content, tsv)` of every row of `ns`, ordered by title.
+async fn tsv_snapshot(pool: &sqlx::PgPool, ns: &str) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT title, content, tsv::text FROM memories WHERE namespace = $1 ORDER BY title",
+    )
+    .bind(ns)
+    .fetch_all(pool)
+    .await
+    .expect("tsv snapshot")
+}
+
+/// The user triggers on `memories` and the `tsv` column definition: v102
+/// must change neither.
+async fn tsv_catalog(pool: &sqlx::PgPool) -> (Vec<(String, String)>, Option<String>) {
+    let triggers = sqlx::query_as(
+        "SELECT tgname::text, pg_get_triggerdef(oid) FROM pg_trigger \
+         WHERE tgrelid = 'memories'::regclass AND NOT tgisinternal ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("memories triggers");
+    let generation = sqlx::query_scalar(
+        "SELECT generation_expression::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'memories' AND column_name = 'tsv'",
+    )
+    .fetch_optional(pool)
+    .await
+    .expect("tsv column")
+    .flatten();
+    (triggers, generation)
+}
+
+async fn max_version(pool: &sqlx::PgPool) -> i32 {
+    sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+        .fetch_one(pool)
+        .await
+        .expect("schema_version")
+}
+
+/// #8341 INV-4 - the v102 rung is stamp-only on postgres: rows written at the
+/// v101-equivalent store keep a byte-identical `tsv` across the v102 ladder,
+/// and the same corpus written at v102 projects the identical `tsv`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pg_tsv_rows_are_identical_at_v101_equivalent_and_v102_8341() {
+    let Some(admin_url) = common::postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+        return;
+    };
+    let scratch = ScratchDb::create(&admin_url, TSV_SCRATCH_PREFIX)
+        .await
+        .expect("scratch db");
+    let url = scratch.url();
+    drop(PostgresStore::connect(&url).await.expect("greenfield"));
+    let pool = tsv_pool(&url).await;
+    assert_eq!(max_version(&pool).await, V103_TIP);
+    let catalog_v102 = tsv_catalog(&pool).await;
+
+    sqlx::query("DELETE FROM schema_version WHERE version > $1")
+        .bind(V101_EQUIVALENT)
+        .execute(&pool)
+        .await
+        .expect("rewind to v101");
+    assert_eq!(max_version(&pool).await, V101_EQUIVALENT);
+    let (ns_v101, ns_v102) = (fresh_name("tsv-v101"), fresh_name("tsv-v102"));
+    write_tsv_corpus(&pool, &ns_v101).await;
+    let at_v101 = tsv_snapshot(&pool, &ns_v101).await;
+    assert_eq!(
+        at_v101.len(),
+        TSV_CORPUS.len() + 1,
+        "every corpus row lands"
+    );
+    // tsv = to_tsvector('english', title || content || tags): every row
+    // carries at least its title lexemes, so none is empty.
+    assert!(
+        at_v101.iter().all(|(_, _, tsv)| !tsv.is_empty()),
+        "every row projects a non-empty tsv: {at_v101:?}"
+    );
+    let amended = at_v101
+        .iter()
+        .find(|(t, _, _)| t == TSV_AMENDED_TITLE)
+        .expect("amended row");
+    assert!(amended.1.ends_with(" amended"), "{amended:?}");
+    assert!(amended.2.contains("'fox'"), "{amended:?}");
+    assert!(
+        amended.2.contains("'amend'"),
+        "the update re-projects: {amended:?}"
+    );
+
+    drop(
+        PostgresStore::connect(&url)
+            .await
+            .expect("ladder re-runs v102"),
+    );
+    assert_eq!(max_version(&pool).await, V103_TIP);
+    assert_eq!(
+        tsv_snapshot(&pool, &ns_v101).await,
+        at_v101,
+        "the v102 rung must not rewrite any v101 row's tsv"
+    );
+    assert_eq!(
+        tsv_catalog(&pool).await,
+        catalog_v102,
+        "v102 changes no memories trigger and not the tsv expression"
+    );
+
+    write_tsv_corpus(&pool, &ns_v102).await;
+    assert_eq!(
+        tsv_snapshot(&pool, &ns_v102).await,
+        at_v101,
+        "the same corpus projects the identical tsv at v101 and v102"
+    );
+    pool.close().await;
 }

@@ -66,6 +66,9 @@
 //! cargo test --test append_only_spine_guard_g6 -- --nocapture
 //! ```
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::path::{Path, PathBuf};
 
 /// Recursively visit every `.rs` file under `dir`, handing each
@@ -138,6 +141,20 @@ fn is_fn_decl_line(line: &str) -> bool {
     before_ok && ident_ok && line.contains('(')
 }
 
+/// Strip one leading visibility qualifier: `pub `, or any restricted form
+/// `pub(crate) ` / `pub(super) ` / `pub(self) ` / `pub(in path) ` (#7563).
+fn strip_pub_qualifier(t: &str) -> &str {
+    if let Some(rest) = t.strip_prefix("pub ") {
+        return rest;
+    }
+    if let Some(rest) = t.strip_prefix("pub(")
+        && let Some(close) = rest.find(") ")
+    {
+        return &rest[close + 2..];
+    }
+    t
+}
+
 /// Does the line open a module-scope `static` / `const` item (`static NAME:`
 /// after optional `pub` qualifiers)? #3690 — the sqlite `memories` upsert
 /// statements are `LazyLock<String>` STATICS built once per process, so the
@@ -146,8 +163,7 @@ fn is_fn_decl_line(line: &str) -> bool {
 /// statement it IS, and the fn that runs it carries its own.
 fn is_static_decl_line(line: &str) -> bool {
     let t = line.trim_start();
-    let t = t.strip_prefix("pub ").unwrap_or(t);
-    let t = t.strip_prefix("pub(crate) ").unwrap_or(t);
+    let t = strip_pub_qualifier(t);
     (t.starts_with("static ") || t.starts_with("const ")) && t.contains(':')
 }
 
@@ -485,7 +501,10 @@ struct UnroutedSite {
 /// sites that are NOT inside an `APPEND-ONLY-SANCTIONED` fn and NOT
 /// allow-listed.
 fn collect_unrouted_sites() -> Vec<UnroutedSite> {
-    let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src_root = pathpin::pin_rs_root(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    );
 
     // P1 / P3 needles assembled at runtime (split/concat) so this guard file's
     // own literal cannot self-trip a future copy of the guard.
@@ -653,18 +672,27 @@ fn p4_flags_postgres_spaced_conflict_target_and_title_assignment() {
 fn p4_ignores_do_nothing_and_non_durable_and_other_tables() {
     // DO NOTHING destroys nothing.
     let do_nothing = "ON CONFLICT(title, namespace) DO NOTHING RETURNING id;";
-    assert!(p4_on_conflict_do_update_durable_text(do_nothing).is_empty());
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(do_nothing),
+        [] as [usize; 0]
+    );
 
     // A memories upsert that touches ONLY derived/temporal columns is out of
     // scope (content/title are untouched).
     let derived_only =
         "ON CONFLICT(title, namespace) DO UPDATE SET version = memories.version + 1;";
-    assert!(p4_on_conflict_do_update_durable_text(derived_only).is_empty());
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(derived_only),
+        [] as [usize; 0]
+    );
 
     // A `content`-bearing upsert on a DIFFERENT conflict target (not the
     // memories `(title, namespace)` index) must NOT be flagged.
     let other_table = "ON CONFLICT(agent_id, peer_id) DO UPDATE SET content = excluded.content;";
-    assert!(p4_on_conflict_do_update_durable_text(other_table).is_empty());
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(other_table),
+        [] as [usize; 0]
+    );
 }
 
 #[test]
@@ -719,7 +747,10 @@ fn p4_flags_the_interpolated_conflict_target_spelling_3690() {
     );
     // The placeholder with a self-preserving arm is still not flagged.
     let keep = "{conflict_target} DO UPDATE SET content = memories.content;";
-    assert!(p4_on_conflict_do_update_durable_text(keep).is_empty());
+    assert_eq!(
+        p4_on_conflict_do_update_durable_text(keep),
+        [] as [usize; 0]
+    );
 }
 
 #[test]
@@ -730,7 +761,10 @@ fn p4_matches_the_real_insert_inner_and_pg_store_are_sanctioned() {
     // which already covers routing; here we assert the detector finds the
     // production upserts at all, so a future refactor that hides them from the
     // scan can't silently disable the invariant.
-    let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src_root = pathpin::pin_rs_root(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        pathpin::SRC_RS_MIN,
+    );
     let mut p4_total = 0usize;
     walk_rs_files(&src_root, &mut |_path, raw| {
         let stripped = strip_rust_comments(raw);
@@ -743,4 +777,32 @@ fn p4_matches_the_real_insert_inner_and_pg_store_are_sanctioned() {
          upsert, #2948) AND the federation newer-wins CASE merge (sqlite \
          `insert_if_newer` + pg `apply_remote_memory`, #2954); found {p4_total}"
     );
+}
+
+#[test]
+fn restricted_visibility_static_carries_the_sanction_marker_7563() {
+    // #7563: a `pub(super) static` statement holder is an enclosing item, so
+    // its marker sanctions the SQL; the same static WITHOUT the marker is
+    // still flagged (the guard stays load-bearing).
+    for vis in [
+        "pub ",
+        "pub(crate) ",
+        "pub(super) ",
+        "pub(in crate::storage) ",
+    ] {
+        let marked = format!(
+            "{vis}static S: LazyLock<String> = LazyLock::new(|| {{\n    // APPEND-ONLY-SANCTIONED (test)\n    format!(\"x DO UPDATE SET content = excluded.content\")\n}});"
+        );
+        let lines: Vec<&str> = marked.lines().collect();
+        assert!(
+            enclosing_fn_has_marker(&lines, 2),
+            "marker must sanction a `{vis}static`"
+        );
+        let bare = marked.replace("APPEND-ONLY-SANCTIONED", "no marker here");
+        let lines: Vec<&str> = bare.lines().collect();
+        assert!(
+            !enclosing_fn_has_marker(&lines, 2),
+            "an unmarked `{vis}static` must stay flagged"
+        );
+    }
 }

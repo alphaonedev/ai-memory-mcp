@@ -90,6 +90,12 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("merge_inbound begin tx", e))?;
+        if tombstone_serial_4029::admit_or_tombstoned(&mut tx, &inbound.id)
+            .await
+            .map_err(|e| to_store_err("merge_inbound tombstone gate", e))?
+        {
+            return Ok(inbound.id.clone());
+        }
         let existing_row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE)
             .bind(&inbound.id)
             .fetch_optional(&mut *tx)
@@ -132,11 +138,13 @@ impl PostgresStore {
         // primary LWW key) to a freshness ceiling (identical to the sqlite
         // `db::merge_inbound` boundary, no per-backend drift) so an enrolled
         // relay cannot win the merge by stamping a far-future timestamp.
-        let prepared = crate::models::clamp_inbound_updated_at(
+        let mut prepared = crate::models::clamp_inbound_updated_at(
             sanitized,
             &chrono::Utc::now().to_rfc3339(),
             crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS,
         );
+        // #4218 — bound the peer's version against the local row.
+        crate::models::replicated_version::bound_inbound_row(&mut prepared, &existing);
         let merged = crate::models::merge_memory(&existing, &prepared);
         // #2863 — atomic `agent_attested` re-assert (postgres twin of the sqlite
         // `db::merge_inbound` path): `sanitize` above demoted the inbound level
@@ -147,15 +155,25 @@ impl PostgresStore {
         // restored level flows into the `metadata` column encoded below, so it is
         // written in the SAME UPDATE (atomic, no crash window). No-op when
         // `receiver_verified` is false.
-        let merged =
+        let mut merged =
             crate::models::reassert_verified_attestation(merged, inbound, receiver_verified);
+        // #4216 — a merge that changed user data moves the version (the shared
+        // predicate, evaluated in this tx against the `FOR UPDATE` row).
+        crate::models::replicated_version::apply_version_rule(&existing, &mut merged);
 
         // Encode the JSON-shaped columns the same way the
         // `apply_remote_memory` insert path does.
-        let created_at = parse_rfc3339_required(&merged.created_at)?;
-        let updated_at = parse_rfc3339_required(&merged.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(merged.last_accessed_at.as_deref());
-        let expires_at = parse_rfc3339_opt(merged.effective_expires_at().as_deref());
+        // #10403 — every write clock of the merged row through the ONE
+        // `WriteClock` rule the sqlite `overwrite_full_row_by_id` twin
+        // applies: an unparseable clock is refused with its exact reason
+        // (the transaction rolls back on drop), never silently bound NULL.
+        let created_at = pg_write_clock(field_names::CREATED_AT, &merged.created_at)?;
+        let updated_at = pg_write_clock(field_names::UPDATED_AT, &merged.updated_at)?;
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            merged.last_accessed_at.as_deref(),
+        )?;
+        let expires_at = pg_expires_at(&merged)?;
         let tags_json =
             serde_json::to_value(&merged.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -182,7 +200,10 @@ impl PostgresStore {
             ),
             None => None,
         };
-        let confidence_decayed_at = parse_rfc3339_opt(merged.confidence_decayed_at.as_deref());
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            merged.confidence_decayed_at.as_deref(),
+        )?;
         let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(&merged);
         // #2292 — at-rest content-seal on the same-id federation-MERGE funnel.
         // This funnel (found during the #2292 sweep; NOT in the issue's audit

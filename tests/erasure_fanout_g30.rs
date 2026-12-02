@@ -22,6 +22,8 @@ fn seed_memory(conn: &rusqlite::Connection, namespace: &str, title: &str, conten
         content: content.to_string(),
         memory_kind: MemoryKind::Observation,
         metadata: serde_json::json!({ "agent_id": "ai:test:g30" }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..Memory::default()
     };
     db::insert(conn, &mem).expect("insert memory")
@@ -183,6 +185,7 @@ fn forget_tombstone_blocks_resurrection_g30() {
         namespace: "g30-resurrect".to_string(),
         title: "rnote".to_string(),
         content: "original secret content".to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: "2999-01-01T00:00:00Z".to_string(),
         memory_kind: MemoryKind::Observation,
         ..Memory::default()
@@ -373,6 +376,7 @@ fn delete_tombstone_blocks_insert_if_newer_3192() {
         namespace: "g30-delete".to_string(),
         title: "dnote".to_string(),
         content: "original secret content".to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
         updated_at: "2999-01-01T00:00:00Z".to_string(),
         memory_kind: MemoryKind::Observation,
         ..Memory::default()

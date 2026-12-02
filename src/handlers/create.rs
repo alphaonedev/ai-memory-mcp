@@ -114,7 +114,12 @@ pub(crate) async fn resolve_pre_event_namespaces(
     let mut out: Vec<String> = Vec::new();
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        let ctx = crate::handlers::parity::http_caller_ctx(headers, None);
+        // #9342 — an unresolvable caller resolves NO namespace, which the
+        // dispatcher turns into the fail-closed refusal documented above;
+        // never the silent `anonymous:invalid` principal.
+        let Ok(ctx) = crate::handlers::parity::http_caller_ctx_checked(headers, None) else {
+            return Vec::new();
+        };
         for id in ids {
             if let Ok(mem) = app.store.get(&ctx, id).await
                 && !out.contains(&mem.namespace)
@@ -278,9 +283,6 @@ impl CreateFieldError {
 /// principal EXACTLY once for the whole batch (its historical behaviour) while
 /// still sharing the per-row field resolution below.
 pub(crate) fn resolve_create_caller(headers: &HeaderMap) -> Result<String, CreateFieldError> {
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
     // #907 (security-high, 2026-05-19) — sibling of #874/#901/#905.
     // The pre-#907 path preferred caller-supplied
     // `body.agent_id` / `metadata.agent_id` over the authenticated
@@ -294,11 +296,15 @@ pub(crate) fn resolve_create_caller(headers: &HeaderMap) -> Result<String, Creat
     // Header-only authentication now; caller-supplied claims (if
     // present) must MATCH the authenticated caller else 403. The
     // metadata stamp is forced to the resolved caller below.
-    crate::identity::resolve_http_agent_id(None, header_agent_id).map_err(|e| CreateFieldError {
-        status: StatusCode::BAD_REQUEST,
-        code: crate::errors::error_codes::VALIDATION_FAILED,
-        field: "agent_id",
-        message: crate::errors::msg::invalid("agent_id", e),
+    // #9616 — the one header reader refuses a non-UTF-8 or repeated
+    // header with the same named message as a malformed one.
+    crate::handlers::caller_identity::resolve_caller(headers, None).map_err(|refusal| {
+        CreateFieldError {
+            status: StatusCode::BAD_REQUEST,
+            code: crate::errors::error_codes::VALIDATION_FAILED,
+            field: crate::handlers::caller_identity::AGENT_ID_FIELD,
+            message: refusal.message().to_string(),
+        }
     })
 }
 
@@ -916,7 +922,7 @@ fn insert_create_with_quota(
 ///
 /// Per ADR-0001 the substrate does NOT roll back on quorum failure:
 /// the local commit has already landed when we reach this stage. A
-/// quorum miss surfaces 503 + `Retry-After: 2` and the sync-daemon's
+/// quorum miss surfaces `202 Accepted` + `quorum_met:false` and the sync-daemon's
 /// eventual-consistency loop catches stragglers up. A `Some(fed)` +
 /// `Ok(got)` path includes `quorum_acks: <count>` on the response.
 async fn fanout_and_assemble_create_response(
@@ -1038,8 +1044,8 @@ async fn fanout_and_assemble_create_response(
     }
 
     // v0.7 federation: fan out to peers when --quorum-writes is
-    // configured. Per ADR-0001 a failed quorum returns 503 but does
-    // NOT roll back the local write.
+    // configured. Per ADR-0001 a failed quorum returns `202 Accepted` +
+    // `quorum_met:false` and does NOT roll back the local write.
     if let Some(fed) = app.federation.as_ref() {
         let mut mem_echo = mem.clone();
         mem_echo.id = actual_id.to_string();
@@ -1562,7 +1568,8 @@ async fn create_memory_postgres(
 
     // #1480 — evaluate the pipelined quorum result now that the local
     // write is durable and audit/dispatch have fired. A failed quorum
-    // returns 503 but never rolls back the local write (ADR-0001).
+    // returns `202 Accepted` + `quorum_met:false` and never rolls back the
+    // local write (ADR-0001).
     let mut receipt_quorum = None;
     if let Some(quorum_res) = quorum_outcome {
         match quorum_res {

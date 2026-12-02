@@ -3,11 +3,11 @@ layout: doc
 ---
 # Federation hardening (mTLS + X-API-Key + peer attestation)
 
-> ## Certified trust boundary (canonical)
->
+## Certified trust boundary (canonical)
+
 > **This is the canonical statement of the federation trust boundary. Where it conflicts with anything else in this or any other federation document, this statement supersedes.**
 >
-> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (#1968). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
+> Peers are **authenticated but NOT trusted for integrity or authorization**: a peer must not write, link, approve, veto, or set governance outside its PeerScope. Peers **ARE trusted for confidentiality** of content routed to them: a receiving peer stores and can read that content in plaintext (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)). Isolation between mutually-distrusting tenants is achieved by **disjoint deployments**, not by cryptography and not by PeerScope. A peer you would not let read a namespace must not be federated that namespace.
 
 > **Looking for zero-touch trust?** This document covers the
 > **transport/identity hardening** layer — mTLS allowlist, X-API-Key, and
@@ -312,6 +312,8 @@ Pinned by [`tests/federation_b2_hardening.rs`](../tests/federation_b2_hardening.
 
 | Var | Default | Effect |
 |---|---|---|
+| `AI_MEMORY_FED_PEER_OUTBOUND_SCOPE` | unset → every peer denied | Sender-side per-peer namespace scope (#9996): JSON keyed by peer URL, `{"allowed_namespaces":[...]}` per peer. A peer with no key is sent nothing on any outbound path; `["**"]` is the explicit all-scope and fails `doctor --posture enterprise-federation`. Malformed or unknown keys refuse boot. |
+| `AI_MEMORY_FED_QUORUM_PEERS` | unset | The one shared source of the peer list under the enterprise-federation posture (#10059): comma-separated https peer URLs, the exact `--quorum-peers` / `--peers` value. With the posture armed, `serve` and `sync-daemon` refuse boot when it is absent or names a different peer set than the flag, and `doctor --posture enterprise-federation` check #23 judges the outbound scope against it. Outside the posture it is not read. |
 | `AI_MEMORY_FED_PEER_ATTESTATION` | unset → empty allowlist | When set to JSON, populates the per-peer `PeerScope` allowlist. Unset = absent authorization: default-deny on `/sync/since` and default-required inbound writes. With configured peers, Standard warns and `asi-hard` refuses boot. Key enrollment is separate. |
 | `AI_MEMORY_FED_SYNC_TRUST_PEER` | unset (deny) | When set to `"1"`, widens "no scope row" cases on `/sync/since` to legacy full-dump behavior. Once a scope row exists for a peer, its namespace list is the authoritative gate and the bypass is ignored. |
 | `AI_MEMORY_FED_TRUST_BODY_AGENT_ID` | unset (deny) | When set to `"1"`, the substrate trusts the wire body's `agent_id` claim instead of the authenticated peer-id. Default: header wins. |
@@ -486,8 +488,7 @@ independently — these are layered on top.
 - **Outbound server-cert verification is fail-closed
   ([#2448](https://github.com/alphaonedev/ai-memory-mcp/issues/2448)).**
   Federation replicates **plaintext** memory content (it is NOT
-  end-to-end encrypted —
-  [#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968)), so
+  end-to-end encrypted; see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)), so
   an unverified peer *server* certificate is a direct content-disclosure
   surface for an adversary in DNS or BGP position. The mTLS control cuts
   the other way: the peer fingerprint-pinning **our** client cert
@@ -547,6 +548,84 @@ leaves all three at their secure defaults:
   the map is configured. Distinct from the OUTBOUND server-cert pinning
   `AI_MEMORY_FED_PEER_FINGERPRINTS` above — this binds the peer's CLIENT
   cert to its claimed identity.
+
+### Outbound namespace scope (#9996)
+
+**`AI_MEMORY_FED_PEER_OUTBOUND_SCOPE`** (unset → every peer is sent
+nothing) is the sender-side twin of `AI_MEMORY_FED_PEER_ATTESTATION`. It
+uses the same entry shape and the same glob matcher:
+
+```bash
+export AI_MEMORY_FED_PEER_OUTBOUND_SCOPE='{
+  "https://peer-a.example:9077": {"allowed_namespaces": ["team-x/*"]},
+  "https://peer-b.example:9077": {"allowed_namespaces": ["shared", "ops/*"]}
+}'
+```
+
+- Each key is a configured `--quorum-peers` (or `sync-daemon --peers`)
+  URL; it is keyed internally by the stable hashed peer id. A key that
+  names no configured peer, two keys for one peer, a malformed value or
+  an over-long pattern refuses boot.
+- A peer with no key, or an empty list, is **denied**: no memory, link,
+  deletion, archive, namespace-meta or checkpoint item is sent to it on
+  any path (fan-out, quorum write, bulk catch-up, DLQ replay, the
+  sync-daemon push, erasure outbox). `["**"]` is the explicit all-scope.
+- Every path re-admits the body at send time, so a row queued before a
+  scope was narrowed is never sent outside the current scope. A refused
+  DLQ row is quarantined (cause label `outbound_scope` in
+  `ai_memory_federation_push_dlq_quarantined_by_cause_total`); it is never
+  deleted. The replay worker re-drives those rows once at each start, so
+  widening the scope and restarting the daemon delivers the rows the new
+  scope admits; the rest return to quarantine.
+- The quorum denominator is the set of peers whose scope admits the
+  write; when that set is smaller than the quorum minimum the write fails
+  with the typed `outbound_scope` error, distinct from a timeout.
+- Boot logs one WARN per unscoped peer. `doctor` shows a failing
+  `outbound_scope.<peer id>` row per unscoped peer under every posture,
+  and `doctor --posture enterprise-federation` check #23 fails on an
+  unscoped peer or an explicit `**` scope.
+- Under the enterprise-federation posture the peer list comes from ONE
+  shared source, `AI_MEMORY_FED_QUORUM_PEERS` (#10059), which `serve`,
+  `sync-daemon` and a fresh `doctor --posture` parse with the same
+  function. The daemon refuses boot when the key is absent, malformed or
+  names a different peer set than `--quorum-peers` / `--peers`, or when a
+  scope key names no peer of it. A bound boot prints
+  `federation shared source bound: <n> peer(s), digest sha256:<hex>`, and
+  check #23 prints the same digest: the row proves the boot configuration
+  the daemon is bound to, and an edit applies only after a restart. The
+  digest carries no credential. A fresh doctor without the posture signal
+  FAILs check #23.
+- The flag matches the key, and the digest is taken, over the binding
+  key (#10065): per peer, the URL the daemon dials (the peer URL with
+  trailing slashes trimmed plus `/api/v1/sync/push`, with the scheme and
+  host lowercased and a default port dropped; the path and userinfo keep
+  their case), its outbound patterns as a sorted set without repeats (or
+  deny) and its `peer_ids` as a sorted set. A flag that differs only in
+  path or userinfo case, or that lists a peer twice, is a different peer
+  set; reordered or repeated patterns give the same digest; a `peer_ids`
+  change gives a different one. A divergence refusal names the flag of
+  the entry point: `--quorum-peers` for `serve`, `--peers` for
+  `sync-daemon`.
+- **Upgrade note (#10059).** A deployment that ran under the
+  enterprise-federation posture with `--quorum-peers` alone must set
+  `AI_MEMORY_FED_QUORUM_PEERS` to the same comma-separated value before
+  upgrading, or the daemon refuses boot with a message that names the key
+  and the fix. Outside the posture nothing changes.
+- Items left out are counted per peer and namespace in
+  `ai_memory_federation_outbound_scope_filtered_total{peer_id,namespace}`
+  (Prometheus `/metrics`) and in the capabilities `federation_security`
+  report. The `/sync/since` serve-side filter counts into the same
+  series, under the configured peer id of the entry that scoped the pull.
+- `/sync/since` (the pull) is scoped the same way (#10037). An entry may
+  name `"peer_ids": ["ai:peer-b"]`, the authenticated ids that pull under
+  it. The pulling peer is the id bound to its mTLS client certificate,
+  else an `X-Peer-Id` whose `X-Memory-Sig` verified against its enrolled
+  key (`AI_MEMORY_FED_REQUIRE_SIG`, default on); a bare header selects
+  nothing. An unauthenticated pull or an id no entry names gets an empty
+  page with `scope_status: "outbound_scope_deny"`. A served row must pass
+  both this scope and `AI_MEMORY_FED_PEER_ATTESTATION`;
+  `AI_MEMORY_FED_SYNC_TRUST_PEER=1` never widens the outbound scope. Peer labels are hashed ids, never URLs; namespace labels are
+  cut at 128 bytes and the series set is capped at 1024 (`_overflow`).
 
 ## Federation subcollection coverage on a PostgreSQL receiver
 
@@ -623,11 +702,11 @@ local namespace cap, even if the sending peer's local cap is higher.
    failed to parse private key as RSA, ECDSA, or EdDSA`). Re-encoding with
    `openssl pkcs8 -topk8` does not help — the explicit parameters survive.
    Generate with OpenSSL 3 and force the named-curve encoding:
-   ```bash
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-       -pkeyopt ec_param_enc:named_curve -nodes \
-       -keyout peer.key -out peer.crt -days 365 -subj "/CN=peer-node-1"
-   ```
+```bash
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -pkeyopt ec_param_enc:named_curve -nodes \
+    -keyout peer.key -out peer.crt -days 365 -subj "/CN=peer-node-1"
+```
    (a P-256 PKCS#8 key is about 241 bytes), or use an RSA or Ed25519 key.
 2. **Populate `peer-fingerprints.allow`.** One fingerprint per line.
    Inline comments (`# label`) and `:` separators tolerated.
@@ -642,13 +721,13 @@ local namespace cap, even if the sending peer's local cap is higher.
    [`docs/enterprise-deployment.md` §8.4 / §8.6](enterprise-deployment.html)
    prescribe for a swarm — restated here so this checklist is a complete
    single turnkey path:
-   ```bash
-   # On the peer (one-time, if it has no keypair): writes bob@host2.pub
-   # under its key dir.
-   ai-memory identity generate --agent-id bob@host2
-   # Exchange bob@host2.pub out-of-band, then on THIS receiving daemon:
-   ai-memory identity import --agent-id bob@host2 --pub bob@host2.pub
-   ```
+```bash
+# On the peer (one-time, if it has no keypair): writes bob@host2.pub
+# under its key dir.
+ai-memory identity generate --agent-id bob@host2
+# Exchange bob@host2.pub out-of-band, then on THIS receiving daemon:
+ai-memory identity import --agent-id bob@host2 --pub bob@host2.pub
+```
    `import` writes a public-only `<agent_id>.pub` (no private half); the
    receive path resolves it via
    [`identity::verify::lookup_peer_public_key`](../src/identity/verify.rs).
@@ -928,13 +1007,22 @@ peer from **authoring as other agents** and from **pulling unrelated
 namespaces**. Those verbs are contained, and since #2489/#2480 so are the
 link, signal and pull-accept lanes (enrolled posture). What remains
 uncontained: the peer can read the plaintext of everything replicated
-to it — federation is **not** end-to-end encrypted
-([#1968](https://github.com/alphaonedev/ai-memory-mcp/issues/1968); see
-§"At-rest encryption and federation" below).
+to it. Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262).
+See also §"At-rest encryption and federation" below.
 
-**Opt-in quarantine of provenance-less inbound content
-([#1948](https://github.com/alphaonedev/ai-memory-mcp/issues/1948)).**
-`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED` (default `false`, opt-in) route-IN
+**Quarantine of provenance-less inbound content, forced ON by the federating
+shapes
+([#1948](https://github.com/alphaonedev/ai-memory-mcp/issues/1948),
+[#2967](https://github.com/alphaonedev/ai-memory-mcp/issues/2967)).**
+`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED` is pinned ON by the `[deployment]
+shape` on `federated`, `hive` and `production` when unset. On `federated` and
+`hive` a non-truthy value is a floor violation and refuses boot; on
+`production` the always-engaged `asi-hard` posture refuses a non-truthy value
+the same way, so no hardened shape can run with it off. It stays `false`
+(permissive, listed by `ai-memory config show`) only on `singleton` and
+`team` unless `asi-hard` is selected there too. One truthiness grammar
+(`1`, `true`, `yes`, `on`, case-insensitive after trim) is shared by the
+shape floor, the `asi-hard` floor and the `/sync/push` receive reader. Route-IN
 quarantines any inbound relayed memory that did NOT reach
 `attest_level=agent_attested` (no verified per-write content signature —
 it would otherwise land `claimed`): the row is stored with the system-only
@@ -945,7 +1033,7 @@ onward — it is hidden AND black-holed until dequarantine** (either
 automatically when a re-received copy later verifies `agent_attested`, or
 by operator dequarantine). Each quarantine increments
 `ai_memory_fed_quarantined_unattributed_total` and emits one WARN; the
-counter is always zero when the knob is off (the default), so a non-zero
+counter is always zero when the knob is off (the singleton and team shapes unless set; the federated, hive and production shapes force it on), so a non-zero
 value means a peer is relaying provenance-less content this node is
 black-holing.
 
@@ -960,7 +1048,7 @@ in-domain confinement primitive is `PeerScope.allowed_namespaces`,
 **which every inbound write lane now consults under an enrolled
 posture (#2489/#2480)**. The residual reason this is not a
 mutually-distrusting-tenant boundary is that federation replicates
-plaintext (#1968) and `trust_domain` is credential-replay scope only.
+plaintext (see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262)) and `trust_domain` is credential-replay scope only.
 For heterogeneous trust,
 §8.8 of `docs/enterprise-deployment.md` gives the correct answer:
 **use multiple disjoint swarms**, not one mesh with scopes.

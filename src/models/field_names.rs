@@ -49,6 +49,10 @@ pub const AGENT_PUBKEY: &str = "agent_pubkey";
 pub const PUBKEY_BOUND_AT: &str = "pubkey_bound_at";
 /// `pubkey_bindings_stripped` — import/sync report field name.
 pub const PUBKEY_BINDINGS_STRIPPED: &str = "pubkey_bindings_stripped";
+/// `skipped_by_covenant` — import/sync report field name: rows the
+/// destination kept out because the id is forgotten (tombstoned) or held
+/// under covenant.
+pub const SKIPPED_BY_COVENANT: &str = "skipped_by_covenant";
 /// `agent_type` — wire/row field name.
 pub const AGENT_TYPE: &str = "agent_type";
 /// `allowed_tools` — wire/row field name.
@@ -95,6 +99,13 @@ pub const ARCHIVE_REASON_SYNC_PUSH: &str = "sync_push";
 /// `overwrite_full_row_by_id`, postgres `merge_inbound`). One spelling, so the
 /// two backends cannot drift on the reason `archive list` shows.
 pub const ARCHIVE_REASON_FEDERATION_MERGE: &str = "federation_merge";
+/// #9018 — `archive_reason` for a consolidate SOURCE when the tombstone
+/// sub-flag is OFF (the legacy disposition). Before #9018 that arm
+/// hard-deleted every source with no archive row, so the merged-away text was
+/// gone for good. Both backends now move each source into `archived_memories`
+/// (plus its links) under this reason in the consolidate tx, so
+/// `archive restore` can bring it back. One spelling for both backends.
+pub const ARCHIVE_REASON_CONSOLIDATE: &str = "consolidate";
 /// `atomisation_archived_at` — wire/row field name.
 pub const ATOMISATION_ARCHIVED_AT: &str = "atomisation_archived_at";
 /// `atom_count` — wire/row field name.
@@ -107,6 +118,22 @@ pub const ATOM_OF: &str = "atom_of";
 pub const MENTIONED_ENTITY_ID: &str = "mentioned_entity_id";
 /// `attest_level` — wire/row field name.
 pub const ATTEST_LEVEL: &str = "attest_level";
+/// `shared_from` — id of the source row a `memory_share` copy was cloned from
+/// (#8513 re-owned-row provenance).
+pub const SHARED_FROM: &str = "shared_from";
+/// `shared_from_agent_id` — owner of the source row of a shared copy.
+pub const SHARED_FROM_AGENT_ID: &str = "shared_from_agent_id";
+/// `atomised_from` — id of the source row an atom was decomposed from (#8513).
+pub const ATOMISED_FROM: &str = "atomised_from";
+/// `atomised_from_agent_id` — owner of the source row of an atom (#8513).
+pub const ATOMISED_FROM_AGENT_ID: &str = "atomised_from_agent_id";
+/// `promoted_from` — id of the source row a promotion clone was built from.
+pub const PROMOTED_FROM: &str = "promoted_from";
+/// `promoted_from_agent_id` — owner of the source row of a promotion clone.
+pub const PROMOTED_FROM_AGENT_ID: &str = "promoted_from_agent_id";
+/// `attest_reset_reason` — why a re-owned clone dropped the source row's
+/// attestation (#8513): the clone path that re-owned it.
+pub const ATTEST_RESET_REASON: &str = "attest_reset_reason";
 /// `attestation_downgraded` — import/sync report field name.
 pub const ATTESTATION_DOWNGRADED: &str = "attestation_downgraded";
 /// `resolved_at` — wire/row field name for a checkpoint's resolution timestamp
@@ -150,6 +177,11 @@ pub const PRINCIPAL: &str = "principal";
 pub const SUITE_TAG: &str = "suite_tag";
 /// `session_id` — optional presence-encoded session id key.
 pub const SESSION_ID: &str = "session_id";
+/// `crdt_field_clocks` — v1.0.0 #4031 reserved metadata key carrying the
+/// per-field versions of values a CRDT merge RETAINED from an operand older
+/// than the merged row (see `models::crdt_field_clock`). Written only by
+/// `merge_memory`; replicated with the row so every peer joins identically.
+pub const CRDT_FIELD_CLOCKS: &str = "crdt_field_clocks";
 /// `version_vector` — per-memory CRDT vector-clock metadata key (#1756 /
 /// #1719 item 2). Lives inside `metadata`; merged by pointwise-max.
 pub const VERSION_VECTOR: &str = "version_vector";
@@ -186,6 +218,12 @@ pub const CONFIDENCE_SIGNALS: &str = "confidence_signals";
 pub const CONFIDENCE_SOURCE: &str = "confidence_source";
 /// `confirmed_contradictions` — wire/row field name.
 pub const CONFIRMED_CONTRADICTIONS: &str = "confirmed_contradictions";
+/// #9213 — `autonomy_hook_degraded` `memory_store` RESPONSE key (never row
+/// metadata): `[{hook, candidate_id?, reason}]`, absent when no hook degraded.
+pub const AUTONOMY_HOOK_DEGRADED: &str = "autonomy_hook_degraded";
+/// #9213 — `summary_degraded` `memory_session_start` RESPONSE key: the reason
+/// code of a failed LLM summary, absent when the summary succeeded or never ran.
+pub const SUMMARY_DEGRADED: &str = "summary_degraded";
 /// `consolidated` — wire/row field name.
 pub const CONSOLIDATED: &str = "consolidated";
 /// `content_sha256` — wire/row field name.
@@ -499,6 +537,9 @@ pub const SENDER_POLICY_SEQ: &str = "sender_policy_seq";
 pub const SHAPE: &str = "shape";
 /// `signing_agent` — wire/row field name.
 pub const SIGNING_AGENT: &str = "signing_agent";
+/// `signature_verified` — skill / memory read payload flag (#8834): whether the
+/// stored signature was verified on this read.
+pub const SIGNATURE_VERIFIED: &str = "signature_verified";
 /// `similar_count` — boot / session_start payload annotation (#3352): how
 /// many other near-duplicate rows were collapsed into this representative.
 /// Absent when the cluster is a singleton (no wire noise on the common path).
@@ -581,6 +622,9 @@ pub const TRANSCRIPTS: &str = "transcripts";
 pub const TRANSITIVE_COUNT: &str = "transitive_count";
 /// `transitive_suspects` — MCP/HTTP `memory_dependents_of_invalidated`.
 pub const TRANSITIVE_SUSPECTS: &str = "transitive_suspects";
+/// `truncated` — `memory_skill_list` response flag (#8834): the listing
+/// reached `SKILL_LIST_PAGE_LIMIT` and more rows matched.
+pub const TRUNCATED: &str = "truncated";
 /// `unread_only` — wire/row field name.
 pub const UNREAD_ONLY: &str = "unread_only";
 /// `unretired` — #2024 skill-retire lifecycle response flag (bool; the
@@ -594,3 +638,9 @@ pub const UPDATED_SINCE: &str = "updated_since";
 pub const VALID_FROM: &str = "valid_from";
 /// `valid_until` — wire/row field name.
 pub const VALID_UNTIL: &str = "valid_until";
+/// `links_applied` — link-restore / federation receipt count of applied edges.
+pub const LINKS_APPLIED: &str = "links_applied";
+/// `source_cid` — lineage-DAG source content-id mirror column/wire field.
+pub const SOURCE_CID: &str = "source_cid";
+/// `target_cid` — lineage-DAG target content-id mirror column/wire field.
+pub const TARGET_CID: &str = "target_cid";

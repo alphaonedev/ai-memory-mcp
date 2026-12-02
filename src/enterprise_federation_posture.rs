@@ -89,6 +89,9 @@
 
 use crate::config::{AppConfig, PermissionsMode};
 use crate::federation::peer_attestation::{PEER_ATTESTATION_ENV, PeerScope};
+// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive, trimmed),
+// shared crate-wide (#3200, #2967); this module keeps no private copy.
+use crate::security_profile::is_truthy;
 use std::collections::HashMap;
 
 /// #3553 — the `PRAGMA synchronous` posture row (check #21) and its test.
@@ -96,6 +99,10 @@ mod synchronous;
 
 /// #3199 — the backup-manifest-signing posture row (check #22) and its test.
 mod backup_signing;
+mod outbound_scope; // #9996 — the outbound scope posture row (check #23) and its test.
+
+/// #9954 — the peer server-cert pin-file posture row (check #10) and its tests.
+mod peer_pins;
 
 /// The one certified posture name this module (and `doctor --posture`)
 /// recognises. Additional certified postures would each get their own
@@ -137,7 +144,8 @@ pub const ENV_PG_AT_REST_ATTESTED: &str = "AI_MEMORY_PG_AT_REST_ATTESTED";
 /// `synchronous=FULL` attestation, and until this row nothing in the report
 /// NAMED the level or the durability class it buys). #3199 raised it
 /// 21 → 22 (check #22: backup manifests verify against the operator key).
-pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 22;
+/// #9996 raised it 22 → 23 (check #23: every peer has a narrowed outbound scope).
+pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 23;
 
 /// `tracing` target for the §5.3 boot-banner rows
 /// (`daemon_runtime::run`, the B2 fix — see module docs). Hoisted to a
@@ -187,15 +195,6 @@ fn check(
             remediation.to_string()
         },
     }
-}
-
-/// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive,
-/// trimmed) shared by every `AI_MEMORY_*` boolean knob in this crate.
-fn is_truthy(v: &str) -> bool {
-    matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
 }
 
 /// #3061 — best-effort machine check that a `postgres://` DSN pins libpq's
@@ -453,22 +452,7 @@ pub fn evaluate_with_live(
     ));
 
     // ---- 10. AI_MEMORY_FED_PEER_FINGERPRINTS=<set> -----------------
-    let fp_path = std::env::var(crate::tls::FED_PEER_FINGERPRINTS_ENV).unwrap_or_default();
-    let fp_set = !fp_path.trim().is_empty();
-    let fp_readable = fp_set && std::path::Path::new(fp_path.trim()).is_file();
-    out.push(check(
-        crate::tls::FED_PEER_FINGERPRINTS_ENV,
-        "<set> to a readable peer server-cert pin file",
-        if !fp_set {
-            "(unset)".to_string()
-        } else if fp_readable {
-            fp_path.clone()
-        } else {
-            format!("{fp_path} (not a readable file)")
-        },
-        fp_readable,
-        "set AI_MEMORY_FED_PEER_FINGERPRINTS to a `<host> <sha256-hex>` pin file (#1678)",
-    ));
+    out.push(peer_pins::check_peer_fingerprints());
 
     // ---- 11 + 12. AI_MEMORY_FED_PEER_ATTESTATION -------------------
     let attestation_raw = std::env::var(PEER_ATTESTATION_ENV).unwrap_or_default();
@@ -521,8 +505,8 @@ pub fn evaluate_with_live(
 
     // ---- 13. AI_MEMORY_FED_SYNC_TRUST_PEER — MUST BE UNSET ---------
     // NB1 fix — call the REAL reader (`peer_attestation::sync_trust_peer_bypass`,
-    // exact-literal `"1"` match, `src/federation/peer_attestation.rs:366`)
-    // instead of the broader local `is_truthy` grammar (`1`/`true`/`yes`/`on`).
+    // exact-literal `"1"` match, `src/federation/peer_attestation.rs`)
+    // instead of the broader shared `security_profile::is_truthy` grammar (`1`/`true`/`yes`/`on`).
     // The real gate trips ONLY on the literal `1`, so e.g. `=true` never
     // opens the bypass in production but `must_be_unset_env`'s truthy
     // grammar would have false-FAILED this check against a compliant env.
@@ -802,6 +786,8 @@ pub fn evaluate_with_live(
 
     // ---- 22. backup manifest signing (#3199; N/A on postgres) ----------
     out.push(backup_signing::check_backup_signing(backend_is_postgres));
+    // ---- 23. federation outbound scope (#9996) -------------------------
+    out.push(outbound_scope::check_outbound_scope());
 
     debug_assert_eq!(
         out.len(),
@@ -905,8 +891,7 @@ mod tests {
         crate::encryption::ENV_ENCRYPT_AT_REST,
         crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV,
         ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
-        // #2954 — check #19 append-only spine flag.
-        crate::config::ENV_APPEND_ONLY,
+        crate::config::ENV_APPEND_ONLY, // #2954 — check #19 append-only spine flag.
         // #3061 — check #15 is now backend-aware: it resolves the store URL
         // via `store_url::resolve_store_url(None)` (these two channels) and,
         // on a postgres:// DSN, reads the pg at-rest attestation. Cleared so
@@ -914,6 +899,8 @@ mod tests {
         // deterministic regardless of a stray ambient store URL.
         crate::store_url::STORE_URL_ENV,
         crate::store_url::STORE_URL_FILE_ENV,
+        crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV, // #9996 check #23
+        crate::federation::shared_source::PEERS_ENV,           // #10059 check #23
         ENV_PG_AT_REST_ATTESTED,
     ];
 
@@ -988,7 +975,8 @@ mod tests {
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly from a clean env");
 
         let fp_file = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
-        std::fs::write(fp_file.path(), "example.org abc123\n").expect("write fp file");
+        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())
+            .expect("write fp");
 
         unsafe {
             std::env::set_var(TRUST_DOMAIN_ENV_FOR_TEST, "test-fleet");
@@ -1001,6 +989,7 @@ mod tests {
                 r#"{"peer-1":{"allowed_namespaces":["public/*"]}}"#,
             );
             std::env::set_var(crate::encryption::ENV_ENCRYPT_AT_REST, "1");
+            outbound_scope::tests::set_narrowed_scope_env(); // #9996 check #23
             // #2911 check #17 — unlike the default-ON `AI_MEMORY_FED_REQUIRE_*`
             // knobs below, the boot-refusal env defaults OFF. Unset is now
             // a FAIL (doctor must not PASS a process whose daemon would

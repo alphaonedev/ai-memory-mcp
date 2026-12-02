@@ -40,6 +40,11 @@ const FED_CLIENT_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 /// pm-v3.1 no-hardcoded-literal discipline), referenced by name everywhere.
 const FED_LOG_TARGET: &str = "federation";
 
+/// The path the daemon appends to a peer URL (trailing slashes trimmed) to
+/// form the push URL it dials. #10065: the shared-source binding builds its
+/// comparison key from the same constant, so the key is the dialled URL.
+pub(crate) const SYNC_PUSH_PATH: &str = "/api/v1/sync/push";
+
 /// #2442 — prefix of the stable, identity-derived [`PeerEndpoint::id`].
 ///
 /// Two characters are load-bearing, neither is decoration:
@@ -123,7 +128,7 @@ const STABLE_PEER_ID_HASH_NIBBLES: usize = 32;
 /// Deliberately NOT used to build `sync_push_url`: lowercasing is safe for
 /// scheme+host comparison but would corrupt a case-sensitive path.
 #[must_use]
-fn normalize_peer_url(raw: &str) -> String {
+pub(crate) fn normalize_peer_url(raw: &str) -> String {
     raw.trim_end_matches('/').to_ascii_lowercase()
 }
 
@@ -162,7 +167,7 @@ fn normalize_peer_url(raw: &str) -> String {
 /// collidable in milliseconds by anyone who can propose a peer URL, which
 /// disqualifies it for a routing key regardless of its speed.
 #[must_use]
-fn stable_peer_id(raw: &str) -> String {
+pub(crate) fn stable_peer_id(raw: &str) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     hasher.update(PEER_ID_DERIVATION_DOMAIN);
@@ -277,8 +282,11 @@ impl FederationConfig {
         // Ultrareview #341: reject duplicate peer URLs at build time.
         // If the same peer URL appears twice under different indices,
         // both would count as distinct ack sources and the quorum
-        // guarantee is violated. Normalize (trim trailing slash,
-        // lowercase scheme+host) before comparing.
+        // guarantee is violated. Normalize (trim trailing slashes,
+        // lowercase the whole URL: `normalize_peer_url`) before comparing,
+        // so two spellings that differ only in case are refused as one
+        // peer (#10065: the dialled URL keeps its path and userinfo case;
+        // the shared-source binding compares that URL, not this key).
         //
         // #2442 — the normalisation is now the shared [`normalize_peer_url`]
         // helper rather than an inline expression, because `stable_peer_id`
@@ -377,7 +385,10 @@ impl FederationConfig {
                 );
                 PeerEndpoint {
                     id,
-                    sync_push_url: format!("{trimmed}/api/v1/sync/push"),
+                    sync_push_url: format!("{trimmed}{SYNC_PUSH_PATH}"),
+                    // #9996: deny by default; only the operator's
+                    // outbound scope opens a peer.
+                    outbound_scope: super::outbound_scope::PeerOutboundScope::Deny,
                 }
             })
             .collect();
@@ -658,8 +669,11 @@ mod build_pinning_tests {
             text.contains("https://peer.example:8443/m"),
             "the refusal must NAME the peer's origin + path: {text}"
         );
-        for leaked in ["AUTH_CANARY", "QUERY_CANARY", "query_canary", "u:"] {
-            assert!(!text.contains(leaked), "leaked {leaked:?}: {text}");
+        for (case_idx, leaked) in ["AUTH_CANARY", "QUERY_CANARY", "query_canary", "u:"]
+            .iter()
+            .enumerate()
+        {
+            assert!(!text.contains(leaked), "fixture #{case_idx} leaked");
         }
     }
 
@@ -680,7 +694,7 @@ mod build_pinning_tests {
                 && text.contains("https://peer.example:8443/n"),
             "the refusal must NAME each peer's origin + path: {text}"
         );
-        for leaked in [
+        for (case_idx, leaked) in [
             "FIRST_CANARY",
             "SECOND_CANARY",
             "Q1_CANARY",
@@ -688,8 +702,11 @@ mod build_pinning_tests {
             "alice",
             "bob",
             "assword=",
-        ] {
-            assert!(!text.contains(leaked), "leaked {leaked:?}: {text}");
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(!text.contains(leaked), "fixture #{case_idx} leaked");
         }
     }
 

@@ -154,6 +154,10 @@ fn cli_export_warns_on_stderr_and_marks_payload_without_changing_shape_1944() {
 
     // Act: drive the real `ai-memory --db <db> export` subprocess.
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .arg("--db")
         .arg(&db_path)
         .arg("export")

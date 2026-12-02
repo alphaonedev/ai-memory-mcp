@@ -49,6 +49,23 @@ use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 /// selects the `storage_backend` field: passing `Postgres` while the
 /// store handle stays sqlite drives the `#[cfg(feature = "sal")]`
 /// SAL-trait arms without a live postgres.
+/// #8494 — the bootstrap pubkey bind needs a key-authenticated admin: the
+/// admin's enrolled per-agent api key, sent as `X-API-Key` by `post_as` /
+/// `put_as`.
+const ADMIN_TOKEN: &str = "cov-ga2-admin-token-0123456789abcdef";
+
+/// #8494 — live registry holding `admin-caller`'s enrolled per-agent key.
+fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
+    let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
+    registry.mutate(|m| {
+        *m = std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
+            "admin-caller".to_string(),
+        )]);
+    });
+    registry
+}
+
 fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) {
     // The admin gate (#1570) trusts a self-asserted `X-Agent-Id` naming
     // an admin id only when the daemon has request authentication
@@ -103,18 +120,14 @@ fn build_router(backend: StorageBackend) -> (axum::Router, SidecarTempFile, Db) 
         )),
         runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
         max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
-        enrolled_agent_keys: std::sync::Arc::new(
-            ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
-        ),
+        enrolled_agent_keys: admin_enrolled_registry(),
         http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
     };
     let router = ai_memory::build_router(
         ApiKeyState {
             key: None,
             mtls_enforced: false,
-            enrolled_agent_keys: std::sync::Arc::new(
-                ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty(),
-            ),
+            enrolled_agent_keys: Arc::clone(&app_state.enrolled_agent_keys),
             identity_mode: ai_memory::config::HttpIdentityMode::default(),
             ..Default::default()
         },
@@ -146,6 +159,7 @@ async fn post_as(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent_id)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
@@ -163,6 +177,7 @@ async fn put_as(
         .uri(uri)
         .header("content-type", "application/json")
         .header("x-agent-id", agent_id)
+        .header("x-api-key", ADMIN_TOKEN)
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
@@ -211,6 +226,8 @@ async fn seed_owned_memory(db: &Db, namespace: &str, agent_id: &str) -> String {
         confidence: 1.0,
         priority: 5,
         metadata: json!({ "agent_id": agent_id }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     ai_memory::db::insert(&lock.0, &mem).expect("insert seed memory")
@@ -710,6 +727,8 @@ async fn seed_pending(db: &Db, namespace: &str, requested_by: &str) -> String {
         source: "test".into(),
         confidence: 1.0,
         priority: 5,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     let mem_id = ai_memory::db::insert(&lock.0, &mem).expect("insert");
@@ -830,20 +849,27 @@ async fn create_link_source_not_found_returns_404() {
 }
 
 #[tokio::test]
-async fn create_link_not_owner_returns_403() {
+async fn create_link_private_source_not_owner_returns_404_8994() {
     let (r, _f, db) = build_router(StorageBackend::Sqlite);
-    // Source owned by "owner-a"; caller "intruder" is neither owner nor
-    // target nor daemon → the #941 ownership gate refuses.
+    // Source owned by "owner-a" and PRIVATE (no scope); caller "intruder" is
+    // neither owner nor target nor daemon and cannot read it. #8994: the
+    // refusal is the absent-source answer, never the #941 403 that would
+    // confirm the row exists (pre-#8994: 403).
     let src = seed_owned_memory(&db, "cov-link", "owner-a").await;
     let tgt = seed_owned_memory(&db, "cov-link", "owner-a").await;
-    let (status, _v) = post_as(
+    let (status, v) = post_as(
         &r,
         "/api/v1/links",
         "intruder",
         json!({"source_id": src, "target_id": tgt, "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(
+        v,
+        json!({"error": "source memory not found", "source_id": src}),
+        "{v}"
+    );
 }
 
 #[tokio::test]
@@ -912,10 +938,11 @@ async fn delete_link_invalid_triple_returns_400() {
 }
 
 #[tokio::test]
-async fn delete_link_missing_source_returns_deleted_false() {
+async fn delete_link_missing_source_returns_404_not_found_8994() {
     let (r, _f, _db) = build_router(StorageBackend::Sqlite);
-    // Source memory doesn't exist → fall through to substrate delete,
-    // which reports deleted:false (no owner gate fires).
+    // #8994 / #9043 — neither endpoint exists: the unlink gate answers the
+    // link's not-found shape and nothing is deleted (pre-fix: 200
+    // {"deleted": false}).
     let (status, v) = delete_as(
         &r,
         "/api/v1/links",
@@ -923,23 +950,27 @@ async fn delete_link_missing_source_returns_deleted_false() {
         json!({"source_id": "ghostsrc", "target_id": "ghosttgt", "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["deleted"], json!(false), "{v}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v, json!({"error": "not found"}), "{v}");
 }
 
 #[tokio::test]
-async fn delete_link_not_owner_returns_403() {
+async fn delete_link_private_endpoints_not_owner_returns_404_8994() {
     let (r, _f, db) = build_router(StorageBackend::Sqlite);
+    // Both endpoints are PRIVATE rows of "del-owner"; "del-intruder" can read
+    // neither. #8994 / #9043: the unlink gate answers the link's not-found
+    // shape and nothing is deleted (pre-#8994: 403).
     let src = seed_owned_memory(&db, "cov-del", "del-owner").await;
     let tgt = seed_owned_memory(&db, "cov-del", "del-owner").await;
-    let (status, _v) = delete_as(
+    let (status, v) = delete_as(
         &r,
         "/api/v1/links",
         "del-intruder",
         json!({"source_id": src, "target_id": tgt, "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v, json!({"error": "not found"}), "{v}");
 }
 
 #[tokio::test]

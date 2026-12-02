@@ -101,9 +101,12 @@ pub(crate) fn fed_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub mod a2a;
 pub mod accept_provenance;
+pub mod ack_barrier;
 pub mod admin;
 pub mod admin_role;
+pub mod advisory_identity_report;
 pub mod agent_api_key;
 pub mod approvals;
 pub mod archive;
@@ -112,12 +115,14 @@ pub mod auth_backoff;
 /// `api_key_auth`; every route registration sits under it).
 pub mod authority;
 pub mod bulk;
+pub mod caller_identity;
 pub mod capture_turn;
 pub mod consolidate_federation;
 pub mod coordination;
 pub mod create;
 pub mod embed_offload;
 pub mod errors;
+pub(crate) mod fed_fanout;
 pub mod federation_receive;
 pub mod federation_signing_check;
 pub mod federation_sync_since;
@@ -171,6 +176,7 @@ pub mod wire_format;
 // (router wiring in `src/lib.rs`, integration tests) can still
 // reference `handlers::<name>` without knowing which sub-module the
 // item came from. Wire compatibility is preserved verbatim.
+pub use a2a::*;
 pub use admin::*;
 pub use admin_role::*;
 pub use approvals::*;

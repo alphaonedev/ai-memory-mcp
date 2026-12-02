@@ -143,6 +143,8 @@ fn config(peer_url: &str, peer_id: &str) -> FederationConfig {
         peers: vec![PeerEndpoint {
             id: peer_id.to_string(),
             sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
@@ -440,10 +442,9 @@ async fn pushes_distinguish_accepting_rejecting_and_not_applying_peers() {
 async fn bulk_catchup_push_records_the_peer_and_its_report() {
     let ok = peer_id();
     let cfg = config(&spawn_peer(Answer::Ok).await, &ok);
-    assert!(
-        ai_memory::federation::bulk_catchup_push(&cfg, &[memory()])
-            .await
-            .is_empty()
+    assert_eq!(
+        ai_memory::federation::bulk_catchup_push(&cfg, &[memory()]).await,
+        [] as [(std::string::String, std::string::String); 0]
     );
     assert!(
         freshness::snapshot_for(&ok)

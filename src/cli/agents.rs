@@ -13,26 +13,15 @@ use anyhow::{Context as _, Result};
 use clap::{Args, Subcommand};
 use std::path::Path;
 
-/// #3781 — the non-argv channel for the `bind-api-key` token (the #1927 /
-/// `AI_MEMORY_STORE_URL_FILE` class). A token on `--token` argv is world-readable
-/// via `/proc/<pid>/cmdline` and `ps auxww`, so it is REFUSED; the token is read
-/// from a `0600` file named by `--token-file` or this owner-only env var.
-const AGENT_API_KEY_FILE_ENV: &str = "AI_MEMORY_AGENT_API_KEY_FILE";
-/// Escape hatch for the strict-permission check on the api-key token file
-/// (mirrors `AI_MEMORY_CAPABILITY_FILE_ALLOW_LAX_PERMS`).
-// #3813: `pub` under test/test-support so the integration binary
-// tests/lax_perms_hatches_doctor_sink_3813.rs can name this const; `pub(crate)`
-// in production so the shipped surface is UNCHANGED. Not blanket `pub`: the
-// env-name const is a caller-dependable surface and only the test needs it wider,
-// and the const is production-used so it cannot be cfg-gated away (the
-// test_key_dir Option-2 shape). Its sibling STORE_URL_FILE_ALLOW_LAX_PERMS_ENV is
-// already blanket-pub; this reaches for the smaller widening per the #3783 order.
+// #9367 V-1 — the env names and the reader live in the neutral
+// `crate::agent_key_file` module the MCP forwarder shares. The lax-perms name
+// keeps its #3813 `pub` (test/test-support) / `pub(crate)` pair here so
+// `crate::cli::agents::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV` still resolves.
 #[cfg(any(test, feature = "test-support"))]
-pub const AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV: &str =
-    "AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS";
+pub use crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
 #[cfg(not(any(test, feature = "test-support")))]
-pub(crate) const AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV: &str =
-    "AI_MEMORY_AGENT_API_KEY_FILE_ALLOW_LAX_PERMS";
+pub(crate) use crate::agent_key_file::AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV;
+use crate::agent_key_file::{AGENT_API_KEY_FILE_ENV, read_api_key_token_file};
 
 #[derive(Args)]
 pub struct AgentsArgs {
@@ -154,6 +143,9 @@ pub enum AgentsAction {
         /// token (#3781). The hygienic channel: unlike `--token`, a file path is
         /// not the secret and never lands in `/proc/<pid>/cmdline`. Equivalent to
         /// the `AI_MEMORY_AGENT_API_KEY_FILE` env var (the flag wins when both set).
+        /// That variable has a second use (#9367): an `ai-memory mcp` process with
+        /// `mcp_federation_forward_url` sends the file's key as `X-API-Key` on every
+        /// forwarded write, with `AI_MEMORY_AGENT_ID` as `X-Agent-Id`.
         #[arg(long)]
         token_file: Option<std::path::PathBuf>,
         /// v1.0.0 #3418 — the data tier this enrollment is written to.
@@ -333,54 +325,6 @@ pub(crate) fn resolve_bind_api_key_token(
     )
 }
 
-/// Read the api-key token from a `0600` file (the #1927 non-argv channel;
-/// mirrors [`crate::governance::capability::capability_from_file`]).
-///
-/// # Errors
-///
-/// - the file cannot be opened or read;
-/// - (unix) its mode grants group/world access and
-///   [`AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV`] is not set;
-/// - the file is empty after trimming.
-fn read_api_key_token_file(path: &Path) -> Result<String> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("reading api-key token file {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(path)
-            .with_context(|| format!("stat api-key token file {} for permissions", path.display()))?
-            .permissions()
-            .mode()
-            & 0o777;
-        if mode & 0o077 != 0 {
-            let lax = std::env::var(AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV)
-                .map(|v| crate::security_profile::is_truthy(&v))
-                .unwrap_or(false);
-            if lax {
-                tracing::warn!(
-                    path = %path.display(),
-                    mode = format!("{mode:o}"),
-                    "read_api_key_token_file: file is group/world-readable;                      {AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV}=1 — accepting (UNSAFE)."
-                );
-            } else {
-                anyhow::bail!(
-                    "api-key token file {} has lax permissions (mode {:o}, group/world bits set);                      tighten with `chmod 0600 {}` OR set {}=1 to opt out",
-                    path.display(),
-                    mode,
-                    path.display(),
-                    AGENT_API_KEY_FILE_ALLOW_LAX_PERMS_ENV,
-                );
-            }
-        }
-    }
-    let token = raw.trim().to_string();
-    if token.is_empty() {
-        anyhow::bail!("api-key token file {} is empty", path.display());
-    }
-    Ok(token)
-}
-
 fn refuse_store_url_on_sqlite_path(store_url: Option<&str>, verb: &str) -> anyhow::Result<()> {
     if store_url.is_some() {
         anyhow::bail!(
@@ -442,6 +386,18 @@ pub fn run_agents(
                 .map(String::from)
                 .collect();
             validate::validate_capabilities(&caps)?;
+            // #8775 — the same owner gate as `memory_agent_register`: an
+            // enforced caller (`AI_MEMORY_AGENT_ID`) re-registers only its own
+            // existing roster entry; minting a new entry stays as shipped.
+            if db::get_agent(&conn, &agent_id)?.is_some() {
+                crate::identity::object_owner::authorize_owner_mutation(
+                    &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+                    &crate::identity::object_owner::owner_metadata(&agent_id),
+                    &agent_id,
+                    crate::identity::object_owner::funnel::AGENT_REGISTER,
+                )
+                .map_err(anyhow::Error::msg)?;
+            }
             let id = db::register_agent(&conn, &agent_id, &agent_type, &caps)?;
             if json_out {
                 writeln!(
@@ -1625,10 +1581,7 @@ mod tests {
             let mut out = env.output();
             run_pending(&db, args, false, Some("test-agent"), &mut out)
         };
-        assert!(
-            res.is_ok(),
-            "a met signed quorum must approve on the CLI: {res:?}"
-        );
+        assert!(res.is_ok(), "a met signed quorum must approve on the CLI");
         assert!(
             env.stdout_str().contains("approved + executed"),
             "stdout must confirm approve+execute: {}",
@@ -2530,8 +2483,8 @@ mod tests {
             let b64 = base64::engine::general_purpose::STANDARD;
             let conn = db::open(&db).unwrap();
             conn.execute_batch(
-                "DROP TRIGGER IF EXISTS agent_pubkey_history_authoritative_insert_v97;
-                 DROP TRIGGER IF EXISTS agent_pubkey_history_authoritative_update_v97;",
+                "DROP TRIGGER IF EXISTS agent_pubkey_history_projection_guard_insert;
+                 DROP TRIGGER IF EXISTS agent_pubkey_history_projection_guard_update;",
             )
             .expect("model a legacy/hand-edited database without v97 reconciliation");
             conn.execute(
@@ -2846,7 +2799,7 @@ mod tests {
         );
         assert!(
             !err.to_string().contains("alice"),
-            "the refusal must not name the incumbent: {err}"
+            "the refusal must not name the incumbent"
         );
         assert_eq!(
             rt.block_on(store.agent_id_for_api_key(&hash))

@@ -51,8 +51,10 @@
 //! The audit fire happens BEFORE the handler observes the body so
 //! the chain entry lands even if the handler errors downstream.
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use axum::Json;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -75,6 +77,140 @@ pub fn admin_header_trust_enabled() -> bool {
     std::env::var(ENV_ADMIN_HEADER_TRUST)
         .map(|v| crate::security_profile::is_truthy(&v))
         .unwrap_or(false)
+}
+
+/// #8494 — the pure admission arm for the public-key bind surface
+/// (`POST/PUT /api/v1/agents/{id}/pubkey[/challenge]`).
+///
+/// Binding a key is the root of every later signature check, so an allowlisted
+/// admin NAME presented as a bare header claim is not enough. The caller must
+/// either be key-bound (`KeyAuthenticated` / `SignatureAttested`: the presented
+/// `X-API-Key` is the enrolled per-agent key of this very admin id) or the
+/// operator must have explicitly opted into header trust
+/// ([`ENV_ADMIN_HEADER_TRUST`]).
+#[must_use]
+pub fn pubkey_bind_principal_admitted(
+    level: crate::handlers::identity_binding::AuthLevel,
+    header_trust_opt_in: bool,
+) -> bool {
+    level.is_key_bound() || header_trust_opt_in
+}
+
+/// #8494 / #8535 — stable audit reason for a credential mutation refused
+/// because the admin was only a header claim, not a key-authenticated
+/// principal.
+pub const CLAIMED_ADMIN_REASON: &str = "claimed_admin_not_key_authenticated";
+
+/// #8574 - stable audit reason for a credential mutation refused because the
+/// operator's [`ENV_ADMIN_HEADER_TRUST`] opt-in was IGNORED: at least one
+/// per-agent api key is enrolled, so the enrolled registry is the backstop and
+/// a header claim must never extend it.
+pub const HEADER_TRUST_REFUSED_REASON: &str = "header_trust_refused_registry_enrolled";
+
+/// #8574 - stable audit reason for a credential mutation refused because the
+/// authoritative registry read failed under the [`ENV_ADMIN_HEADER_TRUST`]
+/// opt-in: the registry state is unknown, so the gate refuses (fail closed)
+/// without claiming that a key is enrolled.
+pub const HEADER_TRUST_UNREADABLE_REASON: &str = "header_trust_refused_registry_unreadable";
+
+/// #8494 / #8535 — one credential-mutating route's refusal vocabulary.
+///
+/// `action` is the audit action, `issue_label` the audit issue tag and
+/// `required_msg` the wire message of the typed 403. All three are `'static`
+/// so no caller-controlled byte can reach the signed chain through them.
+#[derive(Debug, Clone, Copy)]
+pub struct PrincipalGate {
+    pub action: &'static str,
+    pub issue_label: &'static str,
+    pub required_msg: &'static str,
+}
+
+/// #8494 / #8535 / #8574 / #7707 — require a VERIFIED principal for a
+/// credential mutation (public-key bind, api-key mint, api-key revoke).
+///
+/// `caller` is the id [`require_admin`] already admitted and `agent_id` the
+/// path id, which the caller MUST have validated first: the deny row below
+/// carries it, and the audit chain is signed and append-only (#3529 / #8536,
+/// validate before audit).
+///
+/// **Two-layer interaction with #7707:** when the daemon's in-memory
+/// `enrolled_agent_keys` snapshot is non-empty, [`require_admin`] already
+/// refuses any merely claimed admin in every identity mode with the generic
+/// `403 {"error":"admin role required"}` and audit outcome
+/// `rejected_unattested_admin_identity` (preserving the #7707 S1
+/// anti-enumeration wire contract). This gate remains load-bearing for all
+/// empty-snapshot postures:
+/// - keyless bootstrap without [`ENV_ADMIN_HEADER_TRUST`] -> refused with
+///   [`CLAIMED_ADMIN_REASON`];
+/// - stale empty in-memory snapshot with [`ENV_ADMIN_HEADER_TRUST`] set when
+///   the authoritative store holds at least one key -> refused with
+///   [`HEADER_TRUST_REFUSED_REASON`];
+/// - authoritative store read failure under [`ENV_ADMIN_HEADER_TRUST`] ->
+///   refused (fail closed) with [`HEADER_TRUST_UNREADABLE_REASON`].
+///
+/// The gate reads the registry through the backend-neutral `load_enrolled`
+/// (the SAL on Postgres, `db::` on SQLite) and a store error refuses, so both
+/// backends decide alike.
+///
+/// # Errors
+///
+/// Returns the typed 403 response for a claimed (unverified) admin.
+pub async fn require_key_bound_admin(
+    app: &AppState,
+    headers: &IdentityHeaders,
+    caller: &str,
+    agent_id: &str,
+    gate: &PrincipalGate,
+) -> Result<(), Response> {
+    // #3418 single-snapshot rule (REVIEW-8587-code-r1 L1): ONE registry view
+    // feeds both the auth level and the emptiness check below.
+    let snapshot = app.enrolled_agent_keys.snapshot();
+    let level =
+        crate::handlers::identity_binding::resolve_auth_level_in(&snapshot, headers, caller);
+    let mut header_trust_admits = false;
+    let mut reason = CLAIMED_ADMIN_REASON;
+    if !level.is_key_bound() && admin_header_trust_enabled() {
+        // #8574: the opt-in admits ONLY the arm where the registry is empty,
+        // and that is confirmed by an authoritative store read, never by the
+        // in-memory snapshot alone (a failed boot load installs an empty
+        // snapshot, and a CLI or peer-daemon enrollment is not in it until a
+        // refresh). A store error is an unknown state and refuses (fail closed).
+        reason = HEADER_TRUST_REFUSED_REASON;
+        if snapshot.is_empty() {
+            match crate::handlers::agent_api_key::load_enrolled(app).await {
+                Ok(rows) if rows.is_empty() => header_trust_admits = true,
+                // The store holds a key the snapshot has not seen: refuse.
+                Ok(_) => {}
+                Err(e) => {
+                    // Unknown registry state: refuse, and record the true
+                    // reason (not "enrolled") on the signed deny row.
+                    reason = HEADER_TRUST_UNREADABLE_REASON;
+                    tracing::warn!(
+                        target: crate::handlers::HTTP_AUTH_TRACE_TARGET,
+                        error = %e,
+                        "{ENV_ADMIN_HEADER_TRUST}: enrolled-key registry read failed; credential route refused (#8574)"
+                    );
+                }
+            }
+        }
+    }
+    if pubkey_bind_principal_admitted(level, header_trust_admits) {
+        return Ok(());
+    }
+    crate::governance::audit::record_decision(
+        caller,
+        "deny",
+        gate.action,
+        gate.issue_label,
+        crate::governance::audit::ForensicPayload::new()
+            .ident("agent_id", agent_id)
+            .label("reason", reason),
+    );
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(json!({"error": gate.required_msg})),
+    )
+        .into_response())
 }
 
 /// #3065 (Wave-2 Cluster B, cert-core) — resolved inputs to the certified-
@@ -103,6 +239,69 @@ pub struct AdminHeaderTrustBootInputs {
     /// Number of enrolled per-agent api-keys (`agent_api_keys` rows). `> 0`
     /// means per-agent binding is active even under advisory mode.
     pub agent_api_key_count: usize,
+}
+
+/// #7707 — the boot-time verdict on allowlisted admin ids that have NO enrolled
+/// per-agent key while per-agent keys ARE enrolled.
+///
+/// Admin elevation is key-attested once the enrolled map is non-empty
+/// ([`is_admin_caller_trusted`], [`require_admin`]). Under `advisory` and `off`
+/// that is a behaviour change relative to earlier builds, so an admin who has
+/// been using the shared transport key would lose admin access with no signal.
+/// This names every such admin id and the migration step. `enforce` already
+/// refused those admins, so it carries no new signal. An empty map (keyless
+/// single-operator daemon) is inert. Pure, so the boot wiring and its tests
+/// share one decision; the caller decides severity by posture (WARN by default,
+/// REFUSE under the certified / asi-hard posture, as for #3065).
+#[must_use]
+pub fn unattested_admin_boot_reason(
+    mode: crate::config::HttpIdentityMode,
+    enrolled: &std::collections::HashMap<String, String>,
+    admin_ids: &[String],
+) -> Option<String> {
+    if enrolled.is_empty() || mode == crate::config::HttpIdentityMode::Enforce {
+        return None;
+    }
+    let keyed: std::collections::HashSet<&str> = enrolled.values().map(String::as_str).collect();
+    let mut missing: Vec<&str> = admin_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !keyed.contains(id))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    missing.sort_unstable();
+    missing.dedup();
+    Some(format!(
+        "per-agent api-keys are enrolled but allowlisted admin id(s) [{}] have no enrolled \
+         per-agent key, so admin elevation is refused for them in every identity mode (#7707): \
+         a shared transport key plus a self-asserted X-Agent-Id no longer grants admin once \
+         keys are enrolled. Run `ai-memory agents bind-api-key --agent-id <admin-id> \
+         --token-file <0600 path>` for each listed id; the live refresh picks it up with no \
+         restart.",
+        missing.join(", ")
+    ))
+}
+
+/// #7707 r2 (L2) - the pure boot verdict for an unkeyed admin id. Under the
+/// certified / asi-hard posture (`posture_engaged`) the reason REFUSES boot;
+/// otherwise it is an operator WARN and boot proceeds. `None` always permits.
+///
+/// # Errors
+/// Returns the reason as an error when `posture_engaged` and a reason exists.
+pub(crate) fn unattested_admin_boot_decision(
+    reason: Option<String>,
+    posture_engaged: bool,
+) -> anyhow::Result<()> {
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    if posture_engaged {
+        anyhow::bail!(reason);
+    }
+    tracing::warn!(target: super::HTTP_AUTH_TRACE_TARGET, "{reason}");
+    Ok(())
 }
 
 /// #3065 (Wave-2 Cluster B) — the LOAD-BEARING boot-refusal decision for the
@@ -276,7 +475,7 @@ pub fn is_admin_caller(state: &AppState, caller: &str) -> bool {
 /// self-asserted `X-Agent-Id` on a keyless deployment bypasses
 /// cross-tenant private-row visibility (the #1582 finding).
 #[must_use]
-pub fn is_admin_caller_trusted(state: &AppState, headers: &HeaderMap, caller: &str) -> bool {
+pub fn is_admin_caller_trusted(state: &AppState, headers: &IdentityHeaders, caller: &str) -> bool {
     // Base #1570 (H6) gate: allowlisted name + request-authn (or the legacy
     // header-trust escape hatch).
     if !(is_admin_caller(state, caller)
@@ -287,20 +486,47 @@ pub fn is_admin_caller_trusted(state: &AppState, headers: &HeaderMap, caller: &s
     // #2093 (#2044 / #2032-A / M1) — this predicate is the SECOND admin-admission
     // path (alongside `require_admin`), guarding read+destructive admin surfaces
     // (`purge_archive`, `forget`, kg/power/governance/links admin branches). It
-    // must consume the SAME per-agent-key attestation gate as `require_admin`:
-    // under the `enforce` posture an allowlisted admin NAME must ALSO be
-    // KEY-ATTESTED (a per-agent api-key bound to that id), not merely claimed via
-    // the SHARED transport key. `enforce_for_request` returns `Some(403)` when it
-    // would refuse; the predicate maps that to "not trusted". Fully inert (no
-    // demotion) when no per-agent keys are enrolled — the single-operator case.
-    crate::handlers::identity_binding::enforce_for_request(
+    // must consume the SAME per-agent-key attestation decision as `require_admin`.
+    //
+    // #7707 — once ANY per-agent key is enrolled, an allowlisted admin NAME must
+    // ALSO be KEY-ATTESTED (a per-agent api-key bound to that id) in EVERY
+    // identity mode, not only `enforce`. Under the default `advisory` mode (and
+    // under `off`) the previous decision WARNed and then admitted a merely
+    // `Claimed` shared-transport-key caller. `advisory` keeps that WARN-only
+    // behaviour for ordinary identity decisions; admin elevation is never granted
+    // on a self-asserted identity. Fully inert (no demotion) when no per-agent
+    // keys are enrolled — the single-operator case.
+    admin_elevation_attested(state, headers, caller, "is_admin_caller_trusted")
+}
+
+/// #7707 — the shared admin-elevation attestation decision for
+/// [`is_admin_caller_trusted`] and [`require_admin`]. `true` = elevation may be
+/// granted (no keys enrolled, or the caller is key-attested); `false` = refuse.
+/// Emits an operator-side WARN (never caller-facing) when it demotes.
+fn admin_elevation_attested(
+    state: &AppState,
+    headers: &IdentityHeaders,
+    caller: &str,
+    endpoint: &str,
+) -> bool {
+    let attested = crate::handlers::identity_binding::admin_identity_attested(
         &state.enrolled_agent_keys,
-        state.http_identity_mode,
         headers,
         caller,
-        "is_admin_caller_trusted",
-    )
-    .is_none()
+    );
+    if !attested {
+        tracing::warn!(
+            target: crate::handlers::AUTHZ_TRACE_TARGET,
+            endpoint,
+            caller,
+            mode = ?state.http_identity_mode,
+            "#7707: allowlisted admin {caller:?} on {endpoint} is only claimed \
+             (X-Agent-Id is self-asserted) while per-agent keys are enrolled; admin \
+             elevation refused. Run `ai-memory agents bind-api-key \
+             --agent-id <admin-id> --token-file <0600 path>`."
+        );
+    }
+    attested
 }
 
 /// Resolve the caller from `headers`, check it against the admin
@@ -332,12 +558,9 @@ pub fn is_admin_caller_trusted(state: &AppState, headers: &HeaderMap, caller: &s
 /// id the handler can use for downstream calls + auditing.
 pub fn require_admin(
     state: &AppState,
-    headers: &HeaderMap,
+    headers: &IdentityHeaders,
     endpoint: &'static str,
 ) -> Result<String, Response> {
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
     // v0.7.0 #984 — surface `resolve_http_agent_id` errors as 400
     // BAD_REQUEST instead of papering them with the
     // `"anonymous:invalid"` sentinel. Pre-#984 a wire caller who
@@ -354,14 +577,16 @@ pub fn require_admin(
     // attempted spoof of a reserved name. Surfacing 400 with the
     // validator's error message gives operators the diagnostic
     // they need + closes the audit-pollution path.
-    let caller = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
+    // #9616 — a header that is not UTF-8 or appears twice is refused
+    // here too, with the same deny audit and the same named 400.
+    let caller = match crate::handlers::caller_identity::resolve_caller(headers, None) {
         Ok(c) => c,
-        Err(e) => {
+        Err(refusal) => {
             // Record a `deny` audit decision with the actual error
             // so the forensic chain captures the rejected probe
             // BEFORE the wire 400.
             crate::governance::audit::record_decision(
-                "anonymous:resolve-failed",
+                crate::identity::sentinels::ANONYMOUS_RESOLVE_FAILED,
                 "deny",
                 "admin_role",
                 "",
@@ -369,13 +594,9 @@ pub fn require_admin(
                     .label("endpoint", endpoint)
                     .label("outcome", "agent_id_resolve_failed")
                     // The error text can echo the hostile header value.
-                    .commit("reason", &e.to_string()),
+                    .commit("reason", refusal.message()),
             );
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": crate::errors::msg::invalid("agent_id", e)})),
-            )
-                .into_response());
+            return Err(refusal.into_response());
         }
     };
 
@@ -396,9 +617,23 @@ pub fn require_admin(
     // unauthenticated"; the audit row carries the distinct outcome for
     // operators.
     let header_trusted = request_authn_configured() || admin_header_trust_enabled();
-    let admitted = allowlisted && header_trusted;
+    let name_admitted = allowlisted && header_trusted;
+    // #7707 (and #2044 / M1) — an allowlisted admin NAME is admitted above only
+    // when the deployment has request authn (or the legacy header-trust escape
+    // hatch). But a SHARED api_key proves possession of the transport secret,
+    // NOT of the claimed admin principal. Once ANY per-agent key is enrolled the
+    // admin identity must additionally be KEY-ATTESTED (a per-agent api-key
+    // bound to this admin id, schema v83) in EVERY identity mode: `advisory`
+    // (the default) used to WARN and admit, `off` skipped the check. Inert when
+    // no per-agent keys are enrolled (the single-operator case). The decision
+    // is taken BEFORE the audit row so an "allow" row is only ever written for
+    // an actual allow; the refusal is audited as a refusal.
+    let attested = !name_admitted || admin_elevation_attested(state, headers, &caller, endpoint);
+    let admitted = name_admitted && attested;
     let outcome = if admitted {
         "admitted"
+    } else if name_admitted {
+        "rejected_unattested_admin_identity"
     } else if allowlisted {
         // Allowlisted name, but no authn on the deployment and the
         // trust flag is off — the #1570 secure-default refusal.
@@ -417,31 +652,38 @@ pub fn require_admin(
     );
 
     if admitted {
-        // #2044 (v1.0.0, #2032-A / M1 admin spoof) — an allowlisted admin NAME
-        // is admitted above only when the deployment has request authn (or the
-        // legacy header-trust escape hatch). But under a SHARED api_key that
-        // proves possession of the transport secret, NOT of the claimed admin
-        // principal — so a shared-key holder could still assert
-        // `X-Agent-Id: <admin>`. Under the `enforce` posture the admin identity
-        // must additionally be KEY-ATTESTED (a per-agent api-key bound to this
-        // admin id, schema v83); a merely-`Claimed` shared-key caller is refused.
-        // `advisory` (the default) WARNs but admits (inert when no per-agent keys
-        // are enrolled — the single-operator case).
-        if let Some(resp) = crate::handlers::identity_binding::enforce_for_request(
-            &state.enrolled_agent_keys,
-            state.http_identity_mode,
-            headers,
-            &caller,
-            endpoint,
-        ) {
-            return Err(resp);
-        }
         Ok(caller)
     } else {
+        // #7707 r2 (S1) - ONE generic 403 for EVERY refusal (unknown id, allowlisted
+        // but unattested, unauthenticated header identity): a distinct wire body
+        // would let a caller without an attested credential enumerate the admin
+        // allowlist. The specific reason lives only in the audit outcome above and
+        // the operator WARN.
         Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error": "admin role required"})),
         )
             .into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unattested_admin_boot_decision_refuses_under_posture_and_names_admin() {
+        let enrolled = std::collections::HashMap::from([("h".to_string(), "bob".to_string())]);
+        let admins = vec!["root-admin".to_string()];
+        let reason = unattested_admin_boot_reason(
+            crate::config::HttpIdentityMode::Advisory,
+            &enrolled,
+            &admins,
+        );
+        let err = unattested_admin_boot_decision(reason.clone(), true)
+            .expect_err("posture engaged + unkeyed admin must refuse boot");
+        assert!(err.to_string().contains("root-admin"), "{err}");
+        assert!(unattested_admin_boot_decision(reason, false).is_ok());
+        assert!(unattested_admin_boot_decision(None, true).is_ok());
     }
 }
