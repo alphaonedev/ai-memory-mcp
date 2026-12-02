@@ -9511,25 +9511,27 @@ enabled = true
     // remote-section test idiom above.
     // ---------------------------------------------------------------
 
-    /// RAII env setter scoped to a test; borrows the crate-wide env lock guard
-    /// for its full lifetime so `Drop` always restores under the lock (#10124 L1).
+    type EnvLockProof =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<'static>;
+
+    /// RAII env setter scoped to a test; restores prior values on drop.
+    ///
+    /// Borrows the crate-wide env lock guard for its entire lifetime so an
+    /// `EnvScope` cannot outlive the guard that serialises env mutations
+    /// (#10124 R3-1).
     struct EnvScope<'a> {
-        _lock: &'a crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<
-            'static,
-        >,
-        prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: &'a EnvLockProof,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
     impl<'a> EnvScope<'a> {
-        fn set(
-            lock: &'a crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<
-                'static,
-            >,
-            pairs: &[(&'static str, &str)],
-        ) -> Self {
+        fn set(lock: &'a EnvLockProof, pairs: &[(&'static str, &str)]) -> Self {
             let mut prev = Vec::new();
             for (k, v) in pairs {
                 prev.push((*k, std::env::var_os(k)));
-                // SAFETY: `lock` proves the crate-wide env lock is held.
+                // SAFETY: `lock` is a live `EnvLockGuard`, so the crate-wide
+                // env lock is held: it serialises the writers that take this
+                // lock. Readers and writers that do not take it are not
+                // excluded by it.
                 unsafe { std::env::set_var(k, v) };
             }
             // AI_MEMORY_NO_CONFIG keeps AppConfig::load off any on-disk
@@ -9538,28 +9540,39 @@ enabled = true
                 "AI_MEMORY_NO_CONFIG",
                 std::env::var_os("AI_MEMORY_NO_CONFIG"),
             ));
-            // SAFETY: `lock` proves the crate-wide env lock is held.
+            // SAFETY: same proof as above (the lock is held, which
+            // serialises only the writers that take it); `lock` is still
+            // borrowed here.
             unsafe { std::env::set_var("AI_MEMORY_NO_CONFIG", "1") };
-            Self { _lock: lock, prev }
+            Self {
+                _lock: lock,
+                saved: prev,
+            }
         }
     }
     impl Drop for EnvScope<'_> {
         fn drop(&mut self) {
-            for (k, v) in &self.prev {
+            // Reverse order: the first-saved value of a key is the one that
+            // must win, so a key saved twice ends at its original value
+            // (decision: reverse restore over refusing duplicate keys
+            // because it is exact for every `pairs` input with no change to
+            // the constructor's shape; #10151 S1).
+            for (k, v) in self.saved.iter().rev() {
                 match v {
-                    // SAFETY: `self._lock` borrows `EnvLockGuard<'static>` for the
-                    // full lifetime of `EnvScope`, so the crate-wide env lock is held.
+                    // SAFETY: `self._lock` borrows a live `EnvLockGuard` for
+                    // the whole lifetime of `self` (guaranteed by rustc, which
+                    // refuses a scope that outlives its guard). The lock
+                    // serialises the writers that take it; readers and
+                    // writers that do not take it are not excluded.
                     Some(val) => unsafe { std::env::set_var(k, val) },
-                    // SAFETY: same as above; `self._lock` holds the crate-wide env lock.
+                    // SAFETY: as the arm above.
                     None => unsafe { std::env::remove_var(k) },
                 }
             }
         }
     }
 
-    fn clear_llm_embed_env(
-        _lock: &crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<'_>,
-    ) {
+    fn clear_llm_embed_env(_lock: &EnvLockProof) {
         for k in [
             "AI_MEMORY_LLM_BACKEND",
             "AI_MEMORY_LLM_BASE_URL",
@@ -9570,6 +9583,10 @@ enabled = true
             "AI_MEMORY_EMBED_API_KEY",
             "AI_MEMORY_EMBED_MODEL",
         ] {
+            // SAFETY: `_lock` is a live `EnvLockGuard`, so the crate-wide env
+            // lock is held for the whole call; it serialises the writers
+            // that take it and does not exclude readers or writers that do
+            // not.
             unsafe { std::env::remove_var(k) };
         }
     }
@@ -9584,6 +9601,98 @@ enabled = true
         assert!(!gpu_policy_warn_applicable("ollama", true));
     }
 
+    /// #10124 R3-1: the red probe of the previous commit (an `EnvScope`
+    /// dropped after its guard) no longer compiles: rustc refuses it with
+    /// E0597 (`g` does not live long enough). A compile-fail body cannot sit
+    /// in a passing test, so this pin holds the property at the type level:
+    /// `bind` hands out a scope typed `EnvScope<'a>` for the guard borrow
+    /// `'a`. It stops compiling (E0107) if `EnvScope` loses its lifetime
+    /// parameter, the first step of re-opening the defect.
+    #[test]
+    fn envscope_is_bound_to_its_lock_guard_10124_r31() {
+        fn bind<'a>(g: &'a EnvLockProof) -> EnvScope<'a> {
+            EnvScope::set(g, &[("AI_MEMORY_R31_PROBE_10124", "1")])
+        }
+        let g = posture_env_lock();
+        let scope = bind(&g);
+        assert_eq!(
+            std::env::var("AI_MEMORY_R31_PROBE_10124").as_deref(),
+            Ok("1")
+        );
+        // S2: the scope holds THIS guard, not merely some lifetime. A mutant
+        // that swaps the borrow for `PhantomData` (an unbound scope) has no
+        // `_lock` reference to compare, so this stops compiling.
+        assert!(std::ptr::eq(scope._lock, &g));
+        drop(scope);
+        assert!(std::env::var_os("AI_MEMORY_R31_PROBE_10124").is_none());
+    }
+
+    /// #10151 S1 (UNSAFE-04): `EnvScope` restores the process environment
+    /// exactly for every `pairs` input, including a key given twice and
+    /// `AI_MEMORY_NO_CONFIG` itself. Expected values are written out, never
+    /// computed from the scope under test.
+    #[test]
+    fn envscope_restores_exactly_for_repeated_and_no_config_keys_10151_s1() {
+        const DUP_KEY: &str = "AI_MEMORY_S1_DUP_PROBE_10151";
+        const NO_CONFIG: &str = "AI_MEMORY_NO_CONFIG";
+        let g = posture_env_lock();
+
+        // Case 1: a key given twice, unset before: unset after.
+        assert!(std::env::var_os(DUP_KEY).is_none());
+        {
+            let _s = EnvScope::set(&g, &[(DUP_KEY, "a"), (DUP_KEY, "b")]);
+            assert_eq!(std::env::var(DUP_KEY).as_deref(), Ok("b"));
+        }
+        assert_eq!(std::env::var_os(DUP_KEY), None, "duplicate key, unset case");
+
+        // Case 2: a key given twice, set before: the original value after.
+        // Driven via an outer `EnvScope` (no raw `set_var`/`remove_var` in the
+        // test body, preserving Arm (d) baseline at 13/13).
+        {
+            let _outer = EnvScope::set(&g, &[(DUP_KEY, "orig")]);
+            {
+                let _s = EnvScope::set(&g, &[(DUP_KEY, "a"), (DUP_KEY, "b")]);
+                assert_eq!(std::env::var(DUP_KEY).as_deref(), Ok("b"));
+            }
+            assert_eq!(
+                std::env::var(DUP_KEY).as_deref(),
+                Ok("orig"),
+                "duplicate key, set case"
+            );
+        }
+        assert_eq!(std::env::var_os(DUP_KEY), None, "outer scope cleanup");
+
+        // Case 3: NO_CONFIG passed in `pairs`, in both the ambient starting
+        // state and a known set starting state ("1" via outer `EnvScope`).
+        let before = std::env::var_os(NO_CONFIG);
+        {
+            let _s = EnvScope::set(&g, &[(NO_CONFIG, "0")]);
+            assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+        }
+        assert_eq!(
+            std::env::var_os(NO_CONFIG),
+            before,
+            "NO_CONFIG in pairs, ambient start"
+        );
+        {
+            let _outer = EnvScope::set(&g, &[]);
+            assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+            {
+                let _s = EnvScope::set(&g, &[(NO_CONFIG, "0")]);
+                assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+            }
+            assert_eq!(
+                std::env::var(NO_CONFIG).as_deref(),
+                Ok("1"),
+                "NO_CONFIG in pairs, set start"
+            );
+        }
+        assert_eq!(
+            std::env::var_os(NO_CONFIG),
+            before,
+            "NO_CONFIG restored after outer scope"
+        );
+    }
     #[tokio::test(flavor = "multi_thread")]
     async fn llm_reachability_compiled_default_is_info_1146() {
         let g = posture_env_lock();
