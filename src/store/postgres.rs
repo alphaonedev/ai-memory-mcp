@@ -140,6 +140,9 @@ mod lock_order_4209;
 mod archive_purge_9945;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
+// v1.0.0 #4029 — the admission-vs-erasure advisory-lock protocol that keeps a
+// federation write from resurrecting an id a concurrent erasure tombstoned.
+pub(crate) mod tombstone_serial_4029;
 // v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
 // same qual_10 budget reason as `parity_3064` above.
 mod dequarantine_verified_4208;
@@ -8623,6 +8626,10 @@ impl PostgresStore {
                 let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
                 if !deleted.is_empty() {
                     let ids: Vec<String> = deleted.iter().map(|(id, _, _)| id.clone()).collect();
+                    // v1.0.0 #4029 — erasure side of admission-vs-erasure advisory lock.
+                    tombstone_serial_4029::lock_erasure(&mut tx, &ids)
+                        .await
+                        .map_err(|e| to_store_err("forget erasure lock", e))?;
                     // #3286 — route through the shared SSOT so this forget reap and the
                     // delete / evict primitives cannot drift on which remanence tables
                     // a crypto-erase purges.
@@ -17200,6 +17207,9 @@ async fn pg_tombstone_and_erase_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
 ) -> Result<Option<(String, i64, crate::governance::audit::PendingAuditAnchor)>, sqlx::Error> {
+    // v1.0.0 #4029 — the erasure side of the admission protocol, taken
+    // BEFORE the row is read.
+    tombstone_serial_4029::lock_erasure(tx, std::slice::from_ref(&id.to_owned())).await?;
     let row: Option<(String, i64, Option<String>)> =
         sqlx::query_as(SQL_SELECT_NS_VERSION_AGENT_BY_ID)
             .bind(id)
@@ -26151,6 +26161,12 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin apply_remote_memory tx", e))?;
+        if tombstone_serial_4029::admit_or_tombstoned(&mut tx, &memory.id)
+            .await
+            .map_err(|e| to_store_err("apply_remote_memory tombstone gate", e))?
+        {
+            return Ok(memory.id.clone());
+        }
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite, `SELECT … FOR UPDATE` inside this tx so the probe, the
         // pre-merge snapshot and the newer-wins upsert are atomic under READ
@@ -31458,7 +31474,7 @@ impl MemoryStore for PostgresStore {
 
     async fn archive_restore(&self, ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         // The body lives in `postgres/federation_by_id_4447.rs` (#4447).
-        self.archive_restore_inner(ctx, id, None).await
+        self.archive_restore_inner(ctx, id, None, false).await
     }
 
     async fn archive_purge(

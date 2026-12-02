@@ -168,7 +168,12 @@ pub fn restore_archived_authorized(
     id: &str,
     authorize: ByIdNamespaceAuthorizer<'_>,
 ) -> Result<bool> {
-    restore_archived_impl(conn, id, Some(authorize))
+    restore_archived_impl(
+        conn,
+        id,
+        Some(authorize),
+        super::RestoreTombstoneGate::OperatorUnforget,
+    )
 }
 
 /// [`create_link_inbound`] for the federated `links[]` lane: BOTH endpoints'
