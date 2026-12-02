@@ -73,6 +73,7 @@ def _load_workflow_annotation():
     """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
     sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
     import importlib.util
+    import os
     path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
     loaded = sys.modules.get("workflow_annotation")
     if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
@@ -80,7 +81,7 @@ def _load_workflow_annotation():
     else:
         spec = importlib.util.spec_from_file_location("workflow_annotation", path)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
     missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
     if missing:
         raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
