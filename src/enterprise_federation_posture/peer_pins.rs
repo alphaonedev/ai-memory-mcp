@@ -215,10 +215,8 @@ mod tests {
             return;
         }
         let _g = env_lock();
-        unsafe {
-            clear_all();
-        }
-        let _cleanup = EnvGuard;
+        clear_all(&_g);
+        let _cleanup = EnvGuard(&_g);
         let fp_file = set_fully_hardened_env(&_g);
         let fp_path = fp_file
             .fingerprints_path()
@@ -231,10 +229,7 @@ mod tests {
             doctor_row_current(),
             (true, format!("{}: 1 host(s), 1 pin(s)", fp_path.display()))
         );
-        // SAFETY: env_lock() is held in an env-isolated child.
-        unsafe {
-            clear_all();
-        }
+        clear_all(&_g);
         assert_eq!(doctor_row_current(), (false, "(unset)".to_string()));
     }
 }

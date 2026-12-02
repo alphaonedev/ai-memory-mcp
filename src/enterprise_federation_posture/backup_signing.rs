@@ -69,8 +69,8 @@ mod tests {
             return;
         }
         let _g = env_lock();
-        unsafe { clear_all() };
-        let _cleanup = EnvGuard;
+        clear_all(&_g);
+        let _cleanup = EnvGuard(&_g);
         let _no_pk = crate::governance::rules_store::force_no_operator_pubkey_for_test();
         let (pass, actual) = crate::cli::backup::signing_posture(true);
         if crate::cli::backup::PG_NATIVE_BACKUP_BUILD {
