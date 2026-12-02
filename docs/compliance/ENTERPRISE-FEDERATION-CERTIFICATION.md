@@ -2259,7 +2259,9 @@ ruling, ratified under adversarial review.
 - path: src/federation/identity/reconcile.rs
 - path: src/federation/identity/renewal.rs
 - path: src/federation/mod.rs
+- path: src/federation/outbound_scope_tests.rs
 - path: src/federation/peer.rs
+- path: src/federation/peer_posture.rs
 - path: src/federation/peer_tasks.rs
 - path: src/federation/receive.rs
 - path: src/federation/receive_auth.rs
