@@ -160,7 +160,15 @@ pub fn apply_decay_touch(conn: &Connection, id: &str) -> rusqlite::Result<bool> 
         age_days,
         half_life_for_namespace(&namespace),
     );
-    let stamp = now.to_rfc3339();
+    // #10403 — write the canonical microsecond-floored clock so a decayed row
+    // round-trips byte-for-byte through export/import on both backends.
+    let stamp = crate::models::write_clock::WriteClock::from_instant(
+        now,
+        crate::models::field_names::CONFIDENCE_DECAYED_AT,
+        &now.to_rfc3339(),
+    )
+    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+    .canonical();
     // v0.7.0 #1036 (Agent-3 #7) — intentionally non-version-bumping
     // write. This is a periodic system sweep updating confidence
     // calibration metadata, NOT a user-initiated content edit. The

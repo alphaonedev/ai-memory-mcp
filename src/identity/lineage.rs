@@ -905,6 +905,21 @@ pub struct RecoveryPolicy {
     pub threshold: Option<usize>,
 }
 
+#[cfg(test)]
+static TEST_RECOVERY_POLICY_OVERRIDE: std::sync::Mutex<Option<Option<RecoveryPolicy>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only in-process override for [`RecoveryPolicy::from_env`] (#10027 /
+/// `#3475`): avoids mutating process env vars inside `cargo test --lib`.
+/// `None` disables the override (reads real process env); `Some(policy)`
+/// forces `from_env()` to return `policy`.
+#[cfg(test)]
+pub(crate) fn set_test_recovery_policy_override(override_val: Option<Option<RecoveryPolicy>>) {
+    *TEST_RECOVERY_POLICY_OVERRIDE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = override_val;
+}
+
 impl RecoveryPolicy {
     /// Resolve the recovery policy from the environment (#1831 G17):
     /// [`RECOVERY_GUARDIAN_PUBKEYS_ENV`] (key material) +
@@ -915,6 +930,14 @@ impl RecoveryPolicy {
     /// key material to check its quorum against).
     #[must_use]
     pub fn from_env() -> Option<Self> {
+        #[cfg(test)]
+        if let Some(overridden) = TEST_RECOVERY_POLICY_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return overridden;
+        }
         let guardians = enrolled_recovery_guardians();
         if guardians.is_empty() {
             return None;

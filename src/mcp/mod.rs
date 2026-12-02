@@ -91,6 +91,8 @@ mod param_numeric_3374_tests;
 // sibling so `mod.rs` stays under its size ceiling. The #3549 structural
 // guard parses it from its own file.
 mod read_only_tools;
+// #9864 — replies wait for their forensic audit rows.
+mod ack_barrier;
 
 // v1.0.0 #3549 — doc-hidden test entry into the REAL `tools/call` dispatch
 // arm, so `tests/` can drive the dispatch-level authority refusal with the
@@ -184,11 +186,14 @@ fn ok_response(id: Value, result: Value) -> RpcResponse {
 /// "no reply after a stop" is uniform (parse-error and oversize replies carry
 /// no write, but the invariant must not depend on that). `false`: the request
 /// was fenced, nothing was written and the caller stops serving.
-fn reply_unless_fenced(stdout: &mut io::Stdout, resp: &RpcResponse) -> anyhow::Result<bool> {
+fn reply_unless_fenced(
+    stdout: &mut io::Stdout,
+    reply: &ack_barrier::Reply,
+) -> anyhow::Result<bool> {
     if !shutdown::gate().commit_ack() {
         return Ok(false);
     }
-    let out = serde_json::to_string(resp)?;
+    let out = serde_json::to_string(reply.response())?;
     writeln!(stdout, "{out}")?;
     stdout.flush()?;
     Ok(true)
@@ -4852,7 +4857,8 @@ pub fn run_mcp_server(
             }) => {
                 eprintln!(
                     "ai-memory: embedder DISABLED by inference-plane egress gate \
-                         (target={target}); {reason} — semantic recall degrades to keyword (#1963/#3822)"
+                         (target={}); {reason} — semantic recall degrades to keyword (#1963/#3822)",
+                    crate::url_display::url_origin(&target)
                 );
                 // #3429 (sibling of #1991) — audit into the store this MCP
                 // process actually opened (`db_path`).
@@ -5310,7 +5316,7 @@ pub fn run_mcp_server(
                          and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
                     ),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 let _ = db::checkpoint(&conn);
@@ -5322,7 +5328,7 @@ pub fn run_mcp_server(
                 jsonrpc::PARSE_ERROR,
                 format!("parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes"),
             );
-            if !reply_unless_fenced(&mut stdout, &resp)? {
+            if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                 break;
             }
             continue;
@@ -5342,7 +5348,7 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: invalid UTF-8: {e}"),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 continue;
@@ -5360,7 +5366,7 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: {e}"),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 continue;
@@ -5482,6 +5488,7 @@ pub fn run_mcp_server(
         let archive_on_gc = app_config.effective_archive_on_gc();
         let autonomous_hooks = app_config.effective_autonomous_hooks();
         let resolved_recall_scope = app_config.effective_recall_scope();
+        let pending_ack = ack_barrier::begin(&req);
         let resp = handle_request(
             &conn,
             db_path,
@@ -5511,11 +5518,12 @@ pub fn run_mcp_server(
         );
         // #4347 — test seam: hold the finished request before its ack.
         shutdown::hold_before_ack_for_test(req.id.as_ref());
-        // #4347 — the forensic row for this request is already queued. Commit
-        // to acknowledging it BEFORE the stop path can start its drain; once
-        // the stop fenced this request (its in-flight budget expired) it is
-        // never acknowledged, so no acknowledged request lacks its row.
-        if !reply_unless_fenced(&mut stdout, &resp)? {
+        // #9864 — wait until this request's forensic rows are durable (or
+        // answer with the named refusal), then commit to acknowledging it
+        // BEFORE the stop path can start its drain (#4347); a fenced request
+        // is never acknowledged, so no acknowledged request lacks its row.
+        let reply = ack_barrier::settle(pending_ack, resp);
+        if !reply_unless_fenced(&mut stdout, &reply)? {
             break;
         }
     }
@@ -8173,6 +8181,8 @@ mod tests {
                         title: title.into(),
                         content: "source observation".into(),
                         metadata: json!({"scope": "collective"}),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
                         ..Memory::default()
                     },
                 )
@@ -17489,113 +17499,5 @@ mod backfill_resilience_1595_tests {
 }
 
 #[cfg(test)]
-mod read_gate_parity_1730 {
-    //! v0.8.0 PE-2 (§5.5 / #1730) — parity guard: EVERY MCP read surface
-    //! must route through the read-action governance gate
-    //! ([`crate::governance::agent_action::gate_read`]). A single blanket
-    //! `read_action` refuse rule must deny recall / search / list / get /
-    //! session_start; with NO read rules the fast-path lets them through.
-    //! If a 6th read surface is added, gate it + extend this test (mirrors
-    //! the no-silent-coverage discipline of
-    //! `mcp_input_schema_no_false_strict_1052`).
-    use crate::config::{ResolvedScoring, ResolvedTtl};
-    use crate::governance::rules_store::{self, Rule};
-    use serde_json::json;
-
-    fn full_conn() -> rusqlite::Connection {
-        crate::storage::open(std::path::Path::new(":memory:")).expect("open full schema")
-    }
-
-    fn add_blanket_read_deny(conn: &rusqlite::Connection) {
-        rules_store::insert(
-            conn,
-            &Rule {
-                id: "read-deny-all".to_string(),
-                kind: crate::governance::agent_action::action_kinds::READ_ACTION.to_string(),
-                matcher: r#"{"all":true}"#.to_string(),
-                severity: "refuse".to_string(),
-                reason: "parity: deny all reads".to_string(),
-                namespace: "_global".to_string(),
-                created_by: "test".to_string(),
-                created_at: 0,
-                enabled: true,
-                signature: None,
-                attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
-            },
-        )
-        .expect("insert read-deny rule");
-    }
-
-    #[test]
-    fn every_read_surface_is_gated_1730() {
-        // forensic-sink lock + no-operator-pubkey so the unsigned test rule
-        // passes the L1-6 signature gate in `list_enabled_by_kind`.
-        let _forensic = crate::governance::audit::forensic_sink_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _np = rules_store::force_no_operator_pubkey_for_test();
-        let conn = full_conn();
-        add_blanket_read_deny(&conn);
-        let ttl = ResolvedTtl::default();
-        let scoring = ResolvedScoring::default();
-
-        let recall = super::recall::handle_recall(
-            &conn,
-            &json!({"context": "x", "namespace": "ns"}),
-            None,
-            None,
-            None,
-            false,
-            &ttl,
-            &scoring,
-            None,
-        );
-        assert!(
-            recall.is_err_and(|e| e.contains("denied by")),
-            "recall must be read-gated"
-        );
-
-        let search = super::search::handle_search(&conn, &json!({"query": "x"}), None);
-        assert!(
-            search.is_err_and(|e| e.contains("denied by")),
-            "search must be read-gated"
-        );
-
-        let list = super::list::handle_list(&conn, &json!({}), None);
-        assert!(
-            list.is_err_and(|e| e.contains("denied by")),
-            "list must be read-gated"
-        );
-
-        let get = super::get::handle_get(
-            &conn,
-            &json!({"id": "11111111-2222-3333-4444-555555555555"}),
-            None,
-        );
-        assert!(
-            get.is_err_and(|e| e.contains("denied by")),
-            "get must be read-gated"
-        );
-
-        let ss = super::session_start::handle_session_start(&conn, &json!({}), None, None);
-        assert!(
-            ss.is_err_and(|e| e.contains("denied by")),
-            "session_start must be read-gated"
-        );
-    }
-
-    #[test]
-    fn reads_pass_when_no_read_rules_1730() {
-        // Zero-config fast-path: with NO read_action rules every surface
-        // proceeds (list/search over an empty corpus succeed, not refuse).
-        let conn = full_conn();
-        assert!(
-            super::list::handle_list(&conn, &json!({}), None).is_ok(),
-            "list must pass the fast-path"
-        );
-        assert!(
-            super::search::handle_search(&conn, &json!({"query": "x"}), None).is_ok(),
-            "search must pass the fast-path"
-        );
-    }
-}
+#[path = "read_gate_parity_1730_tests.rs"]
+mod read_gate_parity_1730;
