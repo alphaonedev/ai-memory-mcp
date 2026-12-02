@@ -12,7 +12,7 @@
 //! ## Public surface (post-W6)
 //!
 //! - [`run`] — top-level CLI dispatch (called from `main()`).
-//! - [`serve`] — full HTTP daemon body (TLS or plain).
+//! - [`serve`] — full HTTPS daemon body (in-process TLS only; #3705, #4006).
 //! - [`bootstrap_serve`] — testable struct-returning state builder.
 //! - [`build_router`] — composition wrapper around `lib::build_router`.
 //! - [`build_embedder`], [`build_vector_index`] — single canonical builders
@@ -327,7 +327,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start the HTTP memory daemon.
+    /// Start the HTTPS memory daemon.
     ///
     /// **Tier resolution.** Unlike `mcp` / `store` / `recall`, the
     /// `serve` subcommand does NOT accept a `--tier` flag. The
@@ -555,9 +555,10 @@ pub enum Command {
     /// v0.6.3.1 (P7 / R7): operator-visible health dashboard. Reads
     /// Capabilities v2 (P1) + data integrity surfaces (P2) + recall
     /// observability (P3). With `--remote <url>` becomes a fleet doctor
-    /// at T3+. Read-only — never mutates the database. Exits 0 on a
-    /// healthy report, 2 on critical findings, and 1 on warnings when
-    /// `--fail-on-warn` is passed.
+    /// at T3+. Never changes a memory, the schema or the file set; a probe
+    /// the inference-egress posture refuses appends one signed refusal row
+    /// (#4121). Exits 0 on a healthy report, 2 on critical findings, and 1
+    /// on warnings when `--fail-on-warn` is passed.
     Doctor(DoctorCliArgs),
     /// Issue #487: emit session-boot context. Universal primitive every
     /// AI-agent integration recipe (Claude Code SessionStart hook, Cursor /
@@ -1090,62 +1091,44 @@ pub struct BenchArgs {
     pub report_only: bool,
 }
 
-/// Default `--batch` page-size hint for `ai-memory migrate`. Currently
-/// an API-compatibility hint only — see the `MAX_ROWS` note in
-/// `src/migrate.rs::migrate`.
+// #4600 — `MigrateArgs` (and its `--from-url-file` / `--to-url-file` pair)
+// lives beside its resolver in `src/migrate.rs`.
 #[cfg(feature = "sal")]
-const MIGRATE_BATCH_DEFAULT: usize = 1000;
-
-#[cfg(feature = "sal")]
-#[derive(Args)]
-pub struct MigrateArgs {
-    /// Source URL. `sqlite:///path/to/file.db` or
-    /// `postgres://user:pass@host:port/dbname`.
-    #[arg(long)]
-    pub from: String,
-    /// Destination URL. Same URL shape as `--from`.
-    #[arg(long)]
-    pub to: String,
-    /// Page-size hint. Default 1000. Retained for API compatibility —
-    /// the current migrator reads one page capped at `MAX_ROWS`
-    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
-    #[arg(long, default_value_t = MIGRATE_BATCH_DEFAULT)]
-    pub batch: usize,
-    /// Only migrate memories in this namespace.
-    #[arg(long)]
-    pub namespace: Option<String>,
-    /// Emit the report but do NOT write to the destination.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Emit the report as JSON rather than human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub use crate::migrate::MigrateArgs;
 
 #[derive(Args)]
 pub struct ServeArgs {
+    /// Address to bind. Without top-level `api_key` in `config.toml` a
+    /// non-loopback address is refused at boot (exit 75) and a loopback
+    /// address serves with no API-key authentication and logs a WARN;
+    /// `AI_MEMORY_REQUIRE_API_KEY=1` refuses a keyless bind on every address.
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
     #[arg(long, default_value_t = DEFAULT_PORT)]
     pub port: u16,
-    /// Path to PEM-encoded TLS certificate (may include the full chain).
-    /// Passing both `--tls-cert` and `--tls-key` switches `serve` to
-    /// HTTPS. rustls under the hood — no OpenSSL dep. Absent both
-    /// flags = plain HTTP (same as every previous release).
+    /// PEM TLS certificate (may include the full chain), paired with `--tls-key`;
+    /// rustls, no OpenSSL. Without these flags `serve` uses material installed by
+    /// `ai-memory tls import` or generated locally for a singleton, and refuses
+    /// otherwise; it never serves plaintext HTTP (#3705, #4006).
     #[arg(long, requires = "tls_key")]
     pub tls_cert: Option<PathBuf>,
-    /// Path to PEM-encoded TLS private key (PKCS#8 or RSA).
+    /// PEM TLS private key (PKCS#8, PKCS#1 RSA or SEC1 EC), paired with
+    /// `--tls-cert`; one without the other is refused at parse time.
     #[arg(long, requires = "tls_cert")]
     pub tls_key: Option<PathBuf>,
     /// Path to a file containing SHA-256 fingerprints of trusted client
     /// certificates, one per line (case-insensitive hex, optionally with
     /// `:` separators; comments start with `#`). When set, `serve`
-    /// demands client-cert mTLS on every connection and refuses any peer
-    /// whose cert fingerprint is not on the list. Requires `--tls-cert`
-    /// and `--tls-key`. This is the peer-mesh identity gate — a peer
-    /// without an authorised cert can't even open a TCP connection, let
-    /// alone hit `/sync/push`. Layer 2 of the peer-mesh crypto stack;
-    /// attested `agent_id` extraction (Layer 2b) lands post-v0.6.0.
+    /// requests a client certificate in the TLS handshake of every
+    /// connection and fails the handshake for a peer that presents none
+    /// or one whose fingerprint is not on the list, so that peer never
+    /// reaches an HTTP route such as `/sync/push`; the gate is the TLS
+    /// handshake, not TCP accept. Requires `--tls-cert` and `--tls-key`.
+    /// Without this flag no client certificate is requested and `serve`
+    /// logs a WARN; the sync endpoints still refuse a peer that is not
+    /// enrolled (#1789). Layer 2 of the peer-mesh crypto stack; the
+    /// certificate-to-agent binding (`AI_MEMORY_MTLS_AGENT_BINDING`,
+    /// #8357) builds on it.
     #[arg(long, requires = "tls_cert")]
     pub mtls_allowlist: Option<PathBuf>,
     /// Seconds to wait for in-flight requests to complete on graceful
@@ -1270,7 +1253,10 @@ async fn dispatch_recover_previous_session(
     // `app_config` only feeds the postgres store build, which is `sal`-only.
     #[cfg(not(feature = "sal"))]
     let _ = app_config;
-    match a.store_url.as_deref().filter(|u| u.starts_with("postgres")) {
+    // #4600 — any two set channels (FILE, ENV, flag) that differ are refused
+    // here, before any store is built or connection opened (vote 71472661).
+    let resolved = crate::store_url_writer::resolve(a.store_url.as_deref())?;
+    match resolved.as_deref().filter(|u| u.starts_with("postgres")) {
         Some(url) => {
             #[cfg(feature = "sal")]
             let c = {
@@ -2268,7 +2254,10 @@ pub async fn run(
             // routes through the SAL so the enterprise tier gets the SAME
             // verb, and the async store build happens BEFORE the stdout lock
             // is taken so no `!Send` guard is held across an `.await`.
-            match a.store_url.as_deref().filter(|u| u.starts_with("postgres")) {
+            // #4600 — any two set channels (FILE, ENV, flag) that differ are refused
+            // here, before any store is built or connection opened (vote 71472661).
+            let resolved = crate::store_url_writer::resolve(a.store_url.as_deref())?;
+            match resolved.as_deref().filter(|u| u.starts_with("postgres")) {
                 Some(url) => {
                     #[cfg(feature = "sal")]
                     {
@@ -2447,7 +2436,8 @@ pub async fn run(
             cli::schema_init::run(&a, config_default_dim, &mut out).await
         }
         Command::Doctor(a) => {
-            // P7 / R7. The doctor is read-only; it never sets
+            // P7 / R7. The doctor never migrates (its one health-pass write
+            // is the #4121 refused-probe audit row); it never sets
             // `needs_checkpoint`. We compute the exit code from the
             // overall severity and propagate it via the process-exit
             // path below so callers (CI, ops scripts) can branch on it.
@@ -3714,10 +3704,11 @@ pub async fn build_embedder(
                 }) => {
                     tracing::warn!(
                         "embedder DISABLED by inference-plane egress gate \
-                     (tier={} backend={} target={target} mode={}); {reason} \
+                     (tier={} backend={} target={} mode={}); {reason} \
                      — semantic recall degrades to keyword (#1963/#3822)",
                         feature_tier.as_str(),
                         resolved_embeddings.backend,
+                        crate::url_display::url_origin(&target),
                         mode.as_str()
                     );
                     // #1991 — audit against the operator-resolved `db_path`.
@@ -3900,7 +3891,8 @@ pub async fn build_llm_client(
             }) => {
                 tracing::warn!(
                     "L5: LLM client DISABLED by inference-plane egress gate \
-                     (tier={tier_str} backend={backend} target={target} mode={}); {reason} (#1963/#3822)",
+                     (tier={tier_str} backend={backend} target={} mode={}); {reason} (#1963/#3822)",
+                    crate::url_display::url_origin(&target),
                     mode.as_str()
                 );
                 // #1991 — audit against the operator-resolved `db_path` threaded
@@ -5902,17 +5894,18 @@ fn require_api_key_strict_value(value: Option<&str>) -> bool {
 /// front of the daemon, so a non-loopback bind without in-process TLS is an
 /// accepted posture.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a plaintext
-/// non-loopback bind is silently permitted instead of emitting the hard M2
-/// posture WARN.
+/// #3705 removed this hatch: a truthy value now refuses boot as a downgrade
+/// path ([`allow_plaintext_nonloopback_enabled`]); it never permits a
+/// plaintext bind (#4006).
 pub const ENV_ALLOW_PLAINTEXT_NONLOOPBACK: &str = "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK";
 
 /// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
 /// fail-closed-now TLS opt-in. When truthy the operator demands in-process
 /// TLS on every bind; a plaintext bind is refused.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a bind without a
-/// `--tls-cert` / `--tls-key` pair is refused (fail-closed-now).
+/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
+/// falsy or unrecognised value refuses boot rather than making TLS optional
+/// (#4006).
 pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
 
 /// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
@@ -6435,10 +6428,9 @@ pub async fn bootstrap_serve(
     tls_bind_guard(true, args.host.as_str(), args.port)?;
 
     // v1.0.0 #3474 — record whether THIS listener may carry a freshly minted
-    // bearer credential. The #2032 M2 guard above only WARNs on a plaintext
-    // non-loopback bind (and `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK=1`
-    // silences even that), which is a survivable posture for content and an
-    // unsurvivable one for handing out a per-agent api-key in the clear. The
+    // bearer credential. (Before #3705 the #2032 M2 guard only WARNed on a
+    // plaintext non-loopback bind; the guard above now refuses every
+    // plaintext bind, #4006.) The
     // mint route consults this marker and refuses; the REVOKE route does not,
     // because refusing a revocation is strictly worse than performing one over
     // a channel the operator already accepted. Default is `false` (refuse), so
@@ -8108,7 +8100,8 @@ fn classify_server_failure(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Run the HTTP memory daemon. Loads TLS state, builds `AppState`, spawns
-/// lifecycle-owned workers, and binds a listener (TLS or plain HTTP). On every
+/// lifecycle-owned workers, and binds a TLS listener (never plain HTTP; #3705,
+/// #4006). On every
 /// exit path it quiesces writers, drains deferred audit, and either completes
 /// final witness/WAL certification or returns [`FatalShutdownError`].
 #[allow(clippy::too_many_lines)]
@@ -8319,10 +8312,12 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
             } else {
                 tracing::warn!(
-                    "TLS enabled but mTLS NOT configured — sync endpoints \
-                 (/api/v1/sync/push, /api/v1/sync/since) accept any client. \
-                 Set --mtls-allowlist for production peer-mesh deployments \
-                 (red-team #231)."
+                    "TLS enabled but mTLS NOT configured — no client certificate \
+                 is requested, so the TLS transport admits any client; the sync \
+                 endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
+                 peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
+                 lifts that). Set --mtls-allowlist for production peer-mesh \
+                 deployments (red-team #231)."
                 );
                 tls::load_rustls_config(cert, key).await?
             };
@@ -8777,7 +8772,21 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     // v1.0.0 #3435 — the SOURCE is opened through the read-only,
     // never-creating funnel: a mistyped `--from` is a typed refusal, not a
     // freshly-created empty store reported as a `memories_read: 0` success.
-    let src = migrate::open_source_store(&args.from)
+    // #4600 — each endpoint comes from its plain flag or its `*-url-file`
+    // twin (5-agent vote (4d3ea1c5)); neither store-url env channel is read.
+    let from_url = migrate::resolve_endpoint(
+        "--from",
+        "--from-url-file",
+        args.from.as_deref(),
+        args.from_url_file.as_deref(),
+    )?;
+    let to_url = migrate::resolve_endpoint(
+        "--to",
+        "--to-url-file",
+        args.to.as_deref(),
+        args.to_url_file.as_deref(),
+    )?;
+    let src = migrate::open_source_store(&from_url)
         .await
         .context("open source store")?;
     let report = if args.dry_run {
@@ -8787,7 +8796,7 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         // leave the filesystem exactly as it found it.
         migrate::plan(src.as_ref(), args.batch, args.namespace.clone()).await
     } else {
-        let dst = migrate::open_store(&args.to)
+        let dst = migrate::open_store(&to_url)
             .await
             .context("open destination store")?;
         migrate::migrate(
@@ -8802,8 +8811,8 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     // #1579 A3 (SECURITY) — the migrate report echoes both store URLs;
     // mask the userinfo password so credentials never land in stdout /
     // captured CI logs.
-    let from_display = crate::url_display::store_url_display(&args.from);
-    let to_display = crate::url_display::store_url_display(&args.to);
+    let from_display = crate::url_display::store_url_display(&from_url);
+    let to_display = crate::url_display::store_url_display(&to_url);
     if args.json {
         let value = serde_json::json!({
             "from_url": from_display,

@@ -65,8 +65,8 @@ mod restore_harness_selftest;
 mod restore_seed_selftest;
 
 use restore_snapshot::{
-    Carry, Classification, Row, SchemaBaseline, SchemaObject, SourceStore, SqlValue, StoreSnapshot,
-    TableSnapshot, assert_restored, source_store,
+    Carry, Classification, Expect, Rederived, Row, SchemaBaseline, SchemaObject, SourceStore,
+    SqlValue, StoreSnapshot, TableSnapshot, assert_restored, source_store,
 };
 
 // ── corpus constants ────────────────────────────────────────────────────────
@@ -139,11 +139,10 @@ const ARCHIVED_CID_NOT_TRUSTED: &str = "a bundle cid is remote-asserted; the arc
 /// `import` never reads the key, so every task is lost with exit 0 (#10024).
 const A2A_NOT_IMPORTED: &str =
     "the convenience export emits a2a_tasks but import never reads them (#10024)";
-/// The main `export --full` cell seeds no identity lineage: `import` strips
-/// the `_agents` key binding before its lineage gate and then refuses every
-/// enrolled lineage as forged (#10027). The dedicated red cell
-/// `export_full_keeps_an_enrolled_identity_lineage_10027` seeds one.
-const LINEAGE_IMPORT_REFUSED: &str = "import strips the agent_pubkey binding before its lineage gate and refuses every enrolled lineage as forged (#10027)";
+/// `agent_lineage.created_at` is a local stamp outside the signed record, and
+/// the v2 bundle does not carry it; the import anchors it to the record's own
+/// `not_before` so a restore is deterministic.
+const LINEAGE_CREATED_AT_ANCHORED: &str = "by design: agent_lineage.created_at is a local stamp outside the signed record and the bundle; import anchors it to not_before";
 /// The main convenience cell seeds no sealed live row: the convenience
 /// format has no envelope field, so its export refuses a sealed row (#10028).
 /// The dedicated cell `convenience_export_keeps_a_sealed_row_sealed_10028`
@@ -320,12 +319,17 @@ impl RestorePath {
     fn seed_shape(self) -> SeedShape {
         match self {
             Self::BackupRestore => SeedShape::FULL,
-            // ExportFullImport: #10027 (import refuses an enrolled lineage as
-            // forged) and #10032 (the full export refuses a sealed row).
+            // ExportFullImport: #10032 (the full export refuses a sealed row).
+            // Its enrolled lineage restores since #10027: the `_agents` key
+            // binding is rebound from the verified agent_lineage chain.
+            Self::ExportFullImport => SeedShape {
+                lineage: Lineage::Enrolled,
+                sealed: Sealed::Absent,
+            },
             // ExportImport: #10028 (the convenience export refuses a sealed
             // row); the convenience format carries no lineage, and an
             // imported `_agents` key binding is stripped by design (#3464).
-            Self::ExportFullImport | Self::ExportImport => SeedShape {
+            Self::ExportImport => SeedShape {
                 lineage: Lineage::Absent,
                 sealed: Sealed::Absent,
             },
@@ -508,8 +512,13 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("archived_memories", "cid", ARCHIVED_CID_NOT_TRUSTED),
         ("archived_memories", "cid_genesis", ARCHIVED_CID_NOT_TRUSTED),
     ],
-    rederived: &[],
-    sparse: &[("agent_lineage", LINEAGE_IMPORT_REFUSED)],
+    rederived: &[Rederived {
+        table: "agent_lineage",
+        column: "created_at",
+        reason: LINEAGE_CREATED_AT_ANCHORED,
+        expect: Expect::Restamped,
+    }],
+    sparse: &[],
     null_columns: &[
         ("memories", "encrypted_envelope", FULL_SEALED_ROW_UNSEALED),
         (
@@ -1546,14 +1555,14 @@ fn export_full_keeps_every_link_attestation_9944() {
     );
 }
 
-/// Defect #10027, red until it lands: `export --full` then `import` of a store
-/// with an enrolled identity lineage (enrol, succession, guardian recovery)
-/// must land every lineage row. Today `import` strips the `_agents` key
-/// binding before its lineage gate, the gate reads the stripped head as a
-/// forgery, and the import exits non-zero. The fix removes the
-/// `LINEAGE_IMPORT_REFUSED` sparse entry above in the same commit. The cell
-/// seeds no sealed row: a sealed row refuses the full export first (#10032),
-/// which `export_full_keeps_a_sealed_row_sealed_10032` proves on its own.
+/// Defect #10027: `export --full` then `import` of a store with an enrolled
+/// identity lineage (enrol, succession, guardian recovery) lands every lineage
+/// row. `import` strips the bundle's `_agents` key binding (#3464) and then
+/// rebinds it from the verified agent_lineage chain only, through the bind
+/// family, so the `_agents` row and the key ledger end exactly as the source's.
+/// The cell seeds no sealed row: a sealed row refuses the full export first
+/// (#10032), which `export_full_keeps_a_sealed_row_sealed_10032` proves on its
+/// own.
 #[test]
 fn export_full_keeps_an_enrolled_identity_lineage_10027() {
     let run = run_raw(
@@ -1568,10 +1577,86 @@ fn export_full_keeps_an_enrolled_identity_lineage_10027() {
         src.rows.len() >= MIN_LINEAGE_ROWS,
         "the corpus enrols a lineage"
     );
+    // Every signed column lands byte for byte. `created_at` is the one local
+    // stamp outside the signed record and the bundle: the import anchors it to
+    // the record's own `not_before` (LINEAGE_CREATED_AT_ANCHORED).
+    let signed = |rows: &[Row]| -> Vec<Row> {
+        rows.iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.remove("created_at");
+                r
+            })
+            .collect()
+    };
+    let restored_lineage = &run.restored.tables["agent_lineage"].rows;
     assert_eq!(
-        run.restored.tables["agent_lineage"].rows, src.rows,
+        signed(restored_lineage),
+        signed(&src.rows),
         "export --full lost the identity lineage (defect #10027)"
     );
+    for row in restored_lineage {
+        assert_eq!(
+            row.get("created_at"),
+            row.get("not_before"),
+            "the import anchors agent_lineage.created_at to not_before: {row:?}"
+        );
+    }
+    // V-4 (3-agent vote 71472661): the `_agents` row lands whole and exact
+    // (key binding, bound-at stamp, attestation level, content mirror), and
+    // the destination ledger holds exactly the verified head key.
+    let agents_row = |snap: &StoreSnapshot| {
+        let title = SqlValue::text(&ai_memory::models::agent_registration_title(LINEAGE_AGENT));
+        let ns = SqlValue::text(ai_memory::models::AGENTS_NAMESPACE);
+        let rows: Vec<_> = snap.tables["memories"]
+            .rows
+            .iter()
+            .filter(|r| r.get("namespace") == Some(&ns) && r.get("title") == Some(&title))
+            .cloned()
+            .collect();
+        assert_eq!(rows.len(), 1, "one _agents row for the lineage agent");
+        rows.into_iter().next().expect("one row")
+    };
+    let source_agents = agents_row(&run.before);
+    assert_eq!(
+        agents_row(&run.restored),
+        source_agents,
+        "export --full did not restore the _agents row exactly (defect #10027)"
+    );
+    let source_meta: serde_json::Value = match source_agents.get("metadata") {
+        Some(SqlValue::Text(t)) => serde_json::from_slice(t).expect("metadata json"),
+        other => panic!("_agents metadata is not text: {other:?}"),
+    };
+    let head = source_meta["agent_pubkey"].as_str().expect("source bound");
+    let bound_at = source_meta["pubkey_bound_at"].as_str().expect("bound at");
+    let agent = SqlValue::text(LINEAGE_AGENT);
+    let ledger_of = |snap: &StoreSnapshot| -> Vec<_> {
+        snap.tables["agent_pubkey_history"]
+            .rows
+            .iter()
+            .filter(|r| r.get("agent_id") == Some(&agent))
+            .cloned()
+            .collect()
+    };
+    let (source_ledger, restored_ledger) = (ledger_of(&run.before), ledger_of(&run.restored));
+    // The ledger is replayed through the bind family, one version per key
+    // the verified chain hands off to, so the version count is the source's.
+    assert_eq!(
+        restored_ledger.len(),
+        source_ledger.len(),
+        "the destination ledger does not replay the verified chain: {restored_ledger:?}"
+    );
+    let open: Vec<_> = restored_ledger
+        .iter()
+        .filter(|r| r.get("superseded_at") == Some(&SqlValue::Null))
+        .collect();
+    assert_eq!(
+        open.len(),
+        1,
+        "exactly one open ledger row: {restored_ledger:?}"
+    );
+    assert_eq!(open[0].get("pubkey_b64"), Some(&SqlValue::text(head)));
+    assert_eq!(open[0].get("bound_at"), Some(&SqlValue::text(bound_at)));
 }
 
 /// Defect #10028 (3-agent vote 71472661 V3-STD4-SCOPE C-3): the convenience
