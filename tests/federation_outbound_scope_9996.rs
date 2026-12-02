@@ -46,9 +46,10 @@ use ai_memory::federation::{FederationConfig, PeerEndpoint, sync};
 use ai_memory::models::{Memory, MemoryLinkRelation};
 use ai_memory::replication::{QuorumError, QuorumFailureReason, QuorumPolicy};
 
-/// #10037 / #10039: the pull path (`GET /sync/since`).
-#[path = "federation_outbound_scope_9996_serve/serve.rs"]
-mod serve;
+// Note: the pull-path (`GET /sync/since`) env-mutating suite lives in its own
+// standalone integration binary `tests/federation_outbound_scope_serve_9996.rs`
+// so its process-env mutations never race sibling `#[tokio::test]` functions in
+// this binary (#10026 M2).
 
 // ---------------------------------------------------------------------------
 // Recording loopback peer
@@ -421,7 +422,26 @@ async fn permanent_refusal_queues_nothing_transient_failure_queues_once_9996() {
     let tracker = sync::broadcast_store_quorum(&cfg, &memory("m-mixed", NS_IN))
         .await
         .expect("dispatch");
-    assert!(tracker.finalise(Instant::now()).is_err());
+    // #10026 L1: assert the exact `QuorumError::QuorumNotMet` variant and
+    // failure reason. `peer-in` IS in scope (so `scope_replicas == 2 == W`,
+    // never `OutboundScope`), but its 500 response leaves `got == 1 < 2`,
+    // yielding `Unreachable` once past the ack deadline.
+    match tracker.finalise(Instant::now() + Duration::from_secs(60)) {
+        Err(QuorumError::QuorumNotMet {
+            got,
+            needed,
+            reason,
+        }) => {
+            assert_eq!(got, 1, "only local node acked");
+            assert_eq!(needed, 2, "write quorum W=2");
+            assert_eq!(
+                reason,
+                QuorumFailureReason::Unreachable,
+                "in-scope peer failed transiently, not OutboundScope"
+            );
+        }
+        other => panic!("expected QuorumNotMet(1/2, Unreachable), got {other:?}"),
+    }
     assert_eq!(st_deny.hits(), 0);
     assert!(st_in.hits() >= 1);
     let rows = raw_rows(&path);

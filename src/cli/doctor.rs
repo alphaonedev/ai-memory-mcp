@@ -1628,9 +1628,13 @@ fn section_peer_allowlist_3582(report: &crate::federation::peer_posture::Report)
     );
     // #9996 (vote V2-9996 C-5/C-6) — one row per configured peer's outbound
     // scope and per filtered series; an unscoped peer fails under every posture.
+    // #10026 M1 — filtered per-namespace counts are read directly here for the
+    // local operator `doctor` report rather than carried on the unprivileged
+    // capabilities `peer_posture::Report`.
+    let outbound_scope_filtered = crate::federation::outbound_scope::filtered_series();
     let (scope_facts, alarm) = crate::federation::outbound_scope::doctor_facts(
         &report.outbound_scope,
-        &report.outbound_scope_filtered,
+        &outbound_scope_filtered,
     );
     facts.extend(scope_facts);
     let severity = match alarm {

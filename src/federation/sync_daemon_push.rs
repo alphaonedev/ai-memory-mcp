@@ -10,12 +10,13 @@
 //!   later sends the history written while it was denied.
 //! - A window with nothing in scope advances the cursor, so a narrowed peer
 //!   never stalls on rows that are not its own.
-//! - A narrowed peer (a scope that is not all-namespaces) is re-scanned from
-//!   the start of history once per sync-daemon process: the scope is read at
-//!   start, so a scope widened by a restart sends the rows the old cut left
-//!   out. The receiver applies `insert_if_newer`, so the rows it already holds
-//!   are no-ops. The re-scan walks one window per cycle and ends at the
-//!   stored cursor, where the normal lane takes over.
+//! - Every non-[`PeerOutboundScope::Deny`] peer (any `Namespaces(_)` scope,
+//!   including explicit all-namespaces `["**"]`) is re-scanned from the start
+//!   of history once per sync-daemon process (#10026 F2): the scope is read at
+//!   start, so any widening on restart — including narrowed -> `["**"]` — sends
+//!   the rows the old cut left out. The receiver applies `insert_if_newer`, so
+//!   the rows it already holds are no-ops. The re-scan walks one window per
+//!   cycle and ends at the stored cursor, where the normal lane takes over.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -54,11 +55,14 @@ fn read_cursor(
     scope: &PeerOutboundScope,
     stored: Option<String>,
 ) -> (Option<String>, bool) {
-    let narrowed = matches!(scope, PeerOutboundScope::Namespaces(_)) && !scope.is_all();
+    // #10026 F2 — rescan once per process for every non-Deny scope (including
+    // `["**"]`), so widening a previously narrowed scope to `["**"]` on restart
+    // delivers the rows the earlier narrow cut skipped.
+    let rescans = matches!(scope, PeerOutboundScope::Namespaces(_));
     let Some(stored_at) = stored.as_deref() else {
         return (stored, false);
     };
-    if !narrowed {
+    if !rescans {
         return (stored, false);
     }
     let mut table = RESCAN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -218,14 +222,24 @@ mod tests {
     }
 
     #[test]
-    fn deny_and_all_scopes_read_the_stored_cursor_9996() {
+    fn deny_keeps_stored_cursor_and_all_scope_rescans_once_9996() {
         let stored = Some("2026-01-02T00:00:00Z".to_string());
-        for scope in [PeerOutboundScope::Deny, PeerOutboundScope::all_explicit()] {
-            assert_eq!(
-                read_cursor("k-deny-all-9996", &scope, stored.clone()),
-                (stored.clone(), false)
-            );
-        }
+        assert_eq!(
+            read_cursor("k-deny-9996", &PeerOutboundScope::Deny, stored.clone()),
+            (stored.clone(), false)
+        );
+        // #10026 F2: a peer widened from a narrowed scope to `["**"]` rescans
+        // from history once per sync-daemon process, then hands back to stored.
+        let all_key = "k-all-widened-9996";
+        assert_eq!(
+            read_cursor(all_key, &PeerOutboundScope::all_explicit(), stored.clone()),
+            (None, true)
+        );
+        advance_rescan(all_key, Some("2026-01-02T00:00:00Z"));
+        assert_eq!(
+            read_cursor(all_key, &PeerOutboundScope::all_explicit(), stored.clone()),
+            (stored, false)
+        );
     }
 
     #[test]

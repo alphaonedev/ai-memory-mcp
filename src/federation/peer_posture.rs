@@ -66,11 +66,15 @@ pub enum Verdict {
 pub struct Report {
     /// #9996 (vote V2-9996 C-5) — each configured peer's outbound scope
     /// class, recorded at boot. Empty when this process configured no peer.
+    ///
+    /// Per-namespace filtered counts (`outbound_scope::filtered_series`) are
+    /// deliberately NOT carried on this public `Report` (#10026 M1 / #945 /
+    /// #8875): `Report` serializes into unprivileged `/api/v1/capabilities` and
+    /// `memory_capabilities`, so exposing raw tenant namespace names here would
+    /// enable cross-tenant namespace enumeration. Local `doctor` reads
+    /// `outbound_scope::filtered_series()` directly.
     #[serde(default)]
     pub outbound_scope: Vec<super::outbound_scope::PeerScopeRow>,
-    /// #9996 (C-6) — items left out per `(peer, namespace)` since boot.
-    #[serde(default)]
-    pub outbound_scope_filtered: Vec<super::outbound_scope::FilteredSeries>,
     /// #9996 (review #10026 C-F3) — push-DLQ enqueues refused by the
     /// per-peer cap since boot, per stable peer id.
     #[serde(default)]
@@ -135,7 +139,6 @@ pub fn evaluate(
     };
     Report {
         outbound_scope: Vec::new(),
-        outbound_scope_filtered: Vec::new(),
         push_dlq_cap_refused: Vec::new(),
         security_posture: posture.as_str().into(),
         outbound_peers,
@@ -265,9 +268,10 @@ pub fn boot_report() -> Option<Report> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()?;
-    // #9996 — the scope rows and filtered counts are live, read at call time.
+    // #9996 — the scope rows and cap refusals are live, read at call time.
+    // Per-namespace filtered counts stay off the public capabilities report
+    // (#10026 M1); local `doctor` reads `outbound_scope::filtered_series()`.
     report.outbound_scope = super::outbound_scope::boot_scope_rows().unwrap_or_default();
-    report.outbound_scope_filtered = super::outbound_scope::filtered_series();
     report.push_dlq_cap_refused = super::push_dlq_cap::cap_refusals();
     Some(report)
 }
@@ -453,5 +457,45 @@ mod tests {
         let temp = crate::identity::test_key_dir::private_tempdir();
         std::os::unix::fs::symlink(temp.path(), temp.path().join("cycle")).unwrap();
         assert!(has_enrolled_public_key(temp.path()).is_err());
+    }
+
+    /// #10026 M1: the public capabilities `Report` must never serialize
+    /// `outbound_scope_filtered` or any raw tenant namespace name even after
+    /// outbound scope filtering has recorded dropped items.
+    #[test]
+    fn report_json_omits_outbound_scope_filtered_namespaces_10026() {
+        use crate::federation::outbound_scope;
+
+        let secret_ns = "tenant-secret-ns-10026-m1";
+        let scope = outbound_scope::PeerOutboundScope::Namespaces(vec!["public/*".into()]);
+        let body = serde_json::json!({
+            "memories": [{ "id": "m-10026-m1", "namespace": secret_ns }]
+        });
+        let mut tally = outbound_scope::FilteredTally::default();
+        let _ = outbound_scope::admit_counted(&scope, &body, &mut tally);
+        outbound_scope::record_filtered("peer-m1-10026", &tally);
+        assert!(
+            outbound_scope::filtered_series()
+                .iter()
+                .any(|s| s.namespace == secret_ns),
+            "doctor-local filtered_series still records the dropped namespace"
+        );
+        let report = evaluate(
+            SecurityPosture::Standard,
+            Observation::Present,
+            Observation::Absent,
+            Observation::Absent,
+            Observation::Absent,
+            Allowlist::Configured,
+        );
+        let json = serde_json::to_value(&report).expect("serialize Report");
+        assert!(
+            json.get("outbound_scope_filtered").is_none(),
+            "public Report must omit outbound_scope_filtered: {json}"
+        );
+        assert!(
+            !json.to_string().contains(secret_ns),
+            "public Report must not leak tenant namespace names: {json}"
+        );
     }
 }

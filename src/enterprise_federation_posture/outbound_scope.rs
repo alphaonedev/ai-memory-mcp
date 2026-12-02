@@ -123,20 +123,11 @@ pub(super) mod tests {
     /// The peer the passing form of check #23 configures.
     const NARROWED_PEER_URL: &str = "https://peer-1.example.org:9077";
 
-    /// Sets the outbound scope env to one peer with a narrowed scope and
-    /// records that peer's boot scope row, the passing form of check #23 (a
-    /// daemon that configured the peer). The caller holds the posture env lock,
-    /// runs in an env-isolated child and restores the variable (it is in the
-    /// parent's isolated-env list).
+    /// Records one peer's narrowed boot scope row, the passing form of check
+    /// #23 (a daemon that configured the peer). Because `check_outbound_scope`
+    /// judges boot rows directly when recorded (`boot_scope_rows().is_some()`),
+    /// no process-wide env mutation is needed here (#10026 M2).
     pub(in crate::enterprise_federation_posture) fn set_narrowed_scope_env() {
-        // SAFETY: the parent's posture tests serialise every env write
-        // through their env lock; no other thread reads the variable here.
-        unsafe {
-            std::env::set_var(
-                crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV,
-                format!(r#"{{"{NARROWED_PEER_URL}":{{"allowed_namespaces":["public/*"]}}}}"#),
-            );
-        }
         let narrowed = PeerOutboundScope::Namespaces(vec!["public/*".to_string()]);
         let id = crate::federation::peer::stable_peer_id(NARROWED_PEER_URL);
         scope::record_boot_scopes([(id.as_str(), NARROWED_PEER_URL, &narrowed)]);
@@ -250,32 +241,7 @@ pub(super) mod tests {
              key(s) in the env"
         );
     }
-
-    /// A process that recorded no boot rows (a fresh `doctor`) fails check
-    /// #23 even with a narrowed env value (review #10026 S-F2).
-    #[test]
-    fn fresh_process_with_narrowed_env_fails_unverifiable_9996() {
-        if crate::config::run_env_isolated_child_or_spawn(
-            "enterprise_federation_posture::outbound_scope::tests::\
-             fresh_process_with_narrowed_env_fails_unverifiable_9996",
-        ) {
-            return;
-        }
-        let _g = crate::config::test_env_lock();
-        // SAFETY: env-isolated child holding the env lock; no other thread
-        // reads the variable.
-        unsafe {
-            std::env::set_var(
-                crate::federation::outbound_scope::OUTBOUND_SCOPE_ENV,
-                format!(r#"{{"{PEER_B}": {{"allowed_namespaces": ["ops"]}}}}"#),
-            );
-        }
-        assert!(
-            scope::boot_scope_rows().is_none(),
-            "fresh child has no boot rows"
-        );
-        let row = check_outbound_scope();
-        assert!(!row.pass, "{row:?}");
-        assert!(row.actual.starts_with(UNVERIFIABLE), "{row:?}");
-    }
+    // Note: `fresh_process_with_narrowed_env_fails_unverifiable_9996` lives in
+    // `tests/federation_outbound_scope_serve_9996.rs` so this lib module does
+    // not mutate process env (#10026 M2 / `check-test-env-lock.sh` arm d).
 }
