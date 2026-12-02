@@ -24,8 +24,10 @@
 
 mod common;
 
+use common::child_stdin_report;
+
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -431,9 +433,13 @@ fn spawn_child_with(
         cmd.env(ACK_BARRIER_DEADLINE_ENV, ms);
     }
     if piped_stdio {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
     } else {
-        cmd.stdin(Stdio::null()).stdout(Stdio::null());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
     }
     cmd.spawn().expect("spawn ai-memory")
 }
@@ -481,17 +487,41 @@ fn expected_for_tool(name: &str) -> Expect {
 }
 
 struct Mcp {
+    reaper: Reaper,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr: child_stdin_report::StderrCapture,
 }
 
 impl Mcp {
+    fn from_child(mut child: Child) -> Self {
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let stderr = child_stdin_report::StderrCapture::drain(child.stderr.take().expect("stderr"));
+        Self {
+            reaper: Reaper(child),
+            stdin,
+            stdout,
+            stderr,
+        }
+    }
+
     fn request(&mut self, req: &Value) -> Value {
-        writeln!(self.stdin, "{req}").expect("write request");
-        self.stdin.flush().expect("flush request");
+        let payload = req.to_string();
+        child_stdin_report::write_line_or_report(
+            &mut self.stdin,
+            &mut self.reaper.0,
+            Some(&self.stderr),
+            "mcp request",
+            &payload,
+        );
         let mut line = String::new();
         self.stdout.read_line(&mut line).expect("read response");
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad response {line:?}: {e}"))
+    }
+
+    fn wait_for(&mut self, what: &str, done: impl FnMut() -> bool) {
+        wait_for(&mut self.reaper, what, done);
     }
 }
 
@@ -521,11 +551,8 @@ fn mcp_every_write_tool_waits_for_a_durable_audit_row_9864() {
         "--profile".to_string(),
         "full".to_string(),
     ];
-    let mut child = spawn_child(home.path(), &mode, &hold, true);
-    let stdin = child.stdin.take().expect("stdin");
-    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let mut reaper = Reaper(child);
-    let mut mcp = Mcp { stdin, stdout };
+    let child = spawn_child(home.path(), &mode, &hold, true);
+    let mut mcp = Mcp::from_child(child);
     let init = mcp.request(
         &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
         "protocolVersion":"2024-11-05","capabilities":{},
@@ -537,15 +564,13 @@ fn mcp_every_write_tool_waits_for_a_durable_audit_row_9864() {
     // reaches disk, so the hold engaged next cannot catch a start-up row.
     let home_path = home.path().to_path_buf();
     let _ = mcp.request(&tool_call(2, "memory_delete", &json!({"id": DUMMY_ID})));
-    wait_for(&mut reaper, "the first delete row on disk", || {
+    mcp.wait_for("the first delete row on disk", || {
         kind_rows(&home_path, "memory_delete") == 1
     });
     engage_hold(&hold);
     // The second delete's row is queued and the writer holds on it.
     let first = mcp.request(&tool_call(3, "memory_delete", &json!({"id": DUMMY_ID})));
-    wait_for(&mut reaper, "the writer to hold the queued row", || {
-        held(&hold)
-    });
+    mcp.wait_for("the writer to hold the queued row", || held(&hold));
     assert_eq!(
         kind_rows(&home_path, "memory_delete"),
         1,
@@ -738,23 +763,21 @@ fn sink_unavailable_total(client: &reqwest::blocking::Client, port: u16) -> u64 
         )
 }
 
-fn mcp_session(home: &Path, hold: &Path, deadline_ms: &str) -> (Reaper, Mcp) {
+fn mcp_session(home: &Path, hold: &Path, deadline_ms: &str) -> Mcp {
     let mode = [
         "mcp".to_string(),
         "--profile".to_string(),
         "full".to_string(),
     ];
-    let mut child = spawn_child_with(home, &mode, hold, true, Some(deadline_ms));
-    let stdin = child.stdin.take().expect("stdin");
-    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    let mut mcp = Mcp { stdin, stdout };
+    let child = spawn_child_with(home, &mode, hold, true, Some(deadline_ms));
+    let mut mcp = Mcp::from_child(child);
     let init = mcp.request(
         &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
         "protocolVersion":"2024-11-05","capabilities":{},
         "clientInfo":{"name":"probe9864","version":"1"}}}),
     );
     assert!(init.get("error").is_none(), "initialize: {init}");
-    (Reaper(child), mcp)
+    mcp
 }
 
 fn tool_succeeded(resp: &Value) -> bool {
@@ -779,7 +802,7 @@ fn store_args(title: &str) -> Value {
 fn a_refused_store_and_link_retried_after_recovery_create_nothing_twice_9864() {
     let home = sandbox();
     let hold = hold_dir(home.path());
-    let (mut reaper, mut mcp) = mcp_session(home.path(), &hold, RETRY_CELL_DEADLINE_MS);
+    let mut mcp = mcp_session(home.path(), &hold, RETRY_CELL_DEADLINE_MS);
     let home_path = home.path().to_path_buf();
     for (id, title) in [(2, SOURCE_TITLE), (3, TARGET_TITLE)] {
         let resp = mcp.request(&tool_call(id, "memory_store", &store_args(title)));
@@ -793,14 +816,12 @@ fn a_refused_store_and_link_retried_after_recovery_create_nothing_twice_9864() {
         !is_refusal_with(&first, NOT_DURABLE_AT_RETRY_CELL_TEXT),
         "first delete: {first}"
     );
-    wait_for(&mut reaper, "the first delete row on disk", || {
+    mcp.wait_for("the first delete row on disk", || {
         kind_rows(&home_path, "memory_delete") == 1
     });
     engage_hold(&hold);
     let held_delete = mcp.request(&tool_call(5, "memory_delete", &json!({"id": DUMMY_ID})));
-    wait_for(&mut reaper, "the writer to hold the queued row", || {
-        held(&hold)
-    });
+    mcp.wait_for("the writer to hold the queued row", || held(&hold));
     let refused_store = mcp.request(&tool_call(6, "memory_store", &store_args(RETRY_TITLE)));
     let refused_link = mcp.request(&tool_call(7, "memory_link", &link_args));
     for (what, resp) in [
@@ -832,7 +853,7 @@ fn a_refused_store_and_link_retried_after_recovery_create_nothing_twice_9864() {
 
     std::fs::remove_file(hold.join(TEST_FORENSIC_WRITER_HOLD_FILE)).expect("lift the hold");
     // K-4: the row that timed out is written once the writer recovers.
-    wait_for(&mut reaper, "the held row on disk", || {
+    mcp.wait_for("the held row on disk", || {
         kind_rows(&home_path, "memory_delete") == 2
     });
     // K-2: the retries succeed and create nothing twice.

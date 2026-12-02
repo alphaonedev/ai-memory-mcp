@@ -1118,11 +1118,9 @@ fn mixed_burst_cut(stop: Stop) {
             payload.push_str(&mixed_request(round, k, &source, &target).to_string());
             payload.push('\n');
         }
-        let mut stdin = s.stdin.take().expect("stdin");
+        let stdin = s.stdin.take().expect("stdin");
         let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(payload.as_bytes());
-            let _ = stdin.flush();
-            stdin
+            child_stdin_report::write_burst_ignoring_signal_eof(stdin, payload.as_bytes())
         });
         let cut_ms = if round == 0 {
             MIXED_FIRST_CUT_MS

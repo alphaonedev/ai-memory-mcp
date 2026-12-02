@@ -805,7 +805,11 @@ fn hold_writer_for_test() {
     }
     // A test seam: a failure to create the marker only makes the test that
     // waits for it time out, it never changes what the writer does.
-    let _ = std::fs::write(dir.join(TEST_FORENSIC_WRITER_HELD_FILE), b"held\n");
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &dir.join(TEST_FORENSIC_WRITER_HELD_FILE),
+        "forensic writer held marker",
+        b"held\n",
+    );
     while hold.exists() {
         std::thread::sleep(TEST_HOLD_POLL);
     }
