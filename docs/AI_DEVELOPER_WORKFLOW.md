@@ -255,9 +255,14 @@ Every store must set `--source` accurately:
 
 | Source value | Use when |
 |--------------|----------|
-| `claude` (or specific agent) | The AI authored the memory unprompted |
+| `nhi` | The AI authored the memory unprompted |
 | `user` | The user dictated or corrected the content |
-| `derived` | Aggregated/consolidated from other memories |
+| `consolidation` | Aggregated/consolidated from other memories |
+
+Set `agent_id` separately to the specific agent identity, for example
+`ai:codex-god-f2`. `source` is a validated provenance category, not an agent
+identifier; use the values in `src/validate.rs::VALID_SOURCES` rather than model
+or vendor names.
 
 User corrections take precedence over agent-authored memories on the same topic. When
 they conflict, write the user version with priority 9–10 and link the prior agent
@@ -372,6 +377,19 @@ python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7337.py
 python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7833.py
 ```
 
+### Remote lanes on a peer node (#7953)
+
+A lane may run on a peer node instead of the local one. The conductor tooling `remote_lane.py` drives it over ssh
+with argument lists only (no shell strings from the local side). Peer facts (ssh alias, PATH prefix, lane root,
+worktree and target roots, cores, free-disk floor, per-host lane cap) live in `peer-hosts.json`, keyed by host alias,
+never in `fleet.json`. `check --host H` is the gate: it refuses (exit 3) when the load exceeds the core count, free
+disk on `/` or the lane volume is below `min_free_gb`, or the running lanes (lane directories without an `EXIT`
+sentinel) reach `max_lanes`; an ssh failure is exit 2. `dispatch` repeats the check, copies the prompt and a launcher
+to the peer, and starts the launcher detached so the lane outlives the ssh session; `status` prints `EXIT <code>` or
+`running` plus the log tail; `pull` copies back `LANE-*-READY.md`, `LANE-*-BLOCKED.md` and `REVIEW-*.md`. The
+supervisor records the peer in the optional row column `host`. The peer has no `cargo-slot.py`; a lane there runs `cargo` directly, one cargo call at a time. Never bind-mount a peer worktree volume
+into Docker.
+
 ---
 
 ## 8. Pull Request Submission
@@ -421,6 +439,8 @@ for input/output or usage errors. The exact assignment
 `SELF_HOSTED_TARGET_CAP_BYTES: 42949672960` allows only that value occurrence;
 other numbers on the same line still count. Review evidence may legitimately
 include IDs, so this is not a blanket requirement for all PR bodies.
+
+Every PR must also satisfy the Zero Shipped Defects policy in [ENGINEERING_STANDARDS.md section 8](ENGINEERING_STANDARDS.html).
 
 ### 8.3 Draft vs. ready
 
