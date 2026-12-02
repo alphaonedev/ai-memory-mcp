@@ -169,7 +169,10 @@ impl ChildGuard {
                 format!("no {what} within {bound:?}; the child was killed ({status:?})")
             }
             (true, None) => format!("the child was killed ({status:?}) while waiting for {what}"),
-            (false, _) => format!("the child exited ({status:?}) while waiting for {what}"),
+            (false, Some(bound)) => format!(
+                "the child exited ({status:?}) while waiting for {what} (deadline {bound:?})"
+            ),
+            (false, None) => format!("the child exited ({status:?}) while waiting for {what}"),
         };
         let (shown, cut) = cut_tail(&stderr);
         let note = if cut {
