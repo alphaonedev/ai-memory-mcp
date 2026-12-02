@@ -13623,6 +13623,7 @@ impl PostgresStore {
         link: &MemoryLink,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<&'static str> {
+        self.gate_record_stop().await?;
         // #4210 — both endpoints in ascending id order BEFORE the gate's source
         // `FOR UPDATE` and the INSERT's FK key-share on the target.
         let ends = lock_order_4209::link_endpoint_locks(&link.source_id, &link.target_id);
@@ -21463,7 +21464,7 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin promote tx", e))?;
-        let clone_id = pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
+        let clone_id = self.pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
         // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
         // layer's self-link short-circuit can never fire.
         self.link_internal_in_tx(
@@ -21588,120 +21589,123 @@ fn pg_store_prepare<'m>(
     ))
 }
 
-/// #8890 — the store funnel's body on a caller-owned transaction: title-slot
-/// admission, seal, upsert, envelope reconcile, revision leaf and quota, in
-/// that order. The caller begins and commits `tx`.
-#[allow(clippy::too_many_lines)]
-async fn pg_store_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ctx: &CallerContext,
-    memory: &Memory,
-    binds: PgStoreBinds,
-) -> StoreResult<String> {
-    let PgStoreBinds {
-        created_at,
-        updated_at,
-        last_accessed_at,
-        expires_at,
-        tags_json,
-        store_stamped_metadata,
-    } = binds;
+impl PostgresStore {
+    /// #8890 — the store funnel's body on a caller-owned transaction: title-slot
+    /// admission, seal, upsert, envelope reconcile, revision leaf and quota, in
+    /// that order. The caller begins and commits `tx`.
+    #[allow(clippy::too_many_lines)]
+    async fn pg_store_in_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        ctx: &CallerContext,
+        memory: &Memory,
+        binds: PgStoreBinds,
+    ) -> StoreResult<String> {
+        self.gate_record_stop().await?;
+        let PgStoreBinds {
+            created_at,
+            updated_at,
+            last_accessed_at,
+            expires_at,
+            tags_json,
+            store_stamped_metadata,
+        } = binds;
 
-    // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
-    // existing (title, namespace) row's version BEFORE the upsert so a
-    // conflict-merge that overwrites durable content in place (`content =
-    // EXCLUDED.content` below) appends ONE identity-only SUPERSEDE leaf. `None`
-    // when the spine is OFF or on a fresh INSERT (no prior row). Same tx.
-    // #3690 / #3695 — TITLE-SLOT ADMISSION (typed, unnamed refusal of a
-    // hidden holder; the LIVE holder's version as the SUPERSEDE pre-image).
-    let store_verdict = pg_title_slot_admission(
-        tx,
-        memory,
-        crate::storage::InsertConflictArm::Merge,
-        pg_admission_viewer(ctx),
-    )
-    .await?;
-    let prior_version = store_verdict.prior_version;
+        // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
+        // existing (title, namespace) row's version BEFORE the upsert so a
+        // conflict-merge that overwrites durable content in place (`content =
+        // EXCLUDED.content` below) appends ONE identity-only SUPERSEDE leaf. `None`
+        // when the spine is OFF or on a fresh INSERT (no prior row). Same tx.
+        // #3690 / #3695 — TITLE-SLOT ADMISSION (typed, unnamed refusal of a
+        // hidden holder; the LIVE holder's version as the SUPERSEDE pre-image).
+        let store_verdict = pg_title_slot_admission(
+            tx,
+            memory,
+            crate::storage::InsertConflictArm::Merge,
+            pg_admission_viewer(ctx),
+        )
+        .await?;
+        let prior_version = store_verdict.prior_version;
 
-    // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.
-    // Backed by the UNIQUE INDEX `memories_title_ns_uidx` in
-    // postgres_schema.sql. Fix for blocker #294.
-    //
-    // Agent-id immutability (blocker #295): on conflict we preserve
-    // the ORIGINAL `metadata.agent_id` via `jsonb_set`, mirroring the
-    // SQLite `json_set` CASE clause in `crate::storage::insert`. The
-    // caller-supplied metadata otherwise wins.
-    //
-    // Tier never downgrades (blocker #296 / SQLite parity): on
-    // conflict tier takes max of existing vs new via rank mapping.
-    // v0.7.0 #900 — Form-4 fact-provenance + Form-5 confidence
-    // provenance columns ride the same INSERT so the PG store
-    // round-trips `Memory::source_uri`, `citations`, `source_span`,
-    // and the three confidence columns. Pre-#900 the INSERT only
-    // wrote 17 columns and `list_by_source_uri` / `search_with_
-    // source_uri` returned empty against PG. Pinned by
-    // `tests/store_parity_gaps.rs::pg_parity_gap_2_source_uri_column`.
-    let citations_json =
-        serde_json::to_string(&memory.citations).map_err(|e| StoreError::IntegrityFailed {
-            detail: serialize_err("citations", e),
-        })?;
-    let source_span_json = match memory.source_span {
-        Some(span) => {
-            Some(
-                serde_json::to_string(&span).map_err(|e| StoreError::IntegrityFailed {
-                    detail: serialize_err(COL_SOURCE_SPAN, e),
+        // Upsert contract matches SQLite: `ON CONFLICT (title, namespace)`.
+        // Backed by the UNIQUE INDEX `memories_title_ns_uidx` in
+        // postgres_schema.sql. Fix for blocker #294.
+        //
+        // Agent-id immutability (blocker #295): on conflict we preserve
+        // the ORIGINAL `metadata.agent_id` via `jsonb_set`, mirroring the
+        // SQLite `json_set` CASE clause in `crate::storage::insert`. The
+        // caller-supplied metadata otherwise wins.
+        //
+        // Tier never downgrades (blocker #296 / SQLite parity): on
+        // conflict tier takes max of existing vs new via rank mapping.
+        // v0.7.0 #900 — Form-4 fact-provenance + Form-5 confidence
+        // provenance columns ride the same INSERT so the PG store
+        // round-trips `Memory::source_uri`, `citations`, `source_span`,
+        // and the three confidence columns. Pre-#900 the INSERT only
+        // wrote 17 columns and `list_by_source_uri` / `search_with_
+        // source_uri` returned empty against PG. Pinned by
+        // `tests/store_parity_gaps.rs::pg_parity_gap_2_source_uri_column`.
+        let citations_json =
+            serde_json::to_string(&memory.citations).map_err(|e| StoreError::IntegrityFailed {
+                detail: serialize_err("citations", e),
+            })?;
+        let source_span_json = match memory.source_span {
+            Some(span) => {
+                Some(
+                    serde_json::to_string(&span).map_err(|e| StoreError::IntegrityFailed {
+                        detail: serialize_err(COL_SOURCE_SPAN, e),
+                    })?,
+                )
+            }
+            None => None,
+        };
+        let confidence_signals_json = match &memory.confidence_signals {
+            Some(s) => Some(
+                serde_json::to_string(s).map_err(|e| StoreError::IntegrityFailed {
+                    detail: serialize_err(COL_CONFIDENCE_SIGNALS, e),
                 })?,
-            )
-        }
-        None => None,
-    };
-    let confidence_signals_json = match &memory.confidence_signals {
-        Some(s) => Some(
-            serde_json::to_string(s).map_err(|e| StoreError::IntegrityFailed {
-                detail: serialize_err(COL_CONFIDENCE_SIGNALS, e),
-            })?,
-        ),
-        None => None,
-    };
-    // #1383 — denormalise `mentioned_entity_id` from the row's
-    // `metadata.entity_id` / `[entity:X]` title marker so that
-    // postgres-backed reflection rows are reachable via the
-    // `memory_persona_generate` matcher (which queries
-    // `WHERE mentioned_entity_id = ?` on the partial index from
-    // schema v32). Pre-#1383 the postgres `store()` path dropped
-    // this column entirely so every postgres reflection was
-    // invisible to persona generation despite the caller passing
-    // the entity attribution correctly. Mirrors sqlite at
-    // `src/storage/mod.rs:616`. Non-reflection rows return None
-    // here, matching the sqlite behaviour.
-    let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
+            ),
+            None => None,
+        };
+        // #1383 — denormalise `mentioned_entity_id` from the row's
+        // `metadata.entity_id` / `[entity:X]` title marker so that
+        // postgres-backed reflection rows are reachable via the
+        // `memory_persona_generate` matcher (which queries
+        // `WHERE mentioned_entity_id = ?` on the partial index from
+        // schema v32). Pre-#1383 the postgres `store()` path dropped
+        // this column entirely so every postgres reflection was
+        // invisible to persona generation despite the caller passing
+        // the entity attribution correctly. Mirrors sqlite at
+        // `src/storage/mod.rs:616`. Non-reflection rows return None
+        // here, matching the sqlite behaviour.
+        let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(memory);
 
-    // #228 Commit B — at-rest content encryption (postgres parity).
-    // Seal the plaintext content to the per-agent X25519 key when
-    // enabled; the `content` column then carries the empty placeholder
-    // and the ciphertext envelope lands in the `encrypted_envelope`
-    // BYTEA column (schema v68). When disabled (default) `sealed` is
-    // None: content is stored verbatim and the envelope binds NULL —
-    // byte-identical to the pre-wiring path. agent_id is the NHI
-    // provenance marker from metadata (fail-closed under an enabled
-    // gate when absent). Content-only: title/tags/metadata stay plain.
-    //
-    // v1.0.0 #2383 (N1) — sealed to the identity the SURVIVING row
-    // RETAINS, not to the incoming writer: the `ON CONFLICT` arm below
-    // keeps the existing row's `agent_id` (#1784) while taking the
-    // incoming envelope, so an incoming-keyed seal left the durable row
-    // unreadable. See `seal_content_for_upsert`. Runs on the same tx as
-    // the upsert so the pre-read and the write are one atomic unit.
-    let store_seal = seal_content_for_upsert(&mut **tx, memory).await?;
-    let store_content_to_store = store_seal.content();
-    let store_encrypted_envelope: Option<&Vec<u8>> = store_seal.envelope();
-    // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
-    // genesis identity (never the ciphertext placeholder). OMITTED from
-    // the DO UPDATE SET below so a surviving upsert-merge row keeps its
-    // own genesis cid.
-    let store_cid = crate::identity::cid::stamp_memory_cid(memory);
+        // #228 Commit B — at-rest content encryption (postgres parity).
+        // Seal the plaintext content to the per-agent X25519 key when
+        // enabled; the `content` column then carries the empty placeholder
+        // and the ciphertext envelope lands in the `encrypted_envelope`
+        // BYTEA column (schema v68). When disabled (default) `sealed` is
+        // None: content is stored verbatim and the envelope binds NULL —
+        // byte-identical to the pre-wiring path. agent_id is the NHI
+        // provenance marker from metadata (fail-closed under an enabled
+        // gate when absent). Content-only: title/tags/metadata stay plain.
+        //
+        // v1.0.0 #2383 (N1) — sealed to the identity the SURVIVING row
+        // RETAINS, not to the incoming writer: the `ON CONFLICT` arm below
+        // keeps the existing row's `agent_id` (#1784) while taking the
+        // incoming envelope, so an incoming-keyed seal left the durable row
+        // unreadable. See `seal_content_for_upsert`. Runs on the same tx as
+        // the upsert so the pre-read and the write are one atomic unit.
+        let store_seal = seal_content_for_upsert(&mut **tx, memory).await?;
+        let store_content_to_store = store_seal.content();
+        let store_encrypted_envelope: Option<&Vec<u8>> = store_seal.envelope();
+        // v0.9.0 G8 (#1825) — stamp the content-id from the PLAINTEXT
+        // genesis identity (never the ciphertext placeholder). OMITTED from
+        // the DO UPDATE SET below so a surviving upsert-merge row keeps its
+        // own genesis cid.
+        let store_cid = crate::identity::cid::stamp_memory_cid(memory);
 
-    let id: String = sqlx::query(
+        let id: String = sqlx::query(
         &format!(
         "INSERT INTO memories (
             id, tier, namespace, title, content, tags, priority, confidence,
@@ -21918,50 +21922,51 @@ async fn pg_store_in_tx(
     .try_get::<String, _>("id")
     .map_err(|e| to_store_err(READ_RETURNED_ID, e))?;
 
-    // #2383 (N1) — invariant backstop: a non-NULL `encrypted_envelope`
-    // MUST open under the row's persisted `metadata.agent_id`. Same tx,
-    // so a concurrent first-creation race is repaired before any reader
-    // can observe it.
-    reconcile_envelope_owner(&mut **tx, &id, &memory.content, &store_seal).await?;
+        // #2383 (N1) — invariant backstop: a non-NULL `encrypted_envelope`
+        // MUST open under the row's persisted `metadata.agent_id`. Same tx,
+        // so a concurrent first-creation race is repaired before any reader
+        // can observe it.
+        reconcile_envelope_owner(&mut **tx, &id, &memory.content, &store_seal).await?;
 
-    // v1.0.0 #2948 — record the COW SUPERSEDE when the upsert overwrote an
-    // existing row's durable content in place. Reached only on success; a
-    // fresh INSERT leaves `prior_version` None (no leaf). Identity-only,
-    // same tx; agent_id is the incoming memory's provenance marker.
-    if let Some(prior_version) = prior_version {
-        pg_emit_revision_leaf_if_enabled(
+        // v1.0.0 #2948 — record the COW SUPERSEDE when the upsert overwrote an
+        // existing row's durable content in place. Reached only on success; a
+        // fresh INSERT leaves `prior_version` None (no leaf). Identity-only,
+        // same tx; agent_id is the incoming memory's provenance marker.
+        if let Some(prior_version) = prior_version {
+            pg_emit_revision_leaf_if_enabled(
+                tx,
+                &id,
+                crate::revisions::RecordKind::Supersede,
+                Some(prior_version),
+                &memory.namespace,
+                Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
+                &memory.updated_at,
+            )
+            .await
+            .map_err(|e| to_store_err("append supersede revision leaf", e))?;
+        }
+
+        // v0.7.0.1 G1 / v0.7.0 #1156 — record quota usage in the same
+        // tx against the per-namespace accounting row (v50 PK
+        // extension). Best-effort resolution of agent_id; a missing
+        // claim falls back to the SAL `CallerContext::agent_id` so
+        // we never lose the count.
+        let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
+        let bytes_added = memory_storage_bytes(memory);
+        // #2311 — tenant callers get the atomic in-tx ceiling guard (the
+        // handler's `check_memory_quota` pre-check remains only the
+        // fast-fail 429 shape); admin/curator contexts stay record-only,
+        // matching the sqlite surface-enforcement scoping.
+        record_memory_quota_in_tx(
             tx,
-            &id,
-            crate::revisions::RecordKind::Supersede,
-            Some(prior_version),
+            &quota_agent_id,
             &memory.namespace,
-            Some(crate::storage::memory_agent_id(memory)).filter(|s| !s.is_empty()),
-            &memory.updated_at,
+            bytes_added,
+            !ctx.bypass_visibility,
         )
-        .await
-        .map_err(|e| to_store_err("append supersede revision leaf", e))?;
+        .await?;
+        Ok(id)
     }
-
-    // v0.7.0.1 G1 / v0.7.0 #1156 — record quota usage in the same
-    // tx against the per-namespace accounting row (v50 PK
-    // extension). Best-effort resolution of agent_id; a missing
-    // claim falls back to the SAL `CallerContext::agent_id` so
-    // we never lose the count.
-    let quota_agent_id = resolve_quota_agent_id(ctx, &memory.metadata);
-    let bytes_added = memory_storage_bytes(memory);
-    // #2311 — tenant callers get the atomic in-tx ceiling guard (the
-    // handler's `check_memory_quota` pre-check remains only the
-    // fast-fail 429 shape); admin/curator contexts stay record-only,
-    // matching the sqlite surface-enforcement scoping.
-    record_memory_quota_in_tx(
-        tx,
-        &quota_agent_id,
-        &memory.namespace,
-        bytes_added,
-        !ctx.bypass_visibility,
-    )
-    .await?;
-    Ok(id)
 }
 
 #[async_trait]
@@ -22231,7 +22236,7 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin store tx", e))?;
-        let id = pg_store_in_tx(&mut tx, ctx, memory, binds).await?;
+        let id = self.pg_store_in_tx(&mut tx, ctx, memory, binds).await?;
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit store tx", e))?;
@@ -34238,7 +34243,7 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin entity_register tx", e))?;
-        let written_id = pg_store_in_tx(&mut tx, ctx, mem, binds).await?;
+        let written_id = self.pg_store_in_tx(&mut tx, ctx, mem, binds).await?;
         let created = prior.is_none();
 
         // #1654 — populate the `entity_aliases` join table. The SAL

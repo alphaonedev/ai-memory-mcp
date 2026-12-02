@@ -73,7 +73,13 @@ const BOOKKEEPING: &[&str] = &[
 const MUST_SURFACE_AS_WRITE: &[&str] = &["refund_update_growth", "mark_recall_consumed"];
 
 /// Round-6 named siblings. Must gate even if someone re-allowlists them.
-const MUST_BE_GATED: &[&str] = &["reflect_with_hooks", "update_embedding", "link_internal"];
+/// #8890: `link_internal` moved its write SQL into `link_internal_in_tx`
+/// (both `link_internal` and `link_internal_in_tx` call `gate_record_stop()`).
+const MUST_BE_GATED: &[&str] = &[
+    "reflect_with_hooks",
+    "update_embedding",
+    "link_internal_in_tx",
+];
 
 fn next_ident(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start();
