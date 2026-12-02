@@ -4636,7 +4636,13 @@ mod tests {
     #[test]
     fn issue_1925_verify_chain_catches_head_identity_tamper_e2e() {
         if !crate::governance::audit::audit_key_is_installed() {
-            let dir = std::env::temp_dir().join(format!("aim-1925-{}", Uuid::new_v4()));
+            // #8634: the audit sink is process-global, so its dir is removed at process exit.
+            let dir_guard = tempfile::Builder::new()
+                .prefix("aim-1925-")
+                .tempdir()
+                .expect("create audit scratch dir");
+            let dir = dir_guard.path().to_path_buf();
+            crate::test_tmp_retain::retain(dir_guard);
             let sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
             crate::governance::audit::init(&dir, Some(sk)).expect("install audit key");
         }
