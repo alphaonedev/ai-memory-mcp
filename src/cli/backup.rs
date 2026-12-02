@@ -3068,7 +3068,7 @@ mod tests {
             );
             assert!(
                 !msg.contains("hunter2"),
-                "refusal must redact the DSN password: {msg}"
+                "refusal must redact the DSN password"
             );
         }
         // SAFETY: see above.
@@ -3387,7 +3387,7 @@ mod tests {
             "pg_dump"
         };
         assert!(err.contains(want), "got: {err}");
-        assert!(!err.contains("hunter2"), "DSN password leaked: {err}");
+        assert!(!err.contains("hunter2"), "DSN password");
         assert!(
             !args.to.exists(),
             "a refused backup must not create its directory"
@@ -3424,7 +3424,7 @@ mod tests {
             "pg_dump"
         };
         assert!(err.contains(want), "got: {err}");
-        assert!(!err.contains("hunter2"), "DSN password leaked: {err}");
+        assert!(!err.contains("hunter2"), "DSN password");
     }
 
     /// An unrecognised scheme must NOT fall back to the local `--db` file —

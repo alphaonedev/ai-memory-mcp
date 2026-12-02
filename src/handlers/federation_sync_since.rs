@@ -338,6 +338,12 @@ pub async fn sync_since(
         Ok(value) => value,
         Err(refusal) => return refusal,
     };
+    // #9616 — validate any present `X-Agent-Id` header through the single
+    // caller reader BEFORE outbound-scope early return so a malformed header
+    // always returns the named 400.
+    if let Err(refusal) = crate::handlers::caller_identity::http_caller(&headers) {
+        return refusal;
+    }
     let authn_peer = authenticated_pull_peer(
         cert_peer.as_ref().map(|e| &e.0),
         sig_outcome,
@@ -440,11 +446,23 @@ pub async fn sync_since(
     //   0. #8357 — when the mTLS client certificate is bound to an agent
     //      by `AI_MEMORY_MTLS_AGENT_BINDING_MAP`, THAT agent is the caller
     //      (a certificate cannot pull as an id it is not bound to).
+    //   #9616 — the `X-Agent-Id` header through the one reader: a
+    //      non-UTF-8 or repeated header is the named 400, never read as
+    //      absent or as its first value.
+    let header_agent_id = match crate::handlers::caller_identity::header_agent_id(&headers) {
+        Ok(header) => header,
+        Err(refusal) => return refusal.into_response(),
+    };
+    // #9616 — validate any present `X-Agent-Id` header through the single
+    // caller reader so a malformed header returns the named 400.
+    if let Err(refusal) = crate::handlers::caller_identity::http_caller(&headers) {
+        return refusal;
+    }
     let federation_caller: String = cert_agent
         .as_ref()
         .and_then(|e| e.0.effective_agent_id())
         .or_else(|| peer_header.as_deref().filter(|s| !s.is_empty()))
-        .or(header_agent_id)
+        .or_else(|| header_agent_id.filter(|s| !s.is_empty()))
         .unwrap_or("")
         .to_string();
 
@@ -803,7 +821,7 @@ mod refusal_hint_8290_tests {
         let text = SYNC_SINCE_NO_SCOPE_REFUSAL;
         assert!(
             !text.contains("opt out"),
-            "hint must not recommend the bypass: {text}"
+            "hint must not recommend the bypass"
         );
         assert!(
             text.contains("disables"),

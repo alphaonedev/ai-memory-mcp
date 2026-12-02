@@ -1149,7 +1149,7 @@ pub struct ServeArgs {
     /// Comma-separated list of peer base URLs. Each peer is assumed to
     /// expose `POST /api/v1/sync/push` — the same endpoint the
     /// sync-daemon already uses.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long = crate::federation::shared_source::SERVE_PEERS_FLAG, value_delimiter = ',')]
     pub quorum_peers: Vec<String>,
     /// Deadline for quorum-ack collection. After this many ms a
     /// locally-durable write returns **202 Accepted** with the
@@ -1263,8 +1263,8 @@ async fn dispatch_recover_previous_session(
                 let store = build_curator_store(Some(url), db_path, app_config).await?;
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 cli::commands::recover_previous_session::run_store(store.as_ref(), a, &mut out)
                     .await?
@@ -1280,8 +1280,8 @@ async fn dispatch_recover_previous_session(
                 );
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 cli::commands::recover_previous_session::run(db_path, a, &mut out)?
             };
@@ -1290,8 +1290,8 @@ async fn dispatch_recover_previous_session(
         None => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             Ok(cli::commands::recover_previous_session::run(
                 db_path, a, &mut out,
@@ -1844,8 +1844,8 @@ pub async fn run(
         Command::Store(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::store::run(
                 &db_path,
@@ -1859,88 +1859,88 @@ pub async fn run(
         Command::Update(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::update::run(&db_path, &a, j, &mut out)
         }
         Command::Recall(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::recall::run(&db_path, &a, j, app_config, &mut out)
         }
         Command::Search(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::search::run(&db_path, &a, j, &mut out)
         }
         Command::Get(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::crud::cmd_get(&db_path, &a, j, &mut out)
         }
         Command::List(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::crud::cmd_list(&db_path, &a, j, app_config, &mut out)
         }
         Command::Delete(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::crud::cmd_delete(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Promote(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::promote::cmd_promote(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Forget(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::forget::cmd_forget(&db_path, &a, j, &mut out)
         }
         Command::Link(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::link::cmd_link(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Consolidate(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::consolidate::run(&db_path, a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Resolve(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::link::cmd_resolve(&db_path, &a, j, &mut out)
         }
@@ -1948,8 +1948,8 @@ pub async fn run(
         Command::Sync(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #8912 — non-zero when the destination refused a row.
             match cli::sync::run(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)? {
@@ -1961,24 +1961,24 @@ pub async fn run(
         Command::AutoConsolidate(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::consolidate::run_auto(&db_path, &a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Gc => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::gc::run_gc(&db_path, j, app_config, &mut out)
         }
         Command::Stats => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::gc::run_stats(&db_path, j, &mut out)
         }
@@ -1991,8 +1991,8 @@ pub async fn run(
         Command::Namespaces => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::gc::run_namespaces(&db_path, j, &mut out)
         }
@@ -2004,8 +2004,8 @@ pub async fn run(
             // a `GovernancePolicy` to a namespace.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::namespace::run(&db_path, a, j, &mut out)
         }
@@ -2015,8 +2015,8 @@ pub async fn run(
             // (flat-field) `config.toml` to the v2 sectioned shape.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::commands::config::run(&db_path, a, &mut out)? {
                 0 => Ok(()),
@@ -2026,8 +2026,8 @@ pub async fn run(
         Command::Export(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #2490 — `export` returns a code so a PARTIAL export exits
             // non-zero (distinctly from a crash) while still emitting the
@@ -2040,8 +2040,8 @@ pub async fn run(
         Command::Import(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #2490 — non-zero when the bundle could not be faithfully
             // reconstructed at the destination.
@@ -2068,8 +2068,8 @@ pub async fn run(
         Command::Mine(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::io::mine(
                 &db_path,
@@ -2083,8 +2083,8 @@ pub async fn run(
         Command::Archive(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::archive::run(&db_path, a, j, &mut out)
         }
@@ -2158,16 +2158,16 @@ pub async fn run(
             }
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::agents::run_agents(&db_path, a, j, &mut out)
         }
         Command::Keys(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::keys::run(
                 &db_path,
@@ -2186,8 +2186,8 @@ pub async fn run(
             // register-recovery-key); the H1 verbs never open it.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::identity::run(&db_path, a, j, &mut out)
         }
@@ -2196,8 +2196,8 @@ pub async fn run(
             // through the bootstrap module the listener itself uses.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::tls::run(a, j, app_config, &mut out)
         }
@@ -2209,8 +2209,8 @@ pub async fn run(
             // [capabilities] config.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::capability::run(a, j, app_config, &mut out)
         }
@@ -2222,8 +2222,8 @@ pub async fn run(
             // + auto-cadence + node_id integration) targets v0.8.0.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::offload::run_offload(&db_path, &a, &mut out)
         }
@@ -2232,8 +2232,8 @@ pub async fn run(
             // `ai-memory offload`. Refuses tampered rows.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::offload::run_deref(&db_path, &a, &mut out)
         }
@@ -2243,8 +2243,8 @@ pub async fn run(
             // read verbs (list / check) work without it.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::rules::run(&db_path, a, j, &mut out)
         }
@@ -2264,8 +2264,8 @@ pub async fn run(
                         let store = build_curator_store(Some(url), &db_path, app_config).await?;
                         let stdout = std::io::stdout();
                         let stderr = std::io::stderr();
-                        let mut so = stdout.lock();
-                        let mut se = stderr.lock();
+                        let mut so = stdout;
+                        let mut se = stderr;
                         let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                         cli::quarantine::run_store(
                             store.as_ref(),
@@ -2292,8 +2292,8 @@ pub async fn run(
                 None => {
                     let stdout = std::io::stdout();
                     let stderr = std::io::stderr();
-                    let mut so = stdout.lock();
-                    let mut se = stderr.lock();
+                    let mut so = stdout;
+                    let mut se = stderr;
                     let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                     cli::quarantine::run(&db_path, &a, cli_agent_id.as_deref(), j, &mut out)
                 }
@@ -2304,8 +2304,8 @@ pub async fn run(
             // `enroll` requires the operator key; `list` is unprivileged.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::model_attest::run(&db_path, a, j, &mut out)
         }
@@ -2313,32 +2313,32 @@ pub async fn run(
             // v0.9.0 §25.3 S5 (RQ-10, #1878) — verify-only epoch consumer.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::epoch_apply::run(&db_path, a, j, &mut out)
         }
         Command::Pending(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::agents::run_pending(&db_path, a, j, cli_agent_id.as_deref(), &mut out)
         }
         Command::Backup(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::backup::run_backup(&db_path, &a, j, &mut out)
         }
         Command::Restore(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::backup::run_restore(&db_path, &a, j, &mut out)
         }
@@ -2393,9 +2393,14 @@ pub async fn run(
             // the blocking thread's tracing write would deadlock on the
             // ReentrantMutex (same-thread re-entry is fine; cross-thread
             // contention isn't). `--daemon` doesn't write to `out`
-            // anyway, so route it to `io::sink()` and only lock the
-            // real stdout/stderr for the modes that actually emit CLI
-            // output (`--once`, `--reflect`, `--rollback`).
+            // anyway, so route it to `io::sink()`. #8779 — the other
+            // modes (`--once`, `--reflect`, `--rollback`) also run their
+            // sweep on a `spawn_blocking` worker, so they write through
+            // the UNLOCKED `Stdout`/`Stderr` handles: each write takes
+            // the process lock only for that call, and no stdio lock is
+            // ever held across an `.await` (per CONCURRENCY-20). The
+            // ratchet `tests/stdio_lock_never_held_in_dispatch_8779.rs`
+            // keeps every dispatch arm on the unlocked handles.
             if a.daemon {
                 let mut so = std::io::sink();
                 let mut se = std::io::sink();
@@ -2404,8 +2409,8 @@ pub async fn run(
             } else {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 cli::curator::run(&db_path, &a, app_config, &mut out).await
             }
@@ -2417,8 +2422,8 @@ pub async fn run(
         Command::SchemaInit(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #1882 — resolve the default embedding dim from the SAME
             // config-driven source `serve` uses (`resolve_configured_embedding_dim`
@@ -2452,8 +2457,8 @@ pub async fn run(
             if let Some(target) = a.repair_schema_version {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 let exit =
                     cli::doctor::run_repair_schema_version(&db_path_doctor, target, &mut out)?;
@@ -2470,8 +2475,8 @@ pub async fn run(
             if let Some(posture) = a.posture.clone() {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 let exit = cli::doctor::run_posture(
                     &posture,
@@ -2488,8 +2493,8 @@ pub async fn run(
             if a.tokens || a.raw_table {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 let exit = cli::doctor::run_tokens(
                     cli::doctor::TokensArgs {
@@ -2509,8 +2514,8 @@ pub async fn run(
             if a.hooks {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 let exit = cli::doctor::run_hooks(
                     cli::doctor::HooksReportArgs { json: a.json },
@@ -2535,8 +2540,8 @@ pub async fn run(
             let join = tokio::task::spawn_blocking(move || {
                 let stdout = std::io::stdout();
                 let stderr = std::io::stderr();
-                let mut so = stdout.lock();
-                let mut se = stderr.lock();
+                let mut so = stdout;
+                let mut se = stderr;
                 let mut out = cli::CliOutput::from_std(&mut so, &mut se);
                 cli::doctor::run(&db_path_doctor, &args, &mut out)
             })
@@ -2565,8 +2570,8 @@ pub async fn run(
             // via LM Studio / Ollama / vLLM).
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // PR-5: a `boot` invocation is itself an audit-worthy event.
             // Emission is a no-op when audit is disabled.
@@ -2587,8 +2592,8 @@ pub async fn run(
             // is opt-in and writes a backup before mutating anything.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::install::run(&a, cli_agent_id.as_deref(), &mut out)
         }
@@ -2600,8 +2605,8 @@ pub async fn run(
             // the agent's exit code via std::process::exit.
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             let code = cli::wrap::run(&db_path, &a, app_config, &mut out)?;
             // Drop the locks/output before exit so any pending writes
@@ -2618,16 +2623,16 @@ pub async fn run(
         Command::Logs(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::logs::run(a, app_config, &mut out)
         }
         Command::Audit(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #3429 — hand the audit verbs the ONE resolved store path (the
             // same `db_path` every other subcommand gets), never an
@@ -2641,8 +2646,8 @@ pub async fn run(
         Command::Governance(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match a.action {
                 GovernanceAction::MigrateToPermissions(args) => {
@@ -2659,8 +2664,8 @@ pub async fn run(
         Command::VerifyReflectionChain(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::verify::run(&db_path, &a, &mut out)? {
                 0 => Ok(()),
@@ -2670,8 +2675,8 @@ pub async fn run(
         Command::VerifySignedEventsChain(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #10074 (S-8) — the pin verifies; `--mint-legacy-cutoff` mints.
             let r = cli::verify_signed_events::dispatch(
@@ -2699,8 +2704,8 @@ pub async fn run(
         Command::ExportForensicBundle(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::export::export(&db_path, &a, &mut out)? {
                 0 => Ok(()),
@@ -2710,8 +2715,8 @@ pub async fn run(
         Command::VerifyForensicBundle(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::export::verify(&a, &mut out)? {
                 0 => Ok(()),
@@ -2723,8 +2728,8 @@ pub async fn run(
             crate::cli::json_contract::apply_global_json_to_format(&mut a.format, j, "md", "json");
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::commands::export_reflections::run(&db_path, &a, &mut out)? {
                 0 => Ok(()),
@@ -2770,8 +2775,8 @@ pub async fn run(
         Command::Atomise(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::commands::atomise::run(
                 &db_path,
@@ -2787,8 +2792,8 @@ pub async fn run(
         Command::Persona(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // v0.7.0 QW-2 — the CLI deliberately runs WITHOUT a live
             // LLM client. `--regenerate` requires one; we surface the
@@ -2804,8 +2809,8 @@ pub async fn run(
         Command::Calibrate(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // v0.7.0 Form 5 (issue #758) — calibration driver.
             // Currently dispatches `calibrate confidence`; future
@@ -2827,8 +2832,8 @@ pub async fn run(
         Command::Skill(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // v0.7.0 Cluster E API-2 (issue #767) — `ai-memory skill
             // <subcommand>`. The CLI dispatches with `active_keypair =
@@ -2847,8 +2852,8 @@ pub async fn run(
         Command::Share(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // v0.7.0 #1095 — `ai-memory share`. Wraps the same substrate
             // primitive (`mcp::tools::share::handle_share`) the MCP +
@@ -2863,40 +2868,40 @@ pub async fn run(
         Command::KgQuery(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::kg_query::cmd_kg_query(&db_path, &a, &mut out)
         }
         Command::FindPaths(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::find_paths::cmd_find_paths(&db_path, &a, &mut out)
         }
         Command::Lineage(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::lineage::cmd_lineage(&db_path, &a, &mut out)
         }
         Command::RecallObservations(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::recall_observations::cmd_recall_observations(&db_path, &a, &mut out)
         }
         Command::CheckDuplicate(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::check_duplicate::cmd_check_duplicate(&db_path, &a, app_config, &mut out)
                 .await
@@ -2904,8 +2909,8 @@ pub async fn run(
         Command::Expand(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             match cli::commands::expand::cmd_expand(&a, app_config, &db_path, &mut out).await? {
                 0 => Ok(()),
@@ -2915,8 +2920,8 @@ pub async fn run(
         Command::Reembed(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // v0.7.0 #1598 — full-corpus vector-space migration.
             // Non-zero exit codes map configuration outcomes
@@ -2929,8 +2934,8 @@ pub async fn run(
         Command::UndoEdit(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #1727 — NON-DESTRUCTIVE undo of an in-place edit. Builds the
             // SAL store like the curator (--store-url postgres/sqlite, else
@@ -2955,8 +2960,8 @@ pub async fn run(
         Command::Stop(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             // #1955 R45 — substrate record-stop actuator. Builds the SAL
             // store (--store-url postgres/sqlite, else the --db sqlite
@@ -2970,8 +2975,8 @@ pub async fn run(
         Command::Replay(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::replay::cmd_replay(&db_path, &a, &mut out)
         }
@@ -2984,24 +2989,24 @@ pub async fn run(
         Command::Reflect(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::reflect::cmd_reflect(&db_path, &a, &mut out)
         }
         Command::Subscribe(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::subscribe::cmd_subscribe(&db_path, &a, cli_agent_id.as_deref(), &mut out)
         }
         Command::Unsubscribe(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::unsubscribe::cmd_unsubscribe(
                 &db_path,
@@ -3013,8 +3018,8 @@ pub async fn run(
         Command::ListSubscriptions(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::list_subscriptions::cmd_list_subscriptions(
                 &db_path,
@@ -3026,24 +3031,24 @@ pub async fn run(
         Command::SubscriptionReplay(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::subscription_replay::cmd_subscription_replay(&db_path, &a, &mut out)
         }
         Command::SubscriptionDlqList(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::subscription_dlq_list::cmd_subscription_dlq_list(&db_path, &a, &mut out)
         }
         Command::Notify(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::notify::cmd_notify(
                 &db_path,
@@ -3058,8 +3063,8 @@ pub async fn run(
             // the global `--json` (json_contract Global).
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::capture_turn::cmd_capture_turn(
                 &db_path,
@@ -3085,48 +3090,48 @@ pub async fn run(
         Command::IngestMultistep(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::ingest_multistep::cmd_ingest_multistep(&a, app_config, &mut out)
         }
         Command::KgInvalidate(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::kg_invalidate::cmd_kg_invalidate(&db_path, &a, &mut out)
         }
         Command::KgTimeline(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::kg_timeline::cmd_kg_timeline(&db_path, &a, &mut out)
         }
         Command::EntityRegister(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::entity_register::cmd_entity_register(&db_path, &a, &mut out)
         }
         Command::EntityGetByAlias(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::entity_get_by_alias::cmd_entity_get_by_alias(&db_path, &a, &mut out)
         }
         Command::DependentsOfInvalidated(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::dependents_of_invalidated::cmd_dependents_of_invalidated(
                 &db_path, &a, &mut out,
@@ -3135,24 +3140,24 @@ pub async fn run(
         Command::SwarmRewind(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::swarm_rewind::cmd_swarm_rewind(&db_path, &a, &mut out)
         }
         Command::ReflectionOrigin(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::reflection_origin::cmd_reflection_origin(&db_path, &a, &mut out)
         }
         Command::QuotaStatus(a) => {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
-            let mut so = stdout.lock();
-            let mut se = stderr.lock();
+            let mut so = stdout;
+            let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::commands::quota_status::cmd_quota_status(&db_path, &a, &mut out)
         }
@@ -4153,108 +4158,19 @@ use crate::identity::keypair::DAEMON_KEYPAIR_LABEL;
 ///
 /// The `asi-hard` no-signing-identity refusals above. Every other failure
 /// still degrades to unsigned-link mode and returns `Ok`.
+///
+/// #8863 — the body is the shared
+/// [`crate::identity::keypair::ensure_and_load_label_keypair_in`], so the
+/// curator (`--once`, `--reflect`) resolves the SAME one identity.
 fn ensure_and_load_daemon_keypair() -> Result<(
     Option<crate::identity::keypair::AgentKeypair>,
     Option<crate::identity::keypair::EnsureOutcome>,
 )> {
-    let dir = match crate::identity::keypair::default_key_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            // #3198 — WARN, not INFO, and render the CAUSE. This arm used to
-            // mean only "the OS advertises no config directory"; since #3198 it
-            // also carries the key-directory posture REFUSAL (group- or
-            // world-writable key store). Refusing to sign with a key another
-            // local UID can swap is the correct fail-closed outcome, but at
-            // INFO it was indistinguishable from an absent HOME and sat below
-            // the default log filter — the exact silence #3147 exists to end.
-            // #3147 Fable item 3: under `asi-hard` a daemon that cannot sign
-            // must refuse to boot, not degrade to unsigned-link mode.
-            tracing::warn!(
-                "identity: no usable key directory, link/persona/witness signing is \
-                 DISABLED: {e:#}"
-            );
-            if let Some(reason) = crate::identity::keypair::no_signing_identity_refusal(
-                crate::security_profile::is_asi_hard(),
-                &format!("{e:#}"),
-            ) {
-                anyhow::bail!(reason);
-            }
-            return Ok((None, None));
-        }
-    };
-    // The `[identity].disabled` config field is not yet wired in
-    // v0.7.0; pass `false` so the helper auto-generates unless the
-    // operator pre-staged a keypair. A future config field can opt
-    // out without changing this call site.
-    let outcome = match crate::identity::keypair::ensure_keypair(DAEMON_KEYPAIR_LABEL, &dir, false)
-    {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::warn!("identity: keypair auto-gen failed: {e:#}");
-            if let Some(reason) = crate::identity::keypair::no_signing_identity_refusal(
-                crate::security_profile::is_asi_hard(),
-                &format!("{e:#}"),
-            ) {
-                anyhow::bail!(reason);
-            }
-            return Ok((None, None));
-        }
-    };
-    // #3147 — public-key-without-private-key is refused under `asi-hard` and
-    // WARNed (inside `ensure_keypair`) under every other posture.
-    if let Some(reason) = crate::identity::keypair::public_only_refusal(
-        &outcome,
+    crate::identity::keypair::ensure_and_load_label_keypair_in(
+        crate::identity::keypair::default_key_dir(),
+        DAEMON_KEYPAIR_LABEL,
         crate::security_profile::is_asi_hard(),
-    ) {
-        anyhow::bail!(reason);
-    }
-    if matches!(
-        outcome,
-        crate::identity::keypair::EnsureOutcome::SkippedDisabled
-    ) {
-        return Ok((None, Some(outcome)));
-    }
-    let kp = match crate::identity::keypair::load(DAEMON_KEYPAIR_LABEL, &dir) {
-        Ok(kp) if kp.can_sign() => {
-            tracing::info!(
-                "identity: loaded signing keypair for {DAEMON_KEYPAIR_LABEL} from {}",
-                dir.display()
-            );
-            Some(kp)
-        }
-        Ok(_) => {
-            // #3147 — WARN, not INFO. "This daemon will sign nothing until an
-            // operator intervenes" is not an informational note: at INFO it sat
-            // below the default log filter of most deployments, so a lost
-            // `daemon.priv` produced no operator-visible signal at all.
-            tracing::warn!(
-                "identity: only the PUBLIC key is on disk for {DAEMON_KEYPAIR_LABEL} in {} — \
-                 link/persona/witness signing is DISABLED and will stay disabled across \
-                 restarts. See `ai-memory doctor` -> Identity (#3147).",
-                dir.display()
-            );
-            if let Some(reason) = crate::identity::keypair::no_signing_identity_refusal(
-                crate::security_profile::is_asi_hard(),
-                "only the public key is on disk",
-            ) {
-                anyhow::bail!(reason);
-            }
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                "identity: keypair load failed for {DAEMON_KEYPAIR_LABEL}: {e:#}; link signing disabled"
-            );
-            if let Some(reason) = crate::identity::keypair::no_signing_identity_refusal(
-                crate::security_profile::is_asi_hard(),
-                &format!("{e:#}"),
-            ) {
-                anyhow::bail!(reason);
-            }
-            None
-        }
-    };
-    Ok((kp, Some(outcome)))
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -5184,8 +5100,8 @@ async fn run_verify_audit_trail(
 ) -> Result<i32> {
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
-    let mut so = stdout.lock();
-    let mut se = stderr.lock();
+    let mut so = stdout;
+    let mut se = stderr;
     let mut out = cli::CliOutput::from_std(&mut so, &mut se);
 
     // #1927 — prefer the non-argv credential channel over the
@@ -6323,6 +6239,11 @@ pub async fn bootstrap_serve(
     for peer in &args.quorum_peers {
         crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
+    // #10059 — under the posture the peers and scopes are the shared source's.
+    let peer_set = federation::shared_source::resolve_peers(
+        federation::shared_source::SERVE_PEERS_FLAG,
+        &args.quorum_peers,
+    )?;
     if let Some(scopes) = &app_config.monitoring
         && !scopes.peer_ids.is_empty()
     {
@@ -6775,7 +6696,7 @@ pub async fn bootstrap_serve(
     // v0.6.0 in that case.
     let mut federation = federation::FederationConfig::build(
         args.quorum_writes,
-        &args.quorum_peers,
+        peer_set.peers(),
         std::time::Duration::from_millis(args.quorum_timeout_ms),
         args.quorum_client_cert.as_deref(),
         args.quorum_client_key.as_deref(),
@@ -6796,7 +6717,7 @@ pub async fn bootstrap_serve(
     .context("federation config")?;
     // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
     // opens them (a malformed value refuses boot); one WARN per unscoped peer.
-    federation = federation::outbound_scope::install_for_serve(federation)
+    federation = federation::shared_source::install_for_serve(federation, &peer_set)
         .context("federation outbound scope")?;
 
     // v1.0.0 TRACT G16 (#1830) — durability-model boot disclosure: the first
@@ -8816,52 +8737,13 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let from_display = crate::url_display::store_url_display(&from_url);
     let to_display = crate::url_display::store_url_display(&to_url);
     if args.json {
-        let value = serde_json::json!({
-            "from_url": from_display,
-            "to_url": to_display,
-            "memories_read": report.memories_read,
-            "memories_written": report.memories_written,
-            "embeddings_copied": report.embeddings_copied,
-            // v1.0.0 #3085 — vectors whose source `embedding_space` was
-            // unattributed (SQL NULL / empty) and were therefore NOT copied;
-            // the destination re-derives them from the durable text on its
-            // own backfill sweep.
-            "embeddings_unattributed": report.embeddings_unattributed,
-            // #3435 — the `memory_links` tallies (F6 Gap 2) were on the
-            // `MigrationReport` and in `docs/migration-v0.7.0-postgres.md`
-            // but never on the wire; an operator sizing a lineage-heavy
-            // migrate needs them.
-            "links_read": report.links_read,
-            "links_written": report.links_written,
-            "links_skipped": report.links_skipped,
-            "atom_parents_absent": report.atom_parents_absent, // #10411 F1
-            "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
-            "batches": report.batches,
-            "errors": report.errors,
-            "dry_run": report.dry_run,
-        });
+        let value = migrate::render_report_json(&report, &from_display, &to_display);
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        println!("migration report");
-        println!("  from:              {from_display}");
-        println!("  to:                {to_display}");
-        println!("  memories_read:     {}", report.memories_read);
-        println!("  memories_written:  {}", report.memories_written);
-        println!("  embeddings_copied: {}", report.embeddings_copied);
-        println!(
-            "  embeddings_unattributed: {}",
-            report.embeddings_unattributed
+        print!(
+            "{}",
+            migrate::render_report_text(&report, &from_display, &to_display)
         );
-        println!("  links_read:        {}", report.links_read);
-        println!("  links_written:     {}", report.links_written);
-        println!("  links_skipped:     {}", report.links_skipped);
-        println!("{}", report.atom_parents_absent_text());
-        println!("  batches:           {}", report.batches);
-        println!("  dry_run:           {}", report.dry_run);
-        println!("  errors:            {}", report.errors.len());
-        for e in &report.errors {
-            println!("    - {e}");
-        }
     }
     if !report.errors.is_empty() {
         anyhow::bail!("migration completed with {} error(s)", report.errors.len());
@@ -9195,6 +9077,12 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
     for peer in &peers {
         crate::tls::validate_peer_url_scheme(peer).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
+    // #10059; #10065: a refusal names this entry point's own flag.
+    let peer_set = crate::federation::shared_source::resolve_peers(
+        crate::federation::shared_source::SYNC_DAEMON_PEERS_FLAG,
+        &peers,
+    )?;
+    let peers = peer_set.peers().to_vec();
     let interval = interval_secs.max(1);
     let batch_size = batch_size.max(1);
     // #3655 — publish this loop's cadence (the #3654 guard: the series and
@@ -9209,7 +9097,7 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
     let peers_arc: Vec<Arc<str>> = peers.iter().map(|s| Arc::from(s.as_str())).collect();
     // #9996 — each peer's outbound scope (deny unless opened), one WARN per
     // unscoped peer; a malformed value or unknown key refuses to start.
-    let scopes = crate::federation::outbound_scope::sync_daemon_scopes(&peers)
+    let scopes = crate::federation::shared_source::sync_daemon_scopes(&peer_set)
         .context("sync-daemon outbound scope")?;
     loop {
         let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
@@ -9480,7 +9368,7 @@ mod tests {
             .to_string();
         assert!(
             !leaky.contains("secretpw"),
-            "password must be redacted from the refusal, got: {leaky}"
+            "password must be redacted from the refusal"
         );
 
         // Plain filesystem paths pass through untouched.
@@ -9513,7 +9401,7 @@ mod tests {
         );
         assert!(
             !err.contains("secretpw"),
-            "password must be redacted from the refusal, got: {err}"
+            "password must be redacted from the refusal"
         );
     }
 
@@ -9908,7 +9796,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("keyless loopback {host} must warn, not bind silently"));
             assert!(
                 warning.contains("reverse proxy") && warning.contains("off-host"),
-                "warning must name the proxy hazard for {host}: {warning}"
+                "warning must name the proxy hazard for {host}"
             );
         }
     }
@@ -9955,7 +9843,7 @@ mod tests {
             assert!(
                 !err.contains("AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK")
                     && !err.contains("AI_MEMORY_REQUIRE_TLS"),
-                "no downgrade path may be offered: {err}"
+                "no downgrade path may be offered"
             );
         }
     }
@@ -9989,7 +9877,7 @@ mod tests {
         let w = cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Warn, false, false, true);
         assert!(
             w.iter().any(|s| s.contains("INERT") && s.contains("mTLS")),
-            "must warn mTLS-not-configured inert: {w:?}"
+            "must warn mTLS-not-configured inert"
         );
         // mTLS on but no binding map ⇒ INERT warning.
         let w =
@@ -9997,7 +9885,7 @@ mod tests {
         assert!(
             w.iter()
                 .any(|s| s.contains("INERT") && s.contains("BINDING_MAP")),
-            "must warn no-binding-map inert: {w:?}"
+            "must warn no-binding-map inert"
         );
     }
 
@@ -10011,7 +9899,7 @@ mod tests {
             let w = cert_peer_binding_boot_warnings(mode, true, true, false);
             assert!(
                 w.iter().any(|s| s.contains("spoof window is OPEN")),
-                "require_sig=0 + non-enforce must warn open window (mode {mode:?}): {w:?}"
+                "require_sig=0 + non-enforce must warn open window (mode {mode:?})"
             );
         }
         // require_sig=0 but ENFORCE closes it ⇒ no open-window warning.
@@ -10019,7 +9907,7 @@ mod tests {
             cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, true, false);
         assert!(
             !w.iter().any(|s| s.contains("spoof window is OPEN")),
-            "enforce must NOT warn open window: {w:?}"
+            "enforce must NOT warn open window"
         );
     }
 
@@ -10035,7 +9923,7 @@ mod tests {
             let w = boot_security_posture_warnings(host, PermissionsMode::Enforce, 0, false);
             assert!(
                 w.is_empty(),
-                "loopback {host} must emit no posture warnings, got {w:?}"
+                "loopback {host} must emit no posture warnings"
             );
         }
     }
@@ -10045,11 +9933,7 @@ mod tests {
     #[test]
     fn boot_posture_enforce_zero_rules_warns_r04() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, true);
-        assert_eq!(
-            w.len(),
-            1,
-            "only R-04 expected (attestation required), got {w:?}"
-        );
+        assert_eq!(w.len(), 1, "only R-04 expected (attestation required)");
         assert!(
             w[0].contains("R-04") && w[0].contains("UNGATED"),
             "{}",
@@ -10063,7 +9947,7 @@ mod tests {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 1, true);
         assert!(
             w.is_empty(),
-            "enforce + rules + attestation required → no warnings, got {w:?}"
+            "enforce + rules + attestation required → no warnings"
         );
     }
 
@@ -10072,7 +9956,7 @@ mod tests {
     #[test]
     fn boot_posture_advisory_mode_no_r04() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Advisory, 0, true);
-        assert!(w.is_empty(), "advisory mode does not trip R-04, got {w:?}");
+        assert!(w.is_empty(), "advisory mode does not trip R-04");
     }
 
     /// Non-loopback + permissive attestation (the explicit `=0` opt-out —
@@ -10100,7 +9984,7 @@ mod tests {
     #[test]
     fn boot_posture_worst_case_emits_both_r04_r12() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, false);
-        assert_eq!(w.len(), 2, "expected both R-04 and R-12, got {w:?}");
+        assert_eq!(w.len(), 2, "expected both R-04 and R-12");
         assert!(w.iter().any(|s| s.contains("R-04")));
         assert!(w.iter().any(|s| s.contains("R-12")));
     }
@@ -12593,7 +12477,7 @@ mod tests {
         }
         shutdown.notify_one();
         let res = handle.await.unwrap();
-        assert!(res.is_ok(), "serve future returned: {res:?}");
+        assert!(res.is_ok(), "the serve future must return Ok");
     }
 
     // ----- bind error surfacing ----------------------------------------
@@ -12621,7 +12505,7 @@ mod tests {
             async {},
         )
         .await;
-        assert!(res.is_err(), "expected bind error, got: {res:?}");
+        assert!(res.is_err(), "expected a bind error");
     }
 
     // ----- v0.7.0 coverage close: dispatch arms for identity/rules/governance ---
@@ -14375,8 +14259,8 @@ decision = "allow"
         let cfg = crate::config::AppConfig::default();
         let stdout = std::io::stdout();
         let stderr = std::io::stderr();
-        let mut so = stdout.lock();
-        let mut se = stderr.lock();
+        let mut so = stdout;
+        let mut se = stderr;
         let mut out = crate::cli::CliOutput::from_std(&mut so, &mut se);
         // An unreachable postgres endpoint fails at connect → Err (covers the
         // pg redact + connect + map_err arm without a live DB).
@@ -14597,7 +14481,7 @@ mod cov_boot_degrade_arms_3521 {
         .to_string();
         assert!(
             !err.contains("sup3r-s3cret"),
-            "the refusal must never echo the password back to the terminal; got: {err}"
+            "the refusal must never echo the password back to the terminal"
         );
         assert!(
             err.contains("--store-url"),

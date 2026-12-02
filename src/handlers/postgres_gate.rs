@@ -981,6 +981,16 @@ pub fn store_err_to_response(e: crate::store::StoreError) -> Response {
         // arm below, so `DELETE /api/v1/namespaces` on postgres named the
         // owning agent to the refused caller; the reason is the bare SSOT
         // const now and lands in the ONE closed shape.
+        // #8557 / #8790 — the stored-object owner gate
+        // (`identity::object_owner`); the only HTTP-reachable producer is
+        // entity_register, whose target is the caller-supplied namespace.
+        if reason == crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT {
+            return crate::handlers::parity::owner_gate_refusal(
+                crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT,
+                None,
+                crate::handlers::parity::RefusedResource::Namespace(target),
+            );
+        }
         if reason == crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD {
             return crate::handlers::parity::owner_gate_refusal(
                 crate::errors::msg::CALLER_DOES_NOT_OWN_NAMESPACE_STANDARD,
@@ -1238,9 +1248,18 @@ mod store_err_sanitize_tests {
     fn sanitize_redacts_postgres_url() {
         let leak = "connection failed for postgres://admin:hunter2@db.internal:5432/ai_memory";
         let clean = sanitize_store_err_message(leak);
-        assert!(!clean.contains("postgres://"), "raw scheme leaked: {clean}");
-        assert!(!clean.contains("hunter2"), "password leaked: {clean}");
-        assert!(!clean.contains("db.internal"), "host leaked: {clean}");
+        assert!(
+            !clean.contains("postgres://"),
+            "sanitize_store_err_message must strip the postgres:// scheme"
+        );
+        assert!(
+            !clean.contains("hunter2"),
+            "sanitize_store_err_message must strip the userinfo password"
+        );
+        assert!(
+            !clean.contains("db.internal"),
+            "sanitize_store_err_message must strip the URL host"
+        );
         assert!(
             clean.contains(REDACTED_URL_SENTINEL),
             "missing sentinel: {clean}"
@@ -1251,7 +1270,10 @@ mod store_err_sanitize_tests {
     fn sanitize_redacts_filesystem_path() {
         let leak = "open /var/lib/postgresql/data/global/pg_control failed";
         let clean = sanitize_store_err_message(leak);
-        assert!(!clean.contains("/var/lib"), "raw path leaked: {clean}");
+        assert!(
+            !clean.contains("/var/lib"),
+            "sanitize_store_err_message must strip the filesystem path"
+        );
         assert!(
             clean.contains(REDACTED_PATH_SENTINEL),
             "missing sentinel: {clean}"
@@ -1321,7 +1343,10 @@ mod store_err_sanitize_tests {
     fn sanitize_redacts_url_but_keeps_surrounding_non_ascii() {
         let leak = "title 'café' failed: postgres://u:p@h/db then résumé \u{4EAC}";
         let clean = sanitize_store_err_message(leak);
-        assert!(!clean.contains("postgres://"), "url leaked: {clean}");
+        assert!(
+            !clean.contains("postgres://"),
+            "sanitize_store_err_message must strip the URL between the non-ASCII runs"
+        );
         assert!(
             clean.contains(REDACTED_URL_SENTINEL),
             "no sentinel: {clean}"

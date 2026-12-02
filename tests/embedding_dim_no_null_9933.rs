@@ -438,7 +438,7 @@ async fn run_schema_init(
     use ai_memory::cli::schema_init::{SchemaInitArgs, run as schema_init_run};
 
     let args = SchemaInitArgs {
-        store_url: url.to_string(),
+        store_url: Some(url.to_string()),
         json: true,
         embedding_dim,
         force_reembed,

@@ -1530,7 +1530,7 @@ One-shot bidirectional migration between SAL backends.
 | `--from-url-file <PATH>` | path | one of the pair | Read the source URL from a one-line file, mode `0600` (group/world-readable refused; opt out with `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1`). Conflicts with `--from`. |
 | `--to <URL>` | string | one of `--to` / `--to-url-file` | Same shapes as `--from`. |
 | `--to-url-file <PATH>` | path | one of the pair | Same as `--from-url-file`, for the destination. Conflicts with `--to`. |
-| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
+| `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page size (clamped to `1..=LIST_MAX_LIMIT`) for streaming `memories`, embeddings, and `archived_memories` (#9946; capped at `MAX_ROWS` = 1,000,000 per table). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |
@@ -1589,6 +1589,18 @@ rows nothing has backfilled yet.
 Walks the reflection-chain and writes Markdown to
 `~/.ai-memory/reflections/<ns>/<id>.md` by default. Pair with
 `auto_export_reflections_to_filesystem = true` for hands-off operation.
+
+Every row passes the same export confidentiality boundary as `export`
+(#9606): a reflection classified as private-key material, a master or
+threshold secret, a governance signing key or a biometric embedding is never
+written, and each such row leaves one signed `export.forbidden_class_refused`
+audit row; credential values in the surviving rows are written redacted when
+secret screening is on. When a row was withheld or redacted, stderr carries
+one structured `export_report` JSON line; when a row was withheld, the other
+files are still written and the command exits `3` so a scripted export
+cannot mistake a partial tree for a complete one. The automatic
+reflection and persona exports apply the same boundary, write nothing for a
+withheld row and log a warning.
 
 Unix exports create current-user-owned mode 0700 roots and namespace directories
 and atomically publish mode 0600 files. Existing managed directories must already

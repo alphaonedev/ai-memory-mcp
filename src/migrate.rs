@@ -208,6 +208,20 @@ pub struct MigrationReport {
     /// final count of the rest; the numeric fields stay exact.
     #[serde(default)]
     pub link_warnings: Vec<String>,
+    /// #9946 — count of `archived_memories` rows enumerated from the source
+    /// store (subject to `namespace_filter` when set).
+    #[serde(default)]
+    pub archived_read: usize,
+    /// #9946 — count of `archived_memories` rows newly written to the
+    /// destination. On success (`!dry_run`), `archived_written +
+    /// archived_skipped == archived_read`.
+    #[serde(default)]
+    pub archived_written: usize,
+    /// #9946 — count of source `archived_memories` rows skipped on the
+    /// destination because a row with the same `id` already existed
+    /// (`ON CONFLICT (id) DO NOTHING`, never overwritten).
+    #[serde(default)]
+    pub archived_skipped: usize,
     /// #3060 F4 — count of stored embedding VECTORS copied verbatim from
     /// the source to the destination (their `embedding_space` fingerprint
     /// preserved unchanged; NEVER re-embedded). On success this equals the
@@ -259,6 +273,72 @@ impl MigrationReport {
         }
         text
     }
+}
+
+/// Render a [`MigrationReport`] as a JSON value for `ai-memory migrate --json`,
+/// using pre-redacted `from_display` / `to_display` URLs (#1579 A3, #9946).
+#[must_use]
+pub fn render_report_json(
+    report: &MigrationReport,
+    from_display: &str,
+    to_display: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "from_url": from_display,
+        "to_url": to_display,
+        "memories_read": report.memories_read,
+        "memories_written": report.memories_written,
+        "embeddings_copied": report.embeddings_copied,
+        "embeddings_unattributed": report.embeddings_unattributed,
+        "links_read": report.links_read,
+        "links_written": report.links_written,
+        "links_skipped": report.links_skipped,
+        "archived_read": report.archived_read,
+        "archived_written": report.archived_written,
+        "archived_skipped": report.archived_skipped,
+        "atom_parents_absent": report.atom_parents_absent,
+        "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
+        "batches": report.batches,
+        "errors": report.errors,
+        "dry_run": report.dry_run,
+    })
+}
+
+/// Render a [`MigrationReport`] as human-readable CLI output, using
+/// pre-redacted `from_display` / `to_display` URLs (#1579 A3, #9946).
+#[must_use]
+pub fn render_report_text(
+    report: &MigrationReport,
+    from_display: &str,
+    to_display: &str,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "migration report");
+    let _ = writeln!(out, "  from:              {from_display}");
+    let _ = writeln!(out, "  to:                {to_display}");
+    let _ = writeln!(out, "  memories_read:     {}", report.memories_read);
+    let _ = writeln!(out, "  memories_written:  {}", report.memories_written);
+    let _ = writeln!(out, "  embeddings_copied: {}", report.embeddings_copied);
+    let _ = writeln!(
+        out,
+        "  embeddings_unattributed: {}",
+        report.embeddings_unattributed
+    );
+    let _ = writeln!(out, "  links_read:        {}", report.links_read);
+    let _ = writeln!(out, "  links_written:     {}", report.links_written);
+    let _ = writeln!(out, "  links_skipped:     {}", report.links_skipped);
+    let _ = writeln!(out, "  archived_read:     {}", report.archived_read);
+    let _ = writeln!(out, "  archived_written:  {}", report.archived_written);
+    let _ = writeln!(out, "  archived_skipped:  {}", report.archived_skipped);
+    let _ = writeln!(out, "{}", report.atom_parents_absent_text());
+    let _ = writeln!(out, "  batches:           {}", report.batches);
+    let _ = writeln!(out, "  dry_run:           {}", report.dry_run);
+    let _ = writeln!(out, "  errors:            {}", report.errors.len());
+    for e in &report.errors {
+        let _ = writeln!(out, "    - {e}");
+    }
+    out
 }
 
 /// Build a `Box<dyn MemoryStore>` from a URL. Feature-gated — the
@@ -1035,7 +1115,322 @@ async fn run(
     // Phase 2 — `memory_links` (v0.7.0 F6 Gap 2), AFTER every node landed.
     phase_links(to, &ctx, &links, &mut report).await;
 
+    // ─────────────────────────────────────────────────────────────────
+    // Phase 4 — `archived_memories` (#9946, GA standard 1).
+    //
+    // Pages the source archive in deterministic `(archived_at ASC, id ASC)`
+    // order via `export_archived_page` and imports each batch idempotently
+    // into the destination's `archived_memories` table via `import_archived`
+    // (`ON CONFLICT (id) DO NOTHING`). Dry runs (`to == None`) count
+    // `archived_read` without writing anything (enforced by type).
+    phase_archived(
+        from,
+        to,
+        page_size,
+        namespace_filter.as_deref(),
+        &mut report,
+    )
+    .await;
+
     report
+}
+
+/// #9946 — Tables copied by [`migrate`]. Ratcheted together with
+/// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`] by `migrate_table_coverage_ratchet_9946`
+/// so no new durable table can be silently omitted from cross-backend migration.
+pub const MIGRATE_COPIED_TABLES: &[&str] = &["memories", "memory_links", "archived_memories"];
+
+/// Shared reason text for SQLite FTS5 internal shadow tables in
+/// [`MIGRATE_OMITTED_TABLES_ALLOWLIST`].
+const FTS5_SHADOW_REASON: &str = "SQLite FTS5 internal shadow table";
+/// Table name for `attested_write_ledger` (shared across migrate allowlist and schema checks).
+pub(crate) const TABLE_ATTESTED_WRITE_LEDGER: &str = "attested_write_ledger";
+/// Table name for `pending_actions` (shared across migrate allowlist and schema checks).
+pub(crate) const TABLE_PENDING_ACTIONS: &str = "pending_actions";
+
+/// #9946 — Explicit allowlist of store tables NOT copied by [`migrate`], each
+/// with its architectural reason or open tracking issue. Every table present in
+/// an initialized SQLite or PostgreSQL store must appear in either
+/// [`MIGRATE_COPIED_TABLES`] or this list.
+pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
+    // Derived / internal / schema-bookkeeping tables (rebuilt or owned by destination).
+    (
+        crate::models::field_names::SCHEMA_VERSION,
+        "destination bootstrap schema migration ledger",
+    ),
+    (
+        "memories_fts",
+        "SQLite FTS5 virtual table derived from memories",
+    ),
+    ("memories_fts_data", FTS5_SHADOW_REASON),
+    ("memories_fts_idx", FTS5_SHADOW_REASON),
+    ("memories_fts_content", FTS5_SHADOW_REASON),
+    ("memories_fts_docsize", FTS5_SHADOW_REASON),
+    ("memories_fts_config", FTS5_SHADOW_REASON),
+    ("embed_skip", "node-local embedder skip cache"),
+    (
+        "lineage_integrity_watermark",
+        "destination-local lineage regression high-water mark",
+    ),
+    (
+        "confidence_shadow_observations",
+        "node-local confidence shadow calibration telemetry",
+    ),
+    (
+        "recall_observations",
+        "node-local recall observation telemetry",
+    ),
+    (
+        "token_cost_counters",
+        "node-local daily token cost counters",
+    ),
+    (
+        "kg_projection_outbox",
+        "node-local async KG projection queue",
+    ),
+    (
+        "signed_events_dlq",
+        "transient node-local signed-event dead-letter queue",
+    ),
+    (
+        "federation_push_dlq",
+        "transient node-local federation push dead-letter queue",
+    ),
+    (
+        "subscription_events",
+        "transient node-local subscription delivery queue",
+    ),
+    (
+        "subscription_dlq",
+        "transient node-local subscription dead-letter queue",
+    ),
+    ("sync_state", "node-local federation peer sync watermarks"),
+    (
+        "sync_peer_contact",
+        "node-local federation peer contact bookkeeping",
+    ),
+    (
+        "agent_pubkey_challenges",
+        "short-lived bind-challenge nonces",
+    ),
+    ("leases", "ephemeral distributed lease locks"),
+    ("signals", "transient agent-to-agent signals"),
+    (
+        TABLE_ATTESTED_WRITE_LEDGER,
+        "node-local attested-write replay idempotency ledger",
+    ),
+    ("audit_log", "legacy node-local audit log"),
+    (
+        "agent_api_keys",
+        "node-local authentication credentials; never copied implicitly",
+    ),
+    (
+        "federation_nonce_cache",
+        "ephemeral node-local federation replay-nonce cache",
+    ),
+    (
+        "transcript_line_dedup",
+        "node-local transcript line deduplication cache",
+    ),
+    // Durable tables tracked in open migration / portability issues (never silently forgotten).
+    (
+        "a2a_tasks",
+        "tracked in #10036: A2A task coordination records",
+    ),
+    (
+        "a2a_task_memories",
+        "tracked in #10036: A2A task-to-memory association rows",
+    ),
+    (
+        "archived_memory_links",
+        "tracked in #10392: archive link snapshots",
+    ),
+    (
+        "namespace_meta",
+        "tracked in #9931 and #9920: per-namespace governance standard bindings",
+    ),
+    (
+        crate::storage::schema_integrity::TABLE_GOVERNANCE_RULES,
+        "tracked in #9920: governance rule definitions",
+    ),
+    (
+        TABLE_PENDING_ACTIONS,
+        "tracked in #9920: pending governance approval queue",
+    ),
+    (
+        crate::storage::schema_integrity::TABLE_SIGNED_EVENTS,
+        "tracked in #9920 and #9934: signed tamper-evident audit chain",
+    ),
+    (
+        "forget_tombstones",
+        "tracked in #9049: erasure tombstones preventing resurrection on sync/import",
+    ),
+    (
+        "memory_revisions",
+        "tracked in #10036 and #9920: append-only memory revision spine",
+    ),
+    (
+        crate::storage::schema_integrity::TABLE_AGENT_LINEAGE,
+        "tracked in #10036 and #9920: agent key-succession lineage chain",
+    ),
+    (
+        "agent_pubkey_history",
+        "tracked in #10036 and #9920: historical agent public-key bindings",
+    ),
+    (
+        "agent_subkey_certs",
+        "tracked in #10036 and #9920: delegated agent subkey certificates",
+    ),
+    (
+        "model_attestations",
+        "tracked in #10036 and #9920: signed model attestation records",
+    ),
+    (
+        "agent_quotas",
+        "tracked in #10036: per-agent/namespace quota configurations",
+    ),
+    (
+        "subscriptions",
+        "tracked in #10036: registered memory event subscriptions",
+    ),
+    (
+        "entity_aliases",
+        "tracked in #10036 and #8908: entity canonical-name alias table",
+    ),
+    (
+        "memory_transcripts",
+        "tracked in #10036: conversation transcript storage",
+    ),
+    (
+        "memory_transcript_links",
+        "tracked in #10036: links between memories and transcripts",
+    ),
+    ("actions", "tracked in #10036: workflow action DAG nodes"),
+    (
+        "action_edges",
+        "tracked in #10036: workflow action DAG edges",
+    ),
+    (
+        crate::federation::receive_auth::LANE_CHECKPOINTS,
+        "tracked in #10036 and #8908: workflow checkpoint records",
+    ),
+    (
+        "routines",
+        "tracked in #10036 and #8908: frozen routine definitions",
+    ),
+    (
+        "routine_runs",
+        "tracked in #10036 and #8908: routine execution history",
+    ),
+    (
+        "offloaded_blobs",
+        "tracked in #10036 and #8908: offloaded payload blobs",
+    ),
+    (
+        "skills",
+        "tracked in #10036: registered agent skill definitions",
+    ),
+    (
+        "skill_resources",
+        "tracked in #10036: skill auxiliary resource files",
+    ),
+    (
+        "namespace_standards",
+        "tracked in #9920 and #9931: namespace governance standard pointers",
+    ),
+];
+
+/// Phase 4 of [`run`] — copy `archived_memories` in deterministic pages of
+/// `page_size`, preserving every durable field without ever writing into live
+/// `memories`.
+///
+/// `to == None` is the dry run (by type, a dry run cannot write).
+async fn phase_archived(
+    from: &dyn MemoryStore,
+    to: Option<&dyn MemoryStore>,
+    page_size: usize,
+    namespace_filter: Option<&str>,
+    report: &mut MigrationReport,
+) {
+    const MAX_ARCHIVED_ROWS: usize = 1_000_000;
+    let dry_run = to.is_none();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut offset: usize = 0;
+
+    loop {
+        let page = match from
+            .export_archived_page(namespace_filter, page_size, offset)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                report.errors.push(format!(
+                    "source export_archived_page failed at offset {offset}: {e}"
+                ));
+                return;
+            }
+        };
+        let page_len = page.len();
+        if page_len == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(page_len);
+        for row in page {
+            if !seen.insert(row.memory.id.clone()) {
+                continue;
+            }
+            if report.archived_read >= MAX_ARCHIVED_ROWS {
+                report.errors.push(format!(
+                    "source exceeds the {MAX_ARCHIVED_ROWS}-archived-memory migrate cap; \
+                     refusing to continue rather than risk silent truncation"
+                ));
+                return;
+            }
+            report.archived_read += 1;
+            batch.push(row);
+        }
+        if !batch.is_empty() {
+            report.batches += 1;
+            if let Some(dst) = to {
+                match dst.import_archived(&batch).await {
+                    Ok(outcome) => {
+                        report.archived_written += outcome.written;
+                        report.archived_skipped += outcome.skipped;
+                        if outcome.written + outcome.skipped != batch.len() {
+                            report.errors.push(format!(
+                                "incomplete archive batch write at offset {offset}: sent {} rows, \
+                                 destination reported written={} skipped={}",
+                                batch.len(),
+                                outcome.written,
+                                outcome.skipped
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        report.errors.push(format!(
+                            "write archived batch at offset {offset} ({} rows) failed: {e}",
+                            batch.len()
+                        ));
+                    }
+                }
+            }
+        }
+        if page_len < page_size {
+            break;
+        }
+        offset += page_len;
+    }
+
+    if !dry_run
+        && report.errors.is_empty()
+        && report.archived_written + report.archived_skipped != report.archived_read
+    {
+        report.errors.push(format!(
+            "incomplete archive migrate: read {} archived memories but wrote {} and skipped {} \
+             with no recorded error — refusing to report success",
+            report.archived_read, report.archived_written, report.archived_skipped
+        ));
+    }
 }
 
 /// Phase 2 of [`run`] — replay the source's `memory_links` onto the
@@ -2241,6 +2636,203 @@ mod tests {
                 .any(|e| e.contains("final lineage graph invalid")),
             "{:?}",
             planned.errors
+        );
+    }
+
+    /// #9946 — Table-coverage ratchet over a real initialized SQLite store:
+    /// every table in `sqlite_master` MUST be either copied by `migrate`
+    /// (`MIGRATE_COPIED_TABLES`) or explicitly listed with a non-empty reason
+    /// in `MIGRATE_OMITTED_TABLES_ALLOWLIST`. Fails loudly if a new table is
+    /// added to the schema without deciding its migration disposition.
+    #[test]
+    fn migrate_table_coverage_ratchet_sqlite_9946() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let copied: BTreeSet<&str> = MIGRATE_COPIED_TABLES.iter().copied().collect();
+        let mut omitted: BTreeMap<&str, &str> = BTreeMap::new();
+        for &(table, reason) in MIGRATE_OMITTED_TABLES_ALLOWLIST {
+            assert!(
+                !reason.trim().is_empty(),
+                "#9946 ratchet: omitted table '{table}' must carry a non-empty reason"
+            );
+            assert!(
+                !copied.contains(table),
+                "#9946 ratchet: table '{table}' cannot be both copied and omitted"
+            );
+            assert!(
+                omitted.insert(table, reason).is_none(),
+                "#9946 ratchet: duplicate allowlist entry '{table}'"
+            );
+        }
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let _store = SqliteStore::open(tmp.path()).expect("init sqlite store");
+        let conn = rusqlite::Connection::open(tmp.path()).expect("open sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master \
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+                 ORDER BY name ASC",
+            )
+            .expect("prepare sqlite_master query");
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .expect("query tables")
+            .map(|r| r.expect("table name"))
+            .collect();
+        assert!(
+            !tables.is_empty(),
+            "#9946 ratchet: initialized SQLite store must expose tables"
+        );
+
+        let missing: Vec<&str> = tables
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !copied.contains(t) && !omitted.contains_key(t))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "#9946 ratchet: SQLite store table(s) neither copied by migrate nor on \
+             MIGRATE_OMITTED_TABLES_ALLOWLIST with a reason: {missing:?}"
+        );
+    }
+
+    /// #9946 — A destination `import_archived` implementation that silently
+    /// no-ops (returns `Ok(ArchiveImportOutcome { written: 0, skipped: 0 })`)
+    /// MUST trip the completeness guard and record an error in `report.errors`.
+    #[tokio::test]
+    async fn migrate_archive_noop_writer_fails_completeness_guard_9946() {
+        struct NoopArchiveWriterStore {
+            inner: SqliteStore,
+        }
+
+        #[async_trait::async_trait]
+        impl MemoryStore for NoopArchiveWriterStore {
+            fn capabilities(&self) -> crate::store::Capabilities {
+                self.inner.capabilities()
+            }
+            async fn store(
+                &self,
+                ctx: &CallerContext,
+                memory: &crate::models::Memory,
+            ) -> crate::store::StoreResult<String> {
+                self.inner.store(ctx, memory).await
+            }
+            async fn get(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<crate::models::Memory> {
+                self.inner.get(ctx, id).await
+            }
+            async fn read_atom_columns(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                self.inner.read_atom_columns(ctx, ids).await
+            }
+            async fn apply_atom_columns(
+                &self,
+                ctx: &CallerContext,
+                entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                self.inner.apply_atom_columns(ctx, entries).await
+            }
+            async fn update(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+                patch: crate::store::UpdatePatch,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.update(ctx, id, patch).await
+            }
+            async fn delete(&self, ctx: &CallerContext, id: &str) -> crate::store::StoreResult<()> {
+                self.inner.delete(ctx, id).await
+            }
+            async fn list(
+                &self,
+                ctx: &CallerContext,
+                filter: &Filter,
+            ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+                self.inner.list(ctx, filter).await
+            }
+            async fn search(
+                &self,
+                ctx: &CallerContext,
+                query: &str,
+                filter: &Filter,
+            ) -> crate::store::StoreResult<Vec<crate::models::Memory>> {
+                self.inner.search(ctx, query, filter).await
+            }
+            async fn verify(
+                &self,
+                ctx: &CallerContext,
+                id: &str,
+            ) -> crate::store::StoreResult<crate::store::VerifyReport> {
+                self.inner.verify(ctx, id).await
+            }
+            async fn link(
+                &self,
+                ctx: &CallerContext,
+                link: &MemoryLink,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.link(ctx, link).await
+            }
+            async fn list_links(
+                &self,
+                namespace: Option<&str>,
+            ) -> crate::store::StoreResult<Vec<MemoryLink>> {
+                self.inner.list_links(namespace).await
+            }
+            async fn register_agent(
+                &self,
+                ctx: &CallerContext,
+                agent: &crate::models::AgentRegistration,
+            ) -> crate::store::StoreResult<()> {
+                self.inner.register_agent(ctx, agent).await
+            }
+            async fn import_archived(
+                &self,
+                _rows: &[crate::portability::read::ArchivedMemoryRow],
+            ) -> crate::store::StoreResult<crate::store::ArchiveImportOutcome> {
+                // Deliberate no-op mutant: drops every archived row and returns Ok(0, 0).
+                Ok(crate::store::ArchiveImportOutcome::default())
+            }
+        }
+
+        let src_tmp = tempfile::NamedTempFile::new().unwrap();
+        let dst_tmp = tempfile::NamedTempFile::new().unwrap();
+        let src = SqliteStore::open(src_tmp.path()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(src_tmp.path()).unwrap();
+            conn.execute(
+                "INSERT INTO archived_memories (
+                    id, tier, namespace, title, content, tags, priority, confidence,
+                    source, access_count, created_at, updated_at, archived_at,
+                    archive_reason, metadata, version, lifecycle_state
+                ) VALUES (
+                    'noop-1', 'mid', 'ns', 't', 'c', '[]', 5, 1.0,
+                    'test', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00',
+                    '2026-01-02T00:00:00+00:00', 'ttl_expired', '{}', 1, 'open'
+                )",
+                [],
+            )
+            .unwrap();
+        }
+        let dst = NoopArchiveWriterStore {
+            inner: SqliteStore::open(dst_tmp.path()).unwrap(),
+        };
+        let r = migrate(&src, &dst, 10, None, false).await;
+        assert_eq!(r.archived_read, 1);
+        assert_eq!(r.archived_written, 0);
+        assert_eq!(r.archived_skipped, 0);
+        assert!(
+            r.errors.iter().any(|e| e.contains("incomplete archive")),
+            "no-op archive writer MUST fail closed with an error, got: {:?}",
+            r.errors
         );
     }
 }
