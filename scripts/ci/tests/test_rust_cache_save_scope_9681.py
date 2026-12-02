@@ -194,6 +194,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Load gate (#6795)",
                   # #9852: the test step's timeout-minutes is the output of this step.
                   "Test step bound (#9852)",
+                  "Install cargo-nextest (#7259)",
                   "Run tests (impact-aware)",
                   # #9592 runs the deferred serial set per binary on isolated clones, then redacts
                   # the per-binary logs before upload.
@@ -213,8 +214,10 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
+                        "Install cargo-nextest (#7259)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+                               "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
                                "Red cause summary (#9709)"),
@@ -1520,7 +1523,7 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         ("run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
         "full suite passes no argument and the impact path passes --lib / --test names, a subset "
         "of the same build")),
-    ("ci.yml", "check", 'cargo test --locked --no-fail-fast "$@"'): (
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"}'): (
         "cargo test --locked --no-run",
         "runs the binaries the prebuild line above it built, with the same arguments"),
     ("ci.yml", "check", 'cargo test --locked --doc --no-fail-fast "$@"'): (
@@ -3671,6 +3674,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
         ),
         pr_only=(
             "Record job start (#6795)",
+            "Install cargo-nextest (#7259)",
             "Fork-PR refusal (self-hosted legs never run fork code)",
             "Draft skip (#9821)",
             "Prune stale runner TMPDIR (#8634)",

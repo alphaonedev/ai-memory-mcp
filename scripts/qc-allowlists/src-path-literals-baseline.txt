@@ -49,6 +49,7 @@
 2 scripts/ci/check_debt_doc_anchors.py
 8 scripts/ci/check_src_path_literals.py
 3 scripts/ci/check_test_env_lock_harness.py
+7 scripts/ci/compare_test_sets.py
 1 scripts/ci/host_semaphore.py
 1 scripts/ci/impact/build_index.py
 5 scripts/ci/partition_test_binaries.py
@@ -69,6 +70,7 @@
 1 scripts/ci/tests/test_ci_progress_notice_9430.py
 8 scripts/ci/tests/test_ci_red_cause_summary.py
 2 scripts/ci/tests/test_ci_stream_allowlist_9365.py
+10 scripts/ci/tests/test_compare_test_sets.py
 1 scripts/ci/tests/test_config_key_diagnostics_8283.py
 29 scripts/ci/tests/test_coverage_classify_9263.py
 12 scripts/ci/tests/test_debt_doc_anchors_8599.py
