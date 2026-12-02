@@ -337,7 +337,11 @@ pub(super) fn update_with_expected_version_gated(
                             '{}'
                         )
                     ),
-                    source_uri = COALESCE(?11, source_uri), encrypted_envelope=?14, valid_until = COALESCE(?15, valid_until), version = version + 1
+                    source_uri = COALESCE(?11, source_uri), encrypted_envelope=?14, valid_until = COALESCE(?15, valid_until),
+                    embedding = CASE WHEN title != ?3 OR content != ?4 OR encrypted_envelope IS NOT ?14 THEN NULL ELSE embedding END,
+                    embedding_dim = CASE WHEN title != ?3 OR content != ?4 OR encrypted_envelope IS NOT ?14 THEN NULL ELSE embedding_dim END,
+                    embedding_space = CASE WHEN title != ?3 OR content != ?4 OR encrypted_envelope IS NOT ?14 THEN NULL ELSE embedding_space END,
+                    version = version + 1
                  WHERE id=?12 AND (?13 IS NULL OR version = ?13)",
                 params![effective_tier.as_str(), namespace, new_title, update_content_to_store, tags_json, priority, confidence, now, expires_at, metadata_json, source_uri, id, expected_version, update_encrypted_envelope, valid_until],
             );
