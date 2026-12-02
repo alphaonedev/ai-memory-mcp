@@ -49,7 +49,7 @@ TEST_STEP = "Run tests (impact-aware)"
 LOAD_GATE_STEP = "Load gate (#6795)"
 BOUND_STEP = "Test step bound (#9852)"
 BOUND_STEP_ID = "test_step_bound"
-BOUND_STEP_IF = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+BOUND_STEP_IF = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)"
 BOUND_STEP_TIMEOUT = "2"
 BOUND_STEP_ENV = {"CI_NODE": "${{ matrix.node }}", "TIER": "${{ matrix.tier }}"}
 BOUND_STEP_RUN = ('python3 -I scripts/ci/suite_budget.py step-bound --workflow .github/workflows/ci.yml --job check '
@@ -108,11 +108,11 @@ SIBLING_BOUNDS = {
 
 EXPECTED_UPLOAD_IFS = {
     "Upload test results (durable audit history)":
-        "needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true'",
+        "needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)",
     "Upload shard logs (#6344)":
-        "always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'",
+        "always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)",
     "Upload isolated-lane per-binary logs (#6383)":
-        "needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'",
+        "needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)",
 }
 
 # The live follower in run_sharded (invariant 3).

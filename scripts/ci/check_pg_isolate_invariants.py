@@ -70,7 +70,8 @@ FORK_GUARD = ("(github.event_name != 'pull_request' || "
               "github.event.pull_request.head.repo.full_name == github.repository)")
 ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
               "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == '%s' && "
-              "matrix.tier == '%s' && %s" % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
+              "matrix.tier == '%s' && %s && contains(needs.classify.outputs.check_tiers, matrix.tier)"
+              % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
 ENTRY_RUN = 'python3 scripts/ci/%s run' % ENTRY
 ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
                '--max-wait-secs 600 --label %s/%s/iso -- %s' % (DEFER_NODE, DEFER_TIER, ENTRY_RUN))

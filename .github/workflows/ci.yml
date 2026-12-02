@@ -561,6 +561,11 @@ jobs:
       # full suite for __ALL__ or any rejected value. For an accepted list it
       # runs `cargo test --lib` plus the named binaries.
       test_impact: ${{ steps.impact.outputs.test_impact }}
+      # #8174 - which `Check` tiers run on this workflow run, decided in ONE
+      # place (scripts/ci/check_legs.py). A topic-branch pull_request gets
+      # `sqlite`, but only when its BASE is a chain/ branch; chain/ carrier PRs,
+      # PRs into any other base, pushes and merge_group runs get `sqlite,enterprise-fed`. Consumed by the `check` job below.
+      check_tiers: ${{ steps.legs.outputs.check_tiers }}
       test_impact_count: ${{ steps.impact.outputs.test_impact_count }}
       test_impact_total: ${{ steps.impact.outputs.test_impact_total }}
       test_impact_reason: ${{ steps.impact.outputs.test_impact_reason }}
@@ -1030,6 +1035,15 @@ jobs:
       # ubuntu-latest job is where it executes) and the sweep workflow pin.
       - name: Target sweep unit tests (#7160)
         run: python3 -m unittest scripts/test/test_ci_sweep_target.py scripts/test/test_workflow_sweep_7160.py
+      # #8174 - decide the Check tiers post-cls (#8328). The github.* contexts come in through
+      # env, never inlined into the run: body.
+      - id: legs
+        name: Decide the Check tiers (#8174)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 -I scripts/ci/check_legs.py --github-output "$GITHUB_OUTPUT"
 
   # Fast lint job — fmt + clippy on ubuntu only. Toolchain-portable, no
   # need to run on macOS where it just duplicates work and burns
@@ -1309,7 +1323,12 @@ jobs:
     # a leg that did not run is red, never green under its required name. The
     # condition is the same text as LEG_SKIP below (a test pins both). An unknown draft
     # state is not `== true`, so the leg runs (fails open to run, never to skip).
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft == true && contains(matrix.runner, 'self-hosted') && !contains(github.event.pull_request.labels.*.name, 'ci-fix') && '["ubuntu-latest"]' || matrix.runner) }}
+    # #8174 - an INACTIVE tier (the enterprise-fed legs on a topic-branch PR
+    # into a chain/ base) is also rerouted to a hosted runner when not draft-skipped:
+    # the checkout and the inactive-leg notice step run there and every tier-guarded
+    # work step is skipped, so the required context still reports without holding a
+    # self-hosted runner. Draft PRs without ci-fix still fail red via Draft skip (#9821).
+    runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && github.event.pull_request.draft == true && contains(matrix.runner, 'self-hosted') && !contains(github.event.pull_request.labels.*.name, 'ci-fix')) || !contains(needs.classify.outputs.check_tiers, matrix.tier)) && '["ubuntu-latest"]' || matrix.runner) }}
     # #1487 — bound the job so a wedged test (e.g. a stalled HF-Hub model
     # download on the semantic-tier CLI recall path) fails fast instead of
     # pinning a runner for hours.
@@ -1599,7 +1618,7 @@ jobs:
       # from the real time left under the job `timeout-minutes`, including the
       # load-gate wait and every pre-test step.
       - name: Record job start (#6795)
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
 
       # 2026-08-26 rigid-security-controls: a fork PR must NEVER have its code
@@ -1639,7 +1658,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prune stale runner TMPDIR (#8634)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: ./.github/actions/prune-runner-tmp
 
       # #7748 - pre-job purge of the marked runner TMPDIR: one job runs per runner at a
@@ -1647,7 +1666,7 @@ jobs:
       # Opt-in by the .ai-memory-ci-purgeable marker the node operator writes; an unmarked
       # or unset TMPDIR is a notice and exit 0. Same-repo only (fork code never runs here).
       - name: Purge runner TMPDIR leftovers (#7748)
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
       # #8322 - ONE line naming the reason and the rules version. STEP-level:
@@ -1658,6 +1677,15 @@ jobs:
           CARGO_SKIP_REASON: ${{ needs.classify.outputs.cargo_skip_reason }}
           LEG: ${{ matrix.leg }}
         run: echo "::notice::cargo_skip - $LEG matrix leg is a no-op ($CARGO_SKIP_REASON)"
+
+      - name: Enterprise-fed leg inactive on this run (#8174)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && !contains(needs.classify.outputs.check_tiers, matrix.tier)
+        env:
+          LEG: ${{ matrix.leg }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 -I scripts/ci/check_legs.py --notice
 
       # #7188 - PER-RUNNER CARGO_TARGET_DIR for the self-hosted linux-fed
       # enterprise-fed job: ~/.cache/ai-memory-ci/cargo-target/<runner name>,
@@ -1670,7 +1698,7 @@ jobs:
       # root is defined once, in scripts/ci/shared_cargo_target.py.
       # Self-hosted legs only (matrix.shared_target).
       - name: Per-runner cargo target (#7188)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" --runner-name "$RUNNER_NAME_ARG"
@@ -1688,7 +1716,7 @@ jobs:
       # wrong disk). Linux self-hosted legs only: the macOS fleet hosts may lack
       # sccache.
       - name: sccache build cache (#7199)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && runner.os == 'Linux' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && runner.os == 'Linux' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"
 
       # #2452 — tests/conformance_readers.rs is FAIL-CLOSED: an absent
@@ -1731,7 +1759,7 @@ jobs:
       # BEFORE the setup-python / setup-node steps that repopulate exactly the
       # versions the #2452 conformance readers need.
       - name: Free disk before tests (hosted image only, #1407/#1405/#1387 fix)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: |
           set -eu
           echo "::group::Disk usage before cleanup"
@@ -1806,15 +1834,15 @@ jobs:
       # makes the freed space (or a non-disk root cause) visible in the log.
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         with:
           python-version: '3.12'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         with:
           node-version: '22'
       - name: Ensure python3 + node present (self-hosted; #2452 fail-closed)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         run: |
           command -v python3 >/dev/null || { echo "::error::python3 not on PATH on $RUNNER_NAME"; exit 1; }
@@ -1824,7 +1852,7 @@ jobs:
       # FAIL CLOSED if rustup is missing on a self-hosted node — see the
       # `lint` job in ci.yml for the full rationale (#3128 / restore #3293).
       - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)
-        if: runner.environment != 'github-hosted' && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: runner.environment != 'github-hosted' && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         run: |
           test -x "$HOME/.cargo/bin/rustup" || {
@@ -1832,7 +1860,7 @@ jobs:
             exit 1
           }
       - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: 1.99.1
@@ -1848,7 +1876,7 @@ jobs:
       # so nothing is lost. CARGO_INCREMENTAL=0 — which this action used to
       # export — is now declared in the workflow `env:` block above.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         with:
           # CI-speed (#3089) — SAVE the cache only on trunk `push` events
           # (push.branches = main/develop/release/**). `pull_request` and
@@ -1886,7 +1914,7 @@ jobs:
       # nested build never flaked on ubuntu, and skipping the step there
       # keeps the tool build off the ubuntu critical path.
       - name: Prebuild t0 orchestrator (macOS e1 anti-flake, #1853)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'macos-fed' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.node == 'macos-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         # #9852 - its own bound, so a hung build names this step, not the job limit.
         timeout-minutes: 20
         shell: bash
@@ -1941,7 +1969,7 @@ jobs:
       - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)
         # #9852 - its own bound, so a hung database call names this step, not the job limit.
         timeout-minutes: 10
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         env:
           # matrix.leg via env (never inlined into the script body) so the
@@ -2042,7 +2070,7 @@ jobs:
       - name: Run the pg_isolated_binary live cells (enterprise-fed legs only)
         # #9852 - its own bound, so a hung cell names this step, not the job limit.
         timeout-minutes: 10
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         env:
           AI_MEMORY_TEST_PG_LIVE_REQUIRED: "1"
@@ -2062,7 +2090,7 @@ jobs:
       # / quarantine #2469. If it ld-SIGBUS again → mold is still needed
       # for link and the SIGSEGV is independent. Hosted sqlite only.
       - name: Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)
-        if: needs.classify.outputs.cargo_skip != 'true' && matrix.leg == 'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && matrix.leg == 'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: |
           {
             echo "CARGO_BUILD_JOBS=1"
@@ -2101,7 +2129,7 @@ jobs:
       # `AI_MEMORY_NO_CONFIG` is likewise kept deliberately: the f1 runners set
       # it on purpose so jobs never read operator config.
       - name: Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment != 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: |
           set -euo pipefail
           for name in AI_MEMORY_DB_PASSPHRASE AI_MEMORY_DB_PASSPHRASE_FILE; do
@@ -2119,7 +2147,7 @@ jobs:
       # measured load, then proceed. The helper NEVER fails on load alone.
       # Self-hosted legs only: hosted runners are dedicated VMs.
       - name: Load gate (#6795)
-        if: needs.classify.outputs.cargo_skip != 'true' && contains(matrix.runner, 'self-hosted') && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && contains(matrix.runner, 'self-hosted') && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         # #9879: label, timeout and wait via env (a gated job's run text holds no expression).
         env:
           LOAD_GATE_LABEL: ${{ matrix.node }}/${{ matrix.tier }}
@@ -2140,7 +2168,7 @@ jobs:
       # unbounded. `deadline_min` is the one source of the in-step budgets.
       - name: Test step bound (#9852)
         id: test_step_bound
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         timeout-minutes: 2
         env:
           CI_NODE: ${{ matrix.node }}
@@ -2149,7 +2177,7 @@ jobs:
           python3 -I scripts/ci/suite_budget.py step-bound --workflow .github/workflows/ci.yml --job check --node "$CI_NODE" --tier "$TIER" --job-start "$JOB_T0" --github-output "$GITHUB_OUTPUT"
 
       - name: Run tests (impact-aware)
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           AI_MEMORY_NO_CONFIG: "1"
           TIER: ${{ matrix.tier }}
@@ -3168,7 +3196,7 @@ jobs:
       # conductor sets the CI_PG_ISOLATE_OFF repo variable to 1 and files an
       # issue with the failing binary and the step log line.
       - name: Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)
-        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && !cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && !cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           AI_MEMORY_TEST_PG_ISOLATE: "1"
           AI_MEMORY_NO_CONFIG: "1"
@@ -3184,7 +3212,7 @@ jobs:
       # first error line of the failing step, or "cause not identified" plus that step's name. Deterministic, no
       # secret, no network, no LLM; never changes the job result. Fork PRs skip it like the other shared-target steps.
       - name: Red cause summary (#9709)
-        if: (failure() || cancelled()) && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: (failure() || cancelled()) && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
         continue-on-error: true
         timeout-minutes: 5
         run: python3 -I scripts/ci/red_cause_summary.py --step "${TEST_RESULT_LOG:-}" "Run tests (impact-aware)" "${TEST_RESULT_LOG:-}" "${RUNNER_TEMP}/ci-shard"
@@ -3196,7 +3224,7 @@ jobs:
       # impact-aware dispatch invariants keep their exact `cargo test` shape;
       # the captured log is the honest durable record of what ran.
       - name: Upload test results (durable audit history)
-        if: needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && always() && env.TEST_RESULT_LOG != '' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-results-${{ matrix.node }}-${{ matrix.tier }}
@@ -3210,7 +3238,7 @@ jobs:
       # when a cancel or a timeout stops the follower. always(): uploaded on success, failure, cancel and
       # timeout. build.jsonl (the compile JSON, large) is not uploaded.
       - name: Upload shard logs (#6344)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: shard-logs-${{ matrix.node }}-${{ matrix.tier }}
@@ -3227,7 +3255,7 @@ jobs:
       # also redacts in its own finally; this step covers a cancel or a
       # job-cap kill). G7 pins it always() and before the upload.
       - name: Redact isolated-lane per-binary logs (issue 9592)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         run: python3 scripts/ci/pg_isolate_serial_step.py redact-logs
 
@@ -3236,7 +3264,7 @@ jobs:
       # present when the serial shard isolated binaries step ran (#9592);
       # always(): uploaded on success, failure, cancel and timeout.
       - name: Upload isolated-lane per-binary logs (#6383)
-        if: needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && always() && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pg-iso-logs-${{ matrix.node }}-${{ matrix.tier }}
@@ -3257,7 +3285,7 @@ jobs:
       # speed, never correctness. `cargo clean --profile dev` touches only the
       # workspace `target/`, never a system path.
       - name: Trim target/debug before the cache save (hosted)
-        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true'
+        if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: |
           set -eu
           echo "::group::Disk usage before cargo clean"
@@ -3281,7 +3309,7 @@ jobs:
         # always() so a failed/cancelled test run still reclaims the db, but
         # still docs_only-guarded (rule (b3)): on a docs-only run the configure
         # step is skipped, no db is created, so there is nothing to drop.
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
         run: |
           set -euo pipefail
@@ -3330,11 +3358,11 @@ jobs:
       # #7199 - hit rate of the CI sccache server, then stop that server (same
       # SCCACHE_SERVER_PORT) unless a sibling runner's in-use marker is fresh.
       - name: sccache hit-rate summary (#7199)
-        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
+        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 scripts/ci/sccache_env.py --stats
 
       - name: sccache stop CI server (#7199)
-        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
+        if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/sccache_env.py --stop --runner-name "$RUNNER_NAME_ARG"
@@ -3353,7 +3381,7 @@ jobs:
       # Never this runner's target, never outside the root shared_cargo_target.py
       # computes, never through a symlink. Bad arguments are refused with exit 2.
       - name: Prune stale runner artifacts (#7188)
-        if: always() && matrix.shared_target && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true'
+        if: always() && matrix.shared_target && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
         run: python3 scripts/ci/prune_runner_artifacts.py --work-root "$RUNNER_WORKSPACE/.." --workspace "$GITHUB_WORKSPACE" --protected-root "$AI_MEMORY_CI_TARGET_ROOT" --evict-root "$AI_MEMORY_CI_TARGET_ROOT" --runner-name "$RUNNER_NAME_ARG"
@@ -3373,16 +3401,16 @@ jobs:
       # #9879: the cap is read as the workflow env variable it already is (a
       # gated job's run text holds no expression).
       - name: Sweep target/debug to the size cap (self-hosted)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && !matrix.shared_target && env.LEG_SKIP != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && !matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 scripts/ci-sweep-target.py --target target --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
 
       - name: Sweep per-runner cargo target to the size cap (self-hosted, #7160)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target && env.LEG_SKIP != 'true'
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 scripts/ci-sweep-target.py --target "${CARGO_TARGET_DIR:?per-runner cargo target not set}" --allow-root --within "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}" --lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.evict.lock" --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
 
       # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
       - name: Purge runner TMPDIR leftovers (#7748) (post-job)
-        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
   # Postgres feature gate — the `sal-postgres` CLIPPY-parity leg.
