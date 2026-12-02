@@ -46,11 +46,12 @@ mod common;
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
 const PEER_ID: &str = "ai:peer-4025";
 const REQUIRE_ATTEST_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
 const REQUIRE_ENROLLMENT_ENV: &str = "AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT";
+const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4025_CHILD";
+const CHILD_ROOT_ENV: &str = "AI_MEMORY_TEST_4025_ROOT";
+const CHILD_APPROVER_ENV: &str = "AI_MEMORY_TEST_4025_APPROVER";
 const INJECTED_FAULT: &str = "injected fault 4025";
 
 fn uniq(prefix: &str) -> String {
@@ -111,27 +112,46 @@ fn router_for(state: AppState) -> axum::Router {
     ai_memory::build_router(api_key_state, state)
 }
 
-/// Enrol `PEER_ID` scoped to `<root>/*`, authorised to decide as `approver`.
-fn set_posture(root: &str, approver: &str) {
-    unsafe {
-        std::env::set_var(REQUIRE_ATTEST_ENV, "0");
-        std::env::set_var(REQUIRE_ENROLLMENT_ENV, "0");
-        std::env::set_var(
+/// Re-exec the current test binary with the federation posture env vars
+/// injected via `Command::env` / `Command::env_remove` (zero `unsafe`, zero
+/// in-process env mutation). Returns `true` inside the child process (run the
+/// test body), or `false` after the parent has spawned and verified the child.
+fn run_in_posture_child(test_name: &str) -> bool {
+    if std::env::var_os(CHILD_POSTURE_ENV).is_some() {
+        return true;
+    }
+    let root = uniq("public-4025");
+    let approver = uniq("ai:approver-4025");
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_POSTURE_ENV, "1")
+        .env(CHILD_ROOT_ENV, &root)
+        .env(CHILD_APPROVER_ENV, &approver)
+        .env(REQUIRE_ATTEST_ENV, "0")
+        .env(REQUIRE_ENROLLMENT_ENV, "0")
+        .env(
             ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
             format!(
                 r#"{{"{PEER_ID}":{{"allowed_namespaces":["{root}/*"],"allowed_sender_agent_ids":["{PEER_ID}","{approver}"]}}}}"#
             ),
-        );
-        std::env::remove_var(ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
-    }
+        )
+        .env_remove(ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
+    let output = cmd.output().expect("spawn posture child");
+    assert!(
+        output.status.success(),
+        "posture child `{test_name}` failed (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
 }
 
-fn clear_posture() {
-    unsafe {
-        std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
-        std::env::remove_var(REQUIRE_ENROLLMENT_ENV);
-        std::env::remove_var(REQUIRE_ATTEST_ENV);
-    }
+fn child_posture() -> (String, String) {
+    let root = std::env::var(CHILD_ROOT_ENV).expect("must run inside posture child");
+    let approver = std::env::var(CHILD_APPROVER_ENV).expect("must run inside posture child");
+    (root, approver)
 }
 
 fn admin_ctx() -> ai_memory::store::CallerContext {
@@ -259,10 +279,8 @@ async fn run_cell(
     store: &Arc<dyn MemoryStore>,
     fixture: &impl Fixture,
 ) {
-    let root = uniq("public-4025");
+    let (root, approver) = child_posture();
     let ns = format!("{root}/ok");
-    let approver = uniq("ai:approver-4025");
-    set_posture(&root, &approver);
     register_approver(store, &approver).await;
 
     let pid = uuid::Uuid::new_v4().to_string();
@@ -324,7 +342,6 @@ async fn run_cell(
         1,
         "#4025 ({backend}): the replay must not re-run the effect"
     );
-    clear_posture();
 }
 
 // ---------------------------------------------------------------------
@@ -410,8 +427,10 @@ impl Fixture for SqliteFixture {
 
 #[tokio::test]
 async fn federated_approval_completes_after_failed_execution_sqlite_4025() {
+    if !run_in_posture_child("federated_approval_completes_after_failed_execution_sqlite_4025") {
+        return;
+    }
     key_dir_sandbox::pin();
-    let _g = FED_ENV_LOCK.lock().await;
     let _dir = tempfile::Builder::new()
         .prefix("pa4025-")
         .tempdir()
@@ -543,7 +562,9 @@ async fn federated_approval_completes_after_failed_execution_pg_4025() {
     else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("federated_approval_completes_after_failed_execution_pg_4025") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "pa4025")
         .await
         .expect("create scratch db");
@@ -593,10 +614,8 @@ async fn federated_approval_completes_after_failed_execution_pg_4025() {
 
 /// Common setup: a governed root and an enrolled approver (ONE posture per
 /// cell, so every row queued under it can be decided by the same approver).
-async fn governed(store: &Arc<dyn MemoryStore>, tag: &str) -> (String, String) {
-    let root = uniq(&format!("public-4345{tag}"));
-    let approver = uniq("ai:approver-4345");
-    set_posture(&root, &approver);
+async fn governed(store: &Arc<dyn MemoryStore>, _tag: &str) -> (String, String) {
+    let (root, approver) = child_posture();
     register_approver(store, &approver).await;
     (root, approver)
 }
@@ -628,7 +647,6 @@ async fn marker_cell_completion(
         "#4345 ({backend}): an approval completed by the federated unit must leave the \
          execution marker on its row"
     );
-    clear_posture();
 }
 
 async fn marker_cell_refuse_over_marker(
@@ -689,7 +707,6 @@ async fn marker_cell_refuse_over_marker(
         0,
         "#4345 ({backend}): a marked row's approval must not re-run the applied effect"
     );
-    clear_posture();
 }
 
 async fn marker_cell_unmarked(
@@ -735,7 +752,6 @@ async fn marker_cell_unmarked(
         fixture.has_marker(&local_pid).await,
         "#4345 ({backend}): a local execute that landed its effect must stamp the marker"
     );
-    clear_posture();
 }
 
 fn sqlite_env() -> (axum::Router, Arc<dyn MemoryStore>, SqliteFixture) {
@@ -763,21 +779,27 @@ fn sqlite_env() -> (axum::Router, Arc<dyn MemoryStore>, SqliteFixture) {
 
 #[tokio::test]
 async fn marker_stamped_on_completion_sqlite_4345() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("marker_stamped_on_completion_sqlite_4345") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     marker_cell_completion("sqlite", &router, &store, &fx).await;
 }
 
 #[tokio::test]
 async fn reject_and_sweep_refuse_over_marker_sqlite_4345() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("reject_and_sweep_refuse_over_marker_sqlite_4345") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     marker_cell_refuse_over_marker("sqlite", &router, &store, &fx).await;
 }
 
 #[tokio::test]
 async fn unmarked_approved_counted_and_local_execute_stamps_sqlite_4345() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("unmarked_approved_counted_and_local_execute_stamps_sqlite_4345") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     marker_cell_unmarked("sqlite", &router, &store, &fx).await;
 }
@@ -838,7 +860,9 @@ async fn marker_stamped_on_completion_pg_4345() {
     let Some(url) = pg_url_or_skip("marker_stamped_on_completion_pg_4345") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("marker_stamped_on_completion_pg_4345") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     marker_cell_completion("postgres", &router, &store, &fx).await;
 }
@@ -849,7 +873,9 @@ async fn reject_and_sweep_refuse_over_marker_pg_4345() {
     let Some(url) = pg_url_or_skip("reject_and_sweep_refuse_over_marker_pg_4345") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("reject_and_sweep_refuse_over_marker_pg_4345") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     marker_cell_refuse_over_marker("postgres", &router, &store, &fx).await;
 }
@@ -861,7 +887,9 @@ async fn unmarked_approved_counted_and_local_execute_stamps_pg_4345() {
     else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("unmarked_approved_counted_and_local_execute_stamps_pg_4345") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     marker_cell_unmarked("postgres", &router, &store, &fx).await;
 }
@@ -899,12 +927,13 @@ async fn predicate_edge_cases_cell(
             "#4416 ({backend}): `{label}` is NOT an execution marker, so reject must land"
         );
     }
-    clear_posture();
 }
 
 #[tokio::test]
 async fn presence_predicate_edge_cases_sqlite_4416() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("presence_predicate_edge_cases_sqlite_4416") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     predicate_edge_cases_cell("sqlite", &router, &store, &fx).await;
 }
@@ -915,7 +944,9 @@ async fn presence_predicate_edge_cases_pg_4416() {
     let Some(url) = pg_url_or_skip("presence_predicate_edge_cases_pg_4416") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("presence_predicate_edge_cases_pg_4416") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     predicate_edge_cases_cell("postgres", &router, &store, &fx).await;
 }
@@ -975,7 +1006,6 @@ async fn forged_marker_stripped_4416(
     eprintln!(
         "{backend} approve over forged marker -> status={app_status} effects={effects} report={report}"
     );
-    clear_posture();
     assert!(
         rejected && rej_status == "rejected",
         "CELL ({backend}): a peer-forged marker made a legitimate reject refuse (status={rej_status})"
@@ -1010,7 +1040,6 @@ async fn repush_keeps_marker_4417(
         .await
         .expect("pending_decide");
     eprintln!("{backend} after re-push marker={still}, reject -> {rejected}");
-    clear_posture();
     assert!(
         still && !rejected,
         "CELL ({backend}): a wire re-push erased the execution marker; reject landed over an applied effect"
@@ -1049,7 +1078,6 @@ async fn concurrent_approvals_one_effect_4025(
     eprintln!(
         "{backend} concurrent(marked_first={marked_first}) status={status} effects={effects} marker={marked} outs={outs:?}"
     );
-    clear_posture();
     assert_eq!(status, "approved", "{backend}");
     assert_eq!(effects, i64::from(!marked_first), "{backend}: {outs:?}");
     assert!(marked, "{backend}");
@@ -1057,21 +1085,27 @@ async fn concurrent_approvals_one_effect_4025(
 
 #[tokio::test]
 async fn forged_marker_stripped_4416_sqlite() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("forged_marker_stripped_4416_sqlite") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     forged_marker_stripped_4416("sqlite", &router, &store, &fx).await;
 }
 
 #[tokio::test]
 async fn repush_keeps_marker_4417_sqlite() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("repush_keeps_marker_4417_sqlite") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     repush_keeps_marker_4417("sqlite", &router, &store, &fx).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_approvals_one_effect_4025_sqlite() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("concurrent_approvals_one_effect_4025_sqlite") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     concurrent_approvals_one_effect_4025("sqlite", &router, &store, &fx, false).await;
 }
@@ -1082,7 +1116,9 @@ async fn forged_marker_stripped_4416_pg() {
     let Some(url) = pg_url_or_skip("forged_marker_stripped_4416_pg") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("forged_marker_stripped_4416_pg") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     forged_marker_stripped_4416("postgres", &router, &store, &fx).await;
 }
@@ -1093,7 +1129,9 @@ async fn repush_keeps_marker_4417_pg() {
     let Some(url) = pg_url_or_skip("repush_keeps_marker_4417_pg") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("repush_keeps_marker_4417_pg") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     repush_keeps_marker_4417("postgres", &router, &store, &fx).await;
 }
@@ -1104,7 +1142,9 @@ async fn concurrent_approvals_one_effect_4025_pg() {
     let Some(url) = pg_url_or_skip("concurrent_approvals_one_effect_4025_pg") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("concurrent_approvals_one_effect_4025_pg") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     concurrent_approvals_one_effect_4025("postgres", &router, &store, &fx, false).await;
 }
@@ -1115,7 +1155,9 @@ async fn concurrent_approvals_one_effect_4025_marked_pg() {
     let Some(url) = pg_url_or_skip("concurrent_approvals_one_effect_4025_marked_pg") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("concurrent_approvals_one_effect_4025_marked_pg") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     concurrent_approvals_one_effect_4025("postgres", &router, &store, &fx, true).await;
 }
@@ -1138,7 +1180,6 @@ async fn local_execute_honours_marker_4346(
     let r = store.execute_pending_action(&admin_ctx(), &pid).await;
     let effects = fixture.count_title(&ns, &title).await;
     eprintln!("{backend} local approve+execute over marker -> exec={r:?} effects={effects}");
-    clear_posture();
     assert_eq!(
         effects, 0,
         "CELL ({backend}): local execute re-ran an effect the marker says already landed"
@@ -1147,7 +1188,9 @@ async fn local_execute_honours_marker_4346(
 
 #[tokio::test]
 async fn local_execute_honours_marker_4346_sqlite() {
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("local_execute_honours_marker_4346_sqlite") {
+        return;
+    }
     let (router, store, fx) = sqlite_env();
     local_execute_honours_marker_4346("sqlite", &router, &store, &fx).await;
 }
@@ -1158,7 +1201,9 @@ async fn local_execute_honours_marker_4346_pg() {
     let Some(url) = pg_url_or_skip("local_execute_honours_marker_4346_pg") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
+    if !run_in_posture_child("local_execute_honours_marker_4346_pg") {
+        return;
+    }
     let (router, store, fx) = pg_env(&url).await;
     local_execute_honours_marker_4346("postgres", &router, &store, &fx).await;
 }
