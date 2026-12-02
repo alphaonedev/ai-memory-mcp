@@ -64,37 +64,34 @@ mod common;
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-/// Serialises every cell in this binary: they mutate process-global env.
-static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
+const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4370_CHILD";
 
-/// Clears the federation posture env on EVERY exit path (drop), including a
-/// panic that unwinds past a cell.
-struct Posture;
-
-impl Posture {
-    fn set() -> Self {
-        // SAFETY: the caller holds FED_ENV_LOCK for the guard's lifetime.
-        unsafe {
-            std::env::set_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0");
-            std::env::set_var(REQUIRE_SIG_ENV, "0");
-            std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
-            std::env::set_var(REQUIRE_SIGNAL_SIG_ENV, "0");
-            std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
-        }
-        Self
+/// Re-exec the current test binary with the federation posture env vars
+/// injected via `Command::env` / `Command::env_remove` (no in-process env
+/// mutation). Returns `true` inside the child process, or `false` after the
+/// parent has spawned and verified the child succeeded.
+fn run_in_posture_child(test_name: &str) -> bool {
+    if std::env::var_os(CHILD_POSTURE_ENV).is_some() {
+        return true;
     }
-}
-
-impl Drop for Posture {
-    fn drop(&mut self) {
-        // SAFETY: the holder owns FED_ENV_LOCK for the guard's lifetime.
-        unsafe {
-            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
-            std::env::remove_var(REQUIRE_SIG_ENV);
-            std::env::remove_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT");
-            std::env::remove_var(REQUIRE_SIGNAL_SIG_ENV);
-        }
-    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_POSTURE_ENV, "1")
+        .env(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0")
+        .env(REQUIRE_SIG_ENV, "0")
+        .env("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0")
+        .env(REQUIRE_SIGNAL_SIG_ENV, "0")
+        .env_remove(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
+    let output = cmd.output().expect("spawn posture child");
+    assert!(
+        output.status.success(),
+        "posture child `{test_name}` failed (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
 }
 
 /// Aborts a spawned task on drop so an early return can never leak it.
@@ -322,8 +319,9 @@ async fn sqlite_duplicate_outcome() -> Result<(u64, u64, u64), String> {
 
 #[tokio::test]
 async fn sqlite_duplicate_signal_is_noop_4370() {
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = Posture::set();
+    if !run_in_posture_child("sqlite_duplicate_signal_is_noop_4370") {
+        return;
+    }
     let got = sqlite_duplicate_outcome().await;
     assert_eq!(
         got,
@@ -539,8 +537,9 @@ async fn pg_racing_duplicate_signal_loser_is_noop_4370() {
     let Some(admin_url) = pg::url("pg_racing_duplicate_signal_loser_is_noop_4370") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = Posture::set();
+    if !run_in_posture_child("pg_racing_duplicate_signal_loser_is_noop_4370") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4370a")
         .await
         .expect("create scratch db");
@@ -563,8 +562,9 @@ async fn pg_racing_loser_outcome_equals_sqlite_and_nonracing_4370() {
     else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = Posture::set();
+    if !run_in_posture_child("pg_racing_loser_outcome_equals_sqlite_and_nonracing_4370") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4370b")
         .await
         .expect("create scratch db");
@@ -691,8 +691,9 @@ async fn pg_racing_checkpoint_resolution_loser_converges_4370() {
     let Some(admin_url) = pg::url("pg_racing_checkpoint_resolution_loser_converges_4370") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = Posture::set();
+    if !run_in_posture_child("pg_racing_checkpoint_resolution_loser_converges_4370") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4370c")
         .await
         .expect("create scratch db");
