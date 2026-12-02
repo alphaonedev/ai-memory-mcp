@@ -65,6 +65,8 @@ fn memory(title: &str) -> crate::models::Memory {
         namespace: "t4400".to_string(),
         title: title.to_string(),
         content: format!("content {title}"),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..crate::models::Memory::default()
     }
 }

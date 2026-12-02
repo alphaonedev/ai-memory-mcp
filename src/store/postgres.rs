@@ -135,12 +135,16 @@ mod forensic_outage_4199;
 mod lock_order_4209;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
+// v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
+// same qual_10 budget reason as `parity_3064` above.
+mod dequarantine_verified_4208;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod merge_version_4216;
 mod native_backup;
 mod version_repair_4371;
 
 use crate::models::field_names;
+use crate::models::write_clock::{WriteClock, WriteClockError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9296,7 +9300,7 @@ impl PostgresStore {
         .bind(expected_version.unwrap_or(current))
         // #1628 — expires_at COALESCE slot ($12); see the SET-clause
         // comment above for the #1626 tier→long interplay.
-        .bind(parse_rfc3339_opt(patch.expires_at.as_deref()))
+        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
         // #228 Commit B — encrypted_envelope ($13): sealed ciphertext when
         // encryption is on, NULL when off (paired with the $3 content).
         .bind(upd_encrypted_envelope)
@@ -10365,7 +10369,12 @@ impl PostgresStore {
         }
         #[allow(clippy::cast_precision_loss)]
         let secs_per_day = crate::SECS_PER_DAY as f64;
-        let now_stamp = Utc::now().to_rfc3339();
+        // #10403 — write the canonical microsecond-floored clock so a decayed
+        // row round-trips byte-for-byte through export/import on both backends.
+        let now_stamp = WriteClock::now().map_or_else(
+            |_| crate::storage::truncate_to_microseconds(Utc::now()).to_rfc3339(),
+            WriteClock::canonical,
+        );
         let source = crate::models::ConfidenceSource::Decayed.as_str();
         // n15 — when per-namespace half-life overrides are configured,
         // the divisor becomes a `CASE namespace ... ELSE default END`
@@ -17845,83 +17854,99 @@ fn serialize_err(field: &str, e: impl std::fmt::Display) -> String {
     format!("serialize {field}: {e}")
 }
 
-/// #9949 — nanoseconds in one second: a chrono leap second carries a
-/// nanosecond field of at least this.
-const NANOS_PER_SEC: u32 = 1_000_000_000;
-
-/// #9949 — the UTC years an RFC 3339 timestamp can name (four digits). A
-/// stored instant outside them reads back as text no RFC 3339 parser
-/// takes, so a backup of the row could never be restored.
-const RFC3339_YEARS: std::ops::RangeInclusive<i32> = 0..=9999;
-
-/// #9949 — the `updated_at` instant a postgres write funnel binds to the
-/// `timestamptz` column, and the ONLY value [`local_stamped_metadata`]
-/// stamps (CBC-03: the field is private, so the two constructors below are
-/// the only way in, and both normalise in [`PgWriteClock::normalise`]).
-///
-/// The value is the instant the column stores, so its RFC 3339 rendering
-/// is the text a postgres read gives back: a leap second (`:60`, a chrono
-/// nanosecond field of one second or more) is folded into the next whole
-/// second with its fraction kept, which is what the `timestamptz` input
-/// function does with it; sub-microsecond digits are floored (flooring
-/// here, rather than leaving it to the driver, keeps a pre-2000
-/// sub-microsecond instant from being stored one microsecond later than
-/// the stamp: sqlx rounds the offset from the 2000 epoch toward zero,
-/// which is upward before 2000). An instant whose UTC year is outside
-/// [`RFC3339_YEARS`] is refused with an exact `IntegrityFailed` reason
-/// before any write.
+/// #9949 / #10403 — the `updated_at` instant a postgres write funnel binds
+/// to the `timestamptz` column, and the ONLY value [`local_stamped_metadata`]
+/// stamps. It wraps the backend-free [`WriteClock`] the sqlite funnels
+/// store too (one normaliser, so the backends cannot drift): a leap second
+/// folds into the next whole second with its fraction kept (what the
+/// `timestamptz` input function does), sub-microsecond digits floor, and a
+/// UTC year outside 0000 to 9999, an unparseable value or a value over the
+/// length ceiling is refused with the exact [`WriteClockError`] reason as
+/// `IntegrityFailed`, before any write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PgWriteClock(DateTime<Utc>);
+struct PgWriteClock(WriteClock);
+
+/// #10403 — a refused write clock is `IntegrityFailed` with the shared
+/// reason text, the same envelope the sqlite adapter returns.
+fn write_clock_refused(e: &WriteClockError) -> StoreError {
+    StoreError::IntegrityFailed {
+        detail: e.to_string(),
+    }
+}
+
+/// #10403 — any other caller clock of a memory write funnel, through the
+/// same [`WriteClock`] rule as `updated_at`: the instant to bind, or the
+/// exact refusal. Never a silent NULL for a value that does not parse.
+fn pg_write_clock(field: &'static str, text: &str) -> StoreResult<DateTime<Utc>> {
+    WriteClock::from_caller(field, text)
+        .map(WriteClock::instant)
+        .map_err(|e| write_clock_refused(&e))
+}
+
+/// #10403 — [`pg_write_clock`] for an optional clock column.
+fn pg_write_clock_opt(
+    field: &'static str,
+    text: Option<&str>,
+) -> StoreResult<Option<DateTime<Utc>>> {
+    text.map(|t| pg_write_clock(field, t)).transpose()
+}
+
+/// #10403 — the expiry a memory write funnel binds: the caller's own
+/// `expires_at` is refused with its exact reason when it does not parse,
+/// even on a tier whose stored expiry is NULL (the sqlite funnels refuse the
+/// same text), then the tier-default backfill
+/// ([`Memory::effective_expires_at`]) is the instant bound.
+fn pg_expires_at(memory: &Memory) -> StoreResult<Option<DateTime<Utc>>> {
+    pg_write_clock_opt(field_names::EXPIRES_AT, memory.expires_at.as_deref())?;
+    pg_write_clock_opt(
+        field_names::EXPIRES_AT,
+        memory.effective_expires_at().as_deref(),
+    )
+}
+
+/// #10403 — a caller clock held in a `TEXT` column
+/// (`confidence_decayed_at`): the ONE canonical text the sqlite funnels
+/// store ([`crate::models::write_clock::canonical_write_clock`]), or the
+/// exact refusal. Never the caller's verbatim spelling.
+fn pg_text_clock_opt(field: &'static str, text: Option<&str>) -> StoreResult<Option<String>> {
+    text.map(|t| {
+        crate::models::write_clock::canonical_write_clock(field, t)
+            .map_err(|e| write_clock_refused(&e))
+    })
+    .transpose()
+}
+
+/// #10403 — the caller's update-patch `expires_at`: `""` and `"null"` bind
+/// no new value (as before), any other text goes through [`pg_write_clock`]
+/// and is refused when it does not parse (the `SQLite` update funnel refuses
+/// the same text with the same reason).
+fn pg_patch_expires_at(text: Option<&str>) -> StoreResult<Option<DateTime<Utc>>> {
+    match text {
+        None | Some("" | "null") => Ok(None),
+        Some(t) => pg_write_clock(field_names::EXPIRES_AT, t).map(Some),
+    }
+}
 
 impl PgWriteClock {
-    /// The caller's `updated_at`: parsed (fail closed on a malformed
-    /// timestamp, per ERRORS-02), then normalised.
+    /// The caller's `updated_at`: bounded, parsed (fail closed on a
+    /// malformed timestamp, per ERRORS-02), then normalised.
     fn from_caller(updated_at: &str) -> StoreResult<Self> {
-        Self::normalise(
-            parse_rfc3339_required(updated_at)?,
-            crate::models::field_names::UPDATED_AT,
-            updated_at,
-        )
+        WriteClock::from_caller(field_names::UPDATED_AT, updated_at)
+            .map(Self)
+            .map_err(|e| write_clock_refused(&e))
     }
 
     /// The wall clock, for a funnel that mints its own `updated_at`
     /// (supersede), normalised by the same rule.
     fn now() -> StoreResult<Self> {
-        let now = Utc::now();
-        Self::normalise(now, "wall clock", &now.to_rfc3339())
-    }
-
-    /// Fold a leap second, floor to the microsecond, refuse a year outside
-    /// [`RFC3339_YEARS`]. `what` and `shown` name the input in the reason.
-    fn normalise(t: DateTime<Utc>, what: &str, shown: &str) -> StoreResult<Self> {
-        use chrono::Timelike;
-        let unrepresentable = || StoreError::IntegrityFailed {
-            detail: format!("{what} {shown} names no instant a timestamptz column stores"),
-        };
-        let nanos = t.nanosecond();
-        let folded = if nanos >= NANOS_PER_SEC {
-            t.with_nanosecond(nanos - NANOS_PER_SEC)
-                .and_then(|t| t.checked_add_signed(chrono::TimeDelta::seconds(1)))
-                .ok_or_else(unrepresentable)?
-        } else {
-            t
-        };
-        let floored = truncate_to_microseconds(folded);
-        if !RFC3339_YEARS.contains(&chrono::Datelike::year(&floored)) {
-            return Err(StoreError::IntegrityFailed {
-                detail: format!(
-                    "{what} {shown} is {} in UTC, outside the years 0000 to 9999 an RFC 3339 \
-                     timestamp can name",
-                    floored.to_rfc3339()
-                ),
-            });
-        }
-        Ok(Self(floored))
+        WriteClock::now()
+            .map(Self)
+            .map_err(|e| write_clock_refused(&e))
     }
 
     /// The instant to bind to the `timestamptz` column.
     fn instant(self) -> DateTime<Utc> {
-        self.0
+        self.0.instant()
     }
 }
 
@@ -21822,6 +21847,17 @@ impl MemoryStore for PostgresStore {
         self.dequarantine_raw(id).await
     }
 
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        // Record-plane mutation: gated here too (#3175 parity scan).
+        self.gate_record_stop().await?;
+        self.dequarantine_verified_in_tx(id, verified_inbound).await
+    }
+
     /// v1.0.0 #2402 — the AUDITED operator release (postgres twin). ONE
     /// transaction carries the guarded `UPDATE` out of `quarantined` and the
     /// `memory.dequarantined` chain row, so this backend cannot silently ship
@@ -22033,14 +22069,21 @@ impl MemoryStore for PostgresStore {
         };
         consult_why_trace_gate_pg(memory)?;
 
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
         let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
         let updated_at = write_clock.instant();
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -22351,7 +22394,7 @@ impl MemoryStore for PostgresStore {
         .bind(source_span_json.as_deref())
         .bind(memory.confidence_source.as_str())
         .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
+        .bind(confidence_decayed_at.as_deref())
         .bind(memory.entity_id.as_deref())
         .bind(memory.persona_version)
         .bind(mentioned_entity_id.as_deref())
@@ -22633,7 +22676,7 @@ impl MemoryStore for PostgresStore {
         let mut push_err: Option<StoreError> = None;
         builder.push_values(keep.iter().copied(), |mut row, idx| {
             let memory = &memories[idx];
-            let created_at = match parse_rfc3339_required(&memory.created_at) {
+            let created_at = match pg_write_clock(field_names::CREATED_AT, &memory.created_at) {
                 Ok(v) => v,
                 Err(e) => {
                     push_err.get_or_insert(e);
@@ -22648,8 +22691,33 @@ impl MemoryStore for PostgresStore {
                 }
             };
             let updated_at = write_clock.instant();
-            let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
-            let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+            let last_accessed_at = match pg_write_clock_opt(
+                field_names::LAST_ACCESSED_AT,
+                memory.last_accessed_at.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
+            let expires_at = match pg_expires_at(memory) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
+            let confidence_decayed_at = match pg_text_clock_opt(
+                field_names::CONFIDENCE_DECAYED_AT,
+                memory.confidence_decayed_at.as_deref(),
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    push_err.get_or_insert(e);
+                    return;
+                }
+            };
             let tags_json = match serde_json::to_value(&memory.tags) {
                 Ok(v) => v,
                 Err(e) => {
@@ -22739,7 +22807,7 @@ impl MemoryStore for PostgresStore {
                 .push_bind(source_span_json)
                 .push_bind(memory.confidence_source.as_str().to_string())
                 .push_bind(confidence_signals_json)
-                .push_bind(memory.confidence_decayed_at.clone())
+                .push_bind(confidence_decayed_at)
                 // #1608 — QW-2 persona-artifact parity with `store()`.
                 .push_bind(memory.entity_id.clone())
                 .push_bind(memory.persona_version)
@@ -23116,14 +23184,21 @@ impl MemoryStore for PostgresStore {
         // the substrate-origin row was stamped above so it passes trivially.
         consult_why_trace_gate_pg(memory)?;
 
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
         let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
         let updated_at = write_clock.instant();
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -23380,7 +23455,7 @@ impl MemoryStore for PostgresStore {
         .bind(source_span_json.as_deref())
         .bind(memory.confidence_source.as_str())
         .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
+        .bind(confidence_decayed_at.as_deref())
         .bind(mentioned_entity_id.as_deref())
         .bind(&capture_cid.cid)
         .bind(&capture_cid.genesis)
@@ -23554,11 +23629,18 @@ impl MemoryStore for PostgresStore {
         // stamped above and pass trivially.
         consult_why_trace_gate_pg(memory)?;
 
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
         let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
         let updated_at = write_clock.instant();
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -23774,7 +23856,7 @@ impl MemoryStore for PostgresStore {
         .bind(source_span_json.as_deref())
         .bind(memory.confidence_source.as_str())
         .bind(confidence_signals_json.as_deref())
-        .bind(memory.confidence_decayed_at.as_deref())
+        .bind(confidence_decayed_at.as_deref())
         .bind(mentioned_entity_id.as_deref())
         .bind(&recover_cid.cid)
         .bind(&recover_cid.genesis)
@@ -24750,7 +24832,7 @@ impl MemoryStore for PostgresStore {
         // → COALESCE leaves stored value untouched. #1626: when the
         // patch tier is 'long' the SET clause above ignores $11 and
         // clears the expiry unconditionally.
-        .bind(parse_rfc3339_opt(patch.expires_at.as_deref()))
+        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
         // v1.0.0 #1834 — valid_until COALESCE slot ($12); TEXT RFC3339,
         // canonicalized to the fixed UTC rendering (pre-ship 3x7).
         .bind(crate::validate::canonical_valid_time_opt(
@@ -25790,16 +25872,23 @@ impl MemoryStore for PostgresStore {
         //      `metadata.agent_id` is preserved if the existing row had
         //      one.
         //   3. Else NOOP — return the existing id.
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
         // #9949 — the receive path stamps nothing, but binds the same
         // normalised instant, so an `updated_at` no RFC 3339 timestamp
         // can name is refused here as on every local funnel.
         let updated_at = PgWriteClock::from_caller(&memory.updated_at)?.instant();
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -25841,7 +25930,6 @@ impl MemoryStore for PostgresStore {
             ),
             None => None,
         };
-        let confidence_decayed_at = parse_rfc3339_opt(memory.confidence_decayed_at.as_deref());
         // #1383 — federation `apply_remote_memory` parity. When a peer
         // pushes a reflection row, the receiver must populate
         // `mentioned_entity_id` from the row's own metadata so that
@@ -26170,7 +26258,11 @@ impl MemoryStore for PostgresStore {
                 -- federation-merge (preserves the local genesis pre-image).
             RETURNING id",
             lifecycle_case =
-                crate::models::crdt_merge::lifecycle_local_taint_wins_case("EXCLUDED", "memories"),
+                crate::models::crdt_merge::lifecycle_local_taint_wins_case(
+                    "EXCLUDED",
+                    "memories",
+                    &crate::models::write_clock::timestamptz_updated_at_newer("EXCLUDED", "memories"),
+                ),
             newer_metadata = crate::models::crdt_merge::pg_title_slot_newer_metadata(),
             conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
             unstamped_owner_drop =
@@ -31254,6 +31346,24 @@ impl MemoryStore for PostgresStore {
         self.list_links(None).await
     }
 
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        crate::store::postgres_atom_columns::read(&self.pool, ids).await
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        crate::store::postgres_atom_columns::apply(&self.pool, entries).await
+    }
+
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,
@@ -34754,14 +34864,21 @@ impl PostgresStore {
         // is the load-bearing path for semantic recall on postgres —
         // without an embedding column the `recall_hybrid` cosine
         // search filters out every row (`WHERE embedding IS NOT NULL`).
-        let created_at = parse_rfc3339_required(&memory.created_at)?;
+        let created_at = pg_write_clock(field_names::CREATED_AT, &memory.created_at)?;
         let write_clock = PgWriteClock::from_caller(&memory.updated_at)?;
         let updated_at = write_clock.instant();
-        let last_accessed_at = parse_rfc3339_opt(memory.last_accessed_at.as_deref());
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            memory.last_accessed_at.as_deref(),
+        )?;
         // v0.7.0 #1466 — backfill the tier-default expiry so a hand-built
         // mid/short Memory with `expires_at: None` is reapable, matching the
         // SQLite `storage::insert` chokepoint. Shared SSOT on `Memory`.
-        let expires_at = parse_rfc3339_opt(memory.effective_expires_at().as_deref());
+        let expires_at = pg_expires_at(memory)?;
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            memory.confidence_decayed_at.as_deref(),
+        )?;
         let tags_json =
             serde_json::to_value(&memory.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -35104,7 +35221,7 @@ impl PostgresStore {
             .bind(source_span_json.as_deref())
             .bind(memory.confidence_source.as_str())
             .bind(confidence_signals_json.as_deref())
-            .bind(memory.confidence_decayed_at.as_deref())
+            .bind(confidence_decayed_at.as_deref())
             .bind(memory.entity_id.as_deref())
             .bind(memory.persona_version)
             .bind(emb_pgvec)

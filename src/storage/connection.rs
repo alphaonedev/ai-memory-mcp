@@ -82,11 +82,9 @@ fn register_valid_time_functions(conn: &Connection) -> rusqlite::Result<()> {
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
         |ctx| {
             let raw = ctx.get::<Option<String>>(0)?;
-            Ok(raw.and_then(|value| {
-                chrono::DateTime::parse_from_rfc3339(&value)
-                    .ok()
-                    .map(|instant| instant.timestamp_micros())
-            }))
+            // #10403: the ONE ordering key every newer-wins comparison
+            // uses, shared with the Rust side.
+            Ok(raw.and_then(|value| crate::models::write_clock::clock_key(&value)))
         },
     )
 }

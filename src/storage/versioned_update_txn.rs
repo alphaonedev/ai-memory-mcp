@@ -100,7 +100,17 @@ pub(super) fn update_with_expected_version_gated(
         // Treat empty string as None (clear expiry) — don't store "" in the DB
         let expires_at = match expires_at {
             Some("" | "null") => None,
-            Some(v) => Some(v),
+            // #10403 — a caller expiry that does not parse is refused with
+            // the exact write-clock reason (the postgres funnel gives the
+            // same), never stored verbatim. The stored value carried forward
+            // below is not re-checked: a legacy row keeps its bytes.
+            Some(v) => {
+                crate::models::write_clock::WriteClock::from_caller(
+                    crate::models::field_names::EXPIRES_AT,
+                    v,
+                )?;
+                Some(v)
+            }
             None => existing.expires_at.as_deref(),
         };
         // v1.0.0 #2331 (FBL-01) — the #1626 tier→long ⇒ expires_at = NULL

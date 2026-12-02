@@ -150,6 +150,8 @@ async fn seed_delete_pending(db: &Db, namespace: &str, requested_by: &str) -> St
         source: "test".into(),
         confidence: 1.0,
         priority: 5,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     let mem_id = ai_memory::db::insert(&lock.0, &mem).expect("insert memory");
