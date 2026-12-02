@@ -1690,3 +1690,21 @@ jobs:
         run: python3 scripts/check-sqlite-write-txn-immediate.py
       - name: Self-test the gate (regression evidence)
         run: python3 scripts/check-sqlite-write-txn-immediate.py --self-test
+
+  cloud-init-serve-flags-gate:
+    # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token
+    # allowlist (5-agent vote (4d3ea1c5)), plus do-hive argv-secret and image-pin
+    # regression probes (#4604, #4866, #4678).
+    name: Cloud-init serve-flags gate (#4616)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run cloud-init serve-flags gate
+        run: python3 -I scripts/check-cloud-init-serve-flags.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 -I scripts/check-cloud-init-serve-flags.py --self-test
+      - name: do-hive argv-secret and image-pin regression probes (#4604, #4866, #4678)
+        run: python3 -I scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py
