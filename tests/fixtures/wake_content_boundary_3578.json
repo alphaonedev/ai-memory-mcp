@@ -147,7 +147,7 @@
     "path": "src/cli/wake_listen.rs",
     "role": "Operator-resolved caller catch_up_read -> handle_inbox; refuses a Postgres store before opening the local sidecar (#3730, control-plane guard ahead of the content path); metadata rendering; operator --exec via audited_tokio_command; #8779 stdout/stderr are unlocked handles that lock per write (no held stdio lock), bytes and content path unchanged.",
     "mode": "rust-production-tokens",
-    "sha256": "070c658f507c6763610c68b62ecd63dc39031257c920fdcce1ad398ed12f9329"
+    "sha256": "bbd483566a16165de3700385b91380a32a52ad9bb19dfd95778cf99da25192cf"
   },
   {
     "path": "src/inbox_wake.rs",

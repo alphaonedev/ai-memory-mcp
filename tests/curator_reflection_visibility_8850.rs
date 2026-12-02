@@ -103,14 +103,12 @@ const CASES: [Case; 4] = [
         reflection_scope: Some("collective"),
         llm_may_see_restricted: true,
     },
+    // #8758 partitions clustering by `(namespace, owner, scope)`, so cross-owner /
+    // cross-scope rows never cluster together; 4 curator-owned `private` rows form
+    // one cluster and prove the reflection is stamped `private` (never widened).
     Case {
         label: "curator-private-mix-8850",
-        rows: [
-            (OWNER, "collective"),
-            (AI_CURATOR, "private"),
-            (OWNER, "collective"),
-            (AI_CURATOR, "private"),
-        ],
+        rows: [(AI_CURATOR, "private"); CLUSTER_ROWS],
         persisted: 1,
         reflection_scope: Some("private"),
         llm_may_see_restricted: true,
@@ -413,6 +411,7 @@ async fn run_pass(store: &dyn MemoryStore, ns: &str, llm: &StubLlm) -> Reflectio
 
 #[tokio::test]
 async fn reflection_never_widens_source_visibility_sqlite_8850() {
+    key_dir_sandbox::pin();
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let db_path = tmp.path().join("reflection-visibility-8850.db");
     {
@@ -424,7 +423,6 @@ async fn reflection_never_widens_source_visibility_sqlite_8850() {
             }
         }
     }
-    key_dir_sandbox::pin();
     let store = ai_memory::store::sqlite::SqliteStore::open(&db_path).expect("SqliteStore::open");
     for case in &CASES {
         let ns = format!("{TEAM_NS}/{}", case.label);
@@ -945,29 +943,28 @@ async fn assert_daemon_keyed_cell(store: &dyn MemoryStore, ns: &str, backend: &s
 /// daemon principal, so the keyed curator reads all four.
 fn daemon_mix_rows(ns: &str) -> Vec<Memory> {
     let now = chrono::Utc::now().to_rfc3339();
-    [
-        (OWNER, "collective"),
-        (DAEMON_KEYPAIR_LABEL, "private"),
-        (OWNER, "collective"),
-        (DAEMON_KEYPAIR_LABEL, "private"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(idx, (owner, scope))| {
-        observation_row(
-            ns,
-            "daemon-mix-9185",
-            idx,
-            "daemon-mix-9185",
-            serde_json::json!({"agent_id": owner, "scope": scope}),
-            &now,
-        )
-    })
-    .collect()
+    // #8758 partitions clustering by `(namespace, owner, scope)`, so 4 daemon-owned
+    // `private` rows form one cluster and prove the daemon-keyed pass signs,
+    // attributes as daemon, and stamps `private` (never widened).
+    [(DAEMON_KEYPAIR_LABEL, "private"); CLUSTER_ROWS]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (owner, scope))| {
+            observation_row(
+                ns,
+                "daemon-mix-9185",
+                idx,
+                "daemon-mix-9185",
+                serde_json::json!({"agent_id": owner, "scope": scope}),
+                &now,
+            )
+        })
+        .collect()
 }
 
 /// Seed `rows` into the sqlite file at `db_path` through the legacy funnel.
 fn sqlite_seed(db_path: &std::path::Path, rows: &[Memory]) {
+    key_dir_sandbox::pin();
     let conn = ai_memory::db::open(db_path).expect("db::open");
     for row in rows {
         ai_memory::db::insert(&conn, row).expect("seed observation");
