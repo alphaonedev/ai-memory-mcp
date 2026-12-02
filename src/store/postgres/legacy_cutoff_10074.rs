@@ -119,7 +119,7 @@ pub(super) async fn resolve_pg_legacy_cutoff(
         .begin()
         .await
         .map_err(|e| to_store_err("legacy_cutoff.begin", e))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query(super::SQL_SET_TX_REPEATABLE_READ_ONLY)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("legacy_cutoff.snapshot", e))?;

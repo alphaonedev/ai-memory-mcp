@@ -212,6 +212,50 @@ impl SqliteStore {
         crate::storage::get_any(&conn, id).map_err(box_err)
     }
 
+    /// #8907 — the stored document bytes of row `id` (`None` when absent
+    /// or not recall-visible). Concrete-adapter only, like [`Self::get_any`].
+    ///
+    /// # Errors
+    ///
+    /// The boxed storage error on SQL or fail-closed decrypt failure.
+    pub async fn read_document_snapshot(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<crate::storage::embed_cas::DocumentSnapshot>> {
+        let conn = self.state.lock().await;
+        crate::storage::embed_cas::read_document(&conn, id)
+            .map(|found| found.map(|(_, snapshot)| snapshot))
+            .map_err(box_err)
+    }
+
+    /// #8907 — the compare-and-set vector write of a re-embed: ONE
+    /// statement that lands only while row `id` still holds `expected`.
+    /// Returns the rows affected (`0` = the document moved on, nothing
+    /// written).
+    ///
+    /// # Errors
+    ///
+    /// The record-stop gate, an empty vector or space, a dimension
+    /// mismatch, or the boxed storage error.
+    pub async fn update_embedding_if_document(
+        &self,
+        id: &str,
+        embedding: &[f32],
+        space: &str,
+        expected: &crate::storage::embed_cas::DocumentSnapshot,
+    ) -> StoreResult<u64> {
+        self.gate_record_stop()?;
+        crate::store::reject_unattributed_space(
+            crate::store::embed_cas::OP_UPDATE_EMBEDDING_IF_DOCUMENT,
+            space,
+        )?;
+        let conn = self.state.lock().await;
+        let rows =
+            crate::storage::embed_cas::write_embedding(&conn, id, embedding, space, Some(expected))
+                .map_err(box_err)?;
+        Ok(u64::try_from(rows).unwrap_or(u64::MAX))
+    }
+
     /// #1955 R45 — SAL write-funnel gate. Returns
     /// [`StoreError::Stopped`] when the record plane is stopped so the
     /// SAL surface refuses with the typed error (503) rather than the
@@ -2427,6 +2471,21 @@ impl MemoryStore for SqliteStore {
             .map(|key| crate::identity::lineage::pubkey_b64(&key)))
     }
 
+    async fn recover_rebind(
+        &self,
+        _ctx: &CallerContext,
+        anchor_dir: &std::path::Path,
+        req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
+        arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
+    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let checked =
+            crate::storage::recovery_rebind::recovery_preconditions(&conn, anchor_dir, req, arm)
+                .map_err(box_err)?;
+        crate::storage::recovery_rebind::execute_recovery_rebind(&conn, checked).map_err(box_err)
+    }
+
     // ----- v0.7.0 Wave-3 Continuation 2 — federation surface ---------
 
     async fn list_memories_updated_since(
@@ -2463,6 +2522,21 @@ impl MemoryStore for SqliteStore {
         let conn = self.state.lock().await;
         let capped = limit.clamp(1, 10_000);
         db::memories_updated_since_counted(&conn, since, capped).map_err(box_err)
+    }
+
+    async fn list_memories_after_seq(
+        &self,
+        after_seq: i64,
+        limit: usize,
+    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+        if after_seq < 0 {
+            return Err(StoreError::InvalidInput {
+                detail: crate::storage::sync_seq::negative_after_seq_detail(after_seq),
+            });
+        }
+        let conn = self.state.lock().await;
+        let capped = limit.clamp(1, 10_000);
+        crate::storage::sync_seq::memories_after_seq(&conn, after_seq, capped).map_err(box_err)
     }
 
     async fn apply_remote_memory(
@@ -5107,8 +5181,26 @@ impl MemoryStore for SqliteStore {
          -> anyhow::Result<()> {
             execute_owner_gate(conn, ctx, pa, mid, arm).map_err(anyhow::Error::new)
         };
-        db::execute_pending_action_gated(&conn, pending_id, Some(&gate))
-            .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
+        db::execute_pending_action_gated(&conn, pending_id, Some(&gate)).map_err(|e| {
+            if let Some(se) = e.downcast_ref::<db::StorageError>() {
+                match se {
+                    db::StorageError::PendingReplayAdmissionDenied {
+                        pending_id, reason, ..
+                    } => {
+                        return StoreError::PermissionDenied {
+                            action: crate::store::EXECUTE_PENDING_ACTION.to_string(),
+                            target: pending_id.clone(),
+                            reason: reason.clone(),
+                        };
+                    }
+                    db::StorageError::MemoryNotFound { id, .. } => {
+                        return StoreError::NotFound { id: id.clone() };
+                    }
+                    _ => {}
+                }
+            }
+            e.downcast::<StoreError>().unwrap_or_else(box_err)
+        })
     }
 
     /// #4025 — the federated approve-then-effect unit (see

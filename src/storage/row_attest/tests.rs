@@ -2232,6 +2232,7 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     ("src/storage/row_attest/tests.rs", [1, 1, 2, 0]),
     ("tests/agent_key_stale_refresh_4066.rs", [0, 6, 0, 0]),
     ("tests/issue_1539_bind_pubkey_route.rs", [0, 0, 1, 0]),
+    ("tests/recovery_rebind_10112.rs", [3, 0, 0, 0]),
     ("tests/row_attestations_10040.rs", [8, 2, 6, 0]),
 ];
 
