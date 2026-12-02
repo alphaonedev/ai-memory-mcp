@@ -431,11 +431,11 @@ async fn federated_approval_completes_after_failed_execution_sqlite_4025() {
         return;
     }
     key_dir_sandbox::pin();
-    let _dir = tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix("pa4025-")
         .tempdir()
         .expect("scratch dir");
-    let db_tmp = tempfile::NamedTempFile::new_in(_dir.path()).expect("db tempfile");
+    let db_tmp = tempfile::NamedTempFile::new_in(dir.path()).expect("db tempfile");
     let db_path = db_tmp.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("db::open");
     let db: Db = Arc::new(Mutex::new((
