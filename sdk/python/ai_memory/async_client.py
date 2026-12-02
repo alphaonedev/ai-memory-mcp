@@ -9,8 +9,8 @@ are otherwise identical.
 
 from __future__ import annotations
 
-from types import TracebackType
 from collections.abc import AsyncIterator
+from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -18,16 +18,18 @@ import httpx
 from ai_memory._common import (
     DEFAULT_BASE_URL,
     DEFAULT_EXPORT_PAGE_ROWS,
-    export_ceiling_from_error,
     DEFAULT_TIMEOUT,
+    VerifyArg,
     build_create_body,
     build_httpx_kwargs,
     encode_path_segment,
+    export_ceiling_from_error,
     handle_response,
     if_match_headers,
     prep_json,
     wrap_transport_error,
 )
+from ai_memory._tls import gate_transports
 from ai_memory.attestation import sign_bind_challenge
 from ai_memory.errors import AiMemoryError
 from ai_memory.models import (
@@ -62,21 +64,21 @@ class AsyncAiMemoryClient:
         api_key: str | None = None,
         agent_id: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
-        verify: bool | str | None = None,
+        verify: VerifyArg = None,
         cert: str | tuple[str, str] | None = None,
         headers: dict[str, str] | None = None,
     ) -> None:
-        self._client = httpx.AsyncClient(
-            **build_httpx_kwargs(
-                base_url=base_url,
-                api_key=api_key,
-                agent_id=agent_id,
-                timeout=timeout,
-                verify=verify,
-                cert=cert,
-                extra_headers=headers,
-            )
+        kwargs = build_httpx_kwargs(
+            base_url=base_url,
+            api_key=api_key,
+            agent_id=agent_id,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            extra_headers=headers,
         )
+        self._client = httpx.AsyncClient(**kwargs)
+        gate_transports(self._client, kwargs["verify"])
 
     # -- lifecycle ----------------------------------------------------------
     async def aclose(self) -> None:
@@ -384,6 +386,12 @@ class AsyncAiMemoryClient:
                 return
 
     async def import_(self, payload: Any) -> dict[str, Any]:
+        """``POST /api/v1/import``; see :meth:`AiMemoryClient.import_` (#10411).
+
+        The receipt carries ``atom_parents_absent`` and
+        ``atom_parents_absent_warnings`` for atoms restored with ``atom_of``
+        NULL because the parent is absent.
+        """
         return await self._request("POST", "/api/v1/import", json_body=payload)
 
     # -- subscriptions / webhooks ------------------------------------------

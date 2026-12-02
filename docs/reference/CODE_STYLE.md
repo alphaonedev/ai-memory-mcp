@@ -112,7 +112,7 @@ gated by #2; a general numeric gate is too noisy). Burn the baseline down
 over time.
 
 **1. C8 caller-context allowlist** —
-`scripts/qc-codegraph-precheck.sh`. Blocks any new
+`scripts/qc-codegraph-precheck.py`. Blocks any new
 `CallerContext::for_agent("<literal>")` or
 `CallerContext::for_admin("<literal>")` site outside
 `scripts/qc-codegraph-allowlists/*.txt`. See the §"Enforceable
@@ -187,7 +187,7 @@ this section. Operator-approved review before merge.
   occurrence in each file
 - Comment lines (`//`, `///`) and block-comment continuations (`*`)
 
-The heuristic mirrors `scripts/qc-codegraph-precheck.sh` so the
+The heuristic mirrors `scripts/qc-codegraph-precheck.py` so the
 two gates have the same production-vs-test boundary across the
 codebase.
 
@@ -519,12 +519,16 @@ against the mirror frozen at
 pre-fix mirror a planted decider `if:` passes the gate SILENTLY, which is
 the blind spot the declaration closes and the proof the leg is not
 tautological. **(f) HARD-FAIL, added #2636** — every job in a GATING
-workflow (`ci.yml`, `c8-precheck.yml`, `coverage.yml`,
-`cert-postgres-age.yml`, `postgres-ignored.yml`, declared as
-`COVERED_WORKFLOWS` in the gate) must be declared EITHER in the mirror OR
-in the dated ledger
+workflow must be declared EITHER in the mirror OR in the dated ledger
 `scripts/qc-allowlists/required-contexts-not-required.txt`
-(`<workflow-file> <job-id> <YYYY-MM-DD> #<issue>`). Rules (a)-(e) all
+(`<workflow-file> <job-id> <YYYY-MM-DD> #<issue>`). GATING is derived from
+TRIGGERS (#5331): a workflow whose `on:` includes `pull_request`,
+`pull_request_target` or `merge_group`, minus the dated exclusion ledger
+`scripts/qc-allowlists/required-contexts-scope-excluded.txt`
+(`<workflow-file> <YYYY-MM-DD> #<issue> <note>`; stale, absent-file and
+malformed rows hard-fail). `COVERED_WORKFLOWS` in the gate is now only the
+release attribution carrier set read by `qualify-sha.py`, cross-checked
+against the derived scope. Rules (a)-(e) all
 reason mirror -> job, so not one of them can see a job that is simply
 ABSENT from the mirror: a newly-added integrity gate lands unrequired, in
 silence. It did. FOUR c8-precheck gates ran on every PR required by
@@ -614,7 +618,7 @@ supply-chain gate was switchable off by a classifier verdict about
 markdown.
 
 **9. Doc symbol/path anchor gate** (#2629, CERT GATE 2) —
-`scripts/check-doc-symbol-anchors.sh`. Gate 4 pins VALUES; **nothing
+`scripts/check-doc-symbol-anchors.py`. Gate 4 pins VALUES; **nothing
 pinned SYMBOLS**. Documents cite `file:line` anchors, `path.rs::symbol`
 qualifications and ``[`sym`](../src/path.rs)`` links that rot silently
 on every rename and module split. The 3x7 audit sampled SIX anchors and
@@ -798,4 +802,3 @@ step**, with no `needs: classify`, no `paths:` filter and no job-level
 definitions that can disagree teach reviewers to ignore both. Run it as
 `( umask 022; cargo test --test doc_claims_integrity )` — the bare
 `cargo test` umask trap is #2628.
-

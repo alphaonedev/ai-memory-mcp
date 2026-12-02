@@ -17,7 +17,7 @@ const MAX_SOURCE_LEN: usize = 64;
 const MAX_TAG_LEN: usize = 128;
 const MAX_TAGS_COUNT: usize = 50;
 const MAX_RELATION_LEN: usize = 64;
-const MAX_ID_LEN: usize = 128;
+pub(crate) const MAX_ID_LEN: usize = 128;
 const MAX_AGENT_ID_LEN: usize = 128;
 /// Max characters in a wire-supplied base64 Ed25519 public key. A raw
 /// 32-byte key is 44 chars padded / 43 unpadded; 128 leaves generous
@@ -29,6 +29,11 @@ const MAX_METADATA_DEPTH: usize = 32;
 /// Maximum caller-controlled relative time window (approximately 100 years).
 /// Keeps `chrono` duration construction and timestamp subtraction bounded.
 pub const MAX_DURATION_DAYS: i64 = 36_500;
+
+/// #9945 — the typed archive retention bound (`RetentionDays`) and the
+/// operator purge bound (`ArchivePurgeBound`).
+pub mod retention_days;
+pub use retention_days::{ArchivePurgeBound, RetentionDays, RetentionDaysError};
 
 /// Canonical role-categorical source values accepted by the substrate.
 ///
@@ -821,8 +826,9 @@ pub fn validate_ttl_secs(ttl: Option<i64>) -> Result<()> {
 /// Validate a caller-controlled day count and subtract it from `now` using
 /// checked `chrono` operations.
 ///
-/// `minimum` expresses the surface contract: calibration passes `1`, while
-/// archive purge passes `0`. The upper bound is always
+/// `minimum` expresses the surface contract: confidence calibration passes
+/// `0`, while the archive retention bound ([`RetentionDays`], #9945) passes
+/// `1`. The upper bound is always
 /// [`MAX_DURATION_DAYS`].
 ///
 /// # Errors
@@ -1161,12 +1167,16 @@ pub fn canonical_valid_time_opt(v: Option<&str>) -> Option<String> {
 /// RFC3339 → micros+`Z` ([`render_canonical_utc`]); unparseable values
 /// pass through byte-for-byte (fail-safe).
 ///
-/// Wave-2 B12' / #2207: `updated_at` uses this at every sqlite
-/// row-write funnel so local-won vs inbound-won provenance cannot store
-/// two renderings of the same instant. `created_at` stays
-/// caller-signed-verbatim. Does **not** change the C1 LWW comparison
-/// key ([`crate::models::crdt_merge`] already canonicalizes the
-/// tiebreak).
+/// Used for query bounds (`since` / `until` filters), never for a stored
+/// write clock: since #10403 every caller- or peer-clock write funnel on
+/// both backends stores `updated_at`, `last_accessed_at` and
+/// `confidence_decayed_at` through the one write clock
+/// ([`crate::models::write_clock::WriteClock`]; on `SQLite` via
+/// [`crate::models::write_clock::canonical_memory_clocks`]): one
+/// canonical form, an unparseable value refused, never passed through.
+/// `created_at` stays caller-signed-verbatim. The
+/// newer-wins comparison is on the instant
+/// ([`crate::models::write_clock::clock_newer`]), not on this text.
 #[must_use]
 pub fn canonical_rfc3339(ts: &str) -> String {
     canonicalize_valid_time(ts).unwrap_or_else(|| ts.to_string())

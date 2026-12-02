@@ -98,7 +98,10 @@ def _agent_on(module: _Module, ordinal: int) -> SwarmAgent:
     agent_id = f"ai:swarm-{ordinal:03d}"
     namespace = f"swarm-{ordinal:03d}"
     config = SwarmConfig(base_urls=[module.base_url], n_agents=1, max_steps=1)
-    client = AsyncAiMemoryClient(base_url=module.base_url, agent_id=agent_id)
+    client = AsyncAiMemoryClient(
+        base_url=module.base_url.replace("http://", "https://", 1),
+        agent_id=agent_id,
+    )
     client._client = httpx.AsyncClient(  # noqa: SLF001 - offline transport injection
         base_url=module.base_url, transport=httpx.MockTransport(module.handle),
         headers={"X-Agent-Id": agent_id})

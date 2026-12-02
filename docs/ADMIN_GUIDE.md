@@ -48,7 +48,7 @@ Run the HTTP daemon directly in the foreground:
 ai-memory --db /path/to/ai-memory.db serve
 ```
 
-The daemon listens on `127.0.0.1:9077` by default and exposes 103 HTTP route registrations (89 unique URL paths) (canonical count on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
+The daemon listens on `127.0.0.1:9077` by default and exposes 105 HTTP route registrations (91 unique URL paths) (canonical count on the [evidence page](https://alphaonedev.github.io/ai-memory-mcp/evidence.html)).
 
 ### Systemd (Production HTTP Daemon)
 
@@ -142,7 +142,7 @@ The `--tier` flag controls which features are enabled. Each tier builds on the p
 |------|-------|----------------|--------------|----------------|
 | `keyword` | keyword subset | No | No | Minimal |
 | `semantic` (default) | semantic subset | Yes (HuggingFace) | No | ~256 MB |
-| `smart` | smart subset (LLM tools enabled) | Yes | Yes — any provider (#1067): Ollama, xAI, OpenAI, Anthropic, Gemini, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp | ~1 GB (local Ollama) / ~256 MB (remote endpoint) |
+| `smart` | smart subset (LLM tools enabled) | Yes | Yes — any provider (#1067): Ollama, xAI, OpenAI, Anthropic, Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp | ~1 GB (local Ollama) / ~256 MB (remote endpoint) |
 | `autonomous` | full 104-entry surface (v1.0.0; 103 callable memory tools + the always-on `memory_capabilities` bootstrap) | Yes | Yes — same as smart (#1067) | ~4 GB (local Ollama) / ~3 GB (remote LLM, local cross-encoder) |
 
 Set the tier when starting the MCP server or running per-invocation
@@ -173,7 +173,9 @@ ai-memory serve --host 127.0.0.1 --port 9077
 
 ### LLM Backend Setup (Smart & Autonomous Tiers)
 
-The `smart` and `autonomous` tiers require an LLM backend. **Post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) + [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) (v0.7.0)** the backend is provider-agnostic — pick from local Ollama OR any OpenAI-compatible vendor (xAI Grok, OpenAI, Anthropic via OpenAI shim, Google Gemini, Kimi/Moonshot, Qwen/Dashscope, Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server).
+The `smart` and `autonomous` tiers require an LLM backend. **Post-[#1067](https://github.com/alphaonedev/ai-memory-mcp/issues/1067) + [#1146](https://github.com/alphaonedev/ai-memory-mcp/issues/1146) (v0.7.0)** the backend is provider-agnostic — pick from local Ollama OR any OpenAI-compatible vendor (xAI Grok, OpenAI, Anthropic via OpenAI shim, Google Gemini, Mistral, Groq, Together AI, Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp server).
+
+> **Retired provider aliases.** A selector outside the accepted list is refused fail closed on every backend surface; see the [upgrade note](MIGRATION_QUICKSTART.html#upgrade-note--retired-provider-aliases) for the list and the `openai-compatible` remedy.
 
 #### Recommended path — `[llm]` section in `config.toml` (#1146)
 
@@ -188,9 +190,9 @@ db   = "/Users/<you>/.claude/ai-memory.db"
 
 [llm]
 backend     = "xai"                    # ollama | openai | xai | anthropic | gemini |
-                                       # kimi | qwen | mistral | groq |
+                                       # mistral | groq |
                                        # together | cerebras | openrouter |
-                                       # fireworks | lmstudio | openai-compatible
+                                       # fireworks | lmstudio | vllm | openai-compatible
 model       = "grok-4.3"               # vendor-specific identifier
 base_url    = "https://api.x.ai/v1"   # optional; vendor-default if unset
 api_key_env = "XAI_API_KEY"            # process-env-var name (NOT the literal key)
@@ -237,7 +239,7 @@ max_seq_tokens = 256                   # rerank input-sequence cap (#1604);
 **API-key resolution chain.** For non-Ollama backends, the resolver consults (in order):
 
 1. `AI_MEMORY_LLM_API_KEY` (process env) — universal escape hatch.
-2. Per-vendor process env-var fallback: `OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `MOONSHOT_API_KEY` (or `KIMI_API_KEY`), `DASHSCOPE_API_KEY` (or `QWEN_API_KEY`), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`.
+2. Per-vendor process env-var fallback: `OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`.
 3. `[llm].api_key_env = "<NAME>"` — config-pointed env var.
 4. `[llm].api_key_file = "/path/to/key"` — file (mode 0400 enforced via `AI_MEMORY_PASSPHRASE_FILE_ALLOW_LAX_PERMS=1` escape hatch per [#1055](https://github.com/alphaonedev/ai-memory-mcp/issues/1055)).
 
@@ -271,7 +273,7 @@ Env vars take precedence over `[llm]` in `config.toml`. Useful for CI / per-sess
 >
 > If you DO use the env-block override, the same `AI_MEMORY_LLM_BACKEND` / `AI_MEMORY_LLM_API_KEY` / `AI_MEMORY_LLM_MODEL` variables must live inside the MCP server config's `env:` block. Copy-pasteable per-backend recipes: [`integrations/llm-backends.md`](integrations/llm-backends.html).
 
-**Selection by env var.** Set `AI_MEMORY_LLM_BACKEND` to one of: `ollama` (default), `openai-compatible` (generic; requires `AI_MEMORY_LLM_BASE_URL`), or a pre-filled vendor alias (`openai`, `xai`, `anthropic`, `gemini`, `kimi`/`moonshot`, `qwen`/`dashscope`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`).
+**Selection by env var.** Set `AI_MEMORY_LLM_BACKEND` to one of: `ollama` (default), `openai-compatible` (generic; requires `AI_MEMORY_LLM_BASE_URL`), or a pre-filled vendor alias (`openai`, `xai`, `anthropic`, `gemini`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`).
 
 ```bash
 # Example 1: xAI Grok 4.3 (remote, no GPU required) — v0.7.0 compiled default for xai backend
@@ -296,7 +298,7 @@ export AI_MEMORY_LLM_MODEL=your-model
 export AI_MEMORY_LLM_API_KEY=…
 ```
 
-**Per-vendor fallback API-key env vars** are honoured (so the operator doesn't need to set `AI_MEMORY_LLM_API_KEY` separately if they're already using the vendor's canonical env var): `OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `MOONSHOT_API_KEY` (or `KIMI_API_KEY`), `DASHSCOPE_API_KEY` (or `QWEN_API_KEY`), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`.
+**Per-vendor fallback API-key env vars** are honoured (so the operator doesn't need to set `AI_MEMORY_LLM_API_KEY` separately if they're already using the vendor's canonical env var): `OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`.
 
 ### Ollama Setup (local LLM, v0.6.4 default — still supported)
 
@@ -352,9 +354,9 @@ At the `semantic` tier and above, ai-memory downloads a sentence-transformer mod
 |----------|---------|-------------|
 | `AI_MEMORY_DB` | `ai-memory.db` | Database path (overridden by `--db`) |
 | `AI_MEMORY_AGENT_ID` | (auto) | Default `agent_id` stamped on memories this process writes. Used when no `--agent-id` flag is passed. See §Agent Identity below. |
-| `AI_MEMORY_LLM_BACKEND` | `ollama` (legacy default) | **[#1067, v0.7.0]** LLM backend selector. Accepts `ollama`, `openai-compatible`, or a pre-filled vendor alias (`openai`, `xai`, `anthropic`, `gemini`, `kimi`/`moonshot`, `qwen`/`dashscope`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`). When set, the LLM client is tier-independent. |
+| `AI_MEMORY_LLM_BACKEND` | `ollama` (legacy default) | **[#1067, v0.7.0]** LLM backend selector. Accepts `ollama`, `openai-compatible`, or a pre-filled vendor alias (`openai`, `xai`, `anthropic`, `gemini`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`, `fireworks`, `lmstudio`, `vllm`). When set, the LLM client is tier-independent. |
 | `AI_MEMORY_LLM_BASE_URL` | per-alias default; `http://localhost:11434` for `ollama` | **[#1067, v0.7.0]** Overrides default per-backend URL. REQUIRED with `AI_MEMORY_LLM_BACKEND=openai-compatible`. Legacy `OLLAMA_BASE_URL` still honoured when `BACKEND=ollama`. |
-| `AI_MEMORY_LLM_API_KEY` | unset | **[#1067, v0.7.0, secret]** Bearer secret for OpenAI-compatible backends. Per-vendor fallback env vars honoured (`OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `MOONSHOT_API_KEY` or `KIMI_API_KEY`, `DASHSCOPE_API_KEY` or `QWEN_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`). Never echoed in capabilities / banners / audit. |
+| `AI_MEMORY_LLM_API_KEY` | unset | **[#1067, v0.7.0, secret]** Bearer secret for OpenAI-compatible backends. Per-vendor fallback env vars honoured (`OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `FIREWORKS_API_KEY`). Never echoed in capabilities / banners / audit. |
 | `AI_MEMORY_LLM_MODEL` | tier-/vendor-specific | **[#1067, v0.7.0]** Model identifier (e.g. `grok-4.3` for xAI, `gpt-5` for OpenAI, `gemma3:4b` for Ollama). |
 | `OLLAMA_BASE_URL` | unset | Legacy escape hatch honoured ONLY when `AI_MEMORY_LLM_BACKEND` is unset or `ollama`. Pre-#1067 callers using the old env var keep working. |
 | `AI_MEMORY_MAX_MEMORIES_PER_DAY` | `1000` | **[#1156 follow-up, v0.7.x]** Per-**(agent, namespace)** daily memory-write quota seeded into fresh `agent_quotas` rows **(SQLite; the pg DDL divergence is [#3209](https://github.com/alphaonedev/ai-memory-mcp/issues/3209))**. (#1156 / schema v50 extended the `agent_quotas` PRIMARY KEY from `(agent_id)` to `(agent_id, namespace)`; pre-v50 rows backfill to the `_global` sentinel, and a caller that supplies no namespace still lands on `_global`.) Precedence: env > `[limits].max_memories_per_day` > compiled default. Non-positive / unparseable falls through. |
@@ -387,7 +389,7 @@ At the `semantic` tier and above, ai-memory downloads a sentence-transformer mod
 | `ollama_url` | String | `"http://localhost:11434"` | Any URL | **[LEGACY]** Ollama base URL for LLM generation. Canonical v2: `[llm].base_url`. |
 | `embed_url` | String | Value of `ollama_url` | Any URL | **[LEGACY]** Separate embedder URL. Canonical v2: `[embeddings].url`. |
 | `embedding_model` | String | `"nomic-embed-text-v1.5"` | `"mini_lm_l6_v2"` (384-dim, ~90 MB), `"nomic-embed-text-v1.5"` (768-dim, ~280 MB) | **[LEGACY]** Sentence-transformer / Ollama embedder model. Canonical v2: `[embeddings].model`. |
-| `llm_model` | String | Backend-dependent | `"gemma3:4b"` (Ollama default), `"grok-4.3"` (xai), `"gpt-5"` (openai), `"claude-opus-4.7"` (anthropic), `"qwen-max"`, … | **[LEGACY]** LLM model tag. Canonical v2: `[llm].model`. Default resolution lives in `src/config.rs::backend_default_model`. |
+| `llm_model` | String | Backend-dependent | `"gemma3:4b"` (Ollama default), `"grok-4.3"` (xai), `"gpt-5"` (openai), `"claude-opus-4.7"` (anthropic), `"x"`, … | **[LEGACY]** LLM model tag. Canonical v2: `[llm].model`. Default resolution lives in `src/config.rs::backend_default_model`. |
 | `cross_encoder` | **Bool** | `false` (`true` for autonomous tier) | `true`, `false` | **[LEGACY]** Enable neural cross-encoder reranking. Canonical v2: `[reranker].enabled`. |
 | `default_namespace` | String | `"global"` | Any valid namespace (max 512 chars; `/` hierarchy delimiter allowed; no spaces/nulls) | **[LEGACY]** Default namespace applied to new memories. Canonical v2: `[storage].default_namespace`. |
 | `max_memory_mb` | Integer | Tier-dependent | Any positive integer | **[LEGACY — PARSED BUT NOT ENFORCED (FBL-13)]** It has **no runtime consumer**: it does not cap memory or storage and is NOT an auto-tier-selection input on any live path. [`resolve_storage`](../src/config.rs) emits a one-shot WARN when it is set ([`warn_max_memory_mb_inert_once`](../src/config.rs)). For an actual storage ceiling use `[limits].max_storage_bytes` / `AI_MEMORY_MAX_STORAGE_BYTES` ([`ENV_MAX_STORAGE_BYTES`](../src/config.rs)). |
@@ -533,8 +535,9 @@ Below is a complete example showing every supported field with explanatory comme
 #
 #   AI_MEMORY_LLM_BACKEND   — selector: ollama | openai-compatible |
 #                             openai | xai | anthropic | gemini |
-#                             kimi | qwen | mistral | groq | together |
-#                             cerebras | openrouter | fireworks | lmstudio
+#                             mistral | groq | together |
+#                             cerebras | openrouter | fireworks | lmstudio |
+#                             vllm
 #   AI_MEMORY_LLM_BASE_URL  — override per-alias default URL
 #   AI_MEMORY_LLM_API_KEY   — Bearer secret (or per-vendor fallback env var)
 #   AI_MEMORY_LLM_MODEL     — vendor-specific model identifier
@@ -556,8 +559,6 @@ Below is a complete example showing every supported field with explanatory comme
 #   "gpt-5"             — OpenAI
 #   "claude-opus-4.7"   — Anthropic (via OpenAI shim)
 #   "gemini-2.0-flash"  — Google Gemini
-#   "moonshot-v1-8k"    — Kimi / Moonshot
-#   "qwen-max"          — Qwen / Dashscope
 #   "mistral-large-latest" — Mistral
 #   "llama-3.3-70b-versatile" — Groq
 #   "meta-llama/Llama-3.3-70B-Instruct-Turbo" — Together AI
@@ -891,17 +892,29 @@ See [Database Management → Backup](#backup) and [Database Management → Resto
 
 ## Graceful Shutdown
 
-The HTTP daemon handles SIGINT (Ctrl+C) gracefully:
+The HTTP daemon handles SIGINT (Ctrl+C) and SIGTERM gracefully, through the
+same path (#8193):
 
 1. Stops accepting new connections
 2. Waits for in-flight requests to complete
 3. Checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`)
 4. Exits cleanly
 
-For systemd, use `KillSignal=SIGINT` and `TimeoutStopSec=90`. This covers the
-default 30-second HTTP request grace period plus the bounded background-writer,
-webhook-delivery, deferred-audit drain, and final witness/checkpoint phases,
-leaving time for the visible exit-75 failure path.
+SIGTERM is the default signal of `systemctl stop` and `docker stop`; the
+Dockerfile sets `STOPSIGNAL SIGTERM`. The in-flight request grace is
+`--shutdown-grace-secs`. A failed signal registration is logged at `error`
+level and is never read as a stop; but that signal then has no handler, so it
+terminates the daemon at once, without a graceful drain. Stop the daemon with
+the other signal, or fix the host. For systemd, `KillSignal=SIGINT` (or the
+default SIGTERM) and `TimeoutStopSec=90` both work.
+
+The stop budget is one number, 90 seconds, for every supervisor:
+`TimeoutStopSec=90` (systemd), `docker stop -t 90` and `stop_grace_period: 90s`
+(compose). It covers the default 30-second HTTP request grace period plus the
+bounded background-writer, webhook-delivery, deferred-audit drain, and final
+witness/checkpoint phases, leaving time for the visible exit-75 failure path.
+The Docker default of 10 seconds is shorter and sends SIGKILL mid-drain, so set
+it. Raise all of them together if you raise `--shutdown-grace-secs`.
 
 If the webhook-delivery drain misses its 30-second budget, webhook
 deliveries that had not started yet are recorded to the subscription DLQ
@@ -912,7 +925,7 @@ crash or `SIGKILL` skips this step: webhook deliveries that had not started
 are lost, and neither replay nor the DLQ shows them. Use the graceful stop
 path above.
 
-> **Note:** The HTTP daemon handles SIGINT (Ctrl+C) gracefully with WAL checkpoint. Systemd sends SIGTERM by default -- the service file sets `KillSignal=SIGINT` to ensure clean shutdown.
+> **Note:** SIGINT and SIGTERM both drain and checkpoint the WAL before exit 0. `wake-hub`, `wake-listen`, `watch`, `curator` and `sync-daemon` use the same shared stop primitive.
 
 The daemon exits with status **75 (`EX_TEMPFAIL`)** when it cannot certify a
 safe shutdown or safely drop its Tokio runtime. Before final certification,
@@ -1357,6 +1370,86 @@ resolution, and the daemon emits a boot WARN naming the flag. Set
 deployments that need the legacy trust-the-header posture. Every
 admin-role decision (allow or deny) lands in the forensic audit chain.
 
+**Key bootstrap needs a verified admin (#8494).** Binding an attestation
+public key is the root of every later signature check, so
+`POST /api/v1/agents/{id}/pubkey/challenge` and
+`PUT /api/v1/agents/{id}/pubkey` do not accept a CLAIMED admin header
+(the shared `api_key` plus `X-Agent-Id: <admin>`), in any
+`AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` posture. They require either an
+admin that presents its own enrolled per-agent key (`X-API-Key` bound to that
+admin id; enrol it with `agents bind-api-key`), or the explicit operator
+opt-in `AI_MEMORY_ADMIN_HEADER_TRUST=1` while the enrolled registry is empty
+(#8574; an authoritative store read confirms emptiness, and a read error refuses).
+Once any per-agent key is enrolled, that opt-in cannot authorize a header claim
+to bind keys. A refusal returns 403, binds nothing, and records `bind_agent_pubkey`
+with the applicable principal/registry refusal reason in the forensic audit chain.
+
+#### SQLite and Postgres bootstrap (#8537)
+
+`ai-memory agents bind-key` is a
+local SQLite command; it does not bind a key in a Postgres-backed daemon.
+For Postgres, use a build with `sal,sal-postgres` and enrol an
+allowlisted admin's per-agent key in the daemon's own store:
+`ai-memory agents bind-api-key --agent-id <admin-id> --token-file <0600-token-file>`.
+Select that Postgres store with `AI_MEMORY_STORE_URL_FILE` pointing to a protected
+URL file; the verb also accepts `--store-url <postgres-url>`, but the file channel
+keeps credentials off argv. Wait for a successful daemon key-registry refresh
+(or restart if refresh is disabled), then authenticate as that admin with its
+enrolled `X-API-Key` for the HTTP challenge and proof-of-possession bind above.
+The MCP stdio local-operator path is unchanged.
+
+**Minting and revoking an api-key needs a verified admin (#8535, #7707).**
+`POST /api/v1/agents/{id}/api-key` and `POST /api/v1/agents/{id}/api-key/revoke`
+use two defense-in-depth layers: once per-agent keys are enrolled in the live
+registry, `require_admin` (#7707) refuses a CLAIMED admin header (the shared
+`api_key` plus `X-Agent-Id: <admin>`) across all identity modes with the generic
+`403 {"error":"admin role required"}` and an `admin_role` forensic row carrying
+outcome `rejected_unattested_admin_identity` (no admin-allowlist enumeration
+oracle). When the in-memory registry snapshot is empty (bootstrap or stale
+cache), the route's principal gate (`require_key_bound_admin`, #8535/#8574)
+still refuses a claimed admin with `403`, recording an `agent_api_key_mint` /
+`agent_api_key_revoke` row with reason `claimed_admin_not_key_authenticated`
+(or `header_trust_refused_registry_enrolled` /
+`header_trust_refused_registry_unreadable` when `AI_MEMORY_ADMIN_HEADER_TRUST=1`
+sees a non-empty or unreadable authoritative store), and no key is stored or
+removed. Without this a header claim could mint an admin's own per-agent key and
+so satisfy the bind gate. The route requires either an admin presenting its own
+enrolled per-agent key, or the explicit operator opt-in
+`AI_MEMORY_ADMIN_HEADER_TRUST=1` while the authoritative registry is empty. **Bootstrapping the first admin key** (the
+supported path is the local-operator CLI on the data-tier host, which is
+ungated): write the token (at least 32 bytes) to an owner-only file and enrol it from that file.
+The CLI refuses a token on argv (`--token`, #3781) because argv is
+world-readable via `/proc/<pid>/cmdline`:
+
+```bash
+( umask 077; openssl rand -hex 32 > /etc/ai-memory/admin-key.token )
+ai-memory agents bind-api-key --agent-id <admin> \
+  --token-file /etc/ai-memory/admin-key.token
+```
+
+`AI_MEMORY_AGENT_API_KEY_FILE=/etc/ai-memory/admin-key.token` is the equivalent
+environment channel. The admin then presents the file's contents as `X-API-Key`.
+An `ai-memory mcp` process also reads this variable (#9367): with
+`mcp_federation_forward_url` configured it sends the file's key as `X-API-Key` on
+every forwarded write. **Warning:** do not leave an enrolment or admin token
+exported in `AI_MEMORY_AGENT_API_KEY_FILE` in a shell or unit where an MCP process
+starts; point it only at that agent's own per-agent key file.
+Both readers of this file (`bind-api-key` and the MCP forwarder) refuse a file
+that is not a regular file, larger than 4096 bytes, not owned by the current
+user or root, or readable by group or others. A symlink is followed on purpose:
+mounted secrets (a Kubernetes secret volume, for example) are symlinks, so the
+checks apply to the file the link reaches. Keep the key file and every
+directory on its path writable only by its owner, so no other user can swap the
+link target.
+The alternative, **WARN-flagged and weaker**: start the daemon once with
+`AI_MEMORY_ADMIN_HEADER_TRUST=1` (the boot WARN names it), mint the key over
+HTTP, then unset the variable. The opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`) (#8574): once ANY
+per-agent api key is enrolled, in every identity mode, the daemon refuses claimed admins on
+every admin route (`403` generic refusal + `rejected_unattested_admin_identity` when in the live snapshot per #7707, and `header_trust_refused_registry_enrolled` when caught by the authoritative store read on an empty snapshot per #8574), so a header claim can never extend
+the registry that backstops it; a lost admin key is re-enrolled with the CLI on
+the data-tier host. On any request admitted past `require_admin`, a malformed `{id}` is a `400` before any audit row is written (#8536),
+on these routes and on the pubkey bind routes.
+
 For the **peer-to-peer sync mesh** (v0.6.0+), authentication is provided by mTLS fingerprint pinning — see "Peer-mesh security" above. Sync endpoints WITHOUT mTLS are unauthenticated and MUST NOT be exposed to untrusted networks.
 
 ### Multi-User Warning
@@ -1418,17 +1511,19 @@ path, unchanged, and the one to reach for when the daemon is not going to be
 reconfigured:
 
 ```bash
-# sqlite data tier (run on the host holding the database file)
-ai-memory agents bind-api-key --agent-id svc-indexer --token "$TOKEN"
+# sqlite data tier (run on the host holding the database file). The token is
+# read from an owner-only (0600) file: a token on argv is refused (#3781).
+ai-memory agents bind-api-key --agent-id svc-indexer \
+  --token-file /etc/ai-memory/svc-indexer.token
 ai-memory agents revoke-api-key --agent-id svc-indexer
 
 # postgres data tier — prefer the AI_MEMORY_STORE_URL / AI_MEMORY_STORE_URL_FILE
 # channel over --store-url: a URL on argv is world-readable via /proc/<pid>/cmdline
 AI_MEMORY_STORE_URL_FILE=/etc/ai-memory/store-url ai-memory agents bind-api-key \
-  --agent-id svc-indexer --token "$TOKEN"
+  --agent-id svc-indexer --token-file /etc/ai-memory/svc-indexer.token
 ```
 
-You generate the token; the CLI stores only its SHA-256 digest and never the
+You generate the token into that file; the CLI stores only its SHA-256 digest and never the
 token. Make it at least 32 bytes — the HTTP route refuses anything shorter, and
 a weaker secret is no better for being typed on a shell. Enrolment and
 revocation reach a RUNNING daemon within `AI_MEMORY_AGENT_KEY_REFRESH_SECS`
@@ -1480,13 +1575,16 @@ would otherwise mint a live bearer secret none of those controls can see. The
 fix is one extra call by the same admin:
 
 ```bash
-curl -sS -X POST https://daemon/api/v1/agents \
-  -H "x-api-key: $KEY" -H "X-Agent-Id: $ADMIN" \
+# The key is piped to curl as a config line (printf is a shell builtin), never an argument.
+printf 'header = "x-api-key: %s"\n' "$KEY" |
+  curl -sS -X POST https://daemon/api/v1/agents --config - \
+  -H "X-Agent-Id: $ADMIN" \
   -H 'content-type: application/json' \
   -d '{"agent_id":"svc-indexer","agent_type":"service"}'
 # then enrol its key
-curl -sS -X POST https://daemon/api/v1/agents/svc-indexer/api-key \
-  -H "x-api-key: $KEY" -H "X-Agent-Id: $ADMIN" -d '{}'
+printf 'header = "x-api-key: %s"\n' "$KEY" |
+  curl -sS -X POST https://daemon/api/v1/agents/svc-indexer/api-key --config - \
+  -H "X-Agent-Id: $ADMIN" -d '{}'
 ```
 
 This includes minting a key for **yourself**: the rule is about the target, not
@@ -1617,17 +1715,27 @@ full-database read principal.
    with non-overlapping `--mtls-allowlist` files. The sync substrate
    does not enforce namespace-level tenancy across mTLS peers.
 
-**Roadmap to per-namespace / per-scope sync filtering.** Per-memory
-visibility filtering on `/sync/since` is a Phase 5 hub feature
-(post-v0.7.0, tracked under [#311](https://github.com/alphaonedev/ai-memory-mcp/issues/311)
-for the targeted-share variant and under [#717](https://github.com/alphaonedev/ai-memory-mcp/issues/717)
-for cert-SAN agent-id attestation). v0.7.0 ships the mTLS full-trust
-model documented above as the canonical disposition for the
-`alphaonedev/ai-memory-mcp` v0.7.0 release line.
+**Shipped peer scope and sender controls.** `AI_MEMORY_FED_PEER_ATTESTATION`
+maps peer ids to `allowed_namespaces` for `/sync/since` and
+`allowed_sender_agent_ids` for `/sync/push`. Issues
+[#238](https://github.com/alphaonedev/ai-memory-mcp/issues/238) and
+[#717](https://github.com/alphaonedev/ai-memory-mcp/issues/717) are closed;
+their v0.7 substrate disposition cites [PR #716](https://github.com/alphaonedev/ai-memory-mcp/pull/716).
+That closure does not mean certificate SAN extraction shipped.
 
-#### Body-claimed sender_agent_id is not yet attested (issue #238)
+#### Sender identity checks and certificate binding
 
-mTLS gates network access but the receiving handler accepts `sender_agent_id` from the body without checking it matches the cert's CN/SAN. A peer with a valid cert can claim any agent_id. Tracked as Layer 2b for v0.7.
+The receiver checks body `sender_agent_id` against `x-peer-id`: a different
+sender requires an exact `allowed_sender_agent_ids` entry for that peer.
+Missing headers and unauthorized mismatches return 403 unless the operator
+sets the explicit bypass `AI_MEMORY_FED_TRUST_BODY_AGENT_ID=1`.
+To bind the header to the presented certificate, configure
+`AI_MEMORY_FED_CERT_PEER_BINDING_MAP` with certificate fingerprints and peer ids.
+`AI_MEMORY_FED_CERT_PEER_BINDING=off|warn|enforce` controls this separate check:
+`warn` is the Standard default and logs mismatches; `enforce` returns 401 for
+a mismatch, an unmapped certificate, or a missing header on the binding acceptor.
+Without that map/acceptor the certificate check is inert even in `enforce`.
+The binding uses the operator's fingerprint map, not the certificate CN or SAN.
 
 ### mTLS setup recipe
 
@@ -1665,6 +1773,33 @@ ai-memory sync-daemon --peers https://peer-b:9077 \
 
 A peer without an allowlisted cert is rejected at the **TLS handshake** — well before any HTTP request reaches the application.
 
+### mTLS client certificate to agent identity binding (v1.0.0, #8357)
+
+An allowlisted certificate on its own proves network access, not WHICH agent is calling: without a binding, a request can assert any `X-Agent-Id`. Bind each certificate to one agent id with a map file in the same format as `AI_MEMORY_FED_CERT_PEER_BINDING_MAP` (one `<sha256-hex> <agent-id>` per line, optional `sha256:` marker and `:` separators, `#` comments):
+
+```
+# client cert of the ingest agent
+sha256:25ab790783dbe969f994063db0412f1930e187e5e1e6c7d79bb76224a76b7bb7  ai:ingest@node-1
+```
+
+With `--check`, `serve` prints the parsed map as JSON and exits without starting:
+
+```bash
+export AI_MEMORY_MTLS_AGENT_BINDING_MAP=./agents.map
+ai-memory serve --tls-cert server.pem --tls-key server.key \
+  --mtls-allowlist ./peers.allow --check
+```
+
+- `AI_MEMORY_MTLS_AGENT_BINDING=off|warn|enforce` sets the posture. The default is `enforce` when the map is set and `off` when it is not, so an existing deployment with no map boots unchanged. An empty or unknown value refuses boot. An explicit `warn` or `enforce` with no map refuses boot (the operator asked for a binding that has nothing to bind).
+- `enforce`: a request whose `X-Agent-Id` differs from the certificate's agent is refused `403 agent_id_certificate_mismatch`. A request with no `X-Agent-Id` acts as the certificate's agent. An enrolled per-agent api key (#2044) for a different agent is refused the same way, with or without `X-Agent-Id`, whatever `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` says.
+- A certificate on `--mtls-allowlist` that is not in the map cannot claim an agent id the map binds to another certificate: under `enforce` that request is refused `403 agent_id_certificate_mismatch` on every route (audit actor `anonymous:cert-unmapped`). An unmapped certificate claiming an id the map does not bind keeps the claimed id (binding `claimed`), as before #8357.
+- `warn`: the request is served as the certificate's agent (the header is rewritten; a differing per-agent key does not win) and a warning is logged. An unmapped certificate claiming a bound id is served as claimed, with a `warn` audit row.
+- Every mismatch, in `enforce` and in `warn`, writes a forensic audit row (kind `mtls_agent_binding`, actor = the certificate's agent).
+- A matching request resolves with the authority binding `client_cert`, which counts as key-bound for the #2044 authority binding. Note that once per-agent API keys are enrolled, HTTP admin elevation (`require_admin` / `is_admin_caller_trusted`, #7707) requires the admin's own enrolled per-agent `X-API-Key` even when `AI_MEMORY_MTLS_AGENT_BINDING` is enabled.
+- `/api/v1/sync/*`: the mTLS api-key bypass stays, but with a map the peer certificate must map to an agent (`403 agent_id_certificate_unmapped` under `enforce`), and that agent is the sync caller id. `X-Peer-Id` stays governed by `AI_MEMORY_FED_CERT_PEER_BINDING`.
+- Boot is refused for an empty map, a malformed line, a duplicate fingerprint, an invalid or reserved agent id (for example `daemon`), a mapped fingerprint that is not on `--mtls-allowlist`, and a map without `--mtls-allowlist` (plain TLS cannot present a client certificate).
+- mTLS with no map logs the boot warning "mTLS on, no agent binding map" and writes an audit row, so the unbound posture is visible.
+
 ### Data at Rest
 
 The SQLite database is stored as a regular file. It is not encrypted. If you need encryption at rest, use filesystem-level encryption (LUKS, FileVault, BitLocker).
@@ -1685,7 +1820,7 @@ Both are cleaned up on graceful shutdown (the daemon runs `PRAGMA wal_checkpoint
 
 Maximum request body size: **2 MiB** (`HTTP_BODY_LIMIT_BYTES` in `src/lib.rs`).
 
-The HTTP daemon exposes **103 production `.route(...)` registrations / 89 unique URL paths** (canonical count via codegraph `codegraph_search kind=route limit=103` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`. The table below lists the high-traffic surfaces — see [`docs/API_REFERENCE.md`](API_REFERENCE.html) for the complete enumeration):
+The HTTP daemon exposes **105 production `.route(...)` registrations / 91 unique URL paths** (canonical count via codegraph `codegraph_search kind=route limit=105` filtered to `src/lib.rs` excluding the `#[cfg(test)]`-gated test-only routes; multi-line-aware path extraction via `awk '/\.route\(/{in=1}in&&/"\/[^"]*"/{match($0,/"\/[^"]*"/);print substr($0,RSTART,RLENGTH);in=0}' src/lib.rs | sort -u`. The table below lists the high-traffic surfaces — see [`docs/API_REFERENCE.md`](API_REFERENCE.html) for the complete enumeration):
 
 | Method | Path | Description |
 |--------|------|-------------|

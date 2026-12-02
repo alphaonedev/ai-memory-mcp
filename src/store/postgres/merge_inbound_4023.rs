@@ -152,10 +152,17 @@ impl PostgresStore {
 
         // Encode the JSON-shaped columns the same way the
         // `apply_remote_memory` insert path does.
-        let created_at = parse_rfc3339_required(&merged.created_at)?;
-        let updated_at = parse_rfc3339_required(&merged.updated_at)?;
-        let last_accessed_at = parse_rfc3339_opt(merged.last_accessed_at.as_deref());
-        let expires_at = parse_rfc3339_opt(merged.effective_expires_at().as_deref());
+        // #10403 — every write clock of the merged row through the ONE
+        // `WriteClock` rule the sqlite `overwrite_full_row_by_id` twin
+        // applies: an unparseable clock is refused with its exact reason
+        // (the transaction rolls back on drop), never silently bound NULL.
+        let created_at = pg_write_clock(field_names::CREATED_AT, &merged.created_at)?;
+        let updated_at = pg_write_clock(field_names::UPDATED_AT, &merged.updated_at)?;
+        let last_accessed_at = pg_write_clock_opt(
+            field_names::LAST_ACCESSED_AT,
+            merged.last_accessed_at.as_deref(),
+        )?;
+        let expires_at = pg_expires_at(&merged)?;
         let tags_json =
             serde_json::to_value(&merged.tags).map_err(|e| StoreError::IntegrityFailed {
                 detail: serialize_err("tags", e),
@@ -182,7 +189,10 @@ impl PostgresStore {
             ),
             None => None,
         };
-        let confidence_decayed_at = parse_rfc3339_opt(merged.confidence_decayed_at.as_deref());
+        let confidence_decayed_at = pg_text_clock_opt(
+            field_names::CONFIDENCE_DECAYED_AT,
+            merged.confidence_decayed_at.as_deref(),
+        )?;
         let mentioned_entity_id = crate::storage::extract_mentioned_entity_id(&merged);
         // #2292 — at-rest content-seal on the same-id federation-MERGE funnel.
         // This funnel (found during the #2292 sweep; NOT in the issue's audit
