@@ -14651,6 +14651,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 }
 
 mod pubkey_history;
+pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
 use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
@@ -14658,13 +14659,13 @@ pub use pubkey_history::{
     bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge, issue_pubkey_bind_challenge,
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
+pub(crate) use pubkey_history::{
+    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+};
 #[cfg(feature = "sal-postgres")]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
-};
-pub(crate) use pubkey_history::{
-    select_agent_pubkey_version_at, strip_unproven_agent_pubkey_binding,
-    validate_agent_pubkey_transition_time,
 };
 
 /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
@@ -22239,10 +22240,21 @@ pub fn memories_updated_since_counted(
 /// DELIBERATELY not on any per-request path: it re-tokenizes every row of
 /// `memories` and is prepared as a WRITER, so it holds the WAL write lock
 /// for its whole O(corpus) duration. Reached only from
-/// [`crate::background::fts_integrity`] (paced) and `ai-memory doctor`
-/// (explicit, operator-invoked).
+/// [`crate::background::fts_integrity`] (paced) and the doctor's Index
+/// section on a writable connection. The `ai-memory doctor` verb opens the
+/// database read-only (#3434), so it reports `not_observed` for this check
+/// and never runs it.
+///
+/// #4036 / #9128: `rank = 1` makes FTS5 compare every posting with the
+/// external `memories` content. The default form (no rank) only checks the
+/// internal index structure and certifies stale, missing or ghost postings
+/// as healthy, so the paced worker and the `/health` and
+/// `/monitoring/status` surfaces that read its cached verdict reported "ok"
+/// while a live memory was absent from the index. The check holds the
+/// writer lock for a time linear in the corpus with no runtime cap
+/// (PRE-EXISTING #9181).
 const SQL_FTS_INTEGRITY_CHECK: &str =
-    "INSERT INTO memories_fts(memories_fts) VALUES('integrity-check')";
+    "INSERT INTO memories_fts(memories_fts, rank) VALUES('integrity-check', 1)";
 
 /// A term deliberately absent from any real corpus, so the liveness probe
 /// below is a single miss in the FTS5 segment index rather than a doclist walk.
@@ -22267,8 +22279,8 @@ pub fn ping(conn: &Connection) -> Result<()> {
 /// A `MATCH` for a term that is not in the vocabulary resolves to one lookup
 /// in the segment b-tree: it proves the `fts5` module is registered and the
 /// shadow tables (`memories_fts_data` / `_idx` / `_config`) are readable,
-/// which is a real signal — a dropped sync trigger or a missing shadow table
-/// surfaces here. It is a `SELECT`, so it takes no write lock, and its cost
+/// which can expose missing shadow tables. It does not inspect sync triggers
+/// or detect stale postings. This `SELECT` takes no write lock; its cost
 /// is independent of corpus size (measured <0.1 ms warm at both 8k and 130k
 /// rows).
 ///

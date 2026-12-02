@@ -243,6 +243,8 @@ fn config(
         peers: vec![PeerEndpoint {
             id: "peer-cap-4033".to_string(),
             sync_push_url: peer_url.to_string(),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::builder()
             .timeout(timeout)
