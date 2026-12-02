@@ -432,7 +432,7 @@ pub(super) async fn native_backup_pg(
         .begin()
         .await
         .map_err(|e| to_store_err("native backup: begin", e))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query(super::SQL_SET_TX_REPEATABLE_READ_ONLY)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native backup: snapshot", e))?;

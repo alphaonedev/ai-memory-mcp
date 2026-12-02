@@ -203,3 +203,13 @@ src/storage/pending_approve_execute_4025.rs	mark_effect_applied
 # #10027 / #10455 — admin-only portability lineage-import gate restamping the
 # registration genesis CID on restore inside the import transaction.
 src/storage/pubkey_history.rs	restamp_registration_genesis_cid
+# #9176 (B7, same class as the #3172 open-time rows above): the sync_seq node-identity /
+# restore bind. Each runs at db::open / connect BEFORE any record-plane traffic and writes
+# ONLY the derived `sync_seq_counter` row (epoch + node_identity: a regenerable sequence
+# fence, never record-plane content) — NOT a record-stoppable write: a stopped plane must
+# still open. Visibility is pinned (tests/sync_seq_record_stop_9176.rs): the sqlite binder
+# is private and reached only via pub(super) bind_at_open from the open funnel; the
+# postgres binder is private and called only from connect and migrate. The RUNTIME
+# writers (regenerate_seq_epoch, sync_pull_seq_set) are gated, never allowlisted.
+src/storage/sync_seq.rs	bind_node_identity
+src/store/postgres.rs	bind_sync_seq_node_identity

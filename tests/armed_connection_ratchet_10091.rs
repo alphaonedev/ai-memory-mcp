@@ -332,12 +332,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
-        "tests/federation_cursor_peer_time_8743.rs",
-        1,
-        1,
-        WHY_TEST_FIXTURE,
-    ),
-    (
         "tests/federation_dlq_error_class_2672.rs",
         2,
         2,
