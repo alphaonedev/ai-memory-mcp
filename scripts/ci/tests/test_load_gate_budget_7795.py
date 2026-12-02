@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Budget admission regression tests for #7795; fake clocks never sleep."""
+import importlib.util
 import io
 import os
 import sys
@@ -8,8 +9,17 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import load_gate
+
+def _load_load_gate():
+    path = Path(__file__).resolve().parents[1] / "load_gate.py"
+    spec = importlib.util.spec_from_file_location("load_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["load_gate"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+load_gate = _load_load_gate()
 
 
 class Budget7795(unittest.TestCase):

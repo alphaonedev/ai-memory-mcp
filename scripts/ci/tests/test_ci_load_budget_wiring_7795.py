@@ -16,7 +16,8 @@ IGNORED = (REPO / '.github/workflows/postgres-ignored.yml').read_text()
 class Wiring7795(unittest.TestCase):
     def test_7795_full_suite_reserves_are_conditional_on_full_impact(self):
         self.assertIn("test_impact == '__ALL__' || needs.classify.outputs.test_impact == '') && (matrix.tier == 'enterprise-fed' && 3913 || 1500) || 0", CI)
-        self.assertIn('--job-timeout-minutes "${{ matrix.timeout }}"', CI)
+        self.assertIn('LOAD_GATE_TIMEOUT_MIN: ${{ matrix.timeout }}', CI)
+        self.assertIn('--job-timeout-minutes "$LOAD_GATE_TIMEOUT_MIN"', CI)
 
     def test_7795_shard_recheck_after_build_and_before_launch(self):
         body = CI[CI.index('          run_sharded() {'):]
@@ -32,13 +33,13 @@ class Wiring7795(unittest.TestCase):
     def test_7795_recheck_is_zero_wait_using_job_cap(self):
         check = CI[CI.index('          check_suite_budget() {'):].split('\n          }', 1)[0]
         self.assertIn('--max-wait-secs 0', check)
-        self.assertIn('--job-timeout-minutes "$JOB_TIMEOUT_MIN"', check)
+        self.assertIn('--job-timeout-minutes "$TEST_STEP_DEADLINE_MIN"', check)
         self.assertIn('LOAD_GATE_SELF_HOSTED', check)
 
     def test_7795_ignored_anchors_start_before_checkout(self):
         self.assertLess(IGNORED.index('JOB_T0=$(date +%s)'), IGNORED.index('actions/checkout@'))
-        self.assertIn('timeout-minutes: 60', IGNORED)
-        self.assertEqual(IGNORED.count('--job-timeout-minutes 60'), 2)
+        self.assertIn('timeout-minutes: 120', IGNORED)
+        self.assertEqual(IGNORED.count('--job-timeout-minutes 120'), 2)
         self.assertIn('LOAD_GATE_MIN_SUITE_SECS: "400"', IGNORED)
 
     def test_7795_ignored_budget_checks_surround_prebuild(self):
@@ -63,7 +64,7 @@ class Wiring7795(unittest.TestCase):
             cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\necho "sample: test"\n')
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
-                       CALLS=str(root / 'calls'), JOB_T0=str(int(time.time()) - 3600 + 500),
+                       CALLS=str(root / 'calls'), JOB_T0=str(int(time.time()) - 7200 + 500),
                        LOAD_GATE_MIN_SUITE_SECS='400')
             result = subprocess.run(['bash', '-c', body], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=30)
