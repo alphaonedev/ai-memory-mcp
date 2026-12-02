@@ -161,12 +161,92 @@ async fn public_snapshot(pool: &sqlx::PgPool) -> Vec<serde_json::Value> {
 }
 
 #[cfg(feature = "sal-postgres")]
+struct OwnedScratchDb {
+    admin_url: String,
+    name: String,
+    dropped: bool,
+}
+
+#[cfg(feature = "sal-postgres")]
+impl OwnedScratchDb {
+    async fn create(lane_url: &str) -> Self {
+        let admin_url = pg_barrier::with_database(lane_url, "postgres");
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let name = format!("ai_memory_7101_{}_{suffix}", std::process::id());
+        let admin = sqlx::PgPool::connect(&admin_url)
+            .await
+            .expect("connect maintenance db");
+        sqlx::query(&format!(
+            "CREATE DATABASE {}",
+            pg_barrier::quote_ident(&name)
+        ))
+        .execute(&admin)
+        .await
+        .expect("create owned scratch db");
+        admin.close().await;
+        Self {
+            admin_url,
+            name,
+            dropped: false,
+        }
+    }
+
+    fn url(&self, lane_url: &str) -> String {
+        pg_barrier::with_database(lane_url, &self.name)
+    }
+
+    /// Drop ONLY this run's owned database, without `WITH (FORCE)` and without
+    /// sweeping any other database on the cluster (#7120 H1).
+    async fn cleanup(mut self) {
+        self.dropped = true;
+        if let Ok(admin) = sqlx::PgPool::connect(&self.admin_url).await {
+            let _ = sqlx::query(&format!(
+                "DROP DATABASE IF EXISTS {}",
+                pg_barrier::quote_ident(&self.name)
+            ))
+            .execute(&admin)
+            .await;
+            admin.close().await;
+        }
+    }
+}
+
+#[cfg(feature = "sal-postgres")]
+impl Drop for OwnedScratchDb {
+    fn drop(&mut self) {
+        if self.dropped {
+            return;
+        }
+        let admin_url = self.admin_url.clone();
+        let name = self.name.clone();
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async {
+                    if let Ok(admin) = sqlx::PgPool::connect(&admin_url).await {
+                        let _ = sqlx::query(&format!(
+                            "DROP DATABASE IF EXISTS {}",
+                            pg_barrier::quote_ident(&name)
+                        ))
+                        .execute(&admin)
+                        .await;
+                        admin.close().await;
+                    }
+                });
+            }
+        })
+        .join();
+    }
+}
+
+#[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn age_preserves_configured_schema_and_public_rows() {
     use ai_memory::store::KgBackend;
     use ai_memory::store::postgres::PostgresStore;
 
-    const SCRATCH_PREFIX: &str = "ai_memory_7101";
     const TENANT_OPTIONS: &str = "options=-c%20search_path=tenant_7101,public";
     let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok() else {
         eprintln!("SKIP: AI_MEMORY_TEST_POSTGRES_URL unset; #7101 postgres cell NOT executed");
@@ -175,10 +255,8 @@ async fn age_preserves_configured_schema_and_public_rows() {
     lane_db::assert_lane_database(&url);
     let _lock = FLAGS.lock().await;
     let _flags = LineageFlags::enable();
-    let scratch = pg_barrier::ScratchDb::create(&url, SCRATCH_PREFIX)
-        .await
-        .expect("private scratch database");
-    let scratch_url = scratch.url();
+    let scratch = OwnedScratchDb::create(&url).await;
+    let scratch_url = scratch.url(&url);
     let admin = sqlx::PgPool::connect(&scratch_url)
         .await
         .expect("scratch pool");
@@ -248,4 +326,5 @@ async fn age_preserves_configured_schema_and_public_rows() {
     tenant.pool().close().await;
     public.pool().close().await;
     admin.close().await;
+    scratch.cleanup().await;
 }
