@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 
 use crate::models::Memory;
-#[cfg(any(feature = "sal", test))]
+#[cfg(test)]
 use crate::models::namespace::MemoryScope;
 use crate::visibility::{ScopeArm, scope_arm_of};
 
