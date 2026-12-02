@@ -73,11 +73,21 @@ pub struct ChildGuard {
 impl ChildGuard {
     /// Take over `child`; its piped stderr is drained on a thread from now on,
     /// so a full pipe can never stall it and the text is there on a failure.
-    pub fn new(mut child: Child) -> Self {
+    pub fn new(child: Child) -> Self {
+        Self::new_gated(child, Arc::new(std::sync::atomic::AtomicBool::new(true)))
+    }
+
+    /// As [`Self::new`], but the stderr reader thread waits until `gate` is set
+    /// before reading (used by `#6142` regression cells to fix the "child exited
+    /// before stderr drained" state deterministically).
+    pub fn new_gated(mut child: Child, gate: Arc<std::sync::atomic::AtomicBool>) -> Self {
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let reader = child.stderr.take().map(|mut pipe| {
             let sink = Arc::clone(&stderr);
             std::thread::spawn(move || {
+                while !gate.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(WAIT_POLL);
+                }
                 let mut chunk = [0_u8; 1024];
                 while let Ok(n) = pipe.read(&mut chunk) {
                     if n == 0 {

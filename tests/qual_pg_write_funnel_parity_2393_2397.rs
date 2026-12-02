@@ -80,10 +80,11 @@ const AGE_UNPROJECT_CALL: &str = "unproject_memory_from_age(";
 /// leave-symmetric, 0 of 6 for postgres-only).
 const KIND_PROVENANCE_FUNNELS: &[&str] = &[
     // Already correct before #2393 — pinned so they cannot regress.
-    // #7093 — `store` is a thin delegator to the inherent `store_inner`, which
-    // owns the INSERT + column binds; the guard follows it, as for
-    // `store_with_embedding_inner` (#2771) and `archive_restore_inner` (#4447).
-    "store_inner",
+    // #8890 — `store` delegates its in-tx INSERT to `pg_store_in_tx` (shared
+    // with single-transaction vertical promote and `entity_register`); the
+    // guard follows the INSERT to the function that owns it (same precedent
+    // as `archive_restore_inner` #4447 and `store_with_embedding_inner` #2771).
+    "pg_store_in_tx",
     "store_batch", // #2289
     // #4447 — `archive_restore` is now a thin delegator to the inherent
     // `archive_restore_inner` (moved verbatim to
