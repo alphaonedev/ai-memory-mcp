@@ -1436,8 +1436,13 @@ mod tests {
         let _guard = crate::identity::test_agent_id::AgentIdOverride::set(BAD);
         let dir = TempDir::new().unwrap();
         let blocker = dir.path().join("not-a-directory");
-        crate::storage::snapshot_file::write_replacing(&blocker, "skill read blocker", b"blocker")
-            .unwrap();
+        let durability = crate::storage::snapshot_file::write_replacing(
+            &blocker,
+            "skill read blocker",
+            b"blocker",
+        )
+        .unwrap();
+        crate::storage::snapshot_file::require_durable(durability).unwrap();
         let unopenable_db = blocker.join("ai-memory.db");
         let want_reason = format!(
             "AI_MEMORY_AGENT_ID is invalid: {}",
