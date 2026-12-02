@@ -2216,3 +2216,8 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-11-21
 
 - path: src/federation/mod.rs
+
+### Amendment 2026-12-02
+
+- id: AI_MEMORY_FED_PEER_FINGERPRINTS
+- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG
