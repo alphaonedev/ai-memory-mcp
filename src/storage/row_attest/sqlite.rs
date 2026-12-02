@@ -442,7 +442,7 @@ fn verify_bound_key(
     Ok(bound)
 }
 
-fn refuse_anchor_unusable(why: &str) -> String {
+fn refuse_anchor_unusable(why: &dyn std::fmt::Display) -> String {
     refusal(&format!("{REFUSE_ANCHOR_UNUSABLE}: {why}"))
 }
 
