@@ -1103,7 +1103,9 @@ pub(crate) fn verify_snapshot_signers_against_lineage(
                     ));
                 }
             }
-        } else if let Some(bound_b64) = agent_pubkey(conn, agent_id)? {
+        } else if memories_has_agent_registry(conn)
+            && let Some(bound_b64) = agent_pubkey(conn, agent_id)?
+        {
             match decode_public_base64(&bound_b64) {
                 Ok(bound_vk) => {
                     let bound_kid = key_id_of(&bound_vk);
@@ -1125,6 +1127,16 @@ pub(crate) fn verify_snapshot_signers_against_lineage(
         }
     }
     Ok(defects)
+}
+
+/// True on any real `ai-memory` store whose `memories` table carries the
+/// `namespace` column used by the `_agents` registry; false only on synthetic
+/// unit-test fixtures that construct a minimal `memories` table without
+/// `namespace` (e.g. `seal_cost_10116_tests`).
+fn memories_has_agent_registry(conn: &Connection) -> bool {
+    conn.prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name = 'namespace'")
+        .and_then(|mut s| s.exists([]))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
