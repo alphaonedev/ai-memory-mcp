@@ -2290,3 +2290,12 @@ ruling, ratified under adversarial review.
 - path: src/federation/sync.rs
 - path: src/handlers/federation_receive.rs
 - path: src/handlers/federation_signing_check.rs
+
+### Amendment 2026-12-02
+
+- path: src/federation/mod.rs
+- path: src/federation/peer.rs
+- path: src/federation/pull_cursor.rs
+- path: src/federation/pull_seq.rs
+- path: src/federation/receive.rs
+- path: src/handlers/federation_receive.rs

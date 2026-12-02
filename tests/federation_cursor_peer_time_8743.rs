@@ -33,6 +33,8 @@
 //! shapes (reordering, duplicates, an advertised future `next_since`).
 
 mod common;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -68,7 +70,7 @@ const DEFAULT_PAGE: usize = 500;
 /// The receiver's agent id and the catch-up peer id.
 const LOCAL_ID: &str = "ai:receiver-8743";
 const PEER_ID: &str = "peer-8743";
-const TEST_NAMESPACE_8743: &str = "fed-8743";
+const TEST_NS_8743: &str = "fed-8743";
 /// Passes run per phase: enough for every multi-page case to drain.
 const PASSES_PER_PHASE: usize = 4;
 /// #8789 — corpus row-name prefix: the row fails `validate_memory`.
@@ -96,6 +98,8 @@ const FORGED_SIGNATURE_B64: &str = "!forged-8788!";
 /// the next window re-delivers it. Never more: the second window settles it
 /// below a newer row and the cursor passes it.
 const MAX_RECORDS_PER_REFUSED_ROW: usize = 2;
+
+static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// How the hostile peer shapes a page beyond the production semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +134,7 @@ fn memory_json(row: &PeerRow) -> serde_json::Value {
     let namespace = if row.name.starts_with(KIND_OUT_OF_SCOPE) {
         OUT_OF_SCOPE_NAMESPACE
     } else {
-        TEST_NAMESPACE_8743
+        TEST_NS_8743
     };
     let priority = if row.name.starts_with(KIND_INVALID) {
         INVALID_PRIORITY
@@ -554,7 +558,19 @@ async fn receiver(lp: Loop) -> Option<Receiver> {
         )),
         #[cfg(feature = "sal-postgres")]
         Loop::CatchupStorePostgres => {
+            let _ = key_dir_sandbox::pin();
             let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                let fail_closed = [
+                    "CI",
+                    "AI_MEMORY_TEST_PG_ISOLATE",
+                    "AI_MEMORY_TEST_POSTGRES_REQUIRE",
+                ]
+                .iter()
+                .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+                assert!(
+                    !fail_closed,
+                    "federation_cursor_peer_time_8743: AI_MEMORY_TEST_POSTGRES_URL must be set in CI/strict mode"
+                );
                 eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset (postgres cell)");
                 return None;
             };
@@ -666,7 +682,7 @@ async fn stored_ids(lp: Loop, rx: &Receiver) -> Vec<String> {
         // The corpus checks every row the catch-up wrote, whatever its scope.
         ctx.bypass_visibility = true;
         let mut filter = ai_memory::store::Filter::default();
-        filter.namespace = Some(TEST_NAMESPACE_8743.to_string());
+        filter.namespace = Some(TEST_NS_8743.to_string());
         filter.limit = DEFAULT_PAGE;
         let _ = lp;
         return store
@@ -683,7 +699,7 @@ async fn stored_ids(lp: Loop, rx: &Receiver) -> Vec<String> {
         .0
         .prepare("SELECT id FROM memories WHERE namespace = ?1")
         .expect("prepare");
-    stmt.query_map([TEST_NAMESPACE_8743], |r| r.get::<_, String>(0))
+    stmt.query_map([TEST_NS_8743], |r| r.get::<_, String>(0))
         .expect("query")
         .map(|r| r.expect("row"))
         .collect()
@@ -691,7 +707,7 @@ async fn stored_ids(lp: Loop, rx: &Receiver) -> Vec<String> {
 
 /// The single persisted cursor entry for this receiver, if any.
 fn cursor(rx: &Receiver) -> Option<String> {
-    let conn = rusqlite::Connection::open(&rx.db_path).expect("open db for cursor");
+    let conn = ai_memory::db::open(&rx.db_path).expect("open db for cursor");
     let clock = ai_memory::db::sync_state_load(&conn, LOCAL_ID).expect("sync_state_load");
     assert!(
         clock.entries.len() <= 1,
@@ -819,72 +835,65 @@ async fn run_case(lp: Loop, case: &Case) {
     );
 }
 
-/// Receiver-side posture shared by every cell: run the test in an isolated
-/// child process whose environment carries `PEER_ATTESTATION_ENV` from
-/// `execve` (zero `unsafe set_var` in a multi-threaded Tokio runtime, and
-/// zero env leak on panic).
-async fn run_loop_isolated(test_name: &str, lp: Loop) {
-    let env_key = ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
-    if std::env::var(env_key).as_deref() == Ok(PEER_SCOPE_JSON) {
-        for case in corpus() {
-            run_case(lp, &case).await;
-        }
-        return;
+/// Receiver-side posture shared by every cell: no inbound signature or
+/// enrollment requirement interferes with the cursor under test.
+async fn run_loop(lp: Loop) {
+    let _g = ENV_LOCK.lock().await;
+    let _scope = PeerScopeGuard::enter();
+    for case in corpus() {
+        run_case(lp, &case).await;
     }
-    let exe = std::env::current_exe().expect("resolve current test binary");
-    let output = std::process::Command::new(exe)
-        .args(["--exact", test_name, "--nocapture"])
-        .env(env_key, PEER_SCOPE_JSON)
-        .output()
-        .expect("spawn env-isolated child test process");
-    assert!(
-        output.status.success(),
-        "isolated child test `{test_name}` failed (status={:?}):\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
 }
 
-/// The catch-up peer's inbound namespace scope: `TEST_NAMESPACE_8743` only. The
+/// The catch-up peer's inbound namespace scope: `TEST_NS_8743` only. The
 /// default-on `AI_MEMORY_FED_REQUIRE_PUSH_NAMESPACE_SCOPE` refuses every row
 /// from a peer with no configured scope (#3582).
 const PEER_SCOPE_JSON: &str = r#"{"peer-8743":{"allowed_namespaces":["fed-8743"]}}"#;
 
+struct PeerScopeGuard;
+
+impl PeerScopeGuard {
+    fn enter() -> Self {
+        // SAFETY: every env mutation in this binary runs under `ENV_LOCK`, and
+        // no other thread reads the environment while the guard is held
+        // (precedent tests/g_issue_239_sync_scope.rs `reset_env`).
+        unsafe {
+            std::env::set_var(
+                ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
+                PEER_SCOPE_JSON,
+            );
+        }
+        Self
+    }
+}
+
+impl Drop for PeerScopeGuard {
+    fn drop(&mut self) {
+        // SAFETY: dropped while `ENV_LOCK` is still held by `run_loop`.
+        unsafe {
+            std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_sqlite_cursor_never_passes_receiver_clock_8743() {
-    run_loop_isolated(
-        "catchup_sqlite_cursor_never_passes_receiver_clock_8743",
-        Loop::CatchupSqlite,
-    )
-    .await;
+    run_loop(Loop::CatchupSqlite).await;
 }
 
 #[cfg(feature = "sal")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_store_sqlite_cursor_never_passes_receiver_clock_8743() {
-    run_loop_isolated(
-        "catchup_store_sqlite_cursor_never_passes_receiver_clock_8743",
-        Loop::CatchupStoreSqlite,
-    )
-    .await;
+    run_loop(Loop::CatchupStoreSqlite).await;
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_store_postgres_cursor_never_passes_receiver_clock_8743() {
-    run_loop_isolated(
-        "catchup_store_postgres_cursor_never_passes_receiver_clock_8743",
-        Loop::CatchupStorePostgres,
-    )
-    .await;
+    run_loop(Loop::CatchupStorePostgres).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_cycle_cursor_never_passes_receiver_clock_8743() {
-    run_loop_isolated(
-        "sync_cycle_cursor_never_passes_receiver_clock_8743",
-        Loop::SyncCycle,
-    )
-    .await;
+    run_loop(Loop::SyncCycle).await;
 }
