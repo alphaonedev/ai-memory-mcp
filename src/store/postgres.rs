@@ -49,6 +49,9 @@ mod hub;
 
 use crate::models::ConfidenceSource;
 mod coordination_create;
+// #4024 — federated transition identity recorded atomically with the CAS (own
+// module: postgres.rs is at its qual_10 budget).
+mod transition_identity_4024;
 // #3064 lane L-PGP — postgres SAL for the tools whose HTTP mirrors were
 // fail-closed 501 on this backend. Its own module because postgres.rs is at
 // its qual_10 module-size budget (the lane brief mandates a submodule over a
@@ -149,6 +152,8 @@ mod link_audit_7095;
 mod archive_purge_9945;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
+// #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
+mod delete_link_owner_9466;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -1841,12 +1846,18 @@ const MIGRATION_V100_TITLE_SLOT_LIVE_ROWS: &str =
 const MIGRATION_V101_A2A_TASKS: &str =
     include_str!("../../migrations/postgres/0058_v101_a2a_tasks.sql");
 
-/// v103 (#10040, 3-agent vote (71472661) V1-10040): the additive
+/// v104 (#10040, 3-agent vote (71472661) V1-10040): the additive
 /// `row_attestations` side table. The sqlite twin is
 /// `crate::storage::row_attest::sqlite::MIGRATION_V103_SQLITE`
 /// (`migrations/sqlite/0087_v104_row_attestations.sql`).
 const MIGRATION_V104_ROW_ATTESTATIONS: &str =
     include_str!("../../migrations/postgres/0060_v104_row_attestations.sql");
+
+/// v105 (#4024): durable operation identity for federated action transitions,
+/// recorded in the same transaction as the CAS. The sqlite twin is
+/// `MIGRATION_V105_SQLITE` (`migrations/sqlite/0088_v105_action_transition_nonces.sql`).
+const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str =
+    include_str!("../../migrations/postgres/0061_v105_action_transition_nonces.sql");
 
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
@@ -2243,7 +2254,10 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 // v103: #4371 clamp poisoned `version` counters above the replicated ceiling.
 // v104: #10040 additive `row_attestations` side table, column parity with
 //       the sqlite 0087 twin (migrations/postgres/0060_v104_row_attestations.sql).
-const CURRENT_SCHEMA_VERSION: i32 = 104;
+// v105 — #4024: `action_transition_nonces` (additive), the durable operation
+//       identity of a federated action transition, written in the CAS
+//       transaction. CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
+const CURRENT_SCHEMA_VERSION: i32 = 105;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -2749,11 +2763,15 @@ const REASON_UNSTAMPED_TENANT_ARCHIVE: &str = crate::errors::msg::REASON_UNSTAMP
 /// redacted clone when [`crate::secret_screen::redact_memory_for_storage`]
 /// detects credential material in `content`, `title`, any `tag`, or a
 /// metadata string-leaf value (minus the crypto/system carve-out), else
-/// `None` (caller keeps the original `&Memory`). NEVER refuses — the
-/// caller-origin REFUSE happens earlier in `validate::*`; the funnel only
-/// masks (federation / recovery / internal paths must converge).
-fn screen_storage_memory(memory: &Memory) -> Option<Memory> {
-    crate::secret_screen::redact_memory_for_storage(memory)
+/// `None` (caller keeps the original `&Memory`). #8855 round 2 (ruling
+/// (e)): a row whose redacted copy still screens as a hit is refused with
+/// `StoreError::InvalidInput` (the exact reason), so no row is stored.
+fn screen_storage_memory(memory: &Memory) -> StoreResult<Option<Memory>> {
+    crate::secret_screen::redact_memory_for_storage_checked(memory).map_err(|refusal| {
+        StoreError::InvalidInput {
+            detail: refusal.to_string(),
+        }
+    })
 }
 
 /// What one Postgres link write does (rust-1-98 CBC-02).
@@ -7718,6 +7736,36 @@ impl PostgresStore {
         tracing::info!(
             target: TRACE_TARGET,
             "schema migration v104 applied (#10040: row_attestations side table)"
+        );
+        Ok(())
+    }
+
+    /// v105 (#4024): additive `action_transition_nonces` — the durable
+    /// operation identity of a federated action transition, written by
+    /// `action_transition_cas_once` in the CAS transaction. Stamps literal 105.
+    async fn migrate_v105(&self) -> StoreResult<()> {
+        debug_assert!(
+            MIGRATION_V105_ACTION_TRANSITION_NONCES
+                .contains("CREATE TABLE IF NOT EXISTS action_transition_nonces"),
+            "#4024: the v105 DDL doc twin must create the identity table"
+        );
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v105 action-transition-nonces migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V105_ACTION_TRANSITION_NONCES)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v105 action-transition-nonces migration", e))?;
+        record_schema_version(&mut tx, 105).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v105 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v105 applied (#4024: federated transition identity is \
+             recorded atomically with the CAS)"
         );
         Ok(())
     }
@@ -18967,6 +19015,11 @@ pub(crate) fn to_store_err(what: &str, e: sqlx::Error) -> StoreError {
     }
 }
 
+/// Row-locking read of an action's current state: the compare-and-swap window
+/// opener shared by `action_transition`, `action_transition_cas` and the
+/// #4024 `action_transition_cas_once` (one spelling, one lock discipline).
+const PG_ACTION_STATE_FOR_UPDATE: &str = "SELECT state FROM actions WHERE id = $1 FOR UPDATE";
+
 /// #1709 Pillar 1 — `actions` by-id SELECT (canonical column order matching
 /// [`pg_row_to_action`]). One definition shared by the by-id reads.
 const PG_ACTION_SELECT_BY_ID: &str = "SELECT id, namespace, kind, state, title, payload, \
@@ -20781,6 +20834,8 @@ fn normalize_app_search_path(search_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod delete_link_owner_9466_tests;
+#[cfg(test)]
 mod normalize_app_search_path_tests;
 
 /// v1.0.0 #3055 — relocate ai-memory app tables out of the AGE `ag_catalog`
@@ -22315,7 +22370,7 @@ fn pg_store_prepare<'m>(
     // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
     // parity with the sqlite db::insert funnel). No-op unless screening
     // was seeded non-`off` and content carries credential material.
-    let screened = screen_storage_memory(memory);
+    let screened = screen_storage_memory(memory)?;
     let mut memory = screened.map_or(std::borrow::Cow::Borrowed(memory), std::borrow::Cow::Owned);
     // ARCH-1 (CRITICAL) — substrate governance pre-write parity with
     // the SQLite path. The `GOVERNANCE_PRE_WRITE` hook is consulted
@@ -23299,10 +23354,15 @@ impl MemoryStore for PostgresStore {
         // or no row carries a secret; only materializes a screened copy on a
         // hit.
         let screened_holder;
-        let memories: &[Memory] = if memories.iter().any(|m| screen_storage_memory(m).is_some()) {
+        let screened_rows = memories
+            .iter()
+            .map(screen_storage_memory)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let memories: &[Memory] = if screened_rows.iter().any(Option::is_some) {
             screened_holder = memories
                 .iter()
-                .map(|m| screen_storage_memory(m).unwrap_or_else(|| m.clone()))
+                .zip(screened_rows)
+                .map(|(m, s)| s.unwrap_or_else(|| m.clone()))
                 .collect::<Vec<_>>();
             &screened_holder
         } else {
@@ -23964,8 +24024,11 @@ impl MemoryStore for PostgresStore {
         // REFUSED under AI_MEMORY_REQUIRE_WHY_TRACE=1 by the gate below
         // (postgres parity with the sqlite path, whose `insert` gate fires
         // transitively).
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::capture_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let captured = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -24422,8 +24485,11 @@ impl MemoryStore for PostgresStore {
         // (`crate::recover::recover_from_transcript_store`) runs under a
         // bypass context (env #95: never lose a recovered turn), while a
         // tenant-context recover write is gated below.
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::recover_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let recovered = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -26440,41 +26506,12 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("begin delete_link tx", e))?;
 
-        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
-        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
-        // future SAL caller could reach). Pre-fix this discarded `_ctx` and let
-        // any caller sever any edge by (source, target). A non-owner gets
-        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
-        // so there is no existence oracle. Endpoint owners are read INSIDE the
-        // tx (raw metadata, unfiltered by lifecycle). Operator lanes
-        // (`ctx.bypass_visibility`) skip the gate.
-        if !ctx.bypass_visibility {
-            let source: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT metadata->>'agent_id', metadata->>'target_agent_id' \
-                 FROM memories WHERE id = $1",
-            )
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("delete_link source owner lookup", e))?;
-            let target_owner: Option<Option<String>> =
-                sqlx::query_scalar("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
-                    .bind(target_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("delete_link target owner lookup", e))?;
-            let (source_owner, source_target) = source
-                .map(|(o, t)| (o.unwrap_or_default(), t.unwrap_or_default()))
-                .unwrap_or_default();
-            let target_owner = target_owner.flatten().unwrap_or_default();
-            if !crate::store::caller_may_delete_link(
-                &source_owner,
-                &source_target,
-                &target_owner,
-                ctx.effective_principal(),
-            ) {
-                return Ok(false);
-            }
+        // #9466 / #3275 — SAL-side caller-owns gate (`FOR SHARE` inside the
+        // DELETE tx via `delete_link_gate`; extracted for `qual_10` budget).
+        if !delete_link_owner_9466::check_delete_link_owner(&mut tx, ctx, source_id, target_id)
+            .await?
+        {
+            return Ok(false);
         }
 
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
@@ -26676,8 +26713,8 @@ impl MemoryStore for PostgresStore {
         // inbound write for a tombstoned id (tombstone-wins) so a stale
         // peer cannot revive a forgotten/GDPR-erased row via LWW —
         // idempotent no-op return, logged for audit. (b) G29 credential
-        // REDACT: ALWAYS redact, NEVER refuse (a refused inbound row
-        // would diverge replicas; no-op unless screening was seeded
+        // REDACT: redact; #8855 round 2 (e) refuses only a copy that
+        // still screens as a hit (no-op unless screening was seeded
         // non-`off`). Wave-2 B4 — use `redact_memory_for_receive`
         // (ReceiveAttestationLeaves), matching `merge_inbound`. The
         // pre-B4 TrustedByName carve-out
@@ -26698,7 +26735,12 @@ impl MemoryStore for PostgresStore {
             );
             return Ok(memory.id.clone());
         }
-        let screened = crate::secret_screen::redact_memory_for_receive(memory);
+        let screened =
+            crate::secret_screen::redact_memory_for_receive_checked(memory).map_err(|refusal| {
+                StoreError::InvalidInput {
+                    detail: refusal.to_string(),
+                }
+            })?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // Federation-pushed memories must clear the same pre-write
@@ -30610,12 +30652,11 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin action_transition tx", e))?;
-        let current: Option<String> =
-            sqlx::query_scalar("SELECT state FROM actions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("action_transition select", e))?;
+        let current: Option<String> = sqlx::query_scalar(PG_ACTION_STATE_FOR_UPDATE)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("action_transition select", e))?;
         let Some(cs) = current else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
@@ -30688,12 +30729,11 @@ impl MemoryStore for PostgresStore {
             .map_err(|e| to_store_err("begin action_transition_cas tx", e))?;
         // `FOR UPDATE` locks the row for the compare-and-swap window so a
         // concurrent transition cannot slip between the read and the write.
-        let current: Option<String> =
-            sqlx::query_scalar("SELECT state FROM actions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("action_transition_cas select", e))?;
+        let current: Option<String> = sqlx::query_scalar(PG_ACTION_STATE_FOR_UPDATE)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("action_transition_cas select", e))?;
         let Some(cs) = current else {
             // tx rolls back on drop — nothing was written.
             return Ok(CasOutcome::NotFound);
@@ -30723,6 +30763,18 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("commit action_transition_cas", e))?;
         Ok(CasOutcome::Applied(action))
+    }
+
+    async fn action_transition_cas_once(
+        &self,
+        _ctx: &CallerContext,
+        t: &crate::actions::RemoteTransition<'_>,
+    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        // Gate here as well as in the child module: the record-stop parity
+        // scanner (`qual_pg_record_stop_gate_parity_3175`) reads only this file.
+        self.gate_record_stop().await?;
+        // #4024 — one transaction: row lock, identity probe, CAS, identity insert.
+        self.transition_cas_once_tx(t).await
     }
 
     async fn action_list(
@@ -34797,6 +34849,7 @@ impl MemoryStore for PostgresStore {
             // postgres uses pgvector indexes which don't expose either.
             dim_violations: 0,
             index_evictions_total: 0,
+            action_transition_nonces: self.count_transition_nonces().await?,
         })
     }
 
@@ -35715,7 +35768,7 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
         // parity); masks before the embedding + bind. No-op unless seeded.
-        let screened = screen_storage_memory(memory);
+        let screened = screen_storage_memory(memory)?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // The semantic-recall write path MUST consult the hook just
@@ -38333,11 +38386,11 @@ mod tests {
     //   cargo test --features sal-postgres store::postgres -- --nocapture
     // ------------------------------------------------------------------
 
-    fn postgres_url() -> Option<String> {
+    pub(super) fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
     }
 
-    fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
+    pub(super) fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             id: id.to_string(),
@@ -42551,12 +42604,11 @@ mod tests {
                 .execute(&store.pool)
                 .await;
     }
-
-    #[path = "sal_tail_tests_qual10.rs"]
-    mod sal_tail_tests_qual10;
 }
 
 // Test module declarations live at EOF (the literal gate treats code after the
 // first `#[cfg(test)]` as test code).
 #[cfg(test)]
 mod pgvector_preflight_tests_3264;
+#[cfg(test)]
+mod sal_tail_qual10_tests;

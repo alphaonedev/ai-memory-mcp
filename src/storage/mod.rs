@@ -33,6 +33,10 @@ pub const MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE: &str =
     "vertical promote pending-store payload missing id or to_namespace";
 
 pub(crate) const TABLE_MEMORIES: &str = "memories";
+/// #9466 — the raw `metadata` text of the `memories` row `id`, unfiltered by
+/// lifecycle. Shared by the SQLite store adapter and the HTTP unlink gate
+/// (`handlers/links.rs`), which builds in every feature set.
+pub(crate) const MEMORY_METADATA_BY_ID_SQL: &str = "SELECT metadata FROM memories WHERE id = ?1";
 /// Cold mirror of [`TABLE_MEMORIES`]; see its docs.
 pub(crate) const TABLE_ARCHIVED_MEMORIES: &str = "archived_memories";
 /// v70 / #1771 / #3250 — edge-preservation snapshot of `memory_links`.
@@ -2406,12 +2410,13 @@ fn insert_inner(
     // backstop on the local-authorship funnel. Caller-origin writes are
     // REFUSED earlier (validate_*); any secret reaching here is from an
     // internal re-store path (curator / autonomy) that bypasses validation,
-    // so it is masked, never refused (preserving the internal write). #1844
+    // so it is masked; #8855 round 2 (e) refuses a residual copy. #1844
     // extends the mask from `content` to title / tags / metadata string-leaf
     // values (minus the crypto/system carve-out). No-op unless
     // `AI_MEMORY_SECRET_SCREEN_MODE` was seeded non-`off`.
     let redacted_mem;
-    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_storage(mem) {
+    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_storage_checked(mem)?
+    {
         redacted_mem = redacted;
         &redacted_mem
     } else {
@@ -5702,11 +5707,7 @@ pub(crate) fn caller_may_mutate_live_row(
 ) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let metadata: Option<String> = conn
-        .query_row(
-            "SELECT metadata FROM memories WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
+        .query_row(MEMORY_METADATA_BY_ID_SQL, params![id], |r| r.get(0))
         .optional()?;
     let Some(metadata) = metadata else {
         return Ok(false);
@@ -15615,6 +15616,14 @@ fn revoke_agent_pubkey_no_tx(conn: &Connection, agent_id: &str) -> Result<()> {
 /// (pm-v3.1 no-hardcoded-literals discipline).
 const CTX_DECODE_RECOVERY_PUBKEY: &str = "decoding recovery pubkey";
 
+/// Shared refusal suffix when no lineage is enrolled (#10118).
+pub const SUCCESSION_ERR_NO_LINEAGE: &str = "run enroll-lineage first";
+/// Shared refusal suffix when `k_old` carries no private signing half (#10118).
+pub const SUCCESSION_ERR_PUBLIC_ONLY: &str = "is public-only — cannot sign a succession";
+/// Shared refusal suffix when `k_old` is not the current lineage head (#10118).
+pub const SUCCESSION_ERR_NOT_HEAD: &str =
+    "only the head key can hand the identity off (key-LOSS recovery lands in v1.0)";
+
 fn lineage_witness_event_type(reason: crate::identity::lineage::LineageReason) -> &'static str {
     use crate::identity::lineage::LineageReason;
     match reason {
@@ -16157,140 +16166,11 @@ pub fn enroll_lineage(
     Ok(record)
 }
 
-/// Validate the preconditions for a key succession (`k_old` must be the
-/// private half of the current enrolled lineage head) and return that head
-/// record without writing anything (#10083 M5).
-///
-/// # Errors
-///
-/// No enrolled lineage, a public-only `k_old`, an undecodable head key, or
-/// a `k_old` whose public key does not match the current lineage head.
-pub fn succession_head(
-    conn: &Connection,
-    agent_id: &str,
-    k_old: &crate::identity::keypair::AgentKeypair,
-) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
-        anyhow::bail!("no lineage enrolled for '{agent_id}' — run enroll-lineage first");
-    };
-    if !k_old.can_sign() {
-        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a succession");
-    }
-    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
-        .context("decoding lineage head key")?;
-    if head_key.to_bytes() != k_old.public.to_bytes() {
-        anyhow::bail!(
-            "signing keypair is not the current lineage head for '{agent_id}' — only the \
-             head key can hand the identity off (key-LOSS recovery lands in v1.0)"
-        );
-    }
-    Ok(head)
-}
-
-/// Mint + persist a ROTATION succession from the current head to
-/// `successor_pubkey_b64`, signed by `k_old` (#1828 G13).
-///
-/// `k_old` must hold the private half of the CURRENT head key.
-/// `recovery_pubkey_b64 = None` carries the head's recovery commitment
-/// forward unchanged; `Some(key)` re-registers it (the
-/// `register-recovery-key` CLI passes the current head as successor —
-/// a self-rotation that only updates the recovery commitment).
-///
-/// # Errors
-///
-/// No enrolled lineage, a `k_old` that is public-only or not the head
-/// key, an undecodable successor/recovery key, or any
-/// [`append_lineage_record`] failure.
-pub fn append_succession(
-    conn: &Connection,
-    agent_id: &str,
-    k_old: &crate::identity::keypair::AgentKeypair,
-    successor_pubkey_b64: &str,
-    recovery_pubkey_b64: Option<&str>,
-) -> Result<crate::identity::lineage::LineageRecord> {
-    let head = succession_head(conn, agent_id, k_old)?;
-    crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
-        .context("decoding successor pubkey")?;
-    if let Some(rec) = recovery_pubkey_b64 {
-        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
-    }
-    // None carries the existing recovery commitment forward so a plain
-    // rotation never silently drops an enrolled recovery key.
-    let recovery = recovery_pubkey_b64
-        .map(str::to_string)
-        .or_else(|| head.recovery_pubkey_b64.clone());
-    let record = crate::identity::lineage::LineageRecord::rotation(
-        &head,
-        successor_pubkey_b64,
-        recovery,
-        &Utc::now().to_rfc3339(),
-    )?;
-    let sig = crate::identity::sign::sign_succession(k_old, &record.to_signable())?;
-    append_lineage_record(conn, agent_id, &record, &sig)?;
-    Ok(record)
-}
-
-/// v1.0.0 #1949 — mint + persist a REVOCATION succession from the
-/// current head to `successor_pubkey_b64` (the fresh post-revocation
-/// head), signed by `k_old` (the current head key), dating a suspected
-/// compromise from `suspected_compromise_from_seq` (a `signed_events`
-/// witness SEQUENCE high-water mark — the ordering authority, never
-/// wall-clock).
-///
-/// Rides the same chain as [`append_succession`] (epoch +1,
-/// predecessor == head successor, C1/C3/C5 anchoring, single
-/// [`crate::identity::lineage::verify_lineage`] walk). **Verdict-surface
-/// only** — entries in `[suspected_compromise_from_seq, S_rev)` are
-/// downgraded to a Suspect verdict by the verify-audit-trail readout;
-/// there is NO write-path enforcement this train (R13).
-///
-/// # Errors
-///
-/// No enrolled lineage, a `k_old` that is public-only or not the head
-/// key, an undecodable successor/recovery key, or any
-/// [`append_lineage_record`] failure.
-pub fn append_revocation(
-    conn: &Connection,
-    agent_id: &str,
-    k_old: &crate::identity::keypair::AgentKeypair,
-    successor_pubkey_b64: &str,
-    suspected_compromise_from_seq: u64,
-    recovery_pubkey_b64: Option<&str>,
-) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
-        anyhow::bail!("no lineage enrolled for '{agent_id}' — nothing to revoke");
-    };
-    if !k_old.can_sign() {
-        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a revocation");
-    }
-    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
-        .context("decoding lineage head key")?;
-    if head_key.to_bytes() != k_old.public.to_bytes() {
-        anyhow::bail!(
-            "signing keypair is not the current lineage head for '{agent_id}' — only the \
-             head key can sign a revocation this train (recovery-signed revocation lands in v1.0)"
-        );
-    }
-    crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
-        .context("decoding successor pubkey")?;
-    if let Some(rec) = recovery_pubkey_b64 {
-        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
-    }
-    // None carries the existing recovery commitment forward.
-    let recovery = recovery_pubkey_b64
-        .map(str::to_string)
-        .or_else(|| head.recovery_pubkey_b64.clone());
-    let record = crate::identity::lineage::LineageRecord::revocation(
-        &head,
-        successor_pubkey_b64,
-        suspected_compromise_from_seq,
-        recovery,
-        &Utc::now().to_rfc3339(),
-    )?;
-    let sig = crate::identity::sign::sign_succession(k_old, &record.to_signable())?;
-    append_lineage_record(conn, agent_id, &record, &sig)?;
-    Ok(record)
-}
+mod succession_preconditions;
+pub use succession_preconditions::{
+    SuccessionChecked, append_revocation, append_revocation_checked, append_succession,
+    append_succession_checked, succession_preconditions,
+};
 
 /// v1.0.0 #1831 (G17) — deterministically mint the recovery record that
 /// succeeds the current head, WITHOUT signing/persisting it. Shared by the
@@ -16508,6 +16388,9 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
     // `stats` lets `memory_stats` callers and `ai-memory doctor` (P7) flag
     // operators who are sustaining at the index cap.
     let index_evictions_total = crate::hnsw::index_evictions_total();
+    // #4024 — durable federated-transition identities (never pruned below the
+    // replay window); a pre-v101 database reports an honest 0.
+    let action_transition_nonces = crate::actions::count_transition_nonces(conn)?;
 
     Ok(Stats {
         total,
@@ -16521,6 +16404,7 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
         db_size_bytes,
         dim_violations,
         index_evictions_total,
+        action_transition_nonces,
     })
 }
 
@@ -18683,15 +18567,16 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // the write transaction below (#4029, #8744), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
-    // federation RECEIVE funnel. ALWAYS redact, NEVER refuse: a refused
-    // inbound row would diverge replicas (the merge primitive), so a relayed
-    // secret is masked, not rejected. #1844 extends the mask from `content`
+    // federation RECEIVE funnel. A relayed secret is masked; #8855 round 2
+    // (e) refuses only a row whose redacted copy still screens as a hit (no
+    // row is stored from it, on either backend). #1844: mask from `content`
     // to title / tags / metadata string-leaf values. #3299: receive uses
     // `redact_memory_for_receive` so attestation STRING leaves survive but
     // hostile `*_b64` OBJECT subtrees are screened.
     // No-op unless screening was seeded non-`off`.
     let redacted_mem;
-    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_receive(mem) {
+    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_receive_checked(mem)?
+    {
         redacted_mem = redacted;
         &redacted_mem
     } else {

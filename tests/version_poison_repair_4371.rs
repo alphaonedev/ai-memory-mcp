@@ -173,7 +173,11 @@ mod sqlite {
         let stamp: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .expect("stamp");
-        assert_eq!(stamp, 103, "the ladder reaches the v103 tip");
+        assert_eq!(
+            stamp,
+            ai_memory::storage::current_schema_version_for_tests(),
+            "the ladder reaches the current schema tip (v103 repair applied)"
+        );
 
         // Idempotent: reopen again, nothing moves.
         drop(conn);
@@ -493,7 +497,10 @@ mod pg {
             .fetch_one(store.pool())
             .await
             .expect("stamp");
-        assert_eq!(stamp, 103);
+        assert_eq!(
+            i64::from(stamp),
+            ai_memory::storage::current_schema_version_for_tests()
+        );
 
         // Idempotent: another connect changes nothing.
         drop(store);

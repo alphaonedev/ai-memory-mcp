@@ -11587,15 +11587,41 @@ legacy_scoring = false
         assert!(!cfg.effective_anonymize_default());
     }
 
+    /// #8634: local drop-guard that sets and restores `HOME` on scope exit
+    /// (including panic) while the caller's `env_var_lock()` guard is held.
+    struct HomeRestoreGuard(Option<std::ffi::OsString>);
+
+    impl HomeRestoreGuard {
+        fn set(val: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os("HOME");
+            // SAFETY: callers always declare `let _g = env_var_lock();` first.
+            unsafe { std::env::set_var("HOME", val) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for HomeRestoreGuard {
+        fn drop(&mut self) {
+            // SAFETY: callers always declare `let _g = env_var_lock();` before
+            // constructing `HomeRestoreGuard`, so Drop runs while `_g` is held.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn write_default_if_missing_creates_file_then_noops() {
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
         // Use a temp dir as $HOME so we don't clobber a real config.
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        crate::test_tmp_retain::retain(tmp); // HOME stays set: keep it alive (#6122)
+        // #8634: restore HOME on drop (also on panic); a HOME left pointing at this
+        // removed tempdir let a later model download recreate it under TMPDIR.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
         // First call writes the file.
         AppConfig::write_default_if_missing().expect("first call writes the default config");
         let expected = AppConfig::config_path().unwrap();
@@ -11661,13 +11687,14 @@ legacy_scoring = false
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
         let prev_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        // #8634: restore HOME on drop (also on panic); the test used to leave it at /some/home.
+        let _home_guard = HomeRestoreGuard::set("/some/home");
         // SAFETY: env mutation serialised by `_g`.
         unsafe {
             // Clear XDG_CONFIG_HOME so `dirs::config_dir()` falls back to
             // `$HOME/.config` for this assertion (#3002 makes config_path
             // XDG-aware; without this the host's XDG value would win).
             std::env::remove_var("XDG_CONFIG_HOME");
-            std::env::set_var("HOME", "/some/home");
         }
         let path = AppConfig::config_path().unwrap();
         assert!(path.starts_with("/some/home"));
@@ -12635,9 +12662,8 @@ legacy_scoring = false
         // mid-mutation.
         let _g = env_var_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
-        crate::test_tmp_retain::retain(tmp); // HOME stays set: keep it alive (#6122)
+        // #8634: restore HOME on drop (also on panic), see the sibling test above.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
         AppConfig::write_default_if_missing().expect("default config written");
         let written = AppConfig::config_path().expect("config_path resolves");
         let contents = std::fs::read_to_string(&written).expect("default toml written");

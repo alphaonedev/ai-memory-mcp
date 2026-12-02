@@ -302,6 +302,9 @@ pub(super) fn postgres_stats_envelope(stats: &crate::models::Stats) -> serde_jso
         "expiring_soon": stats.expiring_soon,
         "links_count": stats.links_count,
         "db_size_bytes": stats.db_size_bytes,
+        // v1.0.0 #4024 — durable transition-identity row count, SHAPE PARITY
+        // with the sqlite handler (which serializes `Stats` directly).
+        "action_transition_nonces": stats.action_transition_nonces,
         (field_names::STORAGE_BACKEND): "postgres",
     })
 }
@@ -331,6 +334,7 @@ mod stats_envelope_parity_tests {
             db_size_bytes: 4096,
             dim_violations: 0,
             index_evictions_total: 0,
+            action_transition_nonces: 3,
         };
 
         // The SQLite handler serializes this shared `Stats` value directly.
@@ -1094,7 +1098,7 @@ pub fn unlink_gate(
     caller: &str,
     site: crate::identity::owner_stamp::MutationSite,
 ) -> Option<axum::response::Response> {
-    use crate::identity::owner_stamp::unlink_admitted;
+    use crate::identity::owner_stamp::{LinkEndpoint, UnlinkVerdict, unlink_verdict};
     if caller == crate::identity::sentinels::DAEMON_PRINCIPAL {
         return None;
     }
@@ -1105,13 +1109,13 @@ pub fn unlink_gate(
     let Some(src) = source else {
         return Some(not_visible_refusal(resource));
     };
-    let admitted = unlink_admitted(
-        &src.metadata,
-        target.map(|(t, _)| &t.metadata),
+    let admitted = unlink_verdict(
+        LinkEndpoint::of(&src.metadata),
+        target.map_or(LinkEndpoint::Absent, |(t, _)| LinkEndpoint::of(&t.metadata)),
         source_id,
         caller,
         site,
-    );
+    ) == UnlinkVerdict::Admit;
     if admitted {
         return None;
     }
