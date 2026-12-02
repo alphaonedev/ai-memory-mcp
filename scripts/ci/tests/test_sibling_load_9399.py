@@ -938,6 +938,7 @@ CENSUS_ALLOWLIST = {
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/tests/impact_fixture.py': (('from impact import', 'sys.path.insert'), REASON_TEST_HELPER),
     'ci/tests/tmp_runtime_guard_7393.py': (('sys.path.insert',), REASON_TEST_HELPER),

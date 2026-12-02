@@ -162,6 +162,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",
+                     "Shared test database reference gate unit tests (#7031)",
+                     "Refuse shared test database references (#7031)",
                      "Target sweep unit tests (#7160)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
