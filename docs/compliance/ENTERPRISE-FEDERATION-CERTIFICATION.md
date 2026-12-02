@@ -2299,3 +2299,12 @@ ruling, ratified under adversarial review.
 - path: src/federation/pull_seq.rs
 - path: src/federation/receive.rs
 - path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- id: AI_MEMORY_FED_PEER_ATTESTATION
+- path: src/federation/pull_cursor.rs
+- path: src/federation/receive.rs
+- path: src/federation/signing.rs
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_signing_check.rs

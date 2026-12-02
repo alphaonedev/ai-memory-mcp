@@ -416,16 +416,28 @@ fn sync_write(
         let disposition = sync_disposition(dest, mem)?;
         if disposition == SyncDisposition::Write {
             match mode {
-                SyncWrite::Insert => db::insert(dest, mem),
-                SyncWrite::InsertIfNewer => db::insert_if_newer(dest, mem),
-            }?;
+                SyncWrite::Insert => {
+                    db::insert(dest, mem)?;
+                    return Ok((disposition, true));
+                }
+                SyncWrite::InsertIfNewer => {
+                    // #9147 C5 — a receiver merge-barrier drop wrote nothing,
+                    // so it is not counted as pulled/pushed.
+                    let applied = matches!(
+                        db::insert_if_newer_outcome(dest, mem)?,
+                        crate::storage::InboundMergeOutcome::Applied(_)
+                    );
+                    return Ok((disposition, applied));
+                }
+            }
         }
-        Ok(disposition)
+        Ok((disposition, false))
     });
     match verdict {
-        Ok(SyncDisposition::Write) => tally.written += 1,
-        Ok(SyncDisposition::KeptDestination) => tally.kept_destination += 1,
-        Ok(SyncDisposition::Covenant) => tally.skipped_by_covenant += 1,
+        Ok((SyncDisposition::Write, true)) => tally.written += 1,
+        Ok((SyncDisposition::Write, false)) => {}
+        Ok((SyncDisposition::KeptDestination, _)) => tally.kept_destination += 1,
+        Ok((SyncDisposition::Covenant, _)) => tally.skipped_by_covenant += 1,
         Err(e) => {
             tally.refused += 1;
             tracing::warn!(memory_id = %mem.id, "sync: destination refused the row: {e:#}");

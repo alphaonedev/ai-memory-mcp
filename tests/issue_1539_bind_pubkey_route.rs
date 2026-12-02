@@ -260,7 +260,7 @@ async fn bind_pubkey_route_happy_path_1539() {
     let (router, _f) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     let resp = router
         .clone()
@@ -332,7 +332,7 @@ async fn bind_pubkey_route_unregistered_agent_errors_1539() {
 
     // #3464 — present a VALID possession proof so this test still exercises the
     // registration pre-check rather than stopping at the proof gate.
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let body = proved_bind_body(&router, "ai:never-registered", ADMIN_CALLER, &kp).await;
     let resp = router
         .clone()
@@ -473,7 +473,7 @@ async fn bind_pubkey_route_challenge_is_single_use_3464() {
     let (router, _f) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     let first = router
         .clone()
@@ -502,7 +502,7 @@ async fn bind_pubkey_route_refuses_stale_durable_challenge_3464() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let challenge = take_challenge(&router, TARGET_AGENT, ADMIN_CALLER, &kp.public_base64()).await;
     let proof = ai_memory::identity::pubkey_bind::sign_bind_challenge(
         kp.private.as_ref().expect("private"),
@@ -628,7 +628,10 @@ async fn unsigned_malformed_import_is_per_row(router: &axum::Router) {
 
 /// Drive the real admin routes through bootstrap, retry, hijack, cross-agent,
 /// stale, replay, and closed-history refusal on the supplied backend.
-async fn public_bind_matrix(state: AppState) {
+async fn public_bind_matrix(
+    state: AppState,
+    #[cfg(feature = "sal-postgres")] pg_pool: Option<&sqlx::PgPool>,
+) {
     let router = router_for_state(state.clone());
     register_target_agent(&router).await;
     let owner = valid_keypair();
@@ -679,20 +682,13 @@ async fn public_bind_matrix(state: AppState) {
         ai_memory::handlers::StorageBackend::Postgres => {
             #[cfg(feature = "sal-postgres")]
             {
-                let url =
-                    std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required");
-                let pool = sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect(&url)
-                    .await
-                    .expect("own PG database");
+                let pool = pg_pool.expect("own PG pool required");
                 sqlx::query("UPDATE agent_pubkey_challenges SET expires_at = $1 WHERE nonce = $2")
                     .bind(&past)
                     .bind(nonce)
-                    .execute(&pool)
+                    .execute(pool)
                     .await
                     .expect("expire own challenge");
-                pool.close().await;
             }
             #[cfg(not(feature = "sal-postgres"))]
             panic!("PostgreSQL fixture requires sal-postgres");
@@ -742,22 +738,22 @@ async fn public_bind_matrix(state: AppState) {
 #[tokio::test]
 async fn sqlite_admin_route_security_matrix_3464() {
     let (state, _file) = build_app_fixture();
-    public_bind_matrix(state).await;
+    public_bind_matrix(
+        state,
+        #[cfg(feature = "sal-postgres")]
+        None,
+    )
+    .await;
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_admin_route_security_matrix_3464() {
     let (mut state, _file) = build_app_fixture();
-    let url =
-        std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("own PG URL required; no soft skip");
-    state.store = Arc::new(
-        ai_memory::store::postgres::PostgresStore::connect(&url)
-            .await
-            .expect("own PG database"),
-    );
+    let (_scratch, store, pool) = open_scratch_pg_10109().await;
+    state.store = Arc::new(store);
     state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
-    public_bind_matrix(state).await;
+    public_bind_matrix(state, Some(&pool)).await;
 }
 
 /// #10109 (A2, SQLite): an idempotent same-key HTTP rebind changes nothing and
@@ -773,7 +769,7 @@ async fn sqlite_same_key_rebind_writes_nothing_10109() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     let first_resp = router
         .clone()
@@ -942,7 +938,7 @@ async fn postgres_same_key_rebind_writes_nothing_10109() {
     let reg_resp = router.clone().oneshot(reg_req).await.expect("reg resp");
     assert_eq!(reg_resp.status(), StatusCode::CREATED);
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     let first_resp = router
         .clone()
@@ -1161,7 +1157,7 @@ async fn sqlite_genesis_after_bind_preserves_agent_row_10197() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     let first_resp = router
         .clone()
@@ -1321,7 +1317,7 @@ async fn postgres_genesis_after_bind_succeeds_and_preserves_agent_row_10196() {
     let reg_resp = router.clone().oneshot(reg_req).await.expect("reg resp");
     assert_eq!(reg_resp.status(), StatusCode::CREATED);
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     let first_resp = router
         .clone()
@@ -1550,7 +1546,7 @@ async fn sqlite_armed_bind_matrix_admin_and_non_admin_10109() {
     let bootstrap_router = router_for_state(state);
     register_target_agent(&bootstrap_router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&bootstrap_router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         bootstrap_router
@@ -1567,6 +1563,10 @@ async fn sqlite_armed_bind_matrix_admin_and_non_admin_10109() {
     // cutovers are signed, the live `_agents` row receives a signed baseline
     // attestation, and the trust anchor seals this DB file.
     let db_path = file.path().to_path_buf();
+    // #10171: provision TARGET_AGENT's public key in the test key directory so
+    // arm_with_key / trust-anchor verification finds the anchored current key.
+    let anchor_dir = ai_memory::identity::keypair::default_key_dir().expect("test key dir");
+    ai_memory::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
     let arm_conn = ai_memory::db::open(&db_path).expect("open db to arm");
     ai_memory::storage::row_attest::sqlite::arm_with_key(
         &arm_conn,
@@ -1824,7 +1824,7 @@ async fn postgres_armed_bind_matrix_admin_and_non_admin_10109() {
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -2127,7 +2127,7 @@ async fn sqlite_sal_lineage_refusal_preserves_typed_cause_10227() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let bootstrap = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -2248,7 +2248,7 @@ async fn bind_pubkey_route_closed_history_log_child_10109() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let bootstrap = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     let ok_resp = router
         .clone()
@@ -2506,7 +2506,7 @@ async fn postgres_bind_pubkey_route_refusal_causes_and_audit_child_10229() {
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let bootstrap = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -2685,7 +2685,7 @@ async fn sqlite_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -3059,7 +3059,7 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -3437,11 +3437,11 @@ async fn postgres_flat_only_same_key_genesis_and_bind_preserve_agent_row_10231()
         .execute(&mut *tx)
         .await
         .expect("stage PG non-canonical flat key");
-        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
-            .execute(&mut *tx)
-            .await
-            .expect("enable v97 trigger in tx");
         tx.commit().await.expect("commit noncanon fixture tx");
+        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&pool)
+            .await
+            .expect("enable v97 trigger after commit");
     }
     let noncanon_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     let noncanon_resp = router
@@ -3561,7 +3561,7 @@ async fn sqlite_flat_only_same_key_guardian_recovery_preserves_agent_row_10368()
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -3764,7 +3764,7 @@ async fn postgres_flat_only_same_key_guardian_recovery_preserves_agent_row_10368
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -3933,7 +3933,7 @@ async fn sqlite_flat_only_backfill_rejects_invalid_bound_at_10369() {
     let router = router_for_state(state);
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -4100,7 +4100,7 @@ async fn sqlite_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
     let (router, file) = build_router_fixture();
     register_target_agent(&router).await;
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -4250,7 +4250,7 @@ async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -4288,13 +4288,13 @@ async fn postgres_flat_only_backfill_rejects_invalid_bound_at_10369() {
                     .execute(&mut *tx)
                     .await
                     .expect("stage PG legacy row");
+                tx.commit().await.expect("commit stage tx");
                 sqlx::query(
                     "ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97",
                 )
-                .execute(&mut *tx)
+                .execute(&pool)
                 .await
-                .expect("enable v97 trigger in tx");
-                tx.commit().await.expect("commit stage tx");
+                .expect("enable v97 trigger after commit");
             }
         };
 
@@ -4407,7 +4407,7 @@ async fn postgres_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
         StatusCode::CREATED
     );
 
-    let kp = valid_keypair();
+    let kp = ai_memory::identity::keypair::generate(TARGET_AGENT).expect("generate keypair");
     let first_body = proved_bind_body(&router, &agent, ADMIN_CALLER, &kp).await;
     assert_eq!(
         router
@@ -4444,11 +4444,11 @@ async fn postgres_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
         .execute(&mut *tx)
         .await
         .expect("stage PG legacy row");
-        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
-            .execute(&mut *tx)
-            .await
-            .expect("enable v97 trigger in tx");
         tx.commit().await.expect("commit stage tx");
+        sqlx::query("ALTER TABLE memories ENABLE TRIGGER agent_pubkey_history_authoritative_v97")
+            .execute(&pool)
+            .await
+            .expect("enable v97 trigger after commit");
     }
 
     let before_row: (String, serde_json::Value, String) = sqlx::query_as(

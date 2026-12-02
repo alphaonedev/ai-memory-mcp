@@ -389,8 +389,8 @@ fn migration_v82_applies_and_is_idempotent() {
     let conn = db::open(&path).unwrap();
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
-    // #9082: tip pin moved 106 -> 107 with sync_seq.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 107);
+    // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 108);
     assert!(
         conn.prepare("SELECT retired_at, retired_by, retire_reason FROM skills LIMIT 0")
             .is_ok(),

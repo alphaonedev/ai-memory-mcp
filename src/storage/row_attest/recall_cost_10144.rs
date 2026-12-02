@@ -158,6 +158,11 @@ fn armed_recall_statement_cost_10144() {
 
     // The armed run: the same seed and recalls through an armed connection.
     let kp = crate::identity::keypair::generate(RECALL_COST_AGENT_10144).expect("keypair");
+    // #10171: provision the agent's public key in the child's isolated
+    // out-of-database trust anchor (empty key dir is refused fail-closed).
+    let anchor_dir =
+        crate::identity::keypair::resolved_default_key_dir_path().expect("child key dir");
+    crate::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
     let path = dir.path().join("armed-10144.db");
     {
         let boot = crate::db::open(&path).expect("boot open");

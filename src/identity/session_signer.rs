@@ -364,6 +364,21 @@ pub fn install_from_env(
     if encode_public_base64(&public) != bound_canonical {
         return Err(crate::errors::refusal(REFUSE_MISMATCH));
     }
+    // #10171 (F2): admit the session key only when the out-of-database trust
+    // anchor is usable AND holds this key as the agent's current key (never
+    // admit a bound-but-unanchored key that would fail later as `Tampered`).
+    match crate::storage::row_attest::anchor::TrustAnchor::from_key_dir() {
+        crate::storage::row_attest::anchor::AnchorLoad::Anchored(anchor) => {
+            if !anchor.holds_current_key(agent_id, &public) {
+                return Err(crate::errors::refusal(REFUSE_KEY_NOT_ANCHORED));
+            }
+        }
+        crate::storage::row_attest::anchor::AnchorLoad::Unanchored(why) => {
+            return Err(crate::errors::refusal(format!(
+                "{REFUSE_ANCHOR_UNUSABLE}: {why}"
+            )));
+        }
+    }
 
     let signer = SessionSigner {
         agent_id: agent_id.to_string(),
@@ -405,15 +420,33 @@ pub fn install_from_env(
 /// right after the signer was installed (#10040); boot refuses.
 pub const REFUSE_ROW_ATTEST_NOT_INSTALLED: &str = "row attestation (#10040): the funnel did not install on the boot connection; refusing to start";
 
+/// #10171 (F2): the session key matches the store's bound key, but the
+/// out-of-database trust anchor does not hold it as the agent's current key.
+pub const REFUSE_KEY_NOT_ANCHORED: &str = "mcp session signer (#9926): signing key is not in the trust anchor for the session agent; refusing to start";
+
+/// #10171 (F2): the out-of-database trust anchor could not be loaded at session
+/// signer admission.
+pub const REFUSE_ANCHOR_UNUSABLE: &str =
+    "mcp session signer (#9926): trust anchor unusable; refusing to start";
+
+/// #10173 (S1): prefix of a write-seal funnel refusal caused by an unusable
+/// out-of-database trust anchor (carried through `funnel_refusal` verbatim with
+/// its exact `Unanchored` reason, never collapsed to `Tampered`).
+pub const REFUSE_SEAL_UNANCHORED_PREFIX: &str =
+    "ATTESTATION_FAILED: mcp session signer (#10012): trust anchor unusable";
+
+fn anchor_fault_refusal(why: &crate::storage::row_attest::anchor::Unanchored) -> String {
+    format!("{REFUSE_SEAL_UNANCHORED_PREFIX}: {why}")
+}
+
 #[path = "session_signer_funnel.rs"]
 mod funnel;
-#[cfg(feature = "sal")]
-pub(crate) use funnel::row_seal_verifies;
+pub(crate) use funnel::verify_row_seal;
 pub use funnel::{
-    FunnelState, INVALID_ROW_TAG, PEEK_FN, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, funnel_refusal,
-    install_write_seal_funnel,
+    FunnelState, INVALID_ROW_TAG, PEEK_FN, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, SealDefect,
+    StoredSealCheck, funnel_refusal, install_write_seal_funnel, verify_row_seal_with,
 };
-use funnel::{SessionAuthored, read_row, row_owner, stored_seal_verifies};
+use funnel::{SessionAuthored, read_row, row_owner};
 
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
@@ -669,12 +702,15 @@ pub fn reseal_row_sync(
         return Err(MERGE_RESEAL_REFUSAL.to_string());
     };
     let row = read_row(conn, id)?;
-    if row_owner(&row).is_some_and(|agent| signer.covers(agent))
-        && stored_seal_verifies(conn, &row, row_owner(&row))?
-    {
-        Ok(Resealed)
-    } else {
-        Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string())
+    if !row_owner(&row).is_some_and(|agent| signer.covers(agent)) {
+        return Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string());
+    }
+    match verify_row_seal(&row) {
+        StoredSealCheck::Verified { .. } => Ok(Resealed),
+        StoredSealCheck::Defect(SealDefect::Unanchored(why)) => Err(anchor_fault_refusal(&why)),
+        StoredSealCheck::Unsealed | StoredSealCheck::Defect(_) => {
+            Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string())
+        }
     }
 }
 

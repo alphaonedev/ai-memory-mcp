@@ -135,8 +135,8 @@ async fn pg_schema_tip_carries_the_partial_title_slot_index_3690() {
         .expect("schema_version");
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
-    // #9082: tip pin moved 105 -> 107 (v106 notify_dedup, v107 sync_seq).
-    assert_eq!(version, 107);
+    // #9082: tip pin moved 105 -> 107 (v106 notify_dedup, v108 sync_seq).
+    assert_eq!(version, 108);
     let indexdef: String = sqlx::query_scalar(
         "SELECT indexdef FROM pg_indexes WHERE indexname = 'memories_title_ns_uidx'",
     )
@@ -843,8 +843,8 @@ const TSV_SCRATCH_PREFIX: &str = "ai_memory_tsv8341_";
 const V101_EQUIVALENT: i32 = 101;
 /// The ladder tip. #4371 moved 102 -> 103; #10040 moved 103 -> 104; #10462 ->
 /// 105; #8487 -> 106; #9176 -> 107 (`IF NOT EXISTS`, so the rewind drops every
-/// stamp above v101 and the re-run replays v102..=v107).
-const V103_TIP: i32 = 107;
+/// stamp above v101 and the re-run replays v102..=v108).
+const V103_TIP: i32 = 108;
 const TSV_AMENDED_TITLE: &str = "plain ascii";
 /// `(title, content)`; titles are unique so they key the snapshot.
 const TSV_CORPUS: [(&str, &str); 5] = [

@@ -663,6 +663,8 @@ pub(super) async fn catchup_once_with_store(
         // not applied (see `pull_cursor`).
         let mut tracker =
             super::pull_seq::tracker_for(&seq, since_opt.clone(), catchup_page_limit(&body));
+        // #9147 C5 — receiver merge-barrier drops; never part of `applied`.
+        let mut merge_barrier_dropped = 0usize;
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope =
@@ -806,8 +808,16 @@ pub(super) async fn catchup_once_with_store(
                 // #3631 — pre-apply inbox probe; see `applied_wake`.
                 let inbox_wake_pre =
                     crate::federation::applied_wake::probe_store(&**store, &ctx, &mem).await;
-                match store.apply_remote_memory(&ctx, &mem).await {
-                    Ok(applied_id) => {
+                match store.apply_remote_memory_outcome(&ctx, &mem).await {
+                    // #9147 C5 — a merge-barrier drop wrote nothing: it is not
+                    // applied and wakes no one, but the row is durably decided
+                    // (re-fetching it would drop it again), so the cursor
+                    // still settles past it.
+                    Ok(crate::storage::InboundMergeOutcome::Dropped { .. }) => {
+                        merge_barrier_dropped += 1;
+                        tracker.barrier_dropped(&row_ts, &mem.id);
+                    }
+                    Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
@@ -943,8 +953,16 @@ pub(super) async fn catchup_once_with_store(
                 // insert and halt at the first failure (see the SAL branch).
                 // #3631 — pre-apply inbox probe; see `applied_wake`.
                 let inbox_wake_pre = crate::federation::applied_wake::probe_sqlite(&lock.0, &mem);
-                match crate::db::insert_if_newer(&lock.0, &mem) {
-                    Ok(applied_id) => {
+                match crate::db::insert_if_newer_outcome(&lock.0, &mem) {
+                    // #9147 C5 — a merge-barrier drop wrote nothing: it is not
+                    // applied and wakes no one, but the row is durably decided
+                    // (re-fetching it would drop it again), so the cursor
+                    // still settles past it.
+                    Ok(crate::storage::InboundMergeOutcome::Dropped { .. }) => {
+                        merge_barrier_dropped += 1;
+                        tracker.barrier_dropped(&row_ts, &mem.id);
+                    }
+                    Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
@@ -977,9 +995,10 @@ pub(super) async fn catchup_once_with_store(
         // that left no delivered row behind; any other window WARNs its counts.
         let outcome = tracker.outcome();
         log_catchup_window(&peer.id, &outcome);
-        if outcome.applied > 0 {
+        if outcome.applied > 0 || merge_barrier_dropped > 0 {
             tracing::info!(
-                "catchup: applied {} memories from peer {} (since={})",
+                "catchup: applied {} memories ({merge_barrier_dropped} dropped by the \
+                 receiver merge barrier) from peer {} (since={})",
                 outcome.applied,
                 peer.id,
                 since_opt.as_deref().unwrap_or("<full-snapshot>"),
@@ -1090,6 +1109,8 @@ async fn catchup_once_legacy(
         // not applied (see `pull_cursor`).
         let mut tracker =
             super::pull_seq::tracker_for(&seq, since_opt.clone(), catchup_page_limit(&body));
+        // #9147 C5 — receiver merge-barrier drops; never part of `applied`.
+        let mut merge_barrier_dropped = 0usize;
         // #2480 — load peer-attestation once per peer tick (not per row).
         let attest_cfg = crate::federation::peer_attestation::PeerAttestationConfig::from_env();
         let require_push_ns_scope =
@@ -1197,8 +1218,16 @@ async fn catchup_once_legacy(
                 // insert and halt at the first failure (see the SAL branch).
                 // #3631 — pre-apply inbox probe; see `applied_wake`.
                 let inbox_wake_pre = crate::federation::applied_wake::probe_sqlite(&lock.0, &mem);
-                match crate::db::insert_if_newer(&lock.0, &mem) {
-                    Ok(applied_id) => {
+                match crate::db::insert_if_newer_outcome(&lock.0, &mem) {
+                    // #9147 C5 — a merge-barrier drop wrote nothing: it is not
+                    // applied and wakes no one, but the row is durably decided
+                    // (re-fetching it would drop it again), so the cursor
+                    // still settles past it.
+                    Ok(crate::storage::InboundMergeOutcome::Dropped { .. }) => {
+                        merge_barrier_dropped += 1;
+                        tracker.barrier_dropped(&row_ts, &mem.id);
+                    }
+                    Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
@@ -1231,9 +1260,10 @@ async fn catchup_once_legacy(
         // that left no delivered row behind; any other window WARNs its counts.
         let outcome = tracker.outcome();
         log_catchup_window(&peer.id, &outcome);
-        if outcome.applied > 0 {
+        if outcome.applied > 0 || merge_barrier_dropped > 0 {
             tracing::info!(
-                "catchup: applied {} memories from peer {} (since={})",
+                "catchup: applied {} memories ({merge_barrier_dropped} dropped by the \
+                 receiver merge barrier) from peer {} (since={})",
                 outcome.applied,
                 peer.id,
                 since_opt.as_deref().unwrap_or("<full-snapshot>"),

@@ -294,16 +294,31 @@ impl SqliteStore {
 }
 
 /// NOTICE 4c / E-3 — the one verdict for a memory row: its in-row seal
-/// verifies against the owner's bound key AND the one completeness verifier
+/// verifies against the owner's anchored key (current or retired within its
+/// validity window, #10111) AND the one completeness verifier
 /// (`row_attest::sqlite::verify_sqlite`) finds no defect in the store and
 /// does not name this id. #10094: a row drift (a live row with no, a stale or
 /// a delete attestation, and a table head those drifts explain) fails only
 /// the rows it names; any store-wide defect makes every row unverified (fail
 /// closed: a broken signature, chain, seal or unexplained head cannot be
 /// pinned on one row). The rule is `Report::memory_verified`.
-fn memory_signature_verdict(conn: &rusqlite::Connection, mem: &Memory) -> StoreResult<bool> {
-    if !crate::identity::session_signer::row_seal_verifies(conn, mem).map_err(box_err)? {
-        return Ok(false);
+///
+/// #10171: any [`crate::identity::session_signer::SealDefect`] (including
+/// `Unanchored`, `UnknownAgent`, `UnknownKey`, `OutOfRange`, `OtherAgent`,
+/// `BadTime`, `MalformedSignature`) is recorded in `findings` so callers see
+/// the exact defect reason rather than a bare `false`.
+fn memory_signature_verdict(
+    conn: &rusqlite::Connection,
+    mem: &Memory,
+    findings: &mut Vec<String>,
+) -> StoreResult<bool> {
+    match crate::identity::session_signer::verify_row_seal(mem) {
+        crate::identity::session_signer::StoredSealCheck::Verified { .. } => {}
+        crate::identity::session_signer::StoredSealCheck::Unsealed => return Ok(false),
+        crate::identity::session_signer::StoredSealCheck::Defect(defect) => {
+            findings.push(defect.to_string());
+            return Ok(false);
+        }
     }
     let report = crate::storage::row_attest::sqlite::verify_sqlite(conn).map_err(box_err)?;
     Ok(report.memory_verified(&mem.id))
@@ -1937,7 +1952,7 @@ impl MemoryStore for SqliteStore {
         // #1624 — shared finding-checks (see `store::integrity_findings`)
         // so sqlite and postgres report identical findings for
         // identical rows. Real signature verification lands with #302.
-        let findings = super::integrity_findings(&mem);
+        let mut findings = super::integrity_findings(&mem);
         // v0.9.0 G8 (#1825) — when the row carries a `cid`, load its
         // storage-internal `cid_genesis` pre-image and verify the BLAKE3
         // address (partial-corruption detection). `None` when unstamped or
@@ -1945,7 +1960,7 @@ impl MemoryStore for SqliteStore {
         let genesis = db::read_cid_genesis(&conn, id).map_err(box_err)?;
         let (cid_ok, cid_mismatch) =
             super::cid_verify_fields(mem.cid.as_deref(), genesis.as_deref());
-        let signature_verified = memory_signature_verdict(&conn, &mem)?;
+        let signature_verified = memory_signature_verdict(&conn, &mem, &mut findings)?;
         Ok(VerifyReport {
             memory_id: id.to_string(),
             integrity_ok: findings.is_empty(),
@@ -2389,6 +2404,17 @@ impl MemoryStore for SqliteStore {
         db::admit_attested_write(&conn, &fp, agent_id, created_at).map_err(box_err)
     }
 
+    /// #9192 — sqlite twin of the durable nonce claim: the same
+    /// `federation_nonce_claims` primitive the handler path runs through
+    /// `app.db`, so every handle on this file agrees.
+    async fn federation_nonce_claim(
+        &self,
+        key: &crate::identity::replay::NonceClaimKey,
+    ) -> StoreResult<crate::identity::replay::NonceClaim> {
+        let conn = self.state.lock().await;
+        crate::identity::replay::claim_nonce_sqlite(&conn, key).map_err(box_err)
+    }
+
     async fn revoke_agent_pubkey(&self, _ctx: &CallerContext, agent_id: &str) -> StoreResult<()> {
         let conn = self.state.lock().await;
         db::revoke_agent_pubkey(&conn, agent_id).map_err(box_err)
@@ -2558,6 +2584,16 @@ impl MemoryStore for SqliteStore {
         db::insert_if_newer(&conn, memory).map_err(write_funnel_err)
     }
 
+    async fn apply_remote_memory_outcome(
+        &self,
+        _ctx: &CallerContext,
+        memory: &Memory,
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::insert_if_newer_outcome(&conn, memory).map_err(box_err)
+    }
+
     async fn merge_inbound(
         &self,
         _ctx: &CallerContext,
@@ -2579,7 +2615,7 @@ impl MemoryStore for SqliteStore {
         inbound: &Memory,
         receiver_verified: bool,
         authorize_stored: crate::storage::StoredNamespaceAuthorizer<'_>,
-    ) -> StoreResult<String> {
+    ) -> StoreResult<crate::storage::InboundMergeOutcome> {
         self.gate_record_stop()?;
         // #4023 — the re-check runs inside the free-fn's BEGIN IMMEDIATE.
         let conn = self.state.lock().await;
@@ -2623,8 +2659,9 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        // #8744 — an unheld id is recorded so a later, older store is refused.
-        db::delete_federated(&conn, id).map_err(box_err)
+        // #8744 + #9147 — erase the archived copy too and tombstone the id
+        // (recording an unheld-id tombstone when neither live nor archived exists).
+        db::federated_delete(&conn, id).map_err(box_err)
     }
 
     /// #4447 — in-transaction peer-scope re-check on the `deletions[]` lane.
@@ -6924,17 +6961,16 @@ mod tests {
             .expect("archive v1");
         assert_eq!(moved, 1);
 
-        // Re-seed the SAME id into `memories` with changed content (the
-        // federation LWW insert preserves the id), then re-archive so the
-        // archive INSERT hits the ON CONFLICT (id) path.
+        // Re-seed the SAME id into `memories` with changed content through the
+        // LOCAL write path, then re-archive so the archive INSERT hits the ON
+        // CONFLICT (id) path. (#9149: the federation `merge_inbound` funnel now
+        // drops a push of an archived id, so it can no longer re-seed it.)
         let mut m2 = m1.clone();
         m2.id = id.clone();
         m2.content = "content-v2".to_string();
         m2.updated_at = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
-        store
-            .merge_inbound(&ctx, &m2, false)
-            .await
-            .expect("merge_inbound v2");
+        let reseeded = store.store(&ctx, &m2).await.expect("store v2");
+        assert_eq!(reseeded, id, "the local re-seed keeps the archived id");
 
         let moved = store
             .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
