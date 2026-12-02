@@ -255,9 +255,14 @@ Every store must set `--source` accurately:
 
 | Source value | Use when |
 |--------------|----------|
-| `claude` (or specific agent) | The AI authored the memory unprompted |
+| `nhi` | The AI authored the memory unprompted |
 | `user` | The user dictated or corrected the content |
-| `derived` | Aggregated/consolidated from other memories |
+| `consolidation` | Aggregated/consolidated from other memories |
+
+Set `agent_id` separately to the specific agent identity, for example
+`ai:codex-god-f2`. `source` is a validated provenance category, not an agent
+identifier; use the values in `src/validate.rs::VALID_SOURCES` rather than model
+or vendor names.
 
 User corrections take precedence over agent-authored memories on the same topic. When
 they conflict, write the user version with priority 9–10 and link the prior agent
@@ -295,9 +300,10 @@ cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
 AI_MEMORY_NO_CONFIG=1 cargo test
 cargo audit
 scripts/check-vendor-literals.sh        # vendor-monoculture + SECS_PER_* magic-number HARD-BLOCK (#1200)
-scripts/qc-codegraph-precheck.sh        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
+scripts/qc-codegraph-precheck.py        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
 scripts/check-l3-boundary.sh            # L3-boundary perma-ban HARD-BLOCK (§25.3 S5 / RQ-10, #1853)
 scripts/check-hardcoded-literals.sh     # hardcoded-literal duplication ratchet (pm-v3.1)
+python3 scripts/ci/check_src_path_literals.py  # src/ path-literal ratchet, fail-closed on a missing scan root (#7260)
 scripts/check-docs-vs-ssot.sh           # docs-vs-SSOT drift HARD-BLOCK (operator directive 2026-05-31)
 scripts/check-cloud-init-ascii.sh       # cloud-init template ASCII-only HARD-BLOCK (#1880)
 ```
@@ -372,6 +378,19 @@ python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7337.py
 python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7833.py
 ```
 
+### Remote lanes on a peer node (#7953)
+
+A lane may run on a peer node instead of the local one. The conductor tooling `remote_lane.py` drives it over ssh
+with argument lists only (no shell strings from the local side). Peer facts (ssh alias, PATH prefix, lane root,
+worktree and target roots, cores, free-disk floor, per-host lane cap) live in `peer-hosts.json`, keyed by host alias,
+never in `fleet.json`. `check --host H` is the gate: it refuses (exit 3) when the load exceeds the core count, free
+disk on `/` or the lane volume is below `min_free_gb`, or the running lanes (lane directories without an `EXIT`
+sentinel) reach `max_lanes`; an ssh failure is exit 2. `dispatch` repeats the check, copies the prompt and a launcher
+to the peer, and starts the launcher detached so the lane outlives the ssh session; `status` prints `EXIT <code>` or
+`running` plus the log tail; `pull` copies back `LANE-*-READY.md`, `LANE-*-BLOCKED.md` and `REVIEW-*.md`. The
+supervisor records the peer in the optional row column `host`. The peer has no `cargo-slot.py`; a lane there runs `cargo` directly, one cargo call at a time. Never bind-mount a peer worktree volume
+into Docker.
+
 ---
 
 ## 8. Pull Request Submission
@@ -398,9 +417,10 @@ PRs target `develop`. **Never** target `main`.
 - [ ] AI_MEMORY_NO_CONFIG=1 cargo test
 - [ ] cargo audit
 - [ ] scripts/check-vendor-literals.sh (vendor-monoculture + SECS_PER_* — #1200)
-- [ ] scripts/qc-codegraph-precheck.sh (C8 caller-context allowlist + structural drift — #923)
+- [ ] scripts/qc-codegraph-precheck.py (C8 caller-context allowlist + structural drift — #923)
 - [ ] scripts/check-l3-boundary.sh (L3-boundary perma-ban — §25.3 S5 / RQ-10, #1853)
 - [ ] scripts/check-hardcoded-literals.sh (hardcoded-literal duplication ratchet — pm-v3.1)
+- [ ] python3 scripts/ci/check_src_path_literals.py (src/ path-literal ratchet, fail-closed on a missing scan root — #7260)
 - [ ] scripts/check-docs-vs-ssot.sh (docs-vs-SSOT drift — operator directive 2026-05-31)
 - [ ] scripts/check-cloud-init-ascii.sh (cloud-init template ASCII-only — #1880)
 - [ ] Manual security checklist (Engineering Standards §3.2) reviewed
@@ -421,6 +441,8 @@ for input/output or usage errors. The exact assignment
 `SELF_HOSTED_TARGET_CAP_BYTES: 42949672960` allows only that value occurrence;
 other numbers on the same line still count. Review evidence may legitimately
 include IDs, so this is not a blanket requirement for all PR bodies.
+
+Every PR must also satisfy the Zero Shipped Defects policy in [ENGINEERING_STANDARDS.md section 8](ENGINEERING_STANDARDS.html).
 
 ### 8.3 Draft vs. ready
 
@@ -533,7 +555,7 @@ Quick reference: which `ai-memory` tools and external commands you use at each p
 | 4 Branching | — | `git checkout -b <type>/<slug> origin/develop` |
 | 5 Implementation | `memory_store` (debug, decision) | `git add`, `git commit` (with Co-Authored-By trailer) |
 | 6 Memory hygiene | `memory_store`, `memory_link`, `memory_detect_contradiction`, `memory_consolidate` | — |
-| 7 Self-review | — | `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo audit`, `scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.sh`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh` (10 gates) |
+| 7 Self-review | — | `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo audit`, `scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.py`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh` (10 gates) |
 | 8 PR submission | `memory_store` (followup) | `git push -u origin <branch>`, `gh pr create --base develop` |
 | 9 Handoff | `memory_promote`, `memory_store` (outcome), `memory_link` | `gh pr view`, `gh issue close` (only if necessary) |
 

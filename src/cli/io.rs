@@ -65,7 +65,9 @@ pub struct ExportArgs {
     /// class (audit chain, revisions, tombstones, lineage, attestations,
     /// governance rules + trust anchors) byte-preserved and re-verifiable at
     /// import, with a computed `conformance_level` (L1/L2/L3) marker. This is
-    /// the integrity portability path. Without `--full`, `export` stays the
+    /// the integrity portability path. It carries 12 record classes and is
+    /// NOT a full backup: offloaded blobs and the key history are omitted
+    /// (use `ai-memory backup`, #10021). Without `--full`, `export` stays the
     /// memories+links convenience view.
     #[arg(long, default_value_t = false)]
     pub full: bool,
@@ -296,6 +298,8 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "memories": memories, "links": links, "count": memories.len(),
+            // #8444 r2 sec LOW-2: content-free A2A task rows (additive key).
+            "a2a_tasks": crate::storage::a2a_tasks::a2a_task_export(&conn)?,
             (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
             (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
             (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,

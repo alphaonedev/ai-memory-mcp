@@ -49,13 +49,132 @@ does not fail the post-job step (exit stays 0): cleanup must never red a job.
 Python 3.9+, standard library only.
 """
 import argparse
+import errno
 import os
 import shutil
 import sys
 import time
 from pathlib import Path
 
-import shared_cargo_target as shared
+
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
+    import os
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "prune_runner_artifacts"
+SIBLING_EXIT_LOAD_REFUSED = 3
+
+WA_REQUIRED = ("annotation", "env_file_value", "err", "log_line", "out")  # each must be a callable of workflow_annotation.py (#9365)
+
+try:
+    wa = _load_sibling("workflow_annotation.py", "workflow_annotation")
+    for wa_name in WA_REQUIRED:
+        if not callable(getattr(wa, wa_name, None)):
+            raise AttributeError("workflow_annotation.py lacks " + wa_name)
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "workflow_annotation.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
+
+try:
+    shared = _load_sibling("shared_cargo_target.py", "shared_cargo_target")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "shared_cargo_target.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
+
+
+def log(text, to_stderr=False):
+    """One plain log line (stdout, or stderr with ``to_stderr``); an untrusted path in it can never start a workflow
+    command or add a line (#9365)."""
+    (wa.err if to_stderr else wa.out)(wa.log_line(text))
+
 
 SECS_PER_DAY = 86400
 TEMP_DIR_NAME = "_temp"
@@ -66,6 +185,11 @@ IDLE_TARGET_DAYS = 7
 FREE_FLOOR_GIB = 200
 BYTES_PER_GIB = 1024 ** 3
 BUSY_MTIME_MINUTES = 30
+# #7294: the strict busy walk runs under the eviction lock, which a job start
+# waits for at most shared.JOB_START_LOCK_TIMEOUT_SECS before proceeding without
+# it. The walk is cut off sooner, so the lock hold is below that timeout by
+# construction; a cut-off walk counts as busy.
+EVICT_BUSY_WALK_DEADLINE_SECS = 30
 # #7292: under the eviction lock a target is renamed to
 # <root>/.evicting-<name>-<pid> and deleted there; a leftover of a killed
 # eviction is swept once its mtime is older than BUSY_MTIME_MINUTES.
@@ -74,13 +198,27 @@ SECS_PER_MINUTE = 60
 # Cap on entries visited when looking for a recent write or ranking a target.
 WALK_ENTRY_CAP = 200_000
 MIN_WORK_ROOT_COMPONENTS = 2
+LOCK_SKIP_SUMMARY = ("eviction summary: %d evicted, %d failed, %d busy skipped, "
+                     "eviction skipped: lock not taken")
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_BAD_ARGS = EXIT_USAGE
 
 
 def resolve(path):
-    return Path(path).resolve()
+    """Resolve ``path``; a symlink loop raises ``RuntimeError`` on every Python.
+
+    Python 3.13+ no longer raises for a loop in non-strict ``Path.resolve()``, so
+    the loop is detected explicitly: following the original path yields ELOOP.
+    A merely missing path stays resolvable (#8275).
+    """
+    resolved = Path(path).resolve()
+    try:
+        os.stat(path)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise RuntimeError("Symlink loop from %r" % str(path)) from err
+    return resolved
 
 
 UNRESOLVABLE_WARNED = set()
@@ -90,7 +228,7 @@ def _protect_unresolvable_child(child):
     """Lexical protection for a protected-root child that does not resolve (#7284 S2)."""
     if child not in UNRESOLVABLE_WARNED:
         UNRESOLVABLE_WARNED.add(child)
-        print("protected root child unresolvable: %s" % child, file=sys.stderr)
+        log("protected root child unresolvable: %s" % child, to_stderr=True)
     return Path(os.path.abspath(child))
 
 
@@ -196,7 +334,7 @@ def scan(work_root, workspace, protected_root, max_age_days, now):
         try:
             entries = sorted(workspace.iterdir())
         except OSError as err:
-            print("could not list %s: %s" % (workspace, err), file=sys.stderr)
+            log("could not list %s: %s" % (workspace, err), to_stderr=True)
             entries = []
         for entry in entries:
             if not entry.name.startswith(TMP_PREFIX):
@@ -207,7 +345,7 @@ def scan(work_root, workspace, protected_root, max_age_days, now):
                 elif entry.is_dir():
                     found.append(entry)
             except OSError as err:
-                print("skipped unreadable %s: %s" % (entry, err), file=sys.stderr)
+                log("skipped unreadable %s: %s" % (entry, err), to_stderr=True)
     temp_root = Path(work_root) / TEMP_DIR_NAME
     if temp_root.is_symlink():
         skipped.append(temp_root)
@@ -215,7 +353,7 @@ def scan(work_root, workspace, protected_root, max_age_days, now):
         try:
             entries = sorted(temp_root.iterdir())
         except OSError as err:
-            print("could not list %s: %s" % (temp_root, err), file=sys.stderr)
+            log("could not list %s: %s" % (temp_root, err), to_stderr=True)
             entries = []
         for entry in entries:
             try:
@@ -224,11 +362,11 @@ def scan(work_root, workspace, protected_root, max_age_days, now):
                 elif entry.is_dir() and is_old(entry, max_age_days, now):
                     found.append(entry)
             except OSError as err:
-                print("skipped unreadable %s: %s" % (entry, err), file=sys.stderr)
+                log("skipped unreadable %s: %s" % (entry, err), to_stderr=True)
     keep = []
     for path in found:
         if is_protected(path, protected_root):
-            print("skipped protected %s" % path)
+            log("skipped protected %s" % path)
         else:
             keep.append(path)
     return keep, skipped
@@ -313,7 +451,7 @@ class WalkIncomplete(RuntimeError):
     """A strict walk stopped at WALK_ENTRY_CAP before it saw every entry."""
 
 
-def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
+def newest_mtime(path, newer_than=None, max_entries=None, strict=False, deadline=None):
     """Newest mtime under ``path`` (symlinks never followed, only lstat'd).
 
     With ``newer_than`` the walk stops early and returns as soon as one entry
@@ -323,6 +461,9 @@ def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
     ``strict`` (#7289) is for the busy check: an unreadable directory or entry
     re-raises the OSError, and a walk that reaches ``max_entries`` raises
     WalkIncomplete, so the caller can treat an unknown state as busy.
+
+    ``deadline`` (#7294) is an absolute ``time.monotonic()`` value; a walk that
+    reaches it raises WalkIncomplete.
     """
     newest = os.lstat(path).st_mtime
     if newer_than is not None and newest > newer_than:
@@ -340,6 +481,8 @@ def newest_mtime(path, newer_than=None, max_entries=None, strict=False):
             continue  # unreadable directory: skip it, the caller treats the rest as is
         for entry in entries:
             seen += 1
+            if deadline is not None and time.monotonic() >= deadline:
+                raise WalkIncomplete("walk of %s passed its deadline" % path)
             if max_entries is not None and seen > max_entries:
                 if strict:
                     raise WalkIncomplete("more than %d entries under %s" % (max_entries, path))
@@ -392,20 +535,28 @@ def sweep_stale_evicting(base, now, dry_run=False):
         try:
             if entry.is_symlink() or not entry.is_dir() or entry.lstat().st_mtime > cutoff:
                 continue
+            if shared.marker_is_fresh(entry, now):
+                continue  # #7293: a live target must never be swept
             if dry_run:
-                print("would sweep stale %s" % entry)
+                log("would sweep stale %s" % entry)
                 continue
             shutil.rmtree(entry)
         except OSError as err:
-            print("could not sweep %s: %s" % (entry, err), file=sys.stderr)
+            log("could not sweep %s: %s" % (entry, err), to_stderr=True)
             continue
         swept += 1
-        print("swept stale %s" % entry)
+        log("swept stale %s" % entry)
     return swept
 
 
 def free_bytes_of(path):
     return shutil.disk_usage(path).free
+
+
+def print_lock_skip_summary(state):
+    """#7295: the summary for an eviction skipped on a lock timeout; returns EXIT_OK."""
+    log(LOCK_SKIP_SUMMARY % (state["evicted"], state["failed"], state["busy"]))
+    return EXIT_OK
 
 
 def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
@@ -421,11 +572,11 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
     """
     problem = eviction_problem(evict_root, runner_name, home)
     if problem:
-        print("prune_runner_artifacts: skipping eviction: %s" % problem, file=sys.stderr)
+        log("prune_runner_artifacts: skipping eviction: %s" % problem, to_stderr=True)
         return EXIT_OK
     base = resolve(evict_root)
     if not base.is_dir():
-        print("eviction summary: 0 evicted, root %s does not exist" % evict_root)
+        log("eviction summary: 0 evicted, root %s does not exist" % evict_root)
         return EXIT_OK
     cutoff = now - idle_days * SECS_PER_DAY
     busy_cutoff = now - BUSY_MTIME_MINUTES * SECS_PER_MINUTE
@@ -440,7 +591,8 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
             if shared.marker_is_fresh(path, now):
                 return True
             return newest_mtime(
-                path, newer_than=busy_cutoff, max_entries=WALK_ENTRY_CAP, strict=True) > busy_cutoff
+                path, newer_than=busy_cutoff, max_entries=WALK_ENTRY_CAP, strict=True,
+                deadline=time.monotonic() + EVICT_BUSY_WALK_DEADLINE_SECS) > busy_cutoff
         except (OSError, RuntimeError):
             return True
 
@@ -448,45 +600,51 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
         if state["lock_timeout"]:
             return
         if path.is_symlink() or path.parent != base:
-            print("skipped unsafe %s" % path)
+            log("skipped unsafe %s" % path)
             return
         if dry_run:
             if is_busy(path):
                 state["busy"] += 1
-                print("skipped busy %s" % path)
+                log("skipped busy %s" % path)
                 return
-            print("would evict %s (%s)" % (path, reason))
+            log("would evict %s (%s)" % (path, reason))
             state["evicted"] += 1
             return
         renamed = base / ("%s%s-%d" % (EVICTING_PREFIX, path.name, os.getpid()))
         with shared.evict_lock(base, lock_timeout) as held:
             if not held:
                 state["lock_timeout"] = True
-                print("prune_runner_artifacts: skipping eviction: lock %s not taken within %s s"
-                      % (base / shared.EVICT_LOCK_NAME, lock_timeout), file=sys.stderr)
+                log("prune_runner_artifacts: skipping eviction: lock %s not taken within %s s"
+                      % (base / shared.EVICT_LOCK_NAME, lock_timeout), to_stderr=True)
                 return
             # The decision is made again under the lock: a job start holds the
             # same lock around its marker write, so after this check no marker
             # can appear in a target we are about to move.
             if path.is_symlink() or is_busy(path):
                 state["busy"] += 1
-                print("skipped busy %s" % path)
+                log("skipped busy %s" % path)
+                return
+            # #7294: a marker written since the walk began (a job start that gave
+            # up on the lock) is seen here, immediately before the rename.
+            if shared.marker_is_fresh(path, now):
+                state["busy"] += 1
+                log("skipped busy %s" % path)
                 return
             try:
                 os.rename(path, renamed)
                 os.utime(renamed)
             except OSError as err:
                 state["failed"] += 1
-                print("could not evict %s: %s" % (path, err), file=sys.stderr)
+                log("could not evict %s: %s" % (path, err), to_stderr=True)
                 return
         try:
             shutil.rmtree(renamed)
         except OSError as err:
             state["failed"] += 1
-            print("could not evict %s: %s" % (path, err), file=sys.stderr)
+            log("could not evict %s: %s" % (path, err), to_stderr=True)
             return
         state["evicted"] += 1
-        print("evicted %s (%s)" % (path, reason))
+        log("evicted %s (%s)" % (path, reason))
 
     sweep_stale_evicting(base, now, dry_run=dry_run)
     remaining = []
@@ -494,19 +652,24 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
         try:
             idle = newest_mtime(entry, newer_than=cutoff) <= cutoff
         except OSError as err:
-            print("skipped unreadable %s: %s" % (entry, err), file=sys.stderr)
+            log("skipped unreadable %s: %s" % (entry, err), to_stderr=True)
             continue
         if idle:
             remove(entry, "idle over %d days" % idle_days)
         else:
             remaining.append(entry)
+        if state["lock_timeout"]:
+            break
+    if state["lock_timeout"]:
+        # #7295: eviction was skipped; rank no sibling and do not blame the floor.
+        return print_lock_skip_summary(state)
     if free_bytes(base) < floor_bytes:
         ranked = []
         for entry in remaining:
             try:
                 ranked.append((newest_mtime(entry, max_entries=WALK_ENTRY_CAP), entry))
             except OSError as err:
-                print("skipped unreadable %s: %s" % (entry, err), file=sys.stderr)
+                log("skipped unreadable %s: %s" % (entry, err), to_stderr=True)
         ranked.sort()
         for _, entry in ranked:
             if state["lock_timeout"]:
@@ -514,10 +677,13 @@ def evict_idle_targets(evict_root, runner_name, home, idle_days, floor_gib, now,
             if not dry_run and free_bytes(base) >= floor_bytes:
                 break
             remove(entry, "below the %d GiB free-space floor" % floor_gib)
+        if state["lock_timeout"]:
+            # #7295: the lock timed out in the floor pass; same skip path, no floor warning.
+            return print_lock_skip_summary(state)
         if not dry_run and free_bytes(base) < floor_bytes:
-            print("::warning::free space under %s is below the %d GiB floor and no idle "
-                  "sibling target is left to evict" % (base, floor_gib))
-    print("eviction summary: %d evicted, %d failed, %d busy skipped, %d GiB free (floor %d GiB)" % (
+            wa.out(wa.annotation("warning", "free space under %s is below the %d GiB floor and no idle "
+                                "sibling target is left to evict" % (base, floor_gib)))
+    log("eviction summary: %d evicted, %d failed, %d busy skipped, %d GiB free (floor %d GiB)" % (
         state["evicted"], state["failed"], state["busy"],
         free_bytes(base) // BYTES_PER_GIB, floor_gib))
     return EXIT_OK
@@ -550,28 +716,28 @@ def prune_all(args):
         args.work_root, args.workspace, args.protected_root, args.max_age_days, time.time()
     )
     for link in skipped:
-        print("skipped symlink %s" % link)
+        log("skipped symlink %s" % link)
     for path in candidates:
         if path.is_symlink():
             continue
         if is_protected(path, args.protected_root):
-            print("skipped protected %s" % path)
+            log("skipped protected %s" % path)
             continue
         if not is_within(path, args.work_root):
-            print("skipped outside root %s" % path)
+            log("skipped outside root %s" % path)
             continue
         if args.dry_run:
-            print("would remove %s" % path)
+            log("would remove %s" % path)
             continue
         try:
             status, why = remove_candidate(path, args.work_root, args.protected_root)
             if status == "removed":
-                print("removed %s" % path)
+                log("removed %s" % path)
             else:
-                print("skipped %s: %s" % (path, why))
+                log("skipped %s: %s" % (path, why))
         except (OSError, RuntimeError) as err:
             failures += 1
-            print("could not remove %s: %s" % (path, err), file=sys.stderr)
+            log("could not remove %s: %s" % (path, err), to_stderr=True)
     return failures
 
 
@@ -594,22 +760,22 @@ def main(argv=None):
         )
         out_of_tree = not problem and is_out_of_tree(args.work_root, args.protected_root)
     except (OSError, RuntimeError) as err:
-        print("prune_runner_artifacts: refusing: unresolvable path: %s" % err, file=sys.stderr)
+        log("prune_runner_artifacts: refusing: unresolvable path: %s" % err, to_stderr=True)
         return EXIT_USAGE
     if problem:
-        print("prune_runner_artifacts: refusing: %s" % problem, file=sys.stderr)
+        log("prune_runner_artifacts: refusing: %s" % problem, to_stderr=True)
         return EXIT_USAGE
     if out_of_tree:
-        print("protected root %s is outside the work root; nothing to protect" % args.protected_root)
+        log("protected root %s is outside the work root; nothing to protect" % args.protected_root)
     failures = 0
     try:
         failures = prune_all(args)
     except (OSError, RuntimeError) as err:
         # r3 F1: fail closed on deletion, soft on the exit code.
         failures += 1
-        print("prune_runner_artifacts: aborted: %s" % err, file=sys.stderr)
+        log("prune_runner_artifacts: aborted: %s" % err, to_stderr=True)
     if failures:
-        print("prune_runner_artifacts: %d removal(s) failed" % failures, file=sys.stderr)
+        log("prune_runner_artifacts: %d removal(s) failed" % failures, to_stderr=True)
     if args.evict_root:
         # #7199 + r3 F1: eviction never reds the job; an error is reported.
         try:
@@ -619,7 +785,7 @@ def main(argv=None):
                 args.free_floor_gib, time.time(), dry_run=args.dry_run,
             )
         except (OSError, RuntimeError) as err:
-            print("prune_runner_artifacts: eviction aborted: %s" % err, file=sys.stderr)
+            log("prune_runner_artifacts: eviction aborted: %s" % err, to_stderr=True)
     return EXIT_OK
 
 

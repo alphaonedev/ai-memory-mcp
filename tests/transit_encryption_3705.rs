@@ -36,6 +36,7 @@ mod mcp_wait;
 // onto the release head and declares `pub mod tls;` there, so the one
 // `common::tls` path serves both trees (a second by-path declaration is the
 // clippy `duplicate_mod` lint).
+use common::child_stdin_report;
 use common::tls::{
     LOCAL_CA_CERT_FILE, LOCAL_CA_KEY_FILE, LOCAL_TLS_SUBDIR, SERVER_CERT_FILE, SERVER_KEY_FILE,
     TestTls, local_ca_client,
@@ -115,6 +116,8 @@ fn command_with_config(root: &Path, config_body: Option<&str>) -> Command {
         .env("AI_MEMORY_DB", root.join("store.db"))
         .env("AI_MEMORY_AUDIT_DIR", root.join("audit"))
         .env("RUST_LOG", "info");
+    // #4166: one shared helper keeps every serve boot off the embedder.
+    common::serve_test_env(&mut cmd);
     if config_body.is_none() {
         cmd.env("AI_MEMORY_NO_CONFIG", "1");
     }
@@ -516,7 +519,6 @@ fn observed_fleet_signals_never_promote_out_of_zero_config_3709() {
 /// asserted; whether a key file appears depends on the tree, not on this cell.
 #[cfg(unix)]
 fn provision_daemon_signing_key(root: &Path) {
-    use std::io::Write as _;
     let params = serde_json::json!({
         "host_session_id": "sess-3705",
         "host_turn_index": 1,
@@ -531,12 +533,7 @@ fn provision_daemon_signing_key(root: &Path) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn capture-turn");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(params.to_string().as_bytes())
-        .expect("write stdin");
+    child_stdin_report::send_and_close(&mut child, "stdin payload", params.to_string().as_bytes());
     let out = child.wait_with_output().expect("capture-turn output");
     assert!(
         out.status.success(),
@@ -966,7 +963,7 @@ fn listen_signal_switches_to_the_short_budget_7341() {
     let started = Instant::now();
     let why = try_wait_healthy(&mut spawned, || false, &budget)
         .expect_err("a listener that never answers must fail");
-    assert!(why.contains("listening"), "{why}");
+    assert!(why.contains("after logging its TLS listener"), "{why}");
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "post-listen budget ignored: {:?}",

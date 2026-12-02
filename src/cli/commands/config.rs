@@ -633,18 +633,27 @@ fn migrate(dry_run: bool, also_clean_claude_json: bool, out: &mut CliOutput) -> 
         }
     }
 
-    // Write backup.
+    // Write backup. v1.0.0 #8950 — a new owner-only file that never follows
+    // or replaces a symlink planted at the timestamped name.
     let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let backup_path = path.with_extension(format!("toml.bak.{timestamp}"));
-    if let Err(e) = std::fs::write(&backup_path, &contents) {
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: could not write backup {}: {}",
-            backup_path.display(),
-            e
-        );
-        return Ok(4);
-    }
+    // A backup already taken in the same second keeps its copy; this one
+    // takes the next numbered name.
+    let wanted = path.with_extension(format!("toml.bak.{timestamp}"));
+    let backup_path = match crate::storage::snapshot_file::write_new_private_unique(
+        &wanted,
+        "config backup",
+        contents.as_bytes(),
+    ) {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not write backup {}: {e:#}",
+                wanted.display(),
+            );
+            return Ok(4);
+        }
+    };
 
     // Write migrated file.
     if let Err(e) = std::fs::write(&path, &migrated_text) {
@@ -884,11 +893,17 @@ fn clean_claude_json(timestamp: &str) -> Result<Option<String>> {
         return Ok(None);
     }
 
-    let backup_path = format!("{}.bak.{}", path.display(), timestamp);
-    std::fs::write(&backup_path, &contents)?;
+    let wanted = format!("{}.bak.{}", path.display(), timestamp);
+    // v1.0.0 #8950 — never follows or replaces a link at the backup name;
+    // a backup already taken in the same second keeps its copy.
+    let written = crate::storage::snapshot_file::write_new_private_unique(
+        Path::new(&wanted),
+        "config backup",
+        contents.as_bytes(),
+    )?;
     std::fs::write(&path, serde_json::to_string_pretty(&value)?)?;
 
-    Ok(Some(backup_path))
+    Ok(Some(written.display().to_string()))
 }
 
 #[cfg(test)]
@@ -1102,29 +1117,31 @@ mod tests {
                 code, expected_code,
                 "{layout} dry_run={dry_run}: unexpected exit\nstderr: {stderr}"
             );
-            for secret in secrets {
-                if !body.contains(secret) {
+            // #6583 — a failing leak check names the fixture by index and
+            // never echoes the fixture or the stream that carries it.
+            for (fixture_idx, fixture) in secrets.iter().enumerate() {
+                if !body.contains(fixture) {
                     continue;
                 }
                 assert!(
-                    !stdout.contains(secret),
-                    "{layout} dry_run={dry_run}: {secret} leaked on STDOUT:\n{stdout}"
+                    !stdout.contains(fixture),
+                    "{layout} dry_run={dry_run}: credential fixture #{fixture_idx} leaked on STDOUT"
                 );
                 assert!(
-                    !stderr.contains(secret),
-                    "{layout} dry_run={dry_run}: {secret} leaked on STDERR:\n{stderr}"
+                    !stderr.contains(fixture),
+                    "{layout} dry_run={dry_run}: credential fixture #{fixture_idx} leaked on STDERR"
                 );
             }
             // Data integrity: the redaction is DISPLAY-ONLY. Whatever ends
             // up on disk must still hold the real credentials — a masked
             // value written back would be silent credential destruction.
             if code == 0 {
-                for secret in secrets {
-                    if body.contains(secret) {
+                for (fixture_idx, fixture) in secrets.iter().enumerate() {
+                    if body.contains(fixture) {
                         assert!(
-                            on_disk.contains(secret),
-                            "{layout}: migrate MASKED {secret} in the written file — \
-                             redaction must never touch the durable artifact\n{on_disk}"
+                            on_disk.contains(fixture),
+                            "{layout}: migrate MASKED credential fixture #{fixture_idx} in the \
+                             written file — redaction must never touch the durable artifact"
                         );
                     }
                 }

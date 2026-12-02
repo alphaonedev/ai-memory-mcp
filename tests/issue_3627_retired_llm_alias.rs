@@ -32,6 +32,9 @@
 //! file, so a pin that has stopped measuring anything shows up as a
 //! failing control rather than as a green vacuum.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -160,7 +163,7 @@ const HISTORICAL_RECORD_CARVE_OUTS: &[(&str, &str)] = &[
     ),
     (
         "docs/reviews/opus5-1x3-baml-paw-20260919-evidence/assessor-B-technical-fit.md",
-        "third-party tool assessment; the token appears inside a list of providers the EXTERNAL tool supports, alongside Gemini/Kimi/Qwen/Mistral/Groq — describing what that tool offers, never what this product offers",
+        "third-party tool assessment; the token appears inside a list of providers the EXTERNAL tool supports, alongside Gemini/Mistral/Groq — describing what that tool offers, never what this product offers",
     ),
 ];
 
@@ -224,7 +227,7 @@ fn retired_alias_is_absent_from_every_current_surface_3627() {
 
     let mut files: Vec<PathBuf> = Vec::new();
     for rel in SCANNED_ROOTS {
-        collect_files(&root.join(rel), &mut files);
+        collect_files(&pathpin::pin_dir(root.join(rel)), &mut files);
     }
     for rel in SCANNED_ROOT_FILES {
         let path = root.join(rel);
@@ -350,10 +353,6 @@ const LLM_ENV_SURFACE: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
-    "MOONSHOT_API_KEY",
-    "KIMI_API_KEY",
-    "DASHSCOPE_API_KEY",
-    "QWEN_API_KEY",
     "MISTRAL_API_KEY",
     "GROQ_API_KEY",
     "TOGETHER_API_KEY",

@@ -2274,11 +2274,7 @@ class Issue8096(Positive):
                 self.check("par().to_string().chars().for_each(|_| { %s });" % self.OPEN, head=head)
 
     def test_list_is_sorted(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("gate8096", str(GATE))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        self.assertEqual(list(mod.PARALLEL_METHODS), sorted(mod.PARALLEL_METHODS))
+        self.assertEqual(list(gate.PARALLEL_METHODS), sorted(gate.PARALLEL_METHODS))
 
 
 class Issue8098(Positive):
