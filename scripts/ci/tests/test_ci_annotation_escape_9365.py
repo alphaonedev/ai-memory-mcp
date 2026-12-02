@@ -1148,6 +1148,8 @@ SIBLING_SCRIPTS = {
     "scripts/ci/check_legs.py": (),  # #8174 chain-only enterprise-fed tier decider
     "scripts/check-npm-audit-sdk.py": (),  # #7084 TypeScript SDK npm audit gate
     "scripts/ci/test_impact.py": (),  # #8077 Python test-impact selector
+    "scripts/ci/tier_credential.py": (),  # #8187 non-echoing tier credential helper
+    "scripts/ci/check-tier-password.py": ("scripts/ci/tier_credential.py",),  # #8187 tier password gate
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 # Files a script outside SIBLING_SCRIPTS loads by its real path at import (#9750: the wrapper refuses without the
@@ -1415,9 +1417,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 23 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 25 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077 + tier_credential/check-tier-password #8187): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 23)
+        self.assertEqual(len(scripts), 25)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1465,6 +1467,8 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/check_legs.py": 3,  # WA_EXIT_LOAD_REFUSED (#8174)
     "scripts/check-npm-audit-sdk.py": 2,  # WA_EXIT_LOAD_REFUSED (#7084)
     "scripts/ci/test_impact.py": 3,  # WA_EXIT_LOAD_REFUSED (#8077)
+    "scripts/ci/tier_credential.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
+    "scripts/ci/check-tier-password.py": 2,  # WA_EXIT_LOAD_REFUSED (#8187)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
                         "the script cannot be loaded")
@@ -1549,6 +1553,34 @@ NON_GATE_LOAD_EXIT_CODES = {
     # this cell gave rc 2 "pg_isolated_binary: set AI_MEMORY_TEST_POSTGRES_URL (or pass --url for local admin use)"
     # for every kind; a failed load surfaced only at the first annotation, by traceback or a silent sys.exit(0)
     "scripts/test/pg_isolated_binary.py": 4,
+    # 0 clean, 1 findings or a bad report. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_cargo_audit.py": 3,
+    # 0 clean, 1 open alerts or an unreadable listing, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_codeql_alerts.py": 3,
+    # 0 clean, 1 problems, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_debt_doc_anchors.py": 3,
+    # 0 clean, 1 findings, 2 usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_docs_private_paths.py": 3,
+    # 0 ok, 1 hits, 2 usage, 3 stale allow list. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_no_cn_ai_vendor.py": 4,
+    # 0 clean, 1 findings or a bad report, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_npm_audit.py": 3,
+    # 0 clean, 1 violations, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_pg_isolate_invariants.py": 3,
+    # 0 clean, 1 problems, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_pg_preflight_workflows.py": 3,
+    # 0 no ids, 1 suspected ids, 2 input/output error or argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_pr_body_ids.py": 3,
+    # 0 ok, 1 self-test failed, 2 environment, 3 fixture present. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/check_test_env_lock_harness.py": 4,
+    # 0 classified (or none), 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/ci_failure_class.py": 3,
+    # 0 available, 1 unavailable, 2 bad input, 127/128+n child or signal. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/ensure-age-extension.py": 3,
+    # 0 ok, 1 match, 2 defect. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/manifest_owned_paths.py": 3,
+    # 0 ok, 65 refused, 70 tool failure, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
+    "scripts/ci/pr_retarget_check.py": 3,
 }
 # The 3 scripts that load the shared module through the #9399 sibling loader (one checked loader per file): a failed
 # load of any kind ends the process with the same exit code as before and ONE fixed line on stderr, nothing on stdout
@@ -1706,7 +1738,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 5)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 19)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -2124,7 +2156,7 @@ class LoaderShape(unittest.TestCase):
             "wrong prog": source.replace('SIBLING_PROG = "pg_isolate_split"', 'SIBLING_PROG = "other"', 1),
             "wrong exit code": source.replace("SIBLING_EXIT_LOAD_REFUSED = 3", "SIBLING_EXIT_LOAD_REFUSED = 0", 1),
             "name used outside WA_REQUIRED": source + "\nwa.log_line\n",
-            "empty WA_REQUIRED": source.replace('WA_REQUIRED = ("annotation",)', "WA_REQUIRED = ()", 1),
+            "empty WA_REQUIRED": source.replace('WA_REQUIRED = ("annotation", "err", "out")', "WA_REQUIRED = ()", 1),
             "sibling loaded first": source.replace("try:\n" + wa_call, 'ptb0 = _load_sibling("x.py", "x")\n\ntry:\n'
                                                    + wa_call, 1),
             "loader text changed": source.replace('raise SiblingLoadError("empty")', "pass", 1),
@@ -2283,6 +2315,15 @@ V1_ENV_FILE_EXACT = {"##[error]x\n": "##[error]x "}  # a KEY=value file line kee
 V1_FILE_ONLY_FUNCTIONS = frozenset({"env_file_value"})
 
 
+def emitted_lines(write, stream="stdout"):
+    """The lines ``write()`` puts on ``stream`` through the module's emitters, split at line feeds only."""
+    buffer = io.StringIO()
+    redirect = contextlib.redirect_stdout if stream == "stdout" else contextlib.redirect_stderr
+    with redirect(buffer):
+        write()
+    return buffer.getvalue().split("\n")
+
+
 def runner_would_parse(line):
     """True when the runner rule above reads ``line`` as a workflow command (v2 by Python's wider lstrip set)."""
     return line.lstrip().startswith("::") or V1_PREFIX in line
@@ -2311,7 +2352,17 @@ class V1FormNeutralised(unittest.TestCase):
             "annotation": (lambda v: [wa.annotation("warning", v, title=v),
                                       wa.annotation("error", wa.render("##{v}", v=v))], ("::warning", "::error")),
             "end_group_line": (lambda v: [wa.end_group_line()], ("::endgroup::",)),
+            "mask_line": (lambda v: [wa.mask_line(v)], ("::add-mask::",)),
             "env_file_value": (lambda v: [wa.env_file_value(v)], None),
+            # the checked-raw-write form (#9365 lane b): the text a script writes itself, every line neutralised
+            "neutral_lines": (lambda v: wa.neutral_lines(v + "\n" + v + "\n").splitlines(), None),
+            # the stream emitters (#9365 lane b): every written line, split at the real line feeds they keep
+            "emit_to": (lambda v: emitted_lines(lambda: wa.emit_to(sys.stdout, v, "t", sep=v, end=v)), None),
+            "out": (lambda v: emitted_lines(lambda: wa.out(v, end=v)), None),
+            "err": (lambda v: emitted_lines(lambda: wa.err(v, v), stream="stderr"), None),
+            "main": (lambda v: emitted_lines(lambda: (wa.main(["log", "--message=" + v]),
+                                                      wa.main(["warning", "--title=" + v, "--message=" + v]))),
+                     ("::warning",)),
         }
 
     def corpus(self):
@@ -2325,6 +2376,11 @@ class V1FormNeutralised(unittest.TestCase):
     def assert_line_safe(self, name, line, heads):
         self.assertEqual(len(line.splitlines()), 1 if line else 0, (name, line[:200]))
         if name in V1_FILE_ONLY_FUNCTIONS:
+            return
+        if heads == ("::add-mask::",):
+            # ActionCommand.TryParseV2 consumes the entire single line as the secret value to mask;
+            # it never re-parses :: or ##[ inside the masked payload.
+            self.assertTrue(line.startswith("::add-mask::"), (name, line[:200]))
             return
         self.assertNotIn(V1_PREFIX, line, (name, line[:200]))
         if line.lstrip().startswith("::"):
@@ -2388,7 +2444,7 @@ class V1FormNeutralised(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Stream ratchet (#9365 r2): in the 14 scripts every print()/sys.std*.write() argument is a literal, a shared-module
+# Stream ratchet (#9365 r2): in every STREAM_SCRIPTS script every print()/sys.std*.write() argument is a literal, a shared-module
 # call, or a value the AST can trace to one. The runner parses ``##[`` anywhere in a stdout or stderr line, so a raw
 # variable in any printed line is a command carrier. Exempt: the canonical load try (it runs before the module
 # exists; LoaderShape pins its exact AST and its only variable is an identifier-checked type name).
@@ -2398,16 +2454,17 @@ class V1FormNeutralised(unittest.TestCase):
 
 STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT_CODES) | set(SIBLING_LOADER_EXIT_CODES)
                               | {"scripts/ci/" + PRUNE_SCRIPT_NAME}))
-STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
+STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 24  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511) + check_legs (#8174) + check-npm-audit-sdk (#7084) + test_impact (#8077)
+STREAM_SCRIPT_COUNT = 40  # 26 on release/v1.0.0 (incl. #8187) + 14 scripts outside scripts/ci/impact routed in #9365 PR-1a
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
 STREAM_PRELOAD_FUNCTIONS = {"scripts/ci/prune_runner_tmp.py": frozenset({"load_refused"}),
                             "scripts/ci/partition_test_binaries.py": frozenset({"require_workflow_annotation"}),
-                            "scripts/ci/shared_cargo_target.py": frozenset({"require_workflow_annotation"})}
+                            "scripts/ci/shared_cargo_target.py": frozenset({"require_workflow_annotation"}),
+                            "scripts/ci/ensure-age-extension.py": frozenset({"require_workflow_annotation"})}
 STREAM_PRELOAD_GUARD_CALL = "python_refusal"  # a module-level ``if`` that calls it is the floor check
 SIBLING_REFUSAL_FUNCTION = "_sibling_refusal"  # the one print of the #9399 loader block (see StreamTracer)
 
@@ -2602,7 +2659,7 @@ def stream_violations(rel, source):
 
 
 class StreamRatchet(unittest.TestCase):
-    def test_the_fifteen_scripts_print_only_traceable_text_9365(self):
+    def test_the_routed_scripts_print_only_traceable_text_9365(self):
         self.assertEqual(len(STREAM_SCRIPTS), STREAM_SCRIPT_COUNT)
         found = []
         for rel in STREAM_SCRIPTS:
@@ -2610,7 +2667,7 @@ class StreamRatchet(unittest.TestCase):
         self.assertEqual(found, [], "\n".join(found))
 
     def test_the_ratchet_catches_a_raw_print_in_every_script_9365(self):
-        """Mutant per script: one raw print of a variable carrying ``##[`` is a violation in each of the 14."""
+        """Mutant per script: one raw print of a variable carrying ``##[`` is a violation in each STREAM_SCRIPTS row."""
         for rel in STREAM_SCRIPTS:
             source = (REPO / rel).read_text(encoding="utf-8")
             for label, extra in (("print", "\ndef _mut9365(value):\n    print(value)\n\n_mut9365('##[error]x')\n"
@@ -3579,8 +3636,9 @@ class DeferredLoadOfImportedScripts(unittest.TestCase):
 # by hasattr and by getattr with a default, a silent fallback after a forgotten load).
 SENTINEL_CLASS_NAME = "_NotLoaded"
 SENTINEL_VARIABLE = "wa"
-SENTINEL_SCRIPTS = {"scripts/ci/partition_test_binaries.py": frozenset({"annotation", "log_line"}),
-                    "scripts/ci/shared_cargo_target.py": frozenset({"env_file_value", "log_line"})}
+SENTINEL_SCRIPTS = {"scripts/ci/partition_test_binaries.py": frozenset({"annotation", "err", "log_line", "out"}),
+                    "scripts/ci/shared_cargo_target.py": frozenset({"env_file_value", "err", "log_line", "out"}),
+                    "scripts/ci/ensure-age-extension.py": frozenset({"err", "out"})}
 SENTINEL_MEMBER_KIND = "method"  # every use of ``wa.<name>`` in both scripts is a call, so every member is a method
 SENTINEL_MESSAGE = ("workflow_annotation.py is not loaded; call require_workflow_annotation() first (wanted %s)")
 SENTINEL_ABSENT_NAME = "no_such_name_9365"

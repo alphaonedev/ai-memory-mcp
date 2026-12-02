@@ -58,6 +58,46 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "check_pg_isolate_invariants"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("out",)
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check_pg_isolate_invariants refused::check_pg_isolate_invariants: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 FLAG = 'AI_MEMORY_TEST_PG_ISOLATE'
 WRAPPER = 'pg_isolated_binary.py'
 ENTRY = 'pg_isolate_serial_step.py'
@@ -72,7 +112,7 @@ ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 't
               "!cancelled() && steps.run-tests.outcome != 'skipped' && matrix.node == '%s' && "
               "matrix.tier == '%s' && %s && contains(needs.classify.outputs.check_tiers, matrix.tier)"
               % (DEFER_NODE, DEFER_TIER, FORK_GUARD))
-ENTRY_RUN = 'python3 scripts/ci/%s run' % ENTRY
+ENTRY_RUN = 'python3 -I scripts/ci/%s run' % ENTRY
 ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
                '--max-wait-secs 600 --label %s/%s/iso -- %s' % (DEFER_NODE, DEFER_TIER, ENTRY_RUN))
 RUN_TESTS_STEP = 'Run tests (impact-aware)'
@@ -83,7 +123,7 @@ KILL_VALUE = '${{ vars.CI_PG_ISOLATE_OFF }}'
 # The lines of the "Run tests" run script that decide the kill switch, the
 # deferral and the mode (G10). Pins 1 and 2 name the leg of ALLOWED_IF.
 DEFER_PINS = (
-    'PG_ISO_KILL="$(python3 scripts/ci/%s killswitch)"' % ENTRY,
+    'PG_ISO_KILL="$(python3 -I scripts/ci/%s killswitch)"' % ENTRY,
     'if [ "${CI_NODE:-}" = "%s" ] && [ "${TIER:-}" = "%s" ] && [ "$PG_ISO_KILL" = "off" ]; then'
     % (DEFER_NODE, DEFER_TIER),
     'if [ "${CI_NODE:-}" = "%s" ] && [ "${TIER:-}" = "%s" ] && [ "$PG_ISO_KILL" = "on" ]; then'
@@ -92,10 +132,10 @@ DEFER_PINS = (
     'if [ "$PG_ISO_DEFER" = "1" ]; then',
     'echo deferred > "$PG_ISO_MODE_FILE"',
 )
-CLEANUP_CALL = 'python3 scripts/ci/%s cleanup || iso_rc=$?' % ENTRY
+CLEANUP_CALL = 'python3 -I scripts/ci/%s cleanup || iso_rc=$?' % ENTRY
 CLEANUP_EXIT = 'exit "$iso_rc"'
 ALWAYS_PREFIX = 'always() && '
-REDACT_RUN = 'python3 scripts/ci/%s redact-logs' % ENTRY
+REDACT_RUN = 'python3 -I scripts/ci/%s redact-logs' % ENTRY
 SEMAPHORE_ENV = ('CI_NODE', 'TIER')
 NO_CONTINUE_STEPS = (RUN_TESTS_STEP, ALLOWED_STEP, REDACT_STEP, CLEANUP_STEP)
 FLAG_ENV_WINDOW = 3
@@ -491,10 +531,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if found:
             failures.append(('source', found))
     for cid, msg in failures:
-        print('FAIL %s: %s' % (cid, msg))
+        wa.out('FAIL %s: %s' % (cid, msg))
     if failures:
         return 1
-    print('ok: pg-isolation invariants hold (G1-G14, run-help, source)')
+    wa.out('ok: pg-isolation invariants hold (G1-G14, run-help, source)')
     return 0
 
 

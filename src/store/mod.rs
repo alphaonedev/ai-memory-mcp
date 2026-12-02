@@ -51,6 +51,12 @@
 
 pub mod sqlite;
 
+/// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
+/// the verifier that is the only constructor of a restorable backup, and the
+/// 0600 artifact file helper. Backend-agnostic so the CLI can verify before
+/// it opens a store.
+pub mod native_backup;
+
 #[cfg(feature = "sal-postgres")]
 pub mod postgres;
 
@@ -476,6 +482,15 @@ pub enum StoreError {
     #[error("{reason}")]
     AuditTrailUnavailable { reason: String },
 
+    /// v1.0.0 #10028 / #10033 — an export read met a row sealed at rest. No
+    /// export format carries the at-rest envelope, so the export refuses
+    /// before writing anything; the message names the table, the count and
+    /// the first id, never content.
+    ///
+    /// Wire shape (HTTP): `409` with code `SEALED_EXPORT_REFUSED`.
+    #[error("{0}")]
+    SealedExportRefused(crate::export_sealed::SealedExportRefused),
+
     #[error("underlying backend error: {0}")]
     Backend(#[from] BoxBackendError),
 }
@@ -560,6 +575,8 @@ impl StoreError {
             Self::TraversalBudgetExceeded { .. } => error_codes::TRAVERSAL_BUDGET_EXCEEDED,
             // #4400 — retryable and self-clearing: its own slug.
             Self::AuditTrailUnavailable { .. } => error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            // #10028 — a refusal by design, not a backend fault: its own slug.
+            Self::SealedExportRefused(_) => error_codes::SEALED_EXPORT_REFUSED,
             Self::Backend(_) => error_codes::DATABASE_ERROR,
         }
     }
@@ -1304,6 +1321,39 @@ pub trait MemoryStore: Send + Sync {
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
         Err(StoreError::UnsupportedCapability {
             capability: "write_durability".to_owned(),
+        })
+    }
+
+    /// v1.0.0 #10021 — dump every table of the store into `data` (binary
+    /// COPY segments in a stable order, one snapshot) and return the manifest
+    /// body to sign. Only the PostgreSQL adapter implements it; SQLite keeps
+    /// its file-level backup.
+    ///
+    /// # Errors
+    /// Adapters without a native dump fail closed with `UnsupportedCapability`.
+    async fn native_backup(
+        &self,
+        data: std::fs::File,
+    ) -> StoreResult<native_backup::NativeDumpBody> {
+        drop(data);
+        Err(StoreError::UnsupportedCapability {
+            capability: "NATIVE_BACKUP".to_owned(),
+        })
+    }
+
+    /// v1.0.0 #10021 — load a verified native backup into an empty, freshly
+    /// migrated store in one transaction. The argument can only come from
+    /// [`native_backup::verify_pg_backup`], so no unverified byte is written.
+    ///
+    /// # Errors
+    /// Adapters without a native restore fail closed with `UnsupportedCapability`.
+    async fn native_restore(
+        &self,
+        backup: native_backup::VerifiedPgBackup,
+    ) -> StoreResult<native_backup::NativeRestoreReport> {
+        drop(backup);
+        Err(StoreError::UnsupportedCapability {
+            capability: "NATIVE_RESTORE".to_owned(),
         })
     }
 

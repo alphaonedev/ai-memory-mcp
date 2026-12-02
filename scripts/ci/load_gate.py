@@ -47,7 +47,7 @@ EXIT_LOAD_REFUSED = 3  # the shared module cannot be loaded (0 = proceed, 2 = ba
 # The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
 WA_PROG = "load_gate"
 WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "log_line")
+WA_REQUIRED = ("annotation", "err", "log_line", "out")
 WA_EXIT_LOAD_REFUSED = EXIT_LOAD_REFUSED  # the gate's own refusal code, unchanged
 WA_ERROR_TO_STDERR = False
 
@@ -88,8 +88,8 @@ def record_summary(label, waited, outcome, environ=None):
         with open(path, 'a', encoding='utf-8') as fh:
             fh.write('\n' + SUMMARY_HEADER + '| load gate | %s | %d | %s |\n' % (summary_cell(label), waited, outcome))
     except OSError as exc:
-        print(wa.log_line('%s note: job summary row not written (%s); proceeding' % (TAG, type(exc).__name__)),
-              file=sys.stderr, flush=True)
+        wa.err(wa.log_line('%s note: job summary row not written (%s); proceeding' % (TAG, type(exc).__name__)),
+               flush=True)
 
 
 def should_wait(load, cores, ratio):
@@ -126,7 +126,7 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
         waited = max(0, clock_fn() - started)
         remaining = None if budget_secs is None else budget_secs - waited
         if remaining is not None and remaining < min_suite_secs:
-            print(wa.annotation(
+            wa.out(wa.annotation(
                 "error",
                 "%s '%s': remaining budget %d s < configured suite reserve %d s; "
                 "refusing admission (waited=%.0fs)"
@@ -134,14 +134,14 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
             record_summary(label, int(waited), OUTCOME_BUDGET_REFUSED)
             return BUDGET_REFUSED
         if load_error is not None:
-            print(wa.annotation(
+            wa.out(wa.annotation(
                 "warning",
                 "%s '%s': cannot read the load average (%s); proceeding without the gate"
                 % (TAG, label, load_error)), flush=True)
             record_summary(label, int(waited), OUTCOME_UNREADABLE)
             return 0
         if first:
-            print(format_notice(label, load, cores, max_ratio, waited), flush=True)
+            wa.out(format_notice(label, load, cores, max_ratio, waited), flush=True)
             first = False
         if not should_wait(load, cores, max_ratio):
             break
@@ -149,7 +149,7 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
         if remaining is not None:
             wait_left = min(wait_left, remaining - min_suite_secs)
         if wait_left <= 0:
-            print(wa.annotation(
+            wa.out(wa.annotation(
                 "warning",
                 "%s '%s': load=%.2f still above %s x %d cores after %.0fs; "
                 "proceeding anyway (the gate never fails on load alone)"
@@ -157,9 +157,9 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
             outcome = OUTCOME_TIMEOUT
             break
         if waited:
-            print(_plain(label, load, cores, max_ratio, waited), flush=True)
+            wa.out(_plain(label, load, cores, max_ratio, waited), flush=True)
         sleep_fn(min(poll_secs, wait_left))
-    print(format_notice(label, load, cores, max_ratio, waited), flush=True)
+    wa.out(format_notice(label, load, cores, max_ratio, waited), flush=True)
     record_summary(label, int(waited), outcome)
     return 0
 

@@ -119,7 +119,7 @@ run_gate() {
     if [ -n "${DECLARATION_GATE_LOCAL_BASE+set}" ]; then
       base="$DECLARATION_GATE_LOCAL_BASE"
     elif [ -n "${GITHUB_EVENT_NAME:-}" ]; then
-      base=$(python3 "$RANGE_HELPER" --repo "$ROOT" --base-only) \
+      base=$(python3 -I "$RANGE_HELPER" --repo "$ROOT" --base-only) \
         || fail "the base of the previous pin cannot be decided (D1b, fail-closed); the helper refusal is above"
     else
       fail "no base for the previous pin (D1b, fail-closed): run under a pull_request, merge_group or push event, or outside CI set DECLARATION_GATE_LOCAL_BASE to a commit"
@@ -286,7 +286,7 @@ self_test() {
       job) awk -v k="$var" -v v="$val" '{print} $0=="  declaration-hash-gate:"{print "    env:"; print "      " k ": " v}' "$wf" > "$mwf" ;;
       workflow) awk -v k="$var" -v v="$val" '$0=="jobs:"{print "env:"; print "  " k ": " v} {print}' "$wf" > "$mwf" ;;
     esac
-    if ! out=$(python3 "$RANGE_HELPER" --gate-step-env declaration-hash-gate --workflow "$mwf" 2>&1); then
+    if ! out=$(python3 -I "$RANGE_HELPER" --gate-step-env declaration-hash-gate --workflow "$mwf" 2>&1); then
       echo "  FAIL $name: the step env cannot be resolved: $(echo "$out" | head -1 | cut -c1-140)"; return
     fi
     while IFS= read -r line; do
