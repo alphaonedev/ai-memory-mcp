@@ -481,14 +481,25 @@ fn models_governed_action(action: super::GovernedAction) -> crate::models::Gover
 /// callers receive the same typed 403 as PostgreSQL, never a backend-shaped
 /// 500. Every other storage failure retains the established mapping.
 fn pubkey_bind_err(error: anyhow::Error, agent_id: &str) -> StoreError {
-    if error
-        .downcast_ref::<crate::identity::pubkey_bind::BindProofError>()
-        .is_some()
+    use crate::identity::pubkey_bind::{BindProofError, StorageAuthRefusal};
+    if error.downcast_ref::<BindProofError>().is_some()
+        || error.downcast_ref::<StorageAuthRefusal>().is_some()
     {
+        let reason = error
+            .downcast_ref::<StorageAuthRefusal>()
+            .copied()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<StorageAuthRefusal>().copied())
+            })
+            .map_or(StorageAuthRefusal::AUDIT_UNCLASSIFIED_REFUSAL, |cause| {
+                cause.audit_reason()
+            });
         StoreError::PermissionDenied {
             action: crate::handlers::BIND_AGENT_PUBKEY_ACTION.to_string(),
             target: agent_id.to_string(),
-            reason: crate::errors::msg::BIND_PROOF_REFUSED.to_string(),
+            reason: reason.to_string(),
         }
     } else {
         box_err(error)
@@ -825,6 +836,224 @@ fn record_batch_quota(
         })?;
     }
     Ok(())
+}
+
+impl SqliteStore {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_inner(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        // #4338 — refuse an invalid recipient before any quota charge, write
+        // or wake; the shared validator never echoes the value.
+        crate::validate::validate_notify_target(target_agent).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
+        // #8487 — a bad idempotency key is refused before any quota charge or
+        // write; the error never echoes the key.
+        let key = idempotency_key
+            .map(crate::notify_dedup::validate_idempotency_key)
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput {
+                detail: e.to_string(),
+            })?;
+        // Compose the notify memory using the same shape as
+        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
+        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
+        let now = chrono::Utc::now().to_rfc3339();
+        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
+        let priority = priority.unwrap_or(5);
+        // #3639 — unique stored title + verbatim subject (see
+        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let stored_title = crate::inbox_stored_title(title, &row_id);
+        let mut metadata = serde_json::json!({
+            "agent_id": &ctx.agent_id,
+            (field_names::TARGET_AGENT_ID): target_agent,
+            "notify": true,
+            (crate::INBOX_SUBJECT_META_KEY): title,
+        });
+        // #2122 — caller-supplied covenant clause-1 rationale (the payload
+        // is verbatim caller content, so the substrate never stamps its own
+        // rationale here; see the trait docs).
+        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
+            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
+        }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
+        let mem = Memory {
+            id: row_id,
+            tier: resolved_tier,
+            namespace: crate::inbox_namespace(target_agent),
+            title: stored_title,
+            content: payload.to_string(),
+            tags: vec!["notify".to_string()],
+            priority,
+            confidence: 1.0,
+            source: "notify".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata,
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+        };
+        let conn = self.state.lock().await;
+        // #3358 — trait-routed SQLite notify must enforce the same sender
+        // quota as MCP/HTTP SQLite and PostgreSQL. The recipient owns the
+        // inbox namespace, but the authenticated sender pays for the write.
+        let payload_bytes =
+            quotas::coordination_payload_bytes(&[&mem.title, &mem.content], &[&mem.metadata]);
+        if let Some(key) = key.as_deref() {
+            // #8487 — keyed delivery: probe, charge, insert and dedup row in
+            // one funnel (`storage::notify_dedup::persist_keyed`).
+            let digest = crate::notify_dedup::content_digest(
+                target_agent,
+                title,
+                payload,
+                crate::models::normalize_priority(i64::from(priority)),
+                &mem.tier,
+            );
+            let delivery = crate::storage::notify_dedup::KeyedDelivery {
+                sender: &ctx.agent_id,
+                target: target_agent,
+                key,
+                digest: &digest,
+            };
+            return match crate::storage::notify_dedup::persist_keyed(
+                &conn,
+                &mem,
+                &delivery,
+                payload_bytes,
+            ) {
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Inserted(new_id)) => {
+                    crate::write_events::agent_notified(
+                        &conn,
+                        &self.path,
+                        &crate::write_events::AgentNotified {
+                            recipient_agent_id: target_agent,
+                            sender_agent_id: &ctx.agent_id,
+                            inbox_row_id: &new_id,
+                            namespace: &mem.namespace,
+                            content: payload,
+                        },
+                    );
+                    Ok(super::NotifyOutcome {
+                        id: new_id,
+                        dedup_hit: false,
+                    })
+                }
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Hit(id)) => {
+                    Ok(super::NotifyOutcome {
+                        id,
+                        dedup_hit: true,
+                    })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Conflict { original_id }) => {
+                    Err(StoreError::Conflict { id: original_id })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Quota(q),
+                )) => Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                }),
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Sql(e),
+                )) => Err(box_err(e)),
+                Err(crate::storage::notify_dedup::KeyedError::Db(e)) => Err(box_err(e)),
+            };
+        }
+        // #4359 — also charges the per-sender aggregate row.
+        match quotas::check_and_record_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes) {
+            Ok(()) => {}
+            Err(quotas::QuotaCheckError::Quota(q)) => {
+                return Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                });
+            }
+            Err(quotas::QuotaCheckError::Sql(e)) => return Err(box_err(e)),
+        }
+        match db::insert_no_overwrite(&conn, &mem) {
+            Ok(new_id) => {
+                // #3465 — the row is durable: wake the recipient on the
+                // in-process bus AND fan the `agent_notified` event to
+                // opted-in webhook subscribers, through the shared
+                // write-event funnel so this adapter cannot drift from the
+                // MCP twin on the event name or the envelope shape. Both
+                // are notify-class and infallible; the id is returned
+                // regardless.
+                crate::write_events::agent_notified(
+                    &conn,
+                    &self.path,
+                    &crate::write_events::AgentNotified {
+                        recipient_agent_id: target_agent,
+                        sender_agent_id: &ctx.agent_id,
+                        inbox_row_id: &new_id,
+                        namespace: &mem.namespace,
+                        content: payload,
+                    },
+                );
+                Ok(super::NotifyOutcome {
+                    id: new_id,
+                    dedup_hit: false,
+                })
+            }
+            Err(e) => {
+                if let Err(refund_err) =
+                    quotas::refund_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes)
+                {
+                    quotas::log_refund_op_failed(&ctx.agent_id, &refund_err);
+                }
+                Err(box_err(e))
+            }
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -2174,7 +2403,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::append_lineage_record(&conn, agent_id, record, signature).map_err(box_err)
+        db::append_lineage_record(&conn, agent_id, record, signature)
+            .map_err(|error| pubkey_bind_err(error, agent_id))
     }
 
     async fn read_lineage(
@@ -4734,7 +4964,7 @@ impl MemoryStore for SqliteStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
-        self.notify_stamped(
+        self.notify_outcome(
             ctx,
             target_agent,
             title,
@@ -4745,6 +4975,7 @@ impl MemoryStore for SqliteStore {
             None,
         )
         .await
+        .map(|o| o.id)
     }
 
     async fn a2a_task_insert(
@@ -4809,133 +5040,44 @@ impl MemoryStore for SqliteStore {
         why_trace: Option<&str>,
         system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> StoreResult<String> {
-        // #4338 — refuse an invalid recipient before any quota charge, write
-        // or wake; the shared validator never echoes the value.
-        crate::validate::validate_notify_target(target_agent).map_err(|e| {
-            StoreError::InvalidInput {
-                detail: e.to_string(),
-            }
-        })?;
-        // Compose the notify memory using the same shape as
-        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
-        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
-        let priority = priority.unwrap_or(5);
-        // #3639 — unique stored title + verbatim subject (see
-        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
-        let row_id = uuid::Uuid::new_v4().to_string();
-        let stored_title = crate::inbox_stored_title(title, &row_id);
-        let mut metadata = serde_json::json!({
-            "agent_id": &ctx.agent_id,
-            (field_names::TARGET_AGENT_ID): target_agent,
-            "notify": true,
-            (crate::INBOX_SUBJECT_META_KEY): title,
-        });
-        // #2122 — caller-supplied covenant clause-1 rationale (the payload
-        // is verbatim caller content, so the substrate never stamps its own
-        // rationale here; see the trait docs).
-        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
-            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
-        }
-        // #8444 - system-stamped provenance lands at memory formation, never
-        // via a post-hoc patch. Stamps overwrite any same-named key.
-        if let Some(stamp) = system_metadata {
-            for (k, v) in stamp {
-                metadata[k.as_str()] = v.clone();
-            }
-        }
-        // #8443: the payload is the sender's content, not the recipient's
-        // (parity with the MCP notify funnel). A note to self is owner content.
-        if ctx.agent_id != target_agent {
-            crate::role_grounding::stamp_content_principal(
-                &mut metadata,
-                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
-            );
-        }
-        let mem = Memory {
-            id: row_id,
-            tier: resolved_tier,
-            namespace: crate::inbox_namespace(target_agent),
-            title: stored_title,
-            content: payload.to_string(),
-            tags: vec!["notify".to_string()],
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
             priority,
-            confidence: 1.0,
-            source: "notify".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-        };
-        let conn = self.state.lock().await;
-        // #3358 — trait-routed SQLite notify must enforce the same sender
-        // quota as MCP/HTTP SQLite and PostgreSQL. The recipient owns the
-        // inbox namespace, but the authenticated sender pays for the write.
-        let payload_bytes =
-            quotas::coordination_payload_bytes(&[&mem.title, &mem.content], &[&mem.metadata]);
-        // #4359 — also charges the per-sender aggregate row.
-        match quotas::check_and_record_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes) {
-            Ok(()) => {}
-            Err(quotas::QuotaCheckError::Quota(q)) => {
-                return Err(StoreError::QuotaExceeded {
-                    agent_id: q.agent_id,
-                    namespace: q.namespace,
-                    limit: q.limit.as_str().to_string(),
-                    current: q.current,
-                    max: q.max,
-                });
-            }
-            Err(quotas::QuotaCheckError::Sql(e)) => return Err(box_err(e)),
-        }
-        match db::insert_no_overwrite(&conn, &mem) {
-            Ok(new_id) => {
-                // #3465 — the row is durable: wake the recipient on the
-                // in-process bus AND fan the `agent_notified` event to
-                // opted-in webhook subscribers, through the shared
-                // write-event funnel so this adapter cannot drift from the
-                // MCP twin on the event name or the envelope shape. Both
-                // are notify-class and infallible; the id is returned
-                // regardless.
-                crate::write_events::agent_notified(
-                    &conn,
-                    &self.path,
-                    &crate::write_events::AgentNotified {
-                        recipient_agent_id: target_agent,
-                        sender_agent_id: &ctx.agent_id,
-                        inbox_row_id: &new_id,
-                        namespace: &mem.namespace,
-                        content: payload,
-                    },
-                );
-                Ok(new_id)
-            }
-            Err(e) => {
-                if let Err(refund_err) =
-                    quotas::refund_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes)
-                {
-                    quotas::log_refund_op_failed(&ctx.agent_id, &refund_err);
-                }
-                Err(box_err(e))
-            }
-        }
+            tier,
+            why_trace,
+            system_metadata,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+            idempotency_key,
+        )
+        .await
     }
 
     // ------------------------------------------------------------------

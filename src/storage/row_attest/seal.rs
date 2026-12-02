@@ -51,11 +51,23 @@ impl SealRecord {
     pub fn of(attestations: &[Attestation]) -> Self {
         let mut rec = Self::default();
         for a in attestations {
-            rec.high_water = rec.high_water.max(a.id);
-            let head = rec.heads.entry(a.table.clone()).or_insert(a.table_seq);
-            *head = (*head).max(a.table_seq);
+            rec.add(a);
         }
         rec
+    }
+
+    /// Fold one attestation into the marks (#10116: the one fold [`of`] and
+    /// every streamed read share, so a streamed seal equals the slice form).
+    ///
+    /// [`of`]: Self::of
+    pub fn add(&mut self, a: &Attestation) {
+        self.high_water = self.high_water.max(a.id);
+        match self.heads.get_mut(&a.table) {
+            Some(head) => *head = (*head).max(a.table_seq),
+            None => {
+                self.heads.insert(a.table.clone(), a.table_seq);
+            }
+        }
     }
 
     /// The field-wise maximum of `self` and `other` (a seal never moves back).
@@ -311,6 +323,7 @@ fn lock_exclusive(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 fn write_atomic(lock: &SealLock, rec: &SealRecord) -> Result<()> {
+    super::stream::tick(super::stream::Count::SealWrite);
     // #8950: stage in a private directory and rename, refusing a symlink at
     // the seal name (never a by-name write that could follow one). The
     // caller holds the seal lock (#10193).
@@ -336,6 +349,11 @@ pub enum SealAdvance {
 /// [`SealLock`], so a concurrent advance never writes a seal built from a
 /// stale read (#10193). The same as [`advance_reporting`], without the
 /// report.
+///
+/// #10116: when the merged marks equal the readable stored seal, nothing is
+/// written (the file keeps its bytes, inode and mtime). Only a seal that
+/// was read and parsed can be equal; a missing seal is written and an
+/// unreadable one is refused.
 ///
 /// # Errors
 ///

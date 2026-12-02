@@ -197,6 +197,11 @@ const SECTION_CORRUPT_GOVERNANCE: &str = "Corrupt governance standards (#4285)";
 #[path = "over_depth_4715.rs"]
 mod over_depth_4715;
 
+/// #10121 — the hardened-fixture ratchet and the check #23 negative.
+#[cfg(test)]
+#[path = "doctor_posture_fixture_10121_tests.rs"]
+mod doctor_posture_fixture_10121_tests;
+
 /// #4024 — the postgres-only transition-identity count section.
 #[cfg(feature = "sal-postgres")]
 const SECTION_TRANSITION_IDENTITIES: &str = "Action transition identities (#4024)";
@@ -9501,23 +9506,32 @@ enabled = true
     // #1146 / #1598 reachability probes + #1598 GPU policy — coverage
     // lift (GA push). Driven by wiremock + spawn_blocking (the
     // reachability sections use reqwest::blocking) with the resolver
-    // env vars serialised on a module-local lock. Mirrors the
+    // env vars serialised on the crate-wide env lock: every env writer
+    // below takes its proof `&EnvLockGuard` (#10124 N1). Mirrors the
     // remote-section test idiom above.
     // ---------------------------------------------------------------
 
-    fn reach_env_lock() -> &'static std::sync::Mutex<()> {
-        static L: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        L.get_or_init(|| std::sync::Mutex::new(()))
-    }
+    type EnvLockProof =
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<'static>;
 
     /// RAII env setter scoped to a test; restores prior values on drop.
-    struct EnvScope(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl EnvScope {
-        fn set(pairs: &[(&'static str, &str)]) -> Self {
+    ///
+    /// Borrows the crate-wide env lock guard for its entire lifetime so an
+    /// `EnvScope` cannot outlive the guard that serialises env mutations
+    /// (#10124 R3-1).
+    struct EnvScope<'a> {
+        _lock: &'a EnvLockProof,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+    impl<'a> EnvScope<'a> {
+        fn set(lock: &'a EnvLockProof, pairs: &[(&'static str, &str)]) -> Self {
             let mut prev = Vec::new();
             for (k, v) in pairs {
                 prev.push((*k, std::env::var_os(k)));
-                // SAFETY: serialised by reach_env_lock in every caller.
+                // SAFETY: `lock` is a live `EnvLockGuard`, so the crate-wide
+                // env lock is held: it serialises the writers that take this
+                // lock. Readers and writers that do not take it are not
+                // excluded by it.
                 unsafe { std::env::set_var(k, v) };
             }
             // AI_MEMORY_NO_CONFIG keeps AppConfig::load off any on-disk
@@ -9526,22 +9540,39 @@ enabled = true
                 "AI_MEMORY_NO_CONFIG",
                 std::env::var_os("AI_MEMORY_NO_CONFIG"),
             ));
+            // SAFETY: same proof as above (the lock is held, which
+            // serialises only the writers that take it); `lock` is still
+            // borrowed here.
             unsafe { std::env::set_var("AI_MEMORY_NO_CONFIG", "1") };
-            Self(prev)
+            Self {
+                _lock: lock,
+                saved: prev,
+            }
         }
     }
-    impl Drop for EnvScope {
+    impl Drop for EnvScope<'_> {
         fn drop(&mut self) {
-            for (k, v) in &self.0 {
+            // Reverse order: the first-saved value of a key is the one that
+            // must win, so a key saved twice ends at its original value
+            // (decision: reverse restore over refusing duplicate keys
+            // because it is exact for every `pairs` input with no change to
+            // the constructor's shape; #10151 S1).
+            for (k, v) in self.saved.iter().rev() {
                 match v {
+                    // SAFETY: `self._lock` borrows a live `EnvLockGuard` for
+                    // the whole lifetime of `self` (guaranteed by rustc, which
+                    // refuses a scope that outlives its guard). The lock
+                    // serialises the writers that take it; readers and
+                    // writers that do not take it are not excluded.
                     Some(val) => unsafe { std::env::set_var(k, val) },
+                    // SAFETY: as the arm above.
                     None => unsafe { std::env::remove_var(k) },
                 }
             }
         }
     }
 
-    fn clear_llm_embed_env() {
+    fn clear_llm_embed_env(_lock: &EnvLockProof) {
         for k in [
             "AI_MEMORY_LLM_BACKEND",
             "AI_MEMORY_LLM_BASE_URL",
@@ -9552,6 +9583,10 @@ enabled = true
             "AI_MEMORY_EMBED_API_KEY",
             "AI_MEMORY_EMBED_MODEL",
         ] {
+            // SAFETY: `_lock` is a live `EnvLockGuard`, so the crate-wide env
+            // lock is held for the whole call; it serialises the writers
+            // that take it and does not exclude readers or writers that do
+            // not.
             unsafe { std::env::remove_var(k) };
         }
     }
@@ -9566,11 +9601,103 @@ enabled = true
         assert!(!gpu_policy_warn_applicable("ollama", true));
     }
 
+    /// #10124 R3-1: the red probe of the previous commit (an `EnvScope`
+    /// dropped after its guard) no longer compiles: rustc refuses it with
+    /// E0597 (`g` does not live long enough). A compile-fail body cannot sit
+    /// in a passing test, so this pin holds the property at the type level:
+    /// `bind` hands out a scope typed `EnvScope<'a>` for the guard borrow
+    /// `'a`. It stops compiling (E0107) if `EnvScope` loses its lifetime
+    /// parameter, the first step of re-opening the defect.
+    #[test]
+    fn envscope_is_bound_to_its_lock_guard_10124_r31() {
+        fn bind<'a>(g: &'a EnvLockProof) -> EnvScope<'a> {
+            EnvScope::set(g, &[("AI_MEMORY_R31_PROBE_10124", "1")])
+        }
+        let g = posture_env_lock();
+        let scope = bind(&g);
+        assert_eq!(
+            std::env::var("AI_MEMORY_R31_PROBE_10124").as_deref(),
+            Ok("1")
+        );
+        // S2: the scope holds THIS guard, not merely some lifetime. A mutant
+        // that swaps the borrow for `PhantomData` (an unbound scope) has no
+        // `_lock` reference to compare, so this stops compiling.
+        assert!(std::ptr::eq(scope._lock, &g));
+        drop(scope);
+        assert!(std::env::var_os("AI_MEMORY_R31_PROBE_10124").is_none());
+    }
+
+    /// #10151 S1 (UNSAFE-04): `EnvScope` restores the process environment
+    /// exactly for every `pairs` input, including a key given twice and
+    /// `AI_MEMORY_NO_CONFIG` itself. Expected values are written out, never
+    /// computed from the scope under test.
+    #[test]
+    fn envscope_restores_exactly_for_repeated_and_no_config_keys_10151_s1() {
+        const DUP_KEY: &str = "AI_MEMORY_S1_DUP_PROBE_10151";
+        const NO_CONFIG: &str = "AI_MEMORY_NO_CONFIG";
+        let g = posture_env_lock();
+
+        // Case 1: a key given twice, unset before: unset after.
+        assert!(std::env::var_os(DUP_KEY).is_none());
+        {
+            let _s = EnvScope::set(&g, &[(DUP_KEY, "a"), (DUP_KEY, "b")]);
+            assert_eq!(std::env::var(DUP_KEY).as_deref(), Ok("b"));
+        }
+        assert_eq!(std::env::var_os(DUP_KEY), None, "duplicate key, unset case");
+
+        // Case 2: a key given twice, set before: the original value after.
+        // Driven via an outer `EnvScope` (no raw `set_var`/`remove_var` in the
+        // test body, preserving Arm (d) baseline at 13/13).
+        {
+            let _outer = EnvScope::set(&g, &[(DUP_KEY, "orig")]);
+            {
+                let _s = EnvScope::set(&g, &[(DUP_KEY, "a"), (DUP_KEY, "b")]);
+                assert_eq!(std::env::var(DUP_KEY).as_deref(), Ok("b"));
+            }
+            assert_eq!(
+                std::env::var(DUP_KEY).as_deref(),
+                Ok("orig"),
+                "duplicate key, set case"
+            );
+        }
+        assert_eq!(std::env::var_os(DUP_KEY), None, "outer scope cleanup");
+
+        // Case 3: NO_CONFIG passed in `pairs`, in both the ambient starting
+        // state and a known set starting state ("1" via outer `EnvScope`).
+        let before = std::env::var_os(NO_CONFIG);
+        {
+            let _s = EnvScope::set(&g, &[(NO_CONFIG, "0")]);
+            assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+        }
+        assert_eq!(
+            std::env::var_os(NO_CONFIG),
+            before,
+            "NO_CONFIG in pairs, ambient start"
+        );
+        {
+            let _outer = EnvScope::set(&g, &[]);
+            assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+            {
+                let _s = EnvScope::set(&g, &[(NO_CONFIG, "0")]);
+                assert_eq!(std::env::var(NO_CONFIG).as_deref(), Ok("1"));
+            }
+            assert_eq!(
+                std::env::var(NO_CONFIG).as_deref(),
+                Ok("1"),
+                "NO_CONFIG in pairs, set start"
+            );
+        }
+        assert_eq!(
+            std::env::var_os(NO_CONFIG),
+            before,
+            "NO_CONFIG restored after outer scope"
+        );
+    }
     #[tokio::test(flavor = "multi_thread")]
     async fn llm_reachability_compiled_default_is_info_1146() {
-        let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        clear_llm_embed_env();
-        let _scope = EnvScope::set(&[]);
+        let g = posture_env_lock();
+        clear_llm_embed_env(&g);
+        let _scope = EnvScope::set(&g, &[]);
         let section = tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
             .await
             .unwrap();
@@ -9759,14 +9886,17 @@ enabled = true
                 .await;
             let uri = server.uri();
             let section = {
-                let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-                clear_llm_embed_env();
-                let _scope = EnvScope::set(&[
-                    ("AI_MEMORY_LLM_BACKEND", "openai-compatible"),
-                    ("AI_MEMORY_LLM_BASE_URL", &uri),
-                    ("AI_MEMORY_LLM_API_KEY", "probe-key"),
-                    ("AI_MEMORY_LLM_MODEL", "probe-model"),
-                ]);
+                let g = posture_env_lock();
+                clear_llm_embed_env(&g);
+                let _scope = EnvScope::set(
+                    &g,
+                    &[
+                        ("AI_MEMORY_LLM_BACKEND", "openai-compatible"),
+                        ("AI_MEMORY_LLM_BASE_URL", &uri),
+                        ("AI_MEMORY_LLM_API_KEY", "probe-key"),
+                        ("AI_MEMORY_LLM_MODEL", "probe-model"),
+                    ],
+                );
                 tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
                     .await
                     .unwrap()
@@ -9778,9 +9908,9 @@ enabled = true
 
     #[tokio::test(flavor = "multi_thread")]
     async fn embeddings_reachability_compiled_default_is_info_1598() {
-        let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        clear_llm_embed_env();
-        let _scope = EnvScope::set(&[]);
+        let g = posture_env_lock();
+        clear_llm_embed_env(&g);
+        let _scope = EnvScope::set(&g, &[]);
         let section = tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
             .await
             .unwrap();
@@ -9815,14 +9945,17 @@ enabled = true
                 .await;
             let uri = server.uri();
             let section = {
-                let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-                clear_llm_embed_env();
-                let _scope = EnvScope::set(&[
-                    ("AI_MEMORY_EMBED_BACKEND", "openai-compatible"),
-                    ("AI_MEMORY_EMBED_BASE_URL", &uri),
-                    ("AI_MEMORY_EMBED_API_KEY", "probe-key"),
-                    ("AI_MEMORY_EMBED_MODEL", "probe-embed-model"),
-                ]);
+                let g = posture_env_lock();
+                clear_llm_embed_env(&g);
+                let _scope = EnvScope::set(
+                    &g,
+                    &[
+                        ("AI_MEMORY_EMBED_BACKEND", "openai-compatible"),
+                        ("AI_MEMORY_EMBED_BASE_URL", &uri),
+                        ("AI_MEMORY_EMBED_API_KEY", "probe-key"),
+                        ("AI_MEMORY_EMBED_MODEL", "probe-embed-model"),
+                    ],
+                );
                 tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
                     .await
                     .unwrap()
@@ -9834,55 +9967,16 @@ enabled = true
 
     // ---------------------------------------------------------------
     // v1.0.0 §5.3 — `doctor --posture enterprise-federation`.
-    // Isolated via the crate-wide `test_env_lock` (NOT `reach_env_lock`
-    // above, which only serialises within THIS module — the posture
-    // env vars are shared with `enterprise_federation_posture::tests`
-    // and `security_profile::tests`, see the #2159 lesson documented
-    // there).
+    // Isolated via the crate-wide `test_env_lock` (a module-local lock
+    // would only serialise within THIS module — the posture env vars
+    // are shared with `enterprise_federation_posture::tests` and
+    // `security_profile::tests`, see the #2159 lesson documented there).
+    // The reachability tests above take the same lock (#10124 N1).
     // ---------------------------------------------------------------
 
-    fn posture_env_lock() -> std::sync::MutexGuard<'static, ()> {
-        crate::config::test_env_lock()
-    }
-
-    fn clear_posture_env() {
-        unsafe {
-            std::env::remove_var(crate::security_profile::ENV_SECURITY_PROFILE);
-            for (env, _) in crate::security_profile::pinned_knobs() {
-                std::env::remove_var(env);
-            }
-            for env in [
-                crate::handlers::federation_signing_check::REQUIRE_PEER_ENROLLMENT_ENV,
-                crate::federation::signing::REQUIRE_SIG_ENV,
-                crate::federation::signing::REQUIRE_NONCE_ENV,
-                crate::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-                crate::federation::receive_auth::REQUIRE_POLICY_CURRENT_ENV,
-                "AI_MEMORY_PERMISSIONS_MODE",
-                crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN,
-                crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
-                crate::tls::FED_PEER_FINGERPRINTS_ENV,
-                crate::federation::peer_attestation::PEER_ATTESTATION_ENV,
-                crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV,
-                crate::federation::peer_attestation::TRUST_BODY_AGENT_ID_ENV,
-                crate::encryption::ENV_ENCRYPT_AT_REST,
-                crate::tls::FED_ALLOW_PLAINTEXT_PEERS_ENV,
-                crate::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
-                // #2954 check #19 — append-only spine flag.
-                crate::config::ENV_APPEND_ONLY,
-                // #2991 check #20 — R40 approver-key enrollment.
-                crate::approvals::signed::APPROVER_PUBKEYS_ENV,
-                "AI_MEMORY_OPERATOR_PUBKEY",
-            ] {
-                std::env::remove_var(env);
-            }
-        }
-    }
-
-    struct PostureEnvGuard;
-    impl Drop for PostureEnvGuard {
-        fn drop(&mut self) {
-            clear_posture_env();
-        }
+    fn posture_env_lock()
+    -> crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard<'static> {
+        crate::enterprise_federation_posture::hardened_env_fixture_tests::EnvLockGuard::acquire()
     }
 
     #[test]
@@ -9910,8 +10004,8 @@ enabled = true
             return;
         }
         let _g = posture_env_lock();
-        clear_posture_env();
-        let _cleanup = PostureEnvGuard;
+        let _env =
+            crate::enterprise_federation_posture::hardened_env_fixture_tests::PostureEnv::bare(&_g);
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("posture-3553.db");
@@ -9984,8 +10078,8 @@ enabled = true
             return;
         }
         let _g = posture_env_lock();
-        clear_posture_env();
-        let _cleanup = PostureEnvGuard;
+        let _env =
+            crate::enterprise_federation_posture::hardened_env_fixture_tests::PostureEnv::bare(&_g);
 
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
@@ -10056,8 +10150,8 @@ enabled = true
             return;
         }
         let _g = posture_env_lock();
-        clear_posture_env();
-        let _cleanup = PostureEnvGuard;
+        let _env =
+            crate::enterprise_federation_posture::hardened_env_fixture_tests::PostureEnv::bare(&_g);
 
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
@@ -10100,73 +10194,11 @@ enabled = true
             return;
         }
         let _g = posture_env_lock();
-        clear_posture_env();
-        let _cleanup = PostureEnvGuard;
-
-        unsafe {
-            std::env::set_var(crate::security_profile::ENV_SECURITY_PROFILE, "asi-hard");
-        }
-        crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly");
-
-        let fp_file = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
-        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line()).unwrap();
-        // #2991 check #20 — a deterministic, valid base64 Ed25519 approver pubkey.
-        let approver_pubkey_b64 = {
-            use base64::Engine as _;
-            let sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-            base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes())
-        };
-        // #3199 check #22 — the operator public key restore verifies backups
-        // against, in the per-process test key sandbox (no env write).
-        let keys = crate::identity::keypair::default_key_dir().expect("sandbox key dir");
-        std::fs::write(keys.join("operator.key.pub"), &approver_pubkey_b64).expect("write pubkey");
-        unsafe {
-            std::env::set_var(
-                crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
-                "test-fleet",
+        // #10121 — the ONE hardened fixture (check #23's anchor key included).
+        let _env =
+            crate::enterprise_federation_posture::hardened_env_fixture_tests::PostureEnv::fully_hardened(
+                &_g,
             );
-            std::env::set_var(
-                crate::tls::FED_PEER_FINGERPRINTS_ENV,
-                fp_file.path().to_str().unwrap(),
-            );
-            std::env::set_var(
-                crate::federation::peer_attestation::PEER_ATTESTATION_ENV,
-                r#"{"peer-1":{"allowed_namespaces":["public/*"]}}"#,
-            );
-            std::env::set_var(crate::encryption::ENV_ENCRYPT_AT_REST, "1");
-            std::env::set_var(
-                crate::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
-                "1",
-            );
-            // #2954 check #19 — arm the append-only audit spine flag.
-            std::env::set_var(crate::config::ENV_APPEND_ONLY, "1");
-            // #2991 check #20 — enroll a deterministic approver key so the R40
-            // escalate producer routes to a SATISFIABLE signed-approval gate.
-            std::env::set_var(
-                crate::approvals::signed::APPROVER_PUBKEYS_ENV,
-                &approver_pubkey_b64,
-            );
-        }
-        // #9996 check #23 (review #10026 S-F2) — only a process that holds the
-        // peer list can pass the row, so record the boot scope row a daemon
-        // serving one narrowed peer records; a fresh process without it FAILs
-        // the row unverifiable
-        // (`fresh_process_with_narrowed_env_fails_unverifiable_9996`).
-        {
-            const PEER: &str = "https://peer-1.example.org:9077";
-            let scope = crate::federation::outbound_scope::PeerOutboundScope::Namespaces(vec![
-                "public/*".to_string(),
-            ]);
-            let id = crate::federation::peer::stable_peer_id(PEER);
-            crate::federation::outbound_scope::record_boot_scopes([(id.as_str(), PEER, &scope)]);
-        }
-        // #2954 check #19 — install a process-wide daemon audit signing key so
-        // the append-only leaves would be SIGNED (the other half of the
-        // pairing). Isolated per env-isolated child; the OnceLock persists for
-        // the child's lifetime independent of the tempdir.
-        let _audit_dir = tempfile::tempdir().expect("audit dir");
-        let signing = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
-        let _ = crate::governance::audit::init(_audit_dir.path(), Some(signing));
 
         let mut stdout = Vec::<u8>::new();
         let mut stderr = Vec::<u8>::new();
