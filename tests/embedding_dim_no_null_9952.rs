@@ -294,6 +294,10 @@ enum DimFrom {
 
 /// Run the real binary: `schema-init --store-url <url> --json
 /// --force-reembed` with no `--embedding-dim`, the dim coming from `from`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 async fn spawn_schema_init_force(url: &str, from: DimFrom, root: &Path) -> std::process::Output {
     let home = root.join("home");
     let xdg = home.join(".config");

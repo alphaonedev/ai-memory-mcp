@@ -121,6 +121,10 @@ fn start_stub_llm() -> String {
 }
 
 /// Seed `SEEDED_ROWS` eligible mid-tier rows through the real `store` verb.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn seed_rows(db: &Path, home: &Path) {
     for n in 0..SEEDED_ROWS {
         let status = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
@@ -152,6 +156,10 @@ fn seed_rows(db: &Path, home: &Path) {
 /// Run `curator --once` with `extra` args against a seeded store and the stub
 /// LLM, and return `(exit status, stdout, elapsed)`, killing the child (this
 /// test's own) at the ceiling.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_once_bounded(
     extra: &[&str],
     envs: &[(&str, &str)],

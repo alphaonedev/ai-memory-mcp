@@ -205,6 +205,10 @@ async fn run_keyless_child_assertions() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn keyless_daemon_header_trust_on_and_off_refuse_identically_7707() {
     if std::env::var(CHILD_ROLE_ENV).as_deref() == Ok("1") {
         let rt = tokio::runtime::Builder::new_current_thread()

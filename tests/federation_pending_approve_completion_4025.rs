@@ -116,6 +116,10 @@ fn router_for(state: AppState) -> axum::Router {
 /// injected via `Command::env` / `Command::env_remove` (zero `unsafe`, zero
 /// in-process env mutation). Returns `true` inside the child process (run the
 /// test body), or `false` after the parent has spawned and verified the child.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn run_in_posture_child(test_name: &str) -> bool {
     if std::env::var_os(CHILD_POSTURE_ENV).is_some() {
         return true;

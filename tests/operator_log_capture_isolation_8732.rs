@@ -256,6 +256,10 @@ fn empty_capture_where_an_event_is_expected_names_itself_8732() {
 /// Parent: re-run this binary with the child branch. Child: another global
 /// subscriber is already installed, so the helper must refuse by name.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn foreign_global_subscriber_panics_with_fixed_message_8732() {
     if std::env::var_os(CHILD_ENV).is_some() {
         tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default())

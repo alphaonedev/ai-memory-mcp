@@ -25,6 +25,10 @@ use tempfile::TempDir;
 
 /// `ai-memory --db <tmp> schema-init --json` with every store-URL channel
 /// scrubbed so the host environment cannot leak into the test.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn schema_init(main_db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
     cmd.env("AI_MEMORY_NO_CONFIG", "1")

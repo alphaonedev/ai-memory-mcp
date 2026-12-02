@@ -131,6 +131,10 @@ const REASON_SPEC: &str = "import REFUSED (fail-closed): unsupported portability
      newer/unknown spec; importing it here could silently drop signed record classes. Upgrade \
      this node instead; no rows were applied";
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").expect("ai-memory binary");
     let parent = db.parent().expect("db has a parent");
@@ -260,6 +264,10 @@ fn export_with_stderr(db: &Path, full: bool, withheld: usize) -> (Value, String)
 /// Import `bundle_path` from disk as stdin into `dest` asking for the JSON
 /// receipt (`--json`; `--full` always prints its report as JSON): exit code,
 /// receipt, stderr.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn import_receipt_from_file(dest: &Path, bundle_path: &Path) -> (Option<i32>, Value, String) {
     let parent = dest.parent().expect("db has a parent");
     let home = parent.join(CHILD_HOME_DIR);

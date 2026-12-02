@@ -97,6 +97,10 @@ fn manifest_dir() -> PathBuf {
 
 /// Every tracked path, from `git ls-files -z`; panics (fails the guard) when
 /// git fails or prints nothing.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn tracked_paths(root: &Path) -> Vec<String> {
     let out = Command::new("git")
         .args(["ls-files", "-z"])

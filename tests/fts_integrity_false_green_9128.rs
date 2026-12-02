@@ -528,6 +528,10 @@ struct DoctorRun {
 }
 
 impl DoctorRun {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+    )]
     fn on(path: &Path) -> Self {
         let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
             .args(["--db", &path.display().to_string(), "doctor", "--json"])
@@ -615,6 +619,10 @@ impl Daemon {
 
     /// Spawn `serve` on a SQLite file (`db`) or on a store URL passed through
     /// the environment channel, so a connection URL never reaches argv.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+    )]
     fn start_with(log_stem: &Path, db: Option<&Path>, store_url: Option<&str>) -> Self {
         let port = free_port();
         let tls = common::tls::shared(&std::env::temp_dir());

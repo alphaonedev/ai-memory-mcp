@@ -105,6 +105,10 @@ impl Sandbox {
             .expect("planted mtime")
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+    )]
     fn run(&self, args: &[&str]) -> Output {
         let db = self.db();
         Command::new(env!("CARGO_BIN_EXE_ai-memory"))
@@ -331,6 +335,10 @@ const CHECK_NO_CONFIG_SUFFIX: &str = "; the daemon starts on compiled defaults (
 /// child only (set between fork and exec), and SIGXFSZ ignored, so an
 /// over-limit `write(2)` fails with EFBIG instead of killing the child.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_with_fsize_limit(sb: &Sandbox, argv: &[&str]) -> Output {
     use std::os::unix::process::CommandExt;
     let db = sb.db();

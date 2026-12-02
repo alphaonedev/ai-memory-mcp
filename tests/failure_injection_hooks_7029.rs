@@ -43,6 +43,10 @@ fn h3_mcp_pid_is_the_real_direct_child_7029() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn h4_quota_tablespace_reads_through_the_environment_7029() {
     const EXPECT_ENV: &str = "AI_MEMORY_HOOK_EXPECT_TABLESPACE";
     const TEST_NAME: &str = "h4_quota_tablespace_reads_through_the_environment_7029";

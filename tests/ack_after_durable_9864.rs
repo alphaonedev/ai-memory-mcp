@@ -395,6 +395,10 @@ fn spawn_child(home: &Path, mode_args: &[String], hold: &Path, piped_stdio: bool
 
 /// [`spawn_child`] with the deadline seam chosen: `None` keeps the
 /// production deadline.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_child_with(
     home: &Path,
     mode_args: &[String],

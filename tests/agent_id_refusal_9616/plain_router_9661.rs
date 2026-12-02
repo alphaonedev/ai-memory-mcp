@@ -257,6 +257,10 @@ fn offenders(files: &[(String, String)], allow: &[(&str, &str, &str)]) -> Vec<St
 
 /// The real tree: no plain fn under `tests/` registers a production handler, except the rows of [`ALLOW`].
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn no_plain_fn_registers_a_production_handler_9661() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = std::process::Command::new("git")

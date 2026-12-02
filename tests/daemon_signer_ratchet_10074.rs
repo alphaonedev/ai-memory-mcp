@@ -146,6 +146,10 @@ fn root() -> PathBuf {
 /// Every tracked file plus every untracked file git does not ignore (so a
 /// new, not yet committed file is held too). Fails closed when git cannot
 /// list the tree.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn tracked_files() -> Vec<String> {
     let sandbox = home_sandbox::install();
     let out = Command::new("git")

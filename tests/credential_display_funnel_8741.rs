@@ -75,6 +75,10 @@ struct Run<'a> {
 
 /// Run `run` inside `root`, returning stdout + stderr. `AI_MEMORY_DB` is NOT
 /// set, so the config value (or `--db`) is the database the verb resolves.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_in(root: &TempDir, run: &Run<'_>) -> String {
     let keys = root.path().join("keys");
     key_dir_sandbox::mkdir_0700(&keys);

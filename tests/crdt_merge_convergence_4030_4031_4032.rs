@@ -58,6 +58,10 @@ fn uniq(prefix: &str) -> String {
 /// at `execve` time (no in-process env mutation in a multi-threaded Tokio
 /// runtime). Returns `Some((peer, ns))` inside the child so the test body
 /// executes, or `None` in the parent after asserting the child succeeded.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn posture_child(
     test_exact_name: &str,
     peer_prefix: &str,

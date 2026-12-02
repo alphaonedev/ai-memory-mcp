@@ -80,6 +80,10 @@ fn write_url_file(dir: &Path, url: &str, mode: u32) -> PathBuf {
 
 /// Run `ai-memory --db <dir>/main.db <verb...>` with the given extra argv and
 /// env; every store-URL channel not named is scrubbed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run(dir: &Path, verb: &[&str], extra_args: &[&str], env: &[(&str, &str)]) -> Output {
     let home = dir.join("home");
     std::fs::create_dir_all(home.join(".config")).expect("scratch home");

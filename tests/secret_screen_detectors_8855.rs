@@ -551,6 +551,10 @@ fn storage_and_receive_funnels_mask_each_form_8855() {
 /// on stderr, the secret in neither stream (tracing logs go to stderr), and
 /// nothing persisted.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_store_refuses_each_form_with_exact_reason_8855() {
     let dir = std::env::current_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))

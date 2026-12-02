@@ -837,6 +837,10 @@ fn new_format_bundle_parses_under_the_shipped_shape_10388() {
 
 // ── CLI legacy loop (#10393) ─────────────────────────────────────────────
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli(db: &Path) -> assert_cmd::Command {
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").expect("binary");
     let audit = db.parent().expect("db dir").join("audit-sink");

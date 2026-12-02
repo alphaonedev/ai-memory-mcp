@@ -73,10 +73,11 @@ fn active_sqlite_7029() {
         return;
     }
     for auto in ["0", "1"] {
-        let dir = tempfile::tempdir().expect("private scratch");
-        let db = dir.path().join("hook.db");
+        let sandbox = crate::test_support::TestSandbox::new();
+        let db = sandbox.root().join("hook.db");
         let path = db.to_str().expect("fixture path");
         assert_child(&crate::test_support::spawn_test_child(
+            &sandbox,
             SQLITE_TEST,
             &[
                 (MODE_ENV, "armed"),
@@ -86,6 +87,7 @@ fn active_sqlite_7029() {
             ],
         ));
         assert_child(&crate::test_support::spawn_test_child(
+            &sandbox,
             SQLITE_TEST,
             &[(MODE_ENV, "retry"), (DB_ENV, path), (AUTO_ENV, auto)],
         ));
@@ -138,7 +140,10 @@ fn active_clock_7029() {
         if let Some(url) = pg_url.as_deref() {
             env.push((PG_ENV, url));
         }
-        assert_child(&crate::test_support::spawn_test_child(CLOCK_TEST, &env));
+        let sandbox = crate::test_support::TestSandbox::new();
+        assert_child(&crate::test_support::spawn_test_child(
+            &sandbox, CLOCK_TEST, &env,
+        ));
     }
 }
 
@@ -194,7 +199,9 @@ fn active_postgres_7029() {
     let (admin, name, store) = runtime.block_on(scenarios::pg::fault_pg_create());
     let mut url = reqwest::Url::parse(&supplied).expect("valid URL");
     url.set_path(&format!("/{name}"));
+    let sandbox = crate::test_support::TestSandbox::new();
     let armed = crate::test_support::spawn_test_child(
+        &sandbox,
         PG_TEST,
         &[
             (MODE_ENV, "armed"),
@@ -203,6 +210,7 @@ fn active_postgres_7029() {
         ],
     );
     let retry = crate::test_support::spawn_test_child(
+        &sandbox,
         PG_TEST,
         &[(MODE_ENV, "retry"), (PG_ENV, url.as_str())],
     );

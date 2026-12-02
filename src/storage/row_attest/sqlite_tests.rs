@@ -17,38 +17,16 @@ const CHILD_ROOT_ENV_10375: &str = "AI_MEMORY_TEST_10375_ROOT";
 const CHILD_CASE_ENV_10375: &str = "AI_MEMORY_TEST_10375_CASE";
 
 fn spawn_10375_case(case_idx: usize) {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let root = builder.prefix("txn-armed-10375-").tempdir().expect("root");
-    let anchor_dir = root.path().join("keys");
-    let witness_dir = root.path().join("witness");
-    let home_dir = root.path().join("home");
-    for d in [&anchor_dir, &witness_dir, &home_dir] {
-        fs::create_dir_all(d).expect("mkdir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(d, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-        }
-    }
-    let exe = std::env::current_exe().expect("current test binary");
-    let out = std::process::Command::new(exe)
+    let sandbox = crate::test_support::TestSandbox::new();
+    let out = crate::test_support::SandboxedTestChild::new("row_attest_sqlite_tests_10375", &sandbox)
         .args([
             "--exact",
             "storage::row_attest::sqlite::sqlite_tests::txn_armed_reconcile_failure_poisons_connection_every_exit_10375",
             "--nocapture",
         ])
-        .env("HOME", &home_dir)
-        .env("AI_MEMORY_NO_CONFIG", "1")
-        .env("AI_MEMORY_KEY_DIR", &anchor_dir)
-        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-        .env(CHILD_ROOT_ENV_10375, root.path())
+        .env(CHILD_ROOT_ENV_10375, sandbox.root())
         .env(CHILD_CASE_ENV_10375, case_idx.to_string())
-        .output()
+        .run_bounded(std::time::Duration::from_secs(60), "row_attest_sqlite_tests_10375")
         .expect("spawn 10375 child");
     assert!(
         out.status.success(),

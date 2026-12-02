@@ -129,6 +129,10 @@ fn seed_corpus(db_path: &Path) {
 
 /// Run the real binary's `reembed` against the scratch DB under `posture`
 /// (`None` = unset = `allow`) with the API embed lane pointed at `base_url`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_reembed(db_path: &Path, base_url: &str, posture: Option<&str>) -> Output {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
     cmd.arg("--db")

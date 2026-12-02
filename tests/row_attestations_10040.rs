@@ -90,6 +90,10 @@ impl Sandbox {
         self.root.join("store.db")
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+    )]
     fn base_command(&self, agent: &str, require: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.env_clear()
@@ -1043,6 +1047,10 @@ const VERDICT_LINE: &str = "STORE_VERDICT_10040=";
 /// operator's real HOME (umbrella #8175). No process-global environment of
 /// this test process is changed.
 #[cfg(feature = "sal")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn store_verdict(sb: &Sandbox, db: &Path, id: &str) -> bool {
     let out = Command::new(std::env::current_exe().expect("test binary path"))
         .env_clear()
@@ -2425,6 +2433,10 @@ const ENV_HTTP_BIND_10109_KEY: &str = "AI_MEMORY_TEST_HTTP_BIND_10109_KEY";
 ///
 /// Runs under BOTH `--features sal` and default (non-SAL) builds (#10109 r1 item 6).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn http_bind_pubkey_armed_store_same_key_noop_and_different_key_refused_10109() {
     let (sb, old_key_file, mut mcp) = armed();
     let _id = mcp.store("armed http bind 10109");
@@ -3654,6 +3666,10 @@ fn store_verify_report_child_10171() {
 /// reason in `VerifyReport.findings` (never bare `false`).
 #[cfg(feature = "sal")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171() {
     let (sb, key_file, mut mcp) = armed();
     let id = mcp.store("row for verify defect check 10171");

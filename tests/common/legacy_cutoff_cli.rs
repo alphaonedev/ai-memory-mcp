@@ -29,6 +29,10 @@ pub struct CliRun {
 
 /// Run `ai-memory <args>` with the sandbox of `root`, database `db`, agent
 /// `agent`, the forensic sink in `audit` and `extra` variables.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 pub fn run(
     root: &Path,
     db: &Path,

@@ -30,6 +30,10 @@ fn repo() -> PathBuf {
 }
 
 /// Fresh scratch repo root under the gitignored `.local-runs/` (no-/tmp rule).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs python3 CI checker script under test (child env isolation: #10183)"
+)]
 fn scratch(tag: &str) -> PathBuf {
     let dir = repo()
         .join(".local-runs")
@@ -174,6 +178,10 @@ fn crypto_stub(root: &Path) -> PathBuf {
     base
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs python3 CI checker script under test (child env isolation: #10183)"
+)]
 fn run_recapture(root: &Path, default_mode: &str, with_sqlcipher: bool) -> Output {
     let default_bin = root.join("bin-default");
     let sqlcipher_bin = root.join("bin-sqlcipher");
@@ -278,6 +286,10 @@ fn transcript_header_carries_run_date_5039a() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs python3 CI checker script under test (child env isolation: #10183)"
+)]
 fn committed_evidence_satisfies_gate_and_self_test_rejects_all_mutants_5036() {
     let gate = repo().join("scripts").join(GATE);
     let ev = repo().join("docs/compliance/evidence/cert-3607");

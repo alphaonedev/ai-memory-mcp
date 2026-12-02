@@ -2313,3 +2313,8 @@ ruling, ratified under adversarial review.
 
 - path: src/federation/mod.rs
 - path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- path: src/federation/mod.rs
+- path: src/federation/shared_source.rs

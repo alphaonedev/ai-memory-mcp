@@ -31,34 +31,15 @@ const CHILD_ROOT_ENV_10110: &str = "AI_MEMORY_TEST_10110_ROOT";
 #[test]
 fn import_refuses_different_key_and_preserves_anchor_and_signed_row_10110() {
     let Some(root_os) = std::env::var_os(CHILD_ROOT_ENV_10110) else {
-        let root = crate::identity::test_key_dir::private_tempdir();
-        let key_dir = root.path().join("keys");
-        let witness_dir = root.path().join("witness");
-        let home_dir = root.path().join("home");
-        let xdg_dir = root.path().join("xdg");
-        for d in [&key_dir, &witness_dir, &home_dir, &xdg_dir] {
-            std::fs::create_dir_all(d).expect("mkdir");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
-                    .expect("chmod 0700");
-            }
-        }
-        let exe = std::env::current_exe().expect("current test binary");
-        let out = std::process::Command::new(exe)
+        let sandbox = crate::test_support::TestSandbox::new();
+        let out = crate::test_support::SandboxedTestChild::new("import_10110_tests", &sandbox)
             .args([
                 "--exact",
                 "cli::identity::import_10110_tests::import_refuses_different_key_and_preserves_anchor_and_signed_row_10110",
                 "--nocapture",
             ])
-            .env("HOME", &home_dir)
-            .env("XDG_CONFIG_HOME", &xdg_dir)
-            .env("AI_MEMORY_NO_CONFIG", "1")
-            .env("AI_MEMORY_KEY_DIR", &key_dir)
-            .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-            .env(CHILD_ROOT_ENV_10110, root.path())
-            .output()
+            .env(CHILD_ROOT_ENV_10110, sandbox.root())
+            .run_bounded(std::time::Duration::from_secs(60), "import_10110_tests")
             .expect("spawn 10110 child");
         assert!(
             out.status.success(),

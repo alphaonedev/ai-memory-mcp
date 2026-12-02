@@ -121,18 +121,14 @@ const RECALL_COST_CHILD_ENV_10144: &str = "AI_MEMORY_TEST_RECALL_COST_10144_CHIL
 fn armed_recall_statement_cost_10144() {
     let _ = crate::identity::test_key_dir::install();
     if std::env::var_os(RECALL_COST_CHILD_ENV_10144).is_none() {
-        let home = tempfile::tempdir().expect("isolated child HOME");
-        let config = home.path().join(".config");
-        std::fs::create_dir_all(&config).expect("isolated child XDG_CONFIG_HOME");
-        let exe = std::env::current_exe().expect("test binary path");
-        let output = std::process::Command::new(exe)
-            .args(["--exact", RECALL_COST_TEST_10144, "--nocapture"])
-            .env(RECALL_COST_CHILD_ENV_10144, "1")
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", &config)
-            .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-            .output()
-            .expect("spawn isolated recall_cost_10144 child");
+        let sandbox = crate::test_support::TestSandbox::new();
+        let output =
+            crate::test_support::SandboxedTestChild::new("row_attest::recall_cost_10144", &sandbox)
+                .args(["--exact", RECALL_COST_TEST_10144, "--nocapture"])
+                .env(RECALL_COST_CHILD_ENV_10144, "1")
+                .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+                .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, "recall_cost_10144")
+                .expect("spawn isolated recall_cost_10144 child");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(

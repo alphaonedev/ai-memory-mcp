@@ -80,6 +80,10 @@ fn db_path(home: &Path) -> PathBuf {
 
 /// An MCP child, isolated: own config (flat trail off, forensic dir here),
 /// own key dir, own db, the writer slowed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_mcp(home: &Path, extra_env: &[(&str, String)], ignored: &[libc::c_int]) -> Child {
     let config_root = home.join(".config").join("ai-memory");
     std::fs::create_dir_all(&config_root).expect("create config root");
@@ -231,6 +235,10 @@ impl Session {
         serde_json::from_str(&line).expect("json response")
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate"
+    )]
     fn signal(&self, name: &str) {
         let status = Command::new("kill")
             .args(["-s", name, &self.guard.id().to_string()])
@@ -800,6 +808,10 @@ fn exit_drain_outcome(stderr: &str) -> Vec<&str> {
 /// sleep), then require the conventional exit code, an exit drain that did
 /// not time out, every acknowledged store durable, and the forensic
 /// `memory_delete` rows naming exactly the acknowledged deletes.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs the system tool kill, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn burst_round(label: &str, cut: usize) {
     let home = sandbox();
     let mut guard = ChildGuard::new(spawn_mcp(

@@ -715,6 +715,10 @@ fn mcp_update_and_dedup_vector_follows_content_8907() {
 // CLI and MCP stdio: the real binary, no embedder on that surface.
 // ---------------------------------------------------------------------------
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_cli(db: &Path, args: &[&str], input: &str) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
     command

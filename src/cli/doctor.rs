@@ -5089,6 +5089,10 @@ fn gpu_policy_warn_applicable(backend: &str, gpu_detected: bool) -> bool {
 /// returning success. Any failure (binary missing, driver absent,
 /// non-zero exit) is treated as no-GPU. Deliberately simple — the
 /// GPU-policy WARN is advisory, not load-bearing.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "audited #1937 spawn of the system tool nvidia-smi, a binary not built from this repo, so outside the #10176 isolation gate"
+)]
 fn nvidia_gpu_detected() -> bool {
     // #1937 V08-PE-3 — audited chokepoint: emits a signed `process.spawn_audited`
     // row (argv0 + caller) before the best-effort `nvidia-smi` probe spawns.
@@ -9743,21 +9747,18 @@ enabled = true
             "cli::doctor::tests::llm_reachability_selector_gate_blocks_credentials_3860";
         const CHILD_ROLE: &str = "AI_MEMORY_TEST_DOCTOR_SELECTOR_7071";
         if std::env::var(CHILD_ROLE).as_deref() != Ok("child") {
-            // Copy spawn_test_child's clean-child precedent without its Unix
-            // cfg: this test remains executable on every target. Also retain
-            // run_env_isolated_child_or_spawn's non-vacuity check (#2905).
-            let output = crate::spawn_audit::audited_command(
-                std::env::current_exe().expect("selector test executable"),
+            let sandbox = crate::test_support::TestSandbox::new();
+            let output = crate::test_support::SandboxedTestChild::new(
                 "doctor::selector_gate_7071",
+                &sandbox,
             )
             .args(["--exact", EXACT_TEST, "--test-threads=1", "--nocapture"])
-            .env_clear()
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
-            .env("TMPDIR", std::env::temp_dir())
-            .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_LLM_API_KEY", SELECTOR_FIXTURE_KEY_7071)
             .env(CHILD_ROLE, "child")
-            .output()
+            .run_bounded(
+                crate::test_support::TEST_CHILD_TIMEOUT,
+                "doctor::selector_gate_7071",
+            )
             .expect("spawn selector test child");
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);

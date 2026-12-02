@@ -2222,19 +2222,14 @@ mod tests {
         const TEST_PATH: &str = "cli::identity::tests::recovery_rebind_arms_k_new_archives_k_old_and_verifies_history_10112";
 
         if std::env::var_os(ROLE_ENV).is_none() {
-            let scratch = crate::identity::test_key_dir::private_tempdir();
-            let home_dir = scratch.path().join("home");
-            let xdg_dir = scratch.path().join("xdg-config");
-            let witness_dir = scratch.path().join("witness");
-            let guardian_dir = scratch.path().join("guardians");
-            for sub in [&home_dir, &xdg_dir, &witness_dir, &guardian_dir] {
-                std::fs::create_dir_all(sub).expect("create hermetic subdir");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700))
-                        .expect("chmod 0700 subdir");
-                }
+            let sandbox = crate::test_support::TestSandbox::new();
+            let guardian_dir = sandbox.root().join("guardians");
+            std::fs::create_dir_all(&guardian_dir).expect("create hermetic subdir");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&guardian_dir, std::fs::Permissions::from_mode(0o700))
+                    .expect("chmod 0700 subdir");
             }
             let mut gpubs = Vec::new();
             for g in ["g10112-0", "g10112-1", "g10112-2"] {
@@ -2242,22 +2237,22 @@ mod tests {
                 keypair::save(&kp, &guardian_dir).unwrap();
                 gpubs.push(kp.public_base64());
             }
-            let marker = scratch.path().join("child-ran");
-            let output = std::process::Command::new(std::env::current_exe().expect("test exe"))
-                .arg("--exact")
-                .arg(TEST_PATH)
-                .arg("--nocapture")
-                .env("HOME", &home_dir)
-                .env("XDG_CONFIG_HOME", &xdg_dir)
-                .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-                .env("AI_MEMORY_NO_CONFIG", "1")
-                .env(RECOVERY_GUARDIAN_PUBKEYS_ENV, gpubs.join(","))
-                .env(RECOVERY_THRESHOLD_ENV, "2")
-                .env(GUARDIAN_DIR_ENV, &guardian_dir)
-                .env(ROLE_ENV, "child")
-                .env(MARKER_ENV, &marker)
-                .output()
-                .expect("spawn hermetic recovery child");
+            let marker = sandbox.root().join("child-ran");
+            let output = crate::test_support::SandboxedTestChild::new(
+                "cli::identity::recovery_rebind_10112",
+                &sandbox,
+            )
+            .args(["--exact", TEST_PATH, "--nocapture"])
+            .env(RECOVERY_GUARDIAN_PUBKEYS_ENV, gpubs.join(","))
+            .env(RECOVERY_THRESHOLD_ENV, "2")
+            .env(GUARDIAN_DIR_ENV, &guardian_dir)
+            .env(ROLE_ENV, "child")
+            .env(MARKER_ENV, &marker)
+            .run_bounded(
+                crate::test_support::TEST_CHILD_TIMEOUT,
+                "recovery_rebind_10112",
+            )
+            .expect("spawn hermetic recovery child");
             assert!(
                 output.status.success(),
                 "hermetic recovery child failed ({}):\nstdout:\n{}\nstderr:\n{}",
@@ -2587,32 +2582,20 @@ mod tests {
                 .expect("durable hermetic child marker");
             return;
         }
-        let scratch = crate::identity::test_key_dir::private_tempdir();
-        let home_dir = scratch.path().join("home");
-        let xdg_dir = scratch.path().join("xdg-config");
-        let witness_dir = scratch.path().join("witness");
-        for sub in [&home_dir, &xdg_dir, &witness_dir] {
-            std::fs::create_dir_all(sub).expect("create hermetic child subdir");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700))
-                    .expect("chmod 0700 hermetic child subdir");
-            }
-        }
-        let marker = scratch.path().join("child-ran");
-        let output = std::process::Command::new(std::env::current_exe().expect("test exe"))
-            .arg("--exact")
-            .arg(test_path)
-            .arg("--nocapture")
-            .env("HOME", &home_dir)
-            .env("XDG_CONFIG_HOME", &xdg_dir)
-            .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-            .env("AI_MEMORY_NO_CONFIG", "1")
-            .env(role_env, "child")
-            .env(marker_env, &marker)
-            .output()
-            .expect("spawn hermetic child test");
+        let sandbox = crate::test_support::TestSandbox::new();
+        let marker = sandbox.root().join("child-ran");
+        let output = crate::test_support::SandboxedTestChild::new(
+            "cli::identity::hermetic_child_10112",
+            &sandbox,
+        )
+        .args(["--exact", test_path, "--nocapture"])
+        .env(role_env, "child")
+        .env(marker_env, &marker)
+        .run_bounded(
+            crate::test_support::TEST_CHILD_TIMEOUT,
+            "identity_hermetic_child_10112",
+        )
+        .expect("spawn hermetic child test");
         assert!(
             output.status.success(),
             "hermetic child {test_path} failed ({}):\nstdout:\n{}\nstderr:\n{}",

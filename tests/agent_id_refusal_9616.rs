@@ -731,6 +731,10 @@ fn assert_full_table(table: &[String]) {
 /// re-exec just this test in a clean child process with
 /// `AI_MEMORY_FED_REQUIRE_SIG=0` — zero `unsafe set_var` and zero production
 /// test-override hooks in `federation::signing` (#9661 H2/M1).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn run_with_unsigned_sync_since_child(test_name: &str) -> bool {
     if std::env::var(ai_memory::federation::signing::REQUIRE_SIG_ENV).as_deref() == Ok("0") {
         return false;

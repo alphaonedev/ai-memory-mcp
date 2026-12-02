@@ -781,6 +781,10 @@ const ISOLATED_CHILD_ENV: &str = "AI_MEMORY_TEST_8760_CHILD";
 /// Spawn this test in an isolated child process whose `execve` environment
 /// carries `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` (zero `unsafe set_var` in a
 /// multi-threaded Tokio runtime, zero `std::sync::Mutex` across `.await`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn is_isolated_http_child_or_spawn(test_name: &str, ignored: bool) -> bool {
     if std::env::var(ISOLATED_CHILD_ENV).as_deref() == Ok("1")
         && std::env::var(ATTESTATION_ENV).as_deref() == Ok("0")

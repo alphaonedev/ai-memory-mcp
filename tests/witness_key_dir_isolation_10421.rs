@@ -103,6 +103,10 @@ fn sqlite_audit_probe_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn sqlite_audit_path_never_writes_home_witness_log_when_env_unset_10421() {
     let home = scratch_dir("sqlite-decoy-home");
     let work = scratch_dir("sqlite-work");
@@ -164,6 +168,10 @@ fn empty_home_probe_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn empty_home_stays_completely_absent_when_env_unset_10421() {
     let home = scratch_dir("empty-home");
     let work = scratch_dir("empty-work");
@@ -205,6 +213,10 @@ fn empty_home_stays_completely_absent_when_env_unset_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn common_fixture_child_probe_10421() {
     if std::env::var_os(PROBE_COMMON_CHILD_ENV).is_none() {
         return;
@@ -246,6 +258,10 @@ fn common_fixture_child_probe_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn common_fixture_and_serve_child_never_write_home_witness_log_10421() {
     let home = scratch_dir("common-child-home");
     let work = scratch_dir("common-child-work");
@@ -285,6 +301,10 @@ fn common_fixture_and_serve_child_never_write_home_witness_log_10421() {
 /// under its own `HOME` / `XDG_CONFIG_HOME` even when built with `cargo test`'s
 /// unified `test-support` feature.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn unmarked_operator_binary_still_resolves_home_witness_dir_10421() {
     let home = scratch_dir("operator-plain-home");
     let work = scratch_dir("operator-plain-work");
@@ -345,6 +365,10 @@ fn unmarked_operator_binary_still_resolves_home_witness_dir_10421() {
 /// `TEST_KEY_GUARD_ENV=1` must isolate its witness dir off HOME even when
 /// `AI_MEMORY_WITNESS_KEY_DIR` is unset.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn marked_test_child_binary_isolates_witness_dir_even_without_env_10421() {
     let home = scratch_dir("operator-marked-home");
     let work = scratch_dir("operator-marked-work");
@@ -407,6 +431,10 @@ fn explicit_override_probe_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn explicit_witness_key_dir_override_is_still_honoured_in_tests_10421() {
     let custom = scratch_dir("explicit-override");
     let out = Command::new(std::env::current_exe().expect("current_exe"))
@@ -430,6 +458,10 @@ fn explicit_witness_key_dir_override_is_still_honoured_in_tests_10421() {
 /// its witness dir off HOME even without `AI_MEMORY_WITNESS_KEY_DIR` or
 /// `TEST_KEY_GUARD_ENV`.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn witness_guard_env_isolates_spawned_child_without_key_guard_10421() {
     let home = scratch_dir("witness-guard-home");
     let work = scratch_dir("witness-guard-work");
@@ -490,6 +522,10 @@ fn ambient_host_default_probe_10421() {
 /// (`<config>/ai-memory/witness-keys`), an isolated test process must refuse
 /// it rather than reading or writing the host's live witness log.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn ambient_host_default_witness_dir_override_is_refused_10421() {
     let home = scratch_dir("ambient-default-home");
     let platform_default = if cfg!(target_os = "macos") {
@@ -529,6 +565,10 @@ fn ambient_host_default_witness_dir_override_is_refused_10421() {
 const PROBE_SERVE_OVERRIDE_ENV: &str = "AI_MEMORY_WITNESS_SERVE_OVERRIDE_10421";
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_test_env_override_probe_10421() {
     if std::env::var_os(PROBE_SERVE_OVERRIDE_ENV).is_none() {
         return;
@@ -601,6 +641,10 @@ fn serve_test_env_override_probe_10421() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn serve_test_env_preserves_explicit_witness_override_10421() {
     let explicit_dir = scratch_dir("serve-explicit-witness");
     let work = scratch_dir("serve-explicit-work");
@@ -629,6 +673,10 @@ fn serve_test_env_preserves_explicit_witness_override_10421() {
 const PROBE_SERVE_HOST_DEFAULT_ENV: &str = "AI_MEMORY_WITNESS_SERVE_HOST_DEFAULT_10421";
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_host_default_refusal_probe_10421() {
     let Some(mode) = std::env::var_os(PROBE_SERVE_HOST_DEFAULT_ENV) else {
         return;
@@ -663,6 +711,10 @@ fn serve_host_default_refusal_probe_10421() {
 /// refuse ambient AND pre-configured `cmd.env(...)` host-default overrides for
 /// both `AI_MEMORY_WITNESS_KEY_DIR` and governance role dirs (`RECORDER`).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn serve_test_env_and_install_sandbox_refuse_host_default_overrides_10421() {
     type RefusalCase<'a> = (&'a str, Option<(&'a str, &'a Path)>, Option<&'a Path>);
     let home = scratch_dir("serve-host-default-home");
@@ -745,6 +797,10 @@ fn serve_test_env_and_install_sandbox_refuse_host_default_overrides_10421() {
 /// `XDG_CONFIG_HOME` while stripping the 4 custody env vars + setting
 /// `TEST_WITNESS_GUARD_ENV=1` must NOT inherit an ambient host witness dir.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn home_rewriting_child_strips_inherited_host_witness_env_10421() {
     let host_home = scratch_dir("p4-host-home");
     let child_home = scratch_dir("p4-child-home");
@@ -1903,6 +1959,10 @@ mod pg_cells {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+    )]
     fn pg_audit_path_never_writes_home_witness_log_when_env_unset_10421() {
         if std::env::var_os("AI_MEMORY_TEST_POSTGRES_URL").is_none() {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");

@@ -30,6 +30,10 @@ use assert_cmd::Command;
 /// one phrase fails loudly with a clear diff, rather than a single
 /// long-string match that obscures which phrase went missing.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_help_documents_tier_resolution() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
@@ -69,6 +73,10 @@ fn serve_help_documents_tier_resolution() {
 /// with a clap-style "unexpected argument" error, not silently accept
 /// the flag and ignore it. Pins the negative half of #703.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_rejects_tier_flag() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
@@ -97,6 +105,10 @@ fn serve_rejects_tier_flag() {
 
 /// The `serve --help` text, whitespace-flattened so a clap line wrap never
 /// splits a pinned phrase.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_help_flat() -> (String, String) {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
@@ -192,6 +204,10 @@ const PLAINTEXT_CLAIM_FORMS: [&str; 10] = [
 ];
 
 /// `serve <flag>` stdout (`-h` or `--help`) from the test binary.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn serve_help_raw(flag: &str) -> String {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
@@ -497,6 +513,10 @@ const ROWS: [Row; 12] = [
 
 /// A child `ai-memory` sandboxed under `root` (env cleared; own key dir,
 /// own `--db`, own audit dir); `config_body` declares a shape.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn sandboxed(root: &Path, config_body: Option<&str>) -> std::process::Command {
     let keys = root.join("keys");
     std::fs::create_dir_all(&keys).expect("mkdir key sandbox");
