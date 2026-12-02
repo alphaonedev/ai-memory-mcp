@@ -727,16 +727,34 @@ fn assert_full_table(table: &[String]) {
 
 /// `GET /api/v1/sync/since` checks the per-message federation signature
 /// BEFORE it reads `X-Agent-Id` (default on, `AI_MEMORY_FED_REQUIRE_SIG`).
-/// The census sends no signature, so this binary uses the lock-free in-process
-/// atomic override (#9661 M1) instead of mutating process env inside
-/// multi-threaded Tokio tests.
-fn unsigned_sync_since_for_tests() {
-    ai_memory::federation::signing::set_require_sig_for_test(Some(false));
+/// The census sends no signature, so when the env var is not already `"0"`,
+/// re-exec just this test in a clean child process with
+/// `AI_MEMORY_FED_REQUIRE_SIG=0` — zero `unsafe set_var` and zero production
+/// test-override hooks in `federation::signing` (#9661 H2/M1).
+fn run_with_unsigned_sync_since_child(test_name: &str) -> bool {
+    if std::env::var(ai_memory::federation::signing::REQUIRE_SIG_ENV).as_deref() == Ok("0") {
+        return false;
+    }
+    let exe = std::env::current_exe().expect("current test binary path");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg(test_name)
+        .arg("--nocapture")
+        .env(ai_memory::federation::signing::REQUIRE_SIG_ENV, "0")
+        .output()
+        .expect("spawn isolated child for unsigned /sync/since census");
+    assert!(
+        output.status.success(),
+        "isolated child for {test_name} failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    true
 }
 
 fn sqlite_census_setup() -> (tempfile::TempDir, AppState) {
     common::permissive_attestation_for_tests();
-    unsigned_sync_since_for_tests();
     std::fs::create_dir_all(".local-runs").unwrap();
     let dir = tempfile::tempdir_in(".local-runs").unwrap();
     let app = sqlite_app_state(&dir.path().join("memories.db"));
@@ -751,6 +769,11 @@ async fn run_census(r: axum::Router, backend: &str, leg: Leg) {
 
 #[tokio::test]
 async fn sqlite_invalid_agent_id_is_one_named_400_on_every_route_9616() {
+    if run_with_unsigned_sync_since_child(
+        "sqlite_invalid_agent_id_is_one_named_400_on_every_route_9616",
+    ) {
+        return;
+    }
     let (_dir, app) = sqlite_census_setup();
     run_census(router(app), "sqlite", Leg::Full).await;
 }
@@ -761,8 +784,12 @@ async fn postgres_invalid_agent_id_is_one_named_400_on_every_route_9616() {
     let Some(url) = common::postgres_url() else {
         return;
     };
+    if run_with_unsigned_sync_since_child(
+        "postgres_invalid_agent_id_is_one_named_400_on_every_route_9616",
+    ) {
+        return;
+    }
     common::permissive_attestation_for_tests();
-    unsigned_sync_since_for_tests();
     let app = postgres_app_state(&url).await;
     run_census(router(app), "postgres", Leg::Full).await;
 }
@@ -772,6 +799,11 @@ async fn postgres_invalid_agent_id_is_one_named_400_on_every_route_9616() {
 /// `CodeQL` sees `.route(...)` directly inside the test function (#9661 H1).
 #[tokio::test]
 async fn sqlite_handler_refuses_every_form_without_the_authority_layer_9616() {
+    if run_with_unsigned_sync_since_child(
+        "sqlite_handler_refuses_every_form_without_the_authority_layer_9616",
+    ) {
+        return;
+    }
     let (_dir, app) = sqlite_census_setup();
     let r = handler_router!(app);
     run_census(r, "sqlite", Leg::HandlerOnly).await;
@@ -786,8 +818,12 @@ async fn postgres_handler_refuses_every_form_without_the_authority_layer_9616() 
     let Some(url) = common::postgres_url() else {
         return;
     };
+    if run_with_unsigned_sync_since_child(
+        "postgres_handler_refuses_every_form_without_the_authority_layer_9616",
+    ) {
+        return;
+    }
     common::permissive_attestation_for_tests();
-    unsigned_sync_since_for_tests();
     let app = postgres_app_state(&url).await;
     let r = handler_router!(app);
     run_census(r, "postgres", Leg::HandlerOnly).await;

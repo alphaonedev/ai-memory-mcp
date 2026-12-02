@@ -52,6 +52,8 @@ use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
+use ai_memory::federation::outbound_scope::OUTBOUND_SCOPE_ENV;
+use ai_memory::federation::outbound_scope_serve::SCOPE_STATUS_OUTBOUND_DENY;
 use ai_memory::federation::peer_attestation::{PEER_ATTESTATION_ENV, PEER_ID_HEADER};
 use ai_memory::federation::signing::{
     NONCE_HEADER, REQUIRE_NONCE_ENV, REQUIRE_SIG_ENV, SIGNATURE_HEADER, sign_body_with_nonce_header,
@@ -90,6 +92,8 @@ const CLOCK_WRITE_REFUSAL: &str = "clock write refused by test trigger 9596";
 /// Both peers may pull `public/*`, so the scope gate never short-circuits
 /// before the clock write.
 const ALLOWLIST: &str = r#"{"ai:peer-alice":{"allowed_namespaces":["public/*"]},"ai:peer-victim":{"allowed_namespaces":["public/*"]}}"#;
+/// Outbound scope grant matching `ALLOWLIST` for #9996 fail-closed serve gating.
+const OUTBOUND_SCOPE: &str = r#"{"https://peer-alice.invalid:9077":{"allowed_namespaces":["public/*"],"peer_ids":["ai:peer-alice"]},"https://peer-victim.invalid:9077":{"allowed_namespaces":["public/*"],"peer_ids":["ai:peer-victim"]}}"#;
 const SEED_NS: &str = "public/sync";
 const SEED_UPDATED_AT: &str = "2026-01-02T03:04:05+00:00";
 const BODY_CAP: usize = 4 * 1024 * 1024;
@@ -124,6 +128,7 @@ fn set_posture(require_sig: bool) {
         std::env::set_var(REQUIRE_ENROLLMENT_ENV, "0");
         std::env::remove_var(TRUST_PEER_ENV);
         std::env::set_var(PEER_ATTESTATION_ENV, ALLOWLIST);
+        std::env::set_var(OUTBOUND_SCOPE_ENV, OUTBOUND_SCOPE);
     }
 }
 
@@ -136,6 +141,7 @@ fn clear_posture() {
             REQUIRE_ENROLLMENT_ENV,
             TRUST_PEER_ENV,
             PEER_ATTESTATION_ENV,
+            OUTBOUND_SCOPE_ENV,
             KEY_DIR_ENV,
             ALLOW_UNENROLLED_ENV,
             FED_CERT_PEER_BINDING_ENV,
@@ -429,12 +435,17 @@ async fn unauthenticated_pull_writes_no_clock_9596() {
         assert_eq!(
             status,
             StatusCode::OK,
-            "#9596 case {case}: the unauthenticated pull itself is still served"
+            "#9596 case {case}: the unauthenticated pull returns a refused page"
         );
         assert_eq!(
             body["count"].as_u64(),
-            Some(1),
-            "#9596 case {case}: the seeded row is still projected"
+            Some(0),
+            "#9996/#9596 case {case}: unauthenticated pull is denied by outbound scope"
+        );
+        assert_eq!(
+            body["scope_status"].as_str(),
+            Some(SCOPE_STATUS_OUTBOUND_DENY),
+            "#9996/#9596 case {case}: unauthenticated pull carries outbound_scope_denied"
         );
     }
 }
@@ -611,14 +622,20 @@ async fn rollout_arm_serves_an_unenrolled_peer_without_recording_its_clock_9596(
         assert_eq!(
             status,
             StatusCode::OK,
-            "#9596: the rollout arm still serves the pull (require_enrollment=\
+            "#9596: the rollout arm returns a refused page (require_enrollment=\
              {require_enrollment} allow_unenrolled={allow_unenrolled})"
         );
         assert_eq!(
             body["count"].as_u64(),
-            Some(1),
-            "#9596: one row projected (require_enrollment={require_enrollment} \
-             allow_unenrolled={allow_unenrolled})"
+            Some(0),
+            "#9996/#9596: unauthenticated rollout pull is denied by outbound scope \
+             (require_enrollment={require_enrollment} allow_unenrolled={allow_unenrolled})"
+        );
+        assert_eq!(
+            body["scope_status"].as_str(),
+            Some(SCOPE_STATUS_OUTBOUND_DENY),
+            "#9996/#9596: unauthenticated rollout pull carries outbound_scope_denied \
+             (require_enrollment={require_enrollment} allow_unenrolled={allow_unenrolled})"
         );
     }
 }
@@ -651,6 +668,13 @@ async fn cert_bound_to_exactly_the_asserted_peer_records_its_clock_9596() {
     let _g = env_lock();
     for (case, (binding, peer_header, want)) in cert_binding_cases().into_iter().enumerate() {
         set_posture(false);
+        // #9996 — unauthenticated pulls are refused by the outbound scope gate
+        // unless the legacy trust-peer bypass is set; set it here so the pull
+        // projects the row while #9596 still proves no clock row is written.
+        // SAFETY: env mutation under `env_lock()` (see `set_posture`).
+        unsafe {
+            std::env::set_var(TRUST_PEER_ENV, "1");
+        }
         // SAFETY: env mutation under `env_lock()` (see `set_posture`).
         unsafe {
             std::env::set_var(FED_CERT_PEER_BINDING_ENV, CERT_BINDING_WARN);

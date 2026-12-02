@@ -258,8 +258,32 @@ const ALLOW: &[Allow] = &[
     allow(
         "src/daemon_runtime.rs",
         HeaderName,
-        Exactly(4),
-        "two outbound request header writes and two log texts",
+        Exactly(3),
+        "outbound request header write and two log texts (fourth moved to sync_daemon_push.rs)",
+    ),
+    allow(
+        "src/federation/sync_daemon_push.rs",
+        HeaderName,
+        Exactly(1),
+        "outbound federation push request header write",
+    ),
+    allow(
+        "src/handlers/authority.rs",
+        HeaderName,
+        Exactly(3),
+        "#10468/#9342: refusal message strings and warning log text at the authority chokepoint; reads go through caller_identity::header_agent_id",
+    ),
+    allow(
+        "src/handlers/parity.rs",
+        HeaderName,
+        Exactly(2),
+        "cfg(test): #9342 test header insertion and refusal assertion in parity.rs",
+    ),
+    allow(
+        "src/handlers/parity.rs",
+        Sentinel,
+        Exactly(1),
+        "cfg(test): #9342 test name `invalid_header_is_a_400_not_anonymous_invalid_9342`",
     ),
     allow(
         "src/federation/receive.rs",
@@ -874,7 +898,7 @@ fn chain_folds(toks: &[Tok], mut close: usize) -> bool {
 /// The count of each class in `src`, or the reason the file is refused whole.
 fn counts(src: &str) -> Result<BTreeMap<Class, usize>, &'static str> {
     let toks = fold_concat(&lex(src)?);
-    let mut out: BTreeMap<Class, usize> = Class::ALL.iter().map(|&c| (c, 0)).collect();
+    let mut out: BTreeMap<Class, usize> = Class::ALL_KINDS_9616.iter().map(|&c| (c, 0)).collect();
     let mut add = |class, n: usize| *out.entry(class).or_default() += n;
     for (k, tok) in toks.iter().enumerate() {
         let Tok::Ident(name) = tok else { continue };
