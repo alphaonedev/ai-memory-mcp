@@ -308,9 +308,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run doc symbol-anchor gate
-        run: bash scripts/check-doc-symbol-anchors.sh
+        run: python3 -I scripts/check-doc-symbol-anchors.py
       - name: Check maintained debt-register anchors (#8599)
-        run: python3 scripts/ci/check_debt_doc_anchors.py
+        run: python3 -I scripts/ci/check_debt_doc_anchors.py
       - name: Test maintained debt-register anchors (#8599)
         run: python3 -I scripts/ci/tests/test_debt_doc_anchors_8599.py
       - name: Self-test the gate (regression evidence)
@@ -324,7 +324,7 @@ jobs:
         # so the rule is proven to fire on the defect and not on its
         # neighbourhood. Both allowlist directions are exercised, and an
         # empty src/ tree must fail CLOSED rather than green a no-op.
-        run: bash scripts/check-doc-symbol-anchors.sh --self-test
+        run: python3 -I scripts/check-doc-symbol-anchors.py --self-test
 
   sdk-route-path-gate:
     # 3x7 claims register 3.3.2 — C-19 and C-20. NOTHING pinned the SDK
