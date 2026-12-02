@@ -39,15 +39,16 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Run `identity generate` against a fresh scratch layout and return the
-/// fake HOME plus every entry found below it. The audit directory is pinned
-/// OUTSIDE the fake HOME (`AI_MEMORY_AUDIT_DIR`, precedence in
-/// `src/log_paths.rs`), so the walk is identical on macOS and Linux.
+/// Run `boot --quiet` (a `writes_default_config` verb post-#9620) against a
+/// fresh scratch layout and return the fake HOME plus every entry found below
+/// it. The DB, key directory, and audit directory are all pinned OUTSIDE the
+/// fake HOME, so the walk is identical on macOS and Linux.
 fn boot_in_fresh_home(no_config: bool) -> (tempfile::TempDir, PathBuf, Vec<PathBuf>) {
     let dir = tempfile::tempdir_in(scratch_root()).expect("tempdir under .local-runs");
     let home = dir.path().join("home");
     let key_dir = dir.path().join("keys");
     let audit_dir = dir.path().join("audit");
+    let db_path = dir.path().join("test.db");
     std::fs::create_dir_all(&home).expect("mkdir home");
     std::fs::create_dir_all(&key_dir).expect("mkdir key dir");
     #[cfg(unix)]
@@ -58,13 +59,15 @@ fn boot_in_fresh_home(no_config: bool) -> (tempfile::TempDir, PathBuf, Vec<PathB
     }
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
-    cmd.args(["identity", "generate", "--agent-id", "x", "--key-dir"])
-        .arg(&key_dir)
+    cmd.arg("--db")
+        .arg(&db_path)
+        .args(["boot", "--quiet"])
         .current_dir(dir.path())
         .env_clear()
         .env("HOME", &home)
         .env("AI_MEMORY_AUDIT_DIR", &audit_dir)
-        .env("AI_MEMORY_KEY_DIR", &key_dir);
+        .env("AI_MEMORY_KEY_DIR", &key_dir)
+        .env("AI_MEMORY_EMBED_OFFLINE", "1");
     if no_config {
         cmd.env("AI_MEMORY_NO_CONFIG", "1");
     } else {
@@ -73,7 +76,7 @@ fn boot_in_fresh_home(no_config: bool) -> (tempfile::TempDir, PathBuf, Vec<PathB
     let out = cmd.output().expect("spawn ai-memory");
     assert!(
         out.status.success(),
-        "identity generate exit={:?} stderr={}",
+        "boot --quiet exit={:?} stderr={}",
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
     );

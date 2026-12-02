@@ -140,31 +140,17 @@ pub fn bind_agent_pubkey(
     }
 }
 
-/// In-transaction implementation shared with [`super::append_lineage_record`].
-pub(super) fn bind_agent_pubkey_no_tx(
+/// Authorize `proof` against the CURRENT ledger and flat state, then append
+/// the version at `at`. The one authorization step shared by every bind
+/// (live bind, lineage append and the #10027 restore replay).
+fn authorize_and_append_version(
     conn: &Connection,
     agent_id: &str,
     pubkey_b64: &str,
     proof: &crate::identity::pubkey_bind::PossessionProof,
+    at: &str,
 ) -> Result<()> {
     use rusqlite::OptionalExtension as _;
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    let title = crate::models::agent_registration_title(agent_id);
-    let now = Utc::now().to_rfc3339();
-    // Fail-closed BEFORE any ledger append: an unregistered agent must not
-    // leave a history row behind (the flat UPDATE below is what has always
-    // enforced this, and it still does — this probe only moves the refusal
-    // ahead of the append so the two cannot disagree).
-    let registered: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2",
-        params![AGENTS_NAMESPACE, &title],
-        |r| r.get(0),
-    )?;
-    if registered == 0 {
-        return Err(anyhow::anyhow!(
-            crate::errors::msg::pubkey_bind_agent_not_registered(agent_id)
-        ));
-    }
     let flat_pubkey = agent_pubkey(conn, agent_id)?;
     let latest_history: Option<(String, Option<String>)> = conn
         .query_row(
@@ -184,7 +170,172 @@ pub(super) fn bind_agent_pubkey_no_tx(
                 .map(|(key, superseded)| (key.as_str(), superseded.is_none())),
         )
         .map_err(anyhow::Error::new)?;
-    append_agent_pubkey_version(conn, agent_id, pubkey_b64, proof, &now)?;
+    append_agent_pubkey_version(conn, agent_id, pubkey_b64, proof, at)
+}
+
+/// One key hand-off of a verified lineage chain, replayed by
+/// [`restore_lineage_bindings_no_tx`]: the successor key, the authority the
+/// verified record grants, and the ledger `bound_at` for the version.
+pub(crate) struct LineageRebindStep {
+    pub(crate) pubkey_b64: String,
+    pub(crate) proof: crate::identity::pubkey_bind::PossessionProof,
+    pub(crate) bound_at: String,
+}
+
+/// v1.0.0 #10027 — replay a VERIFIED lineage chain's key hand-offs into the
+/// destination ledger during a portability restore, inside the caller's
+/// import transaction (3-agent vote 71472661, V-2).
+///
+/// Every step goes through the same authorization as a live bind
+/// ([`authorize_and_append_version`]): the ledger stays the trust authority
+/// and a step the current ledger does not authorize refuses the whole
+/// restore. The flat `_agents` projection is then written ONCE from the open
+/// ledger row, exactly as [`bind_agent_pubkey_no_tx`] writes it, except that
+/// `updated_at` keeps the restored row's own stamp and no revision leaf is
+/// emitted: the bundle's `memory_revisions` already carry the source's.
+///
+/// # Errors
+/// The agent is not registered, a step is not authorized by the current
+/// ledger, a `bound_at` is malformed or not after the previous version, or a
+/// storage call fails.
+/// Shared registration-count probe on `memories` by `(namespace, title)`.
+pub(crate) const SQL_COUNT_MEMORY_BY_NS_TITLE: &str =
+    "SELECT COUNT(*) FROM memories WHERE namespace = ?1 AND title = ?2";
+/// Shared registration-id lookup on `memories` by `(namespace, title)`.
+const SQL_SELECT_MEMORY_ID_BY_NS_TITLE: &str =
+    "SELECT id FROM memories WHERE namespace = ?1 AND title = ?2";
+
+pub(crate) fn restore_lineage_bindings_no_tx(
+    conn: &Connection,
+    agent_id: &str,
+    steps: &[LineageRebindStep],
+) -> Result<()> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    let title = crate::models::agent_registration_title(agent_id);
+    let registered: i64 = conn.query_row(
+        SQL_COUNT_MEMORY_BY_NS_TITLE,
+        params![AGENTS_NAMESPACE, &title],
+        |r| r.get(0),
+    )?;
+    if registered == 0 {
+        return Err(anyhow::anyhow!(
+            crate::errors::msg::pubkey_bind_agent_not_registered(agent_id)
+        ));
+    }
+    if steps.is_empty() {
+        return Ok(());
+    }
+    for step in steps {
+        authorize_and_append_version(
+            conn,
+            agent_id,
+            &step.pubkey_b64,
+            &step.proof,
+            &step.bound_at,
+        )?;
+    }
+    // The projection is written from the OPEN ledger row, never from a step.
+    let (open_key, bound_at): (String, String) = conn.query_row(
+        "SELECT pubkey_b64, bound_at FROM agent_pubkey_history
+          WHERE agent_id = ?1 AND superseded_at IS NULL",
+        params![agent_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // APPEND-ONLY-SANCTIONED (#1823 G6) — RESTORE PROJECTION: the restored
+    // registration row's binding is written from the open ledger row inside
+    // the import transaction; the bundle's own `memory_revisions` already
+    // carry the source's SUPERSEDE leaf for this exact bind, so a second
+    // leaf here would fork the restored revision chain. The import's strip
+    // re-encodes the row with `attest_level` in key order; it is removed and
+    // set again with the binding so the keys land in the bind's own order.
+    let affected = conn.execute(
+        "UPDATE memories SET
+            metadata = json_set(
+                json_remove(metadata, '$.write_signature', '$.attest_level'),
+                '$.agent_pubkey', ?3,
+                '$.pubkey_bound_at', ?4,
+                '$.attest_level', 'claimed'),
+            content  = json_set(
+                json_remove(content, '$.write_signature', '$.attest_level'),
+                '$.agent_pubkey', ?3,
+                '$.pubkey_bound_at', ?4,
+                '$.attest_level', 'claimed')
+         WHERE namespace = ?1 AND title = ?2",
+        params![AGENTS_NAMESPACE, &title, &open_key, &bound_at],
+    )?;
+    if affected == 0 {
+        return Err(anyhow::anyhow!(
+            crate::errors::msg::pubkey_bind_agent_not_registered(agent_id)
+        ));
+    }
+    restamp_registration_genesis_cid(conn, &title)
+}
+
+/// v1.0.0 #10027 — re-derive the restored registration row's `cid` /
+/// `cid_genesis` from its genesis content. A live bind never re-addresses the
+/// row, so the source's cid commits to the registration content as written
+/// BEFORE any key binding; the import re-derived it over the stripped row,
+/// which carries the strip's `attest_level` downgrade. The genesis content is
+/// the restored content minus the binding fields the bind family writes
+/// (`agent_pubkey`, `pubkey_bound_at`, `attest_level`, `write_signature`),
+/// re-encoded the way the registration writes it. Content that is not a JSON
+/// object keeps the cid the import derived.
+fn restamp_registration_genesis_cid(conn: &Connection, title: &str) -> Result<()> {
+    let id: String = conn.query_row(
+        SQL_SELECT_MEMORY_ID_BY_NS_TITLE,
+        params![AGENTS_NAMESPACE, title],
+        |r| r.get(0),
+    )?;
+    let mut mem = conn
+        .prepare_cached(super::SQL_SELECT_MEMORY_ROW_BY_ID)?
+        .query_row(params![&id], super::row_to_memory)?;
+    let Ok(serde_json::Value::Object(mut genesis)) =
+        serde_json::from_str::<serde_json::Value>(&mem.content)
+    else {
+        return Ok(());
+    };
+    for field in [
+        field_names::AGENT_PUBKEY,
+        field_names::PUBKEY_BOUND_AT,
+        field_names::ATTEST_LEVEL,
+        field_names::WRITE_SIGNATURE,
+    ] {
+        genesis.remove(field);
+    }
+    mem.content = serde_json::to_string(&genesis).context("encode registration genesis")?;
+    let stamp = crate::identity::cid::stamp_memory_cid(&mem);
+    conn.execute(
+        "UPDATE memories SET cid = ?1, cid_genesis = ?2 WHERE id = ?3",
+        params![stamp.cid, stamp.genesis, &id],
+    )?;
+    Ok(())
+}
+
+/// In-transaction implementation shared with [`super::append_lineage_record`].
+pub(super) fn bind_agent_pubkey_no_tx(
+    conn: &Connection,
+    agent_id: &str,
+    pubkey_b64: &str,
+    proof: &crate::identity::pubkey_bind::PossessionProof,
+) -> Result<()> {
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    let title = crate::models::agent_registration_title(agent_id);
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
+    // Fail-closed BEFORE any ledger append: an unregistered agent must not
+    // leave a history row behind (the flat UPDATE below is what has always
+    // enforced this, and it still does — this probe only moves the refusal
+    // ahead of the append so the two cannot disagree).
+    let registered: i64 = conn.query_row(
+        SQL_COUNT_MEMORY_BY_NS_TITLE,
+        params![AGENTS_NAMESPACE, &title],
+        |r| r.get(0),
+    )?;
+    if registered == 0 {
+        return Err(anyhow::anyhow!(
+            crate::errors::msg::pubkey_bind_agent_not_registered(agent_id)
+        ));
+    }
+    authorize_and_append_version(conn, agent_id, pubkey_b64, proof, &now)?;
     // #9259 - the flat projection carries the OPEN history row's `bound_at`,
     // not `now`: a same-key rebind appends no version and keeps the original
     // validity boundary, so writing `now` would move it (and the v102 guard
@@ -222,7 +373,7 @@ pub(super) fn bind_agent_pubkey_no_tx(
     // flag-OFF skips even the id lookup (byte-identical legacy path).
     if crate::config::append_only_enabled() {
         let mid: String = conn.query_row(
-            "SELECT id FROM memories WHERE namespace = ?1 AND title = ?2",
+            SQL_SELECT_MEMORY_ID_BY_NS_TITLE,
             params![AGENTS_NAMESPACE, &title],
             |r| r.get(0),
         )?;
