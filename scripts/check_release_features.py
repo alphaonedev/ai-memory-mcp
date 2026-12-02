@@ -5156,13 +5156,13 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "4941 SR10 last path filter changed": ("fail", [_shape('      - "migrations/**"\n', '      - "other/**"\n')]),
     "4941 SR10 later pull_request branch changed": ("fail", [_shape('"chain/**", "main"]', '"chain/**", "mainx"]')]),
     "4943 SR10 BASH_ENV in the env of an unpinned shape step": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
-        "        run: python3 scripts/check_release_features.py\n        env:\n          BASH_ENV: x\n")]),
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: python3 -I scripts/check_release_features.py\n        env:\n          BASH_ENV: x\n")]),
     "4943 SR10 BASH_ENV written to GITHUB_ENV by an unpinned shape step": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
-        "        run: |\n          echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n          python3 scripts/check_release_features.py\n")]),
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: |\n          echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n          python3 -I scripts/check_release_features.py\n")]),
     "4944 SR10 run line ending in a backslash and a space": ("fail", [_shape(
-        "        run: python3 scripts/check_release_features.py\n",
+        "        run: python3 -I scripts/check_release_features.py\n",
         "        run: |\n          echo a \\ \n          echo b\n")]),
     "4945 SR10 top-level keys reordered": ("fail", [
         _shape("\npermissions:\n  contents: read\n", ""),
