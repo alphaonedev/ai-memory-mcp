@@ -415,6 +415,10 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/recover/transcript_paths.rs", 7),
     ("src/recover/watcher.rs", 2),
     ("src/reranker.rs", 3),
+    // #10193 / #10205: SealLock::acquire opens `<seal>.lock` with
+    // O_NOFOLLOW | O_CLOEXEC and mode 0o600 after enforce_key_path_chain_secure
+    // (precedent: src/encryption/scope/store.rs).
+    ("src/storage/row_attest/seal.rs", 1),
     // r1 (X-1): the pre-migration VACUUM INTO moved into snapshot_file.rs
     // (migrations.rs 1 -> 0); create_private_target and the by-name settle
     // are gone (snapshot_file.rs 3 -> 2: open_new_private + the VACUUM).
