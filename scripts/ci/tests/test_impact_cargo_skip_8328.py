@@ -56,6 +56,46 @@ import tempfile
 import unittest
 from pathlib import Path
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "test_impact_cargo_skip_8328"
+WA_RELATIVE_PATH = "../workflow_annotation.py"
+WA_REQUIRED = ("out",)
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_impact_cargo_skip_8328 refused::test_impact_cargo_skip_8328: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.append(str(REPO / "scripts" / "ci"))
 # The s19 gate runs this file as `python3 -I FILE consumer-check`; isolated mode leaves the
@@ -899,7 +939,11 @@ MARGIN_GATE_SCRIPTS = ("scripts/ci/suite_budget.py", "scripts/ci/workflow_annota
 # #9592: the step reads the kill switch through scripts/ci/pg_isolate_serial_step.py, which fails closed
 # when CI_PG_ISOLATE_OFF is absent; the step env always carries it (ci.yml `CI_PG_ISOLATE_OFF: ${{ vars... }}`).
 # #9750: the serial step loads its redaction funnel by path at import and refuses without it.
-STEP_HELPER_SCRIPTS = MARGIN_GATE_SCRIPTS + ("scripts/ci/pg_isolate_serial_step.py", "scripts/ci/secret_redact.py")
+STEP_HELPER_SCRIPTS = MARGIN_GATE_SCRIPTS + (
+    "scripts/ci/pg_isolate_serial_step.py",
+    "scripts/ci/secret_redact.py",
+    "scripts/ci/nextest_args.py",
+)
 STEP_ENV_DROP = ("TEST_IMPACT", "TEST_IMPACT_REASON", "TEST_IMPACT_COUNT", "TEST_IMPACT_TOTAL",
                  "DOCS_ONLY", "TIER", "CI_NODE", "JOB_T0", "HOST_SEMAPHORE_HELD",
                  "CI_PG_ISOLATE_OFF", "AI_MEMORY_TEST_PG_ISOLATE", "TEST_RESULT_LOG")
@@ -973,10 +1017,11 @@ EXPECTED_ARGV = {
     # #9229: the full suite first asks cargo metadata for its shard list; the fake cargo prints
     # none, so the step warns and runs the one unsharded invocation (the fail-closed fallback).
     ("sqlite", "full"): [["metadata", "--no-deps", "--format-version", "1"], ["test", "--locked", "--no-run"],
-                         ["test", "--locked", "--no-fail-fast"]],
-    ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"], ["test", "--locked", "--no-fail-fast", "--lib"],
+                         ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"]],
+    ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"],
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast", "--lib"],
                           ["test", "--locked", "--no-run"] + NAME_ARGS,
-                          ["test", "--locked", "--no-fail-fast"] + NAME_ARGS],
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"] + NAME_ARGS],
     # enterprise-fed shards after one build; the scratch tree has no
     # partition script, so only the build argv (the selection) is compared.
     ("enterprise-fed", "full"): [SHARD_BUILD],
@@ -1008,12 +1053,12 @@ def consumer_check_main():
     problems = consumer_shape_problems()
     for row in WHOLE_STEP_ROWS:
         problem = whole_step_problem(row)
-        print("row %s: %s" % (row[0], problem or "ok"))
+        wa.out("row %s: %s" % (row[0], problem or "ok"))
         if problem:
             problems.append(problem)
     for problem in problems:
-        print("problem: %s" % problem)
-    print("consumer-check rows=%d problems=%d" % (len(WHOLE_STEP_ROWS), len(problems)))
+        wa.out("problem: %s" % problem)
+    wa.out("consumer-check rows=%d problems=%d" % (len(WHOLE_STEP_ROWS), len(problems)))
     return 1 if problems else 0
 
 

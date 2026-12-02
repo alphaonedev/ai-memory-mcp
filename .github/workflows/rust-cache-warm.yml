@@ -78,6 +78,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      NEXTEST_VERSION: "0.9.146"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -167,6 +168,7 @@ jobs:
           prefix-key: chain-cache-g1
           shared-key: ci-check-hosted-sqlite
           save-if: ${{ github.event_name == 'push' }}
+          cache-directories: ${{ runner.temp }}/cargo-nextest
 
       - name: Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)
         run: |

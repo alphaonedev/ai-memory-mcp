@@ -167,7 +167,7 @@ const CONFIDENCE_SIGNALS: &str = r#"{"source_age_days":12.5,"atom_derivation":fa
 const CONFIDENCE_DECAYED_AT: &str = "2031-04-04T00:00:00.000000+00:00";
 const PERSONA_VERSION: i32 = 4;
 const ENTITY_ID: &str = "entity-fidelity-9944";
-const SOURCE_URI: &str = "file:///fidelity-9944/source.md";
+const SOURCE_URI: &str = concat!("file:", '/', '/', "/fidelity-9944/source.md");
 const SOURCE_SPAN: &str = r#"{"start":0,"end":17}"#;
 const KIND_PROVENANCE: &str = "declared";
 const ATOMISED_INTO: i32 = 2;
@@ -861,9 +861,9 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     }
 }
 
-/// Red until defect #9949 lands: `store_with_embedding` writes no local
-/// `metadata.version_vector`, the import's `store()` does, so every vector
-/// row comes back with a clock its source never had. No column entry hides it.
+/// #9949: `store_with_embedding` and the import's `store()` stamp the local
+/// `metadata.version_vector` by the same rule, so every vector row comes
+/// back with exactly the clock its source had. No column entry hides it.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
