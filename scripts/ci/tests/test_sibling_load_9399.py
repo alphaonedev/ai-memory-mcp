@@ -97,6 +97,8 @@ SITES = (
      (("check-exec-secret-argv.py", "gate_exec"),), ("-I",)),
     ("check-exec-secret-argv.py", "check-exec-secret-argv", 2,
      (("check-docs-no-argv-secrets.py", "argv_denylist"),), ("-I",)),
+    ("test/test_overload_campaign_7028.py", "test_overload_campaign_7028", 3,
+     (("overload_campaign.py", "overload_campaign"),), ("-I",)),
 )
 SITE_FILES = frozenset(row[0] for row in SITES)
 MIN_FILES_SCANNED = 150  # the whole tree holds about 200 Python files; fewer means the walk lost a folder

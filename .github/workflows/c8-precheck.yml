@@ -1736,9 +1736,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Run env-mutation lock gate
-        run: python3 scripts/check-test-env-mutation.py
+        run: python3 -I scripts/check-test-env-mutation.py
       - name: Env-mutation lock gate unit tests
-        run: python3 -m unittest scripts/ci/tests/test_check_test_env_mutation_7347.py
+        run: python3 -I scripts/ci/tests/test_check_test_env_mutation_7347.py
 
   sqlite-write-txn-immediate-gate:
     # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
