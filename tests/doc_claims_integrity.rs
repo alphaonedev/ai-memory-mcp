@@ -535,18 +535,18 @@ fn claims_gates_are_wired_into_ci_with_self_tests_2629() {
     }
 
     // #8171: the doc-symbol-anchors gate is Python (fleet rule), so it is
-    // invoked as `python3 <script>` rather than `bash <script>`.
+    // invoked as `python3 -I <script>` rather than `bash <script>`.
     let anchors = "scripts/check-doc-symbol-anchors.py";
     assert!(
         root.join(anchors).exists(),
         "claims gate missing from the tree: {anchors}"
     );
     assert!(
-        workflow.contains(&format!("python3 {anchors}\n")),
+        workflow.contains(&format!("python3 -I {anchors}\n")),
         "{anchors} is not invoked by c8-precheck.yml — the gate would never run in CI"
     );
     assert!(
-        workflow.contains(&format!("python3 {anchors} --self-test")),
+        workflow.contains(&format!("python3 -I {anchors} --self-test")),
         "{anchors} has no --self-test step in c8-precheck.yml"
     );
 
