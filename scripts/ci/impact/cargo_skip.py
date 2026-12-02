@@ -74,12 +74,108 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-# Appended, never first: a scripts/ci module named like a stdlib module must not
-# shadow it (security F1, #8328). The workflow also runs this file from the base
-# tree, so the PR head cannot supply the decider at all.
-sys.path.append(str(Path(__file__).resolve().parents[1]))
+# The sibling loads from this file's own folder by path, never through sys.path (#9399, security F1 #8328).
+# The workflow also runs this file from the base tree, so the PR head cannot supply the decider at all.
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
 
-from impact import common  # noqa: E402
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
+    import os
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "cargo_skip"
+SIBLING_EXIT_LOAD_REFUSED = 3
+
+try:
+    common = _load_sibling("common.py", "impact.common")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "common.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 SECTION = "cargo_skip"
 GIT_TIMEOUT_S = 120
@@ -329,7 +425,8 @@ def odd_path(path: str) -> bool:
 
 def classify(section: dict, paths: List[str], event_name: str = "",
              base_ref: str = "", repo: Optional[Path] = None,
-             truncated: bool = False) -> Dict[str, str]:
+             truncated: bool = False,
+             max_paths: int = MAX_PATHS) -> Dict[str, str]:
     """Return the three output values for the changed `paths`.
 
     With `repo` set, any tracked symlink, any tracked gitlink or a symlinked
@@ -338,7 +435,8 @@ def classify(section: dict, paths: List[str], event_name: str = "",
     RUN by default (#9263): a list that was cut short (`truncated`), is empty,
     is over MAX_PATHS, or holds an odd path never short-circuits. After the
     forced full runs the order is truncated, empty, over-cap, odd path, symlink
-    scan, CI tree, then the allow-list verdicts.
+    scan, CI tree, then the allow-list verdicts. `max_paths` defaults to
+    MAX_PATHS; the docs-only gate (#9683) passes its own, larger, bound.
     """
     version = "cargo_skip-rules-v%s" % section["version"]
     forced = full_ci_reason(section, event_name, base_ref)
@@ -348,9 +446,9 @@ def classify(section: dict, paths: List[str], event_name: str = "",
         return verdict(FALSE, FALSE, "%s %s" % (REASON_TRUNCATED, version))
     if not paths:
         return verdict(FALSE, FALSE, "%s %s" % (REASON_EMPTY, version))
-    if len(paths) > MAX_PATHS:
+    if len(paths) > max_paths:
         return verdict(FALSE, FALSE, "%s %d>%d %s" % (
-            REASON_OVER_CAP, len(paths), MAX_PATHS, version))
+            REASON_OVER_CAP, len(paths), max_paths, version))
     for path in paths:
         if odd_path(path):
             return verdict(FALSE, FALSE, "%s %s %s" % (
@@ -440,7 +538,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="github.event_name; a push always runs the full pipeline")
     parser.add_argument("--base-ref", default="",
                         help="github.base_ref; release/*, main and develop run in full")
+    parser.add_argument("--judge-answer", metavar="FILE", default=None,
+                        help="judge the three-line answer FILE byte-wise with answer_shape "
+                             "(exit 0 accept and print it, 1 reject and print one reason "
+                             "token, 2 error) and do nothing else (#9263)")
     args = parser.parse_args(argv)
+    if args.judge_answer is not None:
+        # Loaded here through the checked sibling loader (#9399), not at the top:
+        # docs_only_gate.py and older base trees never need answer_shape.py, and the
+        # workflow keeps this ONE trusted-dir script as the only interpreter operand of
+        # the classify step (the taint boundary pins that operand, #9537).
+        try:
+            answer_shape = _load_sibling("answer_shape.py", "impact.answer_shape")
+        except (Exception, SystemExit) as exc:
+            _sibling_refusal(SIBLING_PROG, "answer_shape.py", exc)
+            return SIBLING_EXIT_LOAD_REFUSED
+        return answer_shape.main(["answer_shape", args.judge_answer])
     try:
         section = load_section(Path(args.rules))
         truncated = False

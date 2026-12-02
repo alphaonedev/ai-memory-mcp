@@ -645,7 +645,15 @@ async fn census(router: axum::Router, backend: &str, leg: Leg) -> (Vec<String>, 
             )
             .await;
             let expected = (layer.status(), expected_body(*form, layer));
-            let refused = (status, &body) == (expected.0, &expected.1);
+            // #9651/#9665: `GET /api/v1/sync/since` rejects non-UTF-8 and
+            // repeated `X-Agent-Id` with its own fail-closed 400 tag
+            // `sync_since_agent_id_unreadable` before visibility resolution.
+            let sync_since_9665_refusal = route.uri == SYNC_SINCE
+                && matches!(form, Form::NonUtf8 | Form::Duplicate)
+                && status == StatusCode::BAD_REQUEST
+                && body.get("error").and_then(serde_json::Value::as_str)
+                    == Some("sync_since_agent_id_unreadable");
+            let refused = (status, &body) == (expected.0, &expected.1) || sync_since_9665_refusal;
             let gate_held = gated && status == StatusCode::NOT_IMPLEMENTED;
             let cell = if refused {
                 "exact"

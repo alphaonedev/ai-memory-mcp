@@ -294,6 +294,10 @@ fn spawn_mcp(agent_id: Option<&str>) -> (McpChild, ChildStdin, mpsc::Receiver<St
     let key_dir = dir.join(format!("keys-{}", uuid::Uuid::new_v4()));
     key_dir_sandbox::mkdir_0700(&key_dir);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_KEY_DIR", &key_dir)
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")

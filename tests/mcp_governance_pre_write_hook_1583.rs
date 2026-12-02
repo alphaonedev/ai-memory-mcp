@@ -108,6 +108,10 @@ fn spawn_mcp(db_path: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
         .join(format!("keys-{}", uuid::Uuid::new_v4()));
     key_dir_sandbox::mkdir_0700(&key_dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_KEY_DIR", &key_dir)
         .args([

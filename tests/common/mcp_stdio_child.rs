@@ -43,6 +43,26 @@ pub fn command(sandbox: &Path, db: &Path) -> Command {
         .env("HOME", sandbox.join("home"))
         .env("XDG_CONFIG_HOME", sandbox.join("config"))
         .env("AI_MEMORY_KEY_DIR", sandbox.join("keys"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env(
+            ai_memory::governance::audit::WITNESS_KEY_DIR_ENV,
+            sandbox.join("witness-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::RECORDER_KEY_DIR_ENV,
+            sandbox.join("recorder-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::JUDGE_KEY_DIR_ENV,
+            sandbox.join("judge-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::STOPPER_KEY_DIR_ENV,
+            sandbox.join("stopper-keys"),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
@@ -60,6 +80,7 @@ pub struct Fixture {
 impl Fixture {
     #[must_use]
     pub fn new() -> Self {
+        let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
         let dir = tempfile::tempdir().expect("fixture directory");
         let db = dir.path().join("memory.db");
         drop(ai_memory::db::open(&db).expect("fixture database"));
@@ -86,7 +107,20 @@ impl Mcp {
     /// configured identity (the local-operator posture) when `None`.
     #[must_use]
     pub fn start(fixture: &Fixture, agent: Option<&str>) -> Self {
+        Self::spawn(fixture.command(), agent)
+    }
+
+    /// `start`, but the child loads `<sandbox>/config/ai-memory/config.toml`
+    /// (`AI_MEMORY_NO_CONFIG` removed), so a suite can drive config-driven
+    /// behaviour such as `[[permissions.rules]]` (#8760).
+    #[must_use]
+    pub fn start_with_config(fixture: &Fixture, agent: Option<&str>) -> Self {
         let mut cmd = fixture.command();
+        cmd.env_remove("AI_MEMORY_NO_CONFIG");
+        Self::spawn(cmd, agent)
+    }
+
+    fn spawn(mut cmd: Command, agent: Option<&str>) -> Self {
         if let Some(agent) = agent {
             cmd.env("AI_MEMORY_AGENT_ID", agent);
         }

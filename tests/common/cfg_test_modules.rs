@@ -12,6 +12,10 @@
 
 #![allow(dead_code)]
 
+#[allow(clippy::duplicate_mod)]
+#[path = "pathpin.rs"]
+mod pathpin;
+
 use std::collections::HashSet;
 
 /// Whether a `#[cfg(...)]` attribute makes its item TEST-ONLY: `cfg(test)`,
@@ -655,7 +659,10 @@ pub fn production_sources(root: &std::path::Path) -> Vec<(String, String)> {
         }
     }
     let mut paths = Vec::new();
-    walk(&root.join("src"), &mut paths);
+    walk(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut paths,
+    );
     paths.sort();
     assert!(
         paths.len() > 100,

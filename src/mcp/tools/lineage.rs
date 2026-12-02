@@ -196,6 +196,8 @@ mod g13_1859_tests {
             id: "22222222-2222-4222-8222-222222222222".to_string(),
             title: "root".to_string(),
             content: "no provenance".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         db::insert(&conn, &mem).unwrap();
@@ -213,6 +215,8 @@ mod g13_1859_tests {
             id: id.to_string(),
             title: "private root".to_string(),
             content: "secret ancestry".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         mem.metadata = json!({ "agent_id": owner });

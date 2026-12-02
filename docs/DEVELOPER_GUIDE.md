@@ -285,7 +285,7 @@ v1.0.0 wake plane (EPIC #3466) — a same-host, CONTENT-FREE push lane that turn
 
 ### `src/migrate.rs`
 
-Cross-backend migration tool — streams memories from one SAL backend to another (v0.7 track B, PR 2 of N). Gated behind `--features sal`; extended transparently by `--features sal-postgres`. Supported URLs: `sqlite:///abs/path.db`, `sqlite://./relative.db`, `postgres://user:pass@host:port/db`. CLI: `ai-memory migrate --from <url> --to <url> [--batch 1000] [--dry-run] [--namespace foo]`. Reads via `MemoryStore::list`, writes via `MemoryStore::store` with the source memory's id verbatim — adapter upsert-on-id semantics make repeated migration idempotent.
+Cross-backend migration tool — streams memories from one SAL backend to another (v0.7 track B, PR 2 of N). Gated behind `--features sal`; extended transparently by `--features sal-postgres`. Supported URLs: `sqlite:///abs/path.db`, `sqlite://./relative.db`, `postgres://user:pass@host:port/db`. CLI: `ai-memory migrate (--from <url> | --from-url-file <path>) (--to <url> | --to-url-file <path>) [--batch 1000] [--dry-run] [--namespace foo]`. Reads via `MemoryStore::list`, writes via `MemoryStore::store` with the source memory's id verbatim — adapter upsert-on-id semantics make repeated migration idempotent.
 
 ### `src/metrics.rs`
 
@@ -1177,7 +1177,7 @@ gates every PR must pass (see `CLAUDE.md` §Build & Test Commands):
 Plus the script-based HARD-BLOCK gates wired into
 `.github/workflows/c8-precheck.yml` (#1174 PR10):
 
-- **C8 caller-context allowlist** -- `scripts/qc-codegraph-precheck.sh`
+- **C8 caller-context allowlist** -- `scripts/qc-codegraph-precheck.py`
   (no new `CallerContext::for_agent("<literal>")` / `for_admin` sites
   outside `scripts/qc-codegraph-allowlists/`).
 - **Vendor-monoculture + SECS_PER_\*** -- `scripts/check-vendor-literals.sh`

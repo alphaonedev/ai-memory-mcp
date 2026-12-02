@@ -311,7 +311,13 @@ async fn header_trust_does_not_admit_claimed_admin_when_keys_enrolled_advisory_8
     for action in [MINT_ACTION, REVOKE_ACTION, BIND_ACTION] {
         assert!(audit.contains(action), "deny row for {action}: {audit}");
     }
-    assert!(audit.contains(DENY_REASON), "new reason label: {audit}");
+    // #7707: when the in-memory registry snapshot is non-empty, `require_admin`
+    // refuses first with `rejected_unattested_admin_identity` (generic 403, S1).
+    // The stale-empty-snapshot arm below pins `DENY_REASON` directly.
+    assert!(
+        audit.contains("rejected_unattested_admin_identity"),
+        "enrolled-registry #7707 refusal outcome: {audit}"
+    );
 }
 
 /// (2) DENIED: the same under `enforce` with one enrolled key.
@@ -448,7 +454,7 @@ async fn postgres_header_trust_refused_when_keys_enrolled_bootstrap_when_empty_8
     assert_eq!(enrolled_count(&store).await, before, "no key on postgres");
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains(MINT_ACTION) && audit.contains(DENY_REASON),
+        audit.contains(MINT_ACTION) && audit.contains("rejected_unattested_admin_identity"),
         "{audit}"
     );
 

@@ -1106,6 +1106,7 @@ fn export_body(
     page: &crate::export_paging::ExportMemoriesPage,
     storage_backend: Option<&str>,
     a2a_tasks: &[crate::storage::a2a_tasks::A2aTaskRow],
+    atom_columns: &[crate::portability::dto::AtomColumnsDto],
 ) -> axum::response::Response {
     ledger.quarantined = page.excluded.quarantined;
     ledger.tombstoned = page.excluded.tombstoned;
@@ -1169,6 +1170,27 @@ fn export_body(
         && let Some(obj) = body.as_object_mut()
     {
         obj.insert("a2a_tasks".to_string(), json!(a2a_tasks));
+    }
+    // #10031 — this page's rows' atomisation columns (vote A-2: the key is
+    // present only when at least one carried row has a non-NULL column, so
+    // an export with none is byte-identical to the pre-#10031 body).
+    if !atom_columns.is_empty()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            crate::portability::atom_columns::SIDECAR_KEY.to_string(),
+            json!(atom_columns),
+        );
+    }
+    // #10411 F1 (3-agent vote (71472661) A-6) — the export-time count of this
+    // page's atoms whose parent the page does not carry, as additive keys
+    // present only with the sidecar. Scoped to the page: a parent carried by
+    // another page of the walk is counted here and is present at import time
+    // when that page was imported first.
+    if !atom_columns.is_empty() {
+        let carried: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+        crate::portability::atom_columns::parents_left_out(atom_columns, &carried)
+            .insert_into(&mut body);
     }
     Json(body).into_response()
 }
@@ -1298,7 +1320,32 @@ pub async fn export_memories(
             Ok(t) => t,
             Err(e) => return store_err_to_response(e),
         };
-        return export_body(&memories, &links, ledger, &page, Some("postgres"), &tasks);
+        // #10031 — the survivors' atomisation columns, read through the
+        // admin-gated SAL method (the role gate above already admitted the
+        // caller; the daemon principal is the allowlisted admin context).
+        let carried: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+        let atom_columns = match app
+            .store
+            .read_atom_columns(
+                &crate::store::CallerContext::for_admin(
+                    crate::identity::sentinels::DAEMON_PRINCIPAL,
+                ),
+                &carried,
+            )
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => return store_err_to_response(e),
+        };
+        return export_body(
+            &memories,
+            &links,
+            ledger,
+            &page,
+            Some("postgres"),
+            &tasks,
+            &atom_columns,
+        );
     }
 
     let lock = app.db.lock().await;
@@ -1324,14 +1371,22 @@ pub async fn export_memories(
         );
         let links = db::export_page::links_page(&lock.0, &page.scope, &survivor_ids(&memories))?;
         let tasks = crate::storage::a2a_tasks::a2a_task_export(&lock.0)?;
-        Ok(Ok((memories, ledger, links, page, tasks)))
+        // #10031 — the survivors' atomisation columns (vote A-2).
+        let carried: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+        let atoms = crate::portability::atom_columns::read(&lock.0, &carried)?;
+        Ok(Ok((memories, ledger, links, page, tasks, atoms)))
     });
     match read {
-        Ok(Ok((memories, ledger, links, page, tasks))) => {
-            export_body(&memories, &links, ledger, &page, None, &tasks)
+        Ok(Ok((memories, ledger, links, page, tasks, atoms))) => {
+            export_body(&memories, &links, ledger, &page, None, &tasks, &atoms)
         }
         Ok(Err(ceiling)) => export_paging_required_response(ceiling),
-        Err(e) => crate::handlers::errors::handler_error_500(&e),
+        // #10028 — a sealed row refuses the export: 409, byte-parity with
+        // the postgres arm's `store_err_to_response`.
+        Err(e) => match e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+            Some(refused) => crate::export_sealed::refusal_response(refused),
+            None => crate::handlers::errors::handler_error_500(&e),
+        },
     }
 }
 
@@ -1412,6 +1467,22 @@ pub async fn import_memories(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    // #10031 / #10034 (vote A-3) — every `memory_atom_columns[]` entry must
+    // name a row of this body's `memories[]`, once, BEFORE any write; a miss
+    // refuses the whole request with zero rows written.
+    let atom_entries = body.memory_atom_columns;
+    let atom_bundle_ids: std::collections::HashSet<String> = if atom_entries.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        body.memories.iter().map(|m| m.id.clone()).collect()
+    };
+    if !atom_entries.is_empty() {
+        let view: std::collections::HashSet<&str> =
+            atom_bundle_ids.iter().map(String::as_str).collect();
+        if let Err(refused) = crate::portability::atom_columns::check_bundle(&atom_entries, &view) {
+            return atom_columns_refused(refused.reason);
+        }
+    }
     // #956 provenance restamp closure. Applied per-row on both
     // backends BEFORE validate / governance / store so all downstream
     // consumers (governance enforce, store.store / db::insert) see
@@ -1462,7 +1533,8 @@ pub async fn import_memories(
     //
     // Resolve destination key HISTORY per row, after stripping any transported
     // binding and immediately before verification. The v97 storage trigger
-    // prevents an earlier `_agents` row in this non-transactional batch from
+    // prevents an earlier `_agents` row in this batch (row by row on postgres;
+    // one transaction of per-row savepoints on sqlite, #10029) from
     // self-authorizing a later row. A lookup failure is fatal (500), never
     // silently "unenrolled".
     // v0.7.0 Wave-3 Continuation 3 (Phase 18) — postgres-backed daemons
@@ -1484,8 +1556,37 @@ pub async fn import_memories(
         // see the actual caller.
         let ctx = crate::store::CallerContext::for_agent(caller.clone())
             .with_capability(capability.clone());
+        // #10034 ruling points 1-2 — this backend writes each row in its own
+        // transaction, so the sidecar cannot share one with the rows. Every
+        // check that can be made before a write is made here: an
+        // `atomised_into` the destination `INTEGER` cannot hold refuses the
+        // whole request with zero rows written.
+        //
+        // #10411 F1 (3-agent vote (71472661) B) — an `atom_of` parent that is
+        // absent, quarantined or tombstoned at the destination no longer
+        // refuses: `apply_atom_columns` decides it inside its own transaction
+        // (the F3b lifecycle-visible rule), writes `atom_of` NULL and counts
+        // the atom in the receipt's `atom_parents_absent`.
+        let atom_ctx =
+            crate::store::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
+        for e in &atom_entries {
+            if let Some(v) = e.atomised_into
+                && i32::try_from(v).is_err()
+            {
+                return atom_columns_refused(
+                    crate::portability::atom_columns::reason_atomised_into_range(&e.id, v),
+                );
+            }
+        }
         let mut imported = 0usize;
         let mut stored_ids: Vec<String> = Vec::new();
+        // #10411 F2/F3a — rows already present under their own id, and the
+        // bundle ids a merge landed on another row.
+        let atom_entry_ids: std::collections::HashSet<String> =
+            atom_entries.iter().map(|e| e.id.clone()).collect();
+        let mut atom_present: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut atom_merged: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         let mut linked: Vec<MemoryLink> = Vec::new();
         let mut pubkey_bindings_stripped = 0usize;
         let mut errors: Vec<String> = Vec::new();
@@ -1639,9 +1740,56 @@ pub async fn import_memories(
                 }
             }
 
+            // #10411 F3a — a row that carries a sidecar entry is probed before
+            // the write and re-read after it, under the shared
+            // `written_row_takes_entry` rule.
+            // decision: probe through `get` over a raw id lookup, because the
+            // trait has no existence method and the pre-check above reads the
+            // same lane; a row `get` cannot see is one no reader can see, the
+            // same read the sqlite branch uses.
+            let before = if atom_entry_ids.contains(mem.id.as_str()) {
+                match app.store.get(&atom_ctx, &mem.id).await {
+                    Ok(existing) => {
+                        let all_null = match app
+                            .store
+                            .read_atom_columns(&atom_ctx, std::slice::from_ref(&mem.id))
+                            .await
+                        {
+                            Ok(cols) => cols.is_empty(),
+                            Err(err) => return store_err_to_response(err),
+                        };
+                        Some((
+                            !crate::storage::imported_row_diverges(&existing, &mem),
+                            all_null,
+                        ))
+                    }
+                    Err(crate::store::StoreError::NotFound { .. }) => None,
+                    Err(err) => return store_err_to_response(err),
+                }
+            } else {
+                None
+            };
             match app.store.store(&ctx, &mem).await {
                 Ok(stored_id) => {
                     imported += 1;
+                    if stored_id != mem.id {
+                        atom_merged.insert(mem.id.clone(), stored_id.clone());
+                    } else if let Some((before_same, before_all_null)) = before {
+                        // The upsert may have replaced a diverged row with
+                        // the bundle's copy: decide on the row after it.
+                        let after_same = match app.store.get(&atom_ctx, &mem.id).await {
+                            Ok(after) => !crate::storage::imported_row_diverges(&after, &mem),
+                            Err(crate::store::StoreError::NotFound { .. }) => false,
+                            Err(err) => return store_err_to_response(err),
+                        };
+                        if !crate::portability::atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        ) {
+                            atom_present.insert(stored_id.clone());
+                        }
+                    }
                     stored_ids.push(stored_id);
                 }
                 Err(e) => {
@@ -1689,19 +1837,98 @@ pub async fn import_memories(
             }
         }
         effects.extend(linked.into_iter().map(super::fed_fanout::OwnedEffect::Link));
-        let receipt = json!({
+        let mut receipt = json!({
             "imported": imported,
             "errors": errors,
             "pending": pending,
             (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
             (field_names::STORAGE_BACKEND): "postgres",
         });
+        // #10034 ruling points 2-3 — after the row loop the whole sidecar is
+        // applied in ONE transaction or not at all. When a row it needs was
+        // refused by the per-row rules, no entry is applied and the answer
+        // is 409 naming the refused ids and the rows written.
+        if !atom_entries.is_empty() {
+            let written: std::collections::HashSet<&str> =
+                stored_ids.iter().map(String::as_str).collect();
+            let bundle: std::collections::HashSet<&str> =
+                atom_bundle_ids.iter().map(String::as_str).collect();
+            // #10411 F3a — an entry for a row that was already present is
+            // skipped, the module rule both backends share.
+            let to_apply: Vec<crate::portability::dto::AtomColumnsDto> = atom_entries
+                .iter()
+                .filter(|e| !atom_present.contains(&e.id))
+                .cloned()
+                .collect();
+            let refused =
+                crate::portability::atom_columns::unwritten_needed(&to_apply, &bundle, &written);
+            let merged = crate::portability::atom_columns::check_merged(&to_apply, &atom_merged);
+            let outcome = if let Err(m) = merged {
+                Err(crate::portability::atom_columns::reason_apply_refused(
+                    &m.reason, imported,
+                ))
+            } else if to_apply.is_empty() {
+                // Same keys as the sqlite receipt for a sidecar with nothing
+                // left to apply (backend parity): zero atoms lost.
+                crate::portability::atom_columns::AtomParentsAbsent::default()
+                    .insert_into(&mut receipt);
+                Ok(())
+            } else if refused.is_empty() {
+                match app.store.apply_atom_columns(&atom_ctx, &to_apply).await {
+                    // #10411 F1 (vote A-2) — the exact count and the capped,
+                    // named list of atoms written with `atom_of` NULL.
+                    Ok(applied) => {
+                        applied.parents_absent.insert_into(&mut receipt);
+                        Ok(())
+                    }
+                    Err(crate::store::StoreError::InvalidInput { detail }) => Err(
+                        crate::portability::atom_columns::reason_apply_refused(&detail, imported),
+                    ),
+                    Err(err) => {
+                        tracing::warn!(
+                            "import_memories(postgres): apply_atom_columns failed: {err}"
+                        );
+                        Err(crate::portability::atom_columns::reason_apply_refused(
+                            "the backend refused the write",
+                            imported,
+                        ))
+                    }
+                }
+            } else {
+                Err(crate::portability::atom_columns::reason_rows_refused(
+                    &refused, imported,
+                ))
+            };
+            if let Err(reason) = outcome {
+                return import_atoms_not_applied(&app, effects, receipt, reason).await;
+            }
+        }
         return import_delivered(&app, effects, &unread, receipt).await;
     }
 
     let lock = app.db.lock().await;
+    // #10029 / #10031 (vote A-3) — the sqlite import is one transaction: each
+    // row under its own savepoint (a refused row leaves nothing behind and the
+    // batch goes on), then the sidecar, then one commit. A sidecar refusal
+    // rolls every row back.
+    let import_txn = match crate::storage::connection::WriteTxn::begin(&lock.0) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!("import_memories: import transaction did not open: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "import transaction did not open"})),
+            )
+                .into_response();
+        }
+    };
     let mut imported = 0usize;
     let mut stored_ids: Vec<String> = Vec::new();
+    // #10411 F2/F3a — the rows this import wrote under their own id (not
+    // already present), and the bundle ids a merge landed on another row.
+    let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut atom_merged: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut linked: Vec<MemoryLink> = Vec::new();
     let mut pubkey_bindings_stripped = 0usize;
     let mut errors = Vec::new();
@@ -1853,9 +2080,42 @@ pub async fn import_memories(
             }
         }
 
-        match db::insert(&lock.0, &mem) {
-            Ok(stored_id) => {
+        // #10411 F3a — whether the row takes its sidecar entry, read inside
+        // the same savepoint as the write so the two act on one state: a row
+        // no reader can see is one this import writes; a visible row takes
+        // the entry only under the shared `written_row_takes_entry` rule,
+        // from the rows before and after the write (the postgres branch
+        // decides from the same two `get` reads).
+        match crate::portability::atom_columns::in_row_savepoint(&lock.0, || {
+            let before = match db::get(&lock.0, &mem.id)? {
+                None => None,
+                Some(existing) => Some((
+                    !db::imported_row_diverges(&existing, &mem),
+                    crate::portability::atom_columns::columns_all_null(&lock.0, &mem.id)?,
+                )),
+            };
+            let stored = db::insert(&lock.0, &mem)?;
+            let takes = match before {
+                None => true,
+                Some((before_same, before_all_null)) => {
+                    let after_same = db::get(&lock.0, &mem.id)?
+                        .is_some_and(|after| !db::imported_row_diverges(&after, &mem));
+                    crate::portability::atom_columns::written_row_takes_entry(
+                        before_same,
+                        before_all_null,
+                        after_same,
+                    )
+                }
+            };
+            Ok((takes, stored))
+        }) {
+            Ok((takes, stored_id)) => {
                 imported += 1;
+                if stored_id != mem.id {
+                    atom_merged.insert(mem.id.clone(), stored_id.clone());
+                } else if takes {
+                    atom_written.insert(stored_id.clone());
+                }
                 stored_ids.push(stored_id);
             }
             Err(e) => {
@@ -1878,16 +2138,59 @@ pub async fn import_memories(
         {
             continue;
         }
-        if db::create_link(
-            &lock.0,
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        )
+        if crate::portability::atom_columns::in_row_savepoint(&lock.0, || {
+            db::create_link(
+                &lock.0,
+                &link.source_id,
+                &link.target_id,
+                link.relation.as_str(),
+            )
+        })
         .is_ok()
         {
             linked.push(link);
         }
+    }
+    // #10031 — the sidecar, after every live row and link, inside the import
+    // transaction: only rows this import wrote take an entry; an absent
+    // parent or row rolls the whole import back.
+    // #10411 F1 (vote A-2) — the atoms restored with `atom_of` NULL; the
+    // receipt keys are present only with a sidecar, as on postgres.
+    let mut atoms_absent: Option<crate::portability::atom_columns::AtomParentsAbsent> = None;
+    if !atom_entries.is_empty() {
+        if let Err(refused) =
+            crate::portability::atom_columns::check_merged(&atom_entries, &atom_merged)
+        {
+            drop(import_txn);
+            return atom_columns_refused(refused.reason);
+        }
+        match crate::portability::atom_columns::apply(&lock.0, &atom_entries, &|id| {
+            atom_written.contains(id)
+        }) {
+            Ok(applied) => atoms_absent = Some(applied.parents_absent),
+            Err(e) => {
+                drop(import_txn);
+                return match e.downcast::<crate::portability::atom_columns::AtomColumnsRefused>() {
+                    Ok(refused) => atom_columns_refused(refused.reason),
+                    Err(other) => {
+                        tracing::error!("import_memories: atom columns apply failed: {other}");
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "import rolled back: atom columns apply failed"})),
+                        )
+                            .into_response()
+                    }
+                };
+            }
+        }
+    }
+    if let Err(e) = import_txn.commit() {
+        tracing::error!("import_memories: import commit failed: {e}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "import rolled back: commit failed"})),
+        )
+            .into_response();
     }
     let mut effects = Vec::with_capacity(stored_ids.len() + linked.len());
     let mut unread: Vec<String> = Vec::new();
@@ -1904,12 +2207,15 @@ pub async fn import_memories(
     // no way to learn a row was parked awaiting consensus, because the sqlite
     // lane never produced one. Additive — `imported` / `errors` are unchanged,
     // and an empty `pending` is the ordinary case.
-    let receipt = json!({
+    let mut receipt = json!({
         "imported": imported,
         "errors": errors,
         "pending": pending,
         (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
     });
+    if let Some(absent) = atoms_absent {
+        absent.insert_into(&mut receipt);
+    }
     import_delivered(&app, effects, &unread, receipt).await
 }
 
@@ -1942,6 +2248,53 @@ pub struct ImportBody {
     pub memories: Vec<Memory>,
     #[serde(default)]
     pub links: Option<Vec<MemoryLink>>,
+    /// #10031 / #10034 — the restore-only atomisation columns of the rows in
+    /// `memories` (the admin export's sidecar). Absent means none.
+    #[serde(default)]
+    pub memory_atom_columns: Vec<crate::portability::dto::AtomColumnsDto>,
+}
+
+/// #10031 / #10034 — the exact sidecar refusal, before any write: `400` with
+/// the [`crate::portability::atom_columns::AtomColumnsRefused`] text.
+fn atom_columns_refused(reason: String) -> axum::response::Response {
+    let refused = crate::portability::atom_columns::AtomColumnsRefused { reason };
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": refused.to_string(),
+            "code": crate::errors::error_codes::VALIDATION_FAILED,
+        })),
+    )
+        .into_response()
+}
+
+/// #10034 ruling point 3 — the postgres admin import wrote rows but could not
+/// apply the sidecar. The written rows are still delivered through the bulk
+/// funnel, then the answer is `409` (never a success status) carrying the
+/// receipt and the exact reason.
+#[cfg(feature = "sal")]
+async fn import_atoms_not_applied(
+    app: &AppState,
+    effects: Vec<super::fed_fanout::OwnedEffect>,
+    mut receipt: serde_json::Value,
+    reason: String,
+) -> axum::response::Response {
+    if super::fed_fanout::fanout_effects_into(app, effects, &mut receipt)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "import_memories(postgres): fan-out of rows written without atom columns under-replicated"
+        );
+    }
+    if let Some(obj) = receipt.as_object_mut() {
+        obj.insert("error".to_string(), json!(reason));
+        obj.insert(
+            "code".to_string(),
+            json!(crate::errors::error_codes::CONFLICT),
+        );
+    }
+    (StatusCode::CONFLICT, Json(receipt)).into_response()
 }
 
 /// `GET /api/v1/tools/list` — enumerate the MCP tools currently

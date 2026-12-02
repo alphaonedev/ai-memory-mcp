@@ -338,6 +338,12 @@ const ALLOW: &[Allow] = &[
         "message text: the signed-approval grammar names `<approver-agent-id>`",
     ),
     allow(
+        "src/governance/agent_match.rs",
+        Fragment,
+        Exactly(1),
+        "message text / agent-id matcher helper (#9651/#8819)",
+    ),
+    allow(
         "src/handlers/identity_binding.rs",
         Fragment,
         Exactly(1),
@@ -373,8 +379,8 @@ const ALLOW: &[Allow] = &[
     allow(
         "src/handlers/admin_role.rs",
         HeaderName,
-        Exactly(1),
-        "message text",
+        Exactly(3),
+        "message text (#7707)",
     ),
     allow(
         "src/handlers/approvals.rs",
@@ -389,10 +395,16 @@ const ALLOW: &[Allow] = &[
         "message text",
     ),
     allow(
+        "src/handlers/federation_sync_since.rs",
+        HeaderName,
+        Exactly(5),
+        "message text & #9665 sync_since_agent_id_unreadable guard",
+    ),
+    allow(
         "src/handlers/identity_binding.rs",
         HeaderName,
-        Exactly(3),
-        "message text",
+        Exactly(4),
+        "message text (#7707)",
     ),
     allow(
         "src/handlers/memories.rs",
