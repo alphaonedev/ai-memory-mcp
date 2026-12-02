@@ -296,9 +296,12 @@ src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orde
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
 src/storage/schema_guard.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Shared serialisation for tests that mutate [`ENV_ALLOW_SCHEMA_AHEAD`] — process-wide state, so every in-crate ...)
+src/storage/snapshot_file.rs	DIR_SYNCS	thread-local: thread-local state; orders nothing across threads
 src/storage/snapshot_file.rs	HOOK	thread-local: thread-local state; orders nothing across threads
 src/storage/snapshot_file.rs	LINK_CALLS	thread-local: thread-local state; orders nothing across threads
 src/storage/snapshot_file.rs	LINK_ERRNO	thread-local: thread-local state; orders nothing across threads
+src/storage/snapshot_file.rs	STEP_AT	thread-local: thread-local state; orders nothing across threads
+src/storage/snapshot_file.rs	STEP_ERRNO	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	HOOK_5084	thread-local: thread-local state; orders nothing across threads
 src/storage/txn_immediate_5084_tests.rs	SKIP_INSERTS_5084	thread-local: thread-local state; orders nothing across threads (`None`:)
 src/store/delete_link_owner_9466_tests.rs	READ_FAULTS	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment

@@ -1002,6 +1002,7 @@ pub mod model_attest;
 pub mod notify_dedup;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
+pub mod pending_decision_sig_8542;
 pub use pending_approve_execute_4025::{
     EFFECT_MARKER_ABSENT_SQL, EFFECT_MARKER_KEY, FederatedApproveOutcome,
     PG_COUNT_APPROVED_UNMARKED_SQL, PG_EFFECT_MARKER_ABSENT_SQL, RESERVED_PAYLOAD_KEYS,
@@ -23782,7 +23783,8 @@ pub fn list_pending_actions(
 ) -> Result<Vec<PendingAction>> {
     let mut stmt = conn.prepare(
         "SELECT id, action_type, memory_id, namespace, payload, requested_by,
-                requested_at, status, decided_by, decided_at, approvals
+                requested_at, status, decided_by, decided_at, approvals,
+                decision_sig, decision_sig_version
          FROM pending_actions
          WHERE (?1 IS NULL OR status = ?1)
          ORDER BY requested_at DESC
@@ -23794,18 +23796,34 @@ pub fn list_pending_actions(
             serde_json::from_str(&payload_str).unwrap_or(serde_json::Value::Null);
         let approvals_str: String = row.get(10)?;
         let approvals: Vec<Approval> = serde_json::from_str(&approvals_str).unwrap_or_default();
+        let id: String = row.get(0)?;
+        let status_v: String = row.get(7)?;
+        let decided_by: Option<String> = row.get(8)?;
+        let decided_at: Option<String> = row.get(9)?;
+        let decision_sig: Option<Vec<u8>> = row.get(11)?;
+        let decision_sig_version: Option<i32> = row.get(12)?;
+        let decision_attestation = pending_decision_sig_8542::attest_decision_row(
+            &id,
+            &status_v,
+            decided_by.as_deref(),
+            decided_at.as_deref(),
+            &approvals,
+            decision_sig.as_deref(),
+            decision_sig_version,
+        );
         Ok(PendingAction {
-            id: row.get(0)?,
+            id,
             action_type: row.get(1)?,
             memory_id: row.get(2)?,
             namespace: row.get(3)?,
             payload,
             requested_by: row.get(5)?,
             requested_at: row.get(6)?,
-            status: row.get(7)?,
-            decided_by: row.get(8)?,
-            decided_at: row.get(9)?,
+            status: status_v,
+            decided_by,
+            decided_at,
             approvals,
+            decision_attestation,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -23815,7 +23833,8 @@ pub fn list_pending_actions(
 pub fn get_pending_action(conn: &Connection, id: &str) -> Result<Option<PendingAction>> {
     let row = conn.query_row(
         "SELECT id, action_type, memory_id, namespace, payload, requested_by,
-                requested_at, status, decided_by, decided_at, approvals
+                requested_at, status, decided_by, decided_at, approvals,
+                decision_sig, decision_sig_version
          FROM pending_actions WHERE id = ?1",
         params![id],
         |row| {
@@ -23824,18 +23843,34 @@ pub fn get_pending_action(conn: &Connection, id: &str) -> Result<Option<PendingA
                 serde_json::from_str(&payload_str).unwrap_or(serde_json::Value::Null);
             let approvals_str: String = row.get(10)?;
             let approvals: Vec<Approval> = serde_json::from_str(&approvals_str).unwrap_or_default();
+            let id_v: String = row.get(0)?;
+            let status_v: String = row.get(7)?;
+            let decided_by: Option<String> = row.get(8)?;
+            let decided_at: Option<String> = row.get(9)?;
+            let decision_sig: Option<Vec<u8>> = row.get(11)?;
+            let decision_sig_version: Option<i32> = row.get(12)?;
+            let decision_attestation = pending_decision_sig_8542::attest_decision_row(
+                &id_v,
+                &status_v,
+                decided_by.as_deref(),
+                decided_at.as_deref(),
+                &approvals,
+                decision_sig.as_deref(),
+                decision_sig_version,
+            );
             Ok(PendingAction {
-                id: row.get(0)?,
+                id: id_v,
                 action_type: row.get(1)?,
                 memory_id: row.get(2)?,
                 namespace: row.get(3)?,
                 payload,
                 requested_by: row.get(5)?,
                 requested_at: row.get(6)?,
-                status: row.get(7)?,
-                decided_by: row.get(8)?,
-                decided_at: row.get(9)?,
+                status: status_v,
+                decided_by,
+                decided_at,
                 approvals,
+                decision_attestation,
             })
         },
     );
@@ -23865,20 +23900,38 @@ pub fn decide_pending_action(
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let new_status = if approve { "approved" } else { "rejected" };
-    let now = Utc::now().to_rfc3339();
+    let now =
+        pending_decision_sig_8542::format_utc_micros(pending_decision_sig_8542::utc_now_micros());
+    let approvals: Vec<Approval> = conn
+        .query_row(
+            "SELECT approvals FROM pending_actions WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let (sig, sig_ver) = pending_decision_sig_8542::sign_decision(
+        id,
+        new_status,
+        Some(decided_by),
+        Some(&now),
+        &approvals,
+    );
     // #4345 — a REFUSAL never lands over an applied effect: a `pending` row
     // carrying the execution marker only moves forward (to `approved`).
     let updated = conn.execute(
         &format!(
-            "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3
-             WHERE id = ?4 AND status = 'pending' AND ({guard})",
+            "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3,
+                    decision_sig = ?4, decision_sig_version = ?5
+             WHERE id = ?6 AND status = 'pending' AND ({guard})",
             guard = if approve {
                 "1 = 1"
             } else {
                 EFFECT_MARKER_ABSENT_SQL
             }
         ),
-        params![new_status, decided_by, now, id],
+        params![new_status, decided_by, now, sig, sig_ver, id],
     )?;
     // S5-M2: emit a `pending_action.denied` audit row when the transition
     // landed and the decision is a deny. Approve emits later (after
@@ -24455,9 +24508,12 @@ pub fn approve_with_approver_type_gated(
                 approved_at: Utc::now().to_rfc3339(),
             });
             let approvals_json = serde_json::to_string(&approvals)?;
+            let (sig, sig_ver) = pending_decision_sig_8542::sign_decision(
+                pending_id, "pending", None, None, &approvals,
+            );
             conn.execute(
-                "UPDATE pending_actions SET approvals = ?1 WHERE id = ?2 AND status = 'pending'",
-                params![approvals_json, pending_id],
+                "UPDATE pending_actions SET approvals = ?1, decision_sig = ?2, decision_sig_version = ?3 WHERE id = ?4 AND status = 'pending'",
+                params![approvals_json, sig, sig_ver, pending_id],
             )?;
             let votes = approvals.len();
             if u32::try_from(votes).unwrap_or(u32::MAX) >= quorum {
@@ -25136,6 +25192,8 @@ mod forensic_ident_namespace_3774_tests;
 mod governance_read_fault_4043_tests;
 #[cfg(test)]
 mod lifecycle_erasure_tests;
+#[cfg(all(test, unix))]
+mod snapshot_dir_sync_10214_tests;
 #[cfg(all(test, unix))]
 mod snapshot_mode_8679_tests;
 #[cfg(all(test, unix))]

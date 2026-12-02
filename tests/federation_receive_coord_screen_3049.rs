@@ -503,6 +503,7 @@ async fn sync_push_pending_payload_secret_is_redacted_3278() {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     };
     let body = json!({
         "sender_agent_id": "ai:peer-3049",

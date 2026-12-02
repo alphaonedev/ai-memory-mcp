@@ -330,6 +330,11 @@ pub struct PendingAction {
     /// Task 1.10: consensus vote log. Empty for Human/Agent paths.
     #[serde(default)]
     pub approvals: Vec<Approval>,
+    /// #8542: at-rest cryptographic attestation of the stored decision
+    /// (`"verified"`, `"invalid"`, or `"legacy_unsigned"`). `None` for
+    /// untouched `pending` rows with no decision, votes, or signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_attestation: Option<String>,
 }
 
 /// v0.6.2 (S34): a pending-action decision (approve / reject) the originating

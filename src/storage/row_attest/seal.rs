@@ -327,7 +327,28 @@ fn write_atomic(lock: &SealLock, rec: &SealRecord) -> Result<()> {
     // #8950: stage in a private directory and rename, refusing a symlink at
     // the seal name (never a by-name write that could follow one). The
     // caller holds the seal lock (#10193).
-    crate::storage::snapshot_file::write_replacing(&lock.seal, SEAL_WHAT, rec.render().as_bytes())
+    // #10214, #10266: after the rename the new seal is in place; a failed
+    // directory fsync is "written, not confirmed durable" and is returned as
+    // the error (never swallowed, never "not advanced").
+    crate::storage::snapshot_file::require_durable(crate::storage::snapshot_file::write_replacing(
+        &lock.seal,
+        SEAL_WHAT,
+        rec.render().as_bytes(),
+    )?)
+}
+
+/// The warning for a best-effort advance that returned `err` (#10263): a
+/// seal written but not confirmed durable WAS advanced, every other error
+/// left it where it was. The words come from the error's state.
+pub(crate) fn advance_failure_warning(err: &anyhow::Error) -> String {
+    if err
+        .downcast_ref::<crate::storage::snapshot_file::NotDurable>()
+        .is_some()
+    {
+        format!("row attestation seal (#10087) advanced but not confirmed durable: {err:#}")
+    } else {
+        format!("row attestation seal (#10087) not advanced: {err:#}")
+    }
 }
 
 /// What a seal write names in its errors.

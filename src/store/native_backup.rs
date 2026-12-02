@@ -543,12 +543,19 @@ pub fn read_manifest_capped(path: &std::path::Path) -> Result<Vec<u8>, NativeBac
 /// [`NativeBackupError::Io`] when the file exists, is a symlink, or cannot be
 /// created.
 pub fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, NativeBackupError> {
-    crate::storage::snapshot_file::stage_beside(path, "backup artifact")
+    let (file, durability) = crate::storage::snapshot_file::stage_beside(path, "backup artifact")
         .and_then(crate::storage::snapshot_file::NoFollowStage::publish)
         .map_err(|e| NativeBackupError::Io {
             context: "creating an artifact file".to_string(),
             detail: format!("{e:#}"),
-        })
+        })?;
+    crate::storage::snapshot_file::require_durable(durability).map_err(|e| {
+        NativeBackupError::Io {
+            context: "creating an artifact file".to_string(),
+            detail: format!("{e:#}"),
+        }
+    })?;
+    Ok(file)
 }
 
 #[cfg(test)]
