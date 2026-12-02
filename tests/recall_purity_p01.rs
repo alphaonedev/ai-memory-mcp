@@ -1270,7 +1270,8 @@ fn v77_migration_backfills_preexisting_rows_folded() {
     let conn = db::open(&path).expect("open");
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 104);
+    // #4024: tip pin moved 104 -> 105 with action_transition_nonces.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 105);
     let version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_version",

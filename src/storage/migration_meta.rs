@@ -439,7 +439,7 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // `CREATE INDEX IF NOT EXISTS` + `INSERT OR IGNORE` on the composite PK make
     // the whole batch re-runnable, so a crash mid-arm self-heals on the next
     // open — idempotent. No full-table rebuild. Settled literal rung;
-    // v103 now owns the moving tip (v102 replaced the two triggers, #8341).
+    // v104 now owns the moving tip (v102 replaced the two triggers, #8341).
     // Postgres twin is `PostgresStore::migrate_v97`.
     meta(97, "AGENT_PUBKEY_HISTORY", true, true, NoLoss, Sqlite),
     // v98: live/archive namespace alias view; rollback drops the view, NoLoss.
@@ -497,6 +497,13 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // verify then reports each attested row as having no attestation. Postgres
     // twin is `PostgresStore::migrate_v104`.
     meta(104, "ROW_ATTESTATIONS", true, true, NoLoss, Sqlite),
+    // v105 (#4024, v1.0.0, security / data-integrity): additive
+    // `action_transition_nonces` table — the durable operation identity of a
+    // federated action transition, written in the SAME transaction as the CAS
+    // that applies it (recorded iff applied). No memory row is touched
+    // (NoLoss); `CREATE TABLE IF NOT EXISTS` is re-runnable (idempotent);
+    // rollback drops the table. Postgres twin is `PostgresStore::migrate_v105`.
+    meta(105, "ACTION_TRANSITION_NONCES", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

@@ -139,7 +139,13 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         2,
         WHY_TEST_FILE,
     ),
-    ("src/storage/migrations.rs", 0, 27, WHY_TEST_FIXTURE),
+    ("src/storage/migrations.rs", 0, 25, WHY_TEST_FIXTURE),
+    (
+        "src/storage/migrations_rebuild_tests.rs",
+        3,
+        3,
+        WHY_TEST_FILE,
+    ),
     (
         "src/storage/migrations_rollback_tests.rs",
         1,
