@@ -159,12 +159,7 @@ fn delete_recording_unheld(conn: &Connection, id: &str) -> Result<bool> {
     if delete(conn, id)? {
         return Ok(true);
     }
-    let archived: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM archived_memories WHERE id = ?1)",
-        params![id],
-        |r| r.get(0),
-    )?;
-    if archived {
+    if super::memory_is_archived(conn, id)? {
         return Ok(false);
     }
     let now = Utc::now().to_rfc3339();
