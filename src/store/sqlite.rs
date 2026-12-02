@@ -4291,10 +4291,7 @@ impl MemoryStore for SqliteStore {
         // funnel `db::set_embedding` also refuses, but as a boxed backend
         // error — pin the parity here).
         if embedding.is_some_and(|v| !v.is_empty()) {
-            crate::store::reject_unattributed_space(
-                crate::store::embed_cas::OP_UPDATE_EMBEDDING_IF_DOCUMENT,
-                space,
-            )?;
+            crate::store::reject_unattributed_space("update_embedding", space)?;
         }
         let conn = self.state.lock().await;
         match embedding {
