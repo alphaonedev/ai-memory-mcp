@@ -75,17 +75,6 @@ fn scratch_root() -> PathBuf {
     root
 }
 
-/// The store-path default requires agent attestation, which the unsigned store
-/// fixture of the deny cell would trip. Every cell passes through
-/// [`Sandbox::new`] before it spawns a child, so this `Once` runs before any
-/// thread reads the environment.
-fn permissive_attestation_for_tests() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: `Once`-gated process-global env write, one stable value for the
-    // process lifetime, set before any cell spawns a child or stores.
-    ONCE.call_once(|| unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") });
-}
-
 fn deny_hook_toml(command: &str) -> String {
     format!(
         "[[hook]]\nevent = \"pre_store\"\ncommand = \"{command}\"\npriority = 0\n\
@@ -336,7 +325,6 @@ struct Run {
 
 impl Sandbox {
     fn new() -> Self {
-        permissive_attestation_for_tests();
         let dir = tempfile::tempdir_in(scratch_root()).expect("tempdir under .local-runs");
         for sub in ["home", "xdg/ai-memory", "data", "state", "cache"] {
             std::fs::create_dir_all(dir.path().join(sub)).expect("mkdir sandbox root");
@@ -369,11 +357,10 @@ impl Sandbox {
         (case.plant)(&self.hooks_path());
     }
 
-    /// Run the shipped binary with `--db <scratch> <args>`. `no_config`
-    /// false removes `AI_MEMORY_NO_CONFIG` so the sandbox `config.toml` loads.
-    fn run(&self, args: &[&str], no_config: bool) -> Run {
-        let out_path = self.root().join(format!("stdout-{}.log", args.join("-")));
-        let err_path = self.root().join(format!("stderr-{}.log", args.join("-")));
+    /// Build a command for the shipped binary with `--db <scratch> <args>`.
+    /// `no_config` false removes `AI_MEMORY_NO_CONFIG` so the sandbox
+    /// `config.toml` loads.
+    fn cmd(&self, args: &[&str], no_config: bool) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.arg("--db")
             .arg(self.db_path())
@@ -384,16 +371,25 @@ impl Sandbox {
             .env("XDG_DATA_HOME", self.root().join("data"))
             .env("XDG_STATE_HOME", self.root().join("state"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
+            .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
             .env_remove("AI_MEMORY_DB")
             .env_remove("AI_MEMORY_HOOKS_ENFORCE_MODE")
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(&out_path).expect("stdout log"))
-            .stderr(std::fs::File::create(&err_path).expect("stderr log"));
+            .stdin(Stdio::null());
         if no_config {
             cmd.env("AI_MEMORY_NO_CONFIG", "1");
         } else {
             cmd.env_remove("AI_MEMORY_NO_CONFIG");
         }
+        cmd
+    }
+
+    /// Spawn `cmd`, capture stdout/stderr under `label`, and wait up to
+    /// [`REFUSAL_DEADLINE`].
+    fn exec(&self, mut cmd: Command, label: &str) -> Run {
+        let out_path = self.root().join(format!("stdout-{label}.log"));
+        let err_path = self.root().join(format!("stderr-{label}.log"));
+        cmd.stdout(std::fs::File::create(&out_path).expect("stdout log"))
+            .stderr(std::fs::File::create(&err_path).expect("stderr log"));
         let mut child = cmd.spawn().expect("spawn ai-memory");
         let start = Instant::now();
         let (code, timed_out) = loop {
@@ -414,6 +410,13 @@ impl Sandbox {
             stdout: std::fs::read_to_string(&out_path).unwrap_or_default(),
             stderr: std::fs::read_to_string(&err_path).unwrap_or_default(),
         }
+    }
+
+    /// Run the shipped binary with `--db <scratch> <args>`. `no_config`
+    /// false removes `AI_MEMORY_NO_CONFIG` so the sandbox `config.toml` loads.
+    fn run(&self, args: &[&str], no_config: bool) -> Run {
+        let cmd = self.cmd(args, no_config);
+        self.exec(cmd, &args.join("-"))
     }
 }
 
@@ -581,7 +584,9 @@ fn serve_refuses_an_invalid_hooks_file_9637() {
     }) {
         let sb = Sandbox::new();
         sb.plant(case);
-        let run = sb.run(&["serve", "--host", "127.0.0.1", "--port", "0"], true);
+        let mut cmd = sb.cmd(&["serve", "--host", "127.0.0.1", "--port", "0"], true);
+        cmd.env("AI_MEMORY_EMBED_OFFLINE", "1");
+        let run = sb.exec(cmd, "serve");
         assert_refused("serve", case, &sb, &run, EX_CONFIG, BOOT_REFUSED_PREFIX);
         assert!(
             !sb.db_path().exists(),

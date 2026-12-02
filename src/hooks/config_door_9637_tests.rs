@@ -43,15 +43,7 @@ fn scratch() -> tempfile::TempDir {
 /// paragraph separators, the byte-order mark). Written out here, not taken
 /// from the loader.
 fn is_raw_display_hazard(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+    c.is_control() || crate::yaml_frontmatter::is_hidden_text_char(c)
 }
 
 fn refusal(src: &str) -> String {
