@@ -457,7 +457,8 @@ async fn dlq_rows_after_sender_delivery(
         peers: vec![ai_memory::federation::PeerEndpoint {
             id: "peer-4204".to_string(),
             sync_push_url: format!("http://{addr}/api/v1/sync/push"),
-            outbound_scope: ai_memory::federation::PeerOutboundScope::all_explicit(),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -471,7 +472,7 @@ async fn dlq_rows_after_sender_delivery(
     let _ = ai_memory::federation::broadcast_action_transition_quorum(
         &cfg,
         op,
-        &ai_memory::federation::ItemNamespaces::new(),
+        &ai_memory::federation::outbound_scope::ItemNamespaces::new(),
     )
     .await;
     let rows = sink.take_pending_dlq_rows(64).await.expect("take dlq rows");
