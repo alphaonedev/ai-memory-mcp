@@ -21,7 +21,7 @@ https://arxiv.org/pdf/2607.02512 , https://huggingface.co/programasweights**
 Established facts (verified by the Conductor):
 - Compiles a natural-language specification into a small LoRA adapter (~22 MB) that runs **locally**; one text
   input, one text output; positioned for "regex is not enough, a full LLM is too much".
-- Base models: Qwen3 0.6B (594 MB) standard, GPT-2 (134 MB) compact. Local inference by default, GPU where
+- Base models: the 0.6B base model (594 MB) standard, GPT-2 (134 MB) compact. Local inference by default, GPU where
   available; optional remote API (~150 ms). Context ~2048 tokens total. Compile 5-10 s, finetuned 2-5 min.
 - Python SDK, a WebAssembly/browser runtime, a CLI. **No license is stated in AGENTS.md** — establishing the
   licence is part of your job, and "could not determine" is an acceptable and valuable finding.
@@ -33,7 +33,7 @@ Established facts (verified by the Conductor):
    we would actually depend on (repository, model weights on Hugging Face, and the adapters — weights and code can
    carry different licences, and a model card licence is not the repository licence).
 2. **Cross-correlate with ai-memory using codegraph, not intuition.** The repository is at
-   `/home/fate_two/v07/v09-dev`; run `codegraph explore "<symbols or question>"` there (`codegraph` is on PATH).
+   `<home>/v07/v09-dev`; run `codegraph explore "<symbols or question>"` there (`codegraph` is on PATH).
    Name the concrete call sites, modules and seams where each project would actually land. A cross-correlation
    without a file and a symbol in it is an opinion.
    Starting points, but find your own: the `[decision]` provider slot and its seams (#3806 — `src/decision.rs`,

@@ -62,6 +62,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod ack_barrier;
+pub use ack_barrier::{
+    ACK_BARRIER_DEADLINE, ACK_BARRIER_DEADLINE_TEST_ENV, AUDIT_NOT_DURABLE_REASON, AckBarrierError,
+    AckMark, AuditDurable, ack_mark, wait_durable,
+};
+
 /// Tracing target for the forensic audit sink (#1558 tracing-target SSOT).
 pub(crate) const AUDIT_TRACE_TARGET: &str = "ai_memory::governance::audit";
 
@@ -151,10 +157,14 @@ const WRITER_THREAD_NAME: &str = "ai-memory-audit-writer";
 /// A unit of work for the background writer: a row's fields, which the
 /// writer chains, signs and appends under the forensic lock (#4304), or a
 /// barrier whose acknowledgement channel is signalled once every row
-/// enqueued before it has been handled.
+/// enqueued before it has been written and synced.
 enum WriteOp {
     /// #4304 — the UNSIGNED fields: `prev_hash` is only known under the lock.
-    Row(Box<PendingRow>),
+    /// #9864 — `seq` is the row's number in the acknowledgement ledger.
+    Row {
+        seq: u64,
+        row: Box<PendingRow>,
+    },
     /// Test-only: a raw formed line for a given path (bypasses the chain).
     #[cfg(test)]
     Append {
@@ -361,8 +371,10 @@ fn append_record<W: Write>(w: &mut W, line: &str) -> std::io::Result<()> {
 
 /// Drain loop for the background writer (`serve` / `mcp`). Each queued row is
 /// chained, signed and appended by [`append_to_chain`] under the forensic
-/// lock (#4304); barriers are acknowledged once every row before them is
-/// written.
+/// lock (#4304). #9864: after each batch the written files are synced once
+/// ([`sync_chain`]) and the acknowledgement ledger is settled, and only then
+/// are the batch's barriers acknowledged, so a barrier (and every reply that
+/// waited on the ledger) implies the rows before it are on stable storage.
 fn run_writer(rx: Receiver<WriteOp>) {
     // Test-only raw appends keep their own cached handle; real rows go
     // through the chain writer, which owns its handle.
@@ -371,40 +383,108 @@ fn run_writer(rx: Receiver<WriteOp>) {
     let mut pending_barriers: Vec<Sender<()>> = Vec::new();
 
     while let Ok(first) = rx.recv() {
+        // #9864 — test seam: a batch that starts with a row can be held
+        // before any of it is written (the losing interleaving: the row is
+        // queued, nothing is on disk). Barrier-only batches (the boot flush,
+        // the exit drain) are never held.
+        #[cfg(any(test, debug_assertions))]
+        if matches!(first, WriteOp::Row { .. }) {
+            hold_writer_for_test();
+        }
         let mut batch = vec![first];
         while let Ok(next) = rx.try_recv() {
             batch.push(next);
         }
 
+        let mut rows = Vec::with_capacity(batch.len());
         for op in batch {
-            #[cfg(any(test, debug_assertions))]
-            if !matches!(op, WriteOp::Barrier(_)) {
-                if let Some(delay) = test_writer_delay() {
-                    std::thread::sleep(delay);
-                }
-            }
             match op {
-                WriteOp::Row(row) => {
-                    if let Err(e) = append_to_chain(*row) {
-                        // The row was not written: say so, count it.
-                        crate::metrics::inc_forensic_sink_unavailable();
-                        tracing::error!(
-                            target: AUDIT_TRACE_TARGET,
-                            "forensic: a queued row was not written: {e:#}"
-                        );
-                    }
-                }
+                WriteOp::Row { seq, row } => rows.push((seq, row)),
                 #[cfg(test)]
                 WriteOp::Append { path, line } => append_raw_for_test(&mut open_file, path, &line),
                 WriteOp::Barrier(ack) => pending_barriers.push(ack),
             }
         }
+        write_batch(rows, &ack_barrier::LEDGER, write_queued_row, sync_chain);
 
-        // Every write above went straight to its file (no user-space
-        // buffer), so a barrier can be acknowledged now.
         for ack in pending_barriers.drain(..) {
+            // A barrier whose waiter gave up (the exit drain's timeout) has
+            // no receiver; nothing is left to tell it.
             let _ = ack.send(());
         }
+    }
+}
+
+/// #9864 — whether a row reached its file.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowOutcome {
+    Written,
+    NotWritten,
+}
+
+/// One queued row through the chain writer; a row the writer could not chain
+/// is counted and reported, and settles as not written.
+fn write_queued_row(row: PendingRow) -> RowOutcome {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(delay) = test_writer_delay() {
+        std::thread::sleep(delay);
+    }
+    append_to_chain(row).unwrap_or_else(|e| {
+        crate::metrics::inc_forensic_sink_unavailable();
+        tracing::error!(
+            target: AUDIT_TRACE_TARGET,
+            "forensic: a queued row was not written: {e:#}"
+        );
+        RowOutcome::NotWritten
+    })
+}
+
+/// #9864 — write one batch of rows, sync once, then settle the ledger.
+/// A failed sync turns every written row of the batch into a failed one:
+/// none of them is known to be on stable storage. The write and the sync are
+/// injected so the batching rule (one sync per batch, the ledger settled
+/// only after it) is testable without the process writer.
+fn write_batch(
+    rows: Vec<(u64, Box<PendingRow>)>,
+    ledger: &ack_barrier::Ledger,
+    mut write: impl FnMut(PendingRow) -> RowOutcome,
+    sync: impl FnOnce() -> std::io::Result<()>,
+) {
+    let Some(max_seq) = rows.iter().map(|(seq, _)| *seq).max() else {
+        return;
+    };
+    let mut written = Vec::with_capacity(rows.len());
+    let mut failed = Vec::new();
+    for (seq, row) in rows {
+        match write(*row) {
+            RowOutcome::Written => written.push(seq),
+            RowOutcome::NotWritten => failed.push(seq),
+        }
+    }
+    if !written.is_empty() {
+        if let Err(e) = sync() {
+            crate::metrics::inc_forensic_sink_unavailable();
+            tracing::error!(
+                target: AUDIT_TRACE_TARGET,
+                "forensic: syncing the written rows failed: {e}; {} rows are not known \
+                 to be durable (#9864)",
+                written.len()
+            );
+            failed.append(&mut written);
+        }
+    }
+    ledger.settle(max_seq, &failed);
+}
+
+/// #9864 — sync every file the chain writer wrote since the last sync.
+fn sync_chain() -> std::io::Result<()> {
+    let mut guard = chain_writer()
+        .lock()
+        .map_err(|_| std::io::Error::other("forensic chain mutex poisoned"))?;
+    match guard.as_mut() {
+        Some(w) => w.sync_written(),
+        None => Ok(()),
     }
 }
 
@@ -453,7 +533,9 @@ pub fn flush_blocking() {
 /// Off by default: rows are written inline, before `append_row` returns. Only
 /// the long-running request servers (`serve`, `mcp`) switch it on, from
 /// `main` before [`init`], so per-request file I/O stays off their request
-/// path; their queued rows are drained at exit by [`drain_bounded`].
+/// thread. #9864: their replies still wait for the row ([`wait_durable`],
+/// the acknowledgement barrier), so a row is queued at exit only for a
+/// request that was never acknowledged; [`drain_bounded`] writes those.
 static BACKGROUND_WRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn background_writer_enabled() -> bool {
@@ -472,17 +554,24 @@ pub fn use_background_writer() {
 /// is queued. Rows are formed in memory already; this only bounds the file
 /// writes, so a healthy writer needs milliseconds. A writer stuck on I/O is
 /// abandoned at the bound rather than holding the process.
+///
+/// #9864 — this bound covers only UNACKNOWLEDGED rows: a reply to a request
+/// that can mutate leaves only after [`wait_durable`] saw every row queued
+/// before it settled, so no row of an acknowledged write is still queued when
+/// the drain starts. (A read-only request never waits; a row it queued, such
+/// as a governance decision, can still be in the queue.)
 pub const EXIT_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// #4319 — what a bounded drain of the background writer found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainOutcome {
-    /// Every row queued before the drain is on disk.
+    /// Every row queued before the drain is on disk and synced.
     Drained,
     /// No background writer exists in this process: nothing to drain.
     NoWriter,
     /// The writer did not finish within the budget. The rows still queued
     /// are lost; counted in `ai_memory_forensic_sink_unavailable_total`.
+    /// None of them belongs to an acknowledged write (#9864).
     TimedOut,
 }
 
@@ -513,7 +602,8 @@ fn drain_writer(tx: &Sender<WriteOp>, budget: std::time::Duration) -> DrainOutco
                 std::io::stderr(),
                 "ai-memory: the forensic audit writer did not finish within {budget:?} at \
                  exit; rows still queued were not written (counted in \
-                 ai_memory_forensic_sink_unavailable_total) (#4319)"
+                 ai_memory_forensic_sink_unavailable_total); none of them belongs to an \
+                 acknowledged write (#4319, #9864)"
             );
             DrainOutcome::TimedOut
         }
@@ -681,6 +771,50 @@ fn test_writer_delay() -> Option<std::time::Duration> {
     })
 }
 
+/// #9864 — test seam: the directory of the writer hold. While the file
+/// [`TEST_FORENSIC_WRITER_HOLD_FILE`] exists in it, the background writer
+/// does not start a batch that begins with a row, and it creates
+/// [`TEST_FORENSIC_WRITER_HELD_FILE`] there to say it is holding. Removing
+/// the hold file releases the writer. Read in debug and test builds only.
+pub const TEST_FORENSIC_WRITER_HOLD_DIR_ENV: &str = "AI_MEMORY_TEST_FORENSIC_WRITER_HOLD_DIR";
+
+/// #9864 — the file whose presence holds the background writer.
+pub const TEST_FORENSIC_WRITER_HOLD_FILE: &str = "hold";
+
+/// #9864 — the file the held writer creates.
+pub const TEST_FORENSIC_WRITER_HELD_FILE: &str = "held";
+
+/// #9864 — how often the held writer re-checks the hold file.
+#[cfg(any(test, debug_assertions))]
+const TEST_HOLD_POLL: std::time::Duration = std::time::Duration::from_millis(5);
+
+#[cfg(any(test, debug_assertions))]
+fn hold_writer_for_test() {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        std::env::var_os(TEST_FORENSIC_WRITER_HOLD_DIR_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
+    let Some(dir) = dir else {
+        return;
+    };
+    let hold = dir.join(TEST_FORENSIC_WRITER_HOLD_FILE);
+    if !hold.exists() {
+        return;
+    }
+    // A test seam: a failure to create the marker only makes the test that
+    // waits for it time out, it never changes what the writer does.
+    let _ = crate::storage::snapshot_file::write_replacing(
+        &dir.join(TEST_FORENSIC_WRITER_HELD_FILE),
+        "forensic writer held marker",
+        b"held\n",
+    );
+    while hold.exists() {
+        std::thread::sleep(TEST_HOLD_POLL);
+    }
+}
+
 /// Test-only: enqueue a raw append directly to the background writer,
 /// bypassing the sink + hash chain. Lets tests drive the writer's
 /// open/append branches (including the error arm) with arbitrary paths.
@@ -707,7 +841,7 @@ pub(crate) fn enqueue_append_for_test(path: PathBuf, line: String) {
 // `src/signed_events.rs:53` documents as defense-in-depth was missing.
 //
 // Closing #1035: stash the daemon's signing key in a lock-free
-// `OnceLock` at `init` time and expose `try_sign_audit_payload` so
+// `OnceLock` at `init` time and expose a signer so
 // the four production audit-row writers can sign without taking the
 // `ForensicSink` mutex on the hot path. The key MUST be the same
 // `SigningKey` the forensic JSONL sink uses (resolved via
@@ -716,41 +850,20 @@ pub(crate) fn enqueue_append_for_test(path: PathBuf, line: String) {
 // gets consistent results.
 //
 // When `init` is called with `signing_key: None`, the OnceLock stays
-// empty and `try_sign_audit_payload` returns `None`; the call sites
+// empty and the signer returns `None`; the call sites
 // fall back to `signature: None, attest_level: "unsigned"` so the
 // chain stays consistent with the legacy posture (cross-row hash
 // chain still pins tamper evidence).
 
-static DAEMON_AUDIT_KEY: OnceLock<SigningKey> = OnceLock::new();
-
-/// Sign `payload_hash` with the daemon's process-wide audit key.
-///
-/// Returns `Some((sig_bytes, "daemon_signed"))` when a key is
-/// installed (i.e. `init` was called with `signing_key: Some(_)`),
-/// `None` otherwise. The caller writes the returned `sig_bytes` to
-/// `signed_events.signature` and the attestation tag to
-/// `signed_events.attest_level`; on `None` the caller writes
-/// `signature: None, attest_level: "unsigned"`.
-///
-/// Lock-free — the underlying `OnceLock` is `Sync` and `.get()` is
-/// non-blocking. The function is called on every governance audit
-/// row write, so contention on this path is load-bearing.
-#[must_use]
-pub fn try_sign_audit_payload(payload_hash: &[u8]) -> Option<(Vec<u8>, &'static str)> {
-    let key = DAEMON_AUDIT_KEY.get()?;
-    let sig: Signature = key.sign(payload_hash);
-    Some((
-        sig.to_bytes().to_vec(),
-        crate::models::AttestLevel::DaemonSigned.as_str(),
-    ))
-}
+// #10074: the key and the only signer live in
+// `crate::governance::daemon_signer`; every signature there is made under a
+// `DaemonDomain` tag. There is no bytes-only signer.
 
 /// `true` when the daemon has installed a process-wide audit-row
-/// signing key via `init` or `init_audit_signers`. Used by tests + diagnostics; production
-/// code paths use `try_sign_audit_payload` directly.
+/// signing key via `init` or `init_audit_signers`.
 #[must_use]
 pub fn audit_key_is_installed() -> bool {
-    DAEMON_AUDIT_KEY.get().is_some()
+    crate::governance::daemon_signer::is_installed()
 }
 
 /// v1.0.0 #3354 — the issue tag every "ledger is unsigned" line carries, so
@@ -769,7 +882,7 @@ pub fn signing_key_provisioning_command(agent_id: &str) -> String {
 /// #3354 — the ONE spelling of the operator-visible warning a process emits
 /// when it will write UNSIGNED `signed_events` rows: no `<agent_id>.priv`
 /// under the key directory matches the resolved agent id, so
-/// [`try_sign_audit_payload`] has nothing to sign with and every row lands
+/// [`crate::governance::daemon_signer::sign`] has nothing to sign with and every row lands
 /// `attest_level=unsigned`. Shared by the boot line, the MCP
 /// `memory_session_start` response and the tests so the spelling cannot
 /// drift.
@@ -1311,7 +1424,27 @@ pub(crate) enum IntegrityRow<'a> {
         snapshot: &'a Path,
         target: &'a Path,
     },
+    /// #10074 (S-3) — the off-table anchor of the single legacy cutoff row
+    /// (see [`crate::signed_events::mint_legacy_cutoff`]). Read back by
+    /// [`legacy_cutoff_anchor`]; its presence refuses a second mint.
+    LegacyCutoff {
+        cutoff_sequence: i64,
+        cutoff_payload_hash: &'a str,
+        db_id: &'a str,
+    },
 }
+
+/// #10074 — `ForensicDecision.kind` of the legacy cutoff anchor.
+pub const LEGACY_CUTOFF_ANCHOR_KIND: &str = "signed_events_legacy_cutoff";
+
+/// #10074 — reserved pseudo-actor of the legacy cutoff anchor.
+const LEGACY_CUTOFF_ANCHOR_ACTOR: &str = "audit:legacy-cutoff";
+
+/// #10074 — `ForensicDecision.decision` of the legacy cutoff anchor.
+const LEGACY_CUTOFF_ANCHOR_DECISION: &str = "legacy_cutoff";
+
+/// #10074 — schema version of the legacy cutoff anchor payload.
+const LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION: i64 = 1;
 
 impl IntegrityRow<'_> {
     /// `(actor, decision, kind, payload)` for the signed row; integrity rows
@@ -1373,7 +1506,205 @@ impl IntegrityRow<'_> {
                     .path("snapshot", snapshot)
                     .path("target", target),
             ),
+            Self::LegacyCutoff {
+                cutoff_sequence,
+                cutoff_payload_hash,
+                db_id,
+            } => (
+                LEGACY_CUTOFF_ANCHOR_ACTOR.to_string(),
+                LEGACY_CUTOFF_ANCHOR_DECISION,
+                LEGACY_CUTOFF_ANCHOR_KIND,
+                ForensicPayload::new()
+                    .number("v", LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION)
+                    .number("cutoff_sequence", cutoff_sequence)
+                    // System-computed hex; written verbatim for the reader.
+                    .push(
+                        "cutoff_payload_hash",
+                        ForensicField::Value(cutoff_payload_hash.into()),
+                    )
+                    .push("db_id", ForensicField::Value(db_id.into())),
+            ),
         }
+    }
+}
+
+/// #10103 — what the forensic log says about the legacy cutoff anchor of one
+/// database. A line is used only after its signature verified under the
+/// daemon key; any anchor line for the database that does not verify, or a
+/// log that cannot be read, is [`LegacyCutoffAnchor::Unverified`] with the
+/// exact defect, never a fallback to another line and never `Absent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyCutoffAnchor {
+    /// The log was read in full and holds no anchor line for the database.
+    Absent,
+    /// Every anchor line for the database verified and they agree.
+    Verified {
+        /// Highest sequence the cutoff covers (the cutoff row is one above).
+        cutoff_sequence: i64,
+        /// Lower-hex `payload_hash` of the cutoff row.
+        cutoff_payload_hash: String,
+    },
+    /// The anchor cannot be trusted; the reason is exact.
+    Unverified(LegacyCutoffAnchorDefect),
+}
+
+/// #10103 — the exact reason a legacy cutoff anchor is not trusted. `line`
+/// is 1-based within `file`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyCutoffAnchorDefect {
+    /// The sink directory, its listing, a file or a line could not be read.
+    Unreadable(String),
+    /// An anchor line for the database carries no signature.
+    Unsigned { file: PathBuf, line: usize },
+    /// The signature of an anchor line for the database does not verify.
+    BadSignature { file: PathBuf, line: usize },
+    /// A line names the anchor kind but is not a well-formed anchor.
+    Malformed { file: PathBuf, line: usize },
+    /// Two verified anchor lines for the database disagree.
+    Conflicting,
+}
+
+impl std::fmt::Display for LegacyCutoffAnchorDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(detail) => write!(f, "the forensic log cannot be read: {detail}"),
+            Self::Unsigned { file, line } => {
+                write!(f, "line {line} of {} is unsigned", file.display())
+            }
+            Self::BadSignature { file, line } => write!(
+                f,
+                "line {line} of {}: its signature does not verify",
+                file.display()
+            ),
+            Self::Malformed { file, line } => {
+                write!(f, "line {line} of {} is a malformed anchor", file.display())
+            }
+            Self::Conflicting => f.write_str("two signed anchors disagree"),
+        }
+    }
+}
+
+/// #10103 — verify the forensic signature of `row` under `vk`.
+fn anchor_signature_verifies(row: &ForensicDecision, vk: &VerifyingKey) -> bool {
+    let Ok(bytes) = B64.decode(row.sig.as_bytes()) else {
+        return false;
+    };
+    let Ok(arr) = <[u8; 64]>::try_from(bytes.as_slice()) else {
+        return false;
+    };
+    vk.verify_strict(&row.canonical_bytes(), &Signature::from_bytes(&arr))
+        .is_ok()
+}
+
+/// #10103 — classify one parsed anchor line of `db_id`: `None` for a line of
+/// another database, else the verified fields or the exact defect.
+fn classify_anchor_line(
+    row: &ForensicDecision,
+    db_id: &str,
+    vk: &VerifyingKey,
+    file: &Path,
+    line: usize,
+) -> Option<Result<(i64, String), LegacyCutoffAnchorDefect>> {
+    let malformed = || LegacyCutoffAnchorDefect::Malformed {
+        file: file.to_path_buf(),
+        line,
+    };
+    let Some(line_db) = row.payload.get("db_id").and_then(serde_json::Value::as_str) else {
+        return Some(Err(malformed()));
+    };
+    if line_db != db_id {
+        return None;
+    }
+    if row.sig.is_empty() {
+        return Some(Err(LegacyCutoffAnchorDefect::Unsigned {
+            file: file.to_path_buf(),
+            line,
+        }));
+    }
+    if !anchor_signature_verifies(row, vk) {
+        return Some(Err(LegacyCutoffAnchorDefect::BadSignature {
+            file: file.to_path_buf(),
+            line,
+        }));
+    }
+    let version = row.payload.get("v").and_then(serde_json::Value::as_i64);
+    let seq = row
+        .payload
+        .get("cutoff_sequence")
+        .and_then(serde_json::Value::as_i64);
+    let hash = row
+        .payload
+        .get("cutoff_payload_hash")
+        .and_then(serde_json::Value::as_str);
+    match (version, seq, hash) {
+        (Some(LEGACY_CUTOFF_ANCHOR_PAYLOAD_VERSION), Some(seq), Some(hash)) => {
+            Some(Ok((seq, hash.to_string())))
+        }
+        _ => Some(Err(malformed())),
+    }
+}
+
+/// #10074 (S-3), #10103 — the legacy cutoff anchor for `db_id` in ANY
+/// forensic file of the live sink, each line used only after its signature
+/// verified under `vk` (the daemon key, which also signs the sink). Every
+/// file is scanned (not only the newest two) because a cutoff is minted once
+/// per database lifetime and its anchor must refuse a re-mint for as long as
+/// the forensic log keeps it. Fail-closed: a sink that is down or unreadable
+/// is `Unverified(Unreadable)`, never `Absent`.
+#[must_use]
+pub fn legacy_cutoff_anchor(db_id: &str, vk: &VerifyingKey) -> LegacyCutoffAnchor {
+    let unreadable =
+        |d: String| LegacyCutoffAnchor::Unverified(LegacyCutoffAnchorDefect::Unreadable(d));
+    let Some(dir) = live_sink_dir() else {
+        return unreadable("the forensic sink is not running".to_string());
+    };
+    let files = match list_forensic_files(&dir) {
+        Ok(files) => files,
+        Err(e) => return unreadable(format!("{}: {e:#}", dir.display())),
+    };
+    let mut found: Option<(i64, String)> = None;
+    for file in &files {
+        let f = match open_forensic_file_for_read(file) {
+            Ok(f) => f,
+            Err(e) => return unreadable(format!("{}: {e}", file.display())),
+        };
+        for (idx, line) in BufReader::new(f).lines().enumerate() {
+            let line_no = idx + 1;
+            let line = match line {
+                Ok(line) => line,
+                Err(e) => return unreadable(format!("line {line_no} of {}: {e}", file.display())),
+            };
+            let row = match serde_json::from_str::<ForensicDecision>(&line) {
+                Ok(row) if row.kind == LEGACY_CUTOFF_ANCHOR_KIND => row,
+                Ok(_) => continue,
+                Err(_) if line.contains(LEGACY_CUTOFF_ANCHOR_KIND) => {
+                    return LegacyCutoffAnchor::Unverified(LegacyCutoffAnchorDefect::Malformed {
+                        file: file.clone(),
+                        line: line_no,
+                    });
+                }
+                Err(_) => continue,
+            };
+            match classify_anchor_line(&row, db_id, vk, file, line_no) {
+                None => {}
+                Some(Err(defect)) => return LegacyCutoffAnchor::Unverified(defect),
+                Some(Ok(fields)) => match &found {
+                    Some(prev) if *prev != fields => {
+                        return LegacyCutoffAnchor::Unverified(
+                            LegacyCutoffAnchorDefect::Conflicting,
+                        );
+                    }
+                    _ => found = Some(fields),
+                },
+            }
+        }
+    }
+    match found {
+        Some((cutoff_sequence, cutoff_payload_hash)) => LegacyCutoffAnchor::Verified {
+            cutoff_sequence,
+            cutoff_payload_hash,
+        },
+        None => LegacyCutoffAnchor::Absent,
     }
 }
 
@@ -1396,11 +1727,11 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
     // first-installed key, which is the documented v0.7 posture
     // (one daemon == one signing identity per process lifetime).
     if let Some(key) = signing_key {
-        let _ = DAEMON_AUDIT_KEY.set(key.clone());
+        let _ = crate::governance::daemon_signer::install(key);
     }
     // v0.9.0 G9 (#1826) — co-install the process-static RECORDER signer
     // alongside the daemon key so the per-row recorder signature stays off the
-    // key-file I/O path (mirrors DAEMON_AUDIT_KEY). Opt-in: absent recorder key
+    // key-file I/O path (mirrors the daemon key). Opt-in: absent recorder key
     // → RECORDER_KEY stays empty → try_sign_recorder_payload returns None →
     // emit falls back to the daemon signer (byte-identical legacy).
     if let Ok(Some(kp)) = load_recorder_signing_key() {
@@ -1419,6 +1750,23 @@ pub fn init_audit_signers(signing_key: Option<&SigningKey>) {
 ///   inside the `anyhow::Error`): the binary runs without the sink, or refuses
 ///   under [`REQUIRE_FORENSIC_SINK_ENV`].
 pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
+    start_sink(dir, signing_key, true)
+}
+
+/// #9562 — start the forensic sink for a process that writes no ledger row
+/// (the non-writer `wake-hub` modes): no key is loaded and no database audit
+/// signer is installed (the recorder key file is never read). The sink
+/// creates the forensic DIRECTORY and its probe file (removed again); no
+/// forensic file is created until a row is appended, and such a process
+/// appends none.
+///
+/// # Errors
+/// The same as [`init`].
+pub fn init_keyless(dir: &Path) -> Result<()> {
+    start_sink(dir, None, false)
+}
+
+fn start_sink(dir: &Path, signing_key: Option<SigningKey>, install_signers: bool) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating forensic audit dir {}", dir.display()))?;
     // #4302 (r1 B2 on #4272) — prove the sink can WRITE before it is up. A
@@ -1431,7 +1779,9 @@ pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
     // #4199 — only a genuinely empty chain starts at genesis; an unavailable
     // tail is an error: no sink, never a fork (see `read_chain_tail`).
     let last_hash = read_chain_tail(dir)?.unwrap_or_else(|| CHAIN_HEAD_PREV_HASH.to_string());
-    init_audit_signers(signing_key.as_ref());
+    if install_signers {
+        init_audit_signers(signing_key.as_ref());
+    }
     let commitment_key = signing_key.as_ref().map(forensic_commitment_key);
     let mut guard = sink()
         .lock()
@@ -1462,6 +1812,9 @@ pub fn init(dir: &Path, signing_key: Option<SigningKey>) -> Result<()> {
         },
         file: None,
         lock_contended_until: None,
+        sync_tracked: background_writer_enabled(),
+        unsynced: false,
+        retired: Vec::new(),
     });
     *guard = Some(ForensicSink {
         dir: dir.to_path_buf(),
@@ -1578,16 +1931,28 @@ fn append_row(
     // row is written (inline) or queued (background), so a re-init can never
     // interleave with it.
     if background_writer_enabled() {
-        // #1472 — `serve` / `mcp` only: the blocking lock, read and write run
-        // off the request thread; the #4319 exit drain covers what is queued.
-        writer()?
-            .send(WriteOp::Row(Box::new(row)))
-            .map_err(|_| anyhow!("forensic audit writer thread has stopped"))?;
-        Ok(())
+        // #1472 — `serve` / `mcp` only: the blocking lock, read, write and
+        // sync run off the request thread. #9864: the row is numbered in the
+        // acknowledgement ledger as it is queued, and the request's reply
+        // waits on that ledger (`wait_durable`), so no acknowledgement leaves
+        // before the row is durable. The #4319 exit drain covers only rows of
+        // requests that were never acknowledged.
+        let tx = writer()?;
+        ack_barrier::LEDGER.enqueue(|seq| {
+            tx.send(WriteOp::Row {
+                seq,
+                row: Box::new(row),
+            })
+            .map_err(|_| anyhow!("forensic audit writer thread has stopped"))
+        })
     } else {
         // #4319 — every other process writes the row before `append_row`
-        // returns, so nothing is queued when it exits.
-        append_to_chain(row)
+        // returns, so nothing is queued when it exits. decision: inline
+        // write-before-return without an fsync over an fsync per CLI row,
+        // because a process kill (#9864 K-3) needs only the write. An
+        // inline row that could not be written is still not an error here
+        // (the inline fail-open, issue #9887).
+        append_to_chain(row).map(|_outcome| ())
     }
 }
 
@@ -1684,6 +2049,14 @@ struct ChainWriter {
     /// costs each row that, not the full [`FORENSIC_LOCK_BUDGET`]. Any
     /// successful lock clears it.
     lock_contended_until: Option<std::time::Instant>,
+    /// #9864 — the background writer syncs after each batch: then a written
+    /// row is tracked until [`Self::sync_written`]. Inline mode (CLI) never
+    /// syncs, so it tracks nothing and holds no retired handle.
+    sync_tracked: bool,
+    /// A row was written to `file` since its last sync.
+    unsynced: bool,
+    /// Handles replaced (rotation, rewrite) while they held unsynced rows.
+    retired: Vec<File>,
 }
 
 static CHAIN: OnceLock<Mutex<Option<ChainWriter>>> = OnceLock::new();
@@ -1823,15 +2196,16 @@ static LOCK_UNAVAILABLE_WARNED: AtomicBool = AtomicBool::new(false);
 /// # Errors
 /// The chain tail could not be read (the row is not written: chaining it
 /// from a guessed head would fork the chain), or the chain mutex is poisoned.
-/// A failed WRITE is counted and reported by [`writer_failure`], as before,
-/// and is not an error here.
-fn append_to_chain(row: PendingRow) -> Result<()> {
+/// A failed open or WRITE is counted and reported by [`writer_failure`], as
+/// before, and is `Ok(RowOutcome::NotWritten)` here (#9864: the background
+/// writer settles it as failed, so no reply waits it out as durable).
+fn append_to_chain(row: PendingRow) -> Result<RowOutcome> {
     let mut guard = chain_writer()
         .lock()
         .map_err(|_| anyhow!("forensic chain mutex poisoned"))?;
     match guard.as_mut() {
         Some(w) => w.append(row),
-        None => Ok(()),
+        None => Ok(RowOutcome::NotWritten),
     }
 }
 
@@ -1858,7 +2232,38 @@ impl ChainWriter {
         lock
     }
 
-    fn append(&mut self, row: PendingRow) -> Result<()> {
+    /// #9864 — drop the cached handle, keeping it for the next sync while it
+    /// holds rows not yet synced.
+    fn retire_file(&mut self) {
+        if let Some((_, file)) = self.file.take() {
+            if self.sync_tracked && self.unsynced {
+                self.retired.push(file);
+            }
+        }
+        self.unsynced = false;
+    }
+
+    /// #9864 — `sync_data` every handle that holds rows written since the
+    /// last sync. The first error is returned; every handle is still tried.
+    fn sync_written(&mut self) -> std::io::Result<()> {
+        let mut first_err = None;
+        for file in self.retired.drain(..) {
+            if let Err(e) = file.sync_data() {
+                first_err.get_or_insert(e);
+            }
+        }
+        if self.unsynced {
+            if let Some((_, file)) = &self.file {
+                if let Err(e) = file.sync_data() {
+                    first_err.get_or_insert(e);
+                }
+            }
+            self.unsynced = false;
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
+    fn append(&mut self, row: PendingRow) -> Result<RowOutcome> {
         let lock = self.acquire_lock();
         let path = daily_path(&self.dir, &row.now);
         // Fast path only when locked and the file is exactly as this process
@@ -1878,7 +2283,7 @@ impl ChainWriter {
             // this process left it was truncated: chaining from its new tail
             // would hide that, so the row continues this process's head and
             // the break stays visible to `verify` (the pre-#4304 property).
-            self.file = None;
+            self.retire_file();
             tracing::error!(
                 target: AUDIT_TRACE_TARGET,
                 path = %path.display(),
@@ -1887,7 +2292,7 @@ impl ChainWriter {
                  reports the break (#4304)"
             );
         } else if !unchanged {
-            self.file = None;
+            self.retire_file();
             let today = date_code(&row.now);
             match read_chain_tail_as_of(&self.dir, today) {
                 Ok(tail) => {
@@ -1919,36 +2324,40 @@ impl ChainWriter {
         let line = serde_json::to_string(&record).context("serialising forensic row")?;
 
         if self.file.as_ref().is_none_or(|(p, _)| p != &path) {
+            self.retire_file();
             // Opened (and line-aligned, #4205) under the lock.
             match open_for_append_line_aligned(&path) {
                 Ok(file) => self.file = Some((path.clone(), file)),
                 Err(e) => {
                     writer_failure("opening", &path, &e);
                     self.cursor.at = None;
-                    return Ok(());
+                    return Ok(RowOutcome::NotWritten);
                 }
             }
         }
         let written = match self.file.as_mut() {
             Some((_, file)) => append_record(file, &line).and_then(|()| file.metadata()),
-            None => return Ok(()),
+            None => return Ok(RowOutcome::NotWritten),
         };
-        match written {
+        let outcome = match written {
             Ok(meta) => {
                 // The head moves only once the row is on disk.
                 self.cursor.last_hash = self_hash;
                 self.cursor.at = Some(FileMark::of(&path, &meta));
+                self.unsynced = self.sync_tracked;
+                RowOutcome::Written
             }
             Err(e) => {
                 writer_failure("appending to", &path, &e);
                 // Resync from the file next time: the handle may be past a
                 // partial write, and the row is not in the chain.
-                self.file = None;
+                self.retire_file();
                 self.cursor.at = None;
+                RowOutcome::NotWritten
             }
-        }
+        };
         drop(lock);
-        Ok(())
+        Ok(outcome)
     }
 }
 
@@ -2843,7 +3252,7 @@ pub fn load_daemon_verifying_key(agent_id: &str) -> Result<Option<VerifyingKey>>
 
 /// v0.7.0 #1071 (SR-2 #1, HIGH) — resolve the daemon-side verifying
 /// key matching the process-installed audit signer. Mirrors
-/// [`try_sign_audit_payload`]: returns `Some` when a daemon audit
+/// [`crate::governance::daemon_signer::sign`]: returns `Some` when a daemon audit
 /// signing key is installed (via [`init`]) and its public half is
 /// available; `None` otherwise.
 ///
@@ -2855,7 +3264,7 @@ pub fn load_daemon_verifying_key(agent_id: &str) -> Result<Option<VerifyingKey>>
 /// passed the chain check silently.
 #[must_use]
 pub fn resolve_daemon_verifying_key() -> Option<VerifyingKey> {
-    DAEMON_AUDIT_KEY.get().map(SigningKey::verifying_key)
+    crate::governance::daemon_signer::verifying_key()
 }
 
 // ---------------------------------------------------------------------------
@@ -2953,7 +3362,17 @@ pub fn watermark_emission_due(head_sequence: i64) -> bool {
         return false;
     }
     let last = LAST_WATERMARKED_SEQ.load(Ordering::Relaxed);
+    // #7236 - a genesis read error backs the retry off by one interval.
+    let skipped = GENESIS_SKIP_BACKOFF_SEQ.load(Ordering::Relaxed);
+    // #7755 - a skip recorded by a transaction that has not committed yet
+    // suppresses only the LATER heads of its own window; the re-append of a
+    // rolled-back sequence (head == tentative) is never suppressed (#7746).
+    let tentative = GENESIS_SKIP_TENTATIVE_SEQ.load(Ordering::Relaxed);
+    let in_tentative_window =
+        tentative < head_sequence && head_sequence.saturating_sub(tentative) < WATERMARK_INTERVAL;
     head_sequence.saturating_sub(last) >= WATERMARK_INTERVAL
+        && head_sequence.saturating_sub(skipped) >= WATERMARK_INTERVAL
+        && !in_tentative_window
 }
 
 /// #1850 — throttled emitter for the signed-events append hot path.
@@ -3018,6 +3437,16 @@ struct PendingWatermark {
 pub struct PendingAuditAnchor {
     watermark: Option<PendingWatermark>,
     head_anchors: Vec<crate::models::Checkpoint>,
+    /// #7746 - genesis-read skips this transaction hit, applied after commit.
+    genesis_skip: Option<PendingGenesisSkip>,
+}
+
+/// #7746 - the genesis-read skips of one transaction: how many there were and
+/// the highest head sequence that hit one (the retry backoff anchor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingGenesisSkip {
+    count: u64,
+    head_sequence: i64,
 }
 
 impl PendingAuditAnchor {
@@ -3036,6 +3465,22 @@ impl PendingAuditAnchor {
                 db_id: db_id.to_string(),
             }),
             head_anchors: Vec::new(),
+            genesis_skip: None,
+        }
+    }
+
+    /// #7746 - the append at `head_sequence` skipped its watermark because the
+    /// genesis db-id could not be read. The counter, the exported metric and
+    /// the retry backoff are applied by
+    /// [`emit_after_commit`](Self::emit_after_commit) only, so a rolled-back
+    /// skip neither counts nor claims the backoff (the #7241 discipline).
+    pub fn genesis_skip(head_sequence: i64) -> Self {
+        Self {
+            genesis_skip: Some(PendingGenesisSkip {
+                count: 1,
+                head_sequence,
+            }),
+            ..Self::default()
         }
     }
 
@@ -3060,13 +3505,20 @@ impl PendingAuditAnchor {
             (a, b) => b.or(a),
         };
         self.head_anchors.extend(later.head_anchors);
+        self.genesis_skip = match (self.genesis_skip.take(), later.genesis_skip) {
+            (Some(a), Some(b)) => Some(PendingGenesisSkip {
+                count: a.count.saturating_add(b.count),
+                head_sequence: a.head_sequence.max(b.head_sequence),
+            }),
+            (a, b) => b.or(a),
+        };
         self
     }
 
     /// `true` when nothing is pending.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.watermark.is_none() && self.head_anchors.is_empty()
+        self.watermark.is_none() && self.head_anchors.is_empty() && self.genesis_skip.is_none()
     }
 
     /// Head sequence of the pending watermark, if one is pending.
@@ -3079,6 +3531,16 @@ impl PendingAuditAnchor {
     /// committed: the watermark claims the throttle here (never in the
     /// transaction), so a rolled-back append neither anchors nor burns it.
     pub fn emit_after_commit(self) {
+        // #7746 - a committed genesis-read skip counts and claims its backoff
+        // here, never in the transaction. `fetch_max` so a concurrent lower
+        // sequence cannot regress the backoff.
+        if let Some(skip) = self.genesis_skip {
+            WATERMARK_GENESIS_READ_SKIPS.fetch_add(skip.count, Ordering::Relaxed);
+            for _ in 0..skip.count {
+                crate::metrics::inc_audit_watermark_genesis_read_skips();
+            }
+            GENESIS_SKIP_BACKOFF_SEQ.fetch_max(skip.head_sequence, Ordering::Relaxed);
+        }
         if let Some(w) = self.watermark {
             maybe_record_audit_watermark(w.head_sequence, &w.head_canonical_hash, &w.db_id);
         }
@@ -3109,6 +3571,57 @@ pub fn warn_watermark_skipped_no_genesis() {
              carry no db_id (#7228)"
         );
     }
+}
+
+/// #7239 / #7604 - emissions skipped because the genesis row could not be READ
+/// (an error, as opposed to an absent genesis). Process-wide.
+static WATERMARK_GENESIS_READ_SKIPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// #7239 / #7604 - how many watermark emissions this process skipped because
+/// the genesis db-id read failed (the append succeeded without an anchor).
+#[must_use]
+pub fn watermark_genesis_read_skips() -> u64 {
+    WATERMARK_GENESIS_READ_SKIPS.load(Ordering::Relaxed)
+}
+
+/// #7236 - head sequence of the last emission skipped on a genesis READ
+/// ERROR. It backs the retry off by one [`WATERMARK_INTERVAL`]
+/// ([`watermark_emission_due`]), so a persistent fault re-reads the genesis
+/// (and WARNs, and on postgres opens a savepoint) once per due window instead
+/// of on every later append.
+static GENESIS_SKIP_BACKOFF_SEQ: AtomicI64 = AtomicI64::new(0);
+
+/// #7755 - head sequence of the last genesis-read skip recorded INSIDE an
+/// append transaction, before that transaction commits. The committed backoff
+/// ([`GENESIS_SKIP_BACKOFF_SEQ`]) is claimed only after COMMIT (#7746), so
+/// without this marker every later append of the same multi-append transaction
+/// would re-read the genesis, WARN and count again. It suppresses only heads
+/// ABOVE it (and below one interval past it), never the head that recorded it,
+/// so the re-append of a rolled-back sequence still re-reads (#7746).
+static GENESIS_SKIP_TENTATIVE_SEQ: AtomicI64 = AtomicI64::new(0);
+
+/// #7755 - record, inside the appending transaction, that the append at
+/// `head_sequence` skipped its watermark on a genesis read error. Pairs with
+/// [`PendingAuditAnchor::genesis_skip`]; the count and the committed backoff
+/// still apply only in [`PendingAuditAnchor::emit_after_commit`].
+pub fn note_genesis_skip_in_transaction(head_sequence: i64) {
+    GENESIS_SKIP_TENTATIVE_SEQ.fetch_max(head_sequence, Ordering::Relaxed);
+}
+
+/// #7239 / #7604 / #7236 - a genesis READ ERROR skips the watermark emission:
+/// WARN here, in the transaction. The count (process counter and the exported
+/// `ai_memory_audit_watermark_genesis_read_skips_total`, #7676) and the backoff
+/// of one [`WATERMARK_INTERVAL`] ride the returned
+/// [`PendingAuditAnchor::genesis_skip`] and are applied only once the append
+/// COMMITS (#7746, the #7241 discipline), so the WARN fires once per due
+/// window and a rolled-back skip leaves both untouched; the append that hit it
+/// still succeeds and the retry happens at the next emission-due append.
+pub fn warn_watermark_skipped_genesis_read_error(error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        "audit watermark skipped: the genesis db-id could not be read ({error:#}); the append \
+         succeeded without an anchor and the next emission-due append retries (#7239)"
+    );
 }
 
 /// Forensic directory of the live sink, if [`init`] has run.
@@ -3511,11 +4024,38 @@ pub fn require_cause_binding_enabled() -> bool {
 /// # Errors
 /// The OS did not advertise a config directory (exotic platforms with no
 /// HOME) and no override was set.
+/// Process-wide in-memory sandbox override for [`witness_key_dir`] (#10007).
+/// Armed by test harnesses via [`install_test_witness_key_dir`] so multi-threaded
+/// tests never mutate process env (`UNSAFE-01` / `CONCURRENCY-04`).
+static TEST_WITNESS_KEY_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Arm an in-process sandbox directory for [`witness_key_dir`] (#10007).
+/// First call wins; subsequent calls return the already-installed path.
+#[must_use]
+pub fn install_test_witness_key_dir(dir: PathBuf) -> &'static Path {
+    TEST_WITNESS_KEY_DIR.get_or_init(|| dir).as_path()
+}
+
 pub fn witness_key_dir() -> Result<PathBuf> {
+    if let Some(dir) = TEST_WITNESS_KEY_DIR.get() {
+        return Ok(dir.clone());
+    }
     if let Ok(v) = std::env::var(WITNESS_KEY_DIR_ENV) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, "witness-keys");
+            return Ok(p);
         }
+    }
+    // #10421 — tests (`cfg(test)`, integration test binaries, and guarded test
+    // children carrying `TEST_KEY_GUARD_ENV` or `TEST_WITNESS_GUARD_ENV`) must
+    // never fall back to the live host's witness directory (`head-anchor.log` /
+    // `restore-sanctions.log`). Unmarked operator CLI binaries return `None`
+    // here and keep unchanged production resolution below (#3516).
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::witness_sandbox_for_test_process() {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir().ok_or_else(|| {
         anyhow!("OS did not advertise a config directory for witness-key storage")
@@ -3804,7 +4344,7 @@ pub const REQUIRE_ROLE_SEPARATION_ENV: &str = "AI_MEMORY_REQUIRE_ROLE_SEPARATION
 pub const DOMAIN_RECORDER: &[u8] = b"ai-memory:gov-recorder:v1\x1f";
 
 /// Process-static RECORDER signing key, installed by [`init_audit_signers`] (co-located
-/// with [`DAEMON_AUDIT_KEY`]) so the per-row recorder signature stays off the
+/// with the daemon key in `daemon_signer`) so the per-row recorder signature stays off the
 /// key-file I/O path. Empty until a recorder key is enrolled (opt-in).
 static RECORDER_KEY: OnceLock<SigningKey> = OnceLock::new();
 
@@ -3820,8 +4360,17 @@ pub fn require_role_separation_enabled() -> bool {
 fn role_key_dir(dir_env: &str, subdir: &str) -> Result<PathBuf> {
     if let Ok(v) = std::env::var(dir_env) {
         if !v.is_empty() {
-            return Ok(PathBuf::from(v));
+            let p = PathBuf::from(v);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::identity::test_key_dir::assert_witness_dir_not_host_default(&p, subdir);
+            return Ok(p);
         }
+    }
+    // #10421 sibling — keep G9 governance role custody dirs off the live host
+    // config directory during tests, matching `witness_key_dir`.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(sandbox) = crate::identity::test_key_dir::role_sandbox_for_test_process(subdir) {
+        return Ok(sandbox);
     }
     let base = dirs::config_dir()
         .ok_or_else(|| anyhow!("OS did not advertise a config directory for role-key storage"))?;
@@ -3970,7 +4519,7 @@ pub(crate) fn recorder_signing_preimage(payload_hash: &[u8], cause_hash: Option<
 /// Sign a governance row's `(payload_hash, cause_hash)` with the process-static
 /// RECORDER key when one is enrolled. Returns `None` when no recorder key is
 /// installed — the caller then falls back to the daemon signer (byte-identical
-/// legacy). Mirrors [`try_sign_audit_payload`] but over the domain-separated
+/// legacy). Mirrors [`crate::governance::daemon_signer::sign`] but over the domain-separated
 /// recorder preimage.
 #[must_use]
 pub fn try_sign_recorder_payload(
@@ -5341,6 +5890,9 @@ pub(crate) fn forensic_sink_test_lock() -> &'static std::sync::Mutex<()> {
 mod chain_4304_tests;
 
 #[cfg(test)]
+mod ack_barrier_9864_tests;
+
+#[cfg(test)]
 mod writer_spawn_tests_3164 {
     use super::*;
 
@@ -5700,12 +6252,18 @@ mod tests {
         init_audit_signers(Some(&key));
         assert!(!is_enabled());
         let content_hash = Sha256::digest(b"issue-3647-database-audit");
-        let (signature, _) =
-            try_sign_audit_payload(&content_hash).expect("database signer installed");
+        let (signature, _) = crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::Governance,
+            &content_hash,
+        )
+        .expect("database signer installed");
         let verifier = resolve_daemon_verifying_key().expect("installed verifier");
         verifier
             .verify_strict(
-                &content_hash,
+                &crate::governance::daemon_signer::preimage(
+                    crate::governance::daemon_signer::DaemonDomain::Governance,
+                    &content_hash,
+                ),
                 &Signature::from_slice(&signature).expect("signature"),
             )
             .expect("database signature verifies while file sink is disabled");
@@ -7819,5 +8377,127 @@ mod unsigned_ledger_3354_tests {
                 "{json}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod witness_key_dir_isolation_10421_tests {
+    use super::*;
+    use std::process::Command;
+
+    const PROBE_ENV: &str = "AI_MEMORY_WITNESS_LIB_PROBE_10421";
+    const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_LIB_HOME_10421";
+
+    #[test]
+    fn witness_key_dir_lib_probe_10421() {
+        if std::env::var_os(PROBE_ENV).is_none() {
+            return;
+        }
+        let scratch_home =
+            PathBuf::from(std::env::var_os(SCRATCH_HOME_ENV).expect("scratch home env"));
+        let canonical_home = scratch_home
+            .canonicalize()
+            .unwrap_or_else(|_| scratch_home.clone());
+
+        let witness_dir = witness_key_dir().expect("resolve witness_key_dir under cfg(test)");
+        assert!(
+            !witness_dir.starts_with(&scratch_home) && !witness_dir.starts_with(&canonical_home),
+            "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
+            witness_dir.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&witness_dir)
+                .expect("stat witness sandbox")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o700,
+                "#10421 isolated witness sandbox must have mode 0700"
+            );
+        }
+
+        for (env_name, subdir) in [
+            (RECORDER_KEY_DIR_ENV, RECORDER_KEY_SUBDIR),
+            (JUDGE_KEY_DIR_ENV, JUDGE_KEY_SUBDIR),
+            (STOPPER_KEY_DIR_ENV, STOPPER_KEY_SUBDIR),
+        ] {
+            let role_dir =
+                role_key_dir(env_name, subdir).expect("resolve role_key_dir under cfg(test)");
+            assert!(
+                !role_dir.starts_with(&scratch_home) && !role_dir.starts_with(&canonical_home),
+                "#10421 cfg(test) role_key_dir({env_name}) fell back under HOME: {}",
+                role_dir.display()
+            );
+        }
+
+        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
+            .expect("append_restore_sanction must target isolated sandbox, not HOME");
+    }
+
+    #[test]
+    fn witness_key_dir_never_falls_back_to_home_config_under_cfg_test_10421() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join("witness-lib-10421");
+        std::fs::create_dir_all(&root).expect("create .local-runs scratch root");
+        let scratch_home = tempfile::Builder::new()
+            .prefix("home-")
+            .tempdir_in(&root)
+            .expect("create scratch home");
+
+        let out = Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "--exact",
+                "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env(SCRATCH_HOME_ENV, scratch_home.path())
+            .env("HOME", scratch_home.path())
+            .env("XDG_CONFIG_HOME", scratch_home.path().join(".config"))
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(WITNESS_PUBKEY_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
+            .output()
+            .expect("spawn lib witness probe");
+
+        assert!(
+            out.status.success(),
+            "#10421 lib witness isolation probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join(".config")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 Linux config witness-keys dir must stay absent under HOME"
+        );
+        assert!(
+            !scratch_home
+                .path()
+                .join("Library")
+                .join("Application Support")
+                .join("ai-memory")
+                .join("witness-keys")
+                .exists(),
+            "#10421 macOS Application Support witness-keys dir must stay absent under HOME"
+        );
+        assert_eq!(
+            std::fs::read_dir(scratch_home.path())
+                .expect("read scratch home")
+                .count(),
+            0,
+            "#10421 scratch HOME must stay completely empty"
+        );
     }
 }

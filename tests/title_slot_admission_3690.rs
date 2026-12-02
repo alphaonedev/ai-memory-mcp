@@ -102,11 +102,13 @@ fn conflict(err: &anyhow::Error) -> &ConflictError {
 }
 
 /// #3690 — the schema claim, on both halves the sqlite side owns: the ladder
-/// tip is 100 and the SHIPPED index is the partial one.
+/// tip (v102 since #8341; the index landed at v100) carries the SHIPPED
+/// partial index.
 #[test]
-fn sqlite_schema_v100_carries_the_partial_title_slot_index_3690() {
+fn sqlite_schema_tip_carries_the_partial_title_slot_index_3690() {
     let (_dir, conn) = open();
-    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 100);
+    // #8341: tip pin moved 101 -> 102 with the FTS projection guard.
+    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 102);
     let ddl: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_title_ns'",

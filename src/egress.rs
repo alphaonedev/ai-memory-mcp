@@ -57,6 +57,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::num::NonZeroU16;
 
 /// Env var selecting the inference-plane egress posture.
 pub const ENV_INFERENCE_EGRESS: &str = "AI_MEMORY_INFERENCE_EGRESS";
@@ -251,27 +252,12 @@ pub fn target_is_loopback(base_url: &str) -> bool {
 /// Extract the host from a `scheme://[user@]host[:port][/path]` base URL.
 /// Returns `None` when no authority can be found.
 fn host_of(base_url: &str) -> Option<String> {
-    let after_scheme = base_url
-        .split_once("://")
-        .map_or(base_url, |(_, rest)| rest);
-    // #3744 (A4) — ONE userinfo-stripping helper shared with the subscriptions
-    // SSRF lane, so egress and the webhook guard read the identical host.
-    let host_port = crate::subscriptions::authority_without_userinfo(after_scheme);
-    if host_port.is_empty() {
-        return None;
-    }
-    // Strip the port. IPv6 literals are bracketed, so a `]` guards the
-    // port split from eating a `:` inside the address.
-    let host = if let Some(end) = host_port.find(']') {
-        &host_port[..=end]
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
-    };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_string())
-    }
+    // #8656: use the connection parser, as the inference pin already does (#8650).
+    // ERRORS-04: parse failure or an absent host remains None, never loopback.
+    reqwest::Url::parse(base_url)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
 }
 
 /// The pure inference-plane egress gate. Given the resolved posture, the
@@ -471,8 +457,8 @@ pub fn evaluate_inference_egress_resolved(
 }
 
 /// #3822 (A2) — a target admitted for pinning under [`InferenceEgressMode::InternalOnly`].
-/// `host` is the bracket/port-stripped host string reqwest's `.resolve(host, addr)`
-/// keys on; `addrs` are the boot-resolved addresses to pin.
+/// `host` is the canonical `reqwest::Url::host_str()` value; `addrs` are
+/// the boot-resolved addresses to pin. IPv6 host strings retain their brackets.
 #[derive(Debug, Clone)]
 pub struct PinnedTarget {
     /// The resolved host string (reqwest resolve key).
@@ -481,38 +467,33 @@ pub struct PinnedTarget {
     pub addrs: Vec<SocketAddr>,
 }
 
+/// #8650: retain the HTTP/HTTPS policy while using the connection parser's port.
+/// PERF-15 / ERRORS-09: a validated nonzero port prevents a pin to port zero.
+fn inference_scheme_port(url: &reqwest::Url) -> Option<NonZeroU16> {
+    match url.scheme() {
+        "http" | "https" => url.port_or_known_default().and_then(NonZeroU16::new),
+        _ => None,
+    }
+}
+
 /// #3822 (A2) — resolve the URL's authority to socket addresses. An IP literal
 /// resolves without DNS; a hostname uses the system resolver. Failure / empty
 /// set is an `Err` (fail CLOSED — `AI_MEMORY_SSRF_GUARD_ALLOW_DNS_FAIL` does
 /// NOT apply on this lane). Returns `(resolved_host, addrs)`.
 fn resolve_inference_authority(url: &str) -> Result<(String, Vec<SocketAddr>), String> {
-    let lower = url.to_ascii_lowercase();
-    let rest = lower.split_once("://").map_or(lower.as_str(), |(_, r)| r);
-    let host_port = crate::subscriptions::authority_without_userinfo(rest);
-    if host_port.is_empty() {
-        return Err("target URL has no authority to resolve".to_string());
-    }
-    // Bracket/port-stripped host (the reqwest resolve key), and a resolvable
-    // `host:port` (default 80 when the URL omits the port), mirroring the
-    // subscriptions SSRF lane's normalization.
-    let (resolved_host, resolv_target) =
-        if let Some(close) = host_port.strip_prefix('[').and(host_port.find(']')) {
-            let inner = host_port[1..close].to_string();
-            let after = &host_port[close + 1..];
-            let tgt = if after.starts_with(':') {
-                host_port.to_string()
-            } else {
-                crate::subscriptions::host_port_with_default_http_port(host_port)
-            };
-            (inner, tgt)
-        } else if let Some(idx) = host_port.rfind(':') {
-            (host_port[..idx].to_string(), host_port.to_string())
-        } else {
-            (
-                host_port.to_string(),
-                crate::subscriptions::host_port_with_default_http_port(host_port),
-            )
-        };
+    // #8650: admission and reqwest must interpret the same authority. A second
+    // hand-written parser can classify one host while the client connects to another.
+    // ERRORS-15: retain the parse cause without including the credential-bearing URL.
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|error| format!("invalid inference target URL: {error}"))?;
+    let port = inference_scheme_port(&parsed)
+        .ok_or_else(|| "inference target requires http or https with a nonzero port".to_string())?;
+    let resolved_host = parsed
+        .host_str()
+        .ok_or_else(|| "target URL has no authority to resolve".to_string())?;
+    // host_str retains IPv6 brackets, so this is a socket-address authority for
+    // both IP families and DNS names. No userinfo or path reaches the resolver.
+    let resolv_target = format!("{resolved_host}:{}", port.get());
     match resolv_target.to_socket_addrs() {
         Ok(iter) => {
             let addrs: Vec<SocketAddr> = iter.collect();
@@ -521,7 +502,7 @@ fn resolve_inference_authority(url: &str) -> Result<(String, Vec<SocketAddr>), S
                     "target host {resolved_host} resolved to no addresses (internal-only fails closed)"
                 ))
             } else {
-                Ok((resolved_host, addrs))
+                Ok((resolved_host.to_string(), addrs))
             }
         }
         Err(e) => Err(format!(
@@ -611,36 +592,349 @@ pub fn emit_inference_egress_refusal(
 /// mirroring [`crate::daemon_runtime::load_boot_index_entries`] — appends
 /// the signed refusal, and WARNs on any failure without disturbing the
 /// enforcement (the caller has already decided to return a `None` client).
+/// The WARN reaches stderr even on a verb with no tracing subscriber
+/// (#9175 D-L2, see [`emit_unrecorded`]).
 pub fn refuse_inference_egress_audited(
     db_path: &std::path::Path,
     class: EgressClass,
     target: &str,
     reason: &str,
 ) {
-    let agent_id = crate::identity::sentinels::DAEMON_PRINCIPAL;
-    match crate::db::open(db_path) {
-        Ok(conn) => {
-            if let Err(e) = emit_inference_egress_refusal(&conn, class, target, agent_id, reason) {
-                tracing::warn!(
-                    "inference-egress signed refusal NOT recorded (append failed) for {} \
-                     target={target}: {e}",
-                    class.as_str()
-                );
-            }
-        }
-        Err(e) => {
-            tracing::warn!(
-                "inference-egress signed refusal NOT recorded (db open failed) for {} \
-                 target={target}: {e}",
-                class.as_str()
-            );
-        }
+    if let Some(line) = audit_refusal_on(crate::db::open(db_path), class, target, reason) {
+        emit_unrecorded(&line);
     }
+}
+
+/// #4121 — the audited refusal for a caller that must not create or migrate
+/// the database (`doctor`, which writes nothing but this one signed refusal
+/// row). It opens the EXISTING file through
+/// [`crate::storage::connection::open_existing_unmigrated`] (#9175 D-M1): no
+/// `SQLITE_OPEN_CREATE`, keyed like every other open, refused when the
+/// schema stamp is ahead of or behind the binary, and no migration, schema
+/// init or watermark write. A refused open or a failed append appends zero
+/// rows and returns the exact NOT-recorded line, which the caller prints on
+/// its own output channel (#9175 D-L2); `None` means the row was appended.
+#[must_use]
+pub fn refuse_inference_egress_audited_existing(
+    db_path: &std::path::Path,
+    class: EgressClass,
+    target: &str,
+    reason: &str,
+) -> Option<String> {
+    let opened = crate::storage::connection::open_existing_unmigrated(db_path);
+    let line = audit_refusal_on(opened, class, target, reason);
+    if let Some(unrecorded) = &line {
+        tracing::warn!("{unrecorded}");
+    }
+    line
+}
+
+/// #9175 D-L2 — a NOT-recorded line must never be lost. `tracing::warn!`
+/// reaches the daemon's subscriber; a one-shot verb that installed none
+/// (atomise, reembed, mcp, reload) gets the same line on stderr, never on
+/// stdout (the MCP stdio channel).
+fn emit_unrecorded(line: &str) {
+    tracing::warn!("{line}");
+    if !tracing::dispatcher::has_been_set() {
+        eprintln!("ai-memory: WARN: {line}");
+    }
+}
+
+/// Append the signed refusal on an opened connection. Returns `None` when
+/// the row was appended, or the exact NOT-recorded line (target reduced to
+/// its origin, the error with its whole chain) when the open or the append
+/// failed; never disturbs the enforcement the caller already applied.
+fn audit_refusal_on(
+    opened: Result<Connection>,
+    class: EgressClass,
+    target: &str,
+    reason: &str,
+) -> Option<String> {
+    let agent_id = crate::identity::sentinels::DAEMON_PRINCIPAL;
+    let (stage, e) = match opened {
+        Ok(conn) => match emit_inference_egress_refusal(&conn, class, target, agent_id, reason) {
+            Ok(()) => return None,
+            Err(e) => ("append failed", e),
+        },
+        Err(e) => ("db open failed", e),
+    };
+    Some(format!(
+        "inference-egress signed refusal NOT recorded ({stage}) for {} target={}: {e:#}",
+        class.as_str(),
+        crate::url_display::url_origin(target)
+    ))
+}
+
+/// #4121 / #4122 — the reason an admission that erred WITHOUT a refusal
+/// (`Err(EgressDecision::Allow)`, a contract break) is recorded under. It
+/// fails closed like any refusal and is audited like one.
+pub const NO_DECISION_REASON: &str = "admission returned no decision; failing closed";
+
+/// #4122 — the refusal facts `(class, target, reason)` the audit row records
+/// for an admission error. [`admit_inference_target`] errs only with
+/// [`EgressDecision::Refuse`]; an `Allow` in the error arm is normalised to a
+/// refusal of `url` under `class` with [`NO_DECISION_REASON`], so no
+/// fail-closed path can skip [`refuse_inference_egress_audited`].
+#[must_use]
+pub fn refusal_of(
+    decision: EgressDecision,
+    class: EgressClass,
+    url: &str,
+) -> (EgressClass, String, String) {
+    match decision {
+        EgressDecision::Refuse {
+            class,
+            target,
+            reason,
+        } => (class, target, reason),
+        EgressDecision::Allow => (class, url.to_string(), NO_DECISION_REASON.to_string()),
+    }
+}
+
+/// #4121 — why [`admitted_blocking_client`] produced no client.
+#[derive(Debug)]
+pub enum AdmittedClientError {
+    /// The posture refused the target: no client was built, no connection
+    /// was opened and no credential was attached.
+    Refused {
+        /// The posture in force when the target was refused.
+        mode: InferenceEgressMode,
+        /// The refusal reason (never embeds the target URL).
+        reason: String,
+    },
+    /// The posture admitted the target but the client could not be built.
+    Build(reqwest::Error),
+}
+
+/// #4121 — the admission funnel for a blocking inference client built
+/// outside the boot chokepoints (the `doctor` reachability probes). It
+/// resolves the `AI_MEMORY_INFERENCE_EGRESS` posture, admits `url` under it
+/// BEFORE any client exists, and under `internal-only` pins the resolved
+/// addresses with proxies off, exactly like `llm::apply_internal_egress_pin`.
+/// Redirects are never followed, so an admitted endpoint cannot bounce the
+/// probe (or its key) to a target the posture would refuse.
+///
+/// # Errors
+/// [`AdmittedClientError::Refused`] when the posture refuses `url` (an
+/// admission error that carries no refusal also fails closed here);
+/// [`AdmittedClientError::Build`] when reqwest cannot build the client.
+pub fn admitted_blocking_client(
+    class: EgressClass,
+    url: &str,
+    timeout: std::time::Duration,
+) -> std::result::Result<reqwest::blocking::Client, AdmittedClientError> {
+    let mode = resolve_inference_egress_mode();
+    let pin = match admit_inference_target(mode, class, url) {
+        Ok(pin) => pin,
+        Err(EgressDecision::Refuse { reason, .. }) => {
+            return Err(AdmittedClientError::Refused { mode, reason });
+        }
+        Err(EgressDecision::Allow) => {
+            return Err(AdmittedClientError::Refused {
+                mode,
+                reason: NO_DECISION_REASON.to_string(),
+            });
+        }
+    };
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(pin) = pin {
+        builder = builder.resolve_to_addrs(&pin.host, &pin.addrs).no_proxy();
+    }
+    builder.build().map_err(AdmittedClientError::Build)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_floor_parser_parity_8656() {
+        let url = format!("http://192.0.2.1{}@localhost/v1", char::from(92));
+        let parsed = reqwest::Url::parse(&url).expect("synthetic URL parses");
+        assert_eq!(
+            host_of(&url).as_deref(),
+            parsed.host_str(),
+            "#8656: floor host parity"
+        );
+        for mode in [
+            InferenceEgressMode::Allow,
+            InferenceEgressMode::LoopbackOnly,
+            InferenceEgressMode::InternalOnly,
+            InferenceEgressMode::Deny,
+        ] {
+            assert!(
+                evaluate_inference_egress(mode, EgressClass::InferenceLlm, &url).is_refused(),
+                "#8656: plaintext floor applies in every mode"
+            );
+        }
+    }
+
+    #[test]
+    fn host_parser_controls_8656() {
+        for url in [
+            "http://localhost/v1",
+            "http://127.0.0.1/v1",
+            "https://[::1]/v1",
+            "https://LOCALHOST/v1",
+            "https://%6cocalhost/v1",
+            "https://2130706433/v1",
+        ] {
+            let parsed = reqwest::Url::parse(url).expect("control URL parses");
+            assert_eq!(
+                host_of(url).as_deref(),
+                parsed.host_str(),
+                "#8656: canonical host"
+            );
+            assert!(target_is_loopback(url), "loopback control stays local");
+        }
+        for url in [
+            "localhost",
+            "https://",
+            "https://[",
+            "file:///v1",
+            "custom:/v1",
+        ] {
+            assert_eq!(host_of(url), None, "#8656: malformed or absent authority");
+            assert!(!target_is_loopback(url), "absent host is never local");
+        }
+    }
+
+    #[test]
+    fn inference_authority_parser_pin_identity_8650() {
+        // TEST-02: reqwest's parser is the independent connection-host oracle.
+        for url in [
+            r"https://127.0.0.1\@localhost/v1",
+            "https://LOCALHOST/v1",
+            "https://%6cocalhost/v1",
+            "https://2130706433/v1",
+            "https://[::1]/v1",
+            "https://user:password@localhost/v1",
+        ] {
+            let parsed = reqwest::Url::parse(url).expect("valid fixture URL");
+            let pin = admit_inference_target(
+                InferenceEgressMode::InternalOnly,
+                EgressClass::InferenceLlm,
+                url,
+            )
+            .expect("canonical loopback target must be admitted")
+            .expect("internal-only admission must pin");
+            assert_eq!(Some(pin.host.as_str()), parsed.host_str(), "pin key: {url}");
+            assert!(!pin.addrs.is_empty(), "pin must resolve: {url}");
+            assert!(
+                pin.addrs.iter().all(|addr| addr.ip().is_loopback()),
+                "canonical loopback addresses required: {url}",
+            );
+        }
+    }
+
+    #[test]
+    fn inference_authority_parser_public_host_refused_8650() {
+        // IP literal fixtures require no external DNS or connection.
+        let url = r"https://8.8.8.8\@localhost/v1";
+        assert_eq!(
+            reqwest::Url::parse(url).unwrap().host_str(),
+            Some("8.8.8.8")
+        );
+        assert!(
+            admit_inference_target(
+                InferenceEgressMode::InternalOnly,
+                EgressClass::InferenceLlm,
+                url,
+            )
+            .is_err(),
+            "the connection parser's public host must not obtain an internal pin",
+        );
+    }
+
+    #[test]
+    fn inference_authority_parser_empty_port_8650() {
+        for (scheme, expected_port) in [("https", 443), ("http", 80)] {
+            for host in ["localhost", "127.0.0.1", "[::1]"] {
+                let url = format!("{scheme}://{host}:/v1");
+                let parsed = reqwest::Url::parse(&url).expect("valid empty port URL");
+                assert_eq!(parsed.port_or_known_default(), Some(expected_port));
+                let (_, addrs) =
+                    resolve_inference_authority(&url).expect("empty port uses default");
+                assert!(!addrs.is_empty(), "empty-port target must resolve: {url}");
+                for addr in addrs {
+                    assert_eq!(addr.port(), expected_port, "empty port: {url}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inference_authority_parser_zero_port_refused_8650() {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let url = format!("https://{host}:0/v1");
+            assert!(
+                resolve_inference_authority(&url).is_err(),
+                "zero port: {url}"
+            );
+            assert!(
+                admit_inference_target(
+                    InferenceEgressMode::InternalOnly,
+                    EgressClass::InferenceLlm,
+                    &url,
+                )
+                .is_err(),
+                "zero port must never produce a pin: {url}",
+            );
+        }
+    }
+
+    #[test]
+    fn inference_authority_implicit_ports_8650() {
+        // TEST-02: expected ports are independent of the production defaults.
+        for (scheme, expected_port) in [("https", 443), ("http", 80), ("HTTPS", 443)] {
+            for host in ["localhost", "127.0.0.1", "[::1]"] {
+                let url = format!("{scheme}://{host}/v1");
+                let (_, addrs) = resolve_inference_authority(&url).expect("resolve local target");
+                assert!(!addrs.is_empty(), "{url} must resolve");
+                for addr in addrs {
+                    assert_eq!(addr.port(), expected_port, "wrong pinned port for {url}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inference_authority_explicit_ports_8650() {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let url = format!("https://{host}:8443/v1");
+            let (_, addrs) = resolve_inference_authority(&url).expect("resolve explicit port");
+            assert!(!addrs.is_empty(), "{url} must resolve");
+            for addr in addrs {
+                assert_eq!(addr.port(), 8443, "explicit port must survive for {url}");
+            }
+        }
+    }
+
+    #[test]
+    fn inference_authority_rejects_unsupported_scheme_8650() {
+        for url in [
+            "ftp://127.0.0.1/v1",
+            "ftp://[::1]:8443/v1",
+            "127.0.0.1:8443",
+        ] {
+            assert!(
+                resolve_inference_authority(url).is_err(),
+                "must refuse {url}"
+            );
+            assert!(
+                admit_inference_target(
+                    InferenceEgressMode::InternalOnly,
+                    EgressClass::InferenceLlm,
+                    url,
+                )
+                .is_err(),
+                "unsupported scheme must not produce a pin: {url}",
+            );
+        }
+    }
 
     #[test]
     fn class_tokens_are_stable_and_inference_flagged() {
@@ -876,7 +1170,7 @@ mod tests {
         assert!(target_is_loopback("http://127.0.0.1:11434/api/embed"));
         assert!(target_is_loopback("http://[::1]:11434"));
         assert!(target_is_loopback("http://0.0.0.0:8080"));
-        assert!(target_is_loopback("localhost:11434")); // scheme-less
+        assert!(!target_is_loopback("localhost:11434")); // no HTTP authority
         // External vendors are NOT loopback.
         assert!(!target_is_loopback("https://api.openai.com/v1"));
         assert!(!target_is_loopback("https://openrouter.ai/api/v1"));
@@ -1027,5 +1321,270 @@ mod tests {
         assert_eq!(n, 1, "exactly one inference-egress refusal row");
         drop(conn);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #4122 (r1 C-L5) — an admission that errs WITHOUT a refusal
+    /// (`Err(Allow)`, the reembed fail-closed arm) is normalised to a refusal
+    /// and audited: exactly one signed `egress.inference_refused` row, with
+    /// the posture refusal (`Refuse`) passed through unchanged.
+    #[test]
+    fn refusal_of_audits_the_no_decision_arm_4122() {
+        let url = "https://embed.example.invalid/v1";
+        let (class, target, reason) =
+            refusal_of(EgressDecision::Allow, EgressClass::InferenceEmbedding, url);
+        assert_eq!(
+            (class, target.as_str(), reason.as_str()),
+            (EgressClass::InferenceEmbedding, url, NO_DECISION_REASON)
+        );
+        let refused = EgressDecision::Refuse {
+            class: EgressClass::InferenceLlm,
+            target: "https://llm.example.invalid".to_string(),
+            reason: "posture".to_string(),
+        };
+        assert_eq!(
+            refusal_of(refused, EgressClass::InferenceEmbedding, url),
+            (
+                EgressClass::InferenceLlm,
+                "https://llm.example.invalid".to_string(),
+                "posture".to_string()
+            )
+        );
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+        std::fs::create_dir_all(&dir).expect("mkdir .local-runs");
+        let path = dir.join(format!("egress-no-decision-{}.db", uuid::Uuid::new_v4()));
+        drop(crate::db::open(&path).expect("create db"));
+        refuse_inference_egress_audited(&path, class, &target, &reason);
+        let conn = crate::db::open(&path).expect("reopen db");
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
+                [crate::signed_events::event_types::EGRESS_INFERENCE_REFUSED],
+                |r| r.get(0),
+            )
+            .expect("count rows");
+        assert_eq!(n, 1, "the no-decision arm is audited exactly once");
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // ─── PR #9175 r2 D-M1: the audit append opens through the funnel ───────
+
+    /// The probe target every #9175 audit-open test refuses.
+    const AUDIT_OPEN_TARGET: &str = "https://llm.example.invalid/v1";
+    /// The posture reason every #9175 audit-open test records.
+    const AUDIT_OPEN_REASON: &str = "posture refused (#9175 fixture)";
+
+    /// A fresh directory under `.local-runs` (no-/tmp HARD RULE) that holds
+    /// only the database the test names.
+    fn audit_open_scratch(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join(format!(
+                "egress-audit-open-9175-{tag}-{}",
+                uuid::Uuid::new_v4()
+            ));
+        std::fs::create_dir_all(&dir).expect("mkdir scratch");
+        let db = dir.join("audit.db");
+        (dir, db)
+    }
+
+    /// A migrated database at the current schema, closed.
+    fn audit_open_current_db(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (dir, db) = audit_open_scratch(tag);
+        drop(crate::db::open(&db).expect("create current db"));
+        (dir, db)
+    }
+
+    /// Re-stamp `db` to `version` through a raw test-only connection.
+    fn audit_open_plant_stamp(db: &std::path::Path, version: i64) {
+        let conn = Connection::open(db).expect("raw reopen to plant stamp");
+        conn.execute("DELETE FROM schema_version", [])
+            .expect("clear stamp");
+        conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?1)",
+            rusqlite::params![version],
+        )
+        .expect("plant stamp");
+    }
+
+    /// `egress.inference_refused` rows in `db`, read without the funnel. The
+    /// counter opens read-write WITHOUT create so that, as the last
+    /// connection, it removes the `-wal` / `-shm` sidecars it made on close
+    /// (a read-only connection cannot), leaving the directory listing for the
+    /// funnel open to account for.
+    fn audit_open_refusal_rows(db: &std::path::Path) -> i64 {
+        let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .expect("raw reopen without create");
+        conn.query_row(
+            "SELECT COUNT(*) FROM signed_events WHERE event_type = ?1",
+            [crate::signed_events::event_types::EGRESS_INFERENCE_REFUSED],
+            |r| r.get(0),
+        )
+        .expect("count refusal rows")
+    }
+
+    /// The sorted file names in `dir` (sidecars included).
+    fn audit_open_listing(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read scratch dir")
+            .map(|e| {
+                e.expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The exact NOT-recorded line a refused audit open returns (#9175 D-L2).
+    fn audit_open_unrecorded_line(err: &str) -> String {
+        format!(
+            "inference-egress signed refusal NOT recorded (db open failed) for {} target={}: {err}",
+            EgressClass::InferenceLlm.as_str(),
+            crate::url_display::url_origin(AUDIT_OPEN_TARGET)
+        )
+    }
+
+    /// The exact schema-ahead refusal text the funnel renders for `db`.
+    fn audit_open_ahead_text(db: &std::path::Path, observed: i64) -> String {
+        crate::storage::schema_guard::render(
+            observed,
+            crate::storage::migrations::current_schema_version(),
+            crate::storage::schema_guard::BACKEND_SQLITE,
+            &db.display().to_string(),
+        )
+    }
+
+    /// Run the audited refusal on a database the funnel must refuse, and
+    /// prove it wrote nothing: zero rows, identical bytes, identical files,
+    /// and the exact NOT-recorded line naming `expected_err`.
+    fn assert_audit_open_writes_nothing(
+        dir: &std::path::Path,
+        db: &std::path::Path,
+        case: &str,
+        expected_err: &str,
+    ) {
+        let bytes_before = std::fs::read(db).expect("read db bytes");
+        let files_before = audit_open_listing(dir);
+        let rows_before = audit_open_refusal_rows(db);
+        let unrecorded = refuse_inference_egress_audited_existing(
+            db,
+            EgressClass::InferenceLlm,
+            AUDIT_OPEN_TARGET,
+            AUDIT_OPEN_REASON,
+        );
+        assert_eq!(
+            unrecorded.as_deref(),
+            Some(audit_open_unrecorded_line(expected_err).as_str()),
+            "#9175 D-L2 {case}: the exact NOT-recorded line is returned"
+        );
+        assert_eq!(
+            audit_open_refusal_rows(db),
+            rows_before,
+            "#9175 D-M1 {case}: the refused audit open appends ZERO rows"
+        );
+        assert_eq!(
+            std::fs::read(db).expect("re-read db bytes"),
+            bytes_before,
+            "#9175 D-M1 {case}: the database file bytes are unchanged"
+        );
+        assert_eq!(
+            audit_open_listing(dir),
+            files_before,
+            "#9175 D-M1 {case}: no file or -wal/-shm sidecar is created"
+        );
+    }
+
+    #[test]
+    fn audit_open_refuses_schema_ahead_with_zero_rows_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let (dir, db) = audit_open_current_db("ahead");
+            let ahead = crate::storage::migrations::current_schema_version() + 1;
+            audit_open_plant_stamp(&db, ahead);
+            let expected = audit_open_ahead_text(&db, ahead);
+            assert_audit_open_writes_nothing(&dir, &db, "schema ahead", &expected);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn audit_open_refuses_hatched_schema_ahead_with_zero_rows_9175() {
+        let ahead = crate::storage::migrations::current_schema_version() + 1;
+        let hatch = ahead.to_string();
+        crate::storage::schema_guard::with_hatch(Some(&hatch), || {
+            let (dir, db) = audit_open_current_db("hatched");
+            audit_open_plant_stamp(&db, ahead);
+            let expected = audit_open_ahead_text(&db, ahead);
+            assert_audit_open_writes_nothing(&dir, &db, "schema ahead under the hatch", &expected);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn audit_open_refuses_schema_behind_with_zero_rows_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let (dir, db) = audit_open_current_db("behind");
+            let behind = crate::storage::migrations::current_schema_version() - 1;
+            audit_open_plant_stamp(&db, behind);
+            let expected = crate::storage::schema_guard::SchemaBehindReadOnly::new(
+                behind,
+                crate::storage::schema_guard::BACKEND_SQLITE,
+                &db.display().to_string(),
+            )
+            .detail;
+            assert_audit_open_writes_nothing(&dir, &db, "schema behind", &expected);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn audit_open_missing_database_creates_no_file_9175() {
+        let (dir, db) = audit_open_scratch("missing");
+        assert!(audit_open_listing(&dir).is_empty(), "scratch starts empty");
+        let unrecorded = refuse_inference_egress_audited_existing(
+            &db,
+            EgressClass::InferenceLlm,
+            AUDIT_OPEN_TARGET,
+            AUDIT_OPEN_REASON,
+        );
+        let expected = format!(
+            "{}: {}",
+            crate::storage::connection::MISSING_DATABASE_REFUSAL,
+            db.display()
+        );
+        assert_eq!(
+            unrecorded.as_deref(),
+            Some(audit_open_unrecorded_line(&expected).as_str()),
+            "#9175 D-L2 missing: the exact NOT-recorded line is returned"
+        );
+        assert!(
+            audit_open_listing(&dir).is_empty(),
+            "#9175 D-M1 missing: no database file and no -wal/-shm sidecar is created: {:?}",
+            audit_open_listing(&dir)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_open_current_database_appends_one_signed_row_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let (dir, db) = audit_open_current_db("current");
+            assert_eq!(audit_open_refusal_rows(&db), 0, "fresh db has no row");
+            let unrecorded = refuse_inference_egress_audited_existing(
+                &db,
+                EgressClass::InferenceLlm,
+                AUDIT_OPEN_TARGET,
+                AUDIT_OPEN_REASON,
+            );
+            assert_eq!(unrecorded, None, "#9175 D-L2 current: the row was recorded");
+            assert_eq!(
+                audit_open_refusal_rows(&db),
+                1,
+                "#9175 D-M1 current: exactly one signed refusal row"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }

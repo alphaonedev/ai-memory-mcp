@@ -45,11 +45,14 @@
 //! allowlisted", not "every write is gated at run time". The run-time
 //! proof is the record-stop behavioural cells.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::{HashMap, HashSet};
 
 #[path = "common/cfg_test_modules.rs"]
 mod cfg_test_modules;
-use cfg_test_modules::cfg_test_declared_files;
+use cfg_test_modules::{cfg_test_declared_files, strip_cfg_test_inline_mods};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -390,15 +393,12 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn strip_test_mod(src: &str) -> &str {
-    // Only drop a trailing `#[cfg(test)] mod tests { … }` so in-file
-    // `#[cfg(test)]` helpers earlier in a large module are not mistaken
-    // for the end of production code (storage/mod.rs, postgres.rs).
-    let needle = "\n#[cfg(test)]\nmod tests {";
-    if let Some(idx) = src.rfind(needle) {
-        return &src[..idx];
-    }
-    src
+/// #9367 r1 Class B: the production text is the shared resolver's (#4198):
+/// every inline test-only module body removed, every other line kept, so
+/// production code after a test module is still scanned and a test helper
+/// earlier in a large module is never mistaken for the end of the file.
+fn strip_test_mod(src: &str) -> String {
+    strip_cfg_test_inline_mods(src)
 }
 
 fn skip_path(rel: &str) -> bool {
@@ -716,7 +716,7 @@ fn fn_gate_verdicts(
     fn_name: &str,
     start_of: impl Fn(&str) -> Option<(usize, String)>,
 ) -> Vec<bool> {
-    let text = join_string_continuations(strip_test_mod(src));
+    let text = join_string_continuations(&strip_test_mod(src));
     let mask = code_mask(&text);
     let masked: Vec<&str> = mask.lines().collect();
     let spans = fn_spans(&masked, start_of);
@@ -1195,7 +1195,7 @@ fn b7_gate_must_be_called_by_the_target_itself_r4_g2() {
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = root.join("src");
+    let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
     walk_rs(&src_root, &mut files);
     let sources: Vec<(String, String)> = files
@@ -1230,7 +1230,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
-        let text = join_string_continuations(strip_test_mod(&raw));
+        let text = join_string_continuations(&strip_test_mod(&raw));
         let lines: Vec<&str> = text.lines().collect();
 
         // Pair every write-SQL line with the nearest preceding `fn`
@@ -1323,8 +1323,10 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         extra.join("\n  ")
     );
 
-    let sqlite_src = fs::read_to_string(root.join("src/storage/mod.rs")).expect("storage/mod.rs");
-    let pg_src = fs::read_to_string(root.join("src/store/postgres.rs")).expect("postgres.rs");
+    let sqlite_src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/mod.rs")))
+        .expect("storage/mod.rs");
+    let pg_src = fs::read_to_string(pathpin::pin_file(root.join("src/store/postgres.rs")))
+        .expect("postgres.rs");
     let allow_txt = include_str!("record_stop_b7_allowlist.txt");
     let mut parity_fail = Vec::new();
     for (sqlite_fn, pg_fn) in SQLITE_PG_TWINS {
@@ -1473,7 +1475,8 @@ fn a_comment_ending_in_a_backslash_never_hides_a_writer_4148() {
 #[test]
 fn migrate_only_repair_is_not_public_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = fs::read_to_string(root.join("src/storage/embed_skip.rs")).expect("embed_skip.rs");
+    let src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/embed_skip.rs")))
+        .expect("embed_skip.rs");
     let decl = src
         .lines()
         .find(|l| l.contains("fn repair_sqlite_after_trigger_gap"))
@@ -1506,7 +1509,10 @@ fn mentions_bare_ident(line: &str, name: &str) -> bool {
 fn repair_call_sites_are_migrate_only_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    walk_rs(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else {
