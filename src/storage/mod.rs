@@ -859,6 +859,9 @@ pub(crate) fn escape_like_pattern(s: &str) -> String {
 // only the re-exports below form the public surface. The
 // `pub use storage as db;` shim in `src/lib.rs` preserves the
 // historical `crate::db::*` paths used elsewhere.
+/// v1.0.0 #4029 — `test-support` pause point in the federation admission
+/// funnels (after the negative forget-tombstone probe).
+pub mod admission_hook;
 pub(crate) mod connection;
 mod governance_read;
 #[cfg(feature = "sal-postgres")]
@@ -6202,6 +6205,17 @@ pub const FORGET_TOMBSTONE_TRACE_TARGET: &str = "forget.tombstone";
 /// The one resurrection-guard drop message, shared across backends.
 pub const FORGET_TOMBSTONE_DROP_MSG: &str =
     "rejected inbound federation write for a forgotten id (resurrection guard)";
+
+/// v1.0.0 #4029 — the ONE audit line every resurrection-guard drop site
+/// emits (sqlite admission funnels + the postgres `tombstone_serial_4029`
+/// gate), so the target and message cannot drift between sites.
+pub(crate) fn log_forget_tombstone_drop(memory_id: &str) {
+    tracing::info!(
+        target: FORGET_TOMBSTONE_TRACE_TARGET,
+        memory_id = %memory_id,
+        "{FORGET_TOMBSTONE_DROP_MSG}"
+    );
+}
 
 /// `forget_tombstones` row exists)? The federation RECEIVE funnel consults
 /// this BEFORE accepting an inbound write so a peer that still holds a
@@ -16960,22 +16974,67 @@ fn canonical_archived_expiry(conn: &Connection, id: &str) -> Result<Option<Strin
 }
 
 pub fn restore_archived(conn: &Connection, id: &str) -> Result<bool> {
-    restore_archived_impl(conn, id, None)
+    restore_archived_impl(conn, id, None, RestoreTombstoneGate::OperatorUnforget)
 }
 
-/// Body of [`restore_archived`] and (#4447) [`restore_archived_authorized`]:
-/// `authorize` is `None` for the unchecked operator restore and `Some` for the
-/// federated `restores[]` lane's in-transaction peer-scope re-check.
+/// v1.0.0 #4029 — whether a restore honours the G30 forget tombstone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RestoreTombstoneGate {
+    /// The OPERATOR un-forget (#1771 recoverable-delete contract): no gate.
+    OperatorUnforget,
+    /// An AUTOMATIC federated `restores[]` apply: a tombstoned id is a no-op.
+    Federated,
+}
+
+/// v1.0.0 #4029 (SEC, erasure) — the federated `restores[]` apply: the G30
+/// forget-tombstone gate runs INSIDE the restore's `BEGIN IMMEDIATE`, so a
+/// forget committing on another connection between a separate probe and the
+/// restore can no longer leave a restored LIVE row beside its tombstone.
+/// Returns `Ok(false)` (the lane's no-op) for a tombstoned id.
+///
+/// # Errors
+///
+/// As [`restore_archived`].
+pub fn restore_archived_unless_tombstoned(conn: &Connection, id: &str) -> Result<bool> {
+    restore_archived_impl(conn, id, None, RestoreTombstoneGate::Federated)
+}
+
+/// v1.0.0 #4029 + #4447 — federated `restores[]` apply with BOTH the
+/// in-transaction G30 forget-tombstone gate AND the in-transaction peer-scope
+/// namespace re-check.
+///
+/// # Errors
+///
+/// As [`restore_archived_authorized`].
+pub fn restore_archived_authorized_unless_tombstoned(
+    conn: &Connection,
+    id: &str,
+    authorize: ByIdNamespaceAuthorizer<'_>,
+) -> Result<bool> {
+    restore_archived_impl(conn, id, Some(authorize), RestoreTombstoneGate::Federated)
+}
+
+/// Body of [`restore_archived`], [`restore_archived_authorized`] (#4447),
+/// [`restore_archived_unless_tombstoned`] (#4029), and
+/// [`restore_archived_authorized_unless_tombstoned`].
 fn restore_archived_impl(
     conn: &Connection,
     id: &str,
     authorize: Option<ByIdNamespaceAuthorizer<'_>>,
+    gate: RestoreTombstoneGate,
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     let _erasure_guard = crate::erasure::archive_sync::coordination_lock_if_enabled(conn)?;
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {
+        if gate == RestoreTombstoneGate::Federated {
+            if memory_is_tombstoned(conn, id)? {
+                log_forget_tombstone_drop(id);
+                return Ok(false);
+            }
+            crate::storage::admission_hook::checkpoint(id);
+        }
         let exists: bool = conn
             .query_row(
                 "SELECT COUNT(*) > 0 FROM archived_memories WHERE id = ?1",
@@ -18261,18 +18320,8 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // degrade on this same funnel).
     consult_why_trace_gate_inbound(mem);
 
-    // v0.8.1 W2.3 (#1821 / gap G30) — resurrection guard. If this id has a
-    // FORGET tombstone, a peer that still holds the row is trying to revive it
-    // via LWW; DROP the inbound write (tombstone-wins) so the erasure holds.
-    // Idempotent no-op return (the row stays forgotten); logged for audit.
-    if memory_is_tombstoned(conn, &mem.id)? {
-        tracing::info!(
-            target: FORGET_TOMBSTONE_TRACE_TARGET,
-            memory_id = %mem.id,
-            "{FORGET_TOMBSTONE_DROP_MSG}"
-        );
-        return Ok(mem.id.clone());
-    }
+    // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
+    // the write transaction below (#4029), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
     // federation RECEIVE funnel. ALWAYS redact, NEVER refuse: a refused
@@ -18363,7 +18412,15 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // in the same write transaction as that rewrite (probe → snapshot → upsert
     // atomic, no window in which the text is neither archived nor live). So the
     // write lock is now taken whenever this call owns the connection (above).
+    //
+    // v1.0.0 #4029 (SEC, erasure) — the G30 forget-tombstone guard also runs
+    // under this write lock so a concurrent forget/hard-delete cannot race.
     let sealed_merge = (|| -> Result<String> {
+        if memory_is_tombstoned(conn, &mem.id)? {
+            log_forget_tombstone_drop(&mem.id);
+            return Ok(mem.id.clone());
+        }
+        crate::storage::admission_hook::checkpoint(&mem.id);
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite (`None` when no live row holds the slot). Read under the
         // `BEGIN IMMEDIATE` write lock above so it cannot race the upsert whose

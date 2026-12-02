@@ -3531,21 +3531,17 @@ async fn sync_push_write(
                 }
             }
         }
-        match db::memory_is_tombstoned(&lock.0, res_id) {
-            Ok(true) => {
-                noop += 1;
-                continue;
-            }
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!("sync_push: tombstone check failed for {res_id}: {e}");
-                skipped += 1;
-                continue;
-            }
-        }
-        match db::restore_archived_authorized(&lock.0, res_id, &|id: &str, stored: &str| {
-            by_id_verdict(crate::federation::receive_auth::LANE_RESTORES, id, stored)
-        }) {
+        // #4029 + #4447 — BOTH the G30 forget-tombstone gate and the in-txn
+        // peer-scope re-check run INSIDE the restore's write transaction
+        // (`restore_archived_authorized_unless_tombstoned`): a tombstoned id is
+        // the lane's no-op (`Ok(false)`).
+        match db::restore_archived_authorized_unless_tombstoned(
+            &lock.0,
+            res_id,
+            &|id: &str, stored: &str| {
+                by_id_verdict(crate::federation::receive_auth::LANE_RESTORES, id, stored)
+            },
+        ) {
             Ok(true) => restored += 1,
             Ok(false) => noop += 1,
             Err(e) => {
