@@ -30,7 +30,7 @@ without a statistically-rigorous model; it is a campaign summary.
    - 4 vCPU, 8 GB RAM minimum
    - Docker 20+ with compose v2
    - Outbound network to pull a PostgreSQL + pgvector container image. The
-     certified data tier is PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector
+     certified data tier is PostgreSQL 19.0 + Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19) + pgvector
      0.8.7; the stock `pgvector/pgvector:pg16` image this runbook was written
      against is a tested alternate, not the certified tier (certification on
      19 is in progress), and
