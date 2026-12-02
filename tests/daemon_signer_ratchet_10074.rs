@@ -27,9 +27,11 @@
 //! stripped from `.rs` files by a literal-aware lexer before matching; every
 //! other file is matched raw for R1 and R4. Left-out paths, each with its
 //! reason: files that are not valid UTF-8 (binary fixtures, which cannot hold
-//! Rust code), counted and reported; and, for R2 and R3 only, every non-`.rs`
+//! Rust code), counted and reported; for R2 and R3 only, every non-`.rs`
 //! file (only Rust code can declare a key static or call a loader; prose that
-//! names a loader calls nothing).
+//! names a loader calls nothing); and for R4 only, non-`.rs` files under
+//! `scripts/ci/tests/fixtures/` (historical CI census fixtures cannot restore
+//! the removed Rust symbol).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -423,9 +425,12 @@ fn facts(path: &str, raw: &str) -> Facts {
     } else {
         raw.to_string()
     };
+    let is_ci_text_fixture = !is_rs && path.starts_with("scripts/ci/tests/fixtures/");
     Facts {
         key_static: has_word(&code, KEY_STATIC),
-        bytes_only: has_word(&code, BYTES_ONLY_SIGNER),
+        // R4: historical CI text fixtures (e.g., red_cause_census_9709.txt)
+        // record past census output and cannot restore the removed Rust symbol.
+        bytes_only: !is_ci_text_fixture && has_word(&code, BYTES_ONLY_SIGNER),
         // R3 holds Rust code: only a `.rs` file can call a loader; prose
         // (docs, changelogs, scripts, evidence dumps) that names one calls
         // nothing.
@@ -778,6 +783,16 @@ fn ratchet_catches_every_form_of_the_construct_10074() {
         violations(&commented),
         Vec::<String>::new(),
         "comments are not code"
+    );
+    // Historical CI text fixtures naming the removed symbol cannot restore it.
+    let ci_fixture = base.with_file(
+        "scripts/ci/tests/fixtures/mutant_census.txt",
+        "try_sign_audit_payload\n",
+    );
+    assert_eq!(
+        violations(&ci_fixture),
+        Vec::<String>::new(),
+        "non-Rust CI text fixtures are not a call site"
     );
     // Prose that names a loader calls nothing.
     let prose = base.with_file(
