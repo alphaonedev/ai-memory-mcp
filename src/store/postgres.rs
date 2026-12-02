@@ -140,6 +140,9 @@ mod native_backup;
 // v1.0.0 #4029 — the admission-vs-erasure advisory-lock protocol that keeps a
 // federation write from resurrecting an id a concurrent erasure tombstoned.
 pub(crate) mod tombstone_serial_4029;
+// v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
+// same qual_10 budget reason as `parity_3064` above.
+mod dequarantine_verified_4208;
 
 use crate::models::field_names;
 use crate::models::write_clock::{WriteClock, WriteClockError};
@@ -21818,6 +21821,17 @@ impl MemoryStore for PostgresStore {
         self.dequarantine_raw(id).await
     }
 
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        // Record-plane mutation: gated here too (#3175 parity scan).
+        self.gate_record_stop().await?;
+        self.dequarantine_verified_in_tx(id, verified_inbound).await
+    }
+
     /// v1.0.0 #2402 — the AUDITED operator release (postgres twin). ONE
     /// transaction carries the guarded `UPDATE` out of `quarantined` and the
     /// `memory.dequarantined` chain row, so this backend cannot silently ship
@@ -31299,6 +31313,24 @@ impl MemoryStore for PostgresStore {
         // Delegate to the existing `list_links` trait method (no
         // namespace filter ⇒ full graph).
         self.list_links(None).await
+    }
+
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        crate::store::postgres_atom_columns::read(&self.pool, ids).await
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        crate::store::postgres_atom_columns::apply(&self.pool, entries).await
     }
 
     async fn export_memories_page(

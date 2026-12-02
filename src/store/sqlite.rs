@@ -1154,6 +1154,17 @@ impl MemoryStore for SqliteStore {
         db::dequarantine(&conn, id).map_err(box_err)
     }
 
+    /// #4208 — evidence-bound route-OUT (see the trait doc).
+    async fn dequarantine_verified(
+        &self,
+        id: &str,
+        verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::dequarantine_if_verified_unit(&conn, id, verified_inbound).map_err(box_err)
+    }
+
     /// v1.0.0 #2402 — the AUDITED operator release. Delegates to the sqlite
     /// reference free fn [`db::operator_dequarantine`], which carries the
     /// guarded `UPDATE` out of `quarantined` and the `memory.dequarantined`
@@ -3486,6 +3497,32 @@ impl MemoryStore for SqliteStore {
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
         let conn = self.state.lock().await;
         db::export_links(&conn).map_err(box_err)
+    }
+
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        let conn = self.state.lock().await;
+        crate::portability::atom_columns::read(&conn, ids).map_err(box_err)
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        let conn = self.state.lock().await;
+        // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal
+        // drops the guard (ROLLBACK) and leaves every column as it was.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let applied = crate::portability::atom_columns::apply(&conn, entries, &|_| true)
+            .map_err(|e| super::atom_columns_store_err(&e))?;
+        txn.commit().map_err(box_err)?;
+        Ok(applied)
     }
 
     async fn export_memories_page(
