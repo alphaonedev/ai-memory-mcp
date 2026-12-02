@@ -82,8 +82,29 @@ RecaptureBase = BASE.RecaptureBase
 class CertSandbox(RecaptureBase):
     """RecaptureBase plus per-cert helpers (no tests of its own)."""
 
+    def setUp(self):
+        super().setUp()
+        for cert_dir, _header_tail, _rev22 in CERTS.values():
+            evidence = self.root / EVIDENCE_REL / cert_dir
+            evidence.mkdir(parents=True, exist_ok=True)
+            evidence.chmod(0o700)
+            (evidence / 'test-results.txt').write_bytes(b'historical test results\n')
+            (evidence / 'named-tests.txt').write_bytes(b'historical named tests\n')
+            (evidence / 'SANITIZATION.md').write_bytes(b'fixture note\n' + BASE.SEED_PROVENANCE.encode())
+            BASE.write_manifest(evidence)
+            for path in evidence.iterdir():
+                path.chmod(0o600)
+        subprocess.run(['git', '-C', str(self.root), 'add', '-f', '--', str(EVIDENCE_REL)],
+                       capture_output=True, check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=t',
+                        '-c', 'user.email=sandbox@localhost', '-c', 'commit.gpgsign=false',
+                        'commit', '-q', '-m', 'seed-certs'],
+                       capture_output=True, check=True)
+        self.initial_docs = self.docs_snapshot()
+        self.sha = self.git('rev-parse', '--short', 'HEAD').strip()
+
     def run_cert(self, cert_id, **kwargs):
-        return self.run_recapture(extra_args=('--cert', cert_id), **kwargs)
+        return self.run_recapture(extra_args=('--cert', cert_id), commit=False, **kwargs)
 
     def bundle(self, cert_id):
         return self.root / EVIDENCE_REL / CERTS[cert_id][0]
@@ -128,8 +149,8 @@ class PerCertBundle4829(CertSandbox):
     def test_other_certs_are_not_touched(self):
         done, _ = self.run_cert('92209ad91')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertFalse((self.root / EVIDENCE_REL / 'cert-3607').exists())
-        self.assertFalse((self.root / EVIDENCE_REL / 'cert-55').exists())
+        self.assertFalse((self.root / EVIDENCE_REL / 'cert-3607' / 'posture-bare-env.out').exists())
+        self.assertFalse((self.root / EVIDENCE_REL / 'cert-55' / 'posture-bare-env.out').exists())
 
     def test_the_default_cert_is_still_3607(self):
         done, _ = self.run_recapture()
@@ -140,7 +161,7 @@ class PerCertBundle4829(CertSandbox):
         done, _ = self.run_cert('no-such-cert')
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn('no-such-cert', done.stderr)
-        self.assertFalse((self.root / EVIDENCE_REL).exists())
+        self.assert_seed_untouched()
         self.assertFalse((self.root / '.local-runs').exists())
 
     def test_old_script_names_are_accepted_as_aliases(self):

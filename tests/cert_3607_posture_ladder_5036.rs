@@ -42,13 +42,74 @@ fn scratch(tag: &str) -> PathBuf {
                 .map_or(0, |d| d.as_nanos())
         ));
     fs::create_dir_all(dir.join("scripts")).expect("scratch scripts dir");
-    fs::create_dir_all(dir.join("docs/compliance/evidence/cert-3607")).expect("scratch evidence");
+    let evidence = dir.join("docs/compliance/evidence/cert-3607");
+    fs::create_dir_all(&evidence).expect("scratch evidence");
+    for d in [
+        dir.join("docs"),
+        dir.join("docs/compliance"),
+        dir.join("docs/compliance/evidence"),
+        evidence.clone(),
+    ] {
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).expect("chmod evidence dir");
+    }
+    let sanitization = b"fixture note\nProvenance: posture captures recorded at tip `0000000000000000000000000000000000000000` on 2026-01-01 (UTC); rewritten by scripts/recapture-cert-3607-posture.py on every recapture.\n";
+    let san_path = evidence.join("SANITIZATION.md");
+    fs::write(&san_path, sanitization).expect("write sanitization");
+    fs::set_permissions(&san_path, fs::Permissions::from_mode(0o600)).expect("chmod san");
+    // Write a matching MANIFEST.sha256 using python3 hashlib so we need no extra crate.
+    let status = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import hashlib, pathlib, sys; d=pathlib.Path(sys.argv[1]); h=hashlib.sha256((d/'SANITIZATION.md').read_bytes()).hexdigest(); (d/'MANIFEST.sha256').write_text(f'{h}  SANITIZATION.md\\n')",
+        ])
+        .arg(&evidence)
+        .status()
+        .expect("write manifest");
+    assert!(status.success(), "manifest seed failed");
+    fs::set_permissions(
+        evidence.join("MANIFEST.sha256"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .expect("chmod manifest");
     for name in [RECAPTURE, GATE] {
         let src = repo().join("scripts").join(name);
         if src.is_file() {
             fs::copy(&src, dir.join("scripts").join(name)).expect("copy script");
         }
     }
+    let git_init = Command::new("git")
+        .args(["-C"])
+        .arg(&dir)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(git_init.success(), "git init failed");
+    let git_add = Command::new("git")
+        .args(["-C"])
+        .arg(&dir)
+        .args(["add", "-f", "docs/compliance/evidence/cert-3607"])
+        .status()
+        .expect("git add");
+    assert!(git_add.success(), "git add failed");
+    let git_commit = Command::new("git")
+        .args(["-C"])
+        .arg(&dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=sandbox@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ])
+        .status()
+        .expect("git commit");
+    assert!(git_commit.success(), "git commit failed");
     dir
 }
 
@@ -126,7 +187,7 @@ fn run_recapture(root: &Path, default_mode: &str, with_sqlcipher: bool) -> Outpu
         .env("PYTHONPATH", crypto_stub(root))
         .env("DEFAULT_BIN", &default_bin)
         .env("SQLCIPHER_BIN", &sqlcipher_bin)
-        .env("TMPDIR", root.join("tmp"))
+        .env("TMPDIR", root.join(".local-runs").join("tmp"))
         .output()
         .expect("spawn recapture script")
 }
