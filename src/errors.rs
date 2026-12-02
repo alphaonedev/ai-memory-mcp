@@ -881,6 +881,11 @@ mod arch_9_slug_tests {
                 claimed: "a".into(),
                 requester: "b".into(),
             },
+            StorageError::PendingReplayAdmissionDenied {
+                pending_id: "p".into(),
+                namespace: "ns".into(),
+                reason: "r".into(),
+            },
             StorageError::UniqueConflict { reason: "r".into() },
             StorageError::ArchiveRestoreCollision { id: "x".into() },
             StorageError::ArchiveSupersedeFailed {
@@ -906,6 +911,7 @@ mod arch_9_slug_tests {
             LINK_PERMISSION_DENIED,
             LINK_REFLECTION_CYCLE,
             APPROVER_LAUNDERING,
+            GOVERNANCE_REFUSED,
             UNIQUE_CONFLICT,
             ARCHIVE_RESTORE_COLLISION,
             ARCHIVE_SUPERSEDE_FAILED,
@@ -1389,6 +1395,7 @@ impl From<anyhow::Error> for MemoryError {
                 | SE::LinkReflectionCycle { .. } => Self::Conflict(se.to_string()),
                 SE::LinkPermissionDenied { .. }
                 | SE::ApproverLaundering { .. }
+                | SE::PendingReplayAdmissionDenied { .. }
                 // #1955 R45 — a record-stop refusal is a substrate
                 // refusal (the Stopper role froze the record plane); it
                 // surfaces in the governance-refusal family (403 +

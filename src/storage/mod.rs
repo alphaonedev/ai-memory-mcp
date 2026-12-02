@@ -14978,6 +14978,8 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
     Ok(agents)
 }
 
+mod pending_replay_recheck_4419;
+pub(crate) use pending_replay_recheck_4419::PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT;
 mod pubkey_history;
 pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
 pub mod recovery_rebind;
@@ -24707,6 +24709,14 @@ fn execute_pending_effect(
                     .and_then(|v| v.as_str());
                 match (mid, to_ns) {
                     (Some(mid), Some(to_ns)) => {
+                        pending_replay_recheck_4419::recheck_pending_replay_admission(
+                            conn,
+                            pa,
+                            GovernedAction::Store,
+                            to_ns,
+                            None,
+                            None,
+                        )?;
                         let clone_id = promote_to_namespace(
                             conn,
                             &mid,
@@ -24728,6 +24738,21 @@ fn execute_pending_effect(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
+                // #4419 — re-check requester's CURRENT write admission for the
+                // target namespace before any mutation (decide-only, never re-queues).
+                let target_ns = if mem.namespace.is_empty() {
+                    pa.namespace.as_str()
+                } else {
+                    mem.namespace.as_str()
+                };
+                pending_replay_recheck_4419::recheck_pending_replay_admission(
+                    conn,
+                    pa,
+                    GovernedAction::Store,
+                    target_ns,
+                    None,
+                    Some(&pa.payload),
+                )?;
                 // #4357 / #9953 F2 / #10408 — `prepare_pending_store_memory`
                 // enforces object metadata (null -> `{}`), stamps
                 // `metadata.agent_id = pa.requested_by`, scrubs stray
@@ -24815,6 +24840,16 @@ fn execute_pending_effect(
         }
         "delete" => {
             if let Some(mid) = pa.memory_id.clone() {
+                // #4419 — re-check requester's current delete admission before mutation.
+                let mem_owner = pending_replay_recheck_4419::memory_owner_for_replay(conn, &mid)?;
+                pending_replay_recheck_4419::recheck_pending_replay_admission(
+                    conn,
+                    pa,
+                    GovernedAction::Delete,
+                    &pa.namespace,
+                    mem_owner.as_deref(),
+                    None,
+                )?;
                 // #8564: the gate and the delete share one transaction.
                 connection::in_write_txn(conn, || {
                     if let Some(gate) = owner_gate {
@@ -24829,6 +24864,16 @@ fn execute_pending_effect(
         }
         "promote" => {
             if let Some(mid) = pa.memory_id.clone() {
+                // #4419 — re-check requester's current source promote admission.
+                let mem_owner = pending_replay_recheck_4419::memory_owner_for_replay(conn, &mid)?;
+                pending_replay_recheck_4419::recheck_pending_replay_admission(
+                    conn,
+                    pa,
+                    GovernedAction::Promote,
+                    &pa.namespace,
+                    mem_owner.as_deref(),
+                    None,
+                )?;
                 if let Some(to_ns) = pa
                     .payload
                     .get(field_names::TO_NAMESPACE)
@@ -24962,8 +25007,31 @@ pub(crate) fn prepare_pending_store_memory(mem: &mut Memory, requested_by: &str)
 /// surface as a `Validation` error rather than a panic).
 fn execute_reflect_from_payload(conn: &Connection, pa: &PendingAction) -> Result<Option<String>> {
     let input = reflect_input_from_pending(pa)?;
-    let outcome = crate::storage::reflect::reflect(conn, &input)
-        .map_err(|e| anyhow::anyhow!("reflect execute failed: {e}"))?;
+    // #4419 — re-check requester's CURRENT write admission for the target
+    // namespace (decide-only, never queues a second pending), then replay with
+    // the requester as the read-visibility caller so narrowed source scopes
+    // refuse cleanly (matching PG's #4357 tenant-context replay).
+    let target_ns = input.namespace.as_deref().unwrap_or(&pa.namespace);
+    pending_replay_recheck_4419::recheck_pending_replay_admission(
+        conn,
+        pa,
+        GovernedAction::Reflect,
+        target_ns,
+        None,
+        Some(&pa.payload),
+    )?;
+    let outcome = crate::storage::reflect::reflect_with_hooks_for_caller(
+        conn,
+        &input,
+        &crate::storage::reflect::ReflectHooks::empty(),
+        Some(pa.requested_by.as_str()),
+    )
+    .map_err(|e| match e {
+        crate::storage::reflect::ReflectError::SourceNotFound(id) => {
+            anyhow::Error::new(StorageError::MemoryNotFound { id, role: None })
+        }
+        other => anyhow::anyhow!("reflect execute failed: {other}"),
+    })?;
     Ok(Some(outcome.id))
 }
 

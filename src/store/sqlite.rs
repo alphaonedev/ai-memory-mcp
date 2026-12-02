@@ -5181,8 +5181,26 @@ impl MemoryStore for SqliteStore {
          -> anyhow::Result<()> {
             execute_owner_gate(conn, ctx, pa, mid, arm).map_err(anyhow::Error::new)
         };
-        db::execute_pending_action_gated(&conn, pending_id, Some(&gate))
-            .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
+        db::execute_pending_action_gated(&conn, pending_id, Some(&gate)).map_err(|e| {
+            if let Some(se) = e.downcast_ref::<db::StorageError>() {
+                match se {
+                    db::StorageError::PendingReplayAdmissionDenied {
+                        pending_id, reason, ..
+                    } => {
+                        return StoreError::PermissionDenied {
+                            action: crate::store::EXECUTE_PENDING_ACTION.to_string(),
+                            target: pending_id.clone(),
+                            reason: reason.clone(),
+                        };
+                    }
+                    db::StorageError::MemoryNotFound { id, .. } => {
+                        return StoreError::NotFound { id: id.clone() };
+                    }
+                    _ => {}
+                }
+            }
+            e.downcast::<StoreError>().unwrap_or_else(box_err)
+        })
     }
 
     /// #4025 — the federated approve-then-effect unit (see
