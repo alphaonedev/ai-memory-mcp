@@ -31207,6 +31207,24 @@ impl MemoryStore for PostgresStore {
         self.list_links(None).await
     }
 
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        crate::store::postgres_atom_columns::read(&self.pool, ids).await
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        crate::store::postgres_atom_columns::apply(&self.pool, entries).await
+    }
+
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,

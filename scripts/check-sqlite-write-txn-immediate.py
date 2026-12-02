@@ -27,6 +27,13 @@ Rules (each has a mutant in ``--self-test``):
 
   R6  ``.savepoint()`` / ``savepoint_with_name`` / a raw ``SAVEPOINT`` open a
       DEFERRED transaction when no transaction is open.
+  R7  an allowlisted fn listed in ``REQUIRES_AUTOCOMMIT_GUARD`` (a nested
+      savepoint that is safe only because it refuses in autocommit) must have,
+      at the top level of its body and BEFORE the first SAVEPOINT statement, an
+      ``if <conn>.is_autocommit() { .. }`` block whose body refuses (``bail!`` or
+      ``return Err``).  An inverted ``!is_autocommit()``, a guard after the
+      SAVEPOINT, a commented-out or nested guard, or a block that does not
+      refuse all fail.  The requirement is data, not a spelling list.
 
 SQL text rules (R3 literals, R6 literals) read EVERY string literal of a SQLite
 source file, in any case, in batches ("BEGIN; ...") and format strings
@@ -71,7 +78,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# (relative file, enclosing fn) -> reason.  Read-only snapshots only.
+# (relative file, enclosing fn) -> reason.  Read-only snapshots, plus a nested
+# savepoint that refuses in autocommit (it can never open DEFERRED itself).
 ALLOWLIST = {
     ("src/governance/policy_version.rs", "with_read_snapshot"): (
         "read-only snapshot: two reads must share one view; it never writes, "
@@ -81,7 +89,19 @@ ALLOWLIST = {
         "preview arm only: opens read-only (open_read_only) and issues plain "
         "BEGIN for a consistent read; the delete arm is BEGIN IMMEDIATE"
     ),
+    ("src/portability/atom_columns.rs", "in_row_savepoint"): (
+        "nested savepoint only: it refuses in autocommit (is_autocommit check "
+        "before the SAVEPOINT), so it never opens a DEFERRED transaction; every "
+        "caller holds WriteTxn::begin (BEGIN IMMEDIATE) and the row writes run in "
+        "the caller's closure (#10029)"
+    ),
 }
+
+# Allowlisted (file, fn) sites whose safety rests on an is_autocommit() refusal
+# before the first SAVEPOINT (R7).  Each key must also be in ALLOWLIST.
+REQUIRES_AUTOCOMMIT_GUARD = frozenset(
+    {("src/portability/atom_columns.rs", "in_row_savepoint")}
+)
 
 FN = re.compile(r"\bfn\s+([A-Za-z0-9_]+)")
 RULES = [
@@ -532,7 +552,86 @@ def fn_span(lines, name):
     return None
 
 
-def evaluate(files, allowlist):
+STRING_LIT = re.compile(r'r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"')
+
+
+def _mask(text):
+    """Same-length copy of ``text`` with string-literal contents and block
+    comments blanked, so brace and keyword scans only see code."""
+    out = list(text)
+    for m in STRING_LIT.finditer(text):
+        for k in range(m.start() + 1, m.end() - 1):
+            if out[k] != "\n":
+                out[k] = "_"
+    masked = "".join(out)
+    for m in re.finditer(r"/\*.*?\*/", masked, re.DOTALL):
+        for k in range(m.start(), m.end()):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+GUARD_IF = re.compile(r"\bif\s+(?:&?\*?\w+\s*\.\s*)+is_autocommit\s*\(\s*\)\s*\{")
+REFUSAL = re.compile(r"\bbail\s*!|\breturn\s+Err\s*\(")
+
+
+def _strip_line_comment(line):
+    in_str = False
+    esc = False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                return line[:i]
+    return line
+
+
+def autocommit_guard_error(body_lines):
+    """None when the fn body refuses in autocommit before its first SAVEPOINT,
+    else a short reason.  ``body_lines`` is the fn's raw source lines."""
+    text = "\n".join(_strip_line_comment(l) for l in body_lines)
+    masked = _mask(text)
+    positions = [
+        m.start()
+        for m in STRING_LIT.finditer(text)
+        if SAVEPOINT_SQL.search(re.sub(r'^r#*"|"#*$|^"|"$', "", m.group(0)))
+    ]
+    positions += [
+        m.start()
+        for m in re.finditer(r"\.savepoint\s*\(|\bsavepoint_with_name\s*\(", masked)
+    ]
+    if not positions:
+        return "no SAVEPOINT statement found in the fn body"
+    first = min(positions)
+    start = masked.find("{")
+    for g in GUARD_IF.finditer(masked, 0, first):
+        depth = masked.count("{", start, g.start()) - masked.count("}", start, g.start())
+        if depth != 1:
+            continue  # not at the top level of the fn body
+        d, k = 1, g.end()
+        while k < len(masked) and d:
+            d += (masked[k] == "{") - (masked[k] == "}")
+            k += 1
+        if k > first:
+            continue  # the block does not end before the SAVEPOINT
+        if REFUSAL.search(masked, g.end(), k):
+            return None
+    return (
+        "missing top-level `if <conn>.is_autocommit() { bail!/return Err }` "
+        "guard before the first SAVEPOINT"
+    )
+
+
+def evaluate(files, allowlist, guarded=frozenset()):
     srcs = {rel: Src(text) for rel, text in files.items()}
     hits = scan(files, srcs)
     used, bad = set(), []
@@ -563,6 +662,14 @@ def evaluate(files, allowlist):
                     rows.add(lit.line)
         for n in sorted(rows):
             bad.append((rel, 0, fn, "R5", src.raw[n - 1].strip()))
+    for rel, fn in sorted(used & set(guarded)):
+        span = fn_span(srcs[rel].lines, fn)
+        body_lines = srcs[rel].raw[span[0] : span[1] + 1] if span is not None else []
+        err = autocommit_guard_error(body_lines)
+        if err:
+            bad.append((rel, 0, fn, "R7", "%s fn %s: %s" % (rel, fn, err)))
+    for key in sorted(set(guarded) - set(allowlist)):
+        bad.append((key[0], 0, key[1], "R7", "guarded fn %s is not in ALLOWLIST" % (key,)))
     stale = sorted(k for k in allowlist if k not in used)
     return bad, stale, len(hits)
 
@@ -749,6 +856,95 @@ def _probes():
     for name in ("src/identity/attest.rs", "src/storage/model_attest.rs", "src/peer_attestation.rs"):
         bad, _, _ = run("fn f(c: &Connection) {\n c.unchecked_transaction();\n}\n", name)
         expect("red:" + name + " is scanned", len(bad) == 1)
+    # --- R7: autocommit guard before the first SAVEPOINT (#10413 F6) ---
+    gkey = ("src/sp.rs", "sp")
+    gallow = {gkey: "probe"}
+
+    def run7(text, guarded=frozenset({gkey})):
+        return evaluate({"src/sp.rs": text}, gallow, guarded)[0]
+
+    def fixture(guard):
+        return (
+            "pub fn sp(conn: &Connection) -> Result<()> {\n" + guard
+            + '    conn.execute_batch("SAVEPOINT s")?;\n    Ok(())\n}\n'
+        )
+
+    bail = '        anyhow::bail!("refused");\n'
+    g_ok = "    if conn.is_autocommit() {\n" + bail + "    }\n"
+    reason = (
+        "src/sp.rs fn sp: missing top-level `if <conn>.is_autocommit() "
+        "{ bail!/return Err }` guard before the first SAVEPOINT"
+    )
+    real_rel = "src/portability/atom_columns.rs"
+    real_key = (real_rel, "in_row_savepoint")
+    real_path = ROOT / real_rel
+    if real_path.is_file():
+        real = real_path.read_text(encoding="utf-8")
+        real_guard = (
+            "    if conn.is_autocommit() {\n"
+            '        anyhow::bail!("row savepoint refused: no BEGIN IMMEDIATE transaction is open (#5084)");\n'
+            "    }\n"
+        )
+        rd = {real_key: "probe"}
+        gg = frozenset({real_key})
+        bad, _, _ = evaluate({real_rel: real}, rd, gg)
+        expect("green:R7 real in_row_savepoint carries its guard", not bad)
+        if real_guard in real:
+            no_guard = real.replace(real_guard, "", 1)
+            bad, _, _ = evaluate({real_rel: no_guard}, rd, gg)
+            expect(
+                "red:R7 real fn with the guard deleted",
+                [(b[2], b[3], b[4]) for b in bad]
+                == [
+                    (
+                        "in_row_savepoint",
+                        "R7",
+                        real_rel + " fn in_row_savepoint: " + reason.split(": ", 1)[1],
+                    )
+                ],
+            )
+            bad, _, _ = evaluate({real_rel: no_guard}, rd, frozenset())
+            expect("mutant:R7 data dropped goes silent (requirement is load-bearing)", not bad)
+            inv = real_guard.replace("if conn", "if !conn")
+            bad, _, _ = evaluate({real_rel: real.replace(real_guard, inv, 1)}, rd, gg)
+            expect("red:R7 real fn with the guard inverted", [b[3] for b in bad] == ["R7"])
+            sav = '    conn.execute_batch("SAVEPOINT import_row")?;\n'
+            moved = no_guard.replace(sav, sav + real_guard, 1)
+            bad, _, _ = evaluate({real_rel: moved}, rd, gg)
+            expect("red:R7 real fn with the guard after the SAVEPOINT", [b[3] for b in bad] == ["R7"])
+        else:
+            expect("red:R7 real guard text not found in " + real_rel, False)
+    else:
+        expect("red:R7 real file missing: " + real_rel, False)
+    expect("green:R7 guard before SAVEPOINT", not run7(fixture(g_ok)))
+    expect(
+        "green:R7 return Err(anyhow::anyhow!(..)) form",
+        not run7(fixture('    if conn.is_autocommit() {\n        return Err(anyhow::anyhow!("refused"));\n    }\n')),
+    )
+    expect(
+        "green:R7 multi-line guard",
+        not run7(fixture('    if conn\n        .is_autocommit()\n    {\n        bail!("refused");\n    }\n')),
+    )
+    for label, guard in (
+        ("guard removed", ""),
+        ("guard inverted", "    if !conn.is_autocommit() {\n" + bail + "    }\n"),
+        ("guard block does not refuse", "    if conn.is_autocommit() {\n        log();\n    }\n"),
+        ("guard commented out", "    // if conn.is_autocommit() {\n    //" + bail.strip() + "\n    // }\n"),
+        ("guard in block comment", "    /* if conn.is_autocommit() {\n" + bail + "    } */\n"),
+        ("guard nested one level down", "    if cond {\n" + g_ok.replace("\n    ", "\n        ") + "    }\n"),
+        ("guard only in a string", '    let _ = "if conn.is_autocommit() { bail!(1) }";\n'),
+    ):
+        bad = run7(fixture(guard))
+        expect("red:R7 " + label, [(b[3], b[4]) for b in bad] == [("R7", reason)])
+    after = (
+        "pub fn sp(conn: &Connection) -> Result<()> {\n"
+        '    conn.execute_batch("SAVEPOINT s")?;\n' + g_ok + "    Ok(())\n}\n"
+    )
+    bad = run7(after)
+    expect("red:R7 guard after the SAVEPOINT", [(b[3], b[4]) for b in bad] == [("R7", reason)])
+    bad = run7(fixture(g_ok), frozenset({gkey, ("src/gone.rs", "g")}))
+    expect("red:R7 guarded key missing from ALLOWLIST", [b[3] for b in bad] == ["R7"])
+    expect("green:R7 fn not listed in the data is unchanged", not run7(fixture(""), frozenset()))
     # --- #6152: the BEGIN literal rule reads SQL argument positions only ---
     for label, text in (
         ("expect(\"begin\")", 'fn f(c: &Connection) {\n let t = WriteTxn::begin(c).expect("begin");\n}\n'),
@@ -1085,7 +1281,7 @@ def main(argv=None):
     if not (root / "src").is_dir():
         print("check-sqlite-write-txn-immediate: no src/ under %s" % root, file=sys.stderr)
         return 2
-    bad, stale, total = evaluate(load_tree(root), ALLOWLIST)
+    bad, stale, total = evaluate(load_tree(root), ALLOWLIST, REQUIRES_AUTOCOMMIT_GUARD)
     for rel, n, fn, rule, text in bad:
         if rule == "R0":
             print("%s:%d: [R0] layout or lexing cannot be resolved with certainty: %s" % (rel, n, text))
@@ -1093,6 +1289,8 @@ def main(argv=None):
         why = (
             "allowlisted read-only fn contains a write"
             if rule == "R5"
+            else "allowlisted savepoint fn lacks its autocommit refusal"
+            if rule == "R7"
             else (
                 "DEFERRED transaction (use WriteTxn::begin, or "
                 "Transaction::new_unchecked(.., TransactionBehavior::Immediate) "
