@@ -131,13 +131,15 @@ class ShardWiringTests(unittest.TestCase):
         self.assertTrue(self.body.rstrip().endswith('return "$rc"'))
 
     def test_partition_runs_with_the_doc_flag_and_fails_closed(self):
-        self.assertRegex(self.body, r'python3 scripts/ci/partition_test_binaries\.py --build-json "\$sd/build\.jsonl"'
+        self.assertRegex(self.body, r'python3 -I scripts/ci/partition_test_binaries\.py --build-json "\$sd/build\.jsonl"'
                                     r' --repo-root \. --out-dir "\$sd" --with-doc "\$with_doc" \|\| return "\$\?"')
 
     def test_watchdog_is_on_every_shard_run(self):
         text = ci_text()
         run_tests = function_body(text, 'run_tests')
-        self.assertIn('"$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" cargo test', run_tests)
+        # #7259: the timed run is cargo nextest run --profile ci (the prebuild stays cargo test).
+        self.assertIn('"$TIMEOUT_BIN" --signal=TERM --kill-after=60 "$WATCHDOG_SECS" '
+                      'cargo nextest run --profile ci --no-fail-fast', run_tests)
         shard = function_body(text, 'run_shard')
         self.assertEqual(len(re.findall(r'run_(?:doc_)?tests "\[\$\{name\}\]', shard)), 3)
 

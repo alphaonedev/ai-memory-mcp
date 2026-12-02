@@ -911,6 +911,9 @@ use title_slot_archive::{
     FederationMergePreimage, probe_federation_merge_preimage,
     snapshot_title_slot_preimage_if_overwritten,
 };
+// #4208 — the evidence-bound route-OUT dequarantine (child module: QUAL-10).
+mod dequarantine_verified;
+pub use dequarantine_verified::dequarantine_if_verified_unit;
 // `pub` (rather than `pub(crate)`) so the V-4 closeout
 // integration test suite (`tests/signed_events_chain_v34.rs`) can
 // invoke `migrate_v34_backfill_chain` directly to exercise the
@@ -2343,6 +2346,11 @@ fn insert_inner(
     // #1955 R45 — record-stop fence: outermost of the write funnel, so a
     // stopped record plane refuses even before governance evaluates.
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // v0.7.0 L1-6 Deliverable E — substrate governance pre-write
     // gate. Consults the (optional) `GOVERNANCE_PRE_WRITE` hook
     // BEFORE any SQL touches the DB; a refusal returns cleanly with
@@ -2853,7 +2861,7 @@ fn idempotent_err(code: &str, err: impl std::fmt::Display) -> String {
 /// of [`capture_turn_idempotent`]).
 const ERR_TX_BEGIN: &str = "TX_BEGIN_FAILED";
 const ERR_DEDUP_QUERY: &str = "DEDUP_QUERY_FAILED";
-const ERR_MEMORY_INSERT: &str = "MEMORY_INSERT_FAILED";
+pub(crate) const ERR_MEMORY_INSERT: &str = "MEMORY_INSERT_FAILED";
 const ERR_DEDUP_INSERT: &str = "DEDUP_INSERT_FAILED";
 const ERR_DEDUP_BUILD: &str = "DEDUP_BUILD_FAILED";
 
@@ -3307,6 +3315,11 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
     match mode {
         ConflictMode::Merge => insert(conn, mem),
         ConflictMode::Error => {
+            // #10403 — this branch issues its own INSERT (it bypasses
+            // `insert`), so it normalises the write clocks itself: the same
+            // canonical form and the same refusals as every other funnel.
+            let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+            let mem = clocked.as_ref().unwrap_or(mem);
             // v0.7.0 L1-6 Deliverable E — fire the pre-write governance
             // hook BEFORE the existence-check `SELECT`. The Merge and
             // Version branches reach the hook via the `insert(..)`
@@ -6102,9 +6115,12 @@ fn purge_and_tombstone_forget(
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (id, ns, agent_id) in &victims_detail {
-        let signable = forget_tombstone_signable_bytes(id, ns, now);
-        let signature: Option<Vec<u8>> =
-            crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+        let signable = forget_tombstone_signing_body(id, ns, now);
+        let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+            crate::governance::daemon_signer::DaemonDomain::Tombstone,
+            &signable,
+        )
+        .map(|(sig, _)| sig);
         conn.execute(
             "INSERT OR IGNORE INTO forget_tombstones \
                  (memory_id, namespace, forgotten_at, agent_id, signature) \
@@ -6165,11 +6181,23 @@ pub fn forget_tombstone_signable_bytes(
     namespace: &str,
     forgotten_at: &str,
 ) -> Vec<u8> {
-    const DOMAIN: &[u8] = b"forget-tombstone-v1\x00";
-    let mut bytes = Vec::with_capacity(
-        DOMAIN.len() + memory_id.len() + namespace.len() + forgotten_at.len() + 2,
-    );
-    bytes.extend_from_slice(DOMAIN);
+    crate::governance::daemon_signer::preimage(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &forget_tombstone_signing_body(memory_id, namespace, forgotten_at),
+    )
+}
+
+/// #10074 — the tombstone body the daemon signs under
+/// [`crate::governance::daemon_signer::DaemonDomain::Tombstone`]; tag plus body is byte-identical to
+/// [`forget_tombstone_signable_bytes`], so every stored tombstone signature
+/// still verifies.
+#[must_use]
+pub fn forget_tombstone_signing_body(
+    memory_id: &str,
+    namespace: &str,
+    forgotten_at: &str,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(memory_id.len() + namespace.len() + forgotten_at.len() + 2);
     bytes.extend_from_slice(memory_id.as_bytes());
     bytes.push(0);
     bytes.extend_from_slice(namespace.as_bytes());
@@ -6686,9 +6714,12 @@ fn tombstone_and_erase(
     let actor = agent_id.filter(|s| !s.is_empty()).unwrap_or(fallback_actor);
     crypto_erase_and_attest(conn, id, actor, now)?;
     // Mandatory signed tombstone (federation resurrection guard).
-    let signable = forget_tombstone_signable_bytes(id, namespace, now);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signable = forget_tombstone_signing_body(id, namespace, now);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     conn.execute(
         "INSERT OR IGNORE INTO forget_tombstones \
              (memory_id, namespace, forgotten_at, agent_id, signature) \
@@ -12145,170 +12176,191 @@ pub fn entity_register(
     // otherwise land verbatim under the certified `refuse` posture (the
     // canonical_name is already screened). Caller-origin disposition: refuse
     // mode rejects here; redact mode masks the stored form below; off stores
-    // verbatim. Screened up-front so a mid-loop refusal cannot leave a
-    // partially-written entity (this funnel is not transaction-wrapped).
+    // verbatim. Screened up-front before opening the write transaction below.
     for alias in aliases {
         crate::secret_screen::screen_for_caller(alias.trim())
             .map_err(|e| anyhow::anyhow!("alias rejected: {e}"))?;
     }
 
-    // Look up an existing entity in this namespace by canonical_name +
-    // metadata.kind. If a non-entity memory occupies the same
-    // (title, namespace), surface a hard error instead of upserting.
-    let existing_id: Option<String> = match conn.query_row(
-        "SELECT id FROM memories
-         WHERE namespace = ?1 AND title = ?2
-           AND COALESCE(json_extract(metadata, '$.kind'), '') = ?3",
-        params![namespace, canonical_name, ENTITY_KIND],
-        |r| r.get::<_, String>(0),
-    ) {
-        Ok(id) => Some(id),
-        Err(rusqlite::Error::QueryReturnedNoRows) => None,
-        Err(e) => return Err(e.into()),
-    };
+    // #10408 — atomic write boundary covering the entity lookup/collision
+    // check, optional `session_signer::seal_sync` replay-ledger admission,
+    // `insert(conn, &mem)`, and `entity_aliases` inserts. Any post-seal
+    // failure rolls back the `attested_write_ledger` row, entity memory row,
+    // and aliases together so no spent ledger row or partial entity survives.
+    let (entity_id, created) = connection::in_write_txn(conn, || -> Result<(String, bool)> {
+        // #2993 / #10408 (P4-SEC-1): compute the storage form of `canonical_name`
+        // BEFORE lookup/collision checks so redact-mode re-registration matches
+        // the existing entity (avoiding duplicate sealing) and detects collisions
+        // with non-entity rows under the redacted title.
+        let stored_canonical = crate::secret_screen::redact_for_storage(canonical_name)
+            .unwrap_or_else(|| canonical_name.to_string());
 
-    let (entity_id, created) = if let Some(id) = existing_id {
-        (id, false)
-    } else {
-        let collision: Option<String> = match conn.query_row(
-            "SELECT id FROM memories
-             WHERE namespace = ?1 AND title = ?2
-               AND COALESCE(json_extract(metadata, '$.kind'), '') != ?3",
-            params![namespace, canonical_name, ENTITY_KIND],
+        // Look up an existing live entity in this namespace by stored_canonical +
+        // metadata.kind. If a live non-entity memory occupies the same
+        // (title, namespace), surface a hard error instead of upserting.
+        let existing_id: Option<String> = match conn.query_row(
+            &format!(
+                "SELECT id FROM memories
+                 WHERE namespace = ?1 AND title = ?2
+                   AND {}
+                   AND COALESCE(json_extract(metadata, '$.kind'), '') = ?3",
+                crate::models::TITLE_SLOT_INDEX_PREDICATE
+            ),
+            params![namespace, &stored_canonical, ENTITY_KIND],
             |r| r.get::<_, String>(0),
         ) {
             Ok(id) => Some(id),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
-        if collision.is_some() {
-            // #962 typed envelope — UniqueConflict (409).
-            return Err(anyhow::Error::new(StorageError::UniqueConflict {
-                reason: format!(
-                    "entity_register: title '{canonical_name}' in namespace '{namespace}' is already used by a non-entity memory"
-                ),
-            }));
-        }
 
-        // Build metadata: caller-supplied object merged, kind forced
-        // to "entity", agent_id preserved from caller when not set.
-        let mut meta_map = match extra_metadata {
-            serde_json::Value::Object(m) => m.clone(),
-            _ => serde_json::Map::new(),
-        };
-        meta_map.insert(
-            "kind".to_string(),
-            serde_json::Value::String(ENTITY_KIND.to_string()),
-        );
-        // #3171 — the RESOLVED id WINS. `or_insert` let a caller-supplied
-        // inline `metadata.agent_id` take precedence over the id the MCP
-        // handler had just put through `validate_agent_id`, so the owner stamp
-        // could carry a value that never crossed the RESERVED_AGENT_IDS check
-        // (#977) or the caller binding — the same undeclared-second-identity-
-        // channel #3171 removed from `memory_offload`/`memory_deref`. When no
-        // id is resolved, an inline value is still honoured unchanged.
-        if let Some(a) = agent_id {
-            meta_map.insert(
-                "agent_id".to_string(),
-                serde_json::Value::String(a.to_string()),
-            );
-        }
-        // #3014 — the entity row is a memory-creating TENANT write; cross the
-        // attestation posture like `store`. entity_register presents no caller
-        // signature, so under global-strict attestation it is REFUSED (no
-        // provenance-less durable row lands under a posture that promises
-        // attestation); under the permissive posture the row's metadata is
-        // stamped `attest_level="claimed"` so an attestation census is truthful.
-        // Refuses BEFORE the insert below, so no partial row is written.
-        let mut metadata = serde_json::Value::Object(meta_map);
-        // #9926 — an entity registered by the stdio session agent is sealed
-        // (signed and verified) below instead of crossing the unsigned gate.
-        let session_agent = agent_id.filter(|a| crate::identity::session_signer::covers(a));
-        if session_agent.is_none() {
-            crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
-        }
-
-        let now = if session_agent.is_some() {
-            crate::identity::attest::now_attestable_rfc3339()
+        let (entity_id, created) = if let Some(id) = existing_id {
+            (id, false)
         } else {
-            Utc::now().to_rfc3339()
-        };
-        let mut mem = Memory {
-            cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
-            valid_from: None,
-            valid_until: None,
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: namespace.to_string(),
-            title: canonical_name.to_string(),
-            content: canonical_name.to_string(),
-            tags: vec![ENTITY_TAG.to_string()],
-            priority: 7,
-            confidence: 1.0,
-            source: "api".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-        };
-        if let Some(agent) = session_agent {
-            use crate::identity::session_signer::{SealOutcome, seal_sync};
-            // The unsigned gate was skipped because the signer covers this
-            // agent, so anything but `Signed` refuses (fail closed).
-            match seal_sync(conn, &mut mem, agent) {
-                SealOutcome::Signed => {}
-                SealOutcome::UnsignedOtherAgent => {
-                    return Err(crate::errors::refusal(
-                        crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
-                    ));
-                }
-                SealOutcome::Refused(reason) => return Err(crate::errors::refusal(reason)),
+            let collision: Option<String> = match conn.query_row(
+                &format!(
+                    "SELECT id FROM memories
+                     WHERE namespace = ?1 AND title = ?2
+                       AND {}
+                       AND COALESCE(json_extract(metadata, '$.kind'), '') != ?3",
+                    crate::models::TITLE_SLOT_INDEX_PREDICATE
+                ),
+                params![namespace, &stored_canonical, ENTITY_KIND],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(id) => Some(id),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if collision.is_some() {
+                // #962 typed envelope — UniqueConflict (409).
+                return Err(anyhow::Error::new(StorageError::UniqueConflict {
+                    reason: format!(
+                        "entity_register: title '{stored_canonical}' in namespace '{namespace}' is already used by a non-entity memory"
+                    ),
+                }));
             }
-        }
-        let id = insert(conn, &mem).context("insert entity memory")?;
-        (id, true)
-    };
 
-    let now = Utc::now().to_rfc3339();
-    {
-        let mut stmt = conn.prepare(
-            "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, created_at)
-             VALUES (?1, ?2, ?3)",
-        )?;
-        // canonical_name is always reachable via entity_get_by_alias.
-        // Without this row, registering an entity with no aliases makes
-        // it unreachable by name (NHI-P3-T2).
-        // #2993 — persist the STORAGE form of each alias (redact mode masks a
-        // credential; refuse mode already rejected above; off = verbatim) so no
-        // raw secret lands in `entity_aliases`. The canonical_name alias is
-        // masked too for parity with the redact-mode entity title/content.
-        let stored_canonical = crate::secret_screen::redact_for_storage(canonical_name)
-            .unwrap_or_else(|| canonical_name.to_string());
-        stmt.execute(params![entity_id, stored_canonical, now])?;
-        for alias in aliases {
-            let trimmed = alias.trim();
-            if trimmed.is_empty() || trimmed == canonical_name {
-                continue;
+            // Build metadata: caller-supplied object merged, kind forced
+            // to "entity", agent_id preserved from caller when not set.
+            let mut meta_map = match extra_metadata {
+                serde_json::Value::Object(m) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            meta_map.insert(
+                "kind".to_string(),
+                serde_json::Value::String(ENTITY_KIND.to_string()),
+            );
+            // #3171 — the RESOLVED id WINS. `or_insert` let a caller-supplied
+            // inline `metadata.agent_id` take precedence over the id the MCP
+            // handler had just put through `validate_agent_id`, so the owner stamp
+            // could carry a value that never crossed the RESERVED_AGENT_IDS check
+            // (#977) or the caller binding — the same undeclared-second-identity-
+            // channel #3171 removed from `memory_offload`/`memory_deref`. When no
+            // id is resolved, an inline value is still honoured unchanged.
+            if let Some(a) = agent_id {
+                meta_map.insert(
+                    "agent_id".to_string(),
+                    serde_json::Value::String(a.to_string()),
+                );
             }
-            let stored = crate::secret_screen::redact_for_storage(trimmed)
-                .unwrap_or_else(|| trimmed.to_string());
-            stmt.execute(params![entity_id, stored, now])?;
+            // #3014 — the entity row is a memory-creating TENANT write; cross the
+            // attestation posture like `store`. entity_register presents no caller
+            // signature, so under global-strict attestation it is REFUSED (no
+            // provenance-less durable row lands under a posture that promises
+            // attestation); under the permissive posture the row's metadata is
+            // stamped `attest_level="claimed"` so an attestation census is truthful.
+            // Refuses BEFORE the insert below, so no partial row is written.
+            let mut metadata = serde_json::Value::Object(meta_map);
+            // #9926 — an entity registered by the stdio session agent is sealed
+            // (signed and verified) below instead of crossing the unsigned gate.
+            let session_agent = agent_id.filter(|a| crate::identity::session_signer::covers(a));
+            if session_agent.is_none() {
+                crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+            }
+
+            let now = if session_agent.is_some() {
+                crate::identity::attest::now_attestable_rfc3339()
+            } else {
+                Utc::now().to_rfc3339()
+            };
+            let mut mem = Memory {
+                cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
+                valid_from: None,
+                valid_until: None,
+                id: uuid::Uuid::new_v4().to_string(),
+                tier: Tier::Long,
+                namespace: namespace.to_string(),
+                title: canonical_name.to_string(),
+                content: canonical_name.to_string(),
+                tags: vec![ENTITY_TAG.to_string()],
+                priority: 7,
+                confidence: 1.0,
+                source: "api".to_string(),
+                access_count: 0,
+                created_at: now.clone(),
+                updated_at: now,
+                last_accessed_at: None,
+                expires_at: None,
+                metadata,
+                reflection_depth: 0,
+                memory_kind: crate::models::MemoryKind::Observation,
+                entity_id: None,
+                persona_version: None,
+                citations: Vec::new(),
+                source_uri: None,
+                source_span: None,
+                confidence_source: ConfidenceSource::CallerProvided,
+                confidence_signals: None,
+                confidence_decayed_at: None,
+                version: 1,
+                lifecycle_state: crate::models::LifecycleState::Open,
+            };
+            if let Some(agent) = session_agent {
+                use crate::identity::session_signer::{SealOutcome, seal_sync};
+                // The unsigned gate was skipped because the signer covers this
+                // agent, so anything but `Signed` refuses (fail closed).
+                match seal_sync(conn, &mut mem, agent) {
+                    SealOutcome::Signed => {}
+                    SealOutcome::UnsignedOtherAgent => {
+                        return Err(crate::errors::refusal(
+                            crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                        ));
+                    }
+                    SealOutcome::Refused(reason) => return Err(crate::errors::refusal(reason)),
+                }
+                crate::validate::validate_metadata(&mem.metadata)
+                    .context("entity metadata exceeds size limit")?;
+            }
+            let id = insert_no_overwrite(conn, &mem).context("insert entity memory")?;
+            (id, true)
+        };
+
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut stmt = conn.prepare(
+                "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, created_at)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            // canonical_name is always reachable via entity_get_by_alias.
+            // Without this row, registering an entity with no aliases makes
+            // it unreachable by name (NHI-P3-T2).
+            // #2993 — `stored_canonical` computed above holds the STORAGE form
+            // so no raw secret lands in `entity_aliases`.
+            stmt.execute(params![entity_id, &stored_canonical, now])?;
+            for alias in aliases {
+                let trimmed = alias.trim();
+                if trimmed.is_empty() || trimmed == canonical_name {
+                    continue;
+                }
+                let stored = crate::secret_screen::redact_for_storage(trimmed)
+                    .unwrap_or_else(|| trimmed.to_string());
+                stmt.execute(params![entity_id, stored, now])?;
+            }
         }
-    }
+
+        Ok((entity_id, created))
+    })?;
 
     let aliases_out = list_entity_aliases(conn, &entity_id)?;
 
@@ -17858,9 +17910,23 @@ pub fn export_all(conn: &Connection) -> Result<Vec<Memory>> {
         "SELECT * FROM memories WHERE (expires_at IS NULL OR expires_at > ?1) {lifecycle_vis} ORDER BY created_at ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![now], row_to_memory)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    // #10028 / #10032 — a row sealed at rest is classified from its
+    // `encrypted_envelope` column BEFORE any decrypt and refuses the whole
+    // export: no export format carries the envelope (3-agent vote 71472661
+    // V3-STD4-SCOPE C-3).
+    let rows = stmt.query_map(params![now], |r| {
+        crate::export_sealed::classify_sqlite_row(r, row_to_memory)
+    })?;
+    let mut guard =
+        crate::export_sealed::SealedRowGuard::new(crate::export_sealed::tables::MEMORIES);
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(m) = guard.take(row?) {
+            out.push(m);
+        }
+    }
+    guard.finish().map_err(anyhow::Error::new)?;
+    Ok(out)
 }
 
 /// v1.0.0 #2490 — the rows `export_all` excluded IN SQL, before any
@@ -17987,30 +18053,26 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- `federation_merge_preserves_local_cid` holds.
                 cid = memories.cid,
                 cid_genesis = memories.cid_genesis,
-                content = CASE WHEN excluded.updated_at > memories.updated_at
-                                 OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                content = CASE WHEN {newer}
                                THEN excluded.content ELSE memories.content END,
                 -- #228 Commit B — the at-rest ciphertext envelope moves with
                 -- `content` under the IDENTICAL newer-wins tiebreak so the
                 -- placeholder and its ciphertext are never split across the
                 -- winner boundary (a winner's placeholder with the loser's
                 -- ciphertext would be undecryptable).
-                encrypted_envelope = CASE WHEN excluded.updated_at > memories.updated_at
-                                            OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                encrypted_envelope = CASE WHEN {newer}
                                           THEN excluded.encrypted_envelope ELSE memories.encrypted_envelope END,
-                tags = CASE WHEN excluded.updated_at > memories.updated_at
-                              OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                tags = CASE WHEN {newer}
                             THEN excluded.tags ELSE memories.tags END,
                 priority = MAX(memories.priority, excluded.priority),
                 confidence = MAX(memories.confidence, excluded.confidence),
-                source = CASE WHEN excluded.updated_at > memories.updated_at
-                                OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                source = CASE WHEN {newer}
                               THEN excluded.source ELSE memories.source END,
                 tier = CASE WHEN excluded.tier = 'long' THEN 'long'
                             WHEN memories.tier = 'long' THEN 'long'
                             WHEN excluded.tier = 'mid' THEN 'mid'
                             ELSE memories.tier END,
-                updated_at = MAX(memories.updated_at, excluded.updated_at),
+                updated_at = CASE WHEN {newer_clock} THEN excluded.updated_at ELSE memories.updated_at END,
                 access_count = MAX(memories.access_count, excluded.access_count),
                 -- v1.0.0 #2335 (FBL-20) — expires_at was the ONLY LWW-class
                 -- column with NO newer-wins guard: the bare
@@ -18042,8 +18104,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- object has `agent_id` removed; one CASE arm evaluates).
                 metadata = CASE WHEN {unstamped_owner}
                     THEN json_remove(json_patch(
-                        CASE WHEN excluded.updated_at > memories.updated_at
-                                  OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                        CASE WHEN {newer}
                              THEN {newer_metadata}
                              ELSE memories.metadata END,
                         COALESCE(
@@ -18056,8 +18117,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                         )
                     ), '$.agent_id')
                     ELSE json_patch(
-                        CASE WHEN excluded.updated_at > memories.updated_at
-                                  OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                        CASE WHEN {newer}
                              THEN {newer_metadata}
                              ELSE memories.metadata END,
                         COALESCE(
@@ -18088,8 +18148,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- COALESCE semantics so a federation merge that lacks
                 -- provenance does not blank out a value the local row
                 -- already had.
-                citations = CASE WHEN excluded.updated_at > memories.updated_at
-                                      OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                citations = CASE WHEN {newer}
                                  THEN excluded.citations ELSE memories.citations END,
                 source_uri = COALESCE(excluded.source_uri, memories.source_uri),
                 source_span = COALESCE(excluded.source_span, memories.source_span),
@@ -18116,26 +18175,22 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- float-equality test.
                 confidence_source = CASE WHEN excluded.confidence > memories.confidence
                                               OR (excluded.confidence = memories.confidence
-                                                  AND (excluded.updated_at > memories.updated_at
-                                                       OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                  AND ({newer}))
                                          THEN excluded.confidence_source ELSE memories.confidence_source END,
                 confidence_signals = CASE WHEN excluded.confidence > memories.confidence
                                                OR (excluded.confidence = memories.confidence
-                                                   AND (excluded.updated_at > memories.updated_at
-                                                        OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                   AND ({newer}))
                                           THEN excluded.confidence_signals ELSE memories.confidence_signals END,
                 confidence_decayed_at = CASE WHEN excluded.confidence > memories.confidence
                                                   OR (excluded.confidence = memories.confidence
-                                                      AND (excluded.updated_at > memories.updated_at
-                                                           OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)))
+                                                      AND ({newer}))
                                              THEN excluded.confidence_decayed_at ELSE memories.confidence_decayed_at END,
                 -- v0.7.0 polish PERF-8 (#781) — newer-wins on the mention
                 -- tag (the winning row's content is the one a future matcher
                 -- query expects to find); otherwise preserve the local tag
                 -- so a stale peer that lacks the structured entity_id
                 -- metadata cannot blank out a value the index serves.
-                mentioned_entity_id = CASE WHEN excluded.updated_at > memories.updated_at
-                                                OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                mentioned_entity_id = CASE WHEN {newer}
                                            THEN COALESCE(excluded.mentioned_entity_id, memories.mentioned_entity_id)
                                            ELSE memories.mentioned_entity_id END,
                 -- #1631 (decide-once, #1029 contract) — `version` IS
@@ -18183,12 +18238,17 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- `valid_until` follows the newer-wins tiebreak so a peer that
                 -- CLOSED a claim (set the upper bound) replicates that close.
                 valid_from = memories.valid_from,
-                valid_until = CASE WHEN excluded.updated_at > memories.updated_at
-                                     OR (excluded.updated_at = memories.updated_at AND excluded.id > memories.id)
+                valid_until = CASE WHEN {newer}
                                    THEN excluded.valid_until ELSE memories.valid_until END
              RETURNING id",
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
-        lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case("excluded", "memories"),
+        lifecycle_case = crate::models::crdt_merge::lifecycle_local_taint_wins_case(
+            "excluded",
+            "memories",
+            &crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", true),
+        ),
+        newer = crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", true),
+        newer_clock = crate::models::write_clock::sqlite_updated_at_newer("excluded", "memories", false),
         newer_metadata = crate::models::crdt_merge::sqlite_title_slot_newer_metadata(),
         unstamped_owner =
             crate::identity::owner_stamp::sqlite_unstamped_predicate(
@@ -18215,6 +18275,11 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // on THIS substrate (the issue's "atomic write-fence"). The bytes are
     // not lost; the peer retries / re-pushes after resume.
     crate::storage::record_stop::gate_storage_conn(conn)?;
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // v0.7.0 L1-6 Deliverable E — substrate governance pre-write
     // gate. Federation `sync_push` / catchup-loop peer pushes flow
     // through this entry point; treating them identically to direct
@@ -18589,6 +18654,11 @@ pub fn merge_inbound(
 /// Bubbles up serde encode errors for the JSON-shaped columns and any
 /// rusqlite error from the UPDATE.
 fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Result<()> {
+    // #10403 — store every write clock in the ONE canonical form the
+    // postgres twin stores (`models::write_clock`); an unparseable clock is
+    // refused here with its exact reason, before any SQL, never stored.
+    let clocked = crate::models::write_clock::canonical_memory_clocks(mem)?;
+    let mem = clocked.as_ref().unwrap_or(mem);
     // #1773 (MEDIUM) — snapshot the pre-merge row before this peer-driven
     // LWW content overwrite, mirroring the #1725 in_place_edit snapshot, so a
     // federation merge where the remote wins the tiebreak leaves a recoverable
@@ -22112,10 +22182,21 @@ pub fn memories_updated_since_counted(
 /// DELIBERATELY not on any per-request path: it re-tokenizes every row of
 /// `memories` and is prepared as a WRITER, so it holds the WAL write lock
 /// for its whole O(corpus) duration. Reached only from
-/// [`crate::background::fts_integrity`] (paced) and `ai-memory doctor`
-/// (explicit, operator-invoked).
+/// [`crate::background::fts_integrity`] (paced) and the doctor's Index
+/// section on a writable connection. The `ai-memory doctor` verb opens the
+/// database read-only (#3434), so it reports `not_observed` for this check
+/// and never runs it.
+///
+/// #4036 / #9128: `rank = 1` makes FTS5 compare every posting with the
+/// external `memories` content. The default form (no rank) only checks the
+/// internal index structure and certifies stale, missing or ghost postings
+/// as healthy, so the paced worker and the `/health` and
+/// `/monitoring/status` surfaces that read its cached verdict reported "ok"
+/// while a live memory was absent from the index. The check holds the
+/// writer lock for a time linear in the corpus with no runtime cap
+/// (PRE-EXISTING #9181).
 const SQL_FTS_INTEGRITY_CHECK: &str =
-    "INSERT INTO memories_fts(memories_fts) VALUES('integrity-check')";
+    "INSERT INTO memories_fts(memories_fts, rank) VALUES('integrity-check', 1)";
 
 /// A term deliberately absent from any real corpus, so the liveness probe
 /// below is a single miss in the FTS5 segment index rather than a doclist walk.
@@ -22140,8 +22221,8 @@ pub fn ping(conn: &Connection) -> Result<()> {
 /// A `MATCH` for a term that is not in the vocabulary resolves to one lookup
 /// in the segment b-tree: it proves the `fts5` module is registered and the
 /// shadow tables (`memories_fts_data` / `_idx` / `_config`) are readable,
-/// which is a real signal — a dropped sync trigger or a missing shadow table
-/// surfaces here. It is a `SELECT`, so it takes no write lock, and its cost
+/// which can expose missing shadow tables. It does not inspect sync triggers
+/// or detect stale postings. This `SELECT` takes no write lock; its cost
 /// is independent of corpus size (measured <0.1 ms warm at both 8k and 130k
 /// rows).
 ///
@@ -23696,24 +23777,34 @@ fn emit_pending_action_event(
 /// `execute_pending_action` runs the IDENTICAL check rather than a
 /// hand-copied twin (the copy is what diverged in the first place).
 pub(crate) fn verify_payload_agent_id(pa: &PendingAction) -> Result<()> {
-    let payload_agent_id = pa
+    // Check BOTH top-level `payload.agent_id` AND `payload.metadata.agent_id`
+    // independently (#10408 P3-SEC-2 / P4-CODE-M1) so a matching top-level
+    // `agent_id` cannot shadow a mismatched/non-string `metadata.agent_id`,
+    // and both channels surface through the S5-H4 signed-audit-chain refusal.
+    if let Some(claimed) = pa
         .payload
         .get("agent_id")
         .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            pa.payload
-                .get("metadata")
-                .and_then(|m| m.get("agent_id"))
-                .and_then(serde_json::Value::as_str)
-        });
-    if let Some(claimed) = payload_agent_id
         && claimed != pa.requested_by
     {
-        // #962 typed envelope — ApproverLaundering maps to 403 FORBIDDEN
-        // via MemoryError::RefusedByGovernance (S5-H4 contract).
         return Err(anyhow::Error::new(StorageError::ApproverLaundering {
             pending_id: pa.id.clone(),
             claimed: claimed.to_string(),
+            requester: pa.requested_by.clone(),
+        }));
+    }
+    if let Some(meta_agent) = pa
+        .payload
+        .get("metadata")
+        .and_then(|m| m.get(crate::META_KEY_AGENT_ID))
+        && !meta_agent.is_null()
+        && meta_agent.as_str() != Some(pa.requested_by.as_str())
+    {
+        return Err(anyhow::Error::new(StorageError::ApproverLaundering {
+            pending_id: pa.id.clone(),
+            claimed: meta_agent
+                .as_str()
+                .map_or_else(|| meta_agent.to_string(), str::to_owned),
             requester: pa.requested_by.clone(),
         }));
     }
@@ -24310,14 +24401,86 @@ pub fn execute_pending_action_gated(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
-                // #9953 F2 — stamp fresh id + updated_at; preserve the signed
-                // `created_at` verbatim for attested payloads and insert
-                // without silent upsert-overwrite so a pre-existing row's
-                // older `created_at` cannot invalidate `write_signature`.
-                let has_signed_attestation = prepare_pending_store_memory(&mut mem)?;
+                // #4357 / #9953 F2 / #10408 — `prepare_pending_store_memory`
+                // enforces object metadata (null -> `{}`), stamps
+                // `metadata.agent_id = pa.requested_by`, scrubs stray
+                // attestation keys on unsigned rows, and preserves a verified
+                // signed payload's `created_at` and signature verbatim via
+                // `insert_no_overwrite`. Only unsigned pending rows covered by
+                // the session signer get sealed inside `#10408`'s single write
+                // transaction.
+                let has_signed_attestation =
+                    prepare_pending_store_memory(&mut mem, &pa.requested_by)?;
+                let session_agent = (!has_signed_attestation
+                    && crate::identity::session_signer::covers(&pa.requested_by))
+                .then_some(pa.requested_by.as_str());
                 let actual_id = if has_signed_attestation {
                     insert_no_overwrite(conn, &mem)?
+                } else if let Some(agent) = session_agent {
+                    let now = crate::identity::attest::now_attestable_rfc3339();
+                    mem.created_at.clone_from(&now);
+                    mem.updated_at = now;
+                    connection::in_write_txn(conn, || {
+                        use crate::identity::session_signer::{
+                            SEAL_REFUSAL_PREFIX, SealOutcome, reseal_row_sync, seal_sync,
+                        };
+                        // #10408 (P3-SEC-3): redact before title lookup so idempotent pending
+                        // replay matches the already-redacted row under secret-screen redact mode.
+                        crate::identity::attest::redact_before_sign(&mut mem);
+                        // #10408 (P2-SEC-1 / P3-SEC-1): under the write lock, if a live
+                        // `(title, namespace)` row already exists (e.g. idempotent pending replay
+                        // or updating the requester's own title), verify ownership, enforce the
+                        // why-trace gate, update in place, and re-seal over the surviving row's
+                        // preserved `created_at` instead of letting `ON CONFLICT DO UPDATE`
+                        // discard it.
+                        if let Some(existing_id) =
+                            find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
+                            && let Some(dup) = get(conn, &existing_id)?
+                        {
+                            let existing_owner = dup
+                                .metadata
+                                .get(crate::META_KEY_AGENT_ID)
+                                .and_then(serde_json::Value::as_str);
+                            if existing_owner != Some(agent) {
+                                return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));
+                            }
+                            consult_why_trace_gate(&mem)?;
+                            let preserved = crate::identity::preserve_provenance_keys_for_merge(
+                                &dup.metadata,
+                                &mem.metadata,
+                            );
+                            let _ = update(
+                                conn,
+                                &dup.id,
+                                None,
+                                Some(mem.content.as_str()),
+                                Some(&mem.tier),
+                                None,
+                                Some(&mem.tags),
+                                Some(mem.priority),
+                                Some(mem.confidence),
+                                None,
+                                Some(&preserved),
+                            )?;
+                            let _ = reseal_row_sync(conn, &dup.id, agent)
+                                .map_err(crate::errors::refusal)?;
+                            return Ok(dup.id);
+                        }
+                        match seal_sync(conn, &mut mem, agent) {
+                            SealOutcome::Signed => {}
+                            SealOutcome::UnsignedOtherAgent => {
+                                return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));
+                            }
+                            SealOutcome::Refused(reason) => {
+                                return Err(crate::errors::refusal(reason));
+                            }
+                        }
+                        crate::validate::validate_metadata(&mem.metadata)
+                            .context("pending store metadata exceeds size limit")?;
+                        insert_with_conflict(conn, &mem, ConflictMode::Error)
+                    })?
                 } else {
+                    crate::identity::attest::gate_unsigned_surface_attestation(&mut mem.metadata)?;
                     insert(conn, &mem)?
                 };
                 Some(actual_id)
@@ -24401,28 +24564,41 @@ pub fn execute_pending_action_gated(
     Ok(memory_id)
 }
 
-/// #9953 F2 — prepare a deserialised `PendingAction` `"store"` payload for
-/// execution on either SQLite or PostgreSQL.
+/// #9953 F2 / #10408 — prepare a deserialised `PendingAction` `"store"`
+/// payload for execution on either SQLite or PostgreSQL.
 ///
-/// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
-/// When the queued payload carries a persisted `write_signature` or
-/// `attest_level == "agent_attested"`, `created_at` MUST be preserved verbatim
-/// so the signature (which commits to `created_at`) stays verifiable; a signed
-/// payload missing a valid RFC3339 `created_at` fails closed rather than
-/// overwriting `created_at` and landing an `agent_attested` row with a forged
-/// signature. Returns `true` when the payload carries a signed attestation.
-pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
+/// Enforces object metadata (`null` coerces to `{}`), stamps
+/// `metadata.agent_id = requested_by`, stamps a fresh `id`, resets
+/// `access_count`, and updates `updated_at = now`. When the queued payload
+/// carries `attest_level == "agent_attested"` (which holds for all genuinely
+/// verified v1/v2 caller-signed and queue-time session-sealed writes),
+/// `created_at` MUST be preserved verbatim so the signature (which commits to
+/// `created_at`) stays verifiable; a signed payload missing a valid RFC3339
+/// `created_at` fails closed rather than overwriting `created_at` and landing
+/// an `agent_attested` row with a forged signature. On any unsigned/claimed
+/// payload, removes any stray `attest_level` and `write_signature` keys in
+/// place and returns `Ok(false)` so the caller runs session sealing or
+/// `gate_unsigned_surface_attestation`.
+pub(crate) fn prepare_pending_store_memory(mem: &mut Memory, requested_by: &str) -> Result<bool> {
+    if mem.metadata.is_null() {
+        mem.metadata = serde_json::json!({});
+    }
+    let Some(obj) = mem.metadata.as_object_mut() else {
+        return Err(anyhow::Error::new(StorageError::InvalidArgument {
+            reason: "invalid store payload: metadata must be a JSON object".into(),
+        }));
+    };
+    obj.insert(
+        crate::META_KEY_AGENT_ID.to_string(),
+        serde_json::Value::String(requested_by.to_string()),
+    );
     let now = Utc::now().to_rfc3339();
-    let has_signed_attestation = mem
-        .metadata
-        .get(field_names::WRITE_SIGNATURE)
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.is_empty())
-        || mem
-            .metadata
-            .get(field_names::ATTEST_LEVEL)
-            .and_then(|v| v.as_str())
-            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    let has_signed_attestation = obj.get(field_names::ATTEST_LEVEL).and_then(|v| v.as_str())
+        == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    if !has_signed_attestation {
+        obj.remove(field_names::ATTEST_LEVEL);
+        obj.remove(field_names::WRITE_SIGNATURE);
+    }
     mem.id = uuid::Uuid::new_v4().to_string();
     if has_signed_attestation {
         if mem.created_at.trim().is_empty()

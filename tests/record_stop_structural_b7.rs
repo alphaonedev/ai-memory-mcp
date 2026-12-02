@@ -57,6 +57,9 @@
 //! allowlisted", not "every write is gated at run time". The run-time
 //! proof is the record-stop behavioural cells.
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::collections::{HashMap, HashSet};
 
 #[path = "common/cfg_test_modules.rs"]
@@ -1779,7 +1782,7 @@ const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 12;
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = root.join("src");
+    let src_root = pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN);
     let mut files = Vec::new();
     walk_rs(&src_root, &mut files);
     let sources: Vec<(String, String)> = files
@@ -1944,8 +1947,10 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         extra.join("\n  ")
     );
 
-    let sqlite_src = fs::read_to_string(root.join("src/storage/mod.rs")).expect("storage/mod.rs");
-    let pg_src = fs::read_to_string(root.join("src/store/postgres.rs")).expect("postgres.rs");
+    let sqlite_src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/mod.rs")))
+        .expect("storage/mod.rs");
+    let pg_src = fs::read_to_string(pathpin::pin_file(root.join("src/store/postgres.rs")))
+        .expect("postgres.rs");
     let allow_txt = include_str!("record_stop_b7_allowlist.txt");
     let mut parity_fail = Vec::new();
     for (sqlite_fn, pg_fn) in SQLITE_PG_TWINS {
@@ -2094,7 +2099,8 @@ fn a_comment_ending_in_a_backslash_never_hides_a_writer_4148() {
 #[test]
 fn migrate_only_repair_is_not_public_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = fs::read_to_string(root.join("src/storage/embed_skip.rs")).expect("embed_skip.rs");
+    let src = fs::read_to_string(pathpin::pin_file(root.join("src/storage/embed_skip.rs")))
+        .expect("embed_skip.rs");
     let decl = src
         .lines()
         .find(|l| l.contains("fn repair_sqlite_after_trigger_gap"))
@@ -2127,7 +2133,10 @@ fn mentions_bare_ident(line: &str, name: &str) -> bool {
 fn repair_call_sites_are_migrate_only_4324() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    walk_rs(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut sites: Vec<String> = Vec::new();
     for f in &files {
         let Ok(text) = fs::read_to_string(f) else {
@@ -3203,8 +3212,9 @@ fn b7_map_err_gate_conditions_9414() {
 }
 
 /// #9414 — the allowlist row count, pinned: a new row without a change here
-/// is red (74 on #9414 + 2 live #9586 replay rows = 76).
-const B7_ALLOWLIST_ROW_COUNT_9414: usize = 76;
+/// is red (74 on #9414 + 2 live #9586 replay rows + 4 live #10084/#10042/#10452
+/// operator/restore rows = 80).
+const B7_ALLOWLIST_ROW_COUNT_9414: usize = 80;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[

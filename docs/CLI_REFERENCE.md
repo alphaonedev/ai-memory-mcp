@@ -50,12 +50,28 @@ supplements `--help` with examples and context.
 | `AI_MEMORY_EMBED_MODEL` | #1598 — embedding model id (e.g. `google/gemini-embedding-001`). Dim resolves from `KNOWN_EMBEDDING_DIMS`; set `[embeddings].dim` (env `AI_MEMORY_EMBED_DIM`) for models outside the table or to pin a Matryoshka model to the `dim = 768` fleet width (#2626). |
 | `AI_MEMORY_EMBED_API_KEY` | #1598 — **secret.** Bearer key for API embedding backends; highest-precedence layer over the per-vendor alias env, `[embeddings].api_key_env`, and `[embeddings].api_key_file` (0400 enforced). |
 | `AI_MEMORY_STORE_URL` | #1927 — **secret.** Non-argv channel for the `serve --store-url` connection URL (e.g. `postgres://user:pass@host/db`), read from the owner-only environment instead of argv so a userinfo password is not exposed via `/proc/<pid>/cmdline` or `ps auxww`. |
-| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg. |
+| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg; on `schema-init`, `quarantine` and `recover-previous-session` any two set channels that differ are refused instead (#4600; table below). |
 | `RUST_LOG` | Tracing filter, e.g. `RUST_LOG=ai_memory=debug`. (Standard Rust ecosystem env, not product-specific.) |
 
 Most scalar settings use **CLI flag > `AI_MEMORY_*` env var > config
-file > compiled default**; check the setting's resolver contract. Store
-URL uses `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`.
+file > compiled default**; check the setting's resolver contract. The store
+URL has three behaviours under `AI_MEMORY_STORE_URL_FILE`,
+`AI_MEMORY_STORE_URL` and `--store-url` (#4600, 3-agent vote 71472661):
+
+| Verbs | Behaviour |
+|---|---|
+| `migrate` | Reads neither env channel. Each side takes `--from` / `--to` or `--from-url-file` / `--to-url-file` (a `0600` file); both or neither fails at parse time. |
+| One-shot writers: `schema-init`, `quarantine`, `recover-previous-session` | Every set channel must name the same store, byte for byte (only the file's trailing newline is trimmed; no URL normalisation). Any two set channels that differ, the flag included or not, are refused before any connection with `` refusing to open a store: <CHANNEL> and <CHANNEL> name different stores (#4600); unset the channel you do not mean, for example `env -u AI_MEMORY_STORE_URL ...`, and run again ``. A set file that is unreadable, lax or empty is refused and never falls through; an empty env value is unset. |
+| `serve`, the other daemon verbs and the read verbs | `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`: the first set channel wins (one order for all callers is tracked in #9202). |
+
+Runbook: on a host whose service unit exports `AI_MEMORY_STORE_URL_FILE`
+or `AI_MEMORY_STORE_URL`, run `quarantine` / `recover-previous-session`
+with that same channel and no other (no `--store-url`, no second variable);
+if the shell exports a channel you do not mean, drop it for the one command
+with `env -u AI_MEMORY_STORE_URL ...` (or `env -u AI_MEMORY_STORE_URL_FILE ...`).
+There is no override flag.
+
+
 Application content encryption is enabled by a true config/seed OR a
 truthy `AI_MEMORY_ENCRYPT_AT_REST` value; a falsy env value does not
 override an enabled config. Removed downgrade controls and explicit
@@ -630,8 +646,10 @@ deployment it created an empty SQLite file, snapshotted that, wrote a
 the DR restore. Both verbs now resolve the configured store first and
 refuse what they cannot capture:
 
-- a `postgres://` store (naming `pg_dump` / `pg_basebackup`; the DSN
-  password is redacted from the message),
+- a `postgres://` store in a build without the `sal-postgres` feature
+  (naming `pg_dump` / `pg_basebackup`; the DSN password is redacted from
+  the message). A `sal-postgres` build takes a PostgreSQL-native backup
+  instead (see "PostgreSQL-native backup and restore" below),
 - an unrecognised store-URL scheme (no silent fallback to `--db`),
 - a `--store-url` that disagrees with `AI_MEMORY_STORE_URL`,
 - for `backup`, a `--db` path where no database exists — it will not
@@ -872,8 +890,64 @@ elsewhere, its location adds no integrity: someone who can write the
 directory can delete a backup but cannot make an altered one restore.
 Keep copies off-host. See SECURITY.md, "Backup and restore trust model".
 
-`restore` is SQLite-only. A Postgres-backed deployment is restored
-with Postgres' own tooling — see
+### PostgreSQL-native backup and restore (v1.0.0 #10021)
+
+In a build with the `sal-postgres` feature, `backup` and `restore` act
+on a Postgres store when `--store-url` (or `AI_MEMORY_STORE_URL_FILE` /
+`AI_MEMORY_STORE_URL`) names one. There is no separate verb.
+
+- `backup --store-url postgres://… --to <dir>` writes
+  `ai-memory-<ts>.pgdata` and `ai-memory-<ts>.pgmanifest.json`, both
+  mode 0600. The dump reads every table of every non-system schema
+  (Apache AGE graphs included) and every sequence in one
+  `READ ONLY REPEATABLE READ` transaction, in a stable catalog order,
+  keeping typed values, `bytea` and JSON exact. The manifest records the
+  backend, the layout version, the schema version, and a row count and
+  SHA-256 digest per table, and it is always signed with the operator
+  key. With no usable operator signing key the command refuses and
+  writes nothing (`a PostgreSQL backup is always signed`).
+- The artifact holds every table verbatim, **including API-key hashes,
+  the key history and session transcripts**. It holds no private signing
+  key and no plaintext API key. The command prints this notice on every
+  backup. Keep the files as private as the database itself.
+- `restore --store-url postgres://… --from <dir> --snapshot ai-memory-<ts>`
+  (or `--from <file>.pgdata`) verifies the signature against the
+  operator public key resolved on this host (never a key inside the
+  artifact), then every per-table digest, the data-file digest and its
+  length, all before the first write. It then loads the rows in one
+  transaction that holds exclusive locks, checks inside that transaction
+  that the target is empty (freshly migrated, seeded rows only), resets
+  every sequence, and checks every row count. Any failure rolls the whole
+  load back and leaves the target empty and retryable. Unexpired leases
+  are restored as expired, so no restored lease is live.
+- Refusals, each with nothing written: an unsigned manifest; a signature
+  that does not verify; a digest, length or row-count mismatch; an
+  unknown layout version; a backup of another backend (cross-backend
+  restore is not supported); a schema version other than the target's;
+  a table or column set other than the target's; a target that is not
+  empty (`restore target is not empty`), the Apache AGE graph's label
+  tables included; a sequence set other than the target's, in either
+  direction; a data file that changed after verification (each segment's
+  digest is checked again as it is loaded); a dumped table that carries
+  an `ENABLE ALWAYS` or `ENABLE REPLICA` trigger or a rewrite rule
+  (`which replica mode does not turn off`); no operator public key; and
+  `--skip-verify`, `--allow-unsigned-manifest` or `--latest`, which are
+  not accepted on this path.
+- **Privilege.** The load turns user triggers off with
+  `SET LOCAL session_replication_role = replica`, which needs a superuser
+  or a role granted `SET` on that parameter. A role without it (a usual
+  managed-PostgreSQL application role) is refused with
+  `native restore needs a role that may SET session_replication_role`,
+  and nothing is written. Run the restore as the superuser account
+  (`rds_superuser`, `cloudsqlsuperuser`, the CloudNativePG superuser), or
+  `GRANT SET ON PARAMETER session_replication_role TO <role>` first; see
+  [`managed-postgres.md`](managed-postgres.html).
+- The AGE graph is rebuilt from `memory_links` in pages of 1000 rows, so
+  restore memory stays bounded whatever the link count, and the edges
+  carry the same validity stamps the live writers use.
+
+A build without `sal-postgres` refuses a Postgres store as described
+above; such a deployment is restored with Postgres' own tooling — see
 [`production-deployment.md` §"PostgreSQL recovery"](production-deployment.html#postgresql-recovery).
 
 ## Autonomy (v0.6.1)
@@ -1206,9 +1280,12 @@ see the `*[advisory]*` rows in `PERFORMANCE.md`.
 **10-section** health dashboard (v0.7.x post-#1146/#1598): Storage /
 Index / Recall / Governance / Sync / Webhook / Capabilities /
 Reflection Health / **LLM Reachability (#1146)** / **Embeddings
-Reachability (#1598)**. Each section is severity-tagged. Read-only —
-never mutates the database. A missing `--db` is reported as Critical
-Storage and is never created (#3434). A `--db` whose schema stamp is
+Reachability (#1598)**. Each section is severity-tagged. It never changes
+a memory, the schema or the file set. Its one write: an LLM or embeddings
+probe that the `AI_MEMORY_INFERENCE_EGRESS` posture refuses appends one
+signed `egress.inference_refused` row to the existing database, the same
+audit row boot and `reembed` append (#4121, #4122). A missing `--db` is
+reported as Critical Storage and is never created (#3434). A `--db` whose schema stamp is
 behind this binary is Critical Storage naming `ai-memory --db <path> stats`
 (or start the daemon); the file is not migrated. Identity reports the resolved
 caller id and whether a signing key for THAT id is enrolled.
@@ -1441,19 +1518,27 @@ One-shot bidirectional migration between SAL backends.
 
 | Flag | Type | Default | Notes |
 |------|------|---------|-------|
-| `--from <URL>` | string | required | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). |
-| `--to <URL>` | string | required | Same shapes. |
+| `--from <URL>` | string | one of `--from` / `--from-url-file` | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). A password here is readable through `ps`: a credential-bearing value logs a warning naming `--from-url-file`. |
+| `--from-url-file <PATH>` | path | one of the pair | Read the source URL from a one-line file, mode `0600` (group/world-readable refused; opt out with `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1`). Conflicts with `--from`. |
+| `--to <URL>` | string | one of `--to` / `--to-url-file` | Same shapes as `--from`. |
+| `--to-url-file <PATH>` | path | one of the pair | Same as `--from-url-file`, for the destination. Conflicts with `--to`. |
 | `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |
 
+Each side takes exactly one of the plain flag or its `*-url-file` twin; both, or neither, exits 2 at parse time. `migrate` never reads `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` (an exported variable cannot redirect a bulk write; [#4600](https://github.com/alphaonedev/ai-memory-mcp/issues/4600)). Keep the password off argv:
+
 ```bash
+# /etc/ai-memory/store-url: one line, mode 0600:
+#   postgres://ai_memory:PASSWORD@pg:5432/ai_memory
 ai-memory migrate \
   --from sqlite:///var/lib/ai-memory/ai-memory.db \
-  --to postgres://ai_memory:pass@pg:5432/ai_memory \
+  --to-url-file /etc/ai-memory/store-url \
   --dry-run
 ```
+
+CI and Kubernetes examples (secret written to a `0600` file, or mounted as a Secret volume with `defaultMode: 0400`) are in [`docs/migration-v0.7.0-postgres.md`](migration-v0.7.0-postgres.html) Step 2.
 
 ## v0.7.0 net-new CLI subcommands
 
@@ -1745,13 +1830,20 @@ prints the command that resolves it (#3709 item 5). Not in v1.0.0:
 ### `verify-signed-events-chain` — V-4 closeout verifier
 
 Walks the `signed_events` cross-row hash chain end-to-end. Supports
-`--since N` (skip the first N rows) and `--format text|json`. See
+`--since N` (skip the first N rows) and `--format text|json`.
+`--mint-legacy-cutoff` (#10074) is the one explicit operator order that
+mints the single legacy cutoff row (once per database; with
+`--store-url <URL>` on a PostgreSQL store). It refuses when a cutoff row
+or its anchor already exists. See
 [`docs/signed-events-v4.md`](signed-events-v4.html).
 
 ### `schema-init` — postgres + AGE bootstrap (`--features sal`)
 
 Idempotent schema bootstrap for a fresh SAL store by URL
-(`--store-url <URL>`; flags: `--json`, `--embedding-dim`). When
+(`--store-url <URL>` or, to keep a password off argv, `AI_MEMORY_STORE_URL_FILE` /
+`AI_MEMORY_STORE_URL`, read FILE, then ENV, then flag; a `--store-url` that differs
+from a set channel is refused by channel name: `src/store_url_writer.rs::resolve`;
+flags: `--json`, `--embedding-dim`). When
 `--embedding-dim` is omitted it resolves from the SAME config-driven
 source the daemon uses to pick its embedder (the effective tier's
 embedder dim; 384 for the keyword / no-embedder case) — so `schema-init`

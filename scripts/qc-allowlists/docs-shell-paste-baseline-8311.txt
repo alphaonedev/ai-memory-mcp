@@ -64,7 +64,7 @@
 2 docs/persona.md
 8 docs/plan-c-deployment.md
 18 docs/policy-engine.md
-17 docs/postgres-age-guide.md
+16 docs/postgres-age-guide.md
 13 docs/production-deployment.md
 1 docs/promotion-geometry.md
 1 docs/reviews/v0.8.0-FULL-SPECTRUM-REVIEW.md

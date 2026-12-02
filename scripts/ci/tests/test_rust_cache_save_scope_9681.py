@@ -106,6 +106,8 @@ JOBS: dict[str, dict[str, str]] = {
         "sal-feature": "SAL-only feature gate",
         "vectorlite-feature": "vectorlite feature gate",
         "dockerfile-validate": "Dockerfile build (no push)",
+        "tier-credential-pins": "Tier credential pins (#8187)",
+        "tier-credential-canary": "Tier credential canary (#8187)",
         "ci-gate": "ci-gate",
     },
     "coverage.yml": {
@@ -160,6 +162,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "classify": ("run: # TWO SEPARATE BASES (#2496). Sharing one was the defect.",
                      "run: emit_all() {",
                      "Test impact selector security fallbacks",
+                     "Workflow Python isolation (#8202)",
                      "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",
@@ -167,6 +170,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                      "Refuse shared test database references (#7031)",
                      "Runner TMPDIR purge workflow pin (#7748)",
                      "Target sweep unit tests (#7160)",
+                     "Patch applier and generator tests (#9965/#9982/#9983)",
                      "Decide the Check tiers (#8174)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
@@ -190,6 +194,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Load gate (#6795)",
                   # #9852: the test step's timeout-minutes is the output of this step.
                   "Test step bound (#9852)",
+                  "Install cargo-nextest (#7259)",
                   "Run tests (impact-aware)",
                   # #9592 runs the deferred serial set per binary on isolated clones, then redacts
                   # the per-binary logs before upload.
@@ -209,12 +214,16 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
+                        "Install cargo-nextest (#7259)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+                               "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
                                "Red cause summary (#9709)"),
         "dockerfile-validate": (),
+        "tier-credential-pins": ("Run the tier credential pin tests",),
+        "tier-credential-canary": ("Run the tier credential runtime canary",),
         "ci-gate": ("Materialise the base gate (#8240)",
                     "Fold job results (bootstrap, PR-tree gate)",
                     "Fold job results (branch tip gate)"),
@@ -240,8 +249,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     "cert-postgres-age.yml": {
         "cert-postgres-age": ("Purge runner TMPDIR leftovers (#7748)",
                               "Point at the native enterprise-fed tier (per-job ephemeral db)",
+                              "Wait for native tier readiness",
+                              "Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)",
+                              "Assert certified stack versions (cert evidence, hard-fail on drift)",
                               "Run", "Cluster-A cert-posture armability gate (#3061",
                               "Redact cert-bootstrap evidence on failure",
+                              "Cleanup enterprise-fed ephemeral db",
                               "Sweep target/debug to the size cap (self-hosted)",
                               "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
@@ -1510,7 +1523,7 @@ RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
         ("run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
         "full suite passes no argument and the impact path passes --lib / --test names, a subset "
         "of the same build")),
-    ("ci.yml", "check", 'cargo test --locked --no-fail-fast "$@"'): (
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"}'): (
         "cargo test --locked --no-run",
         "runs the binaries the prebuild line above it built, with the same arguments"),
     ("ci.yml", "check", 'cargo test --locked --doc --no-fail-fast "$@"'): (
@@ -3661,6 +3674,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
         ),
         pr_only=(
             "Record job start (#6795)",
+            "Install cargo-nextest (#7259)",
             "Fork-PR refusal (self-hosted legs never run fork code)",
             "Draft skip (#9821)",
             "Prune stale runner TMPDIR (#8634)",

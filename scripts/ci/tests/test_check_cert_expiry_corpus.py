@@ -43,13 +43,55 @@ import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "test_check_cert_expiry_corpus"
+WA_RELATIVE_PATH = "../workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_check_cert_expiry_corpus refused::test_check_cert_expiry_corpus: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 HARNESS_ROOT = Path(__file__).resolve().parents[3]
 GATE_PATH = HARNESS_ROOT / "scripts" / "check_cert_expiry.py"
@@ -141,9 +183,9 @@ class SelfTest:
         self.failed = False
 
     def fail(self, msg, out=None):
-        print(f"self-test FAILED {msg}", file=sys.stderr)
+        wa.err(f"self-test FAILED {msg}")
         if out:
-            print(out, file=sys.stderr)
+            wa.err(out)
         self.failed = True
 
     def expect_red(self, label, desc, repo, base, head, needles, tip=None):
@@ -194,6 +236,9 @@ if argv == ["--shim-isolation-probe"]:
         planted = False
     print(sys.flags.isolated, planted)
     sys.exit(0)
+if {probe!r} in argv:
+    print({marker!r})
+    sys.exit(0)
 if {trace!r}:
     with open({trace!r}, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(argv) + chr(10))
@@ -207,6 +252,25 @@ os.execv(real, [real] + argv)
 """
 
 
+GIT_SHIM_PROBE_ARG = "--gitshim-probe"
+GIT_SHIM_PROBE_TIMEOUT = 60
+
+
+def _require_shim_reachable(path, marker, timeout=GIT_SHIM_PROBE_TIMEOUT):
+    """Positive probe (#6379, #6567, #6651): `git` looked up on `path` must be the shim,
+    answering GIT_SHIM_PROBE_ARG with this run's `marker` plus one newline on stdout only."""
+    try:
+        proc = subprocess.run(["git", GIT_SHIM_PROBE_ARG], capture_output=True,
+                              env=dict(os.environ, PATH=path), timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GateError(f"the git shim is not the git on PATH (probe failed: {exc})") from exc
+    answer = proc.stdout.decode("utf-8", errors="replace")
+    if proc.returncode != 0 or answer != marker + "\n":
+        raise GateError("the git shim is not the git on PATH (the probe "
+                        f"{GIT_SHIM_PROBE_ARG!r} did not reach the shim; check that the "
+                        "scratch directory allows executing files)")
+
+
 SHEBANG_MAX = 255  # Linux truncates the interpreter line at 256 bytes (newline included)
 MKDTEMP_NAME_LEN = len("gitshim-long.") + 8  # tempfile.mkdtemp appends 8 random characters
 # Longest absolute scratch path under which the 255-byte boundary cell still fits:
@@ -214,7 +278,7 @@ MKDTEMP_NAME_LEN = len("gitshim-long.") + 8  # tempfile.mkdtemp appends 8 random
 SCRATCH_PATH_LIMIT = 255 - len("#!") - len(" -I") - (1 + MKDTEMP_NAME_LEN) - 2
 
 
-def write_git_shim(shim_dir, real, version="", fail="", interpreter=None, trace=""):
+def write_git_shim(shim_dir, real, version="", fail="", interpreter=None, trace="", marker=""):
     """Write the executable `git` PATH shim into shim_dir (#6145: its interpreter
     line is `python3 -I`, like the gate itself in c8-precheck.yml, so the shim's
     own directory is never on its sys.path). Fails closed with GateError when the
@@ -244,7 +308,8 @@ def write_git_shim(shim_dir, real, version="", fail="", interpreter=None, trace=
                         f"{SHEBANG_MAX}; the kernel would truncate it and drop '-I'")
     shim = shim_dir / "git"
     shim.write_text(GIT_SHIM.format(python=python, real=real, version=version,
-                                    fail=fail, trace=str(trace)), encoding="utf-8")
+                                    fail=fail, trace=str(trace),
+                                    probe=GIT_SHIM_PROBE_ARG, marker=marker), encoding="utf-8")
     shim.chmod(0o755)
     return shim
 
@@ -370,7 +435,7 @@ def deep_scratch_violation(tmp):
     try:
         deep_scratch(tmp, 10)
     except OSError:
-        pass
+        pass  # the expected refusal; the else branch reports a missing one
     else:
         return "deep_scratch with a target shorter than its base did not fail"
     left = sorted(p.name for p in tmp.glob("gitshim-deep.*"))
@@ -691,18 +756,25 @@ def shim_isolation_violation(tmp, interpreter=None):
 def run_gate_shimmed(tmp, repo, env, version="", fail="", trace=""):
     """run_gate with a PATH shim `git` that reports `version` for --version
     and exits 128 on any call whose argv contains `fail`, and otherwise
-    delegates to the real git (R2-F2: pins the guarded branches). When `trace`
-    is a path, the shim appends every invocation's argv (one JSON list per
-    line) to it before doing anything else, so a caller can assert exactly
-    which git calls ran, independent of how a failure surfaces."""
+    delegates to the real git (R2-F2: pins the guarded branches). One
+    try/finally owns the shim directory from creation, so any exception
+    removes it (#6428), and a per-run random nonce probe verifies the shim
+    is reachable (#6178, #6379, #6567, #6651)."""
     real = shutil.which("git")
     if real is None:
         raise GateError("git is not on PATH")
     shim_dir = Path(tempfile.mkdtemp(prefix="gitshim.", dir=str(tmp)))
-    write_git_shim(shim_dir, real, version, fail, trace=trace)
+    marker = secrets.token_hex(16)
     saved = os.environ.get("PATH")
-    os.environ["PATH"] = f"{shim_dir}{os.pathsep}{saved or ''}"
     try:
+        if os.pathsep in str(shim_dir):
+            raise GateError(f"the scratch path {str(shim_dir)!r} contains the PATH separator "
+                            f"{os.pathsep!r}; the git shim would be unreachable (run the "
+                            f"self-test from a checkout whose path has no {os.pathsep!r})")
+        write_git_shim(shim_dir, real, version, fail, trace=trace, marker=marker)
+        shim_path = f"{shim_dir}{os.pathsep}{saved or ''}"
+        _require_shim_reachable(shim_path, marker)
+        os.environ["PATH"] = shim_path
         return run_gate(repo, dict(env, PATH=os.environ["PATH"]))
     finally:
         if saved is None:
@@ -710,6 +782,16 @@ def run_gate_shimmed(tmp, repo, env, version="", fail="", trace=""):
         else:
             os.environ["PATH"] = saved
         shutil.rmtree(shim_dir, ignore_errors=True)
+
+
+def shimmed_cell(t, label, tmp, repo, env, **kw):
+    """run_gate_shimmed for a self-test cell; a shim that cannot be installed
+    is a named self-test failure recorded on `t` and returns None (#6178, #6380, #6650)."""
+    try:
+        return run_gate_shimmed(tmp, repo, env, **kw)
+    except GateError as exc:
+        t.fail(f"({label}): the git shim could not be installed: {exc}")
+        return None
 
 
 def _gate_env(**kw):
@@ -860,7 +942,7 @@ def run_cells(t, cells):
             if tag == "path-max-restore" and not res.startswith(PATH_MAX_LEAK_PREFIX):
                 tag = "path-max-fallback"  # the fallback check runs inside the restore cell
             t.fail(f"({tag}, #6145): {res}")
-            print("check-cert-expiry self-test: FAIL", file=sys.stderr)
+            wa.err("check-cert-expiry self-test: FAIL")
             return 2
     return None
 
@@ -1867,6 +1949,133 @@ class Cells(CorpusBase):
         self.settle()
 
     @expect(GREEN)
+    def cell_fed_id_keyed_drift_6370_6427_6652_6720(self):
+        # (#6370, #6427, #6563, #6564, #6652, #6720) Keyed occurrence-line drift for
+        # AI_MEMORY_FED_* identifiers with left word boundary and multiset semantics.
+        s = self.scene()
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        c_alpha = s.fx.commit(["src/alpha.rs"], "two occurrences of AI_MEMORY_FED_ALPHA")
+        s.fx.banner("LIVE", c_alpha)
+        base2 = s.fx.commit([CERT_DOC], "rebind cert to alpha base")
+        # 1. Remove definition while comment survives (#6370): RED with count annotation
+        s.fx.write("src/alpha.rs", '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h1 = s.fx.commit(["src/alpha.rs"], "remove def keep comment")
+        ok, out = check_change(s.repo, base2, h1)
+        self.assertFalse(ok, f"(#6370) removing def while comment survives passed: {out}")
+        self.assertIn("fell 2 -> 1", out)
+        # 2. Offset removal by adding a different mention (#6427): RED (total did not fall)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", '// replaced AI_MEMORY_FED_ALPHA line\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h2 = s.fx.commit(["src/alpha.rs"], "offset count with different line")
+        ok, out = check_change(s.repo, base2, h2)
+        self.assertFalse(ok, f"(#6427) offset removal passed: {out}")
+        self.assertIn("total did not fall: 2 -> 2", out)
+        # 3. Left word boundary (#6427): NOTAI_MEMORY_FED_ALPHA is not AI_MEMORY_FED_ALPHA
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "NOTAI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h3 = s.fx.commit(["src/alpha.rs"], "prefix-extended token")
+        ok, out = check_change(s.repo, base2, h3)
+        self.assertFalse(ok, f"(#6427) left word boundary bypassed: {out}")
+        # 4. Same-line value edit vs next-line value edit (#6563) & whitespace/case/nbsp (#6720)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const A: &str = "AI_MEMORY_FED_ALPHA";  // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h4 = s.fx.commit(["src/alpha.rs"], "internal whitespace edit")
+        ok, _ = check_change(s.repo, base2, h4)
+        self.assertFalse(ok, "(#6720) internal whitespace change on defining line must be RED")
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", 'pub const a: &str = "AI_MEMORY_FED_ALPHA"; // def\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h5 = s.fx.commit(["src/alpha.rs"], "case edit")
+        ok, _ = check_change(s.repo, base2, h5)
+        self.assertFalse(ok, "(#6720) case change on defining line must be RED")
+        # 5. Multiset bound (#6652): keeping exact old line in a comment is GREEN
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs",
+                   '/*\npub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n*/\n'
+                   '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        h6 = s.fx.commit(["src/alpha.rs"], "multiset copy bound")
+        ok, out = check_change(s.repo, base2, h6)
+        self.assertTrue(ok, f"(#6652) multiset copy bound unexpectedly RED: {out}")
+        # 6. Moving exact trimmed line across files with re-indentation is GREEN (#6427)
+        s.fx.reset(base2)
+        s.fx.write("src/alpha.rs", '// mentions AI_MEMORY_FED_ALPHA in comment\n')
+        s.fx.write("src/moved.rs", '    pub const A: &str = "AI_MEMORY_FED_ALPHA"; // def\n')
+        h7 = s.fx.commit(["src/alpha.rs", "src/moved.rs"], "move and re-indent line")
+        ok, out = check_change(s.repo, base2, h7)
+        self.assertTrue(ok, f"(#6427) moving identical trimmed line unexpectedly RED: {out}")
+        self.settle()
+
+    @expect(GREEN)
+    def cell_shim_probe_hardening_6178_6567_6650_6651(self):
+        # (#6178, #6379, #6380, #6381, #6428, #6448, #6567, #6650, #6651)
+        s = self.scene()
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_BEFORE": s.base, "GITHUB_SHA": s.base}
+        # 1. Fresh 32-hex nonce per run (#6567) via shimmed_cell (#6650)
+        seen = []
+        real_probe = _require_shim_reachable
+
+        def spy_probe(path, marker, timeout=GIT_SHIM_PROBE_TIMEOUT):
+            seen.append(marker)
+            return real_probe(path, marker, timeout)
+
+        before_path = os.environ.get("PATH")
+        with unittest.mock.patch.object(sys.modules[__name__], "_require_shim_reachable",
+                                        side_effect=spy_probe):
+            for _ in range(2):
+                res = shimmed_cell(self.t, "shim-probe-exact", self.tmp, s.repo, env,
+                                   version="git version 2.29.9")
+                self.assertIsNotNone(res)
+        self.assertEqual(os.environ.get("PATH"), before_path, "(#6381) PATH must be restored")
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0], seen[1], "(#6567) probe nonce must be fresh per run")
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{32}", m) for m in seen))
+        # 2. Exact stdout-only match refuses CR-padded, upper-case, stderr-only, non-UTF-8 (#6428, #6651)
+        marker = "a" * 32
+        for label, rc, out_b, err_b in (
+            ("CR-padded", 0, (marker + "\r\n").encode(), b""),
+            ("upper-case", 0, (marker.upper() + "\n").encode(), b""),
+            ("stderr-only", 0, b"", (marker + "\n").encode()),
+            ("non-utf8", 0, b"\xff\xfe\n", b""),
+            ("nonzero-rc", 1, (marker + "\n").encode(), b""),
+        ):
+            fake = subprocess.CompletedProcess(["git", GIT_SHIM_PROBE_ARG], rc, out_b, err_b)
+            with unittest.mock.patch.object(subprocess, "run", return_value=fake):
+                with self.assertRaises(GateError, msg=f"(#6651) {label} decoy must be refused"):
+                    _require_shim_reachable("/nonexistent", marker)
+        # 3. OSError during probe raises GateError (#6379)
+        with unittest.mock.patch.object(subprocess, "run", side_effect=OSError("noexec")):
+            with self.assertRaises(GateError):
+                _require_shim_reachable("/nonexistent", marker)
+        # 4. PATH separator in scratch path fails closed with remedy and cleans up (#6178, #6428)
+        sep_dir = self.tmp / f"bad{os.pathsep}dir"
+        sep_dir.mkdir()
+        try:
+            with self.assertRaises(GateError) as cm:
+                run_gate_shimmed(sep_dir, s.repo, env)
+            self.assertIn("checkout whose path has no", str(cm.exception))
+            self.assertEqual(list(sep_dir.iterdir()), [], "(#6428) shim dir must be cleaned on refusal")
+        finally:
+            shutil.rmtree(sep_dir, ignore_errors=True)
+        # 5. shimmed_cell turns unreachable shim into named failure without escaping (#6380, #6650)
+        recorded = []
+
+        class _Rec:
+            def fail(self, msg, out=None):
+                recorded.append(msg)
+
+        with unittest.mock.patch.object(sys.modules[__name__], "_require_shim_reachable",
+                                        side_effect=GateError("unreachable")):
+            got = shimmed_cell(_Rec(), "shim-probe-exact-noexec", self.tmp, s.repo, env)
+        self.assertIsNone(got)
+        self.assertEqual(len(recorded), 1)
+        self.assertIn("shim-probe-exact-noexec", recorded[0])
+        self.settle()
+
+    @expect(GREEN)
     def cell_l_workflow_dispatch_skips(self):
         s = self.scene()
         rc, _o, skip_msg = run_gate(s.repo, {"GITHUB_EVENT_NAME": "workflow_dispatch"})
@@ -1933,8 +2142,8 @@ class Cells(CorpusBase):
                 self.t.fail("(o): THIS change trips the cert-expiry gate without touching the "
                             "cert doc:", out)
         else:
-            print("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
-                  "and no @{upstream})", file=sys.stderr)
+            wa.err("self-test NOTE (o): skipped own-PR check (no origin/release/v1.0.0 "
+                  "and no @{upstream})")
         self.settle()
 
     # ---- the #6145 git-shim and scratch cells ------------------------------
@@ -2665,7 +2874,7 @@ class Corpus(CorpusBase):
         an unfixed generator also carries. An unreadable object fails the case; the CI step that
         runs this fetches them with --print-replay-shas."""
         lines, wrong, unreadable = prefix_replay_report(HARNESS_ROOT, self.tmp)
-        print("\n".join(lines), file=sys.stderr)
+        wa.err("\n".join(lines))
         self.assertEqual(unreadable, [], "replay objects are missing from this checkout: " + "; ".join(unreadable))
         self.assertEqual(wrong, [], "probes that do not discriminate: " + "; ".join(wrong))
         self.assertGreaterEqual(len(lines), 2 * len(PREFIX_REPLAY))
@@ -2677,7 +2886,7 @@ class Corpus(CorpusBase):
         s.edit("src/doc_mention.rs", f'// mentions {LIVE_ID}\n', "an unwatched second mention")
         return s, s.fx.g("rev-parse", "HEAD")
 
-    @expect(RED, "section 7 reads a set difference: an id still named elsewhere is never reported removed")
+    @expect(GREEN)
     def case_6370_removed_id_named_elsewhere(self):
         s, base2 = self.base_with_second_mention()
         s.fx.write("src/config.rs", "pub const X: &str = \"\";\n")
@@ -2759,7 +2968,7 @@ class Corpus(CorpusBase):
     def case_6838_rust_ws_class(self):
         self.dead_id_rejected('fn read() {\n    return;\u0085 let _ = std::env::var("' + LIVE_ID + '");\n}')
 
-    @expect(RED, REASON_LEXER)
+    @expect(GREEN)
     def case_6839_module_shebang(self):
         text = "#!/usr/bin/env " + LIVE_ID + "\nfn main() {}\n"
         ok, out, _s, _h = self.gate_over({"src/config.rs": text})
@@ -3180,7 +3389,7 @@ class Ratchet(unittest.TestCase):
     def test_manifest_ratchet(self):
         problems, notes = ratchet_decision(HARNESS_ROOT, MANIFEST, read_manifest(MANIFEST_FILE), os.environ)
         for note in notes:
-            print(note, file=sys.stderr)
+            wa.err(note)
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_manifest_never_claims_an_open_issue(self):
@@ -3381,7 +3590,7 @@ def main(argv=None):
     `--self-test` runner (#6445)."""
     args = list(sys.argv[1:] if argv is None else argv)
     if REPLAY_FETCH_FLAG in args:
-        print("\n".join(replay_objects()))
+        wa.out("\n".join(replay_objects()))
         return 0
     machine = "--machine" in args
     suite = load_tests(unittest.defaultTestLoader, None, None)
@@ -3392,10 +3601,10 @@ def main(argv=None):
     bad = list(result.failures) + list(result.errors)
     for case, trace in bad:
         reason = trace.strip().splitlines()[-1] if trace.strip() else "failed"
-        print(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: {reason[:300]}")
+        wa.out(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: {reason[:300]}")
     for case in result.unexpectedSuccesses:
-        print(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: expected to fail (RED) but passed")
-    print(f"CORPUS-SUMMARY ran={result.testsRun} failed={len(bad) + len(result.unexpectedSuccesses)}")
+        wa.out(f"CORPUS-FAIL {case.id().rsplit('.', 1)[-1]}: expected to fail (RED) but passed")
+    wa.out(f"CORPUS-SUMMARY ran={result.testsRun} failed={len(bad) + len(result.unexpectedSuccesses)}")
     return 0 if result.wasSuccessful() else 1
 
 

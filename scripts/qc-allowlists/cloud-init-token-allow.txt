@@ -17,8 +17,10 @@ aws-gpu-burst | bootcmd | - [bash, -c, "install -d -m 0755 /usr/share/postgresql
 aws-gpu-burst | bootcmd | - [bash, -c, "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list && apt-get update"]
 do-hive | bootcmd | - [bash, -c, "set -e; install -d -m 0755 /usr/share/postgresql-common/pgdg; rm -f /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new; curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new; echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new' | sha256sum -c -; mv -f /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc.new /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list; apt-get update"]
 both | top | packages:
-both | packages | - postgresql-18=18.6-1.pgdg24.04+2
-both | packages | - postgresql-server-dev-18=18.6-1.pgdg24.04+2
+aws-gpu-burst | packages | - postgresql-19=19.0-2.pgdg24.04+1
+aws-gpu-burst | packages | - postgresql-server-dev-19=19.0-2.pgdg24.04+1
+do-hive | packages | - postgresql-19=19.0-2.pgdg24.04+1
+do-hive | packages | - postgresql-server-dev-19=19.0-2.pgdg24.04+1
 both | packages | - build-essential
 both | packages | - flex
 both | packages | - bison
@@ -78,8 +80,8 @@ aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | chmod 0600 /etc/ai-memo
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned() { # <url> <dir> <full 40-hex commit>
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | rm -rf "$2" && git init -q "$2" \⏎ && git -C "$2" remote add origin "$1" \⏎ && git -C "$2" fetch -q --depth 1 origin "$3" \⏎ && git -C "$2" checkout -q --detach FETCH_HEAD \⏎ && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \⏎ || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | }
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=e43dc1a12b78fba4acef9835b2b10379b8d243b4
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | cd /opt/pgvector-src
@@ -87,14 +89,22 @@ aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | make PG_CONFIG=/usr/bin
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | make install PG_CONFIG=/usr/bin/pg_config
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fi
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/age.so" ]; then
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | install -d -o root -g root -m 0755 /opt/age-provision /opt/age-provision/patches
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/lib.sh -o /opt/age-provision/lib.sh
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | echo 'ecf7a69a172b2c51e9456757a157633036dfc2323a5ff81895ac1301388eeb6a  /opt/age-provision/lib.sh' | sha256sum -c -
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/apply_age_patch.py -o /opt/age-provision/apply_age_patch.py
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | echo '99b4cb1f5516976abedb667c4ad74f993cb9a784ffe368cc005e18a5df32623a  /opt/age-provision/apply_age_patch.py' | sha256sum -c -
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/patches/age-2580-06ce678d.patch -o /opt/age-provision/patches/age-2580-06ce678d.patch
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | echo '7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c  /opt/age-provision/patches/age-2580-06ce678d.patch' | sha256sum -c -
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/apache/age.git /opt/age-src "$AGE_COMMIT"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | cd /opt/age-src
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | sed -i 's/-Werror//g' Makefile
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | make PG_CONFIG=/usr/bin/pg_config
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | make install PG_CONFIG=/usr/bin/pg_config
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src --verify
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fi
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | TLSD=/etc/ai-memory/tls
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGTLS=/etc/postgresql/18/main/tls
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGTLS=/etc/postgresql/19/main/tls
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGCA=/run/ai-memory-pgca
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | wipe_pgca() { rm -rf "$PGCA"; }
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | trap wipe_pgca EXIT
@@ -120,14 +130,14 @@ aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | wipe_pgca
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fi
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | chown root:aimemory "$TLSD/pg-ca.crt"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | chmod 0644 "$TLSD/pg-ca.crt"
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGCONF="/etc/postgresql/18/main/postgresql.conf"
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | PGCONF="/etc/postgresql/19/main/postgresql.conf"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "shared_preload_libraries.*age" "$PGCONF"; then
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | echo "shared_preload_libraries = 'age'" >> "$PGCONF"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fi
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "^# ai-memory-tls (#4635)" "$PGCONF"; then
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | printf '%s\n' "# ai-memory-tls (#4635)" "ssl = on" \⏎ "ssl_cert_file = '$PGTLS/server.crt'" "ssl_key_file = '$PGTLS/server.key'" \⏎ "ssl_min_protocol_version = 'TLSv1.2'" >> "$PGCONF"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | fi
-aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | HBA="/etc/postgresql/18/main/pg_hba.conf"
+aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | HBA="/etc/postgresql/19/main/pg_hba.conf"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "^# ai-memory-tls (#4635)" "$HBA"; then
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | { printf '%s\n' "# ai-memory-tls (#4635)" \⏎ "hostnossl all all all reject" \⏎ "hostnossl replication all all reject" \⏎ "hostssl aimemory aimemory 127.0.0.1/32 scram-sha-256" \⏎ "hostssl aimemory aimemory ::1/128 scram-sha-256"
 aws-gpu-burst | /usr/local/sbin/ai-memory-provision.sh | cat "$HBA"; } > "$HBA.new"
@@ -379,8 +389,8 @@ do-hive | /usr/local/sbin/ai-memory-provision.sh | chmod 0600 /etc/ai-memory/sto
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned() { # <url> <dir> <full 40-hex commit>
 do-hive | /usr/local/sbin/ai-memory-provision.sh | rm -rf "$2" && git init -q "$2" \⏎ && git -C "$2" remote add origin "$1" \⏎ && git -C "$2" fetch -q --depth 1 origin "$3" \⏎ && git -C "$2" checkout -q --detach FETCH_HEAD \⏎ && [ "$(git -C "$2" rev-parse HEAD)" = "$3" ] \⏎ || { echo "pin mismatch: $1 did not resolve to $3"; return 1; }
 do-hive | /usr/local/sbin/ai-memory-provision.sh | }
-do-hive | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=8ee86c96f0fd72390f890aa8a336fda6d3ab4c6c
-do-hive | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=e43dc1a12b78fba4acef9835b2b10379b8d243b4
+do-hive | /usr/local/sbin/ai-memory-provision.sh | PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876
+do-hive | /usr/local/sbin/ai-memory-provision.sh | AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/vector.so" ]; then
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/pgvector/pgvector.git /opt/pgvector-src "$PGVECTOR_COMMIT"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | cd /opt/pgvector-src
@@ -388,14 +398,22 @@ do-hive | /usr/local/sbin/ai-memory-provision.sh | make PG_CONFIG=/usr/bin/pg_co
 do-hive | /usr/local/sbin/ai-memory-provision.sh | make install PG_CONFIG=/usr/bin/pg_config
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fi
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if [ ! -f "$(/usr/bin/pg_config --pkglibdir)/age.so" ]; then
+do-hive | /usr/local/sbin/ai-memory-provision.sh | install -d -o root -g root -m 0755 /opt/age-provision /opt/age-provision/patches
+do-hive | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/lib.sh -o /opt/age-provision/lib.sh
+do-hive | /usr/local/sbin/ai-memory-provision.sh | echo 'ecf7a69a172b2c51e9456757a157633036dfc2323a5ff81895ac1301388eeb6a  /opt/age-provision/lib.sh' | sha256sum -c -
+do-hive | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/apply_age_patch.py -o /opt/age-provision/apply_age_patch.py
+do-hive | /usr/local/sbin/ai-memory-provision.sh | echo '99b4cb1f5516976abedb667c4ad74f993cb9a784ffe368cc005e18a5df32623a  /opt/age-provision/apply_age_patch.py' | sha256sum -c -
+do-hive | /usr/local/sbin/ai-memory-provision.sh | curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/release/v1.0.0/deploy/docker-1461/provision/patches/age-2580-06ce678d.patch -o /opt/age-provision/patches/age-2580-06ce678d.patch
+do-hive | /usr/local/sbin/ai-memory-provision.sh | echo '7efe593224097d43bd6779075388e16ae793f555da0ff3c5ced951d9b906d20c  /opt/age-provision/patches/age-2580-06ce678d.patch' | sha256sum -c -
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fetch_pinned https://github.com/apache/age.git /opt/age-src "$AGE_COMMIT"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | cd /opt/age-src
-do-hive | /usr/local/sbin/ai-memory-provision.sh | sed -i 's/-Werror//g' Makefile
+do-hive | /usr/local/sbin/ai-memory-provision.sh | python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src
 do-hive | /usr/local/sbin/ai-memory-provision.sh | make PG_CONFIG=/usr/bin/pg_config
 do-hive | /usr/local/sbin/ai-memory-provision.sh | make install PG_CONFIG=/usr/bin/pg_config
+do-hive | /usr/local/sbin/ai-memory-provision.sh | python3 /opt/age-provision/apply_age_patch.py --ssot /opt/age-provision/lib.sh --src /opt/age-src --verify
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fi
 do-hive | /usr/local/sbin/ai-memory-provision.sh | TLSD=/etc/ai-memory/tls
-do-hive | /usr/local/sbin/ai-memory-provision.sh | PGTLS=/etc/postgresql/18/main/tls
+do-hive | /usr/local/sbin/ai-memory-provision.sh | PGTLS=/etc/postgresql/19/main/tls
 do-hive | /usr/local/sbin/ai-memory-provision.sh | PGCA=/run/ai-memory-pgca
 do-hive | /usr/local/sbin/ai-memory-provision.sh | wipe_pgca() { rm -rf "$PGCA"; }
 do-hive | /usr/local/sbin/ai-memory-provision.sh | trap wipe_pgca EXIT
@@ -421,14 +439,14 @@ do-hive | /usr/local/sbin/ai-memory-provision.sh | wipe_pgca
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fi
 do-hive | /usr/local/sbin/ai-memory-provision.sh | chown root:aimemory "$TLSD/pg-ca.crt"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | chmod 0644 "$TLSD/pg-ca.crt"
-do-hive | /usr/local/sbin/ai-memory-provision.sh | PGCONF="/etc/postgresql/18/main/postgresql.conf"
+do-hive | /usr/local/sbin/ai-memory-provision.sh | PGCONF="/etc/postgresql/19/main/postgresql.conf"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "shared_preload_libraries.*age" "$PGCONF"; then
 do-hive | /usr/local/sbin/ai-memory-provision.sh | echo "shared_preload_libraries = 'age'" >> "$PGCONF"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fi
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "^# ai-memory-tls (#4635)" "$PGCONF"; then
 do-hive | /usr/local/sbin/ai-memory-provision.sh | printf '%s\n' "# ai-memory-tls (#4635)" "ssl = on" \⏎ "ssl_cert_file = '$PGTLS/server.crt'" "ssl_key_file = '$PGTLS/server.key'" \⏎ "ssl_min_protocol_version = 'TLSv1.2'" >> "$PGCONF"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | fi
-do-hive | /usr/local/sbin/ai-memory-provision.sh | HBA="/etc/postgresql/18/main/pg_hba.conf"
+do-hive | /usr/local/sbin/ai-memory-provision.sh | HBA="/etc/postgresql/19/main/pg_hba.conf"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | if ! grep -q "^# ai-memory-tls (#4635)" "$HBA"; then
 do-hive | /usr/local/sbin/ai-memory-provision.sh | { printf '%s\n' "# ai-memory-tls (#4635)" \⏎ "hostnossl all all all reject" \⏎ "hostnossl replication all all reject" \⏎ "hostssl aimemory aimemory 127.0.0.1/32 scram-sha-256" \⏎ "hostssl aimemory aimemory ::1/128 scram-sha-256"
 do-hive | /usr/local/sbin/ai-memory-provision.sh | cat "$HBA"; } > "$HBA.new"

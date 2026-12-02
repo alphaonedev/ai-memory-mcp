@@ -551,11 +551,11 @@ echo "  --- Section B: #2500 test-invocation completeness ---"
 # timeout. Exactly ONE form is classified as such (BUILD_TIMEOUT_RE: the
 # `"$build_t"` duration AND `--no-run`); every other wrapped `cargo test`,
 # a `--no-run` one with any other duration included, stays under B and D.
-BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test --no-run '
+BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test (--locked )?--no-run '
 # test_run_watchdogs <file> — the grep -n lines of every watchdog-wrapped
-# `cargo test` that is a test RUN (all of them except the build-timeout form).
+# `cargo test` / `cargo nextest run` that is a test RUN (all of them except the build-timeout form).
 test_run_watchdogs() {
-    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
+    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo (test|nextest run)' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
 }
 build_timeout_lines="$(grep -nE "$BUILD_TIMEOUT_RE" "$CI_YML" || true)"
 if [ -n "$build_timeout_lines" ]; then
@@ -596,7 +596,8 @@ else
                "a single transient flake would discard every later binary's result (#2500)"
     # The un-wrapped fallback arm of each wrapper must match its wrapped twin,
     # or a runner without GNU timeout silently reverts to fail-fast.
-    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)"
+    # #7259: the nextest fallback arm must carry the flag too.
+    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)$(grep -nE '^\s+cargo nextest run' "$CI_YML" | grep -v -e '--no-fail-fast' || true)"
     [ -z "$fallback_bad" ] \
         && ok "B: no watchdog-fallback 'cargo test \"\$@\"' arm reverts to fail-fast" \
         || bad "B: a watchdog-fallback arm lacks --no-fail-fast" "$fallback_bad"
@@ -1055,7 +1056,7 @@ fi
 # SECTION F (#5447): pull_request / push branch-filter pins across every
 # workflow. rehearsal/** must gate PRs (pull_request.branches) and must never
 # overlap push.branches (#2506, #2523, #2508). Closed-world, stdlib-only reader.
-if python3 "$ROOT/scripts/test/test_workflow_pr_triggers_5447.py" >"$SCRATCH/f-5447.out" 2>&1; then
+if python3 -I "$ROOT/scripts/test/test_workflow_pr_triggers_5447.py" >"$SCRATCH/f-5447.out" 2>&1; then
     ok "F: every workflow pins rehearsal/** in pull_request.branches and never in push.branches (#5447)"
 else
     bad "F: workflow trigger pin failed (#5447)" \
@@ -1067,7 +1068,7 @@ fi
 # The checks live in Python (review r1 L1): scripts/ci/check_pg_isolate_invariants.py,
 # unit-tested with one mutant per check in scripts/ci/tests/.
 # ===========================================================================
-if python3 "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
+if python3 -I "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
 
 # H4 (#7031): no new shared-database references; the gate is wired into the classify job.
 if python3 -I "$ROOT/scripts/ci/check_shared_test_db_refs.py" --root "$ROOT" && grep -q 'check_shared_test_db_refs.py --root' "$CI_YML"; then ok "G: #7031 shared test database reference gate (clean, wired in ci.yml)"; else bad "G: #7031 shared test database reference gate failed" "see output above"; fi

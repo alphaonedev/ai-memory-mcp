@@ -437,13 +437,14 @@ EOS
   done
 
   # Certified data-tier pins, asserted from the provisioned hosts.
+  # Each is an exact-token match, so 19.01, 1.7.00 or 0.8.70 is refused (#9968).
   for i in $(seq 0 $((NODE_COUNT - 1))); do
     versions="$(node_sh "$i" <<'EOS' 2>/dev/null
 sudo -u postgres psql -d aimemory -Atc "SELECT current_setting('server_version')"
 sudo -u postgres psql -d aimemory -Atc "SELECT extname || '=' || extversion FROM pg_extension WHERE extname IN ('age','vector') ORDER BY extname"
 EOS
 )"
-    # #5172: the server_version token (first line, up to the first space) must be exactly 18.6.
+    # #5172: the server_version token (first line, up to the first space) must be exactly 19.0.
     # A sed pipeline, not ${versions%%...}: bash suffix removal is quadratic in the reply length (#5247).
     pg_ver="$(printf '%s\n' "$versions" | LC_ALL=C sed -n '1{s/ .*//;p;q;}')"
     # #5275: each extension version comes only from its own labelled line after server_version and must
@@ -455,22 +456,22 @@ EOS
     # above unchanged (#5357): count the labelled lines too (the count is digits only) and require one each.
     age_n="$(printf '%s\n' "$versions" | LC_ALL=C sed -n '2,$p' | LC_ALL=C grep -c '^age=')"
     vec_n="$(printf '%s\n' "$versions" | LC_ALL=C sed -n '2,$p' | LC_ALL=C grep -c '^vector=')"
-    [ "$pg_ver" = 18.6 ] && ok "node $((i + 1)) PostgreSQL 18.6 (certified)" || no "node $((i + 1)) PostgreSQL is not 18.6 (got $(reply_version "$pg_ver" "$versions"))"
+    [ "$pg_ver" = 19.0 ] && ok "node $((i + 1)) PostgreSQL 19.0 (certified)" || no "node $((i + 1)) PostgreSQL is not 19.0 (got $(reply_version "$pg_ver" "$versions"))"
     # #5417: a label count other than 1 is its own fixed line, tested BEFORE any version token is printed,
     # so the line never says "(got X)" about a token it does not use and prints no byte of the reply.
     if [ "$age_n" != 1 ]; then
-      no "node $((i + 1)) AGE is not 1.8.0 (the labelled row count is not 1)"
-    elif [ "$age_ver" = 1.8.0 ]; then
-      ok "node $((i + 1)) AGE 1.8.0"
+      no "node $((i + 1)) AGE is not 1.7.0 (the labelled row count is not 1)"
+    elif [ "$age_ver" = 1.7.0 ]; then
+      ok "node $((i + 1)) AGE 1.7.0"
     else
-      no "node $((i + 1)) AGE is not 1.8.0 (got $(reply_version "$age_ver" "$versions"))"
+      no "node $((i + 1)) AGE is not 1.7.0 (got $(reply_version "$age_ver" "$versions"))"
     fi
     if [ "$vec_n" != 1 ]; then
-      no "node $((i + 1)) pgvector is not 0.8.6 (the labelled row count is not 1)"
-    elif [ "$vec_ver" = 0.8.6 ]; then
-      ok "node $((i + 1)) pgvector 0.8.6"
+      no "node $((i + 1)) pgvector is not 0.8.7 (the labelled row count is not 1)"
+    elif [ "$vec_ver" = 0.8.7 ]; then
+      ok "node $((i + 1)) pgvector 0.8.7"
     else
-      no "node $((i + 1)) pgvector is not 0.8.6 (got $(reply_version "$vec_ver" "$versions"))"
+      no "node $((i + 1)) pgvector is not 0.8.7 (got $(reply_version "$vec_ver" "$versions"))"
     fi
   done
 
