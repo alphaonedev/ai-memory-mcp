@@ -940,6 +940,7 @@ CENSUS_ALLOWLIST = {
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/check_legs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/clean_job_tmpdir.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),

@@ -47,6 +47,7 @@ FORK_GUARD = ("(github.event_name != 'pull_request' || github.event.pull_request
               "github.repository)")
 CLASSIFY_GUARD = "needs.classify.outputs.cargo_skip != 'true'"
 LEG_SKIP_GUARD = "env.LEG_SKIP != 'true'"
+TIER_GUARD = "contains(needs.classify.outputs.check_tiers, matrix.tier)"
 
 
 def red_log(name):
@@ -121,9 +122,11 @@ def expected_command(workflow, job):
 
 def expected_if(workflow, job):
     """The red-cause step's ``if:``: failed or cancelled; check adds its classify guard (rule b3 of
-    check-required-contexts.sh), its LEG_SKIP guard (#9821), and the fork guard (#9709 S-M2)."""
+    check-required-contexts.sh), its LEG_SKIP guard (#9821), its fork guard (#9709 S-M2), and its
+    tier guard (#8174)."""
     if (workflow, job) == ("ci.yml", "check"):
-        return "(%s) && %s && %s && %s" % (FAILED_OR_CANCELLED, CLASSIFY_GUARD, LEG_SKIP_GUARD, FORK_GUARD)
+        return "(%s) && %s && %s && %s && %s" % (
+            FAILED_OR_CANCELLED, CLASSIFY_GUARD, LEG_SKIP_GUARD, FORK_GUARD, TIER_GUARD)
     return FAILED_OR_CANCELLED
 
 
@@ -1105,8 +1108,10 @@ PLANTED_EDITS = (
     ("R16 tee writes outside the read dir", ("ci.yml", "vectorlite-feature"),
      'tee "${RUNNER_TEMP}/red-cause/config-precedence.log"', 'tee "${RUNNER_TEMP}/config-precedence.log"'),
     ("check loses the fork guard", ("ci.yml", "check"),
-     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD + " && " + FORK_GUARD + "\n",
-     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD + "\n"),
+     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD + " && " + FORK_GUARD
+     + " && " + TIER_GUARD + "\n",
+     "        if: (failure() || cancelled()) && " + CLASSIFY_GUARD + " && " + LEG_SKIP_GUARD
+     + " && " + TIER_GUARD + "\n"),
     ("sal clippy loses its tee", ("ci.yml", "sal-feature"),
      " 2>&1 | tee " + red_log("sal-clippy.log"), ""),
 )

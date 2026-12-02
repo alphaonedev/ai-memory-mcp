@@ -36,6 +36,10 @@ fn fresh_db() -> (TempDir, std::path::PathBuf) {
 fn fx12_kg_query_help_exits_ok() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["kg-query", "--help"])
         .assert()
@@ -46,6 +50,10 @@ fn fx12_kg_query_help_exits_ok() {
 fn fx12_find_paths_help_exits_ok() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["find-paths", "--help"])
         .assert()
@@ -56,6 +64,10 @@ fn fx12_find_paths_help_exits_ok() {
 fn fx12_recall_observations_help_exits_ok() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["recall-observations", "--help"])
         .assert()
@@ -66,6 +78,10 @@ fn fx12_recall_observations_help_exits_ok() {
 fn fx12_check_duplicate_help_exits_ok() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["check-duplicate", "--help"])
         .assert()
@@ -76,6 +92,10 @@ fn fx12_check_duplicate_help_exits_ok() {
 fn fx12_replay_help_exits_ok() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["replay", "--help"])
         .assert()
@@ -90,6 +110,10 @@ fn fx12_recall_observations_empty_db_json_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -114,6 +138,10 @@ fn fx12_kg_query_missing_args_fails_clearly() {
     // No --source-id and no --by-source-uri → CLI-side guard fires.
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db.to_str().unwrap(), "kg-query", "--json"])
         .assert()
@@ -131,6 +159,10 @@ fn fx12_kg_query_missing_args_fails_clearly() {
 fn fx12_find_paths_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["find-paths", "--json"])
         .assert()
@@ -143,6 +175,10 @@ fn fx12_find_paths_missing_required_args_fails() {
 fn fx12_check_duplicate_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["check-duplicate"])
         .assert()
@@ -154,6 +190,10 @@ fn fx12_check_duplicate_missing_required_args_fails() {
 fn fx12_replay_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["replay"])
         .assert()
@@ -166,6 +206,10 @@ fn fx12_replay_missing_required_args_fails() {
 fn fx12_top_level_help_lists_all_five_new_subcommands() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--help"])
         .assert()

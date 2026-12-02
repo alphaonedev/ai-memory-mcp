@@ -243,6 +243,14 @@ fn spawn_daemon(db: &std::path::Path, extra_envs: &[(&str, &str)]) -> DaemonChil
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.env("AI_MEMORY_NO_CONFIG", "1")
             .env("HOME", &home_dir)
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             // #3198 — sandboxed 0700 keystore so the daemon never touches the
             // host operator keys and never fails closed on a 0775 host dir.
             .env("AI_MEMORY_KEY_DIR", &key_dir)
@@ -1430,6 +1438,14 @@ fn embedder_offline_empty_cache_reports_fallback_miss_not_coldfetch_3788() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("HOME", &home)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_KEY_DIR", key_dir_sandbox::pin())
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("HF_HOME", &empty_hf)
