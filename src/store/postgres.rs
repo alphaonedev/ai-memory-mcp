@@ -139,6 +139,12 @@ mod forensic_outage_4199;
 mod signal_apply_4370;
 // v1.0.0 #4209/#4210 — one ascending-id lock order for multi-row `memories` locks.
 mod lock_order_4209;
+// #7094 - a permanent statement failure maps to `StoreError::Backend` like sqlite.
+mod permanent_err_7094;
+// #7098 - the lease-lifecycle audit row, appended inside the lease transaction.
+mod lease_audit_7098;
+// #7095 - the link audit row, appended inside the link transaction.
+mod link_audit_7095;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
@@ -908,7 +914,10 @@ const SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON: &str =
 /// `memory_links.source_cid`/`target_cid` mirror stamp.
 const SQL_SELECT_CID_BY_ID: &str = "SELECT cid FROM memories WHERE id = $1";
 const SQL_LOAD_AGE: &str = "LOAD 'age'";
-const SQL_SET_AGE_SEARCH_PATH: &str = "SET LOCAL search_path = ag_catalog, \"$user\", public";
+// #7101 — keep the configured app schema for relational writes after AGE.
+// As in after_connect, preserve the current path; true confines it to this tx.
+const SQL_SET_AGE_SEARCH_PATH: &str =
+    "SELECT set_config('search_path', 'ag_catalog, ' || current_setting('search_path'), true)";
 /// AGE graph bootstrap — shared with `ai-memory schema-init`
 /// (`src/cli/schema_init.rs`).
 pub(crate) const SQL_CREATE_AGE_GRAPH: &str = "SELECT create_graph('memory_graph')";
@@ -2717,8 +2726,7 @@ const REASON_UNSTAMPED_TENANT_DELETE: &str =
 /// posture the write/delete verbs take (REFUSE — see #3124 for the
 /// cross-backend policy decision). Refusing leaves the row LIVE, so the
 /// fail-closed arm can never lose data.
-const REASON_UNSTAMPED_TENANT_ARCHIVE: &str =
-    "memory has no agent_id stamp; tenant archives refused (use admin path)";
+const REASON_UNSTAMPED_TENANT_ARCHIVE: &str = crate::errors::msg::REASON_UNSTAMPED_TENANT_ARCHIVE;
 
 /// v0.8.1 W1 (#1821 / gap G29) + #1844 — postgres parity for the sqlite
 /// `db::insert` / `insert_if_newer` credential REDACT backstop. Returns a
@@ -8836,7 +8844,13 @@ impl PostgresStore {
             .await;
             match attempt {
                 Ok(v) => break v,
-                Err(e) => retry.consider(e).await?,
+                // #7094 - a permanent statement failure maps to StoreError::Backend
+                // like sqlite; a transient abort stays retryable.
+                Err(e) => {
+                    retry
+                        .consider(permanent_err_7094::permanent_as_backend(e))
+                        .await?
+                }
             }
         };
 
@@ -13905,17 +13919,19 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin link tx", e))?;
-        let res = self.link_internal_in_tx(&mut tx, ctx, link, write).await?;
-        tx.commit()
+        let (attest_level, outcome, audit_anchor) =
+            self.link_internal_in_tx(&mut tx, ctx, link, write).await?;
+        pg_commit_and_emit(tx, audit_anchor)
             .await
             .map_err(|e| to_store_err("commit link tx", e))?;
 
-        Ok(res)
+        Ok((attest_level, outcome))
     }
 
-    /// #8890 — `link_internal`'s body on a caller-owned transaction: endpoint
-    /// locks, pre-create gates, FK pre-flight, insert and AGE projection, in
-    /// that order. The caller begins and commits `tx`.
+    /// #8890 / #7093 — `link_internal`'s body on a caller-owned transaction:
+    /// endpoint locks, pre-create gates, FK pre-flight, insert, #7095 atomic
+    /// audit row and AGE projection, in that order. The caller begins and
+    /// commits `tx` (via [`pg_commit_and_emit`] with the returned anchor).
     #[allow(clippy::too_many_lines)]
     async fn link_internal_in_tx(
         &self,
@@ -13923,7 +13939,11 @@ impl PostgresStore {
         ctx: &CallerContext,
         link: &MemoryLink,
         write: PgLinkWrite<'_>,
-    ) -> StoreResult<(&'static str, crate::portability::link_restore::LinkWrite)> {
+    ) -> StoreResult<(
+        &'static str,
+        crate::portability::link_restore::LinkWrite,
+        crate::governance::audit::PendingAuditAnchor,
+    )> {
         let keypair = match write {
             PgLinkWrite::Sign(keypair) => keypair,
             PgLinkWrite::Restore(..) => None,
@@ -13998,6 +14018,7 @@ impl PostgresStore {
                     crate::portability::link_restore::LinkWrite::Refused(
                         crate::portability::link_restore::LINK_NO_CREATED_AT,
                     ),
+                    crate::governance::audit::PendingAuditAnchor::none(),
                 ));
             }
             (true, PgLinkWrite::Sign(_)) => now_utc,
@@ -14164,14 +14185,38 @@ impl PostgresStore {
         .bind(created_at_dt)
         .bind(valid_from_dt)
         .bind(valid_until_dt)
-        .bind(signature)
+        .bind(signature.as_deref())
         .bind(attest_level)
-        .bind(observed_by_col)
+        .bind(observed_by_col.as_deref())
         .bind(source_cid)
         .bind(target_cid)
         .execute(&mut **tx)
         .await
         .map_err(|e| to_store_err("insert memory_link", e))?;
+        // #7095 — the `memory_link.created` audit row rides THIS tx, fail
+        // closed, and runs BEFORE the AGE projection below (#7101: a
+        // projection `SET LOCAL search_path` would move later statements out
+        // of the configured schema). Only a row actually created is audited;
+        // an idempotent replay wrote nothing (sqlite parity).
+        let audit_anchor = if insert_res.rows_affected() > 0 {
+            link_audit_7095::append_link_created_in_tx(
+                tx,
+                &link_audit_7095::LinkAuditFacts {
+                    source_id: &link.source_id,
+                    target_id: &link.target_id,
+                    relation: link.relation.as_str(),
+                    observed_by: observed_by_col.as_deref(),
+                    created_at: &created_at_str,
+                    valid_from: valid_from_str.as_deref().unwrap_or(""),
+                    valid_until: valid_until_str.as_deref(),
+                    attest_level,
+                    signature: signature.as_deref(),
+                },
+            )
+            .await?
+        } else {
+            crate::governance::audit::PendingAuditAnchor::none()
+        };
         // #3051 / Fable #3237 item 2 — ON CONFLICT DO NOTHING preserves the
         // existing row. Returning the freshly COMPUTED `attest_level` on
         // that path would report `unsigned` for a replay of an unsigned
@@ -14336,7 +14381,7 @@ impl PostgresStore {
             }
         }
 
-        Ok((attest_level, outcome))
+        Ok((attest_level, outcome, audit_anchor))
     }
 
     /// #10414 — every column of the stored `memory_links` row holding
@@ -16133,48 +16178,6 @@ impl PostgresStore {
                 target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
                 argv0, caller,
                 "failed to append process.spawn_audited audit row: {e}"
-            );
-        }
-    }
-
-    /// #2371 — postgres twin of the sqlite `crate::coordination_audit::emit`
-    /// for a FORCED lease-lifecycle event. Builds the row from the SAME
-    /// [`crate::coordination_audit::coordination_payload_hash`] pre-image
-    /// (`[action_id, holder]` joined by 0x1F) and the SAME `with_daemon_signature`
-    /// idiom, attributed to the reclaimed `holder`, so the row persists +
-    /// verifies identically on both backends (K3 parity). Best-effort: an
-    /// append failure is WARN-logged and swallowed — the sweep transaction
-    /// already committed.
-    ///
-    /// #2419 generalised the hard-coded event type into the `event_type`
-    /// parameter so the `claimed -> pending` requeue
-    /// ([`crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE`]) rides the
-    /// same append path as [`crate::coordination_audit::LEASE_SWEEP_RECLAIM`]
-    /// instead of duplicating the builder.
-    async fn emit_coordination_lease_audit(&self, event_type: &str, action_id: &str, holder: &str) {
-        let ts = Utc::now();
-        let event = crate::signed_events::SignedEvent::with_daemon_signature(
-            crate::coordination_audit::coordination_payload_hash(&[action_id, holder]),
-            holder.to_string(),
-            event_type.to_string(),
-            ts.to_rfc3339(),
-            None,
-        );
-        let insert_row = PgSignedEventInsert {
-            id: &event.id,
-            agent_id: &event.agent_id,
-            event_type: &event.event_type,
-            payload_hash: &event.payload_hash,
-            signature: event.signature.as_deref(),
-            attest_level: &event.attest_level,
-            timestamp: ts,
-            cause_hash: None,
-        };
-        if let Err(e) = pg_append_signed_event_with_chain(&self.pool, insert_row).await {
-            tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                action_id, holder, event_type,
-                "failed to append coordination lease audit row: {e}"
             );
         }
     }
@@ -22112,9 +22115,10 @@ impl PostgresStore {
     /// fresh embedding re-derived from the durable TEXT — the North-Star
     /// "derived artifacts are regenerable" rule).
     ///
-    /// #8890 — the clone row and its `derived_from` edge commit in ONE
-    /// transaction: a refused or failed link rolls the clone back, so a
-    /// same-title target the clone would have merged into stays unchanged.
+    /// #8890 / #7093 — the clone row, its `derived_from` edge, and the #7095
+    /// link audit row commit in ONE transaction: a refused or failed link
+    /// rolls the clone back, so a same-title target the clone would have
+    /// merged into stays unchanged.
     async fn pg_promote_to_namespace(
         &self,
         ctx: &CallerContext,
@@ -22142,7 +22146,7 @@ impl PostgresStore {
         let clone_id = self.pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
         // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
         // layer's self-link short-circuit can never fire.
-        let _ = self
+        let (_attest, _outcome, audit_anchor) = self
             .link_internal_in_tx(
                 &mut tx,
                 ctx,
@@ -22162,7 +22166,7 @@ impl PostgresStore {
                 PgLinkWrite::Sign(None),
             )
             .await?;
-        tx.commit()
+        pg_commit_and_emit(tx, audit_anchor)
             .await
             .map_err(|e| to_store_err("commit promote tx", e))?;
         // #3323 — meter the committed clone exactly as the store funnel does.
@@ -30752,7 +30756,18 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("lease_acquire refetch", e))?;
         let lease = pg_row_to_lease(&row)?;
-        tx.commit()
+        // #7098 - the audit row commits with the lease, failing closed.
+        let anchor = lease_audit_7098::append_lease_audit_in_tx(
+            &mut tx,
+            crate::coordination_audit::LEASE_ACQUIRE,
+            action_id,
+            holder,
+        )
+        .await
+        .map_err(|e| {
+            permanent_err_7094::permanent_as_backend(to_store_err("lease_acquire audit", e))
+        })?;
+        pg_commit_and_emit(tx, anchor)
             .await
             .map_err(|e| to_store_err("commit lease_acquire", e))?;
         Ok(lease)
@@ -30767,6 +30782,12 @@ impl MemoryStore for PostgresStore {
         expires_at: i64,
     ) -> StoreResult<crate::models::Lease> {
         self.gate_record_stop().await?;
+        // #7098 - one transaction: the UPDATE, the refetch and the audit row.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin lease_renew tx", e))?;
         let n = sqlx::query(
             "UPDATE leases SET expires_at = $1, heartbeat_at = $2 \
               WHERE action_id = $3 AND holder = $4",
@@ -30775,7 +30796,7 @@ impl MemoryStore for PostgresStore {
         .bind(now)
         .bind(action_id)
         .bind(holder)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("lease_renew", e))?
         .rows_affected();
@@ -30786,10 +30807,24 @@ impl MemoryStore for PostgresStore {
         }
         let row = sqlx::query(PG_LEASE_SELECT_BY_ID)
             .bind(action_id)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| to_store_err("lease_renew refetch", e))?;
-        pg_row_to_lease(&row)
+        let lease = pg_row_to_lease(&row)?;
+        let anchor = lease_audit_7098::append_lease_audit_in_tx(
+            &mut tx,
+            crate::coordination_audit::LEASE_RENEW,
+            action_id,
+            holder,
+        )
+        .await
+        .map_err(|e| {
+            permanent_err_7094::permanent_as_backend(to_store_err("lease_renew audit", e))
+        })?;
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("commit lease_renew", e))?;
+        Ok(lease)
     }
 
     async fn lease_release(
@@ -30799,14 +30834,37 @@ impl MemoryStore for PostgresStore {
         holder: &str,
     ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
+        // #7098 - one transaction: the DELETE and (when a row was removed) the
+        // audit row.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin lease_release tx", e))?;
         let n = sqlx::query("DELETE FROM leases WHERE action_id = $1 AND holder = $2")
             .bind(action_id)
             .bind(holder)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("lease_release", e))?
             .rows_affected();
-        Ok(n > 0)
+        if n == 0 {
+            return Ok(false);
+        }
+        let anchor = lease_audit_7098::append_lease_audit_in_tx(
+            &mut tx,
+            crate::coordination_audit::LEASE_RELEASE,
+            action_id,
+            holder,
+        )
+        .await
+        .map_err(|e| {
+            permanent_err_7094::permanent_as_backend(to_store_err("lease_release audit", e))
+        })?;
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("commit lease_release", e))?;
+        Ok(true)
     }
 
     async fn lease_get(
@@ -30887,27 +30945,46 @@ impl MemoryStore for PostgresStore {
                 );
             }
         }
-        tx.commit()
-            .await
-            .map_err(|e| to_store_err("lease_sweep_expired.commit", e))?;
-        // Best-effort audit append per reclaimed lease (the DELETE already
-        // committed): a failure is WARN-logged, never cratering the sweep.
+        // #7098 - the audit rows (one reclaim row per lease, plus a requeue row
+        // when the action went back to pending) are appended inside the sweep
+        // transaction, failing closed: an append error drops `tx`, rolling the
+        // DELETE and the requeue back, so no lease is revoked untraced.
+        let mut anchor = crate::governance::audit::PendingAuditAnchor::none();
         for (action_id, holder) in &reclaimed {
-            self.emit_coordination_lease_audit(
+            let reclaim_anchor = lease_audit_7098::append_lease_audit_in_tx(
+                &mut tx,
                 crate::coordination_audit::LEASE_SWEEP_RECLAIM,
                 action_id,
                 holder,
             )
-            .await;
+            .await
+            .map_err(|e| {
+                permanent_err_7094::permanent_as_backend(to_store_err(
+                    "lease_sweep_expired.audit",
+                    e,
+                ))
+            })?;
+            anchor = anchor.merge(reclaim_anchor);
             if requeued.iter().any(|id| id == action_id) {
-                self.emit_coordination_lease_audit(
+                let requeue_anchor = lease_audit_7098::append_lease_audit_in_tx(
+                    &mut tx,
                     crate::coordination_audit::ACTION_LEASE_EXPIRE_REQUEUE,
                     action_id,
                     holder,
                 )
-                .await;
+                .await
+                .map_err(|e| {
+                    permanent_err_7094::permanent_as_backend(to_store_err(
+                        "lease_sweep_expired.audit",
+                        e,
+                    ))
+                })?;
+                anchor = anchor.merge(requeue_anchor);
             }
         }
+        pg_commit_and_emit(tx, anchor)
+            .await
+            .map_err(|e| to_store_err("lease_sweep_expired.commit", e))?;
         if !requeued.is_empty() {
             // obs-structured-fields — same field shape as the sqlite twin so one
             // aggregator query covers both backends.
