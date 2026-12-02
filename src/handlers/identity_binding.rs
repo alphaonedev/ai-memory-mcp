@@ -720,8 +720,13 @@ pub fn admin_identity_attested(
     attested_level_snapshot(enrolled, headers, caller).is_none_or(AuthLevel::is_key_bound)
 }
 
-/// #7707 — the closed-vocabulary 403 for an unattested named principal. Shared
-/// by [`enforce_sensitive_identity`] (enforce) and the admin-admission refusal.
+/// #2044 / #7707 — the closed-vocabulary 403 for an unattested named principal
+/// on non-admin IDOR-sensitive surfaces (consumed by
+/// [`enforce_sensitive_identity`] under `enforce`). Admin admission in
+/// [`crate::handlers::admin_role::require_admin`] uses
+/// [`admin_identity_attested`] and returns the generic
+/// `403 {"error":"admin role required"}` instead so callers cannot enumerate
+/// the admin allowlist (#7707 r2 S1).
 #[must_use]
 pub fn attested_identity_required_response(endpoint: &str) -> Response {
     (
@@ -740,8 +745,9 @@ pub fn attested_identity_required_response(endpoint: &str) -> Response {
 /// #2044 — convenience wrapper: re-derive the caller's [`AuthLevel`] from the
 /// request + enrolled map ([`resolve_auth_level`]) and apply the posture gate
 /// ([`enforce_sensitive_identity`]) in one call. Returns `Some(403)` to refuse.
-/// This is the single line every IDOR-sensitive read/mutate handler and
-/// [`crate::handlers::admin_role::require_admin`] invokes.
+/// This is the single line every non-admin IDOR-sensitive read/mutate handler
+/// invokes (`require_admin` and `is_admin_caller_trusted` consume
+/// [`admin_identity_attested`] instead per #7707).
 ///
 /// **Fully inert when no per-agent keys are enrolled** (in EVERY mode): the
 /// feature is off until an operator opts in by enrolling keys. This is what
@@ -847,10 +853,12 @@ pub fn admit_idor_identity(
     }
 }
 
-/// #2044 — the shared IDOR/admin identity gate.
+/// #2044 — the shared IDOR identity gate.
 ///
-/// Consumed at the top of every IDOR-sensitive read/mutate handler and by
-/// [`crate::handlers::admin_role::require_admin`]. Given the resolved posture,
+/// Consumed at the top of every non-admin IDOR-sensitive read/mutate handler
+/// (admin admission in [`crate::handlers::admin_role::require_admin`] and
+/// [`crate::handlers::admin_role::is_admin_caller_trusted`] uses
+/// [`admin_identity_attested`] directly per #7707). Given the resolved posture,
 /// the caller's re-derived [`AuthLevel`] (see [`resolve_auth_level`]), and the
 /// `caller` id the handler is about to act as, returns:
 ///

@@ -142,8 +142,9 @@ impl Binding {
 pub enum Admin {
     /// The principal is on the operator's admin allowlist AND the surface's
     /// admin-admission predicate holds (HTTP: request authentication is
-    /// configured or the legacy header-trust hatch is on, and the #2044
-    /// identity gate admits the binding).
+    /// configured or the legacy header-trust hatch is on, and once per-agent
+    /// keys are enrolled the binding is key-bound in every identity mode per
+    /// #7707).
     Enrolled,
     /// Not an admin. The secure default: an empty allowlist, an anonymous or
     /// reserved principal, and an untrusted header identity all land here.
@@ -401,23 +402,18 @@ impl Authority {
     }
 }
 
-/// The pure #2044 admin-admission arm, WITHOUT the advisory WARN that
-/// `identity_binding::enforce_sensitive_identity` emits (the resolver runs
-/// on every request; the WARN belongs to the sensitive gate that acts).
+/// The pure #2044 / #7707 admin-admission arm, aligned with
+/// `handlers::identity_binding::admin_identity_attested`:
 ///
-/// * no per-agent key enrolled → the gate is INERT (#1985): admitted;
-/// * `off` → admitted;
+/// * no per-agent key enrolled → inert (#1985): admitted;
 /// * key-bound → admitted (possession of the principal's secret);
-/// * `advisory` → admitted (WARNed by the gate when it acts);
-/// * `enforce` + merely claimed → REFUSED.
+/// * keys enrolled + merely claimed → REFUSED in EVERY identity mode
+///   (`off`, `advisory`, `enforce`) per #7707 Decision A.
 #[must_use]
 pub fn http_admin_binding_admitted(
-    mode: HttpIdentityMode,
+    _mode: HttpIdentityMode,
     binding: Binding,
     enrolled_keys_present: bool,
 ) -> bool {
-    if !enrolled_keys_present || binding.is_key_bound() {
-        return true;
-    }
-    mode != HttpIdentityMode::Enforce
+    !enrolled_keys_present || binding.is_key_bound()
 }

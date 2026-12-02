@@ -123,22 +123,29 @@ pub struct PrincipalGate {
     pub required_msg: &'static str,
 }
 
-/// #8494 / #8535 — require a VERIFIED principal for a credential mutation
-/// (public-key bind, api-key mint, api-key revoke).
+/// #8494 / #8535 / #8574 / #7707 — require a VERIFIED principal for a
+/// credential mutation (public-key bind, api-key mint, api-key revoke).
 ///
 /// `caller` is the id [`require_admin`] already admitted and `agent_id` the
 /// path id, which the caller MUST have validated first: the deny row below
 /// carries it, and the audit chain is signed and append-only (#3529 / #8536,
-/// validate before audit). The caller is admitted only when key-bound to its
-/// own admin id (the presented `X-API-Key` is its enrolled per-agent key) or
-/// when the operator opted into [`ENV_ADMIN_HEADER_TRUST`] AND the enrolled
-/// per-agent key registry is empty (#8574: confirmed by an authoritative store
-/// read through the SAL, refused on a store error; the opt-in is the bootstrap
-/// path while this daemon's registry is empty, or after every key is revoked;
-/// once a key is enrolled it is ignored here, in every identity mode, because
-/// the registry is the backstop and the claim must not extend it; a lost admin
-/// key is recovered with the CLI on the data tier); a merely claimed
-/// admin gets a typed 403 and a durable `deny` row, and nothing is changed.
+/// validate before audit).
+///
+/// **Two-layer interaction with #7707:** when the daemon's in-memory
+/// `enrolled_agent_keys` snapshot is non-empty, [`require_admin`] already
+/// refuses any merely claimed admin in every identity mode with the generic
+/// `403 {"error":"admin role required"}` and audit outcome
+/// `rejected_unattested_admin_identity` (preserving the #7707 S1
+/// anti-enumeration wire contract). This gate remains load-bearing for all
+/// empty-snapshot postures:
+/// - keyless bootstrap without [`ENV_ADMIN_HEADER_TRUST`] -> refused with
+///   [`CLAIMED_ADMIN_REASON`];
+/// - stale empty in-memory snapshot with [`ENV_ADMIN_HEADER_TRUST`] set when
+///   the authoritative store holds at least one key -> refused with
+///   [`HEADER_TRUST_REFUSED_REASON`];
+/// - authoritative store read failure under [`ENV_ADMIN_HEADER_TRUST`] ->
+///   refused (fail closed) with [`HEADER_TRUST_UNREADABLE_REASON`].
+///
 /// The gate reads the registry through the backend-neutral `load_enrolled`
 /// (the SAL on Postgres, `db::` on SQLite) and a store error refuses, so both
 /// backends decide alike.

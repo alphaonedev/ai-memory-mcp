@@ -270,7 +270,7 @@ fn http_admin_requires_allowlist_trust_and_binding_3549() {
     )
     .unwrap();
     assert_eq!(a.admin(), Admin::Enrolled);
-    // ALLOWED (advisory soak): keys enrolled, merely claimed, advisory.
+    // DENIED (#7707): keys enrolled, merely claimed, even under advisory.
     let a = http(
         Some(ADMIN),
         None,
@@ -280,7 +280,7 @@ fn http_admin_requires_allowlist_trust_and_binding_3549() {
         true,
     )
     .unwrap();
-    assert_eq!(a.admin(), Admin::Enrolled);
+    assert_eq!(a.admin(), Admin::None);
     // DENIED: not allowlisted at all.
     let a = http(
         Some(CALLER),
@@ -325,9 +325,9 @@ fn http_admin_binding_admitted_matrix_3549() {
         Binding::ClientCert,
         false
     ));
-    // Claimed under keys: off/advisory admit, enforce refuses.
-    assert!(http_admin_binding_admitted(M::Off, Binding::Claimed, true));
-    assert!(http_admin_binding_admitted(
+    // Claimed under keys (#7707): refused in every identity mode (off/advisory/enforce).
+    assert!(!http_admin_binding_admitted(M::Off, Binding::Claimed, true));
+    assert!(!http_admin_binding_admitted(
         M::Advisory,
         Binding::Claimed,
         true

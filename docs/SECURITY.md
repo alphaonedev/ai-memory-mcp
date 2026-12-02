@@ -656,7 +656,8 @@ Two related hardening knobs:
   WARN-only, but admin elevation fails closed as soon as any per-agent key
   is enrolled: `is_admin_caller_trusted` and `require_admin` admit an
   allowlisted admin id only when the request presents that admin's own
-  enrolled key, and a shared-key `Claimed` admin is refused. Every
+  enrolled per-agent `X-API-Key` (even when `AI_MEMORY_MTLS_AGENT_BINDING` is
+  enabled), and a shared-key `Claimed` admin is refused. Every
   `require_admin` refusal is the SAME generic `403 {"error":"admin role
   required"}` (same status, headers and body bytes for an unknown id and for
   an allowlisted-but-unattested admin), so a probe cannot enumerate the admin
