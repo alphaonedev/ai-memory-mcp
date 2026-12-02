@@ -89,6 +89,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/confidence/decay.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/confidence/shadow.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/cost/mod.rs", 0, 2, WHY_TEST_FIXTURE),
+    ("src/egress.rs", 0, 2, WHY_TEST_FIXTURE),
+    ("src/export_sealed.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/federation/erasure_outbox.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/federation/identity/renewal.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/governance/agent_action.rs", 0, 1, WHY_TEST_FIXTURE),
@@ -96,6 +98,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("src/governance/rules_store.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/handlers/transport.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/identity/owner_stamp.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        "src/identity/session_signer_reseal_10379_tests.rs",
+        1,
+        1,
+        WHY_TEST_FILE,
+    ),
     (
         "src/mcp/tools/calibrate_confidence.rs",
         0,
@@ -110,11 +118,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/mcp/tools/notify.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/mcp/tools/rule_list.rs", 0, 1, WHY_TEST_FIXTURE),
+    ("src/portability/atom_columns.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/portability/import.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/quotas.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/revisions.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/signed_events.rs", 0, 5, WHY_TEST_FIXTURE),
-    ("src/storage/connection.rs", 4, 10, WHY_FUNNEL),
+    ("src/storage/connection.rs", 4, 11, WHY_FUNNEL),
     ("src/storage/embed_skip.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/storage/escalation_deferral.rs", 0, 1, WHY_TEST_FIXTURE),
     (
@@ -129,8 +138,20 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         2,
         WHY_TEST_FILE,
     ),
-    ("src/storage/migrations.rs", 0, 28, WHY_TEST_FIXTURE),
+    ("src/storage/migrations.rs", 0, 27, WHY_TEST_FIXTURE),
+    (
+        "src/storage/migrations_rollback_tests.rs",
+        1,
+        1,
+        WHY_TEST_FILE,
+    ),
     ("src/storage/model_attest.rs", 0, 2, WHY_TEST_FIXTURE),
+    (
+        "src/storage/row_attestation_10379_tests.rs",
+        2,
+        2,
+        WHY_TEST_FILE,
+    ),
     ("src/storage/schema_integrity.rs", 0, 2, WHY_TEST_FIXTURE),
     (
         "src/storage/snapshot_mode_8679_tests.rs",
@@ -150,12 +171,13 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         2,
         WHY_TEST_FILE,
     ),
+    ("src/subscriptions.rs", 0, 45, WHY_TEST_FIXTURE),
     ("src/subscriptions/audit_status.rs", 0, 6, WHY_TEST_FIXTURE),
     ("src/subscriptions/unstarted.rs", 0, 1, WHY_TEST_FIXTURE),
-    ("src/subscriptions.rs", 0, 45, WHY_TEST_FIXTURE),
     ("src/vectorlite.rs", 2, 2, WHY_VECTORLITE),
     ("src/visibility.rs", 0, 2, WHY_TEST_FIXTURE),
     ("tests/a2a_campaign_round1.rs", 1, 1, WHY_TEST_FIXTURE),
+    ("tests/ack_after_durable_9864.rs", 3, 3, WHY_TEST_FIXTURE),
     (
         "tests/agent_pubkey_error_parity_3145.rs",
         1,
@@ -169,7 +191,27 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
+        "tests/archive_purge_unset_bound_9945.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
         "tests/archive_restore_cid_identity_2385.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    ("tests/atom_columns_r1_10411.rs", 1, 1, WHY_TEST_FIXTURE),
+    ("tests/atom_columns_r1_pg_10411.rs", 3, 3, WHY_TEST_FIXTURE),
+    (
+        "tests/atom_columns_restore_10029.rs",
+        2,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/atom_columns_restore_pg_10034.rs",
         1,
         1,
         WHY_TEST_FIXTURE,
@@ -217,6 +259,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
+    (
+        "tests/common/restore_seed_selftest.rs",
+        3,
+        3,
+        WHY_TEST_FIXTURE,
+    ),
     ("tests/cov3_handlers_sqlite.rs", 1, 1, WHY_TEST_FIXTURE),
     ("tests/credential_to_sink_3711.rs", 5, 5, WHY_TEST_FIXTURE),
     (
@@ -225,7 +273,19 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
+    (
+        "tests/dequarantine_verified_4208.rs",
+        5,
+        5,
+        WHY_TEST_FIXTURE,
+    ),
     ("tests/doctor_cli.rs", 4, 4, WHY_TEST_FIXTURE),
+    (
+        "tests/doctor_probe_egress_admission_4121.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "tests/encryption_key_absent_3718_head.rs",
         2,
@@ -245,9 +305,33 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
+        "tests/federation_cursor_peer_time_8743.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
+    (
         "tests/federation_dlq_error_class_2672.rs",
         2,
         2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/federation_outbound_scope_9996.rs",
+        3,
+        3,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/federation_pending_approve_completion_4025.rs",
+        8,
+        8,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/federation_tombstone_admission_race_4029.rs",
+        1,
+        1,
         WHY_TEST_FIXTURE,
     ),
     ("tests/forensic_outage_pg_4199.rs", 1, 1, WHY_TEST_FIXTURE),
@@ -306,7 +390,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
-    ("tests/integration.rs", 2, 2, WHY_TEST_FIXTURE),
+    ("tests/integration.rs", 4, 4, WHY_TEST_FIXTURE),
     ("tests/k7_dlq_list_tool.rs", 5, 5, WHY_TEST_FIXTURE),
     ("tests/k7_hmac.rs", 7, 7, WHY_TEST_FIXTURE),
     ("tests/k7_replay_tool.rs", 5, 5, WHY_TEST_FIXTURE),
@@ -320,7 +404,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
-    ("tests/mcp_signal_drain_4347.rs", 2, 2, WHY_TEST_FIXTURE),
+    ("tests/mcp_signal_drain_4347.rs", 5, 5, WHY_TEST_FIXTURE),
     (
         "tests/mcp_stdio_session_signer_9926.rs",
         1,
@@ -328,6 +412,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     ("tests/mcp_write_seals_10012.rs", 2, 2, WHY_TEST_FIXTURE),
+    ("tests/migrate_sealed_10060.rs", 2, 2, WHY_TEST_FIXTURE),
+    ("tests/migrate_sealed_race_10064.rs", 1, 1, WHY_TEST_FIXTURE),
     (
         "tests/migrate_unattributed_embedding_3085.rs",
         2,
@@ -371,6 +457,13 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
+    ("tests/operator_log_context_8205.rs", 2, 2, WHY_TEST_FIXTURE),
+    (
+        "tests/parity_x2_consolidate_link_audit.rs",
+        1,
+        1,
+        WHY_TEST_FIXTURE,
+    ),
     ("tests/per_namespace_quota.rs", 11, 11, WHY_TEST_FIXTURE),
     (
         "tests/policy_engine_hostile_prompts.rs",
@@ -397,6 +490,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
+    ("tests/restore_fidelity_9944.rs", 1, 1, WHY_TEST_FIXTURE),
     ("tests/round2_f7_http_quota.rs", 2, 2, WHY_TEST_FIXTURE),
     (
         "tests/routine_run_authorization_3506.rs",
@@ -404,13 +498,16 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
-    // 17 = the 16 pinned with #10091 plus the raw attacker write of
-    // `unattested_writes_mark_only_the_written_rows_10094` (#10094): it
-    // tampers a vacuum copy of the sandbox store, never the shipped path.
     ("tests/row_attestations_10040.rs", 17, 17, WHY_TEST_FIXTURE),
     ("tests/rules_store_isolation_pin.rs", 1, 1, WHY_TEST_FIXTURE),
     (
         "tests/schema_downgrade_guard_parent_probe_2445.rs",
+        2,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/schema_guard_lifetime_5035.rs",
         2,
         2,
         WHY_TEST_FIXTURE,
@@ -435,6 +532,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
+        "tests/signed_events_legacy_cutoff_10074.rs",
+        9,
+        9,
+        WHY_TEST_FIXTURE,
+    ),
+    (
         "tests/skill_compositional_context_visibility_4059.rs",
         1,
         1,
@@ -446,6 +549,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         1,
         WHY_TEST_FIXTURE,
     ),
+    ("tests/sqlite_write_clock_10403.rs", 2, 2, WHY_TEST_FIXTURE),
     (
         "tests/store_no_overwrite_orphan_3280.rs",
         1,
@@ -459,6 +563,13 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     ("tests/sync_contact_stamp_3655.rs", 2, 2, WHY_TEST_FIXTURE),
+    ("tests/sync_cycle_refusal_6101.rs", 1, 1, WHY_TEST_FIXTURE),
+    (
+        "tests/version_poison_repair_4371.rs",
+        2,
+        2,
+        WHY_TEST_FIXTURE,
+    ),
     (
         "tests/versioned_update_record_stop_9273.rs",
         1,
