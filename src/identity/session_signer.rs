@@ -93,6 +93,11 @@ pub const REFUSE_UNSUPPORTED_PLATFORM: &str =
 pub const SEAL_REFUSAL_PREFIX: &str =
     "ATTESTATION_FAILED: mcp session signer (#9926) refused to sign this write";
 
+/// The one spelling of a per-write refusal: [`SEAL_REFUSAL_PREFIX`], then the reason.
+fn seal_refusal(reason: impl std::fmt::Display) -> String {
+    format!("{SEAL_REFUSAL_PREFIX}: {reason}")
+}
+
 /// Closed-vocabulary per-write refusal reasons (#9953 F5): internal SQLite /
 /// storage error text is logged via `tracing::error!` and never interpolated
 /// into caller-facing MCP error payloads (`#3688`, `ERRORS-15`).
@@ -159,6 +164,136 @@ pub(crate) fn install_for_lib_test(agent_id: &str, keypair: AgentKeypair) -> &'s
         })
         .agent_id
         .as_str()
+}
+
+/// #10012 — the session signer's keypair, for the signed-row surfaces that
+/// carry their own signature column (links, signals, checkpoints, routines,
+/// skills): with a session signer installed they sign with the session key,
+/// never with a key-directory key that may belong to another agent.
+#[must_use]
+pub fn session_keypair() -> Option<AgentKeypair> {
+    session_signer().map(|signer| signer.keypair.clone())
+}
+
+/// Refusal for a strict-mode write to a signed side row (offload blob, link)
+/// attributed to an agent the session signer does not cover (#10012).
+pub const SIDE_ROW_STRICT_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a signed row attributed to an agent other than the session agent cannot be signed; refused";
+
+/// Which key signs a side row (offload blob, link) attributed to an agent
+/// (#10012, CBC-02/05).
+#[must_use]
+#[derive(Debug, Clone)]
+pub enum SideRowSigner {
+    /// No session signer is installed: the caller keeps its own key choice.
+    NoSession,
+    /// The session signer covers the agent: sign with this key.
+    Session(AgentKeypair),
+    /// A session signer is installed but does not cover the agent and strict
+    /// mode is off: the row is written unsigned (a session never signs for
+    /// another agent).
+    NotCoveredPermissive,
+}
+
+/// Resolve the signer of a side row attributed to `agent_id` (#10012).
+///
+/// # Errors
+///
+/// [`SIDE_ROW_STRICT_REFUSAL`] when a session signer is installed, does not
+/// cover `agent_id`, and strict MCP attestation is on.
+pub fn side_row_signer(agent_id: &str) -> std::result::Result<SideRowSigner, String> {
+    use crate::identity::attest;
+    side_row_decision(
+        session_signer(),
+        agent_id,
+        attest::require_agent_attestation_for(attest::WriteSurface::Mcp),
+    )
+}
+
+/// The pure decision behind [`side_row_signer`]: the installed signer (if
+/// any), the agent the side row is attributed to, and whether strict MCP
+/// attestation is on (#10012).
+fn side_row_decision(
+    signer: Option<&SessionSigner>,
+    agent_id: &str,
+    strict: bool,
+) -> std::result::Result<SideRowSigner, String> {
+    let Some(signer) = signer else {
+        return Ok(SideRowSigner::NoSession);
+    };
+    if signer.covers(agent_id) {
+        return Ok(SideRowSigner::Session(signer.keypair.clone()));
+    }
+    if strict {
+        Err(SIDE_ROW_STRICT_REFUSAL.to_string())
+    } else {
+        Ok(SideRowSigner::NotCoveredPermissive)
+    }
+}
+
+/// Refusal for an invalidation of a link whose stored signature does not
+/// verify against the session key over its stored fields (#10012): the
+/// session never re-signs over bytes it did not seal.
+pub const EDGE_TAMPERED_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): stored link signature does not verify; refusing to re-sign";
+
+/// Refusal for an invalidation of a link signed by, or attributed to,
+/// another agent (#10012): `valid_until` is a signed field, so the write
+/// would change bytes the session did not seal.
+pub const EDGE_FOREIGN_SEAL_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): the invalidation changes a link signed by another agent; refused";
+
+/// Strict-mode refusal for an invalidation of a link with no `observed_by`
+/// (#10012): no observer; the session does not re-sign.
+pub const EDGE_NO_OBSERVER_STRICT_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 a link with no observer cannot be sealed: no observer; the session does not re-sign; refused";
+
+/// Strict-mode refusal for an invalidation of the session agent's own link
+/// that carries no signature (#10012): the session did not seal its bytes.
+pub const EDGE_UNSIGNED_STRICT_REFUSAL: &str = "ATTESTATION_FAILED: mcp session signer (#10012): under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 an unsigned link the session did not seal cannot be sealed; refused";
+
+/// What an invalidation does with the signature of the superseded link
+/// under a session signer (#10012, CBC-02/05).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeReseal {
+    /// No session signer: the H5 semantics are unchanged.
+    NoSession,
+    /// The prior signature is the session's own and verifies: re-sign.
+    Reseal,
+    /// The link carries no signature and strict mode is off: it stays
+    /// unsigned (a session never signs bytes it did not seal).
+    LeaveUnsigned,
+}
+
+/// The decision behind a link invalidation under a session signer
+/// (#10012). `prior` is the link as stored before the invalidation (its
+/// `valid_until` the stored one), `signature` its stored signature.
+///
+/// # Errors
+///
+/// [`EDGE_TAMPERED_REFUSAL`] for the session agent's link whose signature
+/// does not verify under the session key; [`EDGE_FOREIGN_SEAL_REFUSAL`] for
+/// a signed link of another agent or of no agent (both postures). Under
+/// strict mode, for an unsigned link: [`EDGE_NO_OBSERVER_STRICT_REFUSAL`]
+/// (no observer), [`EDGE_UNSIGNED_STRICT_REFUSAL`] (the session agent's) or
+/// [`SIDE_ROW_STRICT_REFUSAL`] (another agent's).
+pub fn edge_invalidation_decision(
+    session: Option<&AgentKeypair>,
+    prior: &crate::identity::sign::SignableLink<'_>,
+    signature: Option<&[u8]>,
+    strict: bool,
+) -> std::result::Result<EdgeReseal, String> {
+    let Some(session) = session else {
+        return Ok(EdgeReseal::NoSession);
+    };
+    let owned = prior.observed_by == Some(session.agent_id.as_str());
+    match (signature, prior.observed_by) {
+        (Some(sig), _) if owned => crate::identity::verify::verify(&session.public, prior, sig)
+            .map(|()| EdgeReseal::Reseal)
+            .map_err(|_| EDGE_TAMPERED_REFUSAL.to_string()),
+        (Some(_), _) => Err(EDGE_FOREIGN_SEAL_REFUSAL.to_string()),
+        (None, _) if !strict => Ok(EdgeReseal::LeaveUnsigned),
+        (None, None) => Err(EDGE_NO_OBSERVER_STRICT_REFUSAL.to_string()),
+        (None, Some(_)) if owned => Err(EDGE_UNSIGNED_STRICT_REFUSAL.to_string()),
+        (None, Some(_)) => Err(SIDE_ROW_STRICT_REFUSAL.to_string()),
+    }
 }
 
 /// Whether the installed signer covers writes attributed to `agent_id`.
@@ -245,8 +380,21 @@ pub fn install_from_env(
         agent_id,
         "mcp session signer (#9926): installed; covered stdio writes are signed server-side"
     );
-    Ok(())
+    // #10012 — the boot connection opened before the signer existed, so it
+    // gets the write-seal funnel here; every later `db::open` installs it.
+    match install_write_seal_funnel(conn)? {
+        FunnelState::Installed => Ok(()),
+        FunnelState::NoSigner => Err(crate::errors::refusal(REFUSE_FUNNEL_NOT_INSTALLED)),
+    }
 }
+
+#[path = "session_signer_funnel.rs"]
+mod funnel;
+pub use funnel::{
+    FunnelState, INVALID_ROW_TAG, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, funnel_refusal,
+    install_write_seal_funnel,
+};
+use funnel::{SessionAuthored, read_row, row_owner, stored_seal_verifies};
 
 /// Open `path` once with `O_NOFOLLOW`, check the descriptor with `fstat` and
 /// read exactly [`SECRET_KEY_BYTES`] from it. Every intermediate buffer is
@@ -344,7 +492,7 @@ pub fn seal_sync(conn: &rusqlite::Connection, mem: &mut Memory, agent_id: &str) 
     };
     match seal_with(conn, mem, signer) {
         Ok(Sealed) => SealOutcome::Signed,
-        Err(reason) => SealOutcome::Refused(format!("{SEAL_REFUSAL_PREFIX}: {reason}")),
+        Err(reason) => SealOutcome::Refused(seal_refusal(reason)),
     }
 }
 
@@ -461,39 +609,38 @@ fn seal_with_stamp(
 /// re-sealed: no session signer covers the agent (#10011).
 pub const MERGE_RESEAL_REFUSAL: &str = "ATTESTATION_FAILED: a signed memory_store that merges into an existing row needs the session signer of its agent to re-sign the merged row (#10011); retry with on_conflict \"version\" or a new title";
 
-/// Proof that [`reseal_row_sync`] signed the stored row, verified it as
-/// `agent_attested` against the bound key and persisted the seal (CBC-05).
+/// Refusal for a signed `memory_store` whose merge target did not carry the
+/// session's own intact seal before the merge, so the merged row mixes bytes
+/// the session never sealed (#10012): it is never re-signed.
+pub const MERGE_UNSEALED_PRIOR_REFUSAL: &str = "ATTESTATION_FAILED: a signed memory_store that merges into an existing row needs that row to carry the session's own intact seal (#10012); retry with on_conflict \"version\" or a new title";
+
+/// Proof that the stored row carries a session seal that verifies as
+/// `agent_attested` against the bound key (CBC-05).
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resealed;
 
-/// Re-seal row `id` after a merge rewrote its content (#10011).
+/// Check that row `id` is sealed by the session after a merge rewrote its
+/// content (#10011, #10012).
 ///
-/// `db::update` never mints an attestation (#3420), so the merge detour of a
-/// signed `memory_store` lands the merged row `claimed`. This signs the row
-/// AS STORED (its id, namespace, title, kind and `created_at`, plus the
-/// merged content) with the session signer of `agent_id`, verifies the
-/// signature against the agent's CURRENT bound key, records it in the replay
-/// ledger and persists `attest_level` + `write_signature` through
-/// [`crate::storage::row_attestation::set_row_attestation`].
+/// The merge runs on a connection armed with the write-seal funnel
+/// ([`install_write_seal_funnel`]), whose AFTER UPDATE trigger already
+/// re-sealed the merged row when, and only when, its prior seal was the
+/// session's own and intact. This never signs: it proves the stored row now
+/// verifies under the session key. A merge into a row whose prior seal was
+/// absent, foreign or broken is refused here (or by the trigger, under strict
+/// mode), never re-signed.
 ///
 /// The caller runs this inside the write transaction that wrote the content,
 /// so an `Err` rolls the merge back: a merged row is never committed as
 /// claimed when its write was signed.
 ///
-/// A ledger `Replay` is admitted here. decision: admit over refuse because
-/// the signature is minted by the session key over this row's own envelope
-/// (no presented envelope is being replayed), and Ed25519 is deterministic,
-/// so a merge back to an earlier body re-derives an already-spent
-/// fingerprint; refusing it would lose a legitimate write.
-///
 /// # Errors
 ///
-/// [`MERGE_RESEAL_REFUSAL`] when no session signer covers `agent_id`; a
-/// reason starting with [`SEAL_REFUSAL_PREFIX`] for every other failure
-/// (row missing, owner mismatch, unstable `created_at`, stored bytes that
-/// redaction would change, signing, a key rebound after boot, ledger
-/// unavailable, persistence).
+/// [`MERGE_RESEAL_REFUSAL`] when no session signer covers `agent_id`;
+/// [`MERGE_UNSEALED_PRIOR_REFUSAL`] when the stored row does not verify under
+/// the session key; a reason starting with [`SEAL_REFUSAL_PREFIX`] when the
+/// row or the bound key cannot be read.
 pub fn reseal_row_sync(
     conn: &rusqlite::Connection,
     id: &str,
@@ -502,13 +649,23 @@ pub fn reseal_row_sync(
     let Some(signer) = session_signer().filter(|signer| signer.covers(agent_id)) else {
         return Err(MERGE_RESEAL_REFUSAL.to_string());
     };
-    reseal_with(conn, id, signer).map_err(|reason| format!("{SEAL_REFUSAL_PREFIX}: {reason}"))
+    let row = read_row(conn, id)?;
+    if row_owner(&row).is_some_and(|agent| signer.covers(agent))
+        && stored_seal_verifies(conn, &row, row_owner(&row))?
+    {
+        Ok(Resealed)
+    } else {
+        Err(MERGE_UNSEALED_PRIOR_REFUSAL.to_string())
+    }
 }
 
+/// Sign row `id` as stored with the session key. Only the funnel calls it,
+/// and only with a [`SessionAuthored`] proof that the bytes are this call's.
 fn reseal_with(
     conn: &rusqlite::Connection,
     id: &str,
     signer: &SessionSigner,
+    _authored: SessionAuthored,
 ) -> std::result::Result<Resealed, String> {
     reseal_with_stamp(conn, id, signer, crate::identity::attest::stamp_attestation)
 }
@@ -522,7 +679,9 @@ fn reseal_with_stamp(
     use crate::identity::attest;
     use base64::Engine as _;
 
-    let mut row = crate::db::get(conn, id)
+    // `get_any`: a quarantined or tombstoned row still has an owner and a
+    // stored envelope to seal (#10012); `get` would hide it.
+    let mut row = crate::db::get_any(conn, id)
         .map_err(|e| {
             tracing::error!(
                 agent_id = %signer.agent_id,
