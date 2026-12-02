@@ -182,7 +182,7 @@ jobs:
           # The AGE source commit is the fourth pin: the build already fails
           # when `git rev-parse HEAD` differs from it; the label proves the
           # published image carries the SSOT sha.
-          age_rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision.age" }}' ai-memory-ci:verify)
+          age_rev=$(docker inspect --type=image --format '{{ index .Config.Labels "org.opencontainers.image.revision.age" }}' ai-memory-ci:verify)
           case "$age_rev" in
             "$CI_AGE_SOURCE_COMMIT") : ;;
             *) echo "::error::Apache AGE source commit $age_rev != certified $CI_AGE_SOURCE_COMMIT (SSOT) — refusing to publish"; exit 1 ;;
