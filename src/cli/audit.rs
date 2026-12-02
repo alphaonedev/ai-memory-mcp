@@ -42,6 +42,10 @@ pub struct AuditArgs {
 pub enum AuditAction {
     /// Verify the hash chain. Exits 0 on success, 2 on mismatch.
     Verify(VerifyArgs),
+    /// #10040 A-3 — verify the row attestations of the store against the
+    /// out-of-database trust anchor. Exits 0 clean, 2 defective, 3
+    /// unanchored (no signature could be checked; never clean).
+    VerifyRows(crate::cli::audit_verify_rows::VerifyRowsArgs),
     /// Print the most recent N events (default 50).
     Tail(TailArgs),
     /// Print the resolved audit log path.
@@ -249,6 +253,7 @@ pub fn run(
     let audit_dir = args.audit_dir.clone();
     match args.action {
         AuditAction::Verify(v) => run_verify(&v, audit_dir.as_deref(), app_config, out),
+        AuditAction::VerifyRows(v) => crate::cli::audit_verify_rows::run(&v, db_path, out),
         AuditAction::Tail(t) => run_tail(&t, audit_dir.as_deref(), app_config, out),
         AuditAction::Path => run_path(audit_dir.as_deref(), app_config, out),
         AuditAction::Show(s) => run_show(&s, db_path, out),
@@ -2129,7 +2134,7 @@ mod tests {
 
     #[test]
     fn audit_show_emits_no_rows_message_on_empty_table() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut out = CliOutput::from_std(&mut stdout, &mut stderr);
@@ -2141,7 +2146,7 @@ mod tests {
 
     #[test]
     fn audit_show_renders_grant_and_deny_rows_in_text_format() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = crate::db::open(tmp.path()).unwrap();
         crate::db::record_capability_expansion(&conn, Some("alice"), "graph", true, None);
         crate::db::record_capability_expansion(&conn, Some("bob"), "power", false, None);
@@ -2163,7 +2168,7 @@ mod tests {
 
     #[test]
     fn audit_show_emits_valid_json_when_flag_set() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = crate::db::open(tmp.path()).unwrap();
         crate::db::record_capability_expansion(&conn, Some("alice"), "graph", true, None);
         drop(conn);
@@ -2185,7 +2190,7 @@ mod tests {
 
     #[test]
     fn audit_show_filters_by_agent_id() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = crate::db::open(tmp.path()).unwrap();
         crate::db::record_capability_expansion(&conn, Some("alice"), "graph", true, None);
         crate::db::record_capability_expansion(&conn, Some("bob"), "power", false, None);

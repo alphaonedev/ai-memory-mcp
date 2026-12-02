@@ -249,6 +249,22 @@ impl SqliteStore {
     }
 }
 
+/// NOTICE 4c / E-3 — the one verdict for a memory row: its in-row seal
+/// verifies against the owner's bound key AND the one completeness verifier
+/// (`row_attest::sqlite::verify_sqlite`) finds no defect in the store and
+/// does not name this id. #10094: a row drift (a live row with no, a stale or
+/// a delete attestation, and a table head those drifts explain) fails only
+/// the rows it names; any store-wide defect makes every row unverified (fail
+/// closed: a broken signature, chain, seal or unexplained head cannot be
+/// pinned on one row). The rule is `Report::memory_verified`.
+fn memory_signature_verdict(conn: &rusqlite::Connection, mem: &Memory) -> StoreResult<bool> {
+    if !crate::identity::session_signer::row_seal_verifies(conn, mem).map_err(box_err)? {
+        return Ok(false);
+    }
+    let report = crate::storage::row_attest::sqlite::verify_sqlite(conn).map_err(box_err)?;
+    Ok(report.memory_verified(&mem.id))
+}
+
 fn box_err<E: std::fmt::Display + 'static>(e: E) -> StoreError {
     if let Some(detail) = schema_ahead_detail(&e) {
         return StoreError::SchemaAheadOfBinary { detail };
@@ -920,7 +936,13 @@ impl MemoryStore for SqliteStore {
             // #3696 — the admission runs as THIS caller (the read-visibility
             // identity the SAL read lanes use), so a `(title, namespace)`
             // holder it cannot read is refused typed and unnamed.
-            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
+            // #8443: `content_principal` is server-stamped; a non-substrate
+            // caller's own value is dropped before the row is admitted.
+            let mut ingress = memory.clone();
+            if !ctx.keep_server_principal {
+                crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+            }
+            db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
         }
     }
 
@@ -980,7 +1002,12 @@ impl MemoryStore for SqliteStore {
                     crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
                     db::insert(&conn, &stamped)
                 } else {
-                    db::insert_as(&conn, memory, Some(ctx.agent_id.as_str()))
+                    // #8443: same ingress strip as `store`.
+                    let mut ingress = memory.clone();
+                    if !ctx.keep_server_principal {
+                        crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+                    }
+                    db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str()))
                 };
                 ids.push(inserted.map_err(slot_conflict_or_backend)?);
             }
@@ -1633,13 +1660,12 @@ impl MemoryStore for SqliteStore {
         let genesis = db::read_cid_genesis(&conn, id).map_err(box_err)?;
         let (cid_ok, cid_mismatch) =
             super::cid_verify_fields(mem.cid.as_deref(), genesis.as_deref());
+        let signature_verified = memory_signature_verdict(&conn, &mem)?;
         Ok(VerifyReport {
             memory_id: id.to_string(),
             integrity_ok: findings.is_empty(),
             findings,
-            // v0.6.0 does NOT perform signature verification; real
-            // cryptographic verify lands with Task 1.4. See #302.
-            signature_verified: false,
+            signature_verified,
             cid_ok,
             cid_mismatch,
         })
@@ -2272,7 +2298,8 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::delete(&conn, id).map_err(box_err)
+        // #8744 — an unheld id is recorded so a later, older store is refused.
+        db::delete_federated(&conn, id).map_err(box_err)
     }
 
     /// #4447 — in-transaction peer-scope re-check on the `deletions[]` lane.
@@ -4794,6 +4821,14 @@ impl MemoryStore for SqliteStore {
                 metadata[k.as_str()] = v.clone();
             }
         }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
         let mem = Memory {
             id: row_id,
             tier: resolved_tier,
@@ -5212,7 +5247,7 @@ mod tests {
     // `db::delete_link` against an unrelated local sqlite file.
     #[tokio::test]
     async fn fbl08_delete_link_removes_edge_and_reports_removal() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let a = test_memory("fbl08-src", "source body");
@@ -5257,7 +5292,7 @@ mod tests {
         // by `tests/sal_parity_batch_atomicity_3181.rs`. `list_unembedded`
         // is implemented (#2639) but admin-gated (#1586): a tenant context
         // still gets empty.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
 
@@ -5327,7 +5362,7 @@ mod tests {
     /// permanently invisible to semantic + hybrid recall.
     #[tokio::test]
     async fn list_unembedded_scans_null_embedding_rows_for_admin_2639() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let tenant = CallerContext::for_agent("alice");
         let admin = CallerContext::for_admin("test-backfill");
@@ -5382,7 +5417,7 @@ mod tests {
     /// stored fingerprint goes stale (healing path).
     #[tokio::test]
     async fn list_unembedded_persists_skip_for_undecryptable_3344() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let store = SqliteStore::open(&path).expect("open");
         let admin = CallerContext::for_admin("test-3344");
@@ -5478,7 +5513,7 @@ mod tests {
         // rows were invisible. Seed 260 high-priority non-matching
         // rows (crossing the 256-row page) + 2 LOW-priority matching
         // rows that sort last; the paged adapter impl must find both.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         for i in 0..260 {
@@ -5510,7 +5545,7 @@ mod tests {
         // #1634 — the sqlite adapter passed a literal None into the
         // expires_at slot (the pg twin honored it per #1423), so any
         // trait caller setting it had the field silently dropped.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let m = test_memory("exp-1634", "expiry-thread fixture body");
@@ -5586,7 +5621,7 @@ mod tests {
 
     #[tokio::test]
     async fn roundtrip_store_get() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mem = test_memory("hello", "world one two three four five six seven");
@@ -5597,7 +5632,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_missing_returns_not_found() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = store
@@ -5609,7 +5644,7 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_declare_sqlite_reality() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let caps = store.capabilities();
         assert!(caps.contains(Capabilities::DURABLE));
@@ -5704,7 +5739,7 @@ mod tests {
     /// (b) exercises the real `verify` detection via a raw metadata wipe.
     #[tokio::test]
     async fn verify_flags_missing_agent_id_update_preserves_2106() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mut mem = test_memory("hello", "x content long enough to pass validate");
@@ -5769,13 +5804,13 @@ mod tests {
     // ---------------------------------------------------------------------
 
     fn fresh_store() -> SqliteStore {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
-        // Drop the NamedTempFile guard so close() doesn't race the DB
+        // Drop the SidecarTempFile guard so close() doesn't race the DB
         // open; the path leaks but it's under the OS tmp dir which
         // colima/macOS reaps. Tests run hermetically inside a worktree
         // tempdir; no /tmp violation per project rule.
-        std::mem::forget(tmp);
+        crate::test_tmp_retain::retain(tmp);
         SqliteStore::open(&path).expect("open SqliteStore")
     }
 
@@ -7058,7 +7093,7 @@ mod tests {
         // pin that begin_transaction fails LOUDLY (Unsupported) until
         // a real implementation lands, so no caller can ever hold a
         // transaction handle that doesn't transact.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = match store.begin_transaction(&ctx).await {
@@ -7073,7 +7108,7 @@ mod tests {
 
     #[tokio::test]
     async fn store_path_accessor_returns_open_path() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let store = SqliteStore::open(&path).expect("open");
         assert_eq!(store.path(), path.as_path());

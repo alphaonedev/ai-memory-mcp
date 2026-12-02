@@ -796,6 +796,13 @@ pub struct CallerContext {
     /// gate's own `agent_id` argument, so the binding cannot diverge
     /// from what the ACL authorised (closes the impersonation seam).
     pub capability: Option<crate::governance::capability::CapabilityToken>,
+    /// #8443 (arXiv 2610.38209) - trusted-import flag. The SAL store strips a
+    /// caller-supplied `content_principal` at ingress; when this flag is set the
+    /// strip keeps the value already on the row. Set ONLY by the HTTP import
+    /// handler AFTER `role_grounding::restamp_untrusted_import` has re-derived
+    /// the value server-side. It carries the principal through and nothing else:
+    /// it is not a bypass context and does not touch visibility or governance.
+    pub keep_server_principal: bool,
 }
 
 impl CallerContext {
@@ -809,6 +816,7 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: false,
             capability: None,
+            keep_server_principal: false,
         }
     }
 
@@ -836,7 +844,17 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: true,
             capability: None,
+            keep_server_principal: false,
         }
+    }
+
+    /// #8443 - mark this context as a trusted import whose `content_principal`
+    /// was server-stamped by `restamp_untrusted_import`; the SAL ingress strip
+    /// then keeps it. Only the HTTP import handler calls this.
+    #[must_use]
+    pub fn with_server_stamped_principal(mut self) -> Self {
+        self.keep_server_principal = true;
+        self
     }
 
     /// v0.9.0 G10.1 (#1827) — attach an edge-parsed capability token to
@@ -6294,7 +6312,10 @@ pub struct VerifyReport {
     pub integrity_ok: bool,
     pub findings: Vec<String>,
     /// True iff the adapter performed a real cryptographic signature
-    /// verification. Always false pre-Task-1.4.
+    /// verification and it passed. `SQLite` (#10040 NOTICE 4c / E-3): the
+    /// in-row seal verifies against the owner's bound key AND the one
+    /// row-attestation verifier finds no defect in the store. `PostgreSQL`
+    /// reports false until its attestation funnel lands (#10040 C-9).
     pub signature_verified: bool,
     /// v0.9.0 G8 (#1825) — `Some(true)` when the row's `cid` was verified
     /// against its stored `cid_genesis` pre-image and matched; `Some(false)`

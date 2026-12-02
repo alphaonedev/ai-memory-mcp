@@ -921,14 +921,16 @@ pub(crate) mod link_savepoint;
 mod title_slot_archive;
 // #10011 — the attested-update entry point the session-signer re-seal uses.
 pub mod row_attestation;
+// #10040 — the `row_attestations` side table: funnel, migration and verifier.
+pub mod row_attest;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
 mod merge_version_4216;
 mod version_repair_4371;
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
-    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
-    create_link_inbound_authorized, delete_authorized, inbound_by_id_namespace_refused,
-    restore_archived_authorized,
+    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, UNHELD_DELETE_TOMBSTONE_NAMESPACE,
+    archive_memory_authorized, create_link_inbound_authorized, delete_authorized, delete_federated,
+    inbound_by_id_namespace_refused, restore_archived_authorized,
 };
 #[cfg(feature = "sal-postgres")]
 pub(crate) use title_slot_archive::preimage_plaintext;
@@ -1043,6 +1045,8 @@ pub use doctor::{
 // is re-published at `crate::storage::*` (and therefore `crate::db::*`
 // via the lib.rs shim) so callsites keep resolving without churn.
 pub use connection::open;
+// #10091 — the arming constructor for an existing store (no ladder).
+pub use connection::open_armed;
 // #1580 — read-only connection opener for the HTTP WAL read-pool.
 pub use connection::open_read_only;
 // #3411 / #3434 — missing-path refusal for advertised-read-only verbs.
@@ -2205,7 +2209,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -2214,7 +2218,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -10518,6 +10522,9 @@ pub fn consolidate_with_expected_versions(
         // `consolidated_from_agents` for forensic attribution.
         // The consolidator's own agent_id becomes `agent_id` on the result.
         let mut source_agent_ids: Vec<String> = Vec::new();
+        // #8443 — each source's metadata, folded into the result's effective
+        // principal after the read loop (a missing key is not owner content).
+        let mut source_metas: Vec<serde_json::Value> = Vec::new();
         // v0.9.0 G13-mem (#1859) — per-source identity captured for the
         // disposition + CONSOLIDATE-leaf pass below: (id, cid, version,
         // namespace). Populated in this same read so the derived_from
@@ -10565,8 +10572,15 @@ pub fn consolidate_with_expected_versions(
                     // Merge metadata: later values overwrite earlier ones on key conflict.
                     // Intentionally SKIP `agent_id` to avoid last-write-wins forgery;
                     // the consolidator's id is authoritative on the result.
+                    // #8443 — the content principal is FOLDED over every source
+                    // below, never last-write-wins: a merge must not turn a
+                    // foreign source's content into owner content.
+                    source_metas.push(mem.metadata.clone());
                     if let serde_json::Value::Object(map) = mem.metadata {
                         for (k, v) in map {
+                            if k == crate::role_grounding::META_CONTENT_PRINCIPAL {
+                                continue;
+                            }
                             if k == "agent_id" {
                                 if let serde_json::Value::String(aid) = &v
                                     && !source_agent_ids.contains(aid)
@@ -10633,6 +10647,20 @@ pub fn consolidate_with_expected_versions(
             "agent_id".to_string(),
             serde_json::Value::String(consolidator_agent_id.to_string()),
         );
+        // #8443 — whose content the merged row is (owner / the one publisher /
+        // `mixed`); a substrate pass takes the namespace owner as its hint.
+        let ns_owner = substrate_authored.then(|| namespace_owner(conn, namespace));
+        if let Some(folded) = crate::role_grounding::fold_consolidated(
+            &source_metas,
+            ns_owner,
+            namespace,
+            consolidator_agent_id,
+        ) {
+            merged_metadata.insert(
+                crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                serde_json::Value::String(folded.as_str().to_string()),
+            );
+        }
         if !source_agent_ids.is_empty() {
             merged_metadata.insert(
                 "consolidated_from_agents".to_string(),
@@ -12426,6 +12454,8 @@ pub fn entity_register_as(
                 serde_json::Value::Object(m) => m.clone(),
                 _ => serde_json::Map::new(),
             };
+            // #8443: `content_principal` is server-stamped; a caller value is dropped.
+            meta_map.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
             meta_map.insert(
                 "kind".to_string(),
                 serde_json::Value::String(ENTITY_KIND.to_string()),
@@ -16128,6 +16158,36 @@ pub fn enroll_lineage(
     Ok(record)
 }
 
+/// Validate the preconditions for a key succession (`k_old` must be the
+/// private half of the current enrolled lineage head) and return that head
+/// record without writing anything (#10083 M5).
+///
+/// # Errors
+///
+/// No enrolled lineage, a public-only `k_old`, an undecodable head key, or
+/// a `k_old` whose public key does not match the current lineage head.
+pub fn succession_head(
+    conn: &Connection,
+    agent_id: &str,
+    k_old: &crate::identity::keypair::AgentKeypair,
+) -> Result<crate::identity::lineage::LineageRecord> {
+    let Some((head, _)) = lineage_head(conn, agent_id)? else {
+        anyhow::bail!("no lineage enrolled for '{agent_id}' — run enroll-lineage first");
+    };
+    if !k_old.can_sign() {
+        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a succession");
+    }
+    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
+        .context("decoding lineage head key")?;
+    if head_key.to_bytes() != k_old.public.to_bytes() {
+        anyhow::bail!(
+            "signing keypair is not the current lineage head for '{agent_id}' — only the \
+             head key can hand the identity off (key-LOSS recovery lands in v1.0)"
+        );
+    }
+    Ok(head)
+}
+
 /// Mint + persist a ROTATION succession from the current head to
 /// `successor_pubkey_b64`, signed by `k_old` (#1828 G13).
 ///
@@ -16149,20 +16209,7 @@ pub fn append_succession(
     successor_pubkey_b64: &str,
     recovery_pubkey_b64: Option<&str>,
 ) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
-        anyhow::bail!("no lineage enrolled for '{agent_id}' — run enroll-lineage first");
-    };
-    if !k_old.can_sign() {
-        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a succession");
-    }
-    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
-        .context("decoding lineage head key")?;
-    if head_key.to_bytes() != k_old.public.to_bytes() {
-        anyhow::bail!(
-            "signing keypair is not the current lineage head for '{agent_id}' — only the \
-             head key can hand the identity off (key-LOSS recovery lands in v1.0)"
-        );
-    }
+    let head = succession_head(conn, agent_id, k_old)?;
     crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
         .context("decoding successor pubkey")?;
     if let Some(rec) = recovery_pubkey_b64 {
@@ -18451,7 +18498,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                             -- merge must not unbind a locally-bound key.
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -18462,7 +18509,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -18634,7 +18681,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     consult_why_trace_gate_inbound(mem);
 
     // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
-    // the write transaction below (#4029), not here: see `sealed_merge`.
+    // the write transaction below (#4029, #8744), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
     // federation RECEIVE funnel. A relayed secret is masked; #8855 round 2
@@ -23524,7 +23571,7 @@ fn evaluate_level(
 ///
 /// #4043 — a read fault is an `Err`, never "no owner" (an Owner gate evaluated
 /// against a missing owner must not be reached on evidence nobody read).
-fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
+pub(crate) fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
     // build_namespace_chain returns top-down (`["*", root, ..., leaf]`).
     // We want leaf-first so the most-specific owner wins, matching how
     // resolve_governance_policy picks up the most-specific policy.
@@ -32921,7 +32968,7 @@ mod tests {
             backfilled.is_some(),
             "expected valid_from to be backfilled, got NULL"
         );
-        let _ = std::fs::remove_file(&path);
+        drop(crate::test_tmp_retain::DbFiles::new(path));
     }
 
     #[test]
@@ -33202,7 +33249,7 @@ mod tests {
     fn audit_log_migration_idempotent_on_re_open() {
         // Open the DB twice in succession; the audit_log CREATE TABLE
         // IF NOT EXISTS path must not error.
-        let p = tempfile::NamedTempFile::new().unwrap();
+        let p = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let p = p.path().to_path_buf();
         let _ = open(&p).unwrap();
         let conn = open(&p).unwrap();

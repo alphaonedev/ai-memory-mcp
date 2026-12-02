@@ -380,6 +380,19 @@ pub fn install_from_env(
         agent_id,
         "mcp session signer (#9926): installed; covered stdio writes are signed server-side"
     );
+    // #10040 — the boot connection gets the row-attestation funnel (every
+    // later `db::open` arms it too); boot refuses when it cannot arm. It is
+    // installed before the seal triggers so the seal check fires first
+    // (SQLite fires the most recently created trigger first).
+    match crate::storage::row_attest::sqlite::install(conn)
+        .map_err(|e| crate::errors::refusal(format!("{REFUSE_ROW_ATTEST_NOT_INSTALLED}: {e:#}")))?
+    {
+        crate::storage::row_attest::sqlite::ArmState::Armed => {}
+        crate::storage::row_attest::sqlite::ArmState::NoSigner
+        | crate::storage::row_attest::sqlite::ArmState::Refusing => {
+            return Err(crate::errors::refusal(REFUSE_ROW_ATTEST_NOT_INSTALLED));
+        }
+    }
     // #10012 — the boot connection opened before the signer existed, so it
     // gets the write-seal funnel here; every later `db::open` installs it.
     match install_write_seal_funnel(conn)? {
@@ -388,10 +401,16 @@ pub fn install_from_env(
     }
 }
 
+/// The row-attestation funnel could not be armed on the boot connection
+/// right after the signer was installed (#10040); boot refuses.
+pub const REFUSE_ROW_ATTEST_NOT_INSTALLED: &str = "row attestation (#10040): the funnel did not install on the boot connection; refusing to start";
+
 #[path = "session_signer_funnel.rs"]
 mod funnel;
+#[cfg(feature = "sal")]
+pub(crate) use funnel::row_seal_verifies;
 pub use funnel::{
-    FunnelState, INVALID_ROW_TAG, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, funnel_refusal,
+    FunnelState, INVALID_ROW_TAG, PEEK_FN, REFUSE_FUNNEL_NOT_INSTALLED, RowRefusal, funnel_refusal,
     install_write_seal_funnel,
 };
 use funnel::{SessionAuthored, read_row, row_owner, stored_seal_verifies};

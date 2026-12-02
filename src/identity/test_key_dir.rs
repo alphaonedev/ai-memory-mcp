@@ -67,11 +67,11 @@ pub const TEST_KEY_GUARD_ENV: &str = "AI_MEMORY_TEST_KEY_GUARD";
 /// and preserve unchanged production resolution (#3516).
 pub const TEST_WITNESS_GUARD_ENV: &str = "AI_MEMORY_TEST_WITNESS_GUARD";
 
-static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static ARMED: AtomicBool = AtomicBool::new(false);
 static CLI_BINARY: AtomicBool = AtomicBool::new(false);
 static KEY_DIR_BIND: OnceLock<KeyDirEnvBind> = OnceLock::new();
-static WITNESS_DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+static WITNESS_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 
 /// Mark this process as the shipped `ai-memory` CLI binary (#10421, #3516).
 ///
@@ -170,9 +170,11 @@ pub fn install() -> &'static Path {
             }
             assert_isolated(dir.path());
             bind_key_dir_env(dir.path());
-            dir
+            let path = dir.path().to_path_buf();
+            crate::test_tmp_retain::retain(dir);
+            path
         })
-        .path();
+        .as_path();
     // Integration-test binaries compile this module without `cfg(test)`.
     // Re-assert so an ambient override set after the first `install()` still
     // cannot defeat the helper. Lib tests (`cfg(test)`) leave `AI_MEMORY_KEY_DIR`
@@ -375,9 +377,11 @@ fn witness_sandbox_root() -> &'static Path {
                 "#10421 allocated witness-keys subdir resolves under HOME: {}",
                 witness_sub.display()
             );
-            dir
+            let path = dir.path().to_path_buf();
+            crate::test_tmp_retain::retain(dir);
+            path
         })
-        .path()
+        .as_path()
 }
 
 /// Per-process isolated `witness-keys` directory for tests (#10421).

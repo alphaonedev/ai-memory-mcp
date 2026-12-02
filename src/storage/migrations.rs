@@ -1002,7 +1002,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_api_keys_agent ON agent_api_keys(agent_id);
 /// for schema reporting and compatibility checks. Settled ladder arms still
 /// gate on their own literal rung so adding v98 cannot make a v96 database
 /// skip v97.
-const CURRENT_SCHEMA_VERSION: i64 = 103;
+const CURRENT_SCHEMA_VERSION: i64 = 104;
 
 /// v1.0.0 #2555 — the ABSOLUTE upper ceiling for a `schema_version` stamp,
 /// the single source of truth shared by the SQL-side `CHECK` constraint (the
@@ -4598,9 +4598,15 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
             super::agent_projection::migrate_v102(conn)?;
         }
 
-        if version < CURRENT_SCHEMA_VERSION {
+        if version < 103 {
             // v103 (#4371): repair counters pinned above the replicated ceiling.
             migrate_v103(conn)?;
+        }
+
+        if version < CURRENT_SCHEMA_VERSION {
+            // v104 (#10040): the additive `row_attestations` side table and
+            // its per-table cutover watermarks.
+            super::row_attest::sqlite::migrate_v104(conn)?;
         }
 
         // v88 (#2578, v1.0.0: composite list/archive ordering indexes on
@@ -4973,6 +4979,9 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
 //   * CURRENT_SCHEMA_VERSION constant matches the value advertised in
 //     the module docstring (29 as of v0.7.0).
 // -----------------------------------------------------------------
+#[cfg(test)]
+#[path = "migrations_rollback_tests.rs"]
+mod rollback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6749,50 +6758,6 @@ mod tests {
         super::migrate(&conn).expect("migrate v0->v29 with pre-existing approvals");
         assert!(column_exists(&conn, "pending_actions", "approvals"));
         assert_eq!(current_version(&conn), CURRENT_SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn migrate_rollback_path_on_failed_arm_propagates_error() {
-        // Force an arm to fail mid-transaction by pre-creating a
-        // conflicting table that one of the file-based migrations
-        // tries to redefine without IF NOT EXISTS. The v20
-        // (audit_log) migration's CREATE TABLE IF NOT EXISTS won't
-        // fail, but if we drop the schema_version table BEFORE
-        // migrate runs the initial probe survives (returns 0 via
-        // unwrap_or) but the final INSERT will fail because there is
-        // no table. This pins the err-arm of `result` -> ROLLBACK.
-        //
-        // We instead inject failure by stamping a pre-v1 version and
-        // dropping schema_version mid-stream. Cleaner approach: drop
-        // schema_version table before migrate so the final INSERT
-        // hits a "no such table" — the wrapped result captures it
-        // and the function ROLLBACKs the transaction.
-        let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).unwrap();
-        // Stamp at version=28 so the v29 arm fires.
-        conn.execute("DELETE FROM schema_version", []).unwrap();
-        conn.execute("INSERT INTO schema_version VALUES (28)", [])
-            .unwrap();
-        // Drop a table the v29 path needs (memories itself). The
-        // v29 ALTER will then fail and the error path triggers
-        // ROLLBACK.
-        // Best alternative: drop schema_version. Then the final
-        // `DELETE FROM schema_version` errors. We must keep memories
-        // intact for v29's ALTER probe to run, so use the
-        // schema_version drop here.
-        conn.execute("DROP TABLE schema_version", []).unwrap();
-        // The initial probe also queries schema_version, so this
-        // produces an error before EXCLUSIVE begins. Without a
-        // schema_version table, `MAX(version)` query fails and
-        // unwrap_or returns 0 — migrate enters the loop, but the
-        // final INSERT to schema_version fails. The wrapped result
-        // is Err -> ROLLBACK runs. We pin that the function returns
-        // Err.
-        let res = super::migrate(&conn);
-        assert!(
-            res.is_err(),
-            "migrate must propagate err when terminal INSERT fails"
-        );
     }
 
     // -----------------------------------------------------------------

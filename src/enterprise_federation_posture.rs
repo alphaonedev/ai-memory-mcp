@@ -104,6 +104,9 @@ mod outbound_scope; // #9996 — the outbound scope posture row (check #23) and 
 /// #9954 — the peer server-cert pin-file posture row (check #10) and its tests.
 mod peer_pins;
 
+/// #10086 A-4 — the row-attestation trust-anchor posture row (check #23).
+mod row_attest_anchor;
+
 /// The one certified posture name this module (and `doctor --posture`)
 /// recognises. Additional certified postures would each get their own
 /// name here — deliberately not a free-form string so a typo in
@@ -145,7 +148,8 @@ pub const ENV_PG_AT_REST_ATTESTED: &str = "AI_MEMORY_PG_AT_REST_ATTESTED";
 /// NAMED the level or the durability class it buys). #3199 raised it
 /// 21 → 22 (check #22: backup manifests verify against the operator key).
 /// #9996 raised it 22 → 23 (check #23: every peer has a narrowed outbound scope).
-pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 23;
+/// #10086 raised it 23 → 24 (check #24: row attestation trust anchor).
+pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 24;
 
 /// `tracing` target for the §5.3 boot-banner rows
 /// (`daemon_runtime::run`, the B2 fix — see module docs). Hoisted to a
@@ -788,6 +792,8 @@ pub fn evaluate_with_live(
     out.push(backup_signing::check_backup_signing(backend_is_postgres));
     // ---- 23. federation outbound scope (#9996) -------------------------
     out.push(outbound_scope::check_outbound_scope());
+    // ---- 24. row attestation trust anchor (#10086 A-4) -----------------
+    out.push(row_attest_anchor::check_row_attest_anchor());
 
     debug_assert_eq!(
         out.len(),
@@ -908,7 +914,7 @@ mod tests {
     /// whole (env-isolated child) process so check #19's signing-key half stays
     /// armed. First-install-wins (`OnceLock`), mirroring the flag-on suite's
     /// `AUDIT_DIR`.
-    static POSTURE_AUDIT_DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    static POSTURE_AUDIT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
     pub(super) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::config::test_env_lock()
@@ -966,7 +972,7 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes())
     }
 
-    pub(super) fn set_fully_hardened_env() -> tempfile::NamedTempFile {
+    pub(super) fn set_fully_hardened_env() -> crate::test_tmp_retain::SidecarTempFile {
         unsafe {
             std::env::set_var(crate::security_profile::ENV_SECURITY_PROFILE, "asi-hard");
         }
@@ -974,7 +980,7 @@ mod tests {
         // single source of truth for what "compliant" means for that set.
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly from a clean env");
 
-        let fp_file = tempfile::NamedTempFile::new().expect("tempfile");
+        let fp_file = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line())
             .expect("write fp");
 
@@ -1013,7 +1019,9 @@ mod tests {
             crate::identity::keypair::default_key_dir(),
             approver_pubkey_b64_for_test(),
         );
-        std::fs::write(keys.expect("key dir").join("operator.key.pub"), pk).expect("write pubkey");
+        let keys = keys.expect("key dir");
+        std::fs::write(keys.join("operator.key.pub"), pk).expect("write pubkey");
+        super::row_attest_anchor::seed_anchor_key(&keys); // #10086 check #23
         // #2954 check #19 — install a process-wide daemon audit signing key so
         // the append-only leaves would be SIGNED. Process-global `OnceLock`
         // install, isolated per env-isolated child
@@ -1027,7 +1035,7 @@ mod tests {
             let signing = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
             crate::governance::audit::init(dir.path(), Some(signing))
                 .expect("install daemon audit key");
-            dir
+            crate::test_tmp_retain::retain_keep_path(dir)
         });
         // AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT / _SIG / _NONCE /
         // _PUSH_NAMESPACE_SCOPE / _POLICY_CURRENT /
@@ -2055,7 +2063,7 @@ mod tests {
     /// at a postgres:// DSN, so check #15 evaluates the COMPENSATING pg
     /// at-rest control instead of the sqlcipher predicate. Returns the
     /// fingerprints tempfile (kept alive by the caller).
-    fn set_postgres_backend(dsn: &str) -> tempfile::NamedTempFile {
+    fn set_postgres_backend(dsn: &str) -> crate::test_tmp_retain::SidecarTempFile {
         let fp = set_fully_hardened_env();
         unsafe {
             std::env::set_var(crate::store_url::STORE_URL_ENV, dsn);

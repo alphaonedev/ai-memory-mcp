@@ -17,6 +17,11 @@ use super::schema_guard::{BACKEND_SQLITE, SchemaBehindReadOnly, SchemaStamp};
 /// rather than repeated as a literal — pm-v3.1 no-hardcoded-literals.
 const MSG_REGISTER_VALID_TIME_FNS: &str = "register valid-time SQL functions";
 
+/// Shared `anyhow` context when opening the SQLite connection fails,
+/// referenced by name at every writer open funnel (`open_unmigrated`,
+/// `open_armed`, `open`) — pm-v3.1 no-hardcoded-literals (#10083 M1).
+const MSG_FAILED_OPEN_DB: &str = "failed to open database";
+
 /// v1.0.0 #2445 — probe for the presence of the `schema_version` relation.
 ///
 /// A missing relation is a genuinely FRESH database; a relation that is
@@ -1170,20 +1175,47 @@ fn names_raw_path(err: &rusqlite::Error, raw: &str) -> bool {
 ///
 /// It is NOT a read-only connection: `VACUUM INTO` is refused under
 /// `PRAGMA query_only = ON` (verified), so [`open_read_only`] cannot serve the
-/// backup path. Callers MUST NOT use this funnel to write memory rows.
+/// backup path. Callers MUST NOT use this funnel to write memory rows, and
+/// since #10091 they cannot: the handle is never armed, so every insert,
+/// update and delete of an attested table through it is refused before it
+/// writes, with the exact reason
+/// [`crate::storage::row_attest::sqlite::REFUSE_UNARMED_HANDLE`].
 ///
 /// # Errors
 ///
-/// Propagates connection-open failures, the SQLCipher unlock failure, or any
-/// PRAGMA failure.
+/// Propagates connection-open failures, the SQLCipher unlock failure, any
+/// PRAGMA failure, or a failure to install the refusal triggers.
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
-        .context("failed to open database")?;
+        .context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
+    crate::storage::row_attest::sqlite::refuse_attested_writes(&conn)
+        .context("row attestation refusal funnel (#10091)")?;
     Ok(test_trace_on_open(conn))
+}
+
+/// #10091 — the arming constructor for a writable connection that runs off
+/// [`open`] (no bootstrap, no ladder): the webhook dispatcher, the governance
+/// hook, the curator cycle, confidence calibration. It carries the same
+/// funnels every [`open`] connection carries, so a write to an attested table
+/// through it is attested by the session signer or refused with the exact
+/// reason; no raw handle writes an attested table unseen.
+///
+/// # Errors
+///
+/// Propagates connection-open failures, the SQLCipher unlock failure, the
+/// #2445 downgrade refusal (checked before anything is armed or written), or
+/// the arm failure (fail closed: the caller gets no handle).
+pub fn open_armed(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path).context(MSG_FAILED_OPEN_DB)?;
+    apply_sqlcipher_key(&conn)?;
+    apply_writer_pragmas(&conn)?;
+    assert_schema_not_ahead(&conn, &path.display().to_string())?;
+    arm_session_write_seal(&conn)?;
+    Ok(conn)
 }
 
 // Test seam (#5243): lets a race test trace a connection that a function under
@@ -1212,7 +1244,7 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .map_err(|e| scrub_open_error(e, path))
-        .context("failed to open database")?;
+        .context(MSG_FAILED_OPEN_DB)?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1292,6 +1324,20 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// #10012 — install the stdio session-signer write-seal funnel on `conn`
 /// when a signer is installed; a no-op otherwise.
 fn arm_session_write_seal(conn: &Connection) -> Result<()> {
+    // #10040 — the same connections carry the row-attestation funnel: every
+    // insert, covered update, transition and delete of an attested table
+    // writes its signed `row_attestations` row in the same statement, or
+    // the statement aborts. Fails closed: an arm failure refuses the open.
+    // Installed BEFORE the #10012 seal triggers: SQLite fires the most
+    // recently created trigger first, so the seal check (the more specific
+    // refusal for a tampered memory row) runs before the attestation.
+    match crate::storage::row_attest::sqlite::install(conn)
+        .context("row attestation funnel (#10040)")?
+    {
+        crate::storage::row_attest::sqlite::ArmState::Armed
+        | crate::storage::row_attest::sqlite::ArmState::NoSigner
+        | crate::storage::row_attest::sqlite::ArmState::Refusing => {}
+    }
     match crate::identity::session_signer::install_write_seal_funnel(conn)
         .context("mcp session signer write-seal funnel (#10012)")?
     {
@@ -1984,7 +2030,7 @@ mod tests {
 
     #[test]
     fn open_round_trip_creates_db_and_runs_migrations() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open initial");
         // schema_version table must exist and be populated.
         let v: i64 = conn
@@ -2004,7 +2050,7 @@ mod tests {
         // CREATE TRIGGER batch. This test exercises both branches: first
         // open installs triggers; second open hits the already-installed
         // probe and returns early without running CREATE TRIGGER.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         // First open.
         let _conn1 = open(tmp.path()).expect("first open");
         // Second open against the same path.
@@ -2023,7 +2069,7 @@ mod tests {
 
     #[test]
     fn open_applies_wal_journal_mode() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open");
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -2039,7 +2085,7 @@ mod tests {
         // process-global, but nothing in the test binary seeds it —
         // `daemon_runtime::run` is the only production writer — so the
         // fallback branch is the one under test.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open");
         let mmap: i64 = conn
             .query_row("PRAGMA mmap_size", [], |r| r.get(0))
@@ -2142,7 +2188,7 @@ mod tests {
     fn open_applies_resolved_synchronous_pragma() {
         // `open` must apply the resolved `PRAGMA synchronous`. Unseeded /
         // no-env → NORMAL (which SQLite reports as the integer 1).
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open");
         let sync: i64 = conn
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
@@ -2153,7 +2199,7 @@ mod tests {
 
     #[test]
     fn open_enables_foreign_keys() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open");
         let fk: i32 = conn
             .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
@@ -2204,7 +2250,7 @@ mod tests {
     /// bootstrap used to crash on.
     #[test]
     fn open_succeeds_on_legacy_pre_v36_memories_shape() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         {
             let conn = open(tmp.path()).expect("seed: fresh open");
             for ix in [
@@ -2298,7 +2344,7 @@ mod tests {
     /// against the missing column.
     #[test]
     fn open_succeeds_on_legacy_pre_v41_shadow_shape() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         {
             let conn = open(tmp.path()).expect("seed: fresh open");
             conn.execute(
@@ -2691,7 +2737,7 @@ mod tests {
         // install. We bypass the validator by writing directly with
         // rusqlite::execute so the trigger is the only thing standing
         // between the bad row and persistence.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = open(tmp.path()).expect("open");
         let now = chrono::Utc::now().to_rfc3339();
         let res = conn.execute(
@@ -2721,7 +2767,7 @@ mod tests {
         let _lock = crate::test_support::env_lock();
         let guard = crate::test_support::EnvGuard::capture(ENV_DB_PASSPHRASE);
         guard.set("s1-test-passphrase");
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let err = open(tmp.path()).expect_err("passphrase + non-sqlcipher must refuse");
         let msg = err.to_string();
         assert!(
@@ -2747,7 +2793,7 @@ mod tests {
         let _lock = crate::test_support::env_lock();
         let guard = crate::test_support::EnvGuard::capture(crate::encryption::ENV_ENCRYPT_AT_REST);
         guard.set("1");
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         open(tmp.path())
             .expect("ENCRYPT_AT_REST + non-sqlcipher must open (ChaCha, not SQLCipher)");
         refuse_at_rest_requested_without_sqlcipher()
@@ -2800,7 +2846,7 @@ mod tests {
         );
         refuse_at_rest_requested_without_sqlcipher()
             .expect("cleared passphrase must not trip the S1 gate");
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         open(tmp.path()).expect("store-open after reset must succeed on non-sqlcipher");
     }
 }

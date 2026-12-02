@@ -89,6 +89,7 @@ fn default_ns() -> String {
 /// consolidated memory while the sources were tombstoned or deleted.
 async fn resolve_consolidate_summary(
     app: &AppState,
+    owner: Option<String>,
     pairs: Vec<(String, String)>,
 ) -> Result<String, Response> {
     // v1.0.0 #3380 — the `(title, content)` pairs are supplied by the CALLER of
@@ -110,7 +111,10 @@ async fn resolve_consolidate_summary(
     let llm_timeout = app.llm_call_timeout;
     let join = tokio::time::timeout(llm_timeout, async move {
         match llm_arc.as_ref() {
-            Some(llm) => llm.summarize_memories_async(&pairs).await,
+            Some(llm) => {
+                llm.summarize_memories_grounded_async(owner.as_deref(), &pairs)
+                    .await
+            }
             None => Err(anyhow::anyhow!(
                 crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED
             )),
@@ -476,11 +480,13 @@ pub async fn consolidate_memories(
     let summary = match body.summary.clone() {
         Some(s) if !s.is_empty() => s,
         _ => {
-            let pairs: Vec<(String, String)> = consolidate_sources
-                .iter()
-                .map(|m| (m.title.clone(), m.content.clone()))
-                .collect();
-            match resolve_consolidate_summary(&app, pairs).await {
+            // #8443 - owner is the authenticated caller; foreign rows labelled.
+            let (_, pairs) = crate::role_grounding::summary_inputs_for(
+                &consolidate_sources,
+                Some(consolidate_caller_principal.as_str()),
+            );
+            let owner = Some(consolidate_caller_principal.clone());
+            match resolve_consolidate_summary(&app, owner, pairs).await {
                 Ok(s) => s,
                 Err(resp) => return resp,
             }

@@ -169,7 +169,7 @@ pub fn run(
         return run_from_pretool_stdin(db_path, args, out);
     }
 
-    let conn = rusqlite::Connection::open(db_path)
+    let conn = crate::storage::open_armed(db_path)
         .with_context(|| format!("governance check-action: open db at {}", db_path.display()))?;
     // v1.0.0 #2445 — this funnel does NOT cross `db::open`, and it WRITES (the
     // rule check appends a signed `signed_events` row). Appending to the audit
@@ -529,7 +529,7 @@ fn run_from_pretool_stdin(
         Err(_) => return Ok(()),
     };
 
-    let conn = rusqlite::Connection::open(db_path)
+    let conn = crate::storage::open_armed(db_path)
         .with_context(|| format!("governance check-action: open db at {}", db_path.display()))?;
     // Tolerate brief write-lock contention with the curator/MCP writers
     // (the rule check emits a signed audit row).
@@ -580,11 +580,11 @@ fn run_from_pretool_stdin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp_retain::SidecarTempFile;
     use rusqlite::params;
-    use tempfile::NamedTempFile;
 
-    fn seed_rules_db() -> NamedTempFile {
-        let tmp = NamedTempFile::new().unwrap();
+    fn seed_rules_db() -> SidecarTempFile {
+        let tmp = SidecarTempFile::new().unwrap();
         let conn = rusqlite::Connection::open(tmp.path()).unwrap();
         conn.execute_batch(
             "CREATE TABLE governance_rules (
@@ -784,7 +784,7 @@ mod tests {
     // owns the mapping; a re-introduction of a missing-field / wrong-kind
     // mapping, or a Refuse that fails to translate into a `deny`, trips here.
 
-    fn open_seeded_conn(tmp: &NamedTempFile) -> rusqlite::Connection {
+    fn open_seeded_conn(tmp: &SidecarTempFile) -> rusqlite::Connection {
         rusqlite::Connection::open(tmp.path()).unwrap()
     }
 

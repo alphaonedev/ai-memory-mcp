@@ -3093,7 +3093,8 @@ pub async fn run(
             let mut so = stdout;
             let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
-            cli::commands::ingest_multistep::cmd_ingest_multistep(&a, app_config, &mut out)
+            let agent = cli_agent_id.as_deref();
+            cli::commands::ingest_multistep::cmd_ingest_multistep(&a, app_config, agent, &mut out)
         }
         Command::KgInvalidate(a) => {
             let stdout = std::io::stdout();
@@ -9414,9 +9415,9 @@ mod tests {
     // because they set the process-global posture / header-trust env.
 
     /// Write a temp mTLS allowlist file with `n` distinct 64-hex fingerprints.
-    fn fp_allowlist(n: usize) -> tempfile::NamedTempFile {
+    fn fp_allowlist(n: usize) -> crate::test_tmp_retain::SidecarTempFile {
         use std::io::Write as _;
-        let mut f = tempfile::NamedTempFile::new().expect("tempfile");
+        let mut f = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         for i in 0..n {
             // Distinct 64-hex lines: (i as hex) left-padded into 64 chars.
             writeln!(f, "{:064x}", i + 1).expect("write fp");

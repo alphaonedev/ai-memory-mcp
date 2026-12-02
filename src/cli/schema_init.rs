@@ -452,8 +452,11 @@ fn sqlite_path_from_url(url: &str) -> &str {
 /// work, but read-only is the smallest blast radius.
 fn enumerate_sqlite(url: &str) -> Result<SchemaInitReport> {
     let path = sqlite_path_from_url(url);
-    let conn = rusqlite::Connection::open(path)
-        .with_context(|| format!("open sqlite for enumeration: {path}"))?;
+    // #10091 — READ-ONLY flags, so this raw handle can never write an
+    // attested table (the enumeration only reads the catalog).
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("open sqlite for enumeration: {path}"))?;
 
     let tables = list_sqlite_objects(&conn, "table")?;
     let views = list_sqlite_objects(&conn, "view")?;
@@ -994,7 +997,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_sqlite_emits_json_with_expected_fields() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let path = tmp.path().to_string_lossy().to_string();
         let url = format!("sqlite://{path}");
 
@@ -1055,7 +1058,7 @@ mod tests {
     async fn run_sqlite_carries_explicit_embedding_dim() {
         // v0.7.0 L3 — operator-provided dim is echoed into the report
         // even on SQLite where the column has no dim of its own.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let path = tmp.path().to_string_lossy().to_string();
         let url = format!("sqlite://{path}");
 
@@ -1084,7 +1087,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_sqlite_human_output_renders_report() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let path = tmp.path().to_string_lossy().to_string();
         let url = format!("sqlite://{path}");
         let mut stdout = Vec::<u8>::new();
@@ -1609,7 +1612,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_sqlite_human_output_is_six_lines_minimum() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let path = tmp.path().to_string_lossy().to_string();
         let url = format!("sqlite://{path}");
 
@@ -1840,7 +1843,7 @@ mod tests {
         // master walk / schema_version read. Already exercised end-to-
         // end via run_sqlite_emits_json_with_expected_fields, but here
         // we pin the helper's return shape on its own.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let path = tmp.path().to_string_lossy().to_string();
         let url = format!("sqlite://{path}");
         // Trigger init by opening through migrate first.
@@ -1867,7 +1870,7 @@ mod tests {
     #[tokio::test]
     async fn read_schema_version_falls_back_to_zero_on_missing_table() {
         // Drives the `.unwrap_or(0)` branch at line 282.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let conn = rusqlite::Connection::open(tmp.path()).unwrap();
         // No `schema_version` table — the helper's query errors and
         // the caller substitutes 0.

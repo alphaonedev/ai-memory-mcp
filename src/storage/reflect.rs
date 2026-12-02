@@ -575,11 +575,23 @@ fn reflect_with_source_read(
         .map_err(|e| ReflectError::Validation(e.to_string()))?;
     validate::validate_source(&input.source)
         .map_err(|e| ReflectError::Validation(e.to_string()))?;
+    // #8443 C-1 + #9185 L-G: unify the two author checks:
+    // - Derived write authored by the very principal it read as (e.g. daemon-keyed
+    //   curator writing as `daemon`) uses `validate_reflection_author` (shape-only).
+    // - Unscoped / other derived (admin/substrate) uses `validate_reflect_writer(..., true)`
+    //   (permits `ai:curator`, rejects other reserved IDs).
+    // - Wire tenant (`SourceRead::Tenant(_)`) uses `validate_reflect_writer(..., false)`
+    //   (rejects `ai:curator` and all reserved IDs).
     let derived_principal = match read {
         SourceRead::Derived(principal) => Some(principal),
         SourceRead::Unscoped | SourceRead::Tenant(_) => None,
     };
-    validate_reflection_author(&input.agent_id, derived_principal)?;
+    if derived_principal == Some(input.agent_id.as_str()) {
+        validate_reflection_author(&input.agent_id, derived_principal)?;
+    } else {
+        validate::validate_reflect_writer(&input.agent_id, !matches!(read, SourceRead::Tenant(_)))
+            .map_err(|e| ReflectError::Validation(e.to_string()))?;
+    }
     if input.source_ids.is_empty() {
         return Err(ReflectError::Validation(
             "source_ids cannot be empty — a reflection must reflect on at least one source memory"
