@@ -313,13 +313,17 @@ fn http_admin_binding_admitted_matrix_3549() {
         Binding::Attested,
         true
     ));
-    // #8357: a client-certificate binding is key-bound, with or without
-    // enrolled per-agent keys.
-    assert!(http_admin_binding_admitted(
-        M::Enforce,
-        Binding::ClientCert,
-        true
-    ));
+    // #8357 / #7707: a client-certificate binding is key-bound for authority
+    // provenance, admits admin when no per-agent keys are enrolled, and
+    // requires the admin's own enrolled per-agent X-API-Key once keys are
+    // enrolled (aligned with `require_admin` / `admin_identity_attested`).
+    for mode in [M::Off, M::Advisory, M::Enforce] {
+        assert!(!http_admin_binding_admitted(
+            mode,
+            Binding::ClientCert,
+            true
+        ));
+    }
     assert!(http_admin_binding_admitted(
         M::Enforce,
         Binding::ClientCert,
@@ -337,6 +341,68 @@ fn http_admin_binding_admitted_matrix_3549() {
         Binding::Claimed,
         true
     ));
+}
+
+/// #7707 / #8357: once per-agent API keys are enrolled, a mapped mTLS client
+/// certificate alone keeps `Binding::ClientCert` provenance without admin
+/// elevation, while presenting both the mapped cert and the admin's own
+/// enrolled per-agent `X-API-Key` preserves `Binding::ClientCert` and grants
+/// `Admin::Enrolled`.
+#[test]
+fn http_client_cert_admin_requires_own_per_agent_key_when_keys_enrolled_7707() {
+    let admins = allow(&[ADMIN]);
+    for mode in [
+        HttpIdentityMode::Off,
+        HttpIdentityMode::Advisory,
+        HttpIdentityMode::Enforce,
+    ] {
+        let cert_only = Authority::resolve_http_with_cert(
+            HttpAuthorityInputs {
+                header_agent_id: Some(ADMIN),
+                key_bound_principal: None,
+                identity_mode: mode,
+                enrolled_keys_present: true,
+                admin_allowlist: &admins,
+                header_trusted: true,
+            },
+            Some(ADMIN),
+        )
+        .expect("cert-only resolves");
+        assert_eq!(cert_only.binding(), Binding::ClientCert);
+        assert!(cert_only.binding().is_key_bound());
+        assert_eq!(cert_only.admin(), Admin::None);
+
+        let dual_cred = Authority::resolve_http_with_cert(
+            HttpAuthorityInputs {
+                header_agent_id: Some(ADMIN),
+                key_bound_principal: Some(ADMIN),
+                identity_mode: mode,
+                enrolled_keys_present: true,
+                admin_allowlist: &admins,
+                header_trusted: true,
+            },
+            Some(ADMIN),
+        )
+        .expect("dual-credential resolves");
+        assert_eq!(dual_cred.binding(), Binding::ClientCert);
+        assert!(dual_cred.binding().is_key_bound());
+        assert_eq!(dual_cred.admin(), Admin::Enrolled);
+    }
+
+    let keyless = Authority::resolve_http_with_cert(
+        HttpAuthorityInputs {
+            header_agent_id: Some(ADMIN),
+            key_bound_principal: None,
+            identity_mode: HttpIdentityMode::Enforce,
+            enrolled_keys_present: false,
+            admin_allowlist: &admins,
+            header_trusted: true,
+        },
+        Some(ADMIN),
+    )
+    .expect("keyless cert-bound admin resolves");
+    assert_eq!(keyless.binding(), Binding::ClientCert);
+    assert_eq!(keyless.admin(), Admin::Enrolled);
 }
 
 /// The wire tags are stable (audit surfaces key on them).

@@ -143,8 +143,9 @@ pub enum Admin {
     /// The principal is on the operator's admin allowlist AND the surface's
     /// admin-admission predicate holds (HTTP: request authentication is
     /// configured or the legacy header-trust hatch is on, and once per-agent
-    /// keys are enrolled the binding is key-bound in every identity mode per
-    /// #7707).
+    /// keys are enrolled the admin presents its own enrolled per-agent
+    /// `X-API-Key` — `Binding::ApiKey` or `Binding::Attested` — in every
+    /// identity mode per #7707).
     Enrolled,
     /// Not an admin. The secure default: an empty allowlist, an anonymous or
     /// reserved principal, and an untrusted header identity all land here.
@@ -301,10 +302,14 @@ impl Authority {
     /// `cert_bound` is the agent the presenting mTLS client certificate is
     /// mapped to (by the `crate::mtls_agent_binding` gate, which has already
     /// rewritten or refused a differing `X-Agent-Id`). When it equals the
-    /// resolved principal the binding is [`Binding::ClientCert`], the
-    /// strongest rung: it is checked before the per-agent key, so a request
-    /// that both credentials bind to the same agent is labelled
-    /// `client_cert`. Both are key-bound, so no gate outcome differs.
+    /// resolved principal the binding is [`Binding::ClientCert`], which is
+    /// checked before the per-agent key so a request carrying both credentials
+    /// for the same agent is labelled `client_cert`. Both count as key-bound
+    /// for #8357 / #2044 identity binding; for #7707 HTTP admin elevation
+    /// once per-agent keys are enrolled, [`Admin::Enrolled`] requires the
+    /// admin's own enrolled per-agent `X-API-Key` (`inputs.key_bound_principal`),
+    /// matching `handlers::admin_role::require_admin` and
+    /// `handlers::identity_binding::admin_identity_attested`.
     ///
     /// # Errors
     /// As [`Self::resolve_http`].
@@ -320,18 +325,27 @@ impl Authority {
             }
             None => crate::identity::anonymous_request_id(),
         };
+        let api_key_bound = inputs.key_bound_principal == Some(principal.as_str());
         let binding = if cert_bound == Some(principal.as_str()) {
             Binding::ClientCert
-        } else if inputs.key_bound_principal == Some(principal.as_str()) {
+        } else if api_key_bound {
             Binding::ApiKey
         } else {
             Binding::Claimed
+        };
+        // Preserve `Binding::ClientCert` as the request's provenance label
+        // while honoring the admin's own per-agent key when both credentials
+        // are presented together on an enrolled daemon (#7707 / #8357).
+        let admin_binding = if api_key_bound {
+            Binding::ApiKey
+        } else {
+            binding
         };
         let admin = if crate::identity::is_admin_agent_in(&principal, inputs.admin_allowlist)
             && inputs.header_trusted
             && http_admin_binding_admitted(
                 inputs.identity_mode,
-                binding,
+                admin_binding,
                 inputs.enrolled_keys_present,
             ) {
             Admin::Enrolled
@@ -406,14 +420,18 @@ impl Authority {
 /// `handlers::identity_binding::admin_identity_attested`:
 ///
 /// * no per-agent key enrolled → inert (#1985): admitted;
-/// * key-bound → admitted (possession of the principal's secret);
-/// * keys enrolled + merely claimed → REFUSED in EVERY identity mode
-///   (`off`, `advisory`, `enforce`) per #7707 Decision A.
+/// * per-agent `X-API-Key` or attested binding (`Binding::ApiKey` /
+///   `Binding::Attested`) → admitted;
+/// * keys enrolled + merely claimed or certificate-only (`Binding::Claimed` /
+///   `Binding::ClientCert` without the admin's own enrolled `X-API-Key`) →
+///   REFUSED in EVERY identity mode (`off`, `advisory`, `enforce`) per #7707
+///   Decision A (while `Binding::ClientCert::is_key_bound()` remains `true`
+///   for #8357 / #2044 authority binding).
 #[must_use]
 pub fn http_admin_binding_admitted(
     _mode: HttpIdentityMode,
     binding: Binding,
     enrolled_keys_present: bool,
 ) -> bool {
-    !enrolled_keys_present || binding.is_key_bound()
+    !enrolled_keys_present || matches!(binding, Binding::ApiKey | Binding::Attested)
 }
