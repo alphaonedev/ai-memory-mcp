@@ -74,6 +74,12 @@ pub(crate) mod postgres_export_page;
 #[cfg(feature = "sal-postgres")]
 pub(crate) mod pg_migration_lock;
 
+/// #9933 — the embedding-dimension migrate decision as a pure function of
+/// the live column, the requested dimension and its source
+/// ([`embedding_dim_policy::EmbeddingDimIntent`]). Backend-agnostic so the
+/// daemon resolves the intent in every `sal` build.
+pub mod embedding_dim_policy;
+
 /// #1955 [P1][R45] — substrate record-stop actuator + signed
 /// stop-attestation. Backend-agnostic flag/attestation logic + the
 /// per-DB sqlite flag registry.
@@ -2499,7 +2505,7 @@ pub trait MemoryStore: Send + Sync {
     /// expensive-verify-DoS layering). v1.0.0 #3418 — read at boot AND on a
     /// bounded refresh cadence, so enrollment and REVOCATION reach a running
     /// daemon; the result funnels through
-    /// [`crate::handlers::identity_binding::apply_agent_key_refresh`], which
+    /// [`crate::handlers::identity_binding::refresh_agent_keys`], which
     /// keeps the last known snapshot when this read fails (degrade, never
     /// disarm).
     ///
@@ -4481,9 +4487,18 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
-    /// Purge archived rows older than `older_than_days`. When `None`,
-    /// purge ALL archived rows MATCHING THE CALLER'S OWNERSHIP scope
-    /// (NOT a global wipe — see below). Returns the count purged.
+    /// Purge archived rows archived strictly more than `older_than`
+    /// days ago, within the caller's ownership scope (see below).
+    /// Returns the count purged.
+    ///
+    /// # A bound is a type, not an `Option` (#9945, GA standard 1)
+    ///
+    /// This method took `Option<i64>` and ran `None` as "purge every
+    /// row", so the `PostgreSQL` maintenance loop with an unset
+    /// `archive_max_days` deleted the whole archive on every tick.
+    /// [`RetentionDays`](crate::validate::RetentionDays) holds only a
+    /// day count in `1..=36500`; purging every row is the separate,
+    /// named [`MemoryStore::archive_purge_all`].
     ///
     /// # Caller-vs-row-owner gate (#936, 2026-05-20)
     ///
@@ -4508,8 +4523,23 @@ pub trait MemoryStore: Send + Sync {
     async fn archive_purge(
         &self,
         _ctx: &CallerContext,
-        _older_than_days: Option<i64>,
+        _older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "ARCHIVE_PURGE".to_string(),
+        })
+    }
+
+    /// The explicit operator purge-all (#9945): delete EVERY archived
+    /// row in the caller's ownership scope, with the same #936 owner
+    /// gate as [`MemoryStore::archive_purge`] (an admin context
+    /// purges every owner's rows). Reached only from a request that
+    /// names no bound (`DELETE /api/v1/archive`, `memory_archive_purge`
+    /// with no `older_than_days`, `ai-memory archive purge`); never
+    /// from the maintenance loop.
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn archive_purge_all(&self, _ctx: &CallerContext) -> StoreResult<usize> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_PURGE".to_string(),
         })
@@ -4635,6 +4665,93 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<String> {
         Err(StoreError::UnsupportedCapability {
             capability: "NOTIFY".to_string(),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // #8444 - Agent2Agent (A2A 1.0) standard binding: durable Task rows.
+    // Every method is scoped by the AUTHENTICATED caller's `agent_id`.
+    // Defaults return `UnsupportedCapability`.
+    // ------------------------------------------------------------------
+
+    /// Insert a new A2A Task row owned by `task.agent_id`.
+    async fn a2a_task_insert(
+        &self,
+        _task: &crate::storage::a2a_tasks::A2aTaskRow,
+    ) -> StoreResult<()> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_INSERT".to_string(),
+        })
+    }
+
+    /// Fetch one task owned by `agent_id`; `None` for an unknown id AND for
+    /// another caller's id.
+    async fn a2a_task_get(
+        &self,
+        _agent_id: &str,
+        _id: &str,
+    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_GET".to_string(),
+        })
+    }
+
+    /// List the caller's tasks (newest update first) plus the match total.
+    async fn a2a_task_list(
+        &self,
+        _agent_id: &str,
+        _filter: &crate::storage::a2a_tasks::A2aTaskFilter,
+    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_LIST".to_string(),
+        })
+    }
+
+    /// Atomic compare-and-set state transition; `true` for the one winner.
+    async fn a2a_task_transition(
+        &self,
+        _agent_id: &str,
+        _id: &str,
+        _from_states: &[&str],
+        _to_state: &str,
+        _update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+    ) -> StoreResult<bool> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_TRANSITION".to_string(),
+        })
+    }
+
+    /// #8444 r2 - every A2A task row of every agent (content-free: ids only,
+    /// message content stays in the inbox memories), oldest first, for the
+    /// export surfaces.
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "A2A_TASK_EXPORT".to_string(),
+        })
+    }
+
+    /// #8444 - `notify` plus caller-built system metadata stamped onto the
+    /// inbox memory AT FORMATION (the A2A standard binding stamps
+    /// `content_principal` / `a2a_role` here so the provenance is part of the
+    /// first write, not a later patch). `system_metadata == None` is exactly
+    /// [`MemoryStore::notify`].
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn notify_stamped(
+        &self,
+        _ctx: &CallerContext,
+        _target_agent: &str,
+        _title: &str,
+        _payload: &str,
+        _priority: Option<i32>,
+        _tier: Option<&Tier>,
+        _why_trace: Option<&str>,
+        _system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> StoreResult<String> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "NOTIFY_STAMPED".to_string(),
         })
     }
 
@@ -5655,6 +5772,34 @@ pub trait MemoryStore: Send + Sync {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_STATS".to_string(),
         })
+    }
+}
+
+/// #9945 (GA standard 1) — the serve loop holds `Arc<dyn MemoryStore>`.
+impl dyn MemoryStore + '_ {
+    /// One maintenance-loop archive retention pass.
+    ///
+    /// `retention` is the resolved `[storage].archive_max_days`
+    /// ([`crate::config::AppConfig::archive_retention`]). `None` (the key
+    /// unset, zero, negative or past [`crate::validate::MAX_DURATION_DAYS`])
+    /// deletes NOTHING and returns `Ok(0)` without calling the store; a
+    /// bound deletes only rows archived strictly before `now - retention`.
+    /// The loop can never reach [`MemoryStore::archive_purge_all`]: this
+    /// is the `PostgreSQL` twin of the `SQLite` loop's
+    /// [`crate::storage::auto_purge_archive`].
+    ///
+    /// # Errors
+    ///
+    /// The error of [`MemoryStore::archive_purge`] when a bound is set.
+    pub async fn retention_purge(
+        &self,
+        ctx: &CallerContext,
+        retention: Option<crate::validate::RetentionDays>,
+    ) -> StoreResult<usize> {
+        match retention {
+            Some(days) => self.archive_purge(ctx, days).await,
+            None => Ok(0),
+        }
     }
 }
 
@@ -6801,7 +6946,13 @@ mod tests {
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
-            s.archive_purge(&ctx, None).await.unwrap_err(),
+            s.archive_purge(&ctx, crate::validate::RetentionDays::new(1).unwrap())
+                .await
+                .unwrap_err(),
+            StoreError::UnsupportedCapability { .. }
+        ));
+        assert!(matches!(
+            s.archive_purge_all(&ctx).await.unwrap_err(),
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
@@ -7605,7 +7756,7 @@ mod tests {
                 assert_eq!(capability, "BIND_AGENT_API_KEY");
             }
             Err(other) => panic!("expected UnsupportedCapability, got: {other}"),
-            Ok(outcome) => panic!("default bind_agent_api_key must error, got {outcome:?}"),
+            Ok(_) => panic!("default bind_agent_api_key must error, got an Ok outcome"),
         }
 
         // resolve default → Ok(None): no per-agent keys enrolled.

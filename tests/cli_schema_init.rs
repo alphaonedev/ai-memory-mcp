@@ -56,6 +56,10 @@ use tempfile::TempDir;
 /// keep the operator's main DB untouched.
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db.to_str().unwrap()]);
     cmd
