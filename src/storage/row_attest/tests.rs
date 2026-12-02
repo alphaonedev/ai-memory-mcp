@@ -2221,6 +2221,7 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
         "src/storage/row_attest/seal_cost_10116_tests.rs",
         [1, 0, 0, 4],
     ),
+    ("src/storage/row_attest/seal_tests.rs", [0, 0, 0, 1]),
     // The two readers (their definitions) and the one caller left outside
     // the verifier: the cutover baseline (#10114). #10116 lane 2 streams
     // live_acc, the arm seal marks and check_snapshot.

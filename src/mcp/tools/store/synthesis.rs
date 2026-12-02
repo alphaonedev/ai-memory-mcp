@@ -1127,6 +1127,8 @@ mod tests {
             &outcome,
             None,
             None,
+            super::super::IncomingAttestation::Unsigned,
+            "",
         )
         .expect("merge applies")
         .expect("primary update echoes a receipt");
