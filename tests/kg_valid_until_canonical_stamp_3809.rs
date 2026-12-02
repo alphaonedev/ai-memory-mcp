@@ -150,6 +150,7 @@ mod pg {
     };
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{CallerContext, KgBackend, MemoryStore};
+    use chrono::SubsecRound as _;
 
     /// sqlx bind wrapper for AGE's `agtype` (mirrors the adapter-private one).
     struct Agtype(String);
@@ -233,7 +234,6 @@ mod pg {
                 .await
                 .expect("store memory");
         }
-        use chrono::SubsecRound as _;
         let valid_from = (chrono::Utc::now() - chrono::Duration::seconds(1000)).trunc_subsecs(0);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
@@ -331,7 +331,6 @@ mod pg {
             .store(&ctx, &make_memory(&dst, &ns, "dst"))
             .await
             .expect("store dst");
-        use chrono::SubsecRound as _;
         let valid_from = (chrono::Utc::now() - chrono::Duration::seconds(1000)).trunc_subsecs(0);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
