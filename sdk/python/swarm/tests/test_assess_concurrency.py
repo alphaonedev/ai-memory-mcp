@@ -82,7 +82,7 @@ def _swarm(model: _LatentModel, n_agents: int, *, concurrency: int) -> SimpleNam
     agents = []
     for ordinal in range(n_agents):
         agent_id = f"ai:swarm-{ordinal}"
-        client = AsyncAiMemoryClient(base_url="http://mock", agent_id=agent_id)
+        client = AsyncAiMemoryClient(base_url="https://mock", agent_id=agent_id)
         client._client = httpx.AsyncClient(  # noqa: SLF001 - offline transport injection
             base_url="http://mock", transport=_mock_daemon())
         identity = AgentIdentity(agent_id=agent_id, signing_key=AgentSigningKey.generate(),

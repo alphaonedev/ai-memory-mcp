@@ -622,9 +622,9 @@ class MacOsPathRoots8174(unittest.TestCase):
         for path in (
             self.VOL_ROOT + "/vol-a/runners/runner-3/_work/ai-memory-mcp/ai-memory-mcp/.local-runs/cert-gate/bootstrap.log",
             "/Users/f1dev/runner-3/_work/ai-memory-mcp/ai-memory-mcp/.local-runs/cert-gate/x.log",
-            "/private/var/db/postgresql18/cert-gate-evidence-run/bootstrap-failure.log",
-            "/Library/postgresql/18/data/log/postgresql-2026-10-25_000000.log",
-            "/opt/homebrew/opt/postgresql@18/share/postgresql@18/extension/age--1.8.0.sql",
+            "/private/var/db/postgresql19/cert-gate-evidence-run/bootstrap-failure.log",
+            "/Library/postgresql/19/data/log/postgresql-2026-10-25_000000.log",
+            "/opt/aimem/pg19/share/postgresql/extension/age--1.7.0.sql",
         ):
             self.assertEqual(self._red("log: " + path), "log: " + path)
 

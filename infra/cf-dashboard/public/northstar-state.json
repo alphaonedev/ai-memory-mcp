@@ -174,10 +174,10 @@
         },
         {
           "name": "certified pg+AGE cell",
-          "desc": "live PG18.6 + AGE1.8.0 + pgvector0.8.6",
+          "desc": "live PG19.0 + AGE1.7.0 + pgvector0.8.7",
           "status": "ok",
           "cls": "validated",
-          "note": "live PG18.6 + AGE1.8.0 + pgvector0.8.6"
+          "note": "live PG19.0 + AGE1.7.0 + pgvector0.8.7"
         },
         {
           "name": "non-blocking boot (#3329)",
