@@ -958,6 +958,11 @@ pub mod mtls_agent_binding;
 /// for the process-global `LINEAGE_DAG` atomic (#3577).
 #[cfg(test)]
 mod test_support;
+/// Test-only process-lifetime temp retention that unlinks at exit (#6122); the
+/// same leaf file the integration suites take through `#[path]`.
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tests/common/tmp_retain.rs"]
+pub(crate) mod test_tmp_retain;
 // #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
 #[cfg(test)]
 mod test_resolver;

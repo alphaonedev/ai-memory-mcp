@@ -5830,7 +5830,7 @@ mod tests {
     #[test]
     fn issue_965_audit_serial_dispatch_50_calls_through_single_connection() {
         let _iso = crate::test_support::no_passphrase_guard();
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         passphrase_window_8659::probe_before_open();
         let conn = db::open(tmp.path()).expect("open db");
         let tier_config = crate::config::FeatureTier::Keyword.config();
