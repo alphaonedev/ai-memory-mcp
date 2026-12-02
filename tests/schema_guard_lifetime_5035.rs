@@ -159,7 +159,7 @@ fn mcp_tools_call_refuses_write_with_typed_text_and_serves_reads_5035() {
     let store_req = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "memory_store", "arguments": {
-            "title": "mcp-after-move", "content": "must not land", "namespace": NS
+            "title": "mcp-after-move", "content": "must not land", "namespace": TEST_NS_5035
         }}
     });
     let resp =
@@ -180,7 +180,7 @@ fn mcp_tools_call_refuses_write_with_typed_text_and_serves_reads_5035() {
 
     let list_req = json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "memory_list", "arguments": {"namespace": NS}}
+        "params": {"name": "memory_list", "arguments": {"namespace": TEST_NS_5035}}
     });
     let resp = ai_memory::mcp::dispatch_test_hook::handle_request_for_test(&conn, &path, &list_req);
     assert!(
