@@ -45,61 +45,70 @@ use ai_memory::models::Memory;
 use ai_memory::store::CallerContext;
 use ai_memory::store::MemoryStore;
 
-static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 const PEER_HEADER: &str = "x-peer-id";
+const CRDT_CHILD_FLAG_4030: &str = "AI_MEMORY_CRDT_4030_CHILD";
+const CRDT_CHILD_PEER_4030: &str = "AI_MEMORY_CRDT_4030_PEER";
+const CRDT_CHILD_NS_4030: &str = "AI_MEMORY_CRDT_4030_NS";
 
 fn uniq(prefix: &str) -> String {
     format!("{prefix}-{}", &uuid::Uuid::new_v4().to_string()[..8])
 }
 
-/// Posture for the memories[] lane (sig gate off, body sender trusted, the
-/// peer scoped to its namespace). Restored on Drop.
-struct Posture([(&'static str, Option<std::ffi::OsString>); 5]);
-
-impl Posture {
-    fn new(peer: &str, namespace: &str) -> Self {
-        use ai_memory::federation::peer_attestation::{
-            PEER_ATTESTATION_ENV, TRUST_BODY_AGENT_ID_ENV,
-        };
-        use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
-        use ai_memory::federation::signing::REQUIRE_SIG_ENV;
-        const REQUIRE_ATTEST_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
-        let keys = [
-            PEER_ATTESTATION_ENV,
-            REQUIRE_PUSH_NAMESPACE_SCOPE_ENV,
-            REQUIRE_SIG_ENV,
-            TRUST_BODY_AGENT_ID_ENV,
-            REQUIRE_ATTEST_ENV,
-        ];
-        let guard = Self(keys.map(|k| (k, std::env::var_os(k))));
-        let allowlist = json!({peer: {
-            "allowed_sender_agent_ids": [peer],
-            "allowed_namespaces": [namespace],
-        }});
-        // SAFETY: every caller holds FED_ENV_LOCK; Drop restores before release.
-        unsafe {
-            std::env::set_var(PEER_ATTESTATION_ENV, allowlist.to_string());
-            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
-            std::env::set_var(REQUIRE_SIG_ENV, "0");
-            std::env::set_var(TRUST_BODY_AGENT_ID_ENV, "1");
-            std::env::set_var(REQUIRE_ATTEST_ENV, "0");
-        }
-        guard
+/// Run a federation-posture test in an isolated child process whose env is set
+/// at `execve` time (no in-process env mutation in a multi-threaded Tokio
+/// runtime). Returns `Some((peer, ns))` inside the child so the test body
+/// executes, or `None` in the parent after asserting the child succeeded.
+fn posture_child(
+    test_exact_name: &str,
+    peer_prefix: &str,
+    ns_prefix: &str,
+) -> Option<(String, String)> {
+    if std::env::var_os(CRDT_CHILD_FLAG_4030).is_some() {
+        let peer = std::env::var(CRDT_CHILD_PEER_4030).expect("child peer env");
+        let ns = std::env::var(CRDT_CHILD_NS_4030).expect("child ns env");
+        return Some((peer, ns));
     }
-}
+    use ai_memory::federation::peer_attestation::{PEER_ATTESTATION_ENV, TRUST_BODY_AGENT_ID_ENV};
+    use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+    use ai_memory::federation::signing::REQUIRE_SIG_ENV;
+    const REQUIRE_ATTEST_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
 
-impl Drop for Posture {
-    fn drop(&mut self) {
-        // SAFETY: the enclosing test still holds FED_ENV_LOCK.
-        for (key, previous) in &self.0 {
-            unsafe {
-                match previous {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    let peer = uniq(peer_prefix);
+    let ns = uniq(ns_prefix);
+    let allowlist = json!({peer.as_str(): {
+        "allowed_sender_agent_ids": [peer.as_str()],
+        "allowed_namespaces": [ns.as_str()],
+    }});
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([
+        "--exact",
+        test_exact_name,
+        "--nocapture",
+        "--test-threads=1",
+    ]);
+    if test_exact_name.starts_with("pg::") {
+        cmd.arg("--ignored");
     }
+    let out = cmd
+        .env(CRDT_CHILD_FLAG_4030, "1")
+        .env(CRDT_CHILD_PEER_4030, &peer)
+        .env(CRDT_CHILD_NS_4030, &ns)
+        .env(PEER_ATTESTATION_ENV, allowlist.to_string())
+        .env_remove(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV)
+        .env(REQUIRE_SIG_ENV, "0")
+        .env(TRUST_BODY_AGENT_ID_ENV, "1")
+        .env(REQUIRE_ATTEST_ENV, "0")
+        .output()
+        .expect("spawn posture child");
+    assert!(
+        out.status.success(),
+        "posture child {test_exact_name} failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    None
 }
 
 #[derive(Clone)]
@@ -117,6 +126,7 @@ struct Node {
     store: Arc<dyn MemoryStore>,
     db: Db,
     backend: Backend,
+    _tmp: Option<tempfile::NamedTempFile>,
 }
 
 #[allow(clippy::unused_async)] // the pg arm awaits; the sqlite arm does not
@@ -128,14 +138,20 @@ async fn node(backend: &Backend) -> Node {
         ResolvedTtl::default(),
         true,
     )));
-    let (store, storage_backend): (Arc<dyn MemoryStore>, StorageBackend) = match backend {
+    let (store, storage_backend, tmp_guard): (
+        Arc<dyn MemoryStore>,
+        StorageBackend,
+        Option<tempfile::NamedTempFile>,
+    ) = match backend {
         Backend::Sqlite => {
-            let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+            std::fs::create_dir_all(".local-runs").expect("create .local-runs");
+            let tmp =
+                tempfile::NamedTempFile::new_in(".local-runs").expect("tempfile in .local-runs");
             let p = tmp.path().to_path_buf();
-            std::mem::forget(tmp);
             (
                 Arc::new(ai_memory::store::sqlite::SqliteStore::open(&p).expect("open store")),
                 StorageBackend::Sqlite,
+                Some(tmp),
             )
         }
         #[cfg(feature = "sal-postgres")]
@@ -146,6 +162,7 @@ async fn node(backend: &Backend) -> Node {
                     .expect("connect postgres"),
             ),
             StorageBackend::Postgres,
+            None,
         ),
     };
     let app_state = AppState {
@@ -200,6 +217,7 @@ async fn node(backend: &Backend) -> Node {
         store,
         db,
         backend: backend.clone(),
+        _tmp: tmp_guard,
     }
 }
 
@@ -278,10 +296,7 @@ fn row(id: &str, ns: &str, peer: &str, updated_at: &str, content: &str) -> Value
 
 // ------------------------------------------------------------ #4030 ------
 
-async fn clock_never_regresses(backend: &Backend) {
-    let peer = uniq("ai:peer-4030");
-    let ns = uniq("fit-4030");
-    let _posture = Posture::new(&peer, &ns);
+async fn clock_never_regresses(backend: &Backend, peer: &str, ns: &str) {
     let n = node(backend).await;
     for (variant, b_ts) in [
         ("offset", "2026-09-26T10:00:00+02:00"),
@@ -290,18 +305,12 @@ async fn clock_never_regresses(backend: &Backend) {
     ] {
         let id = uniq("m4030");
         n.push(
-            &peer,
-            &row(
-                &id,
-                &ns,
-                &peer,
-                "2026-09-26T09:00:00Z",
-                "A — newest content",
-            ),
+            peer,
+            &row(&id, ns, peer, "2026-09-26T09:00:00Z", "A — newest content"),
         )
         .await;
         // B is 08:00Z (older) but its raw string sorts AFTER 09:00Z.
-        n.push(&peer, &row(&id, &ns, &peer, b_ts, "B — older content"))
+        n.push(peer, &row(&id, ns, peer, b_ts, "B — older content"))
             .await;
         let after_b = n.read(&id).await;
         assert_eq!(
@@ -316,8 +325,8 @@ async fn clock_never_regresses(backend: &Backend) {
         );
         // C (08:30Z) is older than A and must not overwrite it.
         n.push(
-            &peer,
-            &row(&id, &ns, &peer, "2026-09-26T08:30:00Z", "C — stale edit"),
+            peer,
+            &row(&id, ns, peer, "2026-09-26T08:30:00Z", "C — stale edit"),
         )
         .await;
         let after_c = n.read(&id).await;
@@ -330,8 +339,14 @@ async fn clock_never_regresses(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_merged_clock_never_regresses_4030() {
-    let _g = FED_ENV_LOCK.lock().await;
-    clock_never_regresses(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_merged_clock_never_regresses_4030",
+        "ai:peer-4030",
+        "fit-4030",
+    ) else {
+        return;
+    };
+    clock_never_regresses(&Backend::Sqlite, &peer, &ns).await;
 }
 
 #[test]
@@ -376,10 +391,7 @@ fn projection(m: &Memory) -> Value {
     })
 }
 
-async fn every_delivery_order_converges(backend: &Backend) {
-    let peer = uniq("ai:peer-4031");
-    let ns = uniq("fit-4031");
-    let _posture = Posture::new(&peer, &ns);
+async fn every_delivery_order_converges(backend: &Backend, peer: &str, ns: &str) {
     let orders: [[usize; 3]; 6] = [
         [0, 1, 2],
         [0, 2, 1],
@@ -393,9 +405,9 @@ async fn every_delivery_order_converges(backend: &Backend) {
         // One fresh node per order (distinct ids keep pg cells independent).
         let n = node(backend).await;
         let id = uniq("m4031");
-        let rows = abc(&id, &ns, &peer);
+        let rows = abc(&id, ns, peer);
         for i in order {
-            let report = n.push(&peer, &rows[i]).await;
+            let report = n.push(peer, &rows[i]).await;
             assert_eq!(
                 report.get("skipped").and_then(Value::as_u64).unwrap_or(0),
                 0,
@@ -418,8 +430,14 @@ async fn every_delivery_order_converges(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_every_delivery_order_converges_4031() {
-    let _g = FED_ENV_LOCK.lock().await;
-    every_delivery_order_converges(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_every_delivery_order_converges_4031",
+        "ai:peer-4031",
+        "fit-4031",
+    ) else {
+        return;
+    };
+    every_delivery_order_converges(&Backend::Sqlite, &peer, &ns).await;
 }
 
 #[test]
@@ -481,10 +499,7 @@ fn scope_rows(id: &str, ns: &str, peer: &str) -> [Value; 3] {
     [a, b, c]
 }
 
-async fn scope_never_widens_by_delivery_order(backend: &Backend) {
-    let peer = uniq("ai:peer-4031s");
-    let ns = uniq("fit-4031s");
-    let _posture = Posture::new(&peer, &ns);
+async fn scope_never_widens_by_delivery_order(backend: &Backend, peer: &str, ns: &str) {
     for order in [
         [0, 1, 2],
         [0, 2, 1],
@@ -495,9 +510,9 @@ async fn scope_never_widens_by_delivery_order(backend: &Backend) {
     ] {
         let n = node(backend).await;
         let id = uniq("m4031s");
-        let rows = scope_rows(&id, &ns, &peer);
+        let rows = scope_rows(&id, ns, peer);
         for i in order {
-            n.push(&peer, &rows[i]).await;
+            n.push(peer, &rows[i]).await;
         }
         let got = n.read(&id).await;
         assert!(
@@ -511,8 +526,14 @@ async fn scope_never_widens_by_delivery_order(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_scope_never_widens_by_delivery_order_4031() {
-    let _g = FED_ENV_LOCK.lock().await;
-    scope_never_widens_by_delivery_order(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_scope_never_widens_by_delivery_order_4031",
+        "ai:peer-4031s",
+        "fit-4031s",
+    ) else {
+        return;
+    };
+    scope_never_widens_by_delivery_order(&Backend::Sqlite, &peer, &ns).await;
 }
 
 /// The per-field clock map is bound to the row clock it was minted at. A row
@@ -559,10 +580,7 @@ fn pure_edited_back_value_never_resurrects_an_old_version_4031() {
     }
 }
 
-async fn edited_back_value_survives_a_stale_replay(backend: &Backend) {
-    let peer = uniq("ai:peer-4031a");
-    let ns = uniq("fit-4031a");
-    let _posture = Posture::new(&peer, &ns);
+async fn edited_back_value_survives_a_stale_replay(backend: &Backend, peer: &str, ns: &str) {
     let n = node(backend).await;
     let id = uniq("m4031a");
     let (newest, stale) = aba_rows();
@@ -574,8 +592,8 @@ async fn edited_back_value_survives_a_stale_replay(backend: &Backend) {
         v["metadata"]["agent_id"] = json!(peer);
         v
     };
-    n.push(&peer, &wire(&newest)).await;
-    n.push(&peer, &wire(&stale)).await;
+    n.push(peer, &wire(&newest)).await;
+    n.push(peer, &wire(&stale)).await;
     assert_eq!(
         n.read(&id).await.metadata.get("k"),
         Some(&json!("v1")),
@@ -585,8 +603,14 @@ async fn edited_back_value_survives_a_stale_replay(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_edited_back_value_survives_a_stale_replay_4031() {
-    let _g = FED_ENV_LOCK.lock().await;
-    edited_back_value_survives_a_stale_replay(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_edited_back_value_survives_a_stale_replay_4031",
+        "ai:peer-4031a",
+        "fit-4031a",
+    ) else {
+        return;
+    };
+    edited_back_value_survives_a_stale_replay(&Backend::Sqlite, &peer, &ns).await;
 }
 
 /// The #4032 bounded metadata fallback keeps only the row-LWW winner's
@@ -630,25 +654,22 @@ fn tags(prefix: &str, n: usize) -> Vec<String> {
     (0..n).map(|i| format!("{prefix}-{i:03}")).collect()
 }
 
-async fn merged_row_stays_relayable(backend: &Backend) {
-    let peer = uniq("ai:peer-4032");
-    let ns = uniq("fit-4032");
-    let _posture = Posture::new(&peer, &ns);
+async fn merged_row_stays_relayable(backend: &Backend, peer: &str, ns: &str) {
     let n2 = node(backend).await;
     let n3 = node(backend).await;
 
     // Tags: two valid 26-tag rows, disjoint.
     let id = uniq("m4032");
-    let mut a = row(&id, &ns, &peer, "2026-09-26T01:00:00Z", "tags");
+    let mut a = row(&id, ns, peer, "2026-09-26T01:00:00Z", "tags");
     a["tags"] = json!(tags("left", 26));
-    let mut b = row(&id, &ns, &peer, "2026-09-26T02:00:00Z", "tags");
+    let mut b = row(&id, ns, peer, "2026-09-26T02:00:00Z", "tags");
     b["tags"] = json!(tags("right", 26));
     for v in [&a, &b] {
         let m: Memory = serde_json::from_value(v.clone()).expect("memory");
         ai_memory::validate::validate_memory(&m).expect("each operand is individually valid");
     }
-    n2.push(&peer, &a).await;
-    n2.push(&peer, &b).await;
+    n2.push(peer, &a).await;
+    n2.push(peer, &b).await;
     let merged = n2.read(&id).await;
     assert_eq!(
         merged.tags.len(),
@@ -668,7 +689,7 @@ async fn merged_row_stays_relayable(backend: &Backend) {
     };
     let relay_row = relay(&merged);
     let relay_id = relay_row["id"].as_str().expect("id").to_string();
-    let report = n3.push(&peer, &relay_row).await;
+    let report = n3.push(peer, &relay_row).await;
     assert_eq!(
         report.get("skipped").and_then(Value::as_u64).unwrap_or(0),
         0,
@@ -683,18 +704,18 @@ async fn merged_row_stays_relayable(backend: &Backend) {
 
     // Metadata: two valid ~40 KB disjoint entries.
     let mid = uniq("m4032-meta");
-    let mut ma = row(&mid, &ns, &peer, "2026-09-26T01:00:00Z", "meta");
+    let mut ma = row(&mid, ns, peer, "2026-09-26T01:00:00Z", "meta");
     ma["metadata"]["left_blob"] = json!("l".repeat(40_000));
-    let mut mb = row(&mid, &ns, &peer, "2026-09-26T02:00:00Z", "meta");
+    let mut mb = row(&mid, ns, peer, "2026-09-26T02:00:00Z", "meta");
     mb["metadata"]["right_blob"] = json!("r".repeat(40_000));
-    n2.push(&peer, &ma).await;
-    n2.push(&peer, &mb).await;
+    n2.push(peer, &ma).await;
+    n2.push(peer, &mb).await;
     let merged_meta = n2.read(&mid).await;
     assert!(merged_meta.metadata.get("left_blob").is_some());
     assert!(merged_meta.metadata.get("right_blob").is_some());
     let relay_meta = relay(&merged_meta);
     let relay_meta_id = relay_meta["id"].as_str().expect("id").to_string();
-    let report = n3.push(&peer, &relay_meta).await;
+    let report = n3.push(peer, &relay_meta).await;
     assert_eq!(
         report.get("skipped").and_then(Value::as_u64).unwrap_or(0),
         0,
@@ -707,8 +728,14 @@ async fn merged_row_stays_relayable(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_merged_row_stays_relayable_4032() {
-    let _g = FED_ENV_LOCK.lock().await;
-    merged_row_stays_relayable(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_merged_row_stays_relayable_4032",
+        "ai:peer-4032",
+        "fit-4032",
+    ) else {
+        return;
+    };
+    merged_row_stays_relayable(&Backend::Sqlite, &peer, &ns).await;
 }
 
 /// Repeated joins: 12 disjoint 50-tag authored versions (600 distinct tags)
@@ -878,16 +905,13 @@ fn pure_inconsistent_clock_map_keeps_the_join_idempotent() {
     assert_eq!(merge_memory(&honest, &honest).metadata, honest.metadata);
 }
 
-async fn visibility_absence_survives_a_stale_replay(backend: &Backend) {
-    let peer = uniq("ai:peer-f2r");
-    let ns = uniq("fit-f2r");
-    let _posture = Posture::new(&peer, &ns);
+async fn visibility_absence_survives_a_stale_replay(backend: &Backend, peer: &str, ns: &str) {
     for (newer, stale, key) in absence_cases() {
         for stale_first in [false, true] {
             let n = node(backend).await;
             let id = uniq("mvis");
             let wire = |meta: &Value, ts: &str| -> Value {
-                let mut v = row(&id, &ns, &peer, ts, "same text");
+                let mut v = row(&id, ns, peer, ts, "same text");
                 let mut meta = meta.clone();
                 meta["agent_id"] = json!(peer);
                 v["metadata"] = meta;
@@ -901,7 +925,7 @@ async fn visibility_absence_survives_a_stale_replay(backend: &Backend) {
                 [&newer_row, &stale_row]
             };
             for r in order {
-                n.push(&peer, r).await;
+                n.push(peer, r).await;
             }
             let got = n.read(&id).await;
             assert!(
@@ -915,14 +939,17 @@ async fn visibility_absence_survives_a_stale_replay(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_visibility_absence_survives_a_stale_replay_f2r() {
-    let _g = FED_ENV_LOCK.lock().await;
-    visibility_absence_survives_a_stale_replay(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_visibility_absence_survives_a_stale_replay_f2r",
+        "ai:peer-f2r",
+        "fit-f2r",
+    ) else {
+        return;
+    };
+    visibility_absence_survives_a_stale_replay(&Backend::Sqlite, &peer, &ns).await;
 }
 
-async fn forged_floor_is_refused(backend: &Backend) {
-    let peer = uniq("ai:peer-f2rf");
-    let ns = uniq("fit-f2rf");
-    let _posture = Posture::new(&peer, &ns);
+async fn forged_floor_is_refused(backend: &Backend, peer: &str, ns: &str) {
     let n = node(backend).await;
     let id = uniq("mfloor");
     let (local, forged) = forged_floor_rows();
@@ -932,7 +959,7 @@ async fn forged_floor_is_refused(backend: &Backend) {
         v["namespace"] = json!(ns);
         v["title"] = json!(format!("merge convergence probe {id}"));
         v["metadata"]["agent_id"] = json!(peer);
-        n.push(&peer, &v).await;
+        n.push(peer, &v).await;
     }
     assert_eq!(
         n.read(&id).await.metadata.get("prefs"),
@@ -943,8 +970,14 @@ async fn forged_floor_is_refused(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_forged_floor_is_refused_f2r() {
-    let _g = FED_ENV_LOCK.lock().await;
-    forged_floor_is_refused(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_forged_floor_is_refused_f2r",
+        "ai:peer-f2rf",
+        "fit-f2rf",
+    ) else {
+        return;
+    };
+    forged_floor_is_refused(&Backend::Sqlite, &peer, &ns).await;
 }
 
 // ------------------- f2r round 2: rank laundering on the visibility register ---
@@ -1019,10 +1052,7 @@ fn pure_equal_version_present_vs_absent_absence_wins_regardless_of_rank() {
     }
 }
 
-async fn rank_laundering_converges_private_in_every_order(backend: &Backend) {
-    let peer = uniq("ai:peer-f2r2");
-    let ns = uniq("fit-f2r2");
-    let _posture = Posture::new(&peer, &ns);
+async fn rank_laundering_converges_private_in_every_order(backend: &Backend, peer: &str, ns: &str) {
     let rows = laundering_rows();
     let orders: [[usize; 3]; 6] = [
         [0, 1, 2],
@@ -1041,7 +1071,7 @@ async fn rank_laundering_converges_private_in_every_order(backend: &Backend) {
             wire["namespace"] = json!(ns);
             wire["title"] = json!(format!("merge convergence probe {id}"));
             wire["metadata"]["agent_id"] = json!(peer);
-            node_under_test.push(&peer, &wire).await;
+            node_under_test.push(peer, &wire).await;
         }
         let got = node_under_test.read(&id).await;
         assert!(
@@ -1054,8 +1084,14 @@ async fn rank_laundering_converges_private_in_every_order(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_rank_laundering_converges_private_in_every_order_f2r() {
-    let _g = FED_ENV_LOCK.lock().await;
-    rank_laundering_converges_private_in_every_order(&Backend::Sqlite).await;
+    let Some((peer, ns)) = posture_child(
+        "sqlite_rank_laundering_converges_private_in_every_order_f2r",
+        "ai:peer-f2r2",
+        "fit-f2r2",
+    ) else {
+        return;
+    };
+    rank_laundering_converges_private_in_every_order(&Backend::Sqlite, &peer, &ns).await;
 }
 
 // -------------------- r11 retest: object-shaped keys and equal-version scope ---
@@ -1249,10 +1285,7 @@ fn r11_forged_leaf_cannot_beat_newer_absence() {
     }
 }
 
-async fn object_shape_detour_converges_private(backend: &Backend) {
-    let peer = uniq("ai:peer-r11");
-    let ns = uniq("fit-r11");
-    let _posture = Posture::new(&peer, &ns);
+async fn object_shape_detour_converges_private(backend: &Backend, peer: &str, ns: &str) {
     let rows = [
         mem_at(&t(30), json!({})),
         mem_at(&t(10), json!({"scope": {"x": 1}})),
@@ -1276,7 +1309,7 @@ async fn object_shape_detour_converges_private(backend: &Backend) {
             wire["namespace"] = json!(ns);
             wire["title"] = json!(format!("merge convergence probe {id}"));
             wire["metadata"]["agent_id"] = json!(peer);
-            node_under_test.push(&peer, &wire).await;
+            node_under_test.push(peer, &wire).await;
         }
         let got = node_under_test.read(&id).await;
         if !scope_reads_private(&got) {
@@ -1288,8 +1321,12 @@ async fn object_shape_detour_converges_private(backend: &Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r11_sqlite_object_shape_detour() {
-    let _g = FED_ENV_LOCK.lock().await;
-    object_shape_detour_converges_private(&Backend::Sqlite).await;
+    let Some((peer, ns)) =
+        posture_child("r11_sqlite_object_shape_detour", "ai:peer-r11", "fit-r11")
+    else {
+        return;
+    };
+    object_shape_detour_converges_private(&Backend::Sqlite, &peer, &ns).await;
 }
 
 // ---------------------------------------------------------- postgres -----
@@ -1316,72 +1353,124 @@ mod pg {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_merged_clock_never_regresses_4030() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        clock_never_regresses(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_merged_clock_never_regresses_4030",
+            "ai:peer-4030",
+            "fit-4030",
+        ) else {
+            return;
+        };
+        clock_never_regresses(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_every_delivery_order_converges_4031() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        every_delivery_order_converges(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_every_delivery_order_converges_4031",
+            "ai:peer-4031",
+            "fit-4031",
+        ) else {
+            return;
+        };
+        every_delivery_order_converges(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_scope_never_widens_by_delivery_order_4031() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        scope_never_widens_by_delivery_order(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_scope_never_widens_by_delivery_order_4031",
+            "ai:peer-4031s",
+            "fit-4031s",
+        ) else {
+            return;
+        };
+        scope_never_widens_by_delivery_order(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_edited_back_value_survives_a_stale_replay_4031() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        edited_back_value_survives_a_stale_replay(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_edited_back_value_survives_a_stale_replay_4031",
+            "ai:peer-4031a",
+            "fit-4031a",
+        ) else {
+            return;
+        };
+        edited_back_value_survives_a_stale_replay(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_visibility_absence_survives_a_stale_replay_f2r() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        visibility_absence_survives_a_stale_replay(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_visibility_absence_survives_a_stale_replay_f2r",
+            "ai:peer-f2r",
+            "fit-f2r",
+        ) else {
+            return;
+        };
+        visibility_absence_survives_a_stale_replay(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_rank_laundering_converges_private_in_every_order_f2r() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        rank_laundering_converges_private_in_every_order(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_rank_laundering_converges_private_in_every_order_f2r",
+            "ai:peer-f2r2",
+            "fit-f2r2",
+        ) else {
+            return;
+        };
+        rank_laundering_converges_private_in_every_order(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn r11_pg_object_shape_detour() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        object_shape_detour_converges_private(&backend).await;
+        let Some((peer, ns)) =
+            posture_child("pg::r11_pg_object_shape_detour", "ai:peer-r11", "fit-r11")
+        else {
+            return;
+        };
+        object_shape_detour_converges_private(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_forged_floor_is_refused_f2r() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        forged_floor_is_refused(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_forged_floor_is_refused_f2r",
+            "ai:peer-f2rf",
+            "fit-f2rf",
+        ) else {
+            return;
+        };
+        forged_floor_is_refused(&backend, &peer, &ns).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs AI_MEMORY_TEST_POSTGRES_URL"]
     async fn pg_merged_row_stays_relayable_4032() {
-        let _g = FED_ENV_LOCK.lock().await;
         let Some(backend) = pg_backend() else { return };
-        merged_row_stays_relayable(&backend).await;
+        let Some((peer, ns)) = posture_child(
+            "pg::pg_merged_row_stays_relayable_4032",
+            "ai:peer-4032",
+            "fit-4032",
+        ) else {
+            return;
+        };
+        merged_row_stays_relayable(&backend, &peer, &ns).await;
     }
 }
