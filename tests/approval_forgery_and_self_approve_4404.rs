@@ -53,6 +53,8 @@ use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 mod common;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 /// Serialises global forensic sink, K7 HMAC secret, and env-var mutations
 /// across tests in this binary.
@@ -314,6 +316,7 @@ fn assert_sqlite_still_pending_and_unexecuted(
 #[tokio::test]
 async fn sqlite_agent_written_approval_text_never_mutates_or_executes_pending_mcp() {
     let _guard = LOCK_4404.lock().await;
+    let _ = key_dir_sandbox::pin();
     let _key_dir = common::ensure_witness_key_dir_isolated();
     let _env = common::MultiEnvVarGuard::apply(&[
         ("AI_MEMORY_AGENT_ID", Some(REQUESTER)),
@@ -435,6 +438,7 @@ async fn sqlite_agent_written_approval_text_never_mutates_or_executes_pending_mc
 #[tokio::test]
 async fn sqlite_requester_cannot_self_approve_mcp_own_spoofed_or_forged_quorum() {
     let _guard = LOCK_4404.lock().await;
+    let _ = key_dir_sandbox::pin();
     let _key_dir = common::ensure_witness_key_dir_isolated();
 
     let operator_sk = keypair(0x41);
@@ -589,6 +593,7 @@ async fn sqlite_requester_cannot_self_approve_mcp_own_spoofed_or_forged_quorum()
 #[tokio::test]
 async fn sqlite_requester_cannot_self_approve_http_own_spoofed_or_forged_quorum() {
     let _guard = LOCK_4404.lock().await;
+    let _ = key_dir_sandbox::pin();
     let _key_dir = common::ensure_witness_key_dir_isolated();
 
     let operator_sk = keypair(0x51);
@@ -739,6 +744,9 @@ async fn sqlite_requester_cannot_self_approve_http_own_spoofed_or_forged_quorum(
 mod live_pg {
     use super::*;
     use ai_memory::store::{CallerContext, MemoryStore};
+    use common::pg_barrier;
+
+    const SCRATCH_PREFIX: &str = "apprv4404";
 
     fn require_or_skip_pg_url(label: &str) -> Option<String> {
         if let Some(url) = common::postgres_url() {
@@ -746,7 +754,7 @@ mod live_pg {
         }
         let fail_closed = [
             "CI",
-            "AI_MEMORY_PG_ISOLATE",
+            "AI_MEMORY_TEST_PG_ISOLATE",
             "AI_MEMORY_TEST_POSTGRES_REQUIRE",
         ]
         .iter()
@@ -757,6 +765,29 @@ mod live_pg {
         );
         eprintln!("skip {label}: AI_MEMORY_TEST_POSTGRES_URL unset");
         None
+    }
+
+    async fn scratch_store(admin_url: &str) -> (pg_barrier::ScratchDb, Arc<dyn MemoryStore>) {
+        let _ = key_dir_sandbox::pin();
+        let db = pg_barrier::ScratchDb::create(admin_url, SCRATCH_PREFIX)
+            .await
+            .expect("create isolated scratch database");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db.url())
+            .await
+            .expect("connect scratch database");
+        sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(&pool)
+            .await
+            .expect("CREATE EXTENSION vector");
+        pool.close().await;
+        let store: Arc<dyn MemoryStore> = Arc::new(
+            ai_memory::store::postgres::PostgresStore::connect(&db.url())
+                .await
+                .expect("connect PostgresStore on scratch database"),
+        );
+        (db, store)
     }
 
     fn build_pg_router(store: Arc<dyn MemoryStore>, posture_enforce: bool) -> axum::Router {
@@ -926,11 +957,7 @@ mod live_pg {
         let _guard = LOCK_4404.lock().await;
         let _key_dir = common::ensure_witness_key_dir_isolated();
 
-        let store: Arc<dyn MemoryStore> = Arc::new(
-            ai_memory::store::postgres::PostgresStore::connect(&url)
-                .await
-                .expect("connect PostgresStore"),
-        );
+        let (_scratch_db, store) = scratch_store(&url).await;
         let router = build_pg_router(store.clone(), true);
         let ns = format!("ns-4404-pg-text-{}", uuid::Uuid::new_v4().simple());
         let (mem_id, pending_id) = seed_pg_pending(&store, &ns, false).await;
@@ -1067,11 +1094,7 @@ mod live_pg {
         forensic::shutdown();
         forensic::init(audit_dir.path(), None).expect("init forensic sink");
 
-        let store: Arc<dyn MemoryStore> = Arc::new(
-            ai_memory::store::postgres::PostgresStore::connect(&url)
-                .await
-                .expect("connect PostgresStore"),
-        );
+        let (_scratch_db, store) = scratch_store(&url).await;
         let router = build_pg_router(store.clone(), true);
         let ns = format!("ns-4404-pg-self-{}", uuid::Uuid::new_v4().simple());
         let (mem_id, pending_id) = seed_pg_pending(&store, &ns, false).await;
