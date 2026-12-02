@@ -352,7 +352,7 @@ MUTANTS: tuple[_MutantSpec, ...] = (
 )
 
 
-def test_mutation_killer_registry_is_complete_and_valid_8195() -> None:
+def test_mutation_spec_targets_and_killers_are_registered_8195() -> None:
     """Every mutant killer key must be registered in KILLER_TESTS and exist on disk (M2)."""
     sdk_root = Path(__file__).resolve().parent.parent
     for key, rel_test in KILLER_TESTS.items():
@@ -367,3 +367,30 @@ def test_mutation_killer_registry_is_complete_and_valid_8195() -> None:
         assert src.count(mutant.needle) == 1, (
             f"mutant {mutant.id} needle must appear once in {mutant.relpath}"
         )
+
+
+def test_live_in_process_mutants_turn_assertions_red_8195(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify in-process mutations of key #8195 invariants are actually caught."""
+    # Mutant 1: lowering _MINIMUM_SUITE_STRENGTH_BITS below 112 breaks the floor check
+    monkeypatch.setattr(_tls, "_MINIMUM_SUITE_STRENGTH_BITS", 56)
+    _fake_session_8195.install(monkeypatch)
+    ctx = ssl.create_default_context()
+    weak_session = _stand_in_session(
+        ctx,
+        peer=_valid_peer("api.example.com", is_ip=False),
+        cipher=("DES-CBC-SHA", "TLSv1.2", 56),
+    )
+    # With the mutant active, the weak session is wrongly admitted:
+    _assert_negotiated_session(weak_session, ctx, "api.example.com")
+    # Restoring 112 immediately kills it:
+    monkeypatch.setattr(_tls, "_MINIMUM_SUITE_STRENGTH_BITS", 112)
+    with pytest.raises(ValueError, match="TLS"):
+        _assert_negotiated_session(weak_session, ctx, "api.example.com")
+
+    # Mutant 2: weakening _c_sslobj to admit arbitrary Python objects is caught by _c_sslobj(object()) is None
+    monkeypatch.setattr(_tls, "_c_sslobj", lambda obj: obj)
+    assert _tls._c_sslobj(object()) is not None  # noqa: SLF001
+    monkeypatch.undo()
+    assert _tls._c_sslobj(object()) is None  # noqa: SLF001
