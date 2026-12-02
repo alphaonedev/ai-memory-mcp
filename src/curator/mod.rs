@@ -33,7 +33,7 @@
 //! - `reflection_pass` — empty placeholder for Layer 2 Task L2-1.
 
 #[cfg(all(test, feature = "sal"))]
-mod bench_6043;
+mod bench_6043_tests;
 pub(crate) mod candidates;
 pub(crate) mod cluster;
 pub(crate) mod compaction;

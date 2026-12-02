@@ -13,7 +13,7 @@ vectors are not restored (#8465) and must be re-embedded. Adopted by the #8458
 The corpus is synthetic. The result measures the mechanism (shrink, call
 count, reversibility), not task performance, and is not a performance claim.
 
-Code: `src/curator/bench_6043.rs` (in the crate because the pass is
+Code: `src/curator/bench_6043_tests.rs` (in the crate because the pass is
 `pub(crate)`).
 
 ## R2: deterministic CI arm
