@@ -45,7 +45,7 @@ fn pg_skip_or_fail_closed(label: &str) {
             && std::env::var_os("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_none(),
         "{label}: AI_MEMORY_TEST_POSTGRES_URL must be set under CI / PG_ISOLATE / POSTGRES_REQUIRE"
     );
-    pg_skip_or_fail_closed(&format!("{label}"));
+    pg_skip_or_fail_closed(label);
 }
 
 use std::path::{Path, PathBuf};
@@ -448,7 +448,7 @@ fn http_rows(branch: Branch) {
             for outcome in OUTCOMES {
                 let row = format!("http {branch:?} {write:?} {outcome:?}");
                 let Some(fx) = fixture("e8907http", branch).await else {
-                    pg_skip_or_fail_closed(&format!("{row}"));
+                    pg_skip_or_fail_closed(row);
                     return;
                 };
                 let title = format!("doc-8907-{write:?}-{outcome:?}");
@@ -502,7 +502,7 @@ fn http_bulk_rows(branch: Branch) {
     runtime().block_on(async {
         let row = format!("http {branch:?} bulk");
         let Some(fx) = fixture("e8907bulk", branch).await else {
-            pg_skip_or_fail_closed(&format!("{row}"));
+            pg_skip_or_fail_closed(row);
             return;
         };
         let rows = json!([
@@ -546,7 +546,7 @@ fn semantic_rank_rows(branch: Branch) {
     runtime().block_on(async {
         let row = format!("rank {branch:?}");
         let Some(fx) = fixture("e8907rank", branch).await else {
-            pg_skip_or_fail_closed(&format!("{row}"));
+            pg_skip_or_fail_closed(row);
             return;
         };
         let a = seed(&fx, "rank-a-9062", OLD_CONTENT).await;
@@ -1067,7 +1067,7 @@ fn store_layer_clears_vector_on_document_change_real_postgres_8948() {
     runtime().block_on(async {
         key_dir_sandbox::pin();
         let Some(env) = common::postgres_env::PostgresTestEnv::new("e8907store").await else {
-            pg_skip_or_fail_closed(&format!("store real postgres"));
+            pg_skip_or_fail_closed("store real postgres");
             return;
         };
         let store = ai_memory::store::postgres::PostgresStore::connect_with_dim(
@@ -1323,7 +1323,7 @@ fn http_second_writer_rows(branch: Branch) {
         let row = format!("http {branch:?} second writer");
         let Some(fx) = fixture_with("t2http", branch, Some(test_hold_hook::Effect::Vectors)).await
         else {
-            pg_skip_or_fail_closed(&format!("{row}"));
+            pg_skip_or_fail_closed(row);
             return;
         };
         let title = format!("t2-9284-{branch:?}");
@@ -1416,7 +1416,7 @@ fn failure_reason_rows(branch: Branch) {
                 continue;
             }
             let Some(fx) = fixture_with("t3", branch, Some(effect)).await else {
-                pg_skip_or_fail_closed(&format!("{row}"));
+                pg_skip_or_fail_closed(row);
                 return;
             };
             let title = format!("t3-9284-{effect:?}-{write:?}");
@@ -1459,7 +1459,7 @@ fn failure_reason_rows(branch: Branch) {
         if oversize_runs {
             let row = format!("reason {branch:?} oversize create");
             let Some(fx) = fixture_with("t3big", branch, Some(Effect::Vectors)).await else {
-                pg_skip_or_fail_closed(&format!("{row}"));
+                pg_skip_or_fail_closed(row);
                 return;
             };
             let title = "t3-9284-oversize";
@@ -1517,7 +1517,7 @@ fn no_embedder_upsert_rows(branch: Branch) {
     runtime().block_on(async {
         let row = format!("no-embedder upsert {branch:?}");
         let Some(fx) = fixture_with("t3none", branch, None).await else {
-            pg_skip_or_fail_closed(&format!("{row}"));
+            pg_skip_or_fail_closed(row);
             return;
         };
         let title = format!("t3-9284-none-{branch:?}");
