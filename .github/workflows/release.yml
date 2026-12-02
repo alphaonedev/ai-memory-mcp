@@ -47,10 +47,12 @@ on:
 
 # #4719 - `packages: write` (GHCR push) is granted to the `docker` job only;
 # jobs without their own `permissions:` (supply-chain, crates-io) get
-# `contents: write` and nothing else. scripts/check_release_features.py pins
-# this block and every job's `permissions:`.
+# `contents: read` and nothing else (#8172: neither writes to GitHub); the jobs
+# that publish release assets declare `contents: write` themselves.
+# scripts/check_release_features.py pins this block and every job's
+# `permissions:`.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # One release at a time, per tag.
@@ -89,6 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           # The workflow's own commit, NOT the tag: this checkout supplies
           # the trusted tooling. Full history so the tag object and the
           # ancestry check below are available.
@@ -198,6 +201,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
 
       - name: Qualify the tagged SHA
@@ -229,10 +233,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)
-        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
@@ -304,10 +311,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0 + target std
-        # Pin to the rust-toolchain.toml channel (1.98.0). The build below
+      - name: Install Rust 1.99.1 + target std
+        # Pin to the rust-toolchain.toml channel (1.99.1). The build below
         # resolves the toolchain from rust-toolchain.toml, so the cross
         # target std must be installed onto THAT toolchain — installing it
         # onto `stable` left the target without `core` (E0463). Every leg
@@ -315,7 +323,7 @@ jobs:
         # target std is still installed onto the pinned toolchain.
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.98.0
+          toolchain: 1.99.1
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -367,7 +375,9 @@ jobs:
           cd dist
           tar czf ai-memory-${{ matrix.target }}.tar.gz ${{ matrix.artifact }}
 
-      - name: Build deb and rpm packages
+      # Round 6 (3-agent vote 6def5ab6): a step that downloads runs only fetch commands, so the
+      # download and the package build are two steps.
+      - name: Download nfpm (pinned digest)
         if: matrix.nfpm_arch
         run: |
           set -euo pipefail
@@ -375,17 +385,20 @@ jobs:
           # extracting; never `curl | tar`. Digests from goreleaser's
           # v2.41.1 checksums.txt, cross-checked on 2026-09-11 by hashing
           # both downloaded tarballs.
-          NFPM_ARCH=$(uname -m | sed 's/aarch64/arm64/')
-          case "$NFPM_ARCH" in
-            x86_64) NFPM_SHA256=b3cf95aa6dabed836d09ad7f0c190a13c74c5b1304db60846f0f702ee407f430 ;;
-            arm64)  NFPM_SHA256=17350a838c8e2c422c6e573ed379b18424565d2de8a2b1cb1b20211976124eb5 ;;
-            *) echo "::error::no pinned nfpm digest for $NFPM_ARCH"; exit 1 ;;
+          case "$RUNNER_ARCH" in
+            X64)   NFPM_ARCH=x86_64; NFPM_SHA256=b3cf95aa6dabed836d09ad7f0c190a13c74c5b1304db60846f0f702ee407f430 ;;
+            ARM64) NFPM_ARCH=arm64;  NFPM_SHA256=17350a838c8e2c422c6e573ed379b18424565d2de8a2b1cb1b20211976124eb5 ;;
+            *) echo "::error::no pinned nfpm digest for $RUNNER_ARCH"; exit 1 ;;
           esac
           NFPM_TGZ="$RUNNER_TEMP/nfpm_2.41.1_Linux_${NFPM_ARCH}.tar.gz"
           curl -fsSL -o "$NFPM_TGZ" "https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_Linux_${NFPM_ARCH}.tar.gz"
           echo "${NFPM_SHA256}  ${NFPM_TGZ}" | sha256sum -c -
           tar xzf "$NFPM_TGZ" -C /usr/local/bin nfpm
 
+      - name: Build deb and rpm packages
+        if: matrix.nfpm_arch
+        run: |
+          set -euo pipefail
           VERSION="${TAG#v}"
 
           ARCH=${{ matrix.nfpm_arch }} VERSION=$VERSION nfpm package -p deb -f nfpm.yaml -t dist/
@@ -546,15 +559,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0
-        # Pin to rust-toolchain.toml (1.98.0) so cargo-cyclonedx reads
+      - name: Install Rust 1.99.1
+        # Pin to rust-toolchain.toml (1.99.1) so cargo-cyclonedx reads
         # the same Cargo.lock / MSRV-compatible metadata every other
         # release job builds against.
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.98.0
+          toolchain: 1.99.1
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -579,6 +593,9 @@ jobs:
           # feature declaration as the build. Own statement: fail closed.
           FEATURES="$(bash scripts/release-features.sh)"
           test -n "$FEATURES"
+          # cargo-cyclonedx 0.5.9 has no --locked option; a locked metadata call first
+          # fails the step when Cargo.lock would change, so the SBOM lists the reviewed lock.
+          cargo metadata --locked --format-version 1 >/dev/null
           cargo cyclonedx --format json --features "$FEATURES"
           mkdir -p dist
           cp ai-memory.cdx.json dist/
@@ -663,14 +680,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0 + iOS targets
-        # Pin to rust-toolchain.toml (1.98.0) so the iOS cross-target std
+      - name: Install Rust 1.99.1 + iOS targets
+        # Pin to rust-toolchain.toml (1.99.1) so the iOS cross-target std
         # lands on the build toolchain (see release-matrix note above).
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.98.0
+          toolchain: 1.99.1
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -807,14 +825,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0 + Android targets
-        # Pin to rust-toolchain.toml (1.98.0) so the Android cross-target
+      - name: Install Rust 1.99.1 + Android targets
+        # Pin to rust-toolchain.toml (1.99.1) so the Android cross-target
         # std lands on the build toolchain (see release-matrix note above).
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.98.0
+          toolchain: 1.99.1
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -830,9 +849,11 @@ jobs:
 
       - name: Configure NDK toolchain envs (all 4 ABIs)
         shell: bash
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          NDK="${NDK_PATH}"
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           # min-sdk 24 (Android 7.0+). Same floor as the cross-compile
           # gate in ci.yml.
@@ -957,13 +978,16 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
-      - name: Install Rust 1.98.0 (matches rust-toolchain.toml pin)
-        # #2895 — pin the publish toolchain to the same 1.98.0 every other
+      - name: Install Rust 1.99.1 (matches rust-toolchain.toml pin)
+        # #2895 — pin the publish toolchain to the same 1.99.1 every other
         # release + verification job uses (was bare `@stable`, an unpinned,
         # moving compiler on the one job that mints the crates.io artifact).
-        uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.99.1
 
       - name: Package for crates.io without uploading (dry run)
         if: github.event.inputs.dry_run != 'false'
@@ -1034,13 +1058,14 @@ jobs:
       # have verified against it successfully. Now that the release job
       # publishes a .sha256 for every artifact, the two can be compared, and
       # any disagreement fails the job instead of minting a formula.
-      - name: Download release assets, verify, and pin SHA256
-        id: sha
+      #
+      # Round 6 (3-agent vote 6def5ab6): a step that downloads runs only fetch
+      # commands, so the download and the verification are two steps.
+      - name: Download release assets
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION=${{ steps.version.outputs.version }}
           BASE="https://github.com/alphaonedev/ai-memory-mcp/releases/download/v${VERSION}"
 
           for TARGET in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
@@ -1048,6 +1073,17 @@ jobs:
             # -f so an HTTP error page can never be mistaken for the tarball.
             curl -fsSL -o "$ASSET" "${BASE}/${ASSET}"
             curl -fsSL -o "${ASSET}.sha256" "${BASE}/${ASSET}.sha256"
+          done
+
+      - name: Verify release assets and pin SHA256
+        id: sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          for TARGET in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
+            ASSET="ai-memory-${TARGET}.tar.gz"
 
             EXPECTED=$(awk 'NR == 1 { print $1 }' "${ASSET}.sha256" | tr -d '\r' | tr 'A-F' 'a-f')
             ACTUAL=$(sha256sum "$ASSET" | cut -d' ' -f1)
@@ -1079,8 +1115,13 @@ jobs:
           path: homebrew-tap
 
       - name: Update formula
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA_LINUX_X64: ${{ steps.sha.outputs.sha_x86_64_unknown_linux_gnu }}
+          SHA_LINUX_ARM: ${{ steps.sha.outputs.sha_aarch64_unknown_linux_gnu }}
+          SHA_DARWIN_X64: ${{ steps.sha.outputs.sha_x86_64_apple_darwin }}
+          SHA_DARWIN_ARM: ${{ steps.sha.outputs.sha_aarch64_apple_darwin }}
         run: |
-          VERSION=${{ steps.version.outputs.version }}
           cat > homebrew-tap/Formula/ai-memory.rb << 'FORMULA_EOF'
           class AiMemory < Formula
             desc "AI-agnostic persistent memory system — MCP server, HTTP API, and CLI"
@@ -1137,18 +1178,20 @@ jobs:
           FORMULA_EOF
 
           sed -i "s/VERSION_PLACEHOLDER/${VERSION}/" homebrew-tap/Formula/ai-memory.rb
-          sed -i "s/SHA_X86_64_UNKNOWN_LINUX_GNU/${{ steps.sha.outputs.sha_x86_64_unknown_linux_gnu }}/" homebrew-tap/Formula/ai-memory.rb
-          sed -i "s/SHA_AARCH64_UNKNOWN_LINUX_GNU/${{ steps.sha.outputs.sha_aarch64_unknown_linux_gnu }}/" homebrew-tap/Formula/ai-memory.rb
-          sed -i "s/SHA_X86_64_APPLE_DARWIN/${{ steps.sha.outputs.sha_x86_64_apple_darwin }}/" homebrew-tap/Formula/ai-memory.rb
-          sed -i "s/SHA_AARCH64_APPLE_DARWIN/${{ steps.sha.outputs.sha_aarch64_apple_darwin }}/" homebrew-tap/Formula/ai-memory.rb
+          sed -i "s/SHA_X86_64_UNKNOWN_LINUX_GNU/${SHA_LINUX_X64}/" homebrew-tap/Formula/ai-memory.rb
+          sed -i "s/SHA_AARCH64_UNKNOWN_LINUX_GNU/${SHA_LINUX_ARM}/" homebrew-tap/Formula/ai-memory.rb
+          sed -i "s/SHA_X86_64_APPLE_DARWIN/${SHA_DARWIN_X64}/" homebrew-tap/Formula/ai-memory.rb
+          sed -i "s/SHA_AARCH64_APPLE_DARWIN/${SHA_DARWIN_ARM}/" homebrew-tap/Formula/ai-memory.rb
 
       - name: Push updated formula
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/ai-memory.rb
-          git commit -m "Update ai-memory to ${{ steps.version.outputs.version }}"
+          git commit -m "Update ai-memory to ${VERSION}"
           git push
 
   # --------------------------------------------------------------------
@@ -1169,6 +1212,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
       - name: Set up Docker Buildx
@@ -1233,6 +1277,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.preflight.outputs.sha }}
 
       - name: Extract version from tag
@@ -1283,13 +1328,25 @@ jobs:
           [ "${apt_ok}" = 1 ] || { echo "::error::rpm install failed"; exit 1; }
           rpm --version
 
+      # Round 6 (3-agent vote 6def5ab6): a step that downloads runs only fetch
+      # commands, so the download and the verify-and-build are two steps.
+      - name: Download release tarballs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p ~/rpmbuild/{SOURCES,SPECS,SRPMS}
+          BASE="https://github.com/alphaonedev/ai-memory-mcp/releases/download/v${VERSION}"
+          for TARGET in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            ASSET="ai-memory-${TARGET}.tar.gz"
+            curl -fsSL -o ~/rpmbuild/SOURCES/"$ASSET" "${BASE}/${ASSET}"
+            curl -fsSL -o ~/rpmbuild/SOURCES/"${ASSET}.sha256" "${BASE}/${ASSET}.sha256"
+          done
+
       - name: Build source RPM
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION=${{ steps.version.outputs.version }}
-          mkdir -p ~/rpmbuild/{SOURCES,SPECS,SRPMS}
-
           # #2449 - verify each tarball against its published .sha256 before
           # it is baked into the SRPM.
           #
@@ -1300,11 +1357,8 @@ jobs:
           # chain of custody back to the GitHub release. The previous
           # `curl -sL` also lacked `-f`, so an HTTP error body would have been
           # packaged as if it were the binary.
-          BASE="https://github.com/alphaonedev/ai-memory-mcp/releases/download/v${VERSION}"
           for TARGET in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             ASSET="ai-memory-${TARGET}.tar.gz"
-            curl -fsSL -o ~/rpmbuild/SOURCES/"$ASSET" "${BASE}/${ASSET}"
-            curl -fsSL -o ~/rpmbuild/SOURCES/"${ASSET}.sha256" "${BASE}/${ASSET}.sha256"
 
             EXPECTED=$(awk 'NR == 1 { print $1 }' ~/rpmbuild/SOURCES/"${ASSET}.sha256" | tr -d '\r' | tr 'A-F' 'a-f')
             ACTUAL=$(sha256sum ~/rpmbuild/SOURCES/"$ASSET" | cut -d' ' -f1)

@@ -15,20 +15,23 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 
+use std::path::Path;
 use std::sync::Arc;
 
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::Body;
 use axum::http::{Request, header};
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 const FOREIGN_ORIGIN: &str = "https://evil.example";
 
-fn build_router_fixture() -> (axum::Router, NamedTempFile) {
-    let f = NamedTempFile::new().expect("tempfile");
-    let db_path = f.path().to_path_buf();
+fn build_router_fixture() -> (axum::Router, TempDir) {
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
+    std::fs::create_dir_all(&scratch).expect("create .local-runs");
+    let dir = tempfile::tempdir_in(&scratch).expect("tempdir_in .local-runs");
+    let db_path = dir.path().join("cors-deny-default-7247.db");
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");
     let db: Db = Arc::new(tokio::sync::Mutex::new((
@@ -87,7 +90,7 @@ fn build_router_fixture() -> (axum::Router, NamedTempFile) {
         ..Default::default()
     };
     let router = ai_memory::build_router(api_key_state, app_state);
-    (router, f)
+    (router, dir)
 }
 
 #[tokio::test]

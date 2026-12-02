@@ -303,7 +303,14 @@ impl fmt::Display for SchemaAheadOfBinary {
 
 impl std::error::Error for SchemaAheadOfBinary {}
 
-/// Render the operator-facing refusal.
+/// Selector that points the CLI at a sqlite backup copy.
+pub const COPY_SELECTOR_SQLITE: &str = "--db <copy>";
+/// Selector that points the CLI at a postgres backup copy (#8679).
+pub const COPY_SELECTOR_POSTGRES: &str = "--store-url <copy-url>";
+
+/// Render the operator-facing refusal. The single text every entry path
+/// (CLI, MCP, daemon, boot hook) prints; the backup-copy selector is the one
+/// the refusing backend understands.
 ///
 /// Deliberately does NOT promise a pre-migration snapshot exists. Postgres has
 /// no snapshot mechanism at all, and the sqlite one is skipped on a database
@@ -311,20 +318,27 @@ impl std::error::Error for SchemaAheadOfBinary {}
 /// panicking operator to restore a file that is not there is worse than
 /// telling them nothing. The wording points at the class of artifact and lets
 /// them look.
-fn render(observed: i64, supported: i64, backend: &str, target: &str) -> String {
+pub(crate) fn render(observed: i64, supported: i64, backend: &str, target: &str) -> String {
+    let copy_selector = if backend == BACKEND_POSTGRES {
+        COPY_SELECTOR_POSTGRES
+    } else {
+        COPY_SELECTOR_SQLITE
+    };
     format!(
         "database schema is AHEAD of this binary: {target} ({backend}) is on schema \
-         v{observed}, but ai-memory {bin} understands up to v{supported}. Refusing to \
-         operate it — an older binary writing a newer schema drops columns it does not \
-         know and violates invariants the newer migrations established, which is silent \
-         corruption of the durable tier. Reads still work: `ai-memory backup`, `boot` and \
-         `doctor` continue to operate against this database, so snapshot it before doing \
-         anything else. To proceed: run ai-memory >= the version that wrote this database, \
-         or restore a snapshot taken BEFORE the schema moved. If you have verified this \
-         binary can safely operate this database, set {env}={observed} for this process \
-         only (it is refused under the asi-hard security profile, and it stops applying \
-         the moment the database moves again). On postgres this schema is SHARED by every \
-         daemon on the cluster — one node's upgrade moves it for all of them (#2445).",
+         v{observed}. This database was written by a newer ai-memory build (schema \
+         v{observed}); this binary (ai-memory {bin}) supports schema v{supported}; \
+         upgrade ai-memory to the build that wrote this database, or open a backup copy \
+         with {copy_selector}. Refusing to operate it — an older binary writing a newer \
+         schema drops columns it does not know and violates invariants the newer \
+         migrations established, which is silent corruption of the durable tier. Reads \
+         still work: `ai-memory backup`, `boot` and `doctor` continue to operate against \
+         this database, so snapshot it before doing anything else, or restore a snapshot \
+         taken BEFORE the schema moved. If you have verified this binary can safely \
+         operate this database, set {env}={observed} for this process only (it is \
+         refused under the asi-hard security profile, and it stops applying the moment \
+         the database moves again). On postgres this schema is SHARED by every daemon on \
+         the cluster — one node's upgrade moves it for all of them (#2445).",
         bin = crate::PKG_VERSION,
         env = ENV_ALLOW_SCHEMA_AHEAD,
     )
@@ -443,14 +457,69 @@ pub fn schema_ahead_of(err: &anyhow::Error) -> Option<&SchemaAheadOfBinary> {
 pub const SCHEMA_BEHIND_READ_ONLY_REFUSAL: &str =
     crate::errors::error_codes::SCHEMA_BEHIND_READ_ONLY_REFUSAL;
 
-/// Repair verb named in the schema-behind refusal (and in `boot` / `doctor`
-/// copy). One spelling so the hardcoded-literals ratchet does not re-grow.
-pub const SCHEMA_BEHIND_REPAIR: &str = "ai-memory migrate --in-place";
+/// Repair command named for a SQLITE store that is behind. Private on purpose:
+/// every renderer (schema guard, `boot`, `doctor`, the provenance fault) gets
+/// the text from [`schema_behind_repair_clause`], never from this constant.
+/// `stats` opens the file through the migrating open (`db::open`, `cli/gc.rs`),
+/// parses in every feature set and leaves no listener; the cell
+/// `the_sqlite_repair_command_migrates_an_old_stamp_fixture_9557` binds this text
+/// to that behaviour.
+const SCHEMA_BEHIND_REPAIR: &str = "ai-memory --db <path> stats";
+
+/// v1.0.0 #9504 — repair command for a POSTGRES store that is behind: opening
+/// the store runs the upgrade ladder (`docs/postgres-age-guide.md`, "Old
+/// postgres schema version detected"; `schema-init` is `--features sal`).
+const SCHEMA_BEHIND_REPAIR_POSTGRES: &str = "ai-memory schema-init --store-url <url>";
 
 /// Companion repair: starting the daemon runs [`crate::db::open`], which
-/// migrates. Named next to [`SCHEMA_BEHIND_REPAIR`] because the default
-/// build has no `migrate` subcommand (`Migrate` is `--features sal`).
-pub const SCHEMA_BEHIND_REPAIR_DAEMON: &str = "start the daemon";
+/// migrates (the default build has no `migrate` subcommand).
+const SCHEMA_BEHIND_REPAIR_DAEMON: &str = "start the daemon";
+
+/// v1.0.0 #9557 B2 — the clause for a backend label this binary does not
+/// know. It names no repair command (any verb would be another backend's) and
+/// says why.
+const SCHEMA_BEHIND_REPAIR_UNKNOWN_BACKEND: &str =
+    "Repair: the backend is not known, so no repair command is named; start the daemon";
+
+/// The stores a schema-behind repair text can be about. Parsed from the label
+/// with an EXACT match ([`Self::from_label`]); everything else is
+/// [`Self::Unknown`], which has its own text and never borrows a verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepairBackend {
+    Sqlite,
+    Postgres,
+    Unknown,
+}
+
+impl RepairBackend {
+    fn from_label(label: &str) -> Self {
+        match label {
+            BACKEND_SQLITE => Self::Sqlite,
+            BACKEND_POSTGRES => Self::Postgres,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// v1.0.0 #9504 / #9557 B2 B4 / #9564 — THE one place an operator-facing
+/// schema-behind repair text is built: `Repair: ...` for the backend named by
+/// `backend` ([`BACKEND_SQLITE`] or [`BACKEND_POSTGRES`]). The match is
+/// exhaustive over [`RepairBackend`], so an unknown label gets the
+/// [`SCHEMA_BEHIND_REPAIR_UNKNOWN_BACKEND`] text and never another backend's
+/// command. `boot`, `doctor`, [`SchemaBehindReadOnly`] and
+/// [`ProvenanceReadFault`] all render through this function.
+#[must_use]
+pub fn schema_behind_repair_clause(backend: &str) -> String {
+    match RepairBackend::from_label(backend) {
+        RepairBackend::Sqlite => {
+            format!("Repair: `{SCHEMA_BEHIND_REPAIR}` or {SCHEMA_BEHIND_REPAIR_DAEMON}")
+        }
+        RepairBackend::Postgres => {
+            format!("Repair: `{SCHEMA_BEHIND_REPAIR_POSTGRES}` or {SCHEMA_BEHIND_REPAIR_DAEMON}")
+        }
+        RepairBackend::Unknown => SCHEMA_BEHIND_REPAIR_UNKNOWN_BACKEND.to_string(),
+    }
+}
 
 /// v1.0.0 #3411 / #3434 — the typed refusal: this database's schema is
 /// BEHIND what this binary's migration ladder produces, and the caller is
@@ -500,12 +569,168 @@ fn render_behind(observed: i64, supported: i64, backend: &str, target: &str) -> 
     format!(
         "{slug}: database schema is BEHIND this binary: {target} ({backend}) is on schema \
          v{observed}, but ai-memory {bin} is at v{supported}. This read-only verb will not \
-         migrate. Repair: `{repair}` or {daemon}, then re-run.",
+         migrate. {repair}, then re-run.",
         slug = SCHEMA_BEHIND_READ_ONLY_REFUSAL,
         bin = crate::PKG_VERSION,
-        repair = SCHEMA_BEHIND_REPAIR,
-        daemon = SCHEMA_BEHIND_REPAIR_DAEMON,
+        repair = schema_behind_repair_clause(backend),
     )
+}
+
+/// The schema version that added the content-id columns (`memories.cid`,
+/// `memories.cid_genesis`).
+pub(crate) const PROVENANCE_CID_SCHEMA_VERSION: i64 = 74;
+
+/// #9435 (conductor ruling 8c59363f, form A) / #9496 — a provenance read whose
+/// column does not exist. Each variant names ONLY the cause the classifier
+/// established by reading the store (invariant B): the column alone never
+/// proves "older than v74", so the recorded stamp is read too. The failed read
+/// is kept as `source()` and not repeated in `Display` (ERRORS-11).
+#[derive(Debug)]
+pub(crate) enum ProvenanceReadFault {
+    /// The stamp is below v74 (or the store is unstamped and empty): the
+    /// column is missing because the schema predates it. Migrating adds it.
+    ColumnMissingPreV74 {
+        column: &'static str,
+        source: rusqlite::Error,
+    },
+    /// The stamp says v74 or later, yet the column is absent: the stamp and
+    /// the table shape disagree, and a migrating open will not re-add it.
+    ColumnMissingAtStamp {
+        column: &'static str,
+        stamp: i64,
+        source: rusqlite::Error,
+    },
+    /// The `memories` table itself does not exist.
+    MemoriesTableMissing {
+        column: &'static str,
+        source: rusqlite::Error,
+    },
+    /// The column is absent and the recorded stamp could not be read.
+    StampUnreadable {
+        column: &'static str,
+        source: anyhow::Error,
+    },
+    /// The column is absent and the stamp is one no migration writes (zero or
+    /// negative on a populated store).
+    StampInvalid {
+        column: &'static str,
+        stamp: i64,
+        source: rusqlite::Error,
+    },
+}
+
+impl fmt::Display for ProvenanceReadFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ColumnMissingPreV74 { column, .. } => write!(
+                f,
+                "provenance column memories.{column} is missing: this database is on a schema \
+                 older than v{v} (the content-id columns). {repair}, then re-run.",
+                column = column,
+                v = PROVENANCE_CID_SCHEMA_VERSION,
+                repair = schema_behind_repair_clause(BACKEND_SQLITE),
+            ),
+            Self::ColumnMissingAtStamp { column, stamp, .. } => write!(
+                f,
+                "provenance column memories.{column} is missing, but this database is stamped \
+                 schema v{stamp}, which has it (added at v{v}): the stamp and the table shape \
+                 disagree, and a migrating open does not re-add the column. Repair: restore the \
+                 database from a backup, then re-run.",
+                column = column,
+                stamp = stamp,
+                v = PROVENANCE_CID_SCHEMA_VERSION,
+            ),
+            Self::MemoriesTableMissing { column, .. } => write!(
+                f,
+                "provenance read of memories.{column} failed: the memories table does not exist \
+                 in this database. Check the database path.",
+                column = column
+            ),
+            Self::StampUnreadable { column, .. } => write!(
+                f,
+                "provenance column memories.{column} is missing and the recorded schema version \
+                 cannot be read, so the cause is not established. Inspect the database before \
+                 any repair.",
+                column = column
+            ),
+            Self::StampInvalid { column, stamp, .. } => write!(
+                f,
+                "provenance column memories.{column} is missing and the recorded schema version \
+                 is v{stamp}, which no migration writes, so the cause is not established. \
+                 Inspect the database before any repair.",
+                column = column,
+                stamp = stamp
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProvenanceReadFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ColumnMissingPreV74 { source, .. }
+            | Self::ColumnMissingAtStamp { source, .. }
+            | Self::MemoriesTableMissing { source, .. }
+            | Self::StampInvalid { source, .. } => Some(source),
+            Self::StampUnreadable { source, .. } => Some(source.as_ref()),
+        }
+    }
+}
+
+/// #9435 / #9496 — classify a failed provenance read. Every step is a
+/// STRUCTURAL read, never a match on error text: a present column, or a probe
+/// that cannot answer, returns the original storage error unchanged; an absent
+/// column is named by what the store's own stamp says (invariant B).
+pub(crate) fn classify_provenance_read_error(
+    conn: &rusqlite::Connection,
+    err: rusqlite::Error,
+    column: &'static str,
+) -> anyhow::Error {
+    let present = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('memories') WHERE name = ?1",
+        [column],
+        |r| r.get::<_, i64>(0),
+    );
+    if !matches!(present, Ok(0)) {
+        return anyhow::Error::new(err);
+    }
+    match crate::storage::connection::sqlite_table_present(conn, super::TABLE_MEMORIES) {
+        Ok(true) => {}
+        Ok(false) => {
+            return anyhow::Error::new(ProvenanceReadFault::MemoriesTableMissing {
+                column,
+                source: err,
+            });
+        }
+        Err(_) => return anyhow::Error::new(err),
+    }
+    let fault = match crate::storage::connection::probe_schema_stamp(conn) {
+        Err(probe) => ProvenanceReadFault::StampUnreadable {
+            column,
+            source: probe.context(err.to_string()),
+        },
+        Ok(SchemaStamp::Zeroed(stamp)) => ProvenanceReadFault::StampInvalid {
+            column,
+            stamp,
+            source: err,
+        },
+        Ok(SchemaStamp::Known(stamp)) if stamp >= PROVENANCE_CID_SCHEMA_VERSION => {
+            ProvenanceReadFault::ColumnMissingAtStamp {
+                column,
+                stamp,
+                source: err,
+            }
+        }
+        // Below v74, or unstamped AND empty (`Fresh`): a migrating open adds
+        // the column, so the pre-v74 remedy is the established one.
+        Ok(SchemaStamp::Known(_) | SchemaStamp::Fresh) => {
+            ProvenanceReadFault::ColumnMissingPreV74 {
+                column,
+                source: err,
+            }
+        }
+    };
+    anyhow::Error::new(fault)
 }
 
 /// v1.0.0 #3411 / #3434 — recover the schema-behind verdict from an
@@ -668,25 +893,48 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Run `f` with the schema-ahead hatch set to `value` (or removed) under the
+/// shared env lock, then remove it. The one in-crate hatch mutator, so a
+/// test elsewhere in the lib binary never mutates the env itself (#3475).
+#[cfg(test)]
+pub(crate) fn with_hatch<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+    let _g = test_env_lock();
+    // SAFETY: process-wide env mutation, serialised by `_g`.
+    unsafe {
+        match value {
+            Some(v) => std::env::set_var(ENV_ALLOW_SCHEMA_AHEAD, v),
+            None => std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD),
+        }
+    }
+    let out = f();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use super::test_env_lock as env_lock;
-
-    fn with_hatch<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
-        let _g = env_lock();
-        // SAFETY: process-wide env mutation, serialised by `_g`.
-        unsafe {
-            match value {
-                Some(v) => std::env::set_var(ENV_ALLOW_SCHEMA_AHEAD, v),
-                None => std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD),
-            }
-        }
-        let out = f();
-        // SAFETY: as above.
-        unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
-        out
+    /// #8679 F2 - the copy-advice clause names the selector of the backend
+    /// that produced the refusal. `--db` selects a sqlite file only; a
+    /// postgres store is selected with `--store-url`.
+    #[test]
+    fn remediation_names_the_selector_of_the_refusing_backend_8679() {
+        with_hatch(None, || {
+            let sqlite = evaluate(92, 87, BACKEND_SQLITE, "/db").unwrap_err().detail;
+            assert!(
+                sqlite.contains("open a backup copy with --db <copy>"),
+                "{sqlite}"
+            );
+            assert!(!sqlite.contains("--store-url"), "{sqlite}");
+            let pg = evaluate(92, 87, BACKEND_POSTGRES, "pg").unwrap_err().detail;
+            assert!(
+                pg.contains("open a backup copy with --store-url <copy-url>"),
+                "{pg}"
+            );
+            assert!(!pg.contains("--db <copy>"), "{pg}");
+        });
     }
 
     #[test]
@@ -770,11 +1018,164 @@ mod tests {
             "{}",
             err.detail
         );
-        assert!(err.detail.contains(SCHEMA_BEHIND_REPAIR), "{}", err.detail);
         assert!(
-            err.detail.contains(SCHEMA_BEHIND_REPAIR_DAEMON),
+            err.detail
+                .contains(&schema_behind_repair_clause(BACKEND_SQLITE)),
             "{}",
             err.detail
+        );
+    }
+
+    /// The repair clause of the sqlite schema-behind refusal, built from the
+    /// two constants (the verb word is pinned as an exact text in the 9435
+    /// provenance cells and by the CLI parse cell, not here).
+    fn want_repair_sqlite_9504() -> String {
+        format!("Repair: `{SCHEMA_BEHIND_REPAIR}` or {SCHEMA_BEHIND_REPAIR_DAEMON}")
+    }
+    /// The repair clause of the postgres schema-behind refusal.
+    const WANT_REPAIR_POSTGRES_9504: &str =
+        "Repair: `ai-memory schema-init --store-url <url>` or start the daemon";
+    /// The repair clause for a backend label this binary does not know: it names
+    /// no repair command and says the backend is not known.
+    const WANT_REPAIR_UNKNOWN_9504: &str =
+        "Repair: the backend is not known, so no repair command is named; start the daemon";
+
+    /// Which repair clause a backend label must get.
+    #[derive(Clone, Copy)]
+    enum Want9504 {
+        Sqlite,
+        Postgres,
+        Unknown,
+    }
+
+    /// v1.0.0 #9504 / #9557 B2 B3 — the schema-behind refusal text for EVERY
+    /// backend value: the two real labels, near-miss spellings of each (case,
+    /// spaces, prefix, suffix) and the empty and foreign labels. Only the exact
+    /// label gets its backend's verb; anything else gets the neutral text. The
+    /// postgres arm is proved at the renderer only (the one production
+    /// constructor, `open_existing_read_only`, passes the sqlite label).
+    #[test]
+    fn schema_behind_remedy_text_is_per_backend_9504() {
+        const TABLE: &[(&str, Want9504)] = &[
+            (BACKEND_SQLITE, Want9504::Sqlite),
+            (BACKEND_POSTGRES, Want9504::Postgres),
+            ("SQLite", Want9504::Unknown),
+            ("SQLITE", Want9504::Unknown),
+            (" sqlite", Want9504::Unknown),
+            ("sqlite ", Want9504::Unknown),
+            ("sqlite3", Want9504::Unknown),
+            ("sqlit", Want9504::Unknown),
+            ("xsqlite", Want9504::Unknown),
+            ("Postgres", Want9504::Unknown),
+            ("POSTGRES", Want9504::Unknown),
+            ("postgresql", Want9504::Unknown),
+            ("postgres ", Want9504::Unknown),
+            (" postgres", Want9504::Unknown),
+            ("postgre", Want9504::Unknown),
+            ("pg", Want9504::Unknown),
+            ("", Want9504::Unknown),
+            ("mysql", Want9504::Unknown),
+        ];
+        let supported = crate::storage::migrations::current_schema_version();
+        let observed = supported - 1;
+        let bin = crate::PKG_VERSION;
+        for (label, want) in TABLE {
+            let repair = match want {
+                Want9504::Sqlite => want_repair_sqlite_9504(),
+                Want9504::Postgres => WANT_REPAIR_POSTGRES_9504.to_string(),
+                Want9504::Unknown => WANT_REPAIR_UNKNOWN_9504.to_string(),
+            };
+            let got = SchemaBehindReadOnly::new(observed, *label, "/db").detail;
+            assert_eq!(
+                got,
+                format!(
+                    "{SCHEMA_BEHIND_READ_ONLY_REFUSAL}: database schema is BEHIND this binary: \
+                     /db ({label}) is on schema v{observed}, but ai-memory {bin} is at \
+                     v{supported}. This read-only verb will not migrate. {repair}, then \
+                     re-run."
+                ),
+                "label {label:?}"
+            );
+        }
+    }
+
+    /// #9435 alerts 905-907 (A-3) - the `Display` text of every
+    /// `ProvenanceReadFault` variant, byte for byte. The arms bind `column` /
+    /// `stamp` and read them only through the format string, so a rewrite of
+    /// the format arguments must leave every one of these strings unchanged.
+    fn fault_source() -> rusqlite::Error {
+        rusqlite::Error::QueryReturnedNoRows
+    }
+
+    #[test]
+    fn provenance_fault_display_column_missing_pre_v74_exact_text_9435() {
+        let fault = ProvenanceReadFault::ColumnMissingPreV74 {
+            column: "cid_genesis",
+            source: fault_source(),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "provenance column memories.cid_genesis is missing: this database is on a schema \
+             older than v74 (the content-id columns). Repair: `ai-memory --db <path> stats` or \
+             start the daemon, then re-run."
+        );
+    }
+
+    #[test]
+    fn provenance_fault_display_column_missing_at_stamp_exact_text_9435() {
+        let fault = ProvenanceReadFault::ColumnMissingAtStamp {
+            column: "cid",
+            stamp: 91,
+            source: fault_source(),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "provenance column memories.cid is missing, but this database is stamped \
+             schema v91, which has it (added at v74): the stamp and the table shape \
+             disagree, and a migrating open does not re-add the column. Repair: restore the \
+             database from a backup, then re-run."
+        );
+    }
+
+    #[test]
+    fn provenance_fault_display_memories_table_missing_exact_text_9435() {
+        let fault = ProvenanceReadFault::MemoriesTableMissing {
+            column: "cid",
+            source: fault_source(),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "provenance read of memories.cid failed: the memories table does not exist \
+             in this database. Check the database path."
+        );
+    }
+
+    #[test]
+    fn provenance_fault_display_stamp_unreadable_exact_text_9435() {
+        let fault = ProvenanceReadFault::StampUnreadable {
+            column: "cid_genesis",
+            source: anyhow::anyhow!("probe failed"),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "provenance column memories.cid_genesis is missing and the recorded schema version \
+             cannot be read, so the cause is not established. Inspect the database before \
+             any repair."
+        );
+    }
+
+    #[test]
+    fn provenance_fault_display_stamp_invalid_exact_text_9435() {
+        let fault = ProvenanceReadFault::StampInvalid {
+            column: "cid",
+            stamp: -3,
+            source: fault_source(),
+        };
+        assert_eq!(
+            fault.to_string(),
+            "provenance column memories.cid is missing and the recorded schema version \
+             is v-3, which no migration writes, so the cause is not established. \
+             Inspect the database before any repair."
         );
     }
 }
