@@ -29,6 +29,112 @@ use crate::validate;
 /// JSON output field for the base64 public key (#1558 batch 6).
 const PUBLIC_KEY_B64_FIELD: &str = "public_key_b64";
 
+/// #10110 — canonical refusal message when `identity import` targets an agent
+/// that already has a different key on disk. Names the signed succession path
+/// (`ai-memory identity succeed`) so operators never destroy the trust
+/// anchor's verification key for historical rows.
+pub(crate) const IMPORT_REFUSED_DIFFERENT_KEY: &str = "refusing to overwrite existing keypair with a different key: import carries no succession \
+     proof and would orphan historical attestations under the trust anchor; rotate via \
+     `ai-memory identity succeed` instead";
+
+/// Unforgeable proof (private fields, constructible ONLY by
+/// [`decide_import_slot`]) that no different key exists for `kp.agent_id` in
+/// `dir` and that writing `kp` to disk is permitted (#10110, CBC-03/05).
+#[must_use]
+struct FreshImportProof<'a> {
+    dir: &'a Path,
+    kp: &'a keypair::AgentKeypair,
+}
+
+/// Exhaustive decision for `identity import` before touching disk (#10110,
+/// CBC-04). There is no boolean "exists" flag a caller can ignore: the write
+/// helper [`persist_fresh_import`] accepts ONLY [`FreshImportProof`].
+#[must_use]
+enum ImportDecision<'a> {
+    /// No key (or only a matching orphaned private half) exists — safe to write.
+    Fresh(FreshImportProof<'a>),
+    /// The existing public key on disk matches the imported public key — no-op.
+    Identical,
+    /// A different key already exists on disk — refuse and write nothing.
+    RefusedDifferentKey { existing_path: PathBuf },
+}
+
+/// Classify `dir`'s key slot for `kp.agent_id` BEFORE any write (#10110).
+/// Fails closed if existing key files are unreadable, corrupt, or under an
+/// insecure directory chain.
+fn decide_import_slot<'a>(
+    dir: &'a Path,
+    kp: &'a keypair::AgentKeypair,
+) -> Result<ImportDecision<'a>> {
+    let pub_path = keypair::agent_pub_path(dir, &kp.agent_id);
+    match std::fs::symlink_metadata(&pub_path) {
+        Ok(_) => {
+            let existing = keypair::load_public(&kp.agent_id, dir)?;
+            if existing.to_bytes() == kp.public.to_bytes() {
+                Ok(ImportDecision::Identical)
+            } else {
+                Ok(ImportDecision::RefusedDifferentKey {
+                    existing_path: pub_path,
+                })
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let priv_path = keypair::agent_priv_path(dir, &kp.agent_id);
+            match std::fs::symlink_metadata(&priv_path) {
+                Err(pe) if pe.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(ImportDecision::Fresh(FreshImportProof { dir, kp }))
+                }
+                Ok(_) => {
+                    keypair::enforce_key_path_chain_secure(dir, &priv_path)?;
+                    let priv_bytes = zeroize::Zeroizing::new(
+                        keypair::read_raw_key_file(&priv_path).with_context(|| {
+                            format!("reading existing private key {}", priv_path.display())
+                        })?,
+                    );
+                    let existing_pub = SigningKey::from_bytes(&priv_bytes).verifying_key();
+                    if existing_pub.to_bytes() == kp.public.to_bytes() {
+                        Ok(ImportDecision::Fresh(FreshImportProof { dir, kp }))
+                    } else {
+                        Ok(ImportDecision::RefusedDifferentKey {
+                            existing_path: priv_path,
+                        })
+                    }
+                }
+                Err(pe) => Err(pe).with_context(|| {
+                    format!("checking existing private key {}", priv_path.display())
+                }),
+            }
+        }
+        Err(e) => {
+            Err(e).with_context(|| format!("checking existing public key {}", pub_path.display()))
+        }
+    }
+}
+
+/// The sole write funnel for `identity import`: accepts ONLY a
+/// [`FreshImportProof`] minted by [`decide_import_slot`] (#10110).
+fn persist_fresh_import(proof: FreshImportProof<'_>) -> Result<()> {
+    if proof.kp.private.is_some() {
+        keypair::save(proof.kp, proof.dir)
+    } else {
+        keypair::save_public_only(proof.kp, proof.dir)
+    }
+}
+
+/// Exhaustively execute an [`ImportDecision`]: only `Fresh` writes to disk,
+/// `Identical` is a no-op, and `RefusedDifferentKey` bails with
+/// [`IMPORT_REFUSED_DIFFERENT_KEY`] (#10110).
+fn apply_import_decision(decision: ImportDecision<'_>) -> Result<()> {
+    match decision {
+        ImportDecision::Fresh(proof) => persist_fresh_import(proof),
+        ImportDecision::Identical => Ok(()),
+        ImportDecision::RefusedDifferentKey { existing_path } => bail!(
+            "{IMPORT_REFUSED_DIFFERENT_KEY} (existing key at {})",
+            existing_path.display()
+        ),
+    }
+}
+
 #[derive(Args)]
 pub struct IdentityArgs {
     /// Override the default key storage directory.
@@ -502,11 +608,8 @@ fn import(
         public,
         private,
     };
-    if kp.private.is_some() {
-        keypair::save(&kp, dir)?;
-    } else {
-        keypair::save_public_only(&kp, dir)?;
-    }
+    let decision = decide_import_slot(dir, &kp)?;
+    apply_import_decision(decision)?;
 
     if json_out {
         writeln!(
@@ -956,7 +1059,7 @@ mod tests {
     use super::*;
     use crate::cli::test_utils::TestEnv;
 
-    fn fresh_env() -> (TestEnv, tempfile::TempDir) {
+    pub(super) fn fresh_env() -> (TestEnv, tempfile::TempDir) {
         let env = TestEnv::fresh();
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
@@ -972,7 +1075,11 @@ mod tests {
     /// only the G13 lineage verbs and is opened lazily, so a
     /// never-created placeholder proves the legacy verbs stay DB-free
     /// (opening it would error the test loudly).
-    fn run_nodb(args: IdentityArgs, json_out: bool, out: &mut CliOutput<'_>) -> Result<()> {
+    pub(super) fn run_nodb(
+        args: IdentityArgs,
+        json_out: bool,
+        out: &mut CliOutput<'_>,
+    ) -> Result<()> {
         run(
             Path::new("/nonexistent/ai-memory-identity-h1-verbs-are-db-free.db"),
             args,
@@ -2566,3 +2673,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod import_10110_tests;
