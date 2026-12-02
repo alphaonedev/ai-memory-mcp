@@ -23,6 +23,9 @@
 
 #![cfg(feature = "sal")]
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex as StdMutex};
 use std::time::Duration;
@@ -59,6 +62,7 @@ fn uid(tag: &str) -> String {
 }
 
 fn memory(id: &str) -> Memory {
+    let _ = key_dir_sandbox::pin();
     let now = chrono::Utc::now().to_rfc3339();
     Memory {
         id: id.to_string(),
@@ -568,19 +572,149 @@ mod pg {
     use ai_memory::federation::push_dlq::PostgresDlqSink;
     use ai_memory::store::postgres::PostgresStore;
 
-    async fn connect() -> Option<Arc<PostgresStore>> {
-        let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+    fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
+        let (without_query, query) = match base_url.split_once('?') {
+            Some((l, r)) => (l, Some(r)),
+            None => (base_url, None),
+        };
+        let (prefix, _) = without_query
+            .rsplit_once('/')
+            .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
+        let build = |name: &str| match query {
+            Some(q) => format!("{prefix}/{name}?{q}"),
+            None => format!("{prefix}/{name}"),
+        };
+        (build("postgres"), build(db_name))
+    }
+
+    fn quote_ident(ident: &str) -> String {
+        assert!(
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "unsafe postgres identifier: {ident}"
+        );
+        format!("\"{ident}\"")
+    }
+
+    struct OwnedScratchDb {
+        admin_url: String,
+        db_name: String,
+        dropped: bool,
+    }
+
+    impl OwnedScratchDb {
+        async fn create(base_url: &str) -> (Self, String) {
+            let sfx = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let db_name = format!("ai_memory_8744_{}_{}", std::process::id(), sfx);
+            let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
+            let admin_pool = sqlx::PgPool::connect(&admin_url)
+                .await
+                .expect("connect postgres admin database for isolated scratch DB");
+            let create_sql = format!("CREATE DATABASE {}", quote_ident(&db_name));
+            sqlx::query(&create_sql)
+                .execute(&admin_pool)
+                .await
+                .expect("create isolated scratch database");
+            admin_pool.close().await;
+
+            let ext_pool = sqlx::PgPool::connect(&db_url)
+                .await
+                .expect("connect isolated scratch database for extensions");
+            sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
+                .execute(&ext_pool)
+                .await
+                .expect("enable age extension on isolated scratch DB");
+            sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+                .execute(&ext_pool)
+                .await
+                .expect("enable vector extension on isolated scratch DB");
+            ext_pool.close().await;
+
+            (
+                Self {
+                    admin_url,
+                    db_name,
+                    dropped: false,
+                },
+                db_url,
+            )
+        }
+    }
+
+    impl Drop for OwnedScratchDb {
+        fn drop(&mut self) {
+            if self.dropped {
+                return;
+            }
+            self.dropped = true;
+            let admin_url = self.admin_url.clone();
+            let db_name = self.db_name.clone();
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        if let Ok(admin_pool) = sqlx::PgPool::connect(&admin_url).await {
+                            let drop_sql =
+                                format!("DROP DATABASE IF EXISTS {}", quote_ident(&db_name));
+                            for _ in 0..10 {
+                                if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                            admin_pool.close().await;
+                        }
+                    });
+                }
+            })
+            .join();
+        }
+    }
+
+    /// Holds `store` BEFORE `_scratch` so Rust drops `store` (closing pool
+    /// connections) before `_scratch` executes `DROP DATABASE`.
+    struct IsolatedPg {
+        store: Arc<PostgresStore>,
+        _scratch: OwnedScratchDb,
+    }
+
+    impl std::ops::Deref for IsolatedPg {
+        type Target = Arc<PostgresStore>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.store
+        }
+    }
+
+    async fn connect() -> Option<IsolatedPg> {
+        let _ = key_dir_sandbox::pin();
+        let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
             .ok()
-            .filter(|s| !s.is_empty())
-        else {
+            .filter(|s| !s.is_empty());
+        let must_not_skip = std::env::var("CI").is_ok_and(|v| !v.is_empty())
+            || std::env::var("AI_MEMORY_TEST_PG_ISOLATE").is_ok_and(|v| !v.is_empty());
+        assert!(
+            !(url.is_none() && must_not_skip),
+            "CI / AI_MEMORY_TEST_PG_ISOLATE set but AI_MEMORY_TEST_POSTGRES_URL is unset"
+        );
+        let Some(base_url) = url else {
             eprintln!("SKIP: AI_MEMORY_TEST_POSTGRES_URL unset");
             return None;
         };
-        Some(Arc::new(
-            PostgresStore::connect(&url)
+        let (scratch, db_url) = OwnedScratchDb::create(&base_url).await;
+        let store = Arc::new(
+            PostgresStore::connect(&db_url)
                 .await
-                .expect("connect postgres"),
-        ))
+                .expect("connect postgres on isolated scratch DB"),
+        );
+        Some(IsolatedPg {
+            store,
+            _scratch: scratch,
+        })
     }
 
     async fn pg_tombstone_namespace(store: &PostgresStore, id: &str) -> Option<String> {
