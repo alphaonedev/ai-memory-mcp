@@ -911,6 +911,9 @@ use title_slot_archive::{
     FederationMergePreimage, probe_federation_merge_preimage,
     snapshot_title_slot_preimage_if_overwritten,
 };
+// #4208 — the evidence-bound route-OUT dequarantine (child module: QUAL-10).
+mod dequarantine_verified;
+pub use dequarantine_verified::dequarantine_if_verified_unit;
 // `pub` (rather than `pub(crate)`) so the V-4 closeout
 // integration test suite (`tests/signed_events_chain_v34.rs`) can
 // invoke `migrate_v34_backfill_chain` directly to exercise the
@@ -953,6 +956,17 @@ pub mod lockout;
 pub mod migration_meta;
 pub mod migrations;
 pub mod model_attest;
+// #4025 — federated approval committed only after its effect landed.
+mod pending_approve_execute_4025;
+pub use pending_approve_execute_4025::{
+    EFFECT_MARKER_ABSENT_SQL, EFFECT_MARKER_KEY, FederatedApproveOutcome,
+    PG_COUNT_APPROVED_UNMARKED_SQL, PG_EFFECT_MARKER_ABSENT_SQL, RESERVED_PAYLOAD_KEYS,
+    approve_execute_pending_action, count_approved_without_effect_marker, mark_effect_applied,
+    payload_has_effect_marker, strip_reserved_payload_keys,
+};
+#[cfg(feature = "sal-postgres")]
+pub(crate) use pending_approve_execute_4025::{marker_absent_pg, marker_present_pg};
+pub(crate) use pending_approve_execute_4025::{marker_absent_sqlite, marker_present_sqlite};
 /// #1955 [P1][R45] — substrate record-stop actuator (storage layer): the
 /// non-feature-gated flag registry + attestation logic + the
 /// `StorageError::RecordStopped` `db::`-funnel gate. Lives here (not under
@@ -14634,6 +14648,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 }
 
 mod pubkey_history;
+pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
 use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
@@ -14641,13 +14656,13 @@ pub use pubkey_history::{
     bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge, issue_pubkey_bind_challenge,
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
+pub(crate) use pubkey_history::{
+    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+};
 #[cfg(feature = "sal-postgres")]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
-};
-pub(crate) use pubkey_history::{
-    select_agent_pubkey_version_at, strip_unproven_agent_pubkey_binding,
-    validate_agent_pubkey_transition_time,
 };
 
 /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
@@ -22185,10 +22200,21 @@ pub fn memories_updated_since_counted(
 /// DELIBERATELY not on any per-request path: it re-tokenizes every row of
 /// `memories` and is prepared as a WRITER, so it holds the WAL write lock
 /// for its whole O(corpus) duration. Reached only from
-/// [`crate::background::fts_integrity`] (paced) and `ai-memory doctor`
-/// (explicit, operator-invoked).
+/// [`crate::background::fts_integrity`] (paced) and the doctor's Index
+/// section on a writable connection. The `ai-memory doctor` verb opens the
+/// database read-only (#3434), so it reports `not_observed` for this check
+/// and never runs it.
+///
+/// #4036 / #9128: `rank = 1` makes FTS5 compare every posting with the
+/// external `memories` content. The default form (no rank) only checks the
+/// internal index structure and certifies stale, missing or ghost postings
+/// as healthy, so the paced worker and the `/health` and
+/// `/monitoring/status` surfaces that read its cached verdict reported "ok"
+/// while a live memory was absent from the index. The check holds the
+/// writer lock for a time linear in the corpus with no runtime cap
+/// (PRE-EXISTING #9181).
 const SQL_FTS_INTEGRITY_CHECK: &str =
-    "INSERT INTO memories_fts(memories_fts) VALUES('integrity-check')";
+    "INSERT INTO memories_fts(memories_fts, rank) VALUES('integrity-check', 1)";
 
 /// A term deliberately absent from any real corpus, so the liveness probe
 /// below is a single miss in the FTS5 segment index rather than a doclist walk.
@@ -22213,8 +22239,8 @@ pub fn ping(conn: &Connection) -> Result<()> {
 /// A `MATCH` for a term that is not in the vocabulary resolves to one lookup
 /// in the segment b-tree: it proves the `fts5` module is registered and the
 /// shadow tables (`memories_fts_data` / `_idx` / `_config`) are readable,
-/// which is a real signal — a dropped sync trigger or a missing shadow table
-/// surfaces here. It is a `SELECT`, so it takes no write lock, and its cost
+/// which can expose missing shadow tables. It does not inspect sync triggers
+/// or detect stale postings. This `SELECT` takes no write lock; its cost
 /// is independent of corpus size (measured <0.1 ms warm at both 8k and 130k
 /// rows).
 ///
@@ -23442,6 +23468,9 @@ pub fn queue_pending_action(
     payload: &serde_json::Value,
 ) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
+    // #4416 — the server-only execution marker is never caller-writable.
+    let mut payload = payload.clone();
+    strip_reserved_payload_keys(&mut payload);
     escalation_deferral::insert_pending_action_row(
         conn,
         &id,
@@ -23449,7 +23478,7 @@ pub fn queue_pending_action(
         namespace,
         memory_id,
         requested_by,
-        payload,
+        &payload,
     )?;
     Ok(id)
 }
@@ -23499,8 +23528,11 @@ pub fn queue_pending_action(
 /// (identical `requested_by`) still converges.
 pub fn upsert_pending_action(conn: &Connection, pa: &PendingAction) -> Result<()> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let payload_json = serde_json::to_string(&pa.payload)?;
-    conn.execute(
+    // #4416 — the wire never carries the server-only execution marker.
+    let mut payload = pa.payload.clone();
+    strip_reserved_payload_keys(&mut payload);
+    let payload_json = serde_json::to_string(&payload)?;
+    const SQL_UPSERT_PENDING_ACTION: &str = concat!(
         "INSERT INTO pending_actions
          (id, action_type, memory_id, namespace, payload, requested_by,
           requested_at, status, decided_by, decided_at, approvals)
@@ -23509,11 +23541,19 @@ pub fn upsert_pending_action(conn: &Connection, pa: &PendingAction) -> Result<()
             action_type  = excluded.action_type,
             memory_id    = excluded.memory_id,
             namespace    = excluded.namespace,
-            payload      = excluded.payload,
+            payload      = CASE WHEN ",
+        marker_present_sqlite!("pending_actions.payload"),
+        "
+                THEN json_set(excluded.payload, '$.__effect_applied_at',
+                              json_extract(pending_actions.payload, '$.__effect_applied_at'))
+                ELSE excluded.payload END,
             requested_by = excluded.requested_by,
             requested_at = excluded.requested_at
          WHERE pending_actions.status = 'pending'
-           AND pending_actions.requested_by = excluded.requested_by",
+           AND pending_actions.requested_by = excluded.requested_by"
+    );
+    conn.execute(
+        SQL_UPSERT_PENDING_ACTION,
         params![
             pa.id,
             pa.action_type,
@@ -23618,9 +23658,18 @@ pub fn decide_pending_action(
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let new_status = if approve { "approved" } else { "rejected" };
     let now = Utc::now().to_rfc3339();
+    // #4345 — a REFUSAL never lands over an applied effect: a `pending` row
+    // carrying the execution marker only moves forward (to `approved`).
     let updated = conn.execute(
-        "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3
-         WHERE id = ?4 AND status = 'pending'",
+        &format!(
+            "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3
+             WHERE id = ?4 AND status = 'pending' AND ({guard})",
+            guard = if approve {
+                "1 = 1"
+            } else {
+                EFFECT_MARKER_ABSENT_SQL
+            }
+        ),
         params![new_status, decided_by, now, id],
     )?;
     // S5-M2: emit a `pending_action.denied` audit row when the transition
@@ -23634,6 +23683,10 @@ pub fn decide_pending_action(
     }
     Ok(updated > 0)
 }
+
+/// #4025 — the audit event type appended once an approved pending action's
+/// effect has landed. One name for every emit site on both backends.
+pub(crate) const PENDING_ACTION_APPROVED_EVENT: &str = "pending_action.approved";
 
 /// v0.7.0 S5-M1/M2 — append a `pending_action.<state>` row to
 /// `signed_events` so the audit chain captures every governance
@@ -24060,10 +24113,9 @@ pub fn approve_with_approver_type_gated(
         return Ok(ApproveOutcome::NotFound);
     };
     if pa.status != "pending" {
-        return Ok(ApproveOutcome::Rejected(format!(
-            "already decided: status={}",
-            pa.status
-        )));
+        return Ok(ApproveOutcome::Rejected(
+            crate::errors::msg::pending_already_decided(&pa.status),
+        ));
     }
     // Resolve the namespace's approver type. If no policy, default to Human —
     // which accepts any approval (back-compat with 1.9 callers).
@@ -24338,12 +24390,56 @@ pub fn execute_pending_action_gated(
             },
         ));
     }
+    // #4416/F3 — a row whose execution marker is set (the marker is only ever
+    // written server-side, after an effect) has its effect applied: the local
+    // approve-then-execute path must not run it a second time.
+    if payload_has_effect_marker(&pa.payload) {
+        emit_pending_action_event(
+            conn,
+            &pa,
+            PENDING_ACTION_APPROVED_EVENT,
+            pa.decided_by.as_deref(),
+        );
+        return Ok(None);
+    }
+    let memory_id = execute_pending_effect(conn, &pa, owner_gate)?;
+    // #4345 — stamp the execution marker so a later federated redelivery (and
+    // `doctor`) can tell this approval's effect landed. The effect already
+    // committed: a stamping failure is logged, never rolled into the result.
+    if let Err(e) = mark_effect_applied(conn, &pa.id) {
+        tracing::warn!(
+            "execute_pending_action: execution marker not stamped for {}: {e}",
+            pa.id
+        );
+    }
+    // S5-M1: emit the approve audit row after the side-effecting write
+    // succeeded so the audit chain reflects the post-execute state. The
+    // emit is best-effort (warn-only) so an audit-side failure does not
+    // roll back the governance decision.
+    emit_pending_action_event(
+        conn,
+        &pa,
+        PENDING_ACTION_APPROVED_EVENT,
+        pa.decided_by.as_deref(),
+    );
+    Ok(memory_id)
+}
+
+/// #4025 — the side-effecting half of [`execute_pending_action`], split out so
+/// the federated approve funnel can run the effect BEFORE it commits the
+/// approval (see `pending_approve_execute_4025`). `pa` is the row to execute
+/// as-if approved; the caller owns the status contract.
+fn execute_pending_effect(
+    conn: &Connection,
+    pa: &PendingAction,
+    owner_gate: Option<ExecuteOwnerGate<'_>>,
+) -> Result<Option<String>> {
     // S5-H4: refuse approver-on-behalf laundering BEFORE the side-effecting
     // write. Emit an audit row on refusal so the laundering attempt is
     // captured by the signed_events chain even when the substrate
     // bails the execute.
-    if let Err(e) = verify_payload_agent_id(&pa) {
-        emit_pending_action_event(conn, &pa, "pending_action.refused_agent_id_mismatch", None);
+    if let Err(e) = verify_payload_agent_id(pa) {
+        emit_pending_action_event(conn, pa, "pending_action.refused_agent_id_mismatch", None);
         return Err(e);
     }
     let memory_id = match pa.action_type.as_str() {
@@ -24483,7 +24579,7 @@ pub fn execute_pending_action_gated(
                 // #8564: the gate and the delete share one transaction.
                 connection::in_write_txn(conn, || {
                     if let Some(gate) = owner_gate {
-                        gate(conn, &pa, &mid, ExecuteArm::Delete)?;
+                        gate(conn, pa, &mid, ExecuteArm::Delete)?;
                     }
                     delete(conn, &mid)
                 })?;
@@ -24504,7 +24600,7 @@ pub fn execute_pending_action_gated(
                     // execute must re-evaluate dest write (no queue: an
                     // Approve here would insert a second pending). Deny or
                     // still-Pending ⇒ refuse; do not clone into a forbidden ns.
-                    refuse_unapproved_destination_store(conn, &pa, to_ns)?;
+                    refuse_unapproved_destination_store(conn, pa, to_ns)?;
                     let clone_id =
                         promote_to_namespace(conn, &mid, to_ns, Some(pa.requested_by.as_str()))?;
                     Some(clone_id)
@@ -24513,7 +24609,7 @@ pub fn execute_pending_action_gated(
                     // and the update share one transaction.
                     connection::in_write_txn(conn, || {
                         if let Some(gate) = owner_gate {
-                            gate(conn, &pa, &mid, ExecuteArm::TierBump)?;
+                            gate(conn, pa, &mid, ExecuteArm::TierBump)?;
                         }
                         update(
                             conn,
@@ -24535,7 +24631,7 @@ pub fn execute_pending_action_gated(
                 None
             }
         }
-        "reflect" => execute_reflect_from_payload(conn, &pa)?,
+        "reflect" => execute_reflect_from_payload(conn, pa)?,
         other => {
             // #962 typed envelope.
             return Err(anyhow::Error::new(StorageError::InvalidArgument {
@@ -24543,16 +24639,6 @@ pub fn execute_pending_action_gated(
             }));
         }
     };
-    // S5-M1: emit the approve audit row after the side-effecting write
-    // succeeded so the audit chain reflects the post-execute state. The
-    // emit is best-effort (warn-only) so an audit-side failure does not
-    // roll back the governance decision.
-    emit_pending_action_event(
-        conn,
-        &pa,
-        "pending_action.approved",
-        pa.decided_by.as_deref(),
-    );
     Ok(memory_id)
 }
 

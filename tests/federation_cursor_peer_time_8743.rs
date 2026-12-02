@@ -599,6 +599,8 @@ fn fed_config(peer_url: &str) -> FederationConfig {
         peers: vec![PeerEndpoint {
             id: PEER_ID.to_string(),
             sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client,
         sender_agent_id: LOCAL_ID.to_string(),
@@ -643,6 +645,7 @@ async fn one_pass(lp: Loop, rx: &Receiver, peer_url: &str) -> PullOutcome {
                 peer_url,
                 None,
                 DEFAULT_PAGE,
+                &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
             )
             .await
             .expect("sync cycle")

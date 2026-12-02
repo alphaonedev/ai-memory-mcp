@@ -1906,6 +1906,26 @@ pub trait MemoryStore: Send + Sync {
         Ok(false)
     }
 
+    /// #4208 — the evidence-bound SYSTEM route-OUT used by the federation
+    /// receive funnels: clear `id`'s quarantine ONLY when the row the adapter
+    /// PERSISTED shows the signed content this node verified
+    /// ([`crate::models::persisted_is_verified_unit`]), read and released
+    /// under one row lock. A verified unit that lost the newer-wins merge
+    /// leaves never-attested content on the row, so it releases nothing.
+    ///
+    /// # Errors
+    ///
+    /// Adapter-specific backend error. The default is a FAIL-CLOSED no-op
+    /// `Ok(false)`: an adapter that cannot prove the stored surface never
+    /// releases a quarantine.
+    async fn dequarantine_verified(
+        &self,
+        _id: &str,
+        _verified_inbound: &crate::models::Memory,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
+
     /// v1.0.0 [#2402] — the OPERATOR release: clear a quarantined row AND
     /// append a `memory.dequarantined` signed event in the SAME transaction.
     ///
@@ -1968,6 +1988,37 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<Vec<crate::models::QuarantinedMemory>> {
         Err(StoreError::UnsupportedCapability {
             capability: "LIST_QUARANTINED".to_string(),
+        })
+    }
+
+    /// #4025 — the FEDERATED approval of a pending action, as ONE
+    /// approve-then-effect unit whose approval becomes durable only after the
+    /// effect landed (see `crate::storage::approve_execute_pending_action`).
+    ///
+    /// The separate [`approve_with_approver_type`](MemoryStore::approve_with_approver_type)
+    /// + [`execute_pending_action`](MemoryStore::execute_pending_action) pair
+    /// commits `approved` first, so a failed or interrupted execution left an
+    /// approved row with no effect that every redelivery then refused as
+    /// "already decided". Here a failed effect commits nothing (a redelivery
+    /// retries), and an `approved` row reports
+    /// [`AlreadyApproved`](crate::storage::FederatedApproveOutcome::AlreadyApproved)
+    /// so a lost-response redelivery acknowledges as a converged no-op. The
+    /// approver-eligibility gate is the same one the approve surface runs.
+    ///
+    /// Default: `UnsupportedCapability` (fail closed — never approve without
+    /// the completion guarantee).
+    ///
+    /// # Errors
+    ///
+    /// A storage failure, or the effect's own error (nothing committed).
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        _pending_id: &str,
+        _approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "FEDERATED_APPROVE_EXECUTE".to_string(),
         })
     }
 
@@ -3897,6 +3948,7 @@ pub trait MemoryStore: Send + Sync {
     /// `UnsupportedCapability`.
     async fn list_recall_observations(
         &self,
+        _scope: crate::observations::ObservationScope<'_>,
         _recall_id: Option<&str>,
         _consumed: Option<bool>,
         _since: Option<&str>,
@@ -6806,9 +6858,16 @@ mod tests {
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
-            s.list_recall_observations(None, None, None, None, 10)
-                .await
-                .unwrap_err(),
+            s.list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                10
+            )
+            .await
+            .unwrap_err(),
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
