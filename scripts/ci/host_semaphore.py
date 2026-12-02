@@ -218,6 +218,8 @@ NAME_REFUSED_REASON = '--name is not a plain gate name'  # fixed text: a refused
 ENV_RUNNER_NAME = 'RUNNER_NAME'  # set by the GitHub runner for every step
 KILL_GRACE_SECS = 20
 TAG = '[#7914 semaphore]'
+SUMMARY_HEADER = '| semaphore | label | waited s | outcome |\n|---|---|---|---|\n'
+SUMMARY_LABEL_MAX = 80
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
 
@@ -264,6 +266,28 @@ def acquire(slot_dir, slots, label, max_wait, poll, sleep_fn=time.sleep):
 def _note(message):
     """Record a tolerated condition on stderr (#7929), never silently."""
     print(wa.log_line('%s note: %s' % (TAG, message)), file=sys.stderr, flush=True)
+
+
+def summary_cell(text):
+    """One table cell: printable ASCII only, no pipe, at most SUMMARY_LABEL_MAX chars."""
+    return ''.join(c if ' ' <= c <= '~' and c != '|' else '?' for c in text)[:SUMMARY_LABEL_MAX]
+
+
+def record_summary(name, label, waited, outcome, environ=None):
+    """Append one row to $GITHUB_STEP_SUMMARY (#9733). Unset: nothing. A failed write is noted."""
+    path = (os.environ if environ is None else environ).get('GITHUB_STEP_SUMMARY', '')
+    if not path:
+        return
+    try:
+        with open(path, 'a+', encoding='utf-8') as fh:
+            fh.seek(0)
+            has_header = SUMMARY_HEADER.splitlines()[0] in fh.read()
+            fh.seek(0, os.SEEK_END)
+            if not has_header:
+                fh.write('\n' + SUMMARY_HEADER)
+            fh.write('| %s | %s | %d | %s |\n' % (summary_cell(name), summary_cell(label), waited, outcome))
+    except OSError as exc:
+        _note('job summary row not written (%s); the result is unchanged' % type(exc).__name__)
 
 
 def gate_runners(names, config_path=None):
@@ -504,12 +528,14 @@ def main(argv=None):
     got = acquire(slot_dir, args.slots, args.label, max_wait, args.poll_secs)
     if got is None:
         print(no_slot_annotation(args.label, max_wait, args.slots, runners), flush=True)
+        record_summary(name, args.label, max_wait, 'no slot, exit %d' % EXIT_NO_SLOT)
         return EXIT_NO_SLOT
     index, fd, waited = got
     try:
         load, cores = load_and_cores()
         print(wa.annotation("notice", "%s '%s': slot %d of %d acquired after %ds (load=%.2f cores=%d)"
                             % (TAG, args.label, index, args.slots, waited, load, cores)), flush=True)
+        record_summary(name, args.label, waited, 'slot %d of %d' % (index, args.slots))
         # One fixed line before the child starts: a log with the no-slot line and this line is not a no-slot job.
         print(wa.log_line("%s '%s': %s" % (TAG, args.label, SLOT_ACQUIRED_MARKER)), flush=True)
         child_rc = run_child(command)

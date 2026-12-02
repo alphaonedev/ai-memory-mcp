@@ -1127,6 +1127,7 @@ class PruneLoadInvariant(unittest.TestCase):
 # the sibling modules (loaded by name, present at base 32eca860) its fixture copy needs.
 SIBLING_SCRIPTS = {
     "scripts/ci-sweep-target.py": (),
+    "scripts/ci/build_lock.py": (),  # #9511 build-phase concurrency lock
     "scripts/ci/ci_full_nightly.py": (),
     "scripts/ci/host_semaphore.py": ("scripts/ci/host_slot_limits.py",),  # #9231 wait ceiling
     "scripts/ci/impact/base_sha.py": (),
@@ -1411,9 +1412,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 19 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 20 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 19)
+        self.assertEqual(len(scripts), 20)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1448,6 +1449,7 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/pg_env_preflight.py": 3,  # EXIT_PG_ENV
     "scripts/ci/tier_cred_preflight.py": 1,  # EXIT_UNAVAILABLE
     "scripts/ci/host_semaphore.py": 4,  # EXIT_LOAD_REFUSED (82 = no slot, 83 = unknown runner, 84 = a child that exited with a reserved code, 85 = a refused wait; any other code is the child's)
+    "scripts/ci/build_lock.py": 4,  # EXIT_LOAD_REFUSED (3 = no slot, else the child's) #9511
     "scripts/ci/partition_test_binaries.py": 2,  # EXIT_FAIL_CLOSED
     "scripts/ci/suite_budget.py": 4,  # EXIT_LOAD_REFUSED (2 = malformed input, 3 = margin lost) #9229
     # EXIT_LOAD_REFUSED: the one non-zero code of the red-cause step (#9709); every other internal error exits 0, and
@@ -2393,7 +2395,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 20  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031)
+STREAM_SCRIPT_COUNT = 21  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

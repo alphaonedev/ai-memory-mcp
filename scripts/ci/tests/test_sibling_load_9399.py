@@ -925,6 +925,7 @@ CENSUS_ALLOWLIST = {
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/build_lock.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_pg_isolate_invariants.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/ci_full_nightly.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/host_semaphore.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
