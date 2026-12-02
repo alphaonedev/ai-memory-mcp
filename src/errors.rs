@@ -564,6 +564,15 @@ pub mod msg {
     /// principal (it would hide that skill from its readers).
     pub const SKILL_VISIBILITY_SHADOWS_EXISTING: &str = "memory_skill_register refused: a current skill with this namespace and name is not bound to the registering principal, and a '_visibility' binding may not supersede it; register under another name, or remove the binding";
 
+    /// `"already decided: status={status}"` — the refusal an approve surface
+    /// returns for a pending action that is no longer `pending`. #4025: one
+    /// builder for the approve surface and the federated approve-then-effect
+    /// unit on both backends.
+    #[must_use]
+    pub fn pending_already_decided(status: impl std::fmt::Display) -> String {
+        format!("already decided: status={status}")
+    }
+
     /// `"pending action not found: {pending_id}"`.
     #[must_use]
     pub fn pending_action_not_found(pending_id: impl std::fmt::Display) -> String {
