@@ -22,6 +22,10 @@
 //! introduces NO new signed request envelope — it reuses the presented
 //! per-agent key.
 //!
+//! #8590 also admits an active verified client-certificate mapping to the
+//! effective caller. [`IdentityHeaders`] carries that typed request context;
+//! copying wire headers alone never grants certificate authority.
+//!
 //! The [`crate::handlers::api_key_auth`] middleware BINDS the presented per-agent
 //! key's `agent_id` onto the `X-Agent-Id` header; the IDOR/admin gates re-derive
 //! the caller's [`AuthLevel`] self-containedly from the enrolled map + presented
@@ -39,18 +43,74 @@ use sha2::{Digest, Sha256};
 
 use crate::config::HttpIdentityMode;
 
-/// The provenance of the caller's resolved `agent_id` on the HTTP surface.
+/// Request headers together with certificate provenance from the TLS acceptor.
+///
+/// #8590: plain HTTP headers cannot carry trusted certificate identity. This
+/// extractor preserves the typed extension through the legacy IDOR/admin gates
+/// (ERRORS-09). Constructing it from headers alone supplies no certificate proof.
+#[derive(Clone, Debug, Default)]
+pub struct IdentityHeaders {
+    headers: axum::http::HeaderMap,
+    cert_agent: Option<String>,
+}
+
+impl From<axum::http::HeaderMap> for IdentityHeaders {
+    fn from(headers: axum::http::HeaderMap) -> Self {
+        Self {
+            headers,
+            cert_agent: None,
+        }
+    }
+}
+
+impl std::ops::Deref for IdentityHeaders {
+    type Target = axum::http::HeaderMap;
+
+    fn deref(&self) -> &Self::Target {
+        &self.headers
+    }
+}
+
+impl std::ops::DerefMut for IdentityHeaders {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.headers
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for IdentityHeaders {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let cert_agent = parts
+            .extensions
+            .get::<crate::mtls_agent_binding::ClientCertAgentBinding>()
+            .and_then(crate::mtls_agent_binding::ClientCertAgentBinding::effective_agent_id)
+            .map(str::to_owned);
+        let headers = axum::http::HeaderMap::from_request_parts(parts, state).await?;
+        Ok(Self {
+            headers,
+            cert_agent,
+        })
+    }
+}
+
+/// The legacy credential-strength category for the HTTP caller's `agent_id`.
 ///
 /// Re-derived per request by [`resolve_auth_level`] and consumed by the
-/// IDOR/admin gates (via [`enforce_sensitive_identity`]). Ordering is significant:
-/// `Claimed < KeyAuthenticated < SignatureAttested` by assurance.
+/// IDOR/admin gates (via [`enforce_sensitive_identity`]). Certificate provenance
+/// remains distinct in [`crate::identity::authority::Binding::ClientCert`]; this
+/// legacy category records gate eligibility, not the full identity ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AuthLevel {
     /// Self-asserted `X-Agent-Id` only — proven possession of the SHARED
     /// transport credential (or a keyless bind), NOT of this principal. The
     /// spoofable level the #2044 fix distrusts on sensitive paths.
     Claimed,
-    /// The presented `X-API-Key` is an enrolled PER-AGENT key whose
+    /// An active verified client-certificate binding matches this principal,
+    /// or the presented `X-API-Key` is an enrolled PER-AGENT key whose
     /// `sha256(token)` resolved to this `agent_id` (`agent_api_keys` table).
     /// Cryptographic-secret possession of this principal.
     KeyAuthenticated,
@@ -627,10 +687,11 @@ impl Default for EnrolledAgentKeys {
     }
 }
 
-/// #2044 — re-derive the caller's [`AuthLevel`] SELF-CONTAINEDLY from the
-/// presented `X-API-Key` header and the boot-seeded enrolled per-agent-key map.
+/// Re-derive the caller's [`AuthLevel`] from trusted certificate context or
+/// the presented `X-API-Key` and live enrolled per-agent-key map.
 ///
-/// Returns [`AuthLevel::KeyAuthenticated`] iff the presented api-key is an
+/// Returns [`AuthLevel::KeyAuthenticated`] when an active certificate binding
+/// from the typed request extension matches `caller`, or the presented api-key is an
 /// enrolled per-agent key whose bound `agent_id` EQUALS `caller` (the header the
 /// [`crate::handlers::api_key_auth`] middleware already bound to the key-derived
 /// principal). Otherwise [`AuthLevel::Claimed`] — a shared-transport-key or
@@ -640,9 +701,14 @@ impl Default for EnrolledAgentKeys {
 #[must_use]
 pub fn resolve_auth_level(
     enrolled: &EnrolledAgentKeys,
-    headers: &axum::http::HeaderMap,
+    headers: &IdentityHeaders,
     caller: &str,
 ) -> AuthLevel {
+    // #8590 / ERRORS-09: equality is required even after middleware binding.
+    // No wire header, inactive mapping or absent extension can establish proof.
+    if headers.cert_agent.as_deref() == Some(caller) {
+        return AuthLevel::KeyAuthenticated;
+    }
     // #3418 — ONE snapshot for this decision. Taking it once (rather than
     // consulting the registry twice) means a concurrent refresh cannot make
     // the emptiness check and the lookup disagree.
@@ -663,6 +729,11 @@ pub fn resolve_auth_level_in(
 ) -> AuthLevel {
     if enrolled.is_empty() {
         return AuthLevel::Claimed;
+    }
+    // #8590 — a mapped mTLS certificate proved THIS principal at the
+    // authority chokepoint; it is a server-verified secret like the key.
+    if cert_proven_principal_is(caller) {
+        return AuthLevel::KeyAuthenticated;
     }
     let token = headers
         .get(crate::HEADER_API_KEY)
@@ -742,6 +813,32 @@ pub fn attested_identity_required_response(endpoint: &str) -> Response {
         .into_response()
 }
 
+tokio::task_local! {
+    /// #8590 — the principal a mapped mTLS client certificate proved for the
+    /// request now running. Set ONLY by
+    /// [`crate::handlers::authority::authority_layer`] (via
+    /// [`with_cert_proven_principal`]) from the verified certificate binding;
+    /// no request header or body can reach it.
+    static CERT_PROVEN_PRINCIPAL: String;
+}
+
+/// Run `fut` (the rest of the request) with `principal` recorded as proven
+/// by a mapped client certificate.
+pub(crate) async fn with_cert_proven_principal<F: std::future::Future>(
+    principal: String,
+    fut: F,
+) -> F::Output {
+    CERT_PROVEN_PRINCIPAL.scope(principal, fut).await
+}
+
+/// `true` iff a mapped client certificate proved exactly `caller` for the
+/// running request. Outside a scoped request (MCP, CLI, tests) it is `false`.
+fn cert_proven_principal_is(caller: &str) -> bool {
+    CERT_PROVEN_PRINCIPAL
+        .try_with(|p| p == caller)
+        .unwrap_or(false)
+}
+
 /// #2044 — convenience wrapper: re-derive the caller's [`AuthLevel`] from the
 /// request + enrolled map ([`resolve_auth_level`]) and apply the posture gate
 /// ([`enforce_sensitive_identity`]) in one call. Returns `Some(403)` to refuse.
@@ -754,13 +851,15 @@ pub fn attested_identity_required_response(endpoint: &str) -> Response {
 /// keeps `advisory` (the v1.0.0 default) zero-WARN for a single-operator
 /// deployment AND stops `enforce` from bricking every named caller when nobody
 /// could possibly be key-attested (the #1985 unsatisfiable-default trap).
-/// Enforcement (advisory WARN / enforce 403) only engages once at least one
-/// per-agent key exists.
+/// This per-handler gate (advisory WARN / enforce 403) only engages once at
+/// least one per-agent key exists. Since #9341 B-1 (3-agent vote (71472661))
+/// the authority-layer funnel refuses an unproven named caller under
+/// `enforce` with zero keys enrolled, before any handler runs.
 #[must_use]
 pub fn enforce_for_request(
     enrolled: &EnrolledAgentKeys,
     mode: HttpIdentityMode,
-    headers: &axum::http::HeaderMap,
+    headers: &IdentityHeaders,
     caller: &str,
     endpoint: &str,
 ) -> Option<Response> {
@@ -772,17 +871,15 @@ pub fn enforce_for_request(
 /// #3155 (v1.0.0, security) — boot-time verdict on whether an `enforce`
 /// identity gate is actually ARMED.
 ///
-/// [`enforce_for_request`] returns `None` on an EMPTY enrolled map in every
-/// mode, and that is deliberate (the #1985 unsatisfiable-default trap: an
-/// `enforce` posture that bricked every named caller when nobody COULD be
-/// key-attested would be worse than useless). The defect #3155 closes is that
-/// an operator who DELIBERATELY selected `enforce` got no signal whatsoever
-/// that the control was disarmed — no boot WARN, no readiness flag — so a
-/// deployment could believe it was refusing spoofed `X-Agent-Id` headers while
-/// serving every one of them `200`.
+/// [`enforce_for_request`] (the per-handler gate) returns `None` on an EMPTY
+/// enrolled map in every mode. Since #9341 (3-agent vote (71472661) B-1) the
+/// authority-layer funnel refuses an unproven named caller under `enforce`
+/// with zero keys enrolled too, so this posture serves only the anonymous
+/// principal and certificate-mapped callers. #3155 made the posture visible
+/// at boot; the verdict now says what the posture does.
 ///
-/// Returns `Some(reason)` only for the one silently-disarmed combination
-/// (`enforce` + zero enrolled per-agent keys). The caller decides severity by
+/// Returns `Some(reason)` only for the `enforce` + zero enrolled per-agent
+/// keys combination. The caller decides severity by
 /// posture: WARN under the default (this changes NO request-path behaviour and
 /// must not silently tighten a documented contract), REFUSE under `asi-hard`,
 /// whose contract is that no security control may be disabled. Pure, so the
@@ -793,13 +890,13 @@ pub fn inert_enforce_boot_reason(mode: HttpIdentityMode, enrolled_count: usize) 
         return None;
     }
     Some(format!(
-        "{}=enforce is set but ZERO per-agent api-keys are enrolled, so the identity gate \
-         is INERT: every IDOR-sensitive read/mutate and every admin request is served on a \
-         self-asserted X-Agent-Id header exactly as it would be with the gate off. \
-         Enforcement engages only once at least one per-agent key exists (#1985 — an \
-         enforce posture that refused every caller when nobody could be key-attested would \
-         brick the deployment). Enrol keys with `ai-memory agents bind-api-key --agent-id <agent-id> --token-file <0600 path>`, \
-         or set {}=advisory to match the posture you actually have (#3155).",
+        "{}=enforce is set but ZERO per-agent api-keys are enrolled, so no caller can prove \
+         a named identity with a key: every request that names a principal (X-Agent-Id) \
+         without a mapped client certificate is refused 403 attested_identity_required, and \
+         only the anonymous principal (which owns nothing) is served (#9341). Enrol keys \
+         with `ai-memory agents bind-api-key --agent-id <agent-id> --token-file <0600 path>`, \
+         map client certificates, or set {}=advisory to serve and report named callers \
+         instead (#3155).",
         crate::config::ENV_HTTP_ATTESTED_IDENTITY,
         crate::config::ENV_HTTP_ATTESTED_IDENTITY,
     ))
@@ -816,7 +913,7 @@ pub fn inert_enforce_boot_reason(mode: HttpIdentityMode, enrolled_count: usize) 
 pub fn enforce_idor_identity(
     enrolled: &EnrolledAgentKeys,
     mode: HttpIdentityMode,
-    headers: &axum::http::HeaderMap,
+    headers: &IdentityHeaders,
     endpoint: &str,
 ) -> Option<Response> {
     admit_idor_identity(enrolled, mode, headers, endpoint).err()
@@ -839,7 +936,7 @@ pub fn enforce_idor_identity(
 pub fn admit_idor_identity(
     enrolled: &EnrolledAgentKeys,
     mode: HttpIdentityMode,
-    headers: &axum::http::HeaderMap,
+    headers: &IdentityHeaders,
     endpoint: &str,
 ) -> Result<String, Response> {
     let header_agent_id = headers
@@ -880,9 +977,8 @@ pub fn enforce_sensitive_identity(
     if mode == HttpIdentityMode::Off {
         return None;
     }
-    // A key-bound caller (a per-agent key whose bound agent_id == the header the
-    // middleware already bound) is always acceptable — it proved possession of
-    // this principal's server-held secret.
+    // A credential-bound caller (per-agent API key or active verified client
+    // certificate mapping to this caller) has proved control of the principal.
     if level.is_key_bound() {
         return None;
     }
@@ -1104,7 +1200,7 @@ mod tests {
         let map = EnrolledAgentKeys::empty();
         let headers = axum::http::HeaderMap::new();
         assert_eq!(
-            resolve_auth_level(&map, &headers, "alice"),
+            resolve_auth_level(&map, &headers.clone().into(), "alice"),
             AuthLevel::Claimed
         );
     }
@@ -1121,12 +1217,12 @@ mod tests {
         );
         // Key bound to alice, acting as alice → KeyAuthenticated.
         assert_eq!(
-            resolve_auth_level(&map, &headers, "alice"),
+            resolve_auth_level(&map, &headers.clone().into(), "alice"),
             AuthLevel::KeyAuthenticated
         );
         // Same key, acting as bob → Claimed (cannot borrow alice's attestation).
         assert_eq!(
-            resolve_auth_level(&map, &headers, "bob"),
+            resolve_auth_level(&map, &headers.clone().into(), "bob"),
             AuthLevel::Claimed
         );
     }
@@ -1142,7 +1238,7 @@ mod tests {
             axum::http::HeaderValue::from_static("shared-global-key"),
         );
         assert_eq!(
-            resolve_auth_level(&map, &headers, "alice"),
+            resolve_auth_level(&map, &headers.clone().into(), "alice"),
             AuthLevel::Claimed
         );
     }

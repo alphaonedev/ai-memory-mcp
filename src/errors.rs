@@ -417,6 +417,13 @@ pub mod msg {
     pub const ID_REQUIRED: &str = "id is required";
     pub const CONTENT_REQUIRED: &str = "content is required";
     pub const TITLE_REQUIRED: &str = "title is required";
+    /// #9018 — consolidate with no caller summary and no LLM wired. One
+    /// text for MCP and HTTP, so neither transport writes a placeholder.
+    pub const CONSOLIDATE_SUMMARY_REQUIRED: &str =
+        "summary is required (or use smart/autonomous tier for auto-summarization)";
+    /// #9018 — prefix of the consolidate refusal when the LLM summary fails
+    /// (transport error, timeout, truncated, empty or malformed reply).
+    pub const CONSOLIDATE_LLM_SUMMARY_FAILED: &str = "LLM summarization failed";
     pub const MEMORY_ID_REQUIRED: &str = "memory_id is required";
     pub const NAMESPACE_REQUIRED: &str = "namespace is required";
     pub const SOURCE_ID_REQUIRED: &str = "source_id is required";
@@ -563,6 +570,15 @@ pub mod msg {
     /// skill of the same namespace and name that is not bound to the same
     /// principal (it would hide that skill from its readers).
     pub const SKILL_VISIBILITY_SHADOWS_EXISTING: &str = "memory_skill_register refused: a current skill with this namespace and name is not bound to the registering principal, and a '_visibility' binding may not supersede it; register under another name, or remove the binding";
+
+    /// `"already decided: status={status}"` — the refusal an approve surface
+    /// returns for a pending action that is no longer `pending`. #4025: one
+    /// builder for the approve surface and the federated approve-then-effect
+    /// unit on both backends.
+    #[must_use]
+    pub fn pending_already_decided(status: impl std::fmt::Display) -> String {
+        format!("already decided: status={status}")
+    }
 
     /// `"pending action not found: {pending_id}"`.
     #[must_use]
@@ -866,6 +882,7 @@ mod arch_9_slug_tests {
             StorageError::RecordStopIndeterminate { reason: "r".into() },
             StorageError::TraversalBudgetExceeded,
             StorageError::AuditTrailUnavailable { reason: "r".into() },
+            StorageError::SchemaAheadOfBinary { detail: "d".into() },
         ];
         let expected = [
             NOT_FOUND,
@@ -885,6 +902,7 @@ mod arch_9_slug_tests {
             RECORD_STOP_INDETERMINATE,
             TRAVERSAL_BUDGET_EXCEEDED,
             AUDIT_TRAIL_UNAVAILABLE,
+            SCHEMA_AHEAD_OF_BINARY,
         ];
         // #3196 — pin the lengths so a variant added to only one array is a
         // loud failure, not a silently `zip`-truncated skip.
@@ -1021,6 +1039,12 @@ pub enum MemoryError {
     /// trail is not recording (`AI_MEMORY_REQUIRE_AUDIT_TRAIL`). Our own text,
     /// passed through unchanged; HTTP 503 because it clears itself.
     AuditTrailUnavailable(String),
+    /// v1.0.0 #5035 — a mutating operation refused because the database schema
+    /// moved AHEAD of this binary after the connection was opened. Our own
+    /// path-free text (`schema_guard::LIVE_TARGET_LABEL`), passed through
+    /// unchanged; HTTP 503 with wire slug `SCHEMA_AHEAD_OF_BINARY`, the same
+    /// envelope the SAL `StoreError::SchemaAheadOfBinary` maps to.
+    SchemaAheadOfBinary(String),
 }
 
 impl MemoryError {
@@ -1059,6 +1083,7 @@ impl MemoryError {
             Self::QuotaExceeded(_) => error_codes::QUOTA_EXCEEDED,
             Self::Refused(_) => error_codes::REFUSED,
             Self::AuditTrailUnavailable(_) => error_codes::AUDIT_TRAIL_UNAVAILABLE,
+            Self::SchemaAheadOfBinary(_) => error_codes::SCHEMA_AHEAD_OF_BINARY,
         }
     }
 
@@ -1087,7 +1112,9 @@ impl MemoryError {
             }
             Self::QuotaExceeded(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Refused(_) => StatusCode::FORBIDDEN,
-            Self::AuditTrailUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::AuditTrailUnavailable(_) | Self::SchemaAheadOfBinary(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         }
     }
 
@@ -1101,7 +1128,8 @@ impl MemoryError {
             | Self::Llm(m)
             | Self::Codec(m)
             | Self::Refused(m)
-            | Self::AuditTrailUnavailable(m) => m.clone(),
+            | Self::AuditTrailUnavailable(m)
+            | Self::SchemaAheadOfBinary(m) => m.clone(),
             Self::ReflectionDepthExceeded {
                 attempted,
                 cap,
@@ -1226,8 +1254,29 @@ impl std::fmt::Display for ReflectionNotFound {
 
 impl std::error::Error for ReflectionNotFound {}
 
+/// #10012 — the session write-seal funnel refuses inside a SQL trigger, so
+/// its refusal arrives as a driver error. Map it back to our own refusal.
+fn funnel_refusal_of(e: &rusqlite::Error) -> Option<String> {
+    match e {
+        rusqlite::Error::SqliteFailure(_, Some(text)) => {
+            crate::identity::session_signer::funnel_refusal(text)
+        }
+        rusqlite::Error::UserFunctionError(inner) => {
+            crate::identity::session_signer::funnel_refusal(&inner.to_string())
+        }
+        _ => None,
+    }
+}
+
 impl From<anyhow::Error> for MemoryError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some(refusal) = e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+            .and_then(funnel_refusal_of)
+        {
+            return Self::Refused(refusal);
+        }
         // #3713 — a chain whose root was planted by `refusal` /
         // `invalid_input` is our own text; nothing to classify.
         if let Some(own) = e.downcast_ref::<OwnText>() {
@@ -1247,6 +1296,13 @@ impl From<anyhow::Error> for MemoryError {
         // unchanged; the HTTP register route downcasts the type first.
         if let Some(r) = e.downcast_ref::<crate::mcp::RegisterMetadataRefusal>() {
             return Self::Refused(r.message().to_owned());
+        }
+        // #10061 - a sealed-at-rest export refusal is our own typed root
+        // (table, count and first id only, never content): it reaches the
+        // MCP caller as itself, `SEALED_EXPORT_REFUSED: ...`, not as the
+        // foreign storage constant.
+        if let Some(r) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+            return Self::Refused(r.to_string());
         }
         // #3713 — the optimistic-concurrency conflict (`memory_update`'s
         // `expected_version`) is our own typed root; keep its text.
@@ -1329,6 +1385,8 @@ impl From<anyhow::Error> for MemoryError {
                 SE::TraversalBudgetExceeded => Self::ValidationFailed(se.to_string()),
                 // #4400 — retryable and self-clearing: its own 503 variant.
                 SE::AuditTrailUnavailable { .. } => Self::AuditTrailUnavailable(se.to_string()),
+                // #5035 — the lifetime schema-ahead refusal: its own 503 variant.
+                SE::SchemaAheadOfBinary { .. } => Self::SchemaAheadOfBinary(se.to_string()),
             };
         }
         Self::DatabaseError(e.to_string())
@@ -1337,6 +1395,9 @@ impl From<anyhow::Error> for MemoryError {
 
 impl From<rusqlite::Error> for MemoryError {
     fn from(e: rusqlite::Error) -> Self {
+        if let Some(refusal) = funnel_refusal_of(&e) {
+            return Self::Refused(refusal);
+        }
         Self::DatabaseError(e.to_string())
     }
 }

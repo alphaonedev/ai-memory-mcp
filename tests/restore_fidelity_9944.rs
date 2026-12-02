@@ -135,39 +135,19 @@ const VECTOR_NOT_EXPORTED: &str =
 /// is remote-asserted, and admitting it would launder it onto a live row via
 /// archive then restore (`src/portability/import.rs`, #2385 comment).
 const ARCHIVED_CID_NOT_TRUSTED: &str = "a bundle cid is remote-asserted; the archived lane leaves it NULL so restore re-mints it (#2385)";
-/// Why the convenience import loses the signed link spine: it is the
-/// memories+links convenience view (`src/export_scope.rs` EXPORT_SCOPE_WARN)
-/// and lands every edge through `create_link`, which signs nothing.
-const CONVENIENCE_LINK_UNSIGNED: &str = "by design: the convenience import re-creates each edge through create_link, which carries no signature";
-/// Why the convenience import rewrites a link's timestamps and attestation:
-/// `create_link` stamps `created_at` / `valid_from` with now and derives
-/// `attest_level` from the signature it does not carry.
-const CONVENIENCE_LINK_RESTAMPED: &str =
-    "by design: create_link stamps created_at and valid_from with now and attest_level as unsigned";
-/// The attestation class `create_link` writes for an edge it lands unsigned
-/// (written out here, never read from the code under test).
-const UNSIGNED_ATTEST_LEVEL: &str = "unsigned";
 /// The convenience export writes `a2a_tasks` (`src/cli/io.rs` export), but
 /// `import` never reads the key, so every task is lost with exit 0 (#10024).
 const A2A_NOT_IMPORTED: &str =
     "the convenience export emits a2a_tasks but import never reads them (#10024)";
-/// The v2 export drops every link's `attest_level`: `export_link_from_row`
-/// leaves it `None` for the federation wire, so `export --full` never emits
-/// it and the import lands NULL. Defect #9948.
-const LINK_ATTEST_LEVEL_DROPPED: &str = "export_link_from_row leaves attest_level None, so export --full never carries it (defect #9948)";
-/// The main `export --full` cell seeds no identity lineage: `import` strips
-/// the `_agents` key binding before its lineage gate and then refuses every
-/// enrolled lineage as forged (#10027). The dedicated red cell
-/// `export_full_keeps_an_enrolled_identity_lineage_10027` seeds one.
-const LINEAGE_IMPORT_REFUSED: &str = "import strips the agent_pubkey binding before its lineage gate and refuses every enrolled lineage as forged (#10027)";
+/// `agent_lineage.created_at` is a local stamp outside the signed record, and
+/// the v2 bundle does not carry it; the import anchors it to the record's own
+/// `not_before` so a restore is deterministic.
+const LINEAGE_CREATED_AT_ANCHORED: &str = "by design: agent_lineage.created_at is a local stamp outside the signed record and the bundle; import anchors it to not_before";
 /// The main convenience cell seeds no sealed live row: the convenience
 /// format has no envelope field, so its export refuses a sealed row (#10028).
 /// The dedicated cell `convenience_export_keeps_a_sealed_row_sealed_10028`
 /// seeds one and asserts the refusal.
 const SEALED_ROW_UNSEALED: &str = "the convenience format has no envelope field, so its export refuses a sealed row and the main cell seeds none (#10028)";
-/// The convenience import lands every edge through `create_link`, which
-/// takes no validity window (#10030).
-const LINK_VALID_UNTIL_DROPPED: &str = "the convenience import re-creates each edge through create_link, which drops valid_until (#10030)";
 
 /// The v2 envelope has no at-rest envelope field, so `export --full` refuses
 /// a sealed live or archived row; the main cell seeds none (#10032). The
@@ -339,12 +319,17 @@ impl RestorePath {
     fn seed_shape(self) -> SeedShape {
         match self {
             Self::BackupRestore => SeedShape::FULL,
-            // ExportFullImport: #10027 (import refuses an enrolled lineage as
-            // forged) and #10032 (the full export refuses a sealed row).
+            // ExportFullImport: #10032 (the full export refuses a sealed row).
+            // Its enrolled lineage restores since #10027: the `_agents` key
+            // binding is rebound from the verified agent_lineage chain.
+            Self::ExportFullImport => SeedShape {
+                lineage: Lineage::Enrolled,
+                sealed: Sealed::Absent,
+            },
             // ExportImport: #10028 (the convenience export refuses a sealed
             // row); the convenience format carries no lineage, and an
             // imported `_agents` key binding is stripped by design (#3464).
-            Self::ExportFullImport | Self::ExportImport => SeedShape {
+            Self::ExportImport => SeedShape {
                 lineage: Lineage::Absent,
                 sealed: Sealed::Absent,
             },
@@ -526,10 +511,14 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
         ("archived_memories", "cid", ARCHIVED_CID_NOT_TRUSTED),
         ("archived_memories", "cid_genesis", ARCHIVED_CID_NOT_TRUSTED),
-        ("memory_links", "attest_level", LINK_ATTEST_LEVEL_DROPPED),
     ],
-    rederived: &[],
-    sparse: &[("agent_lineage", LINEAGE_IMPORT_REFUSED)],
+    rederived: &[Rederived {
+        table: "agent_lineage",
+        column: "created_at",
+        reason: LINEAGE_CREATED_AT_ANCHORED,
+        expect: Expect::Restamped,
+    }],
+    sparse: &[],
     null_columns: &[
         ("memories", "encrypted_envelope", FULL_SEALED_ROW_UNSEALED),
         (
@@ -666,30 +655,8 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_dim", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
-        ("memory_links", "signature", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "observed_by", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "valid_until", LINK_VALID_UNTIL_DROPPED),
     ],
-    rederived: &[
-        Rederived {
-            table: "memory_links",
-            column: "created_at",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Restamped,
-        },
-        Rederived {
-            table: "memory_links",
-            column: "valid_from",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Restamped,
-        },
-        Rederived {
-            table: "memory_links",
-            column: "attest_level",
-            reason: CONVENIENCE_LINK_RESTAMPED,
-            expect: Expect::Text(UNSIGNED_ATTEST_LEVEL),
-        },
-    ],
+    rederived: &[],
     sparse: &[],
     null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
     schema: SchemaBaseline::Destination,
@@ -797,7 +764,14 @@ fn seed(db: &Path, shape: SeedShape) -> Corpus {
     ai_memory::db::set_embedding(&conn, &archived, &embedding(99), EMBEDDING_SPACE)
         .expect("archived embedding");
     ai_memory::db::create_link(&conn, &live[0], &live[1], LINK_RELATION).expect("link 0-1");
-    let keypair = ai_memory::identity::keypair::generate(CORPUS_AGENT).expect("generate keypair");
+    // L-9 (3-agent vote (71472661)): the signing key is the one enrolled in
+    // the shared key directory, so a destination that holds it re-proves the
+    // signature and keeps the exact source attest_level.
+    let key_dir = key_dir_sandbox::pin();
+    ai_memory::identity::keypair::ensure_keypair(CORPUS_AGENT, key_dir, false)
+        .expect("enroll corpus keypair");
+    let keypair =
+        ai_memory::identity::keypair::load(CORPUS_AGENT, key_dir).expect("load corpus keypair");
     ai_memory::db::create_link_signed(&conn, &live[1], &live[3], LINK_RELATION, Some(&keypair))
         .expect("signed link 1-3");
     ai_memory::db::create_link(&conn, &live[0], &archived, LINK_RELATION)
@@ -1550,11 +1524,12 @@ fn convenience_export_then_import_reproduces_memories_and_links_9944() {
     assert_cell(RestorePath::ExportImport);
 }
 
-/// Defect #9948, red until it lands: `export --full` then `import` must keep
-/// every link's attestation class. Today the v2 envelope never carries
-/// `attest_level` (`export_link_from_row` leaves it `None`), so every restored
-/// edge lands NULL while its signature is kept. The fix removes the
-/// `LINK_ATTEST_LEVEL_DROPPED` lossy entry above in the same commit.
+/// Defect #9948: `export --full` then `import` must keep every link's
+/// attestation class. L-9 (3-agent vote (71472661)): the destination holds
+/// the enrolled corpus key (the shared `AI_MEMORY_KEY_DIR`), so it re-proves
+/// the signed link and lands the exact source `attest_level`; an unsigned
+/// link lands `unsigned`. A destination without the key lowers the class
+/// instead (`tests/link_restore_10388.rs`, the fresh-destination row).
 #[test]
 fn export_full_keeps_every_link_attestation_9944() {
     let path = RestorePath::ExportFullImport;
@@ -1580,14 +1555,14 @@ fn export_full_keeps_every_link_attestation_9944() {
     );
 }
 
-/// Defect #10027, red until it lands: `export --full` then `import` of a store
-/// with an enrolled identity lineage (enrol, succession, guardian recovery)
-/// must land every lineage row. Today `import` strips the `_agents` key
-/// binding before its lineage gate, the gate reads the stripped head as a
-/// forgery, and the import exits non-zero. The fix removes the
-/// `LINEAGE_IMPORT_REFUSED` sparse entry above in the same commit. The cell
-/// seeds no sealed row: a sealed row refuses the full export first (#10032),
-/// which `export_full_keeps_a_sealed_row_sealed_10032` proves on its own.
+/// Defect #10027: `export --full` then `import` of a store with an enrolled
+/// identity lineage (enrol, succession, guardian recovery) lands every lineage
+/// row. `import` strips the bundle's `_agents` key binding (#3464) and then
+/// rebinds it from the verified agent_lineage chain only, through the bind
+/// family, so the `_agents` row and the key ledger end exactly as the source's.
+/// The cell seeds no sealed row: a sealed row refuses the full export first
+/// (#10032), which `export_full_keeps_a_sealed_row_sealed_10032` proves on its
+/// own.
 #[test]
 fn export_full_keeps_an_enrolled_identity_lineage_10027() {
     let run = run_raw(
@@ -1602,10 +1577,86 @@ fn export_full_keeps_an_enrolled_identity_lineage_10027() {
         src.rows.len() >= MIN_LINEAGE_ROWS,
         "the corpus enrols a lineage"
     );
+    // Every signed column lands byte for byte. `created_at` is the one local
+    // stamp outside the signed record and the bundle: the import anchors it to
+    // the record's own `not_before` (LINEAGE_CREATED_AT_ANCHORED).
+    let signed = |rows: &[Row]| -> Vec<Row> {
+        rows.iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.remove("created_at");
+                r
+            })
+            .collect()
+    };
+    let restored_lineage = &run.restored.tables["agent_lineage"].rows;
     assert_eq!(
-        run.restored.tables["agent_lineage"].rows, src.rows,
+        signed(restored_lineage),
+        signed(&src.rows),
         "export --full lost the identity lineage (defect #10027)"
     );
+    for row in restored_lineage {
+        assert_eq!(
+            row.get("created_at"),
+            row.get("not_before"),
+            "the import anchors agent_lineage.created_at to not_before: {row:?}"
+        );
+    }
+    // V-4 (3-agent vote 71472661): the `_agents` row lands whole and exact
+    // (key binding, bound-at stamp, attestation level, content mirror), and
+    // the destination ledger holds exactly the verified head key.
+    let agents_row = |snap: &StoreSnapshot| {
+        let title = SqlValue::text(&ai_memory::models::agent_registration_title(LINEAGE_AGENT));
+        let ns = SqlValue::text(ai_memory::models::AGENTS_NAMESPACE);
+        let rows: Vec<_> = snap.tables["memories"]
+            .rows
+            .iter()
+            .filter(|r| r.get("namespace") == Some(&ns) && r.get("title") == Some(&title))
+            .cloned()
+            .collect();
+        assert_eq!(rows.len(), 1, "one _agents row for the lineage agent");
+        rows.into_iter().next().expect("one row")
+    };
+    let source_agents = agents_row(&run.before);
+    assert_eq!(
+        agents_row(&run.restored),
+        source_agents,
+        "export --full did not restore the _agents row exactly (defect #10027)"
+    );
+    let source_meta: serde_json::Value = match source_agents.get("metadata") {
+        Some(SqlValue::Text(t)) => serde_json::from_slice(t).expect("metadata json"),
+        other => panic!("_agents metadata is not text: {other:?}"),
+    };
+    let head = source_meta["agent_pubkey"].as_str().expect("source bound");
+    let bound_at = source_meta["pubkey_bound_at"].as_str().expect("bound at");
+    let agent = SqlValue::text(LINEAGE_AGENT);
+    let ledger_of = |snap: &StoreSnapshot| -> Vec<_> {
+        snap.tables["agent_pubkey_history"]
+            .rows
+            .iter()
+            .filter(|r| r.get("agent_id") == Some(&agent))
+            .cloned()
+            .collect()
+    };
+    let (source_ledger, restored_ledger) = (ledger_of(&run.before), ledger_of(&run.restored));
+    // The ledger is replayed through the bind family, one version per key
+    // the verified chain hands off to, so the version count is the source's.
+    assert_eq!(
+        restored_ledger.len(),
+        source_ledger.len(),
+        "the destination ledger does not replay the verified chain: {restored_ledger:?}"
+    );
+    let open: Vec<_> = restored_ledger
+        .iter()
+        .filter(|r| r.get("superseded_at") == Some(&SqlValue::Null))
+        .collect();
+    assert_eq!(
+        open.len(),
+        1,
+        "exactly one open ledger row: {restored_ledger:?}"
+    );
+    assert_eq!(open[0].get("pubkey_b64"), Some(&SqlValue::text(head)));
+    assert_eq!(open[0].get("bound_at"), Some(&SqlValue::text(bound_at)));
 }
 
 /// Defect #10028 (3-agent vote 71472661 V3-STD4-SCOPE C-3): the convenience
@@ -1630,9 +1681,10 @@ fn convenience_export_keeps_every_atomisation_column_10029() {
     assert_columns_kept(&run, "memories", &["id"], ATOM_COLUMNS, "defect #10029");
 }
 
-/// Defect #10030, red until it lands: the convenience export then import must
-/// keep every link's validity window. The fix removes the
-/// `LINK_VALID_UNTIL_DROPPED` lossy entry above.
+/// Defect #10030 (and #9948 on the legacy loop): the convenience export then
+/// import must restore every link column byte for byte: the validity window,
+/// `observed_by`, the signature, the content-id mirror and the attestation
+/// class the destination re-proves with the enrolled key.
 #[test]
 fn convenience_export_keeps_every_link_validity_window_10030() {
     let path = RestorePath::ExportImport;
@@ -1641,8 +1693,36 @@ fn convenience_export_keeps_every_link_validity_window_10030() {
         &run,
         "memory_links",
         &["source_id", "target_id", "relation"],
-        &["valid_until"],
+        LINK_RESTORED_COLUMNS,
         "defect #10030",
+    );
+}
+
+/// Every `memory_links` column an export-then-import restores byte for byte
+/// (the link invariant of #9948 / #10030 / #10387 / #10393).
+const LINK_RESTORED_COLUMNS: &[&str] = &[
+    "created_at",
+    "valid_from",
+    "valid_until",
+    "observed_by",
+    "signature",
+    "attest_level",
+    "source_cid",
+    "target_cid",
+];
+
+/// #9948 on the full path: `export --full` then `import` restores every link
+/// column byte for byte as well as the attestation class.
+#[test]
+fn export_full_keeps_every_link_column_9948() {
+    let path = RestorePath::ExportFullImport;
+    let run = run_raw(path, path.seed_shape());
+    assert_columns_kept(
+        &run,
+        "memory_links",
+        &["source_id", "target_id", "relation"],
+        LINK_RESTORED_COLUMNS,
+        "defect #9948",
     );
 }
 

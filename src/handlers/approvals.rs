@@ -32,6 +32,7 @@
 //! file-architecture cleanup.
 
 use super::fed_fanout::Produced;
+use crate::handlers::identity_binding::IdentityHeaders;
 use crate::models::field_names;
 use axum::{
     Json,
@@ -574,7 +575,7 @@ pub(crate) fn run_http_signed_gate<F: Fn(&str)>(
 #[allow(clippy::too_many_lines)]
 pub async fn approval_decide(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body_bytes: axum::body::Bytes,
 ) -> impl IntoResponse {
@@ -816,6 +817,11 @@ pub async fn approval_decide(
     };
     drop(lock);
 
+    // #9996 — the decision is admitted against the pending action's namespace.
+    let pending_ns = pending_snapshot
+        .as_ref()
+        .map(|p| p.namespace.clone())
+        .unwrap_or_default();
     publish_decision_event(
         &id,
         &agent_id,
@@ -823,7 +829,7 @@ pub async fn approval_decide(
         body.remember,
         pending_snapshot,
     );
-    deliver_decision(&app, &id, &agent_id, decided, outcome).await
+    deliver_decision(&app, &id, &agent_id, &pending_ns, decided, outcome).await
 }
 
 /// #8741 (#9152) — the K10 decide route finalises the same decision as
@@ -836,6 +842,7 @@ async fn deliver_decision(
     app: &AppState,
     id: &str,
     agent_id: &str,
+    namespace: &str,
     decided: Option<(bool, Produced)>,
     mut outcome: serde_json::Value,
 ) -> axum::response::Response {
@@ -846,7 +853,8 @@ async fn deliver_decision(
             decider: agent_id.to_string(),
         };
         if let Err(resp) =
-            super::fed_fanout::fanout_decision(app, &decision, &produced, &mut outcome).await
+            super::fed_fanout::fanout_decision(app, &decision, namespace, &produced, &mut outcome)
+                .await
         {
             return resp;
         }
@@ -1008,8 +1016,12 @@ async fn approval_decide_postgres(
             }
         }
     };
+    let pending_ns = pending_snapshot
+        .as_ref()
+        .map(|p| p.namespace.clone())
+        .unwrap_or_default();
     publish_decision_event(id, agent_id, body.decision, body.remember, pending_snapshot);
-    deliver_decision(app, id, agent_id, decided, outcome).await
+    deliver_decision(app, id, agent_id, &pending_ns, decided, outcome).await
 }
 
 /// Shared post-decision fan-out for both storage-backend branches of
@@ -1131,9 +1143,12 @@ pub fn sse_event_visible_to(
         return false;
     }
     let rules = crate::permissions::active_permission_rules();
+    // #8760: the same agent matcher as `Permissions::evaluate`, so an
+    // unclassifiable subscriber id or pattern never widens visibility.
+    let principal = crate::governance::agent_match::AgentPrincipal::classify(subscriber_agent);
     rules.iter().any(|r| {
         matches!(r.decision, crate::permissions::RuleDecision::Allow)
-            && crate::permissions::glob_matches(&r.agent_pattern, subscriber_agent)
+            && principal.matches(&r.agent_pattern, r.decision)
             && crate::permissions::glob_matches(&r.namespace_pattern, event_namespace)
     })
 }
@@ -1156,7 +1171,7 @@ pub fn sse_event_visible_to(
 /// rows in namespaces an active K9 `Allow` rule grants them.
 pub async fn approvals_sse(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
 ) -> axum::response::Response {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use futures_core::Stream;

@@ -12,7 +12,7 @@
 //! ## Public surface (post-W6)
 //!
 //! - [`run`] — top-level CLI dispatch (called from `main()`).
-//! - [`serve`] — full HTTP daemon body (TLS or plain).
+//! - [`serve`] — full HTTPS daemon body (in-process TLS only; #3705, #4006).
 //! - [`bootstrap_serve`] — testable struct-returning state builder.
 //! - [`build_router`] — composition wrapper around `lib::build_router`.
 //! - [`build_embedder`], [`build_vector_index`] — single canonical builders
@@ -327,7 +327,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start the HTTP memory daemon.
+    /// Start the HTTPS memory daemon.
     ///
     /// **Tier resolution.** Unlike `mcp` / `store` / `recall`, the
     /// `serve` subcommand does NOT accept a `--tier` flag. The
@@ -555,9 +555,10 @@ pub enum Command {
     /// v0.6.3.1 (P7 / R7): operator-visible health dashboard. Reads
     /// Capabilities v2 (P1) + data integrity surfaces (P2) + recall
     /// observability (P3). With `--remote <url>` becomes a fleet doctor
-    /// at T3+. Read-only — never mutates the database. Exits 0 on a
-    /// healthy report, 2 on critical findings, and 1 on warnings when
-    /// `--fail-on-warn` is passed.
+    /// at T3+. Never changes a memory, the schema or the file set; a probe
+    /// the inference-egress posture refuses appends one signed refusal row
+    /// (#4121). Exits 0 on a healthy report, 2 on critical findings, and 1
+    /// on warnings when `--fail-on-warn` is passed.
     Doctor(DoctorCliArgs),
     /// Issue #487: emit session-boot context. Universal primitive every
     /// AI-agent integration recipe (Claude Code SessionStart hook, Cursor /
@@ -1090,62 +1091,44 @@ pub struct BenchArgs {
     pub report_only: bool,
 }
 
-/// Default `--batch` page-size hint for `ai-memory migrate`. Currently
-/// an API-compatibility hint only — see the `MAX_ROWS` note in
-/// `src/migrate.rs::migrate`.
+// #4600 — `MigrateArgs` (and its `--from-url-file` / `--to-url-file` pair)
+// lives beside its resolver in `src/migrate.rs`.
 #[cfg(feature = "sal")]
-const MIGRATE_BATCH_DEFAULT: usize = 1000;
-
-#[cfg(feature = "sal")]
-#[derive(Args)]
-pub struct MigrateArgs {
-    /// Source URL. `sqlite:///path/to/file.db` or
-    /// `postgres://user:pass@host:port/dbname`.
-    #[arg(long)]
-    pub from: String,
-    /// Destination URL. Same URL shape as `--from`.
-    #[arg(long)]
-    pub to: String,
-    /// Page-size hint. Default 1000. Retained for API compatibility —
-    /// the current migrator reads one page capped at `MAX_ROWS`
-    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
-    #[arg(long, default_value_t = MIGRATE_BATCH_DEFAULT)]
-    pub batch: usize,
-    /// Only migrate memories in this namespace.
-    #[arg(long)]
-    pub namespace: Option<String>,
-    /// Emit the report but do NOT write to the destination.
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Emit the report as JSON rather than human-readable text.
-    #[arg(long)]
-    pub json: bool,
-}
+pub use crate::migrate::MigrateArgs;
 
 #[derive(Args)]
 pub struct ServeArgs {
+    /// Address to bind. Without top-level `api_key` in `config.toml` a
+    /// non-loopback address is refused at boot (exit 75) and a loopback
+    /// address serves with no API-key authentication and logs a WARN;
+    /// `AI_MEMORY_REQUIRE_API_KEY=1` refuses a keyless bind on every address.
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
     #[arg(long, default_value_t = DEFAULT_PORT)]
     pub port: u16,
-    /// Path to PEM-encoded TLS certificate (may include the full chain).
-    /// Passing both `--tls-cert` and `--tls-key` switches `serve` to
-    /// HTTPS. rustls under the hood — no OpenSSL dep. Absent both
-    /// flags = plain HTTP (same as every previous release).
+    /// PEM TLS certificate (may include the full chain), paired with `--tls-key`;
+    /// rustls, no OpenSSL. Without these flags `serve` uses material installed by
+    /// `ai-memory tls import` or generated locally for a singleton, and refuses
+    /// otherwise; it never serves plaintext HTTP (#3705, #4006).
     #[arg(long, requires = "tls_key")]
     pub tls_cert: Option<PathBuf>,
-    /// Path to PEM-encoded TLS private key (PKCS#8 or RSA).
+    /// PEM TLS private key (PKCS#8, PKCS#1 RSA or SEC1 EC), paired with
+    /// `--tls-cert`; one without the other is refused at parse time.
     #[arg(long, requires = "tls_cert")]
     pub tls_key: Option<PathBuf>,
     /// Path to a file containing SHA-256 fingerprints of trusted client
     /// certificates, one per line (case-insensitive hex, optionally with
     /// `:` separators; comments start with `#`). When set, `serve`
-    /// demands client-cert mTLS on every connection and refuses any peer
-    /// whose cert fingerprint is not on the list. Requires `--tls-cert`
-    /// and `--tls-key`. This is the peer-mesh identity gate — a peer
-    /// without an authorised cert can't even open a TCP connection, let
-    /// alone hit `/sync/push`. Layer 2 of the peer-mesh crypto stack;
-    /// attested `agent_id` extraction (Layer 2b) lands post-v0.6.0.
+    /// requests a client certificate in the TLS handshake of every
+    /// connection and fails the handshake for a peer that presents none
+    /// or one whose fingerprint is not on the list, so that peer never
+    /// reaches an HTTP route such as `/sync/push`; the gate is the TLS
+    /// handshake, not TCP accept. Requires `--tls-cert` and `--tls-key`.
+    /// Without this flag no client certificate is requested and `serve`
+    /// logs a WARN; the sync endpoints still refuse a peer that is not
+    /// enrolled (#1789). Layer 2 of the peer-mesh crypto stack; the
+    /// certificate-to-agent binding (`AI_MEMORY_MTLS_AGENT_BINDING`,
+    /// #8357) builds on it.
     #[arg(long, requires = "tls_cert")]
     pub mtls_allowlist: Option<PathBuf>,
     /// Seconds to wait for in-flight requests to complete on graceful
@@ -1270,7 +1253,10 @@ async fn dispatch_recover_previous_session(
     // `app_config` only feeds the postgres store build, which is `sal`-only.
     #[cfg(not(feature = "sal"))]
     let _ = app_config;
-    match a.store_url.as_deref().filter(|u| u.starts_with("postgres")) {
+    // #4600 — any two set channels (FILE, ENV, flag) that differ are refused
+    // here, before any store is built or connection opened (vote 71472661).
+    let resolved = crate::store_url_writer::resolve(a.store_url.as_deref())?;
+    match resolved.as_deref().filter(|u| u.starts_with("postgres")) {
         Some(url) => {
             #[cfg(feature = "sal")]
             let c = {
@@ -2268,7 +2254,10 @@ pub async fn run(
             // routes through the SAL so the enterprise tier gets the SAME
             // verb, and the async store build happens BEFORE the stdout lock
             // is taken so no `!Send` guard is held across an `.await`.
-            match a.store_url.as_deref().filter(|u| u.starts_with("postgres")) {
+            // #4600 — any two set channels (FILE, ENV, flag) that differ are refused
+            // here, before any store is built or connection opened (vote 71472661).
+            let resolved = crate::store_url_writer::resolve(a.store_url.as_deref())?;
+            match resolved.as_deref().filter(|u| u.starts_with("postgres")) {
                 Some(url) => {
                     #[cfg(feature = "sal")]
                     {
@@ -2384,10 +2373,8 @@ pub async fn run(
                 let mode = app_config.resolve_hooks_enforce_mode();
                 let required = app_config.resolve_required_events();
                 if mode != HookEnforceMode::Off && !required.is_empty() {
-                    let all_hooks = HookConfig::default_path()
-                        .filter(|p| p.exists())
-                        .and_then(|p| HookConfig::load_from_file(&p).ok())
-                        .unwrap_or_default();
+                    // #9637: an existing hooks file that cannot be honoured refuses.
+                    let all_hooks = HookConfig::load_for_boot()?;
                     // `install_pre_event_enforce_gate_for_tests` is the ONLY
                     // public installer for the process-global gate (the `_for_tests`
                     // suffix names its introduction, not a `#[cfg(test)]` guard);
@@ -2447,7 +2434,8 @@ pub async fn run(
             cli::schema_init::run(&a, config_default_dim, &mut out).await
         }
         Command::Doctor(a) => {
-            // P7 / R7. The doctor is read-only; it never sets
+            // P7 / R7. The doctor never migrates (its one health-pass write
+            // is the #4121 refused-probe audit row); it never sets
             // `needs_checkpoint`. We compute the exit code from the
             // overall severity and propagate it via the process-exit
             // path below so callers (CI, ops scripts) can branch on it.
@@ -3714,10 +3702,11 @@ pub async fn build_embedder(
                 }) => {
                     tracing::warn!(
                         "embedder DISABLED by inference-plane egress gate \
-                     (tier={} backend={} target={target} mode={}); {reason} \
+                     (tier={} backend={} target={} mode={}); {reason} \
                      — semantic recall degrades to keyword (#1963/#3822)",
                         feature_tier.as_str(),
                         resolved_embeddings.backend,
+                        crate::url_display::url_origin(&target),
                         mode.as_str()
                     );
                     // #1991 — audit against the operator-resolved `db_path`.
@@ -3900,7 +3889,8 @@ pub async fn build_llm_client(
             }) => {
                 tracing::warn!(
                     "L5: LLM client DISABLED by inference-plane egress gate \
-                     (tier={tier_str} backend={backend} target={target} mode={}); {reason} (#1963/#3822)",
+                     (tier={tier_str} backend={backend} target={} mode={}); {reason} (#1963/#3822)",
+                    crate::url_display::url_origin(&target),
                     mode.as_str()
                 );
                 // #1991 — audit against the operator-resolved `db_path` threaded
@@ -5902,17 +5892,18 @@ fn require_api_key_strict_value(value: Option<&str>) -> bool {
 /// front of the daemon, so a non-loopback bind without in-process TLS is an
 /// accepted posture.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a plaintext
-/// non-loopback bind is silently permitted instead of emitting the hard M2
-/// posture WARN.
+/// #3705 removed this hatch: a truthy value now refuses boot as a downgrade
+/// path ([`allow_plaintext_nonloopback_enabled`]); it never permits a
+/// plaintext bind (#4006).
 pub const ENV_ALLOW_PLAINTEXT_NONLOOPBACK: &str = "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK";
 
 /// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
 /// fail-closed-now TLS opt-in. When truthy the operator demands in-process
 /// TLS on every bind; a plaintext bind is refused.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a bind without a
-/// `--tls-cert` / `--tls-key` pair is refused (fail-closed-now).
+/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
+/// falsy or unrecognised value refuses boot rather than making TLS optional
+/// (#4006).
 pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
 
 /// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
@@ -6382,7 +6373,7 @@ pub async fn bootstrap_serve(
     refuse_postgres_store_url_without_feature(None)?;
 
     let normalized_api_key: Option<String> =
-        app_config.api_key.clone().filter(|k| !k.trim().is_empty());
+        crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
     match api_key_bind_guard(
         normalized_api_key.is_some(),
         args.host.as_str(),
@@ -6435,10 +6426,9 @@ pub async fn bootstrap_serve(
     tls_bind_guard(true, args.host.as_str(), args.port)?;
 
     // v1.0.0 #3474 — record whether THIS listener may carry a freshly minted
-    // bearer credential. The #2032 M2 guard above only WARNs on a plaintext
-    // non-loopback bind (and `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK=1`
-    // silences even that), which is a survivable posture for content and an
-    // unsurvivable one for handing out a per-agent api-key in the clear. The
+    // bearer credential. (Before #3705 the #2032 M2 guard only WARNed on a
+    // plaintext non-loopback bind; the guard above now refuses every
+    // plaintext bind, #4006.) The
     // mint route consults this marker and refuses; the REVOKE route does not,
     // because refusing a revocation is strictly worse than performing one over
     // a channel the operator already accepted. Default is `false` (refuse), so
@@ -6804,6 +6794,10 @@ pub async fn bootstrap_serve(
         app_config.api_key.clone(),
     )
     .context("federation config")?;
+    // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
+    // opens them (a malformed value refuses boot); one WARN per unscoped peer.
+    federation = federation::outbound_scope::install_for_serve(federation)
+        .context("federation outbound scope")?;
 
     // v1.0.0 TRACT G16 (#1830) — durability-model boot disclosure: the first
     // production consumer of `resolve_durability_model` (the #2213 audit's F6
@@ -7509,9 +7503,10 @@ pub async fn bootstrap_serve(
 
     // #3155 — an operator who deliberately set
     // `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with ZERO enrolled
-    // per-agent keys gets a control that is fully inert (the #1985
-    // unsatisfiable-default trap makes inert-when-empty correct), and used to
-    // get no signal at all that it was disarmed. Boot now says so — WARN under
+    // per-agent keys used to get no signal at all about that posture. Since
+    // #9341 B-1 the funnel refuses every unproven named caller in it, so only
+    // the anonymous principal and certificate-mapped callers are served. Boot
+    // says so — WARN under
     // the default posture (never a silently-tightened default), REFUSE under
     // `asi-hard`, which does not permit a security control to be disabled.
     // Same shape as the #1570 admin-gate boot WARN below and the #3065 gate
@@ -8108,7 +8103,8 @@ fn classify_server_failure(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Run the HTTP memory daemon. Loads TLS state, builds `AppState`, spawns
-/// lifecycle-owned workers, and binds a listener (TLS or plain HTTP). On every
+/// lifecycle-owned workers, and binds a TLS listener (never plain HTTP; #3705,
+/// #4006). On every
 /// exit path it quiesces writers, drains deferred audit, and either completes
 /// final witness/WAL certification or returns [`FatalShutdownError`].
 #[allow(clippy::too_many_lines)]
@@ -8120,6 +8116,8 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    // #9637: a hooks file that exists but cannot be honoured refuses boot.
+    let startup_hooks = crate::hooks::config::HookConfig::load_for_boot()?;
 
     let mut bootstrap = match bootstrap_serve(&db_path, &args, app_config).await {
         Ok(bootstrap) => bootstrap,
@@ -8191,14 +8189,11 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     // install it (byte-identical to pre-#1924). Idempotent OnceLock: harmless if
     // an MCP server on the same process already installed it.
     {
-        use crate::hooks::{HookEnforceMode, config::HookConfig};
+        use crate::hooks::HookEnforceMode;
         let mode = app_config.resolve_hooks_enforce_mode();
         let required = app_config.resolve_required_events();
         if mode != HookEnforceMode::Off && !required.is_empty() {
-            let all_hooks = HookConfig::default_path()
-                .filter(|p| p.exists())
-                .and_then(|p| HookConfig::load_from_file(&p).ok())
-                .unwrap_or_default();
+            let all_hooks = startup_hooks;
             // `install_pre_event_enforce_gate_for_tests` is the ONLY public
             // installer for the process-global `PRE_EVENT_ENFORCE_GATE`
             // (`set_pre_event_enforce_gate` and the gate itself are private to
@@ -8319,10 +8314,12 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
             } else {
                 tracing::warn!(
-                    "TLS enabled but mTLS NOT configured — sync endpoints \
-                 (/api/v1/sync/push, /api/v1/sync/since) accept any client. \
-                 Set --mtls-allowlist for production peer-mesh deployments \
-                 (red-team #231)."
+                    "TLS enabled but mTLS NOT configured — no client certificate \
+                 is requested, so the TLS transport admits any client; the sync \
+                 endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
+                 peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
+                 lifts that). Set --mtls-allowlist for production peer-mesh \
+                 deployments (red-team #231)."
                 );
                 tls::load_rustls_config(cert, key).await?
             };
@@ -8777,7 +8774,21 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     // v1.0.0 #3435 — the SOURCE is opened through the read-only,
     // never-creating funnel: a mistyped `--from` is a typed refusal, not a
     // freshly-created empty store reported as a `memories_read: 0` success.
-    let src = migrate::open_source_store(&args.from)
+    // #4600 — each endpoint comes from its plain flag or its `*-url-file`
+    // twin (5-agent vote (4d3ea1c5)); neither store-url env channel is read.
+    let from_url = migrate::resolve_endpoint(
+        "--from",
+        "--from-url-file",
+        args.from.as_deref(),
+        args.from_url_file.as_deref(),
+    )?;
+    let to_url = migrate::resolve_endpoint(
+        "--to",
+        "--to-url-file",
+        args.to.as_deref(),
+        args.to_url_file.as_deref(),
+    )?;
+    let src = migrate::open_source_store(&from_url)
         .await
         .context("open source store")?;
     let report = if args.dry_run {
@@ -8787,7 +8798,7 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         // leave the filesystem exactly as it found it.
         migrate::plan(src.as_ref(), args.batch, args.namespace.clone()).await
     } else {
-        let dst = migrate::open_store(&args.to)
+        let dst = migrate::open_store(&to_url)
             .await
             .context("open destination store")?;
         migrate::migrate(
@@ -8802,55 +8813,16 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     // #1579 A3 (SECURITY) — the migrate report echoes both store URLs;
     // mask the userinfo password so credentials never land in stdout /
     // captured CI logs.
-    let from_display = crate::url_display::store_url_display(&args.from);
-    let to_display = crate::url_display::store_url_display(&args.to);
+    let from_display = crate::url_display::store_url_display(&from_url);
+    let to_display = crate::url_display::store_url_display(&to_url);
     if args.json {
-        let value = serde_json::json!({
-            "from_url": from_display,
-            "to_url": to_display,
-            "memories_read": report.memories_read,
-            "memories_written": report.memories_written,
-            "embeddings_copied": report.embeddings_copied,
-            // v1.0.0 #3085 — vectors whose source `embedding_space` was
-            // unattributed (SQL NULL / empty) and were therefore NOT copied;
-            // the destination re-derives them from the durable text on its
-            // own backfill sweep.
-            "embeddings_unattributed": report.embeddings_unattributed,
-            // #3435 — the `memory_links` tallies (F6 Gap 2) were on the
-            // `MigrationReport` and in `docs/migration-v0.7.0-postgres.md`
-            // but never on the wire; an operator sizing a lineage-heavy
-            // migrate needs them.
-            "links_read": report.links_read,
-            "links_written": report.links_written,
-            "links_skipped": report.links_skipped,
-            "atom_parents_absent": report.atom_parents_absent, // #10411 F1
-            "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
-            "batches": report.batches,
-            "errors": report.errors,
-            "dry_run": report.dry_run,
-        });
+        let value = migrate::render_report_json(&report, &from_display, &to_display);
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        println!("migration report");
-        println!("  from:              {from_display}");
-        println!("  to:                {to_display}");
-        println!("  memories_read:     {}", report.memories_read);
-        println!("  memories_written:  {}", report.memories_written);
-        println!("  embeddings_copied: {}", report.embeddings_copied);
-        println!(
-            "  embeddings_unattributed: {}",
-            report.embeddings_unattributed
+        print!(
+            "{}",
+            migrate::render_report_text(&report, &from_display, &to_display)
         );
-        println!("  links_read:        {}", report.links_read);
-        println!("  links_written:     {}", report.links_written);
-        println!("  links_skipped:     {}", report.links_skipped);
-        println!("{}", report.atom_parents_absent_text());
-        println!("  batches:           {}", report.batches);
-        println!("  dry_run:           {}", report.dry_run);
-        println!("  errors:            {}", report.errors.len());
-        for e in &report.errors {
-            println!("    - {e}");
-        }
     }
     if !report.errors.is_empty() {
         anyhow::bail!("migration completed with {} error(s)", report.errors.len());
@@ -8939,55 +8911,12 @@ where
     Ok(())
 }
 
-/// v1.0.0 #2718 / CB-14 (B-5) — the maximum a peer-advertised pull
-/// cursor may LEAD the local wall-clock before it is rejected as
-/// poisoned. The `/sync/since` `next_since` field is peer-controlled and
-/// is written straight into `sync_state` through a monotonic (refuse-to-
-/// REGRESS) upsert, so a peer answering `next_since:"9999-12-31T…"` would
-/// otherwise permanently PIN this node's cursor (every later pull returns
-/// zero rows and nothing can lower it without a manual DB edit). The
-/// bound is generous enough to absorb real NTP drift yet defeats any
-/// far-future poison.
-pub(crate) const PULL_CURSOR_FUTURE_SKEW_SECS: i64 = 300;
-
-/// v1.0.0 #2718 / CB-14 — validate a peer-advertised pull-cursor
-/// candidate BEFORE honoring it as this node's new `sync_state`
-/// watermark. `Ok(())` only when the candidate is a well-formed,
-/// non-poisoned, forward step; `Err(reason)` (a short WARN string) when
-/// the candidate:
-///   * does not parse as RFC 3339,
-///   * LEADS the local wall-clock by more than
-///     [`PULL_CURSOR_FUTURE_SKEW_SECS`] (far-future poison), or
-///   * is NOT STRICTLY greater than the current cursor (`since`).
-///
-/// The monotonic check is LEXICAL to match the downstream pipeline
-/// exactly: `sync_state_observe`'s upsert (`excluded > stored`) and the
-/// server's `updated_at > since` SQL are both lexical string compares,
-/// so a value the server considers "greater" is accepted here on the
-/// same terms — no false rejection at the tie-group boundary. The
-/// far-future bound is the one check that must parse, to compare against
-/// `now`. On rejection the caller MUST NOT advance the cursor (leave
-/// `sync_state` unchanged) — DEGRADE (re-pull the same window next
-/// cycle), never silently skip forward over undelivered rows.
-pub(crate) fn validate_pull_cursor(
-    candidate: &str,
-    current_since: Option<&str>,
-) -> Result<(), &'static str> {
-    let candidate_dt = match chrono::DateTime::parse_from_rfc3339(candidate) {
-        Ok(dt) => dt.with_timezone(&chrono::Utc),
-        Err(_) => return Err("not RFC3339"),
-    };
-    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(PULL_CURSOR_FUTURE_SKEW_SECS);
-    if candidate_dt > ceiling {
-        return Err("exceeds now + skew (far-future cursor poison)");
-    }
-    if let Some(cur) = current_since
-        && candidate <= cur
-    {
-        return Err("not strictly greater than current cursor");
-    }
-    Ok(())
-}
+/// v1.0.0 #2718 / CB-14 — the pull-cursor skew bound and validator. #8743
+/// moved both into [`crate::federation::pull_cursor`], which bounds the
+/// cursor by this node's own clock; re-exported here for existing callers.
+pub(crate) use crate::federation::pull_cursor::PULL_CURSOR_FUTURE_SKEW_SECS;
+#[cfg(test)]
+pub(crate) use crate::federation::pull_cursor::validate_pull_cursor;
 
 /// Run a single sync cycle against one peer — pull then push.
 ///
@@ -9002,7 +8931,33 @@ pub async fn sync_cycle_once(
     peer_url: &str,
     api_key: Option<&str>,
     batch_size: usize,
+    outbound_scope: &crate::federation::outbound_scope::PeerOutboundScope,
 ) -> Result<()> {
+    sync_cycle_once_reporting(
+        client,
+        db_path,
+        local_agent_id,
+        peer_url,
+        api_key,
+        batch_size,
+        outbound_scope,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// #8743 — [`sync_cycle_once`], returning the pull window's
+/// [`crate::federation::PullOutcome`] so a caller (and the #8743 tests) can
+/// see rows that were deferred or refused instead of a bare `Ok(())`.
+pub async fn sync_cycle_once_reporting(
+    client: &reqwest::Client,
+    db_path: &Path,
+    local_agent_id: &str,
+    peer_url: &str,
+    api_key: Option<&str>,
+    batch_size: usize,
+    outbound_scope: &crate::federation::outbound_scope::PeerOutboundScope,
+) -> Result<crate::federation::PullOutcome> {
     let peer_url = peer_url.trim_end_matches('/');
     // #3675 / #3687 / #3711 — the peer's DURABLE identity (the `sync_state`
     // key) and its LOG label are the allowlist rendering `scheme://host
@@ -9087,12 +9042,10 @@ pub async fn sync_cycle_once(
     if !resp.status().is_success() {
         anyhow::bail!("sync-daemon: pull status {}", resp.status());
     }
-    let pulled: SyncSinceResponse = resp.json().await.map_err(|e| {
-        anyhow::anyhow!(
-            "sync-daemon: pull body {}",
-            crate::url_display::network_failure(&e)
-        )
-    })?;
+    // #4033 — through the ONE capped reader, never an unbounded `resp.json()`.
+    let pulled: SyncSinceResponse = crate::federation::capped_body::read_sync_page(resp)
+        .await
+        .map_err(|e| anyhow::anyhow!("sync-daemon: pull body {e}"))?;
     // #3655 — CONTACT is recorded the moment the peer answered, before and
     // apart from the data watermark below: an empty window is a successful
     // exchange with a reachable peer, and `sync_state_observe` (which moves
@@ -9105,224 +9058,45 @@ pub async fn sync_cycle_once(
         db::sync_peer_record_contact(&conn, local_agent_id, peer_url, cadence)?;
     }
     let pull_count = pulled.memories.len();
-    // #2441 — advance the cursor on rows the peer EXAMINED, not on the
-    // rows it projected. The peer applies its per-peer namespace
-    // allowlist and the `scope=private` visibility filter IN MEMORY,
-    // AFTER the SQL `LIMIT`, so a window composed entirely of
-    // out-of-scope rows comes back `count: 0` behind an HTTP 200.
-    // Deriving the cursor from `memories.last()` therefore pinned it
-    // forever: the identical window was re-requested every cycle and
-    // the replica never converged, while every observable signal said
-    // "in sync". `next_since` is the peer's honest examined-watermark
-    // (and is tie-group-safe, which `memories.last()` never was);
-    // the legacy expression remains the fallback for a peer that does
-    // not yet publish the field.
-    // #2718 / CB-14 (B-5) — resolve the watermark to advance to, VALIDATING
-    // the peer-controlled candidate first. `next_since` is peer-controlled
-    // and is written straight into `sync_state` through a monotonic
-    // (refuse-to-regress) upsert, so a peer answering a far-future value
-    // would permanently PIN this node's cursor. Validate before honoring;
-    // on rejection do NOT advance (leave `sync_state` unchanged) and WARN.
-    // The pulled rows still apply below — we simply re-pull the same window
-    // next cycle rather than skipping forward over undelivered rows.
-    let advance_to: Option<String> = match pulled.next_since.as_deref() {
-        Some(candidate) => match validate_pull_cursor(candidate, since.as_deref()) {
-            Ok(()) => Some(candidate.to_string()),
-            Err(reason) => {
-                tracing::warn!(
-                    target: crate::federation::SCOPE_TRACE_TARGET,
-                    peer = %peer_key,
-                    candidate = %candidate,
-                    reason,
-                    "sync-daemon: refusing peer-advertised next_since cursor; leaving \
-                     sync_state watermark unchanged (#2718 cursor-poisoning guard)"
-                );
-                None
-            }
-        },
-        // Legacy peer that does not publish `next_since`: fall back to the
-        // examined-rows watermark, held to the SAME validation so a poisoned
-        // `memories.last().updated_at` cannot pin the cursor either.
-        None => match pulled.memories.last().map(|m| m.updated_at.as_str()) {
-            Some(fallback) => match validate_pull_cursor(fallback, since.as_deref()) {
-                Ok(()) => Some(fallback.to_string()),
-                Err(reason) => {
-                    tracing::warn!(
-                        target: crate::federation::SCOPE_TRACE_TARGET,
-                        peer = %peer_key,
-                        candidate = %fallback,
-                        reason,
-                        "sync-daemon: refusing peer memories.last() watermark; leaving \
-                         sync_state watermark unchanged (#2718 cursor-poisoning guard)"
-                    );
-                    None
-                }
-            },
-            None => None,
-        },
-    };
-
+    // #2441 / #2718 / #2714 / #3233 / #8743 — the cursor is resolved by
+    // `PullCursorTracker` from this node's clock and the rows durably
+    // applied, never from a value the peer controls: `next_since` is honoured
+    // only when it is not ahead of this node's clock and not at or past a
+    // delivered row that was not applied (#2441's examined-watermark keeps
+    // working for in-bound answers); a row stamped beyond now + skew is
+    // DEFERRED (not applied, counted, logged) and holds the cursor below it.
+    let page_limit = batch_size.min(pulled.limit);
+    let mut tracker = crate::federation::pull_cursor::PullCursorTracker::new(since, page_limit);
     {
         let conn = db::open(db_path)?;
-        // #2714 (CB-10, data-loss) — a transient/non-durable apply (SQLITE_BUSY
-        // and siblings) MUST NOT let the cursor advance past the un-applied row.
-        // Pre-fix this loop discarded the insert result (`let _ =`) and then
-        // advanced `sync_state` to `advance_to` UNCONDITIONALLY — and #2663's
-        // `next_since` fix made it WORSE, leaping the cursor to the peer's
-        // examined-watermark far past any individually-failed row, so one
-        // `SQLITE_BUSY` permanently dropped that row (the strict `updated_at >
-        // since` delta never re-offers it). Adopt the `catchup_halted` discipline
-        // the `serve` puller got right in #1687: halt at the first non-durable
-        // apply and advance only to the last DURABLE success, so the failed row
-        // (and everything after it) is re-pulled next cycle. `/sync/since` orders
-        // rows by `updated_at` ASC, so the pre-failure high-water is <= the
-        // failed row's timestamp — the failed row is never skipped.
-        let mut apply_halted = false;
-        let mut last_durable: Option<String> = None;
-        for mem in &pulled.memories {
-            if crate::validate::RequestValidator::validate_memory(mem).is_err() {
-                continue;
-            }
-            // #2715 (CB-11 / B-4) — per-write content attestation, the pull
-            // sibling of the `/sync/push` gate: a forged `metadata.write_signature`
-            // is refused, a valid one lands `agent_attested`, absent → `claimed`.
-            // #3233 — a delivered skip MUST halt the watermark: missing-author-key
-            // is recoverable after enrollment, and leaping `next_since` is silent
-            // inbound data loss (same disposition as the serve catchup puller).
-            let mut to_insert = mem.clone();
-            crate::handlers::federation_receive::sanitize_inbound_pull_memory(&mut to_insert);
-            let author_bound_key =
-                crate::identity::attest::presented_attestation_author_needing_bound_key(
-                    &to_insert, None,
-                )
-                .and_then(|author| {
-                    crate::handlers::federation_receive::historical_author_key_or_warn(
-                        db::agent_pubkey_for_attestation_at(&conn, author, &to_insert.created_at),
-                        author,
-                    )
-                });
-            if !crate::handlers::federation_receive::attest_inbound_pull_memory(
-                &mut to_insert,
-                author_bound_key.as_ref(),
-            ) {
-                apply_halted = true;
-                continue;
-            }
-            match db::insert_if_newer(&conn, &to_insert) {
-                Ok(_) => {
-                    if !apply_halted
-                        && last_durable
-                            .as_deref()
-                            .is_none_or(|cur| to_insert.updated_at.as_str() > cur)
-                    {
-                        last_durable = Some(to_insert.updated_at.clone());
-                    }
-                }
-                Err(e) => {
-                    apply_halted = true;
-                    tracing::warn!(
-                        target: crate::federation::SCOPE_TRACE_TARGET,
-                        peer = %peer_key,
-                        memory_id = %to_insert.id,
-                        error = %e,
-                        "sync-daemon: non-durable apply — halting cursor advance so \
-                         the un-applied row is re-pulled next cycle (#2714 row-loss guard)"
-                    );
-                }
-            }
-        }
-        // #2714 — when an apply failed this window, NEVER advance to the peer's
-        // examined-watermark (`advance_to`) past the un-applied row; advance only
-        // to the last durable success. On a clean window keep the #2441/#2663
-        // `next_since` behaviour (advance to the validated peer watermark).
-        let observe_to: Option<&str> = if apply_halted {
-            last_durable.as_deref()
-        } else {
-            advance_to.as_deref()
-        };
-        if let Some(at) = observe_to {
-            db::sync_state_observe(&conn, local_agent_id, peer_key, at)?;
+        crate::federation::pull_cursor::apply_sync_cycle_window(
+            &conn,
+            &pulled.memories,
+            &mut tracker,
+            peer_key,
+        );
+        if let Some(at) = tracker.resolve(pulled.next_since.as_deref(), pull_count, peer_key) {
+            db::sync_state_observe(&conn, local_agent_id, peer_key, &at)?;
         }
     }
+    let outcome = tracker.outcome();
+    crate::federation::pull_cursor::log_pull_outcome("sync-daemon", peer_key, &outcome);
 
-    // --- PUSH --------------------------------------------------------
-    let last_pushed = {
-        let conn = db::open(db_path)?;
-        db::sync_state_last_pushed(&conn, local_agent_id, peer_key)
-    };
-    let outgoing = {
-        let conn = db::open(db_path)?;
-        db::memories_updated_since(&conn, last_pushed.as_deref(), batch_size)?
-    };
-    let push_count = outgoing.len();
-    let latest_pushed = outgoing.last().map(|m| m.updated_at.clone());
-
-    if !outgoing.is_empty() {
-        let body = serde_json::json!({
-            (field_names::SENDER_AGENT_ID): local_agent_id,
-            "sender_clock": { "entries": {} },
-            "memories": outgoing,
-            "dry_run": false,
-        });
-        // #2297 — serialise the body ONCE so the signature input matches the
-        // wire bytes the receiver sees. Sending via `.body(bytes)` + explicit
-        // content-type (rather than `.json(&body)`, which re-serialises)
-        // guarantees the signed bytes are byte-identical to what the receiver's
-        // `verify_signature_or_reject` reads — the same discipline the working
-        // /sync/push client uses (`src/federation/sync.rs`).
-        let body_bytes = serde_json::to_vec(&body)?;
-        // v0.7.0 #238 — attach `x-peer-id` so the receiver attests
-        // body.sender_agent_id against our wire-level peer identity.
-        let mut req = client
-            .post(format!("{peer_url}/api/v1/sync/push"))
-            .header(crate::HEADER_AGENT_ID, local_agent_id)
-            .header(
-                crate::federation::peer_attestation::PEER_ID_HEADER,
-                local_agent_id,
-            )
-            .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-            .body(body_bytes.clone());
-        if let Some(key) = api_key {
-            req = req.header(crate::HEADER_API_KEY, key);
-        }
-        // #2297 — sign the outbound /sync/push POST body with the daemon signing
-        // key (loaded from local_agent_id's on-disk keypair) so an ENROLLED peer
-        // accepts the push under the default AI_MEMORY_FED_REQUIRE_SIG=1 posture —
-        // the receiver's verify_signature_or_reject gate otherwise refuses an
-        // enrolled peer's unsigned POST with 401 x_memory_sig_missing. This is the
-        // PUSH sibling of the #2290/#2296 pull-side signing above: mirrors the
-        // working /sync/push client (`src/federation/sync.rs`) — signs
-        // `body_bytes || 0x00 || nonce` per the #922 nonce binding + attaches the
-        // X-Memory-Sig / X-Memory-Nonce headers. Unsigned when no key is on disk
-        // (preserves the permissive / unenrolled posture).
-        let push_signing_key = crate::governance::audit::load_daemon_signing_key(local_agent_id)
-            .ok()
-            .flatten();
-        if let Some(sk) = push_signing_key.as_ref() {
-            let nonce = uuid::Uuid::new_v4().to_string();
-            let sig_header =
-                crate::federation::signing::sign_body_with_nonce_header(sk, &body_bytes, &nonce);
-            req = req
-                .header(crate::federation::signing::SIGNATURE_HEADER, sig_header)
-                .header(crate::federation::signing::NONCE_HEADER, nonce);
-        }
-        let resp = req.send().await.map_err(|e| {
-            anyhow::anyhow!(
-                "sync-daemon: push {}",
-                crate::url_display::network_failure(&e)
-            )
-        })?;
-        if !resp.status().is_success() {
-            anyhow::bail!("sync-daemon: push status {}", resp.status());
-        }
-        if let Some(at) = latest_pushed {
-            let conn = db::open(db_path)?;
-            db::sync_state_record_push(&conn, local_agent_id, peer_key, &at)?;
-        }
-    }
+    // --- PUSH (#9996: cut to the peer's outbound scope) ---------------
+    let push_count = crate::federation::sync_daemon_push::push_window(
+        client,
+        db_path,
+        local_agent_id,
+        peer_url,
+        peer_key,
+        api_key,
+        batch_size,
+        outbound_scope,
+    )
+    .await?;
 
     tracing::info!("sync-daemon: peer={peer_key} pulled={pull_count} pushed={push_count}");
-    Ok(())
+    Ok(outcome)
 }
 
 /// Run the sync-daemon main loop with a programmable shutdown.
@@ -9394,9 +9168,14 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
     let local_agent_id_arc: Arc<str> = Arc::from(local_agent_id.as_str());
     let api_key_arc: Option<Arc<str>> = api_key.as_deref().map(Arc::from);
     let peers_arc: Vec<Arc<str>> = peers.iter().map(|s| Arc::from(s.as_str())).collect();
+    // #9996 — each peer's outbound scope (deny unless opened), one WARN per
+    // unscoped peer; a malformed value or unknown key refuses to start.
+    let scopes = crate::federation::outbound_scope::sync_daemon_scopes(&peers)
+        .context("sync-daemon outbound scope")?;
     loop {
         let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-        for peer_url in &peers_arc {
+        for (peer_url, scope) in peers_arc.iter().zip(&scopes) {
+            let scope = Arc::clone(scope);
             let client = client.clone();
             let db_path = db_path_owned.clone();
             let local_agent_id = local_agent_id_arc.clone();
@@ -9410,6 +9189,7 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
                     &peer_url,
                     api_key.as_deref(),
                     batch_size,
+                    &scope,
                 )
                 .await
                 {
@@ -9575,14 +9355,13 @@ fn urlencoding_minimal(s: &str) -> String {
 }
 
 /// Mirrors the pre-W6 `main.rs::SyncSinceResponse` — the fields we
-/// deserialize from the peer's `/api/v1/sync/since` body. `count` and
-/// `limit` are present in the wire payload but unused on the receive
-/// side; allowed to be dead so `clippy::pedantic` doesn't trip.
+/// deserialize from the peer's `/api/v1/sync/since` body. `count` is
+/// present in the wire payload but unused on the receive side; `limit` is
+/// the page size the peer applied (#8743 page-full test).
 #[derive(serde::Deserialize)]
 struct SyncSinceResponse {
     #[allow(dead_code)]
     count: usize,
-    #[allow(dead_code)]
     limit: usize,
     memories: Vec<crate::models::Memory>,
     /// #2441 — the peer's PULL CURSOR, derived from the rows it

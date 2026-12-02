@@ -6,7 +6,7 @@ layout: doc
 **Document classification:** Public-facing, procurement-grade.
 **Date:** first published 2026-05-23; version stamp, coverage postures, and code
 anchors re-verified against `release/v1.0.0` HEAD on 2026-08-01.
-**ai-memory version:** v1.0.0 (sqlite + postgres schema **v102**, lockstep).
+**ai-memory version:** v1.0.0 (sqlite + postgres schema **v103**, lockstep).
 **Source-of-truth inventory:** [`docs/compliance/_inventory/v1.0.0-capabilities.json`](_inventory/v1.0.0-capabilities.json) (46 capabilities, codegraph-verified at commit `580d8427bb4da887f7a25731792c55c4e49d56d6` on `release/v1.0.0`). The v0.7.0 file is retained as a historical artefact.
 **Companion document:** [`docs/compliance/honest-limitations.md`](honest-limitations.html) — what the substrate does NOT defend against.
 
@@ -86,15 +86,21 @@ principal is the `X-Agent-Id` header — a **self-asserted** value, while the
 closing the last two members of the class) shipped the control that binds them:
 an enrolled per-agent API key (schema v83 `agent_api_keys`, `sha256(token) →
 agent_id`) binds the header, and the IDOR-sensitive single-row read/mutate
-routes, the bulk read surfaces, the approvals SSE stream
+routes, the bulk read surfaces, and the approvals SSE stream
 refuse a merely-*claimed* named principal with `403 attested_identity_required`,
 and `require_admin` refuses every non-attested admin elevation (unknown id or
 allowlisted but unkeyed) with the generic `403 admin role required` in every
 identity mode once keys are enrolled; the reason lives in the audit row and the
 operator warning, never on the wire.
+Since #9341 the HTTP authority layer applies the same refusal once, before any
+handler, on every route except the probes and `/api/v1/sync/*`, so no route
+serves a shared-key caller as a named agent; a mapped mTLS certificate counts
+as proof (#8590). Under `enforce` that refusal holds whether or not any
+per-agent key is enrolled (3-agent vote (71472661)); `advisory` serves and
+reports the caller (a deduplicated WARN plus a counter, nothing persisted).
 That control is real, it is tested, and it closes the concern —
-**under `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with per-agent keys
-enrolled.**
+**under `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce`**, where named
+callers act only once per-agent keys are enrolled or certificates mapped.
 
 The shipped default is `advisory` with zero keys enrolled, and in that posture
 the project's own CHANGELOG records the consequence verbatim: *"Out of the box

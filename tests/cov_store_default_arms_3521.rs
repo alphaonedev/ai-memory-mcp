@@ -495,3 +495,90 @@ async fn benign_default_arms_degrade_without_refusing() {
             .is_none()
     );
 }
+
+fn restore_probe_link(source: &str, target: &str) -> MemoryLink {
+    MemoryLink {
+        source_id: source.to_string(),
+        target_id: target.to_string(),
+        relation: ai_memory::models::MemoryLinkRelation::RelatedTo,
+        created_at: "2026-11-01T00:00:00+00:00".to_string(),
+        valid_from: Some("2026-11-02T00:00:00+00:00".to_string()),
+        valid_until: None,
+        observed_by: Some("ai:peer-10388".to_string()),
+        signature: Some(vec![9; 64]),
+        attest_level: Some("peer_attested".to_string()),
+        source_cid: None,
+        target_cid: None,
+    }
+}
+
+/// #10388 / #10393 (3-agent vote (71472661) T-1, T-6) — the default
+/// `restore_link` refuses with `RESTORE_LINK`, and the admin import's store
+/// loop turns that into ONE warning and a refused count for every link,
+/// never an error part-way through the batch and never a silent success.
+#[tokio::test]
+async fn store_without_restore_link_is_one_refusal_10388() {
+    use ai_memory::portability::link_restore::{
+        LinkAdmission, LinkReceipt, restore_links_via_store,
+    };
+    let s = DefaultsOnlyStore;
+    let ctx = CallerContext::for_agent("ai:importer-10388");
+
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let direct = s
+        .restore_link(
+            &ctx,
+            &restore_probe_link("a", "b"),
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
+        .await;
+    assert!(
+        matches!(&direct, Err(StoreError::UnsupportedCapability { capability })
+            if capability == "RESTORE_LINK"),
+        "the default restore_link must refuse with RESTORE_LINK, got {direct:?}"
+    );
+
+    let a = "11111111-1111-4111-8111-111111111111";
+    let b = "22222222-2222-4222-8222-222222222222";
+    let c = "33333333-3333-4333-8333-333333333333";
+    let links = vec![
+        restore_probe_link(a, b),
+        restore_probe_link(b, c),
+        restore_probe_link(a, c),
+    ];
+    let (receipt, landed): (LinkReceipt, _) =
+        restore_links_via_store(&s, &ctx, links, |_| "internal error").await;
+    assert!(
+        landed.is_empty(),
+        "nothing may land on a store without RESTORE_LINK"
+    );
+    assert_eq!(
+        (
+            receipt.applied(),
+            receipt.admission.lowered,
+            receipt.admission.forged_skipped,
+            receipt.refused
+        ),
+        (0, 0, 0, 3),
+        "every link is counted refused"
+    );
+    assert_eq!(
+        receipt.accounted(),
+        3,
+        "the receipt accounts for every link"
+    );
+    assert_eq!(
+        receipt.warnings.len(),
+        1,
+        "one refusal, not one per link: {:?}",
+        receipt.warnings
+    );
+    assert!(
+        receipt.warnings[0].contains("RESTORE_LINK") && receipt.warnings[0].contains("3 of 3"),
+        "the refusal names the capability and the count: {:?}",
+        receipt.warnings
+    );
+}

@@ -155,7 +155,7 @@ fn production_pre_compaction_gate() -> PreCompactionGate {
 /// for real when `compaction.enabled` (autonomy Pass-1 suppressed).
 #[allow(dead_code)] // some accessors are exercised only by unit tests
 #[cfg(feature = "sal")]
-pub(crate) struct ConsolidationPass<'a> {
+pub struct ConsolidationPass<'a> {
     /// SAL store handle for reads and writes. Works against the SQLite
     /// *or* Postgres adapter (issue #1548) — the pass is
     /// backend-agnostic; `persist` routes through
@@ -194,32 +194,32 @@ pub(crate) struct ConsolidationPass<'a> {
 /// stays 0 while `eligible_clusters` still reports what *would* consolidate.
 #[cfg(feature = "sal")]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ConsolidationRunReport {
+pub struct ConsolidationRunReport {
     /// Total clusters the clustering step formed (≥ 2 members each).
-    pub(crate) clusters_formed: usize,
+    pub clusters_formed: usize,
     /// Clusters that passed [`ConsolidationPass::eligible`] — the work the
     /// pass would (dry-run) or did (real) act on.
-    pub(crate) eligible_clusters: usize,
+    pub eligible_clusters: usize,
     /// Source memories actually folded into a consolidated summary. Always
     /// 0 under `dry_run`.
-    pub(crate) memories_consolidated: usize,
+    pub memories_consolidated: usize,
     /// Operator-reversible `RollbackEntry::Consolidate` rows persisted to
     /// `_curator/rollback` (#1745) — one per verified consolidation, so
     /// `ai-memory curator --rollback` can reverse a hard-DELETE merge, at
     /// parity with the autonomy Pass-1 path. Always 0 under `dry_run`.
-    pub(crate) rollback_entries_written: usize,
+    pub rollback_entries_written: usize,
     /// Clusters rolled back after a failed `verify` (Stage-6, #664): the
     /// pre-merge sources were restored and the unverifiable summary removed.
-    pub(crate) rolled_back: usize,
+    pub rolled_back: usize,
     /// #2637 — eligible clusters the `PreCompaction` decision gate DENIED
     /// before any destructive op (no summarise, no persist; sources untouched).
     /// Non-zero only when an operator has enrolled a fail-closed `pre_compaction`
     /// hook (or declared it a `required_event` with none configured) and the
     /// curator boot installed the process-global enforce gate.
-    pub(crate) clusters_denied_by_hook: usize,
+    pub clusters_denied_by_hook: usize,
     /// Per-cluster errors (summarise / persist / verify). Best-effort: one
     /// cluster failing does not abort the sweep.
-    pub(crate) errors: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 // The LIVE consolidator (#1746): `run` is driven in production by
@@ -229,8 +229,10 @@ pub(crate) struct ConsolidationRunReport {
 #[cfg(feature = "sal")]
 #[allow(dead_code)]
 impl<'a> ConsolidationPass<'a> {
+    /// Create a new consolidation pass over `store` and `llm`.
     #[allow(dead_code)]
-    pub(crate) fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
+    #[must_use]
+    pub fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
         Self {
             store,
             ctx: CallerContext::for_admin(CONSOLIDATOR_AGENT_ID),
@@ -331,7 +333,8 @@ impl<'a> ConsolidationPass<'a> {
         if ns.starts_with('_') {
             return false;
         }
-        cluster.iter().all(|m| &m.namespace == ns)
+        // #8758 — one namespace, one owner, one scope arm.
+        crate::partition::single_partition(cluster).is_some()
     }
 
     /// LLM-summarise the cluster and produce a consolidated [`Memory`].
@@ -589,7 +592,12 @@ impl<'a> ConsolidationPass<'a> {
     /// (it may be the only surviving copy of a source that failed to restore;
     /// see the inline rationale). North Star: fail closed, never cause
     /// unintentional data loss.
-    pub(crate) async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
+    /// Run the consolidation pass over `candidates`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a fatal sweep precondition fails.
+    pub async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
         let mut report = ConsolidationRunReport::default();
 
         let clusters = self.cluster(candidates).await;
@@ -1821,6 +1829,19 @@ mod tests {
             ) -> crate::store::StoreResult<()> {
                 self.inner.link(ctx, link).await
             }
+            async fn restore_link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
+                tally: &mut crate::portability::link_restore::LinkAdmission,
+                warnings: &mut Vec<String>,
+            ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+            {
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
+            }
             async fn list_links(
                 &self,
                 namespace: Option<&str>,
@@ -2370,6 +2391,163 @@ mod tests {
             );
         }
 
+        /// The `(id, archive_reason)` rows of `namespace`'s archive, sorted.
+        async fn archive_rows_9178(
+            store: &dyn MemoryStore,
+            namespace: &str,
+        ) -> Vec<(String, String)> {
+            let rows = store.list_archived(Some(namespace), 100, 0).await.unwrap();
+            let mut out: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"))
+                })
+                .collect();
+            out.sort();
+            out
+        }
+
+        /// #9178 E — consolidate archives every source (#9018), so a Stage-6
+        /// rollback that restores the originals must remove their
+        /// `consolidate` archive rows in the restore transaction: a live row
+        /// never also has a consolidate archive row (a later `archive
+        /// restore` would otherwise collide with the live id).
+        async fn rollback_clears_consolidate_archive_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["first", "second"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            let result_id = pass.persist(&summary, &ids).await.unwrap();
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let mut expected: Vec<(String, String)> = ids
+                .iter()
+                .map(|id| (id.clone(), consolidate.to_string()))
+                .collect();
+            expected.sort();
+            assert_eq!(archive_rows_9178(store, &namespace).await, expected);
+
+            let restored = pass
+                .rollback_consolidation(&candidates, &result_id)
+                .await
+                .unwrap();
+            assert_eq!(restored, 2);
+            assert_eq!(
+                archive_rows_9178(store, &namespace).await,
+                Vec::<(String, String)>::new(),
+                "restored originals keep no consolidate archive row"
+            );
+            for m in &candidates {
+                assert_eq!(store.get(&ctx, &m.id).await.unwrap().content, m.content);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_sqlite() {
+            let (store, _dir) = open_db();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// #9178 B — the curator compaction persist runs the archive-first
+        /// consolidate (#9018) on every backend: after `persist`, no source
+        /// is live and each has exactly one `consolidate` archive row that
+        /// holds its full text (the content is in one place, never zero).
+        async fn compaction_persist_archives_sources_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["alpha", "beta"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "postgres archive-first compaction source text",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            pass.persist(&summary, &ids).await.unwrap();
+
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let rows = store.list_archived(Some(&namespace), 100, 0).await.unwrap();
+            let mut archived: Vec<(String, String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"), field("content"))
+                })
+                .collect();
+            archived.sort();
+            let mut expected: Vec<(String, String, String)> = candidates
+                .iter()
+                .map(|m| (m.id.clone(), consolidate.to_string(), m.content.clone()))
+                .collect();
+            expected.sort();
+            assert_eq!(archived, expected, "every source archived with its text");
+            for m in &candidates {
+                assert!(
+                    store.get(&ctx, &m.id).await.is_err(),
+                    "{} is no longer live after the archive-first consolidate",
+                    m.id
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_sqlite() {
+            let (store, _dir) = open_db();
+            compaction_persist_archives_sources_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            compaction_persist_archives_sources_9178(&store).await;
+        }
+
         /// #2893 — the same scenario the pre-fix pin set up (a NEW memory
         /// squats one original's `(title, namespace)` slot before the Stage-6
         /// rollback), with the expectations inverted: the rollback is
@@ -2776,6 +2954,19 @@ mod tests {
                 link: &crate::models::MemoryLink,
             ) -> crate::store::StoreResult<()> {
                 self.inner.link(ctx, link).await
+            }
+            async fn restore_link(
+                &self,
+                ctx: &CallerContext,
+                link: &crate::models::MemoryLink,
+                gates: crate::portability::link_restore::LinkRestoreGates,
+                tally: &mut crate::portability::link_restore::LinkAdmission,
+                warnings: &mut Vec<String>,
+            ) -> crate::store::StoreResult<crate::portability::link_restore::LinkRestoreOutcome>
+            {
+                self.inner
+                    .restore_link(ctx, link, gates, tally, warnings)
+                    .await
             }
             async fn list_links(
                 &self,

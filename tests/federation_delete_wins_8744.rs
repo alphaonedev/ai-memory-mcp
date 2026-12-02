@@ -379,6 +379,8 @@ fn replay_cfg(peer_url: &str, sink: Arc<dyn FederationDlqSink>) -> FederationCon
         peers: vec![PeerEndpoint {
             id: PEER_ID.to_string(),
             sync_push_url: format!("{peer_url}/api/v1/sync/push"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::builder()
             .timeout(timeout)
@@ -435,6 +437,12 @@ impl FederationDlqSink for DeleteAfterTake {
     }
     async fn reset_throttled_quarantine(&self) -> Result<u64, String> {
         self.inner.reset_throttled_quarantine().await
+    }
+    async fn quarantine_dlq_row(&self, id: i64, reason: &str) -> anyhow::Result<()> {
+        self.inner.quarantine_dlq_row(id, reason).await
+    }
+    async fn redrive_out_of_scope_quarantine(&self, peer_id: &str) -> Result<u64, String> {
+        self.inner.redrive_out_of_scope_quarantine(peer_id).await
     }
     async fn expand_erasure_sentinel(
         &self,

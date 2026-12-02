@@ -1,12 +1,14 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::ConfidenceSource;
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use chrono::Utc;
@@ -41,7 +43,7 @@ pub struct InboxQuery {
 
 pub async fn get_inbox(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<InboxQuery>,
 ) -> impl IntoResponse {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
@@ -245,7 +247,7 @@ async fn set_namespace_standard_inner(
     app: &AppState,
     ns: &str,
     body: NamespaceStandardBody,
-    headers: Option<&HeaderMap>,
+    headers: Option<&IdentityHeaders>,
 ) -> axum::response::Response {
     // #2096 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the #929 caller-vs-recorded-owner mutation check below. A namespace
@@ -310,7 +312,10 @@ async fn set_namespace_standard_inner(
         // and let any MCP-via-headers=None caller claim the literal
         // principal as the daemon identity.
         let ctx = if let Some(h) = headers {
-            crate::handlers::parity::http_caller_ctx(h, None)
+            match crate::handlers::parity::http_caller_ctx_checked(h, None) {
+                Ok(ctx) => ctx,
+                Err(refusal) => return refusal,
+            }
         } else {
             crate::store::CallerContext::for_agent(&caller)
         };
@@ -985,7 +990,7 @@ async fn set_namespace_standard_inner(
 
 pub async fn set_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
     Json(body): Json<NamespaceStandardBody>,
 ) -> impl IntoResponse {
@@ -1009,7 +1014,7 @@ pub struct NamespaceStandardQuery {
 
 pub async fn get_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
@@ -1034,7 +1039,7 @@ pub async fn get_namespace_standard(
 
 pub async fn clear_namespace_standard(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(ns): Path<String>,
 ) -> impl IntoResponse {
     clear_namespace_standard_inner(&app, &ns, Some(&headers)).await
@@ -1043,7 +1048,7 @@ pub async fn clear_namespace_standard(
 // Query-string forms for the S34/S35 `/api/v1/namespaces?namespace=…` shape.
 pub async fn set_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<NamespaceStandardBody>,
 ) -> impl IntoResponse {
     let Some(ns) = body
@@ -1062,7 +1067,7 @@ pub async fn set_namespace_standard_qs(
 
 pub async fn get_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
     // If no namespace is supplied this shares a route with the existing
@@ -1309,7 +1314,7 @@ pub async fn get_namespace_standard_qs(
 
 pub async fn clear_namespace_standard_qs(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<NamespaceStandardQuery>,
 ) -> impl IntoResponse {
     let Some(ns) = q.namespace else {
@@ -1325,13 +1330,13 @@ pub async fn clear_namespace_standard_qs(
 /// v0.6.2 (S35 follow-up): shared implementation for path and query-string
 /// clear handlers. Runs the local clear then, on success, fans the cleared
 /// namespace out to peers via `broadcast_namespace_meta_clear_quorum`.
-/// Returns 503 `quorum_not_met` when federation is configured and the quorum
-/// contract fails — matching the pattern established by
+/// Returns `202 Accepted` + `quorum_met:false` when federation is configured
+/// and the quorum contract fails — matching the pattern established by
 /// `set_namespace_standard_inner`.
 async fn clear_namespace_standard_inner(
     app: &AppState,
     ns: &str,
-    headers: Option<&HeaderMap>,
+    headers: Option<&IdentityHeaders>,
 ) -> axum::response::Response {
     // #2131 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the #929 caller-vs-recorded-owner clear check below. Sibling of the
@@ -1482,7 +1487,8 @@ pub struct SessionStartBody {
 
 pub async fn session_start(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
+    authority: Option<axum::Extension<crate::identity::authority::Authority>>,
     Json(body): Json<SessionStartBody>,
 ) -> impl IntoResponse {
     // agent_id is optional for session_start; but if supplied it must validate.
@@ -1495,6 +1501,23 @@ pub async fn session_start(
         )
             .into_response();
     }
+    // PR 9390 H1 — under Enforce the body `agent_id` is a claim like the
+    // header: it must name the PROVEN principal, else the funnel's 403, before
+    // the read below. The caller is then `authority.principal()` and nothing
+    // else. Off / Advisory keep the header -> body -> anonymous contract.
+    let funnel_caller = match crate::handlers::authority::bind_request_named_principal(
+        app.http_identity_mode,
+        authority.as_ref().map(|e| &e.0),
+        headers
+            .get(crate::HEADER_API_KEY)
+            .and_then(|v| v.to_str().ok()),
+        body.agent_id.as_deref(),
+        crate::handlers::routes::SESSION_START,
+    ) {
+        crate::handlers::authority::RequestPrincipal::Funnel(p) => Some(p),
+        crate::handlers::authority::RequestPrincipal::Unchanged => None,
+        crate::handlers::authority::RequestPrincipal::Refused(resp) => return resp,
+    };
     // #2135 (v1.0.0, #2032-A / H1 IDOR) — per-agent-key identity gate BEFORE
     // the session-start read resolves + applies its `scope=private` visibility
     // filter. Pre-fix, a shared-transport-key caller forging `X-Agent-Id:
@@ -1579,6 +1602,8 @@ pub async fn session_start(
     if let Some(l) = body.limit {
         params["limit"] = json!(l);
     }
+    // PR 9390 H1 — under Enforce the acting principal is the funnel's.
+    let caller = funnel_caller.unwrap_or(caller);
 
     // FBL-09 (v1.0.0 pre-ship 3x7) — serve session_start context from the
     // CONFIGURED store on a postgres-backed daemon. Pre-fix this handler
