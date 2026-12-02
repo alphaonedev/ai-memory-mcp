@@ -1460,7 +1460,7 @@ fn http_register_as(app: AppState, agent: &str, body: Value) -> (StatusCode, Val
         headers.insert("x-agent-id", agent.parse().expect("header value"));
         let resp = ai_memory::handlers::skill_register_route(
             axum::extract::State(app),
-            headers,
+            headers.into(),
             axum::Json(body),
         )
         .await

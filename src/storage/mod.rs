@@ -97,6 +97,9 @@ const SQL_DELETE_DEDUP_BY_MEMORY_ID: &str =
 /// deleted id.
 const SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID: &str =
     "DELETE FROM forget_tombstones WHERE memory_id = ?1";
+/// #9178 E — the consolidate archive row of an id the `RestoreSameId` arm revives.
+const SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON: &str =
+    "DELETE FROM archived_memories WHERE id = ?1 AND archive_reason = ?2";
 /// #2447 — scalar namespace-by-id read for the federation receive-side
 /// namespace-scope gates (single SQL SSOT; see [`namespace_by_id`]).
 const SQL_SELECT_NAMESPACE_BY_ID: &str = "SELECT namespace FROM memories WHERE id = ?1";
@@ -919,6 +922,8 @@ mod title_slot_archive;
 // #10011 — the attested-update entry point the session-signer re-seal uses.
 pub mod row_attestation;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
+mod merge_version_4216;
+mod version_repair_4371;
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
     ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
@@ -2323,7 +2328,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                 -- If-Match could overwrite the merge invisibly. The decay
                 -- sweep remains the only documented non-bumping mutator
                 -- (tests/non_version_bumping_sites_1036.rs).
-                version = memories.version + 1,
+                version = MIN(memories.version, 9223372036854775806) + 1,
                 -- v1.0.0 (#1945) + v1.0.0 #2394 — the epistemic-typing
                 -- provenance FOLLOWS THE KIND THAT ACTUALLY WON. `memory_kind`
                 -- above is STICKY (a stored `reflection` / `persona` is never
@@ -2794,6 +2799,12 @@ fn insert_inner(
         // on the federation-receive funnel stays intact). Same tx as the insert.
         if matches!(conflict_arm, InsertConflictArm::RestoreSameId) {
             conn.execute(SQL_DELETE_FORGET_TOMBSTONE_BY_MEMORY_ID, params![actual_id])?;
+            // #9178 E: a live row never also keeps its consolidate archive row.
+            let reason = field_names::ARCHIVE_REASON_CONSOLIDATE;
+            conn.execute(
+                SQL_DELETE_ARCHIVE_ROW_BY_ID_REASON,
+                params![actual_id, reason],
+            )?;
         }
         // #3323 — advisory per-lineage + per-namespace token/cost accounting.
         // Metered ONLY on LOCAL authorship (`stamp_local_clock`): a
@@ -4228,7 +4239,7 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
         decontaminate::Observed::NotContained => return Ok(false),
     }
     let changed = tx.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = version + 1 \
+        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         params![
             crate::models::LifecycleState::Open.as_str(),
@@ -4290,7 +4301,7 @@ pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     let n = conn.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = version + 1 \
+        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         params![
             crate::models::LifecycleState::Open.as_str(),
@@ -5646,7 +5657,7 @@ pub fn undo_in_place_edit(
     // with_daemon_signature + append idiom. `update_with_expected_version`
     // opens + commits its own tx, so we are back in autocommit here; use
     // the public `append_signed_event` which opens its own tx.
-    let after_version = live.version + 1;
+    let after_version = live.version.saturating_add(1);
     let ph = crate::signed_events::payload_hash(
         format!(
             "memory.undo_in_place_edit|{id}|{}|{after_version}",
@@ -9894,8 +9905,12 @@ pub fn create_link_signed_with_window(
     // entirely, so a caller-supplied expiry could never land), and
     // `created_at` / `valid_from` bind SEPARATE parameters instead of sharing
     // `?4` — the postgres twin has always bound all three independently.
-    let savepoint = link_savepoint::LinkSavepoint::open(conn)?; // #7559
-    let inserted = conn.execute(
+    // #7095 + #7559 — the link row and its `memory_link.created` audit row
+    // commit together under one write transaction + savepoint.
+    let inserted = in_write_txn(conn, || {
+        let savepoint = link_savepoint::LinkSavepoint::open(conn)?; // #7559
+        let inserted = conn
+            .execute(
         "INSERT OR IGNORE INTO memory_links \
             (source_id, target_id, relation, created_at, valid_from, valid_until, signature, attest_level, observed_by, source_cid, target_cid) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -9915,86 +9930,45 @@ pub fn create_link_signed_with_window(
     )
     .map_err(|e| savepoint.abort(e))?;
 
-    // v0.7.0 S4-INFO2 — append a `memory_link.created` row to
-    // `signed_events` so the audit ledger reflects every new link
-    // (signed or unsigned). The `payload_hash` binds to the same
-    // canonical CBOR that the H2 signer hashed (or would have, for
-    // unsigned rows) so an auditor can re-derive the bytes and check
-    // them against the row.
-    //
-    // Best-effort: a failure here logs a warn but does NOT roll back
-    // the link insert. Cratering a legitimate write because the
-    // append-only ledger had a transient SQLite error would punish
-    // the caller for a substrate problem they cannot fix — same
-    // discipline as `invalidate_link`'s `memory_link.invalidated`
-    // emit (see also A2's pattern on `execute_pending_action`).
-    //
-    // We only emit when the INSERT actually wrote a row.
-    // `INSERT OR IGNORE` returns `Ok(0)` on a uniqueness-conflict
-    // replay of an existing `(source_id, target_id, relation)`; in
-    // that case the audit row was already appended on the original
-    // create call, and re-appending would generate a misleading
-    // duplicate-create event.
-    if inserted > 0 {
-        let agent_for_event = observed_by_col
-            .map(str::to_string)
-            .unwrap_or_else(|| "unknown".to_string());
-        let signable = crate::identity::sign::SignableLink {
-            src_id: source_id,
-            dst_id: target_id,
-            relation,
-            observed_by: observed_by_col,
-            created_at: Some(created_at_str.as_str()),
-            // #3178 — the audit pre-image must be re-derivable from the ROW,
-            // so it commits to the persisted window, not to `now`/`None`.
-            valid_from: Some(valid_from_str.as_str()),
-            valid_until: valid_until_str.as_deref(),
-        };
-        match link_savepoint::encode_audit_preimage(&signable) {
-            Ok(cbor) => {
-                let event = crate::signed_events::SignedEvent {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    agent_id: agent_for_event,
-                    event_type: crate::signed_events::event_types::MEMORY_LINK_CREATED.to_string(),
-                    payload_hash: crate::signed_events::payload_hash(&cbor),
-                    signature: signature.clone(),
-                    attest_level: attest_level.to_string(),
-                    timestamp: Utc::now().to_rfc3339(),
-                    ..crate::signed_events::SignedEvent::default()
-                };
-                if conn.is_autocommit() {
-                    if let Err(e) = crate::signed_events::append_signed_event(conn, &event) {
-                        tracing::warn!(
-                            target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                            source_id, target_id, relation,
-                            "failed to append memory_link.created audit row: {e}"
-                        );
-                    }
-                } else {
-                    // #7092 — inside a caller-owned transaction (the
-                    // consolidate tombstone edge) `append_signed_event`
-                    // cannot open its own `BEGIN IMMEDIATE`: the nested
-                    // BEGIN failed and the warn-drop above lost the audit
-                    // row. Append on the caller's transaction instead and
-                    // fail CLOSED: the error unwinds the owner, so a link
-                    // never commits without its audit row. The off-table
-                    // anchor rides the owner's frame and is emitted only
-                    // after its COMMIT.
-                    let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
-                        .context("append memory_link.created audit row in the caller transaction")
-                        .map_err(|e| savepoint.abort(e))?;
-                    crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
-                }
-            }
-            // #7657 - fail closed inside a caller transaction (rolls the link back).
-            Err(e) if !conn.is_autocommit() => return Err(savepoint.abort(e)),
-            Err(e) => tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                source_id, target_id, relation,
-                "failed to encode canonical CBOR for memory_link.created audit: {e}"
-            ),
+        // Fail closed (#7095 + #7559): the append runs inside the SAME
+        // transaction + savepoint as the INSERT, so an encode or append error
+        // rolls the link back and is returned. The audit anchor is handed to
+        // the transaction owner, which records it after COMMIT (#7241).
+        if inserted > 0 {
+            let agent_for_event = observed_by_col
+                .map(str::to_string)
+                .unwrap_or_else(|| "unknown".to_string());
+            let signable = crate::identity::sign::SignableLink {
+                src_id: source_id,
+                dst_id: target_id,
+                relation,
+                observed_by: observed_by_col,
+                created_at: Some(created_at_str.as_str()),
+                // #3178 — the audit pre-image must be re-derivable from the ROW,
+                // so it commits to the persisted window, not to `now`/`None`.
+                valid_from: Some(valid_from_str.as_str()),
+                valid_until: valid_until_str.as_deref(),
+            };
+            let cbor =
+                link_savepoint::encode_audit_preimage(&signable).map_err(|e| savepoint.abort(e))?;
+            let event = crate::signed_events::SignedEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                agent_id: agent_for_event,
+                event_type: crate::signed_events::event_types::MEMORY_LINK_CREATED.to_string(),
+                payload_hash: crate::signed_events::payload_hash(&cbor),
+                signature: signature.clone(),
+                attest_level: attest_level.to_string(),
+                timestamp: Utc::now().to_rfc3339(),
+                ..crate::signed_events::SignedEvent::default()
+            };
+            let anchor = crate::signed_events::append_signed_event_no_tx(conn, &event)
+                .context("append memory_link.created audit row")
+                .map_err(|e| savepoint.abort(e))?;
+            crate::storage::escalation_deferral::defer_audit_anchor(conn, anchor);
         }
-    }
+        savepoint.release()?;
+        Ok(inserted)
+    })?;
 
     // v1.0.0 #3051 (R-405) — `INSERT OR IGNORE` wrote NOTHING when the
     // `(source_id, target_id, relation)` edge already existed, yet we were
@@ -10006,7 +9980,6 @@ pub fn create_link_signed_with_window(
     // what is ACTUALLY STORED instead. Fail closed: an unreadable, missing, or
     // unrecognised column reports `unsigned` — the weakest honest claim — and
     // never the stronger computed one.
-    savepoint.release()?;
     if inserted == 0 {
         return Ok(stored_link_attest_level(
             conn, source_id, target_id, relation,
@@ -10961,6 +10934,19 @@ pub fn consolidate_with_expected_versions(
             // the FK survives because there is no delete + cascade — so
             // multi-hop store -> reflect -> consolidate lineage stays
             // navigable across the consolidation boundary.
+            // #10012 — with a session signer installed the `derived_from`
+            // edges are signed by the session key when the session covers
+            // the consolidator; under strict mode an edge the session cannot
+            // sign refuses the whole consolidation (the transaction rolls
+            // back). Without a session the legacy unsigned edge stands.
+            let link_kp =
+                match crate::identity::session_signer::side_row_signer(consolidator_agent_id)
+                    .map_err(|reason| anyhow::anyhow!(reason))?
+                {
+                    crate::identity::session_signer::SideRowSigner::Session(kp) => Some(kp),
+                    crate::identity::session_signer::SideRowSigner::NoSession
+                    | crate::identity::session_signer::SideRowSigner::NotCoveredPermissive => None,
+                };
             for (id, _cid, _version, _source_ns) in &source_rows {
                 // #7111 — a source that IS the upserted destination row is
                 // the surviving summary itself: never link it to itself or
@@ -10968,17 +10954,19 @@ pub fn consolidate_with_expected_versions(
                 if id == &new_id {
                     continue;
                 }
-                // C -> source `derived_from`, routed through the UNSIGNED
-                // `create_link` wrapper -> `create_link_signed(.., None)`
-                // (COND 6): that path populates `source_cid`/`target_cid`.
+                // C -> source `derived_from`, through `create_link_signed`
+                // with the session key resolved above (`None` without a
+                // session, the legacy unsigned edge) (COND 6): that path
+                // populates `source_cid`/`target_cid`.
                 // The Pass-0 acyclicity guard is satisfied by construction —
                 // C's `created_at == now` is never older than a retained
                 // source's.
-                create_link(
+                create_link_signed(
                     conn,
                     &new_id,
                     id,
                     crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
+                    link_kp.as_ref(),
                 )?;
                 // Logical delete: exclude the source from ordinary recall
                 // while keeping the row (and its cid) reachable as a lineage
@@ -11005,16 +10993,23 @@ pub fn consolidate_with_expected_versions(
                 }
             }
         } else {
-            // LEGACY hard-DELETE path. We intentionally do NOT create
-            // derived_from links before deletion because ON DELETE CASCADE
-            // would immediately remove them; source IDs live in
-            // `metadata.derived_from` (non-navigable, plus the cid twin
+            // LEGACY disposition (tombstone sub-flag OFF). We intentionally
+            // do NOT create derived_from links before removal because ON
+            // DELETE CASCADE would immediately remove them; source IDs live
+            // in `metadata.derived_from` (non-navigable, plus the cid twin
             // above when the master flag is on) instead.
+            //
+            // #9018 — ARCHIVE-FIRST, never a bare hard delete: each source
+            // row and its links move into the archive under
+            // `archive_reason = 'consolidate'` in THIS transaction (the
+            // `delete_archive_first` precedent; `archive_memory` joins the
+            // open tx and keeps the record-stop fence), so the merged-away
+            // text stays restorable and a failure rolls the summary back too.
             for id in ids {
                 if id == &new_id {
                     continue;
                 }
-                delete(conn, id)?;
+                archive_memory(conn, id, Some(field_names::ARCHIVE_REASON_CONSOLIDATE))?;
             }
         }
 
@@ -12801,6 +12796,45 @@ pub fn invalidate_link(
     valid_until: Option<&str>,
     actor: Option<&str>,
 ) -> Result<Option<InvalidateResult>> {
+    invalidate_link_resigned(
+        conn,
+        source_id,
+        target_id,
+        relation,
+        valid_until,
+        actor,
+        None,
+    )
+}
+
+/// [`invalidate_link`] under the session signer `resign` (#10012): inside the
+/// same write transaction the superseded row is re-signed when, and only
+/// when, its stored signature is the session's own and verifies.
+///
+/// Without a session signer (`resign` `None`) the H5 semantics are
+/// unchanged: the prior signature is cleared and recorded on the
+/// `memory_link.invalidated` audit leaf. With one, the decision is
+/// [`crate::identity::session_signer::edge_invalidation_decision`] on the row
+/// as read in this transaction: the session's own verifying edge is signed
+/// AS STORED (its `observed_by`, `created_at`, `valid_from` and the stored
+/// `valid_until`, the exact pre-image `memory_verify` rebuilds) and persisted
+/// `self_signed`; a broken or foreign signature is refused with nothing
+/// changed; an unsigned edge stays unsigned (strict mode refuses it).
+///
+/// # Errors
+///
+/// Every [`invalidate_link`] error, the exact refusal of the decision above,
+/// and a signing or persistence failure of the re-seal, which rolls the whole
+/// invalidation back.
+pub fn invalidate_link_resigned(
+    conn: &Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    valid_until: Option<&str>,
+    actor: Option<&str>,
+    resign: Option<&crate::identity::keypair::AgentKeypair>,
+) -> Result<Option<InvalidateResult>> {
     // #3203 — record-stop fence. `invalidate_link` MUTATES `memory_links`
     // (and appends a `signed_events` leaf), so it belongs behind the same
     // #1955 R45 fence every other link-plane write sits behind — the create
@@ -12889,6 +12923,34 @@ pub fn invalidate_link(
     };
     let (prior, prior_signature, _prior_attest, observed_by, valid_from, created_at) = prior_row;
     let was_signed = prior_signature.is_some();
+    // #10012 — under a session signer, decide on the link AS READ inside this
+    // transaction (no window between the check and the write): re-sign only
+    // the session's own link whose stored signature verifies; refuse a
+    // broken or foreign signature in both postures; leave an unsigned link
+    // unsigned (permissive) or refuse it (strict).
+    let reseal = crate::identity::session_signer::edge_invalidation_decision(
+        resign,
+        &crate::identity::sign::SignableLink {
+            src_id: source_id,
+            dst_id: target_id,
+            relation,
+            observed_by: observed_by.as_deref(),
+            created_at: created_at.as_deref(),
+            valid_from: valid_from.as_deref(),
+            valid_until: prior.as_deref(),
+        },
+        prior_signature.as_deref(),
+        crate::identity::attest::require_agent_attestation_for(
+            crate::identity::attest::WriteSurface::Mcp,
+        ),
+    );
+    let reseal = match reseal {
+        Ok(decision) => decision,
+        Err(text) => {
+            rollback();
+            return Err(crate::errors::refusal(text));
+        }
+    };
 
     let update_result = if was_signed {
         // v0.7.0 #628 H5 — clear the signing surface so a future
@@ -12995,6 +13057,43 @@ pub fn invalidate_link(
                      (rolled back signature clearing): {e}"
                 ));
             }
+        }
+    }
+
+    // #10012 — the session signer re-seals its own superseded edge inside
+    // this transaction; a failure rolls the invalidation back.
+    if let Some(kp) = resign
+        && reseal == crate::identity::session_signer::EdgeReseal::Reseal
+    {
+        let link = crate::identity::sign::SignableLink {
+            src_id: source_id,
+            dst_id: target_id,
+            relation,
+            observed_by: Some(kp.agent_id.as_str()),
+            created_at: created_at.as_deref(),
+            valid_from: valid_from.as_deref(),
+            valid_until: Some(stored.as_str()),
+        };
+        let resealed = crate::identity::sign::sign(kp, &link).and_then(|sig| {
+            conn.execute(
+                "UPDATE memory_links SET signature = ?4, attest_level = ?5 \
+                  WHERE source_id = ?1 AND target_id = ?2 AND relation = ?3",
+                params![
+                    source_id,
+                    target_id,
+                    relation,
+                    sig,
+                    crate::models::AttestLevel::SelfSigned.as_str()
+                ],
+            )
+            .map_err(anyhow::Error::from)
+        });
+        if let Err(e) = resealed {
+            rollback();
+            return Err(anyhow::anyhow!(
+                "failed to re-seal the invalidated link with the session signer \
+                 (rolled back the invalidation): {e}"
+            ));
         }
     }
 
@@ -13674,7 +13773,7 @@ pub(crate) fn stamp_contaminated_descendants_as(
         let mut read = conn.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
         let mut upd = conn.prepare(
             "UPDATE memories \
-                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = version + 1 \
+                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
         )?;
         for node in &descendants {
@@ -13979,7 +14078,7 @@ pub fn swarm_rewind(
         let mut read = tx.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
         let mut upd = tx.prepare(
             "UPDATE memories \
-                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = version + 1 \
+                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
         )?;
 
@@ -17842,8 +17941,12 @@ fn purge_archive_matching(
     sql_params: &[&dyn rusqlite::types::ToSql],
 ) -> Result<usize> {
     let Some(store) = crate::erasure::archive_sync::store_if_dir_present(conn) else {
+        // #7097 - one write transaction with or without a cold tier, like the
+        // postgres purge: the DELETE settles as a unit and joins a caller's tx.
         let sql = format!("DELETE FROM archived_memories WHERE {where_clause}");
-        return Ok(conn.execute(&sql, sql_params)?);
+        return crate::storage::connection::in_write_txn(conn, || {
+            Ok(conn.execute(&sql, sql_params)?)
+        });
     };
     // Lock acquisition precedes BEGIN IMMEDIATE. Detached sweep/reconcile code
     // uses a dedicated connection and never waits on the handler mutex while
@@ -18591,27 +18694,12 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // peer's agent left a row nothing could decrypt. Seal to the identity the
     // surviving row RETAINS instead. A losing inbound row keeps the local
     // envelope, which is already consistent — nothing to reconcile there.
-    // v1.0.0 #2383 (N1) — same atomic seal/upsert/reconcile unit as
-    // `insert_inner`: only taken under at-rest encryption, and only when this
-    // call owns the transaction (the federation receive loop wraps batches in
-    // its own tx). Encryption off ⇒ byte-identical to pre-#2383.
-    // v1.0.0 #2383 (N1) seal/upsert/reconcile atomicity AND #2954 append-only
-    // COW-SUPERSEDE probe/upsert/leaf atomicity share ONE `BEGIN IMMEDIATE`: the
-    // write lock is taken up front so BOTH the encryption reconcile and the
-    // newer-wins pre-image probe cannot race the upsert they bracket. Only taken
-    // when this call owns the connection (autocommit) and at least one of the
-    // two concerns is live (the federation receive loop wraps batches in its own
-    // tx, whose lock already covers both).
-    //
-    // #4206 — the pre-merge archive snapshot is a THIRD concern that is live on
-    // EVERY configuration: a newer inbound row that wins the title slot rewrites
-    // the local row's text, and the snapshot of the text it replaces must land
-    // in the same write transaction as that rewrite (probe → snapshot → upsert
-    // atomic, no window in which the text is neither archived nor live). So the
-    // write lock is now taken whenever this call owns the connection (above).
-    //
-    // v1.0.0 #4029 (SEC, erasure) — the G30 forget-tombstone guard also runs
-    // under this write lock so a concurrent forget/hard-delete cannot race.
+    // v1.0.0 #2383 (N1) seal/upsert/reconcile atomicity, #2954 append-only
+    // COW-SUPERSEDE probe/upsert/leaf atomicity, #4206 pre-merge archive
+    // snapshot, #4216 pre-image/upsert/version-bump, AND #4029 G30
+    // forget-tombstone guard share ONE `BEGIN IMMEDIATE` (taken above whenever
+    // this call owns the connection; the federation receive loop wraps batches
+    // in its own tx, whose lock already covers all of them).
     let sealed_merge = (|| -> Result<String> {
         if memory_is_tombstoned(conn, &mem.id)? {
             log_forget_tombstone_drop(&mem.id);
@@ -18630,6 +18718,13 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         // inbound row wins AND its plaintext differs (a replay must not replace
         // the last recoverable preimage).
         snapshot_title_slot_preimage_if_overwritten(conn, merge_preimage.as_ref(), mem)?;
+        // #4216 / #4218 — the slot row's user data + version before the upsert,
+        // and the inbound version bounded against it.
+        let slot_pre = merge_version_4216::read_slot_preimage(conn, &mem.title, &mem.namespace)?;
+        let bounded_version = crate::models::replicated_version::bounded_inbound_version(
+            mem.version,
+            slot_pre.as_ref().map(|p| p.version),
+        );
         let seal = seal_content_for_upsert(conn, mem)?;
         let content_to_store = seal.content_to_store.as_str();
         let encrypted_envelope: Option<&[u8]> = seal.envelope_bytes();
@@ -18683,7 +18778,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
                 confidence_signals_json,
                 mem.confidence_decayed_at,
                 mentioned_entity_id,
-                mem.version,
+                bounded_version,
                 mem.lifecycle_state.as_str(),
                 encrypted_envelope,
                 cid_stamp.cid,
@@ -18702,6 +18797,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         // #2383 (N1) — invariant backstop; a no-op when the inbound row lost
         // the newer-wins tiebreak (our envelope is not the one on the row).
         reconcile_envelope_owner(conn, &actual_id, &mem.content, &seal)?;
+        merge_version_4216::bump_if_user_data_changed(conn, slot_pre.as_ref(), &actual_id)?;
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the
         // federation newer-wins upsert above rewrote an existing `(title,
         // namespace)` row's durable `content` in place ONLY when the inbound
@@ -20194,7 +20290,7 @@ pub fn reown(
         let update_sql = format!(
             "UPDATE memories \
              SET metadata = json_set(metadata, '$.agent_id', ?1), \
-                 version = version + 1, updated_at = ?2 \
+                 version = MIN(version, 9223372036854775806) + 1, updated_at = ?2 \
              WHERE {update_ns}{owner_filter}"
         );
         let rewritten = match namespace {
@@ -29023,7 +29119,9 @@ mod tests {
         assert_eq!(got.priority, 9);
         assert!((got.confidence - 0.8).abs() < f64::EPSILON);
         assert_eq!(got.access_count, 40, "access_count is max(40, 7)");
-        assert_eq!(got.version, 7, "version is max(7, 3) — never rolls back");
+        // #4216: GREATEST(7, 3) = 7 (never rolls back) and the merge changed user
+        // data (content / tags / priority), so the version moves one past it.
+        assert_eq!(got.version, 8, "version is max(7, 3) + 1 for a data change");
         // metadata deep-merge keeps disjoint keys on both sides.
         assert_eq!(got.metadata["k_local"], serde_json::json!(1));
         assert_eq!(got.metadata["k_remote"], serde_json::json!(2));
@@ -34217,11 +34315,11 @@ mod tests {
     }
 
     #[test]
-    fn test_create_link_signed_emit_failure_does_not_roll_back() {
+    fn test_create_link_signed_emit_failure_rolls_back_link_7095() {
         // Drop the signed_events table to simulate a substrate
         // problem (schema drift, disk error mapped to a SQL
-        // failure). The link create must still commit and the
-        // function must return Ok — the audit emit is best-effort.
+        // failure). #7095: the audit row is part of the link
+        // transaction, so the create fails closed and no link persists.
         let conn = test_db();
         let src = make_memory("s4info2-fail-src", "test", Tier::Long, 5);
         let tgt = make_memory("s4info2-fail-tgt", "test", Tier::Long, 5);
@@ -34233,11 +34331,11 @@ mod tests {
 
         let result = create_link_signed(&conn, &src.id, &tgt.id, "related_to", None);
         assert!(
-            result.is_ok(),
-            "audit emit failure must not crater the link create: {result:?}"
+            result.is_err(),
+            "audit emit failure must fail the link create: {result:?}"
         );
 
-        // The link itself must have persisted.
+        // The link itself must have rolled back.
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM memory_links \
@@ -34247,8 +34345,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 1,
-            "link row must have committed despite audit failure"
+            count, 0,
+            "link row must roll back with its failed audit row"
         );
     }
 

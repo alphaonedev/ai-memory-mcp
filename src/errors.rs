@@ -364,6 +364,11 @@ pub mod msg {
     /// four MCP mutation handlers (the HTTP twin lives in
     /// `handlers::parity::require_caller_owns_memory`).
     pub const CALLER_DOES_NOT_OWN_MEMORY: &str = "caller does not own this memory";
+    /// #3193 / #7596 - the archive-verb refusal reason for a live row with
+    /// no `agent_id` stamp. The one SSOT both SAL adapters
+    /// (`archive_by_ids`) refuse with; refusing leaves the row live.
+    pub const REASON_UNSTAMPED_TENANT_ARCHIVE: &str =
+        "memory has no agent_id stamp; tenant archives refused (use admin path)";
     /// #939 / #3426 — the symmetric link-DELETE owner-gate refusal (either
     /// endpoint's owner may sever an edge; a caller owning neither is
     /// refused). Hoisted from the two `DELETE /api/v1/links` branches so the
@@ -417,6 +422,13 @@ pub mod msg {
     pub const ID_REQUIRED: &str = "id is required";
     pub const CONTENT_REQUIRED: &str = "content is required";
     pub const TITLE_REQUIRED: &str = "title is required";
+    /// #9018 — consolidate with no caller summary and no LLM wired. One
+    /// text for MCP and HTTP, so neither transport writes a placeholder.
+    pub const CONSOLIDATE_SUMMARY_REQUIRED: &str =
+        "summary is required (or use smart/autonomous tier for auto-summarization)";
+    /// #9018 — prefix of the consolidate refusal when the LLM summary fails
+    /// (transport error, timeout, truncated, empty or malformed reply).
+    pub const CONSOLIDATE_LLM_SUMMARY_FAILED: &str = "LLM summarization failed";
     pub const MEMORY_ID_REQUIRED: &str = "memory_id is required";
     pub const NAMESPACE_REQUIRED: &str = "namespace is required";
     pub const SOURCE_ID_REQUIRED: &str = "source_id is required";
@@ -1247,8 +1259,29 @@ impl std::fmt::Display for ReflectionNotFound {
 
 impl std::error::Error for ReflectionNotFound {}
 
+/// #10012 — the session write-seal funnel refuses inside a SQL trigger, so
+/// its refusal arrives as a driver error. Map it back to our own refusal.
+fn funnel_refusal_of(e: &rusqlite::Error) -> Option<String> {
+    match e {
+        rusqlite::Error::SqliteFailure(_, Some(text)) => {
+            crate::identity::session_signer::funnel_refusal(text)
+        }
+        rusqlite::Error::UserFunctionError(inner) => {
+            crate::identity::session_signer::funnel_refusal(&inner.to_string())
+        }
+        _ => None,
+    }
+}
+
 impl From<anyhow::Error> for MemoryError {
     fn from(e: anyhow::Error) -> Self {
+        if let Some(refusal) = e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+            .and_then(funnel_refusal_of)
+        {
+            return Self::Refused(refusal);
+        }
         // #3713 — a chain whose root was planted by `refusal` /
         // `invalid_input` is our own text; nothing to classify.
         if let Some(own) = e.downcast_ref::<OwnText>() {
@@ -1367,6 +1400,9 @@ impl From<anyhow::Error> for MemoryError {
 
 impl From<rusqlite::Error> for MemoryError {
     fn from(e: rusqlite::Error) -> Self {
+        if let Some(refusal) = funnel_refusal_of(&e) {
+            return Self::Refused(refusal);
+        }
         Self::DatabaseError(e.to_string())
     }
 }

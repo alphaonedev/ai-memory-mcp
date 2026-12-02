@@ -44,11 +44,13 @@
 //! safe-by-default posture, every skill HTTP surface MUST be admin-
 //! only until a future cluster lands a richer skill-ACL model.
 
+use crate::handlers::identity_binding::IdentityHeaders;
+
 use crate::models::field_names;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -116,7 +118,7 @@ fn refuse_skills_on_postgres(
 /// `POST /api/v1/skill` — register a new skill from an inline body.
 pub async fn skill_register_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     // #3183 — the skills substrate is sqlite-only; on a postgres-backed
@@ -190,7 +192,7 @@ pub struct SkillListQuery {
 
 pub async fn skill_list_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Query(q): Query<SkillListQuery>,
 ) -> impl IntoResponse {
     // #3183 — the skills substrate is sqlite-only; on a postgres-backed
@@ -243,7 +245,7 @@ pub async fn skill_list_route(
 /// `GET /api/v1/skill/{id}` — full activation payload (body included).
 pub async fn skill_get_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     // #3183 — the skills substrate is sqlite-only; on a postgres-backed
@@ -350,7 +352,7 @@ pub struct SkillResourceQuery {
 
 pub async fn skill_resource_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     Query(q): Query<SkillResourceQuery>,
 ) -> impl IntoResponse {
@@ -391,7 +393,7 @@ pub struct SkillExportBody {
 
 pub async fn skill_export_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     Json(body): Json<SkillExportBody>,
 ) -> impl IntoResponse {
@@ -444,7 +446,7 @@ pub struct SkillPromoteBody {
 
 pub async fn skill_promote_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     Json(body): Json<SkillPromoteBody>,
 ) -> impl IntoResponse {
@@ -530,7 +532,7 @@ pub struct SkillComposeBody {
 
 pub async fn skill_compose_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body: Option<Json<SkillComposeBody>>,
 ) -> impl IntoResponse {
@@ -583,7 +585,7 @@ pub struct SkillRetireBody {
 
 pub async fn skill_retire_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body: Option<Json<SkillRetireBody>>,
 ) -> impl IntoResponse {
@@ -639,7 +641,7 @@ pub struct SkillDeleteBody {
 
 pub async fn skill_delete_route(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     Path(id): Path<String>,
     body: Option<Json<SkillDeleteBody>>,
 ) -> impl IntoResponse {
@@ -800,8 +802,14 @@ mod promote_status_4622_tests {
         for (label, err, expected) in cases {
             let body = promote_error_message(err);
             assert_eq!(body, expected, "{label}");
-            for leak in ["hunter2", "postgres://", "/var/db", "/srv/tenant", "EACCES"] {
-                assert!(!body.contains(leak), "{label}: {leak} leaked into {body}");
+            for (case_idx, leak) in ["hunter2", "postgres://", "/var/db", "/srv/tenant", "EACCES"]
+                .iter()
+                .enumerate()
+            {
+                assert!(
+                    !body.contains(leak),
+                    "{label}: fixture #{case_idx} leaked into the body"
+                );
             }
         }
     }
@@ -856,7 +864,10 @@ mod promote_status_4622_tests {
     fn issue_4622_reworded_display_keeps_404() {
         let err =
             anyhow::Error::new(ReflectionNotFound::new("x")).context("a wholly different wording");
-        assert!(!err.to_string().contains("not found"), "{err}");
+        assert!(
+            !err.to_string().contains("not found"),
+            "the output must not contain the forbidden text"
+        );
         assert_eq!(promote_error_status(&err), StatusCode::NOT_FOUND);
     }
 
@@ -1026,7 +1037,7 @@ mod skill_read_error_8834_tests {
             for (route, (status, body)) in routes {
                 assert_eq!(status, want_status, "route={route} e={e}");
                 assert_eq!(body, want_body, "route={route} e={e}");
-                assert!(!body.contains(STORED), "route={route} leaked: {body}");
+                assert!(!body.contains(STORED), "route={route}");
             }
         }
         // #9174 R2 — an export refusal is a 400 with its own fixed text, and

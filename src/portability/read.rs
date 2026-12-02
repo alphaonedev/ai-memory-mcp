@@ -287,12 +287,20 @@ pub fn read_archived_memory(conn: &Connection, id: &str) -> Result<Option<Archiv
     }
 }
 
+/// Column name for `archived_memories.original_tier` (shared across SQLite/PG archive migration).
+pub(crate) const COL_ORIGINAL_TIER: &str = "original_tier";
+/// Column name for `archived_memories.original_expires_at` (shared across SQLite/PG archive migration).
+pub(crate) const COL_ORIGINAL_EXPIRES_AT: &str = "original_expires_at";
+
 /// The shared `archived_memories` row mapper (one SSOT for the read-all
-/// export path and the #3151 single-row divergence probe).
-fn row_to_archived_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedMemoryRow> {
+/// export path, the #3151 single-row divergence probe, and the #9946 SAL
+/// paged archive export).
+pub(crate) fn row_to_archived_memory(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ArchivedMemoryRow> {
     let memory = crate::storage::row_to_memory(row)?;
     let original_tier = row
-        .get::<_, Option<String>>("original_tier")
+        .get::<_, Option<String>>(COL_ORIGINAL_TIER)
         .unwrap_or(None)
         .and_then(|s| Tier::from_str(&s));
     Ok(ArchivedMemoryRow {
@@ -303,14 +311,14 @@ fn row_to_archived_memory(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArchivedM
             .unwrap_or_else(|_| "ttl_expired".to_string()),
         original_tier,
         original_expires_at: row
-            .get::<_, Option<String>>("original_expires_at")
+            .get::<_, Option<String>>(COL_ORIGINAL_EXPIRES_AT)
             .unwrap_or(None),
         embedding: row.get::<_, Option<Vec<u8>>>("embedding").unwrap_or(None),
         embedding_dim: row
             .get::<_, Option<i32>>(field_names::EMBEDDING_DIM)
             .unwrap_or(None),
         embedding_space: row
-            .get::<_, Option<String>>("embedding_space")
+            .get::<_, Option<String>>(field_names::EMBEDDING_SPACE)
             .unwrap_or(None),
         atomised_into: row
             .get::<_, Option<i64>>(field_names::ATOMISED_INTO)

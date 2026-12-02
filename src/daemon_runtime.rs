@@ -8816,52 +8816,13 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let from_display = crate::url_display::store_url_display(&from_url);
     let to_display = crate::url_display::store_url_display(&to_url);
     if args.json {
-        let value = serde_json::json!({
-            "from_url": from_display,
-            "to_url": to_display,
-            "memories_read": report.memories_read,
-            "memories_written": report.memories_written,
-            "embeddings_copied": report.embeddings_copied,
-            // v1.0.0 #3085 — vectors whose source `embedding_space` was
-            // unattributed (SQL NULL / empty) and were therefore NOT copied;
-            // the destination re-derives them from the durable text on its
-            // own backfill sweep.
-            "embeddings_unattributed": report.embeddings_unattributed,
-            // #3435 — the `memory_links` tallies (F6 Gap 2) were on the
-            // `MigrationReport` and in `docs/migration-v0.7.0-postgres.md`
-            // but never on the wire; an operator sizing a lineage-heavy
-            // migrate needs them.
-            "links_read": report.links_read,
-            "links_written": report.links_written,
-            "links_skipped": report.links_skipped,
-            "atom_parents_absent": report.atom_parents_absent, // #10411 F1
-            "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
-            "batches": report.batches,
-            "errors": report.errors,
-            "dry_run": report.dry_run,
-        });
+        let value = migrate::render_report_json(&report, &from_display, &to_display);
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        println!("migration report");
-        println!("  from:              {from_display}");
-        println!("  to:                {to_display}");
-        println!("  memories_read:     {}", report.memories_read);
-        println!("  memories_written:  {}", report.memories_written);
-        println!("  embeddings_copied: {}", report.embeddings_copied);
-        println!(
-            "  embeddings_unattributed: {}",
-            report.embeddings_unattributed
+        print!(
+            "{}",
+            migrate::render_report_text(&report, &from_display, &to_display)
         );
-        println!("  links_read:        {}", report.links_read);
-        println!("  links_written:     {}", report.links_written);
-        println!("  links_skipped:     {}", report.links_skipped);
-        println!("{}", report.atom_parents_absent_text());
-        println!("  batches:           {}", report.batches);
-        println!("  dry_run:           {}", report.dry_run);
-        println!("  errors:            {}", report.errors.len());
-        for e in &report.errors {
-            println!("    - {e}");
-        }
     }
     if !report.errors.is_empty() {
         anyhow::bail!("migration completed with {} error(s)", report.errors.len());
@@ -9480,7 +9441,7 @@ mod tests {
             .to_string();
         assert!(
             !leaky.contains("secretpw"),
-            "password must be redacted from the refusal, got: {leaky}"
+            "password must be redacted from the refusal"
         );
 
         // Plain filesystem paths pass through untouched.
@@ -9513,7 +9474,7 @@ mod tests {
         );
         assert!(
             !err.contains("secretpw"),
-            "password must be redacted from the refusal, got: {err}"
+            "password must be redacted from the refusal"
         );
     }
 
@@ -9908,7 +9869,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("keyless loopback {host} must warn, not bind silently"));
             assert!(
                 warning.contains("reverse proxy") && warning.contains("off-host"),
-                "warning must name the proxy hazard for {host}: {warning}"
+                "warning must name the proxy hazard for {host}"
             );
         }
     }
@@ -9955,7 +9916,7 @@ mod tests {
             assert!(
                 !err.contains("AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK")
                     && !err.contains("AI_MEMORY_REQUIRE_TLS"),
-                "no downgrade path may be offered: {err}"
+                "no downgrade path may be offered"
             );
         }
     }
@@ -9989,7 +9950,7 @@ mod tests {
         let w = cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Warn, false, false, true);
         assert!(
             w.iter().any(|s| s.contains("INERT") && s.contains("mTLS")),
-            "must warn mTLS-not-configured inert: {w:?}"
+            "must warn mTLS-not-configured inert"
         );
         // mTLS on but no binding map ⇒ INERT warning.
         let w =
@@ -9997,7 +9958,7 @@ mod tests {
         assert!(
             w.iter()
                 .any(|s| s.contains("INERT") && s.contains("BINDING_MAP")),
-            "must warn no-binding-map inert: {w:?}"
+            "must warn no-binding-map inert"
         );
     }
 
@@ -10011,7 +9972,7 @@ mod tests {
             let w = cert_peer_binding_boot_warnings(mode, true, true, false);
             assert!(
                 w.iter().any(|s| s.contains("spoof window is OPEN")),
-                "require_sig=0 + non-enforce must warn open window (mode {mode:?}): {w:?}"
+                "require_sig=0 + non-enforce must warn open window (mode {mode:?})"
             );
         }
         // require_sig=0 but ENFORCE closes it ⇒ no open-window warning.
@@ -10019,7 +9980,7 @@ mod tests {
             cert_peer_binding_boot_warnings(tls::CertPeerBindingMode::Enforce, true, true, false);
         assert!(
             !w.iter().any(|s| s.contains("spoof window is OPEN")),
-            "enforce must NOT warn open window: {w:?}"
+            "enforce must NOT warn open window"
         );
     }
 
@@ -10035,7 +9996,7 @@ mod tests {
             let w = boot_security_posture_warnings(host, PermissionsMode::Enforce, 0, false);
             assert!(
                 w.is_empty(),
-                "loopback {host} must emit no posture warnings, got {w:?}"
+                "loopback {host} must emit no posture warnings"
             );
         }
     }
@@ -10045,11 +10006,7 @@ mod tests {
     #[test]
     fn boot_posture_enforce_zero_rules_warns_r04() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, true);
-        assert_eq!(
-            w.len(),
-            1,
-            "only R-04 expected (attestation required), got {w:?}"
-        );
+        assert_eq!(w.len(), 1, "only R-04 expected (attestation required)");
         assert!(
             w[0].contains("R-04") && w[0].contains("UNGATED"),
             "{}",
@@ -10063,7 +10020,7 @@ mod tests {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 1, true);
         assert!(
             w.is_empty(),
-            "enforce + rules + attestation required → no warnings, got {w:?}"
+            "enforce + rules + attestation required → no warnings"
         );
     }
 
@@ -10072,7 +10029,7 @@ mod tests {
     #[test]
     fn boot_posture_advisory_mode_no_r04() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Advisory, 0, true);
-        assert!(w.is_empty(), "advisory mode does not trip R-04, got {w:?}");
+        assert!(w.is_empty(), "advisory mode does not trip R-04");
     }
 
     /// Non-loopback + permissive attestation (the explicit `=0` opt-out —
@@ -10100,7 +10057,7 @@ mod tests {
     #[test]
     fn boot_posture_worst_case_emits_both_r04_r12() {
         let w = boot_security_posture_warnings("0.0.0.0", PermissionsMode::Enforce, 0, false);
-        assert_eq!(w.len(), 2, "expected both R-04 and R-12, got {w:?}");
+        assert_eq!(w.len(), 2, "expected both R-04 and R-12");
         assert!(w.iter().any(|s| s.contains("R-04")));
         assert!(w.iter().any(|s| s.contains("R-12")));
     }
@@ -12593,7 +12550,7 @@ mod tests {
         }
         shutdown.notify_one();
         let res = handle.await.unwrap();
-        assert!(res.is_ok(), "serve future returned: {res:?}");
+        assert!(res.is_ok(), "the serve future must return Ok");
     }
 
     // ----- bind error surfacing ----------------------------------------
@@ -12621,7 +12578,7 @@ mod tests {
             async {},
         )
         .await;
-        assert!(res.is_err(), "expected bind error, got: {res:?}");
+        assert!(res.is_err(), "expected a bind error");
     }
 
     // ----- v0.7.0 coverage close: dispatch arms for identity/rules/governance ---
@@ -14597,7 +14554,7 @@ mod cov_boot_degrade_arms_3521 {
         .to_string();
         assert!(
             !err.contains("sup3r-s3cret"),
-            "the refusal must never echo the password back to the terminal; got: {err}"
+            "the refusal must never echo the password back to the terminal"
         );
         assert!(
             err.contains("--store-url"),

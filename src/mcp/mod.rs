@@ -897,6 +897,12 @@ pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
 pub(crate) use export_reflection::handle_export_reflection_for_caller;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use export_reflection::{
+    handle_export_reflection_with_reader,
+    read_reflection_member_for_test as read_reflection_member, row_version_mismatch_msg,
+};
 pub use pending::{DlqListError, handle_subscription_dlq_list, handle_subscription_dlq_list_for};
 pub use reflect::{handle_reflect, handle_reflect_caller};
 // Consumed only by the postgres SAL HTTP branch in `route_1111`, which is
@@ -5151,8 +5157,9 @@ pub fn run_mcp_server(
     // active agent's Ed25519 keypair from the default key dir. Missing
     // keypair = unsigned link writes (preserves v0.6.4 behaviour);
     // operator opts in by running `ai-memory identity generate`.
+    // #10012 — an installed session signer wins: its key is the bound key.
     let active_keypair: Option<crate::identity::keypair::AgentKeypair> =
-        load_active_keypair_for_mcp();
+        crate::identity::session_signer::session_keypair().or_else(load_active_keypair_for_mcp);
     if active_keypair.is_some() {
         eprintln!("ai-memory: link signing enabled (Ed25519)");
     }
@@ -15426,7 +15433,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(wpath("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "synthesised consolidated summary"}
+                "message": {"role": "assistant", "content": "synthesised consolidated summary"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;

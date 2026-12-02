@@ -138,11 +138,13 @@ impl PostgresStore {
         // primary LWW key) to a freshness ceiling (identical to the sqlite
         // `db::merge_inbound` boundary, no per-backend drift) so an enrolled
         // relay cannot win the merge by stamping a far-future timestamp.
-        let prepared = crate::models::clamp_inbound_updated_at(
+        let mut prepared = crate::models::clamp_inbound_updated_at(
             sanitized,
             &chrono::Utc::now().to_rfc3339(),
             crate::identity::attest::ATTEST_CREATED_AT_SKEW_SECS,
         );
+        // #4218 — bound the peer's version against the local row.
+        crate::models::replicated_version::bound_inbound_row(&mut prepared, &existing);
         let merged = crate::models::merge_memory(&existing, &prepared);
         // #2863 — atomic `agent_attested` re-assert (postgres twin of the sqlite
         // `db::merge_inbound` path): `sanitize` above demoted the inbound level
@@ -153,8 +155,11 @@ impl PostgresStore {
         // restored level flows into the `metadata` column encoded below, so it is
         // written in the SAME UPDATE (atomic, no crash window). No-op when
         // `receiver_verified` is false.
-        let merged =
+        let mut merged =
             crate::models::reassert_verified_attestation(merged, inbound, receiver_verified);
+        // #4216 — a merge that changed user data moves the version (the shared
+        // predicate, evaluated in this tx against the `FOR UPDATE` row).
+        crate::models::replicated_version::apply_version_rule(&existing, &mut merged);
 
         // Encode the JSON-shaped columns the same way the
         // `apply_remote_memory` insert path does.

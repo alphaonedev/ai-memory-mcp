@@ -640,7 +640,7 @@ fn malformed_error_never_echoes_value_text_9996() {
     ] {
         let err = parse(&raw).unwrap_err();
         let shown = err.to_string();
-        assert!(!shown.contains(CANARY), "{shown}");
+        assert!(!shown.contains(CANARY), "error text must not echo canary");
         assert!(
             matches!(err, OutboundScopeConfigError::Malformed(ref m)
                 if m.starts_with("shape error at line 1 column ")),
@@ -705,7 +705,10 @@ fn config_error_never_echoes_url_credentials_9996() {
     const CANARY: &str = "s3cr3t-canary-9996";
     let raw = format!(r#"{{"https://user:{CANARY}@peer-a:9077": {{"allowed_namespaces": [""]}}}}"#);
     let err = parse(&raw).unwrap_err();
-    assert!(!err.to_string().contains(CANARY), "{err}");
+    assert!(
+        !err.to_string().contains(CANARY),
+        "config error must not echo url credentials"
+    );
 }
 
 fn config_with(urls: &[&str]) -> super::super::FederationConfig {
@@ -1029,8 +1032,14 @@ fn boot_warns_once_per_unscoped_peer_without_credentials_9996() {
     .unwrap();
     assert_eq!(out.matches(WARN_UNSCOPED_PEER).count(), 2, "{out}");
     assert!(out.contains("id-u1") && out.contains("id-u2"), "{out}");
-    assert!(!out.contains("id-all") && !out.contains("id-n"), "{out}");
-    assert!(!out.contains(CANARY), "credential leaked: {out}");
+    assert!(
+        !out.contains("id-all") && !out.contains("id-n"),
+        "scoped peers must not be warned as unscoped"
+    );
+    assert!(
+        !out.contains(CANARY),
+        "credential leaked in boot scope warning"
+    );
     assert_eq!(
         rows.iter().map(|r| r.posture).collect::<Vec<_>>(),
         vec![
