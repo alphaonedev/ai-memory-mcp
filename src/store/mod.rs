@@ -73,6 +73,11 @@ pub(crate) mod postgres_parity;
 #[cfg(feature = "sal-postgres")]
 pub(crate) mod postgres_export_page;
 
+/// #10034 — postgres half of the `memory_atom_columns[]` restore sidecar,
+/// hosted beside `postgres` for the same QUAL-10 reason.
+#[cfg(feature = "sal-postgres")]
+pub(crate) mod postgres_atom_columns;
+
 /// v1.0.0 #3525 — the probe ladder for the migration advisory lock, hosted
 /// beside `postgres` (which is at its QUAL-10 size ceiling) so the wait
 /// schedule #3519 introduced is testable as data rather than as literals
@@ -599,6 +604,35 @@ impl BoxBackendError {
 
 /// Convenience alias — every trait method returns this.
 pub type StoreResult<T> = Result<T, StoreError>;
+
+pub(crate) const OP_READ_ATOM_COLUMNS: &str = "read_atom_columns";
+
+/// #10034 — the atomisation sidecar methods are an admin surface (they read
+/// and set lineage state no other write path exposes): refuse a caller
+/// without `bypass_visibility` before any read or write.
+pub(crate) fn require_atom_columns_admin(ctx: &CallerContext, action: &str) -> StoreResult<()> {
+    if ctx.bypass_visibility {
+        Ok(())
+    } else {
+        Err(StoreError::PermissionDenied {
+            action: action.to_string(),
+            target: "memories atomisation columns".to_string(),
+            reason: "admin surface (export, import and migrate only)".to_string(),
+        })
+    }
+}
+
+/// #10034 — map a sidecar refusal (or any `SQLite` error) of
+/// [`crate::portability::atom_columns::apply`] onto the store error: the
+/// refusal keeps its exact reason as [`StoreError::InvalidInput`].
+pub(crate) fn atom_columns_store_err(e: &anyhow::Error) -> StoreError {
+    match e.downcast_ref::<crate::portability::atom_columns::AtomColumnsRefused>() {
+        Some(r) => StoreError::InvalidInput {
+            detail: r.reason.clone(),
+        },
+        None => StoreError::Backend(BoxBackendError::new(e.to_string())),
+    }
+}
 
 /// v1.0.0 #3085 — SAL-side wrapper over
 /// [`crate::storage::reject_unattributed_embedding_space`], surfacing the
@@ -4655,6 +4689,41 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10034 — read the four restore-only atomisation columns
+    /// (`atomised_into`, `atom_of`, `mentioned_entity_id`, `kind_provenance`)
+    /// of the LIVE rows `ids` names, in `ids` order. `Memory` does not carry
+    /// them, so an export or a migration reads them here for the rows it
+    /// carries. An absent row and a row with all four columns NULL get no
+    /// entry. Admin surface: a caller without `ctx.bypass_visibility` is
+    /// refused with [`StoreError::PermissionDenied`].
+    ///
+    /// Deliberately NO default body (vote A-4): an adapter that does not
+    /// implement it must not compile, rather than report an empty read.
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>;
+
+    /// #10034 — write `entries` onto their live rows in ONE transaction, or
+    /// none of them. Every entry's row must be present; a miss refuses the
+    /// whole call with [`StoreError::InvalidInput`] carrying the exact
+    /// reason, and nothing is written. #10411 F1 (3-agent vote (71472661)):
+    /// an entry whose `atom_of` parent is not recall-visible is written with
+    /// `atom_of` NULL and its other three columns, and is counted and named
+    /// in the returned outcome's `parents_absent`. Returns the rows updated
+    /// and that tally. Admin surface: a caller
+    /// without `ctx.bypass_visibility` is refused with
+    /// [`StoreError::PermissionDenied`].
+    ///
+    /// Deliberately NO default body (vote A-4): a default `Ok` would let a
+    /// restore report success while the columns were dropped.
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied>;
+
     /// v1.0.0 #3288 — one BOUNDED page of the admin export walk: at most
     /// `limit` memory rows strictly after `cursor` in `(created_at, id)`
     /// order, under the expiry cutoff `as_of`, plus the page's range, raw ids,
@@ -6481,6 +6550,27 @@ mod tests {
 
     #[async_trait]
     impl MemoryStore for MinimalStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -6816,6 +6906,28 @@ mod tests {
         struct NotFoundDeleter;
         #[async_trait]
         impl MemoryStore for NotFoundDeleter {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> Capabilities {
                 Capabilities::DURABLE
             }
@@ -7449,6 +7561,27 @@ mod tests {
 
     #[async_trait]
     impl MemoryStore for StalledBackfillStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -7652,6 +7785,27 @@ mod tests {
 
     #[async_trait::async_trait]
     impl MemoryStore for DefaultImplProbeStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::empty()
         }

@@ -366,7 +366,9 @@ pub fn causal_apply_order(
 ) -> Vec<(usize, &crate::models::Memory)> {
     let mut ordered: Vec<(usize, &crate::models::Memory)> = memories.iter().enumerate().collect();
     ordered.sort_by(|(_, a), (_, b)| {
-        (a.updated_at.as_str(), a.id.as_str()).cmp(&(b.updated_at.as_str(), b.id.as_str()))
+        // #10403 — by instant (the one `models::write_clock` key), then id.
+        use crate::models::write_clock::clock_key;
+        (clock_key(&a.updated_at), a.id.as_str()).cmp(&(clock_key(&b.updated_at), b.id.as_str()))
     });
     ordered
 }
