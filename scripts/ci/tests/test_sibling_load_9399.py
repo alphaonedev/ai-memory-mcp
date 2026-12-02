@@ -923,6 +923,7 @@ CENSUS_FORMS = (
 )
 CENSUS_ALLOWLIST = {
     'bench/wake_latency.py': (('spec_from_file_location',), REASON_OUTSIDE_FILE_9857),
+    'check-npm-audit-sdk.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'check_external_pr_approval.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci-sweep-target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/build_lock.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
