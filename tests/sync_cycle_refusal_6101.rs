@@ -76,6 +76,7 @@ async fn run_cycle(db_path: &std::path::Path, peer: &str) -> String {
         peer,
         None,
         BATCH,
+        &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     )
     .await
     .expect_err("the cycle must refuse");

@@ -2204,10 +2204,9 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_restore(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        if db::memory_is_tombstoned(&conn, id).map_err(box_err)? {
-            return Ok(false);
-        }
-        db::restore_archived(&conn, id).map_err(box_err)
+        // #4029 — the tombstone gate and the restore share ONE write
+        // transaction (a separate probe raced a forget on another connection).
+        db::restore_archived_unless_tombstoned(&conn, id).map_err(box_err)
     }
 
     async fn recall_hybrid(
@@ -2764,6 +2763,7 @@ impl MemoryStore for SqliteStore {
 
     async fn list_recall_observations(
         &self,
+        scope: crate::observations::ObservationScope<'_>,
         recall_id: Option<&str>,
         consumed: Option<bool>,
         since: Option<&str>,
@@ -2771,8 +2771,10 @@ impl MemoryStore for SqliteStore {
         limit: usize,
     ) -> StoreResult<Vec<crate::observations::Observation>> {
         let conn = self.state.lock().await;
-        crate::observations::list_observations(&conn, recall_id, consumed, since, until, limit)
-            .map_err(box_err)
+        crate::observations::list_observations(
+            &conn, scope, recall_id, consumed, since, until, limit,
+        )
+        .map_err(box_err)
     }
 
     async fn record_recall_observation(
@@ -4660,6 +4662,27 @@ impl MemoryStore for SqliteStore {
             .map_err(|e| e.downcast::<StoreError>().unwrap_or_else(box_err))
     }
 
+    /// #4025 — the federated approve-then-effect unit (see
+    /// `db::approve_execute_pending_action`): the approval commits only after
+    /// the effect landed. Store-backed surface ⇒ the Http eligibility posture,
+    /// parity with `approve_with_approver_type` above.
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        pending_id: &str,
+        approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::approve_execute_pending_action(
+            &conn,
+            pending_id,
+            approver_agent_id,
+            db::ApproveSurface::Http,
+        )
+        .map_err(box_err)
+    }
+
     /// FX-C2-batch5 — Sqlite override matching the nominal SQLite
     /// primitive name. Delegates to `db::approve_with_approver_type`
     /// directly (bypassing the trait's default forward to
@@ -6029,7 +6052,14 @@ mod tests {
             .expect("default recall records the ledger");
         assert!(!recorded.is_empty(), "default recall must hit the row");
         let after_default = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after default");
         assert_eq!(
@@ -6051,7 +6081,14 @@ mod tests {
             .await
             .expect("skipped recall");
         let after_skip = store
-            .list_recall_observations(None, None, None, None, 100)
+            .list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                100,
+            )
             .await
             .expect("list after skip");
         assert_eq!(

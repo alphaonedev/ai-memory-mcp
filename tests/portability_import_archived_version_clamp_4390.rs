@@ -69,6 +69,7 @@ fn envelope(rows: Vec<ArchivedMemoryDto>) -> ExportEnvelope {
         governance_rules: Vec::new(),
         trust_anchors: Vec::new(),
         archived_memories: rows,
+        memory_atom_columns: Vec::new(),
         namespace_meta: Vec::new(),
         archived_memory_links: Vec::new(),
         portability_complete: false,
