@@ -48,7 +48,9 @@ On each peer host:
 docker compose -f packaging/docker-compose.postgres.yml up -d
 
 # ai-memory daemon with federation
-export AI_MEMORY_STORE_URL=postgres://ai_memory:ai_memory_test@localhost:5433/ai_memory_test
+psql postgres://ai_memory:ai_memory_test@localhost:5433/postgres \
+    -c 'CREATE DATABASE ai_memory_test_chaos'   # ephemeral db, never the shared base (#7031)
+export AI_MEMORY_STORE_URL=postgres://ai_memory:ai_memory_test@localhost:5433/ai_memory_test_chaos
 ai-memory serve \
     --host 0.0.0.0 --port 9077 \
     --tls-cert /etc/ai-memory/cert.pem \
@@ -130,7 +132,7 @@ line per cycle plus a summary. Final convergence-bound:
 
 ## Publication
 
-On pass, the report lands as `docs/CHAOS-REPORT-v0.7.0.md` with:
+On pass, the chaos report is written up (it is not published in this repository) with:
 
 - Date, commit SHA, hardware specs.
 - Per-fault-class summary table.

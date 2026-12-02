@@ -157,12 +157,10 @@ fn assert_stored_namespace_refused(namespace: &str, writer: NamespaceExportWrite
             format!("memory {reflection_id:?} namespace {namespace:?}: refusing export path")
         );
     }
-    if out_dir.exists() {
-        assert!(
-            std::fs::read_dir(&out_dir).unwrap().next().is_none(),
-            "refused namespace must not create an export subtree"
-        );
-    }
+    assert!(
+        !root.exists(),
+        "refused namespace must not create the export root or its ancestors"
+    );
 }
 
 #[test]
@@ -186,6 +184,10 @@ fn cli_namespace_refusal_escapes_stored_id_8605() {
     let out_dir = tmp.path().join("exports");
     let assert = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -237,6 +239,10 @@ fn cli_namespace_refusal_bounds_stored_values_8605() {
         drop(conn);
         let output = assert_cmd::Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .arg("--db")
             .arg(&db_path)
@@ -280,6 +286,10 @@ fn export_output_with_stored_id_8605(stored_id: &str) -> std::process::Output {
     let out_dir = tmp.path().join("exports");
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -370,10 +380,24 @@ fn plain_export_output_8605(
     let out_dir = tmp.path().join("exports");
     let path = out_dir.join(NAMESPACE).join(format!("{id}.md"));
     if matches!(destination, PlainExportDestination::Directory) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&path).unwrap();
     }
     let output = assert_cmd::Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(&db_path)
@@ -892,6 +916,10 @@ fn test_memory_export_reflection_mcp_tool() {
     );
 
     let mut cmd = assert_cmd::Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     let assert = cmd
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([

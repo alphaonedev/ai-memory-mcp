@@ -194,6 +194,22 @@ impl SqliteStore {
         &self.path
     }
 
+    /// #9057 — unfiltered by-id read, the twin of
+    /// [`crate::store::postgres::PostgresStore::get_any`]: it returns a
+    /// tombstoned or quarantined row instead of folding it into `None`.
+    /// Reached only through the concrete adapter (`as_any().downcast_ref`),
+    /// never the `MemoryStore` trait, so it is never a caller-facing
+    /// content read; the federated consolidate finalize uses it to read
+    /// back the sources it has just tombstoned.
+    ///
+    /// # Errors
+    ///
+    /// The boxed storage error on SQL failure.
+    pub async fn get_any(&self, id: &str) -> StoreResult<Option<crate::models::Memory>> {
+        let conn = self.state.lock().await;
+        crate::storage::get_any(&conn, id).map_err(box_err)
+    }
+
     /// #1955 R45 — SAL write-funnel gate. Returns
     /// [`StoreError::Stopped`] when the record plane is stopped so the
     /// SAL surface refuses with the typed error (503) rather than the
@@ -204,6 +220,30 @@ impl SqliteStore {
         // `record_stop_key` field doc for why the two can diverge and why
         // that split silently degraded SAL-layer stop enforcement on macOS.
         crate::store::record_stop::gate_sqlite_path(&self.record_stop_key)
+    }
+
+    /// The one funnel of [`MemoryStore::archive_purge`] and
+    /// [`MemoryStore::archive_purge_all`] (#9945).
+    ///
+    /// #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
+    /// Same posture as the postgres branch: non-admin callers are
+    /// constrained to rows whose `metadata.agent_id` matches the
+    /// caller (with the inbox-target carve-out); admin callers
+    /// (`ctx.bypass_visibility == true`) bypass the filter. The shared
+    /// admin-role allowlist at `handlers::admin_role::require_admin`
+    /// exclusively controls who reaches the bypass branch.
+    async fn archive_purge_bounded(
+        &self,
+        ctx: &CallerContext,
+        bound: crate::validate::ArchivePurgeBound,
+    ) -> StoreResult<usize> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        if ctx.bypass_visibility {
+            db::purge_archive(&conn, bound).map_err(box_err)
+        } else {
+            db::purge_archive_for_caller(&conn, ctx.effective_principal(), bound).map_err(box_err)
+        }
     }
 }
 
@@ -590,6 +630,13 @@ impl MemoryStore for SqliteStore {
             | Capabilities::DURABLE
             | Capabilities::STRONG_CONSISTENCY
             | Capabilities::ATOMIC_MULTI_WRITE
+    }
+
+    // #9057 — expose the concrete adapter so the consolidate finalize can
+    // reach the unfiltered `SqliteStore::get_any` (the PostgresStore
+    // precedent, #2587).
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 
     /// v0.7.0.1 S75 — read `MAX(version)` from the live SQLite
@@ -2622,8 +2669,9 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = input.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            // Admin/substrate context: unscoped source read, as before (#3176).
-            db::reflect_with_hooks_for_caller(&conn, &stamped, &hooks, None)
+            // Admin/substrate context: unscoped source read + internal
+            // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
+            db::reflect_with_hooks_internal(&conn, &stamped, &hooks)
         } else {
             // #3014 — a TENANT reflect crosses the attestation posture. The
             // production tenant reflect surfaces (MCP + HTTP-sqlite) route
@@ -3260,24 +3308,18 @@ impl MemoryStore for SqliteStore {
     async fn archive_purge(
         &self,
         ctx: &CallerContext,
-        older_than_days: Option<i64>,
+        older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
-        // #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
-        // Same posture as the postgres branch: non-admin callers are
-        // constrained to rows whose `metadata.agent_id` matches the
-        // caller (with the inbox-target carve-out); admin callers
-        // (`ctx.bypass_visibility == true`) bypass the filter for
-        // the operator full-wipe surface. The shared admin-role
-        // allowlist at `handlers::admin_role::require_admin`
-        // exclusively controls who reaches the bypass branch.
-        self.gate_record_stop()?;
-        let conn = self.state.lock().await;
-        if ctx.bypass_visibility {
-            db::purge_archive(&conn, older_than_days).map_err(box_err)
-        } else {
-            db::purge_archive_for_caller(&conn, ctx.effective_principal(), older_than_days)
-                .map_err(box_err)
-        }
+        self.archive_purge_bounded(
+            ctx,
+            crate::validate::ArchivePurgeBound::OlderThan(older_than),
+        )
+        .await
+    }
+
+    async fn archive_purge_all(&self, ctx: &CallerContext) -> StoreResult<usize> {
+        self.archive_purge_bounded(ctx, crate::validate::ArchivePurgeBound::AllRows)
+            .await
     }
 
     async fn archive_by_ids(
@@ -4309,6 +4351,81 @@ impl MemoryStore for SqliteStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
+        self.notify_stamped(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+        )
+        .await
+    }
+
+    async fn a2a_task_insert(
+        &self,
+        task: &crate::storage::a2a_tasks::A2aTaskRow,
+    ) -> StoreResult<()> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_insert(&conn, task).map_err(box_err)
+    }
+
+    async fn a2a_task_get(
+        &self,
+        agent_id: &str,
+        id: &str,
+    ) -> StoreResult<Option<crate::storage::a2a_tasks::A2aTaskRow>> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_get(&conn, agent_id, id).map_err(box_err)
+    }
+
+    async fn a2a_task_list(
+        &self,
+        agent_id: &str,
+        filter: &crate::storage::a2a_tasks::A2aTaskFilter,
+    ) -> StoreResult<crate::storage::a2a_tasks::A2aTaskPage> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_list(&conn, agent_id, filter).map_err(box_err)
+    }
+
+    async fn a2a_task_transition(
+        &self,
+        agent_id: &str,
+        id: &str,
+        from_states: &[&str],
+        to_state: &str,
+        update: &crate::storage::a2a_tasks::A2aTaskUpdate,
+    ) -> StoreResult<bool> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_transition(
+            &conn,
+            agent_id,
+            id,
+            from_states,
+            to_state,
+            update,
+        )
+        .map_err(box_err)
+    }
+
+    async fn a2a_task_export(&self) -> StoreResult<Vec<crate::storage::a2a_tasks::A2aTaskRow>> {
+        let conn = self.state.lock().await;
+        crate::storage::a2a_tasks::a2a_task_export(&conn).map_err(box_err)
+    }
+
+    async fn notify_stamped(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> StoreResult<String> {
         // #4338 — refuse an invalid recipient before any quota charge, write
         // or wake; the shared validator never echoes the value.
         crate::validate::validate_notify_target(target_agent).map_err(|e| {
@@ -4337,6 +4454,13 @@ impl MemoryStore for SqliteStore {
         // rationale here; see the trait docs).
         if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
             metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
         }
         let mem = Memory {
             id: row_id,
@@ -5907,7 +6031,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_purge_zero_threshold_purges_all() {
+    async fn archive_purge_empty_archive_purges_nothing() {
         let store = fresh_store();
         // Admin context — full owner-blind wipe (the operator path).
         // The non-admin owner-scoped path is exercised by the
@@ -5915,15 +6039,15 @@ mod tests {
         let admin = CallerContext::for_admin("ops:admin");
         // Empty archive ⇒ 0 purged.
         let n = store
-            .archive_purge(&admin, Some(0))
+            .archive_purge(&admin, crate::validate::RetentionDays::new(1).unwrap())
             .await
             .expect("archive_purge");
         assert_eq!(n, 0);
-        // None means "purge all" — still zero on empty archive.
+        // The explicit purge-all (#9945) — still zero on empty archive.
         let n = store
-            .archive_purge(&admin, None)
+            .archive_purge_all(&admin)
             .await
-            .expect("archive_purge all");
+            .expect("archive_purge_all");
         assert_eq!(n, 0);
     }
 

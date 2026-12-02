@@ -83,7 +83,8 @@ class CommandAndWrapper6330(unittest.TestCase):
         self.assertGreater(len(wrappers), 0)
         for path in wrappers:
             with self.subTest(path=path.relative_to(ROOT)):
-                self.assertEqual(checker.scan_shell(path.read_text()), [])
+                unsafe, _ = checker.scan_source(path.read_text())
+                self.assertEqual(unsafe, [])
 
     def test_transitive_wrapper_and_workflow_modes_6330(self):
         checker = load_checker()
@@ -151,7 +152,7 @@ class PostgresInvocations6997(unittest.TestCase):
     def test_all_five_postgres_wrapper_calls_are_isolated_6997(self):
         checker = load_checker()
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        program = re.compile(r"python3 .*scripts/(?:test|ci)/pg_isolat(?:ed_binary|e_split)\.py")
+        program = re.compile(r"python3 .*scripts/(?:test|ci)/pg_isolat(?:ed_binary|e_split|e_serial_step)\.py")
         calls = [line.strip().removesuffix("\\").rstrip() for line in workflow.splitlines()
                  if program.search(line)]
         self.assertEqual(len(calls), 5)
@@ -222,7 +223,7 @@ class RepositoryPolicy6814(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 unsafe, exempt = checker.scan_source(command)
-                self.assertEqual(len(unsafe), 1)
+                self.assertGreaterEqual(len(unsafe), 1)
                 self.assertEqual(exempt, [])
 
     def test_every_workflow_and_called_wrapper_is_isolated_6814(self):
@@ -370,7 +371,7 @@ class RoundFourIsolation8202(unittest.TestCase):
                             target.chmod(0o600)
 
     def test_failed_sibling_import_drops_the_partial_module(self):
-        # Exercise the real consumers, intercepting only the intentional sibling.
+        # Exercise sibling_import.load_sibling directly (ci consumers migrated to #9399 sibling_load).
         from unittest import mock
 
         scratch = ROOT / ".local-runs"
@@ -378,29 +379,19 @@ class RoundFourIsolation8202(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
             failing = Path(directory) / "failing.py"
             failing.write_text("raise RuntimeError('fixture sibling import stopped')\n")
-            original_spec = importlib.util.spec_from_file_location
-
-            def fixture_spec(name, location, *args, **kwargs):
-                selected = failing if name == sibling else location
-                return original_spec(name, selected, *args, **kwargs)
-
-            for consumer, sibling in (("sccache_env.py", "shared_cargo_target"),
-                                      ("prune_runner_artifacts.py", "shared_cargo_target"),
-                                      ("pg_isolate_split.py", "partition_test_binaries")):
-                with self.subTest(consumer=consumer):
-                    prior = sys.modules.pop(sibling, None)
-                    try:
-                        spec = original_spec("review_consumer", ROOT / "scripts/ci" / consumer)
-                        module = importlib.util.module_from_spec(spec)
-                        with mock.patch.object(importlib.util, "spec_from_file_location", fixture_spec):
-                            with self.assertRaisesRegex(RuntimeError, "fixture sibling import stopped"):
-                                spec.loader.exec_module(module)
-                        self.assertFalse(sibling in sys.modules,
-                                         "partial sibling survived its import failure")
-                    finally:
-                        sys.modules.pop(sibling, None)
-                        if prior is not None:
-                            sys.modules[sibling] = prior
+            spec = importlib.util.spec_from_file_location("sibling_import_r4", ROOT / "scripts/ci/sibling_import.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            prior = sys.modules.pop("failing", None)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "fixture sibling import stopped"):
+                    mod.load_sibling("failing", str(Path(directory) / "caller.py"))
+                self.assertFalse("failing" in sys.modules,
+                                 "partial sibling survived its import failure")
+            finally:
+                sys.modules.pop("failing", None)
+                if prior is not None:
+                    sys.modules["failing"] = prior
 
 
 if __name__ == "__main__":

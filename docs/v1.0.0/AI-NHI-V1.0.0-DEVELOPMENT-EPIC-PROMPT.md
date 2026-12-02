@@ -80,7 +80,7 @@ Preconditions: Gates 0–3 all green · 8/8 CI green on the release branch tip �
 
 ## 5. Decision protocol — 1x3 adversarial vote with a threshold
 
-Follow `CLAUDE.md` §"Crossroads decision protocol": vote only when a T1–T6
+Follow `CLAUDE.md` §"Crossroads decision protocol — 1x3 adversarial vote with a threshold (operator-set 2026-06-18, slimmed 2026-10-10)": vote only when a T1–T6
 condition matches **and** the choice meets its hard-to-reverse or safety-bearing
 threshold. Ambiguity alone is insufficient. Naming, wording, tests, numeric
 budgets and mechanical precedent copies are decide-and-build choices; record

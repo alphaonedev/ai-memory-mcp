@@ -973,7 +973,7 @@ pub struct CapabilityModels {
 /// - `llm` — `"none"` when no LLM is configured; bare `model` for
 ///   Ollama backends (legacy banner shape); `backend:model` for
 ///   every OpenAI-compatible vendor (xAI, OpenAI, Anthropic,
-///   Gemini, Kimi, Qwen, Mistral, Groq, Together,
+///   Gemini, Mistral, Groq, Together,
 ///   Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp).
 /// - `embedding` — `"none"` when the tier preset disables the
 ///   embedder (`keyword` tier); otherwise the resolver's canonical
@@ -3864,9 +3864,9 @@ pub struct LlmSection {
     /// Backend selector. One of: `ollama` (native `/api/chat` +
     /// `/api/embed`, no auth), `openai-compatible` (generic; requires
     /// explicit `base_url`), or an alias that pre-fills `base_url`
-    /// (`openai`, `xai`, `anthropic`, `gemini`, `kimi`,
-    /// `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
-    /// `fireworks`, `lmstudio`). Unset = inherit legacy resolution
+    /// (`openai`, `xai`, `anthropic`, `gemini`,
+    /// `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
+    /// `fireworks`, `lmstudio`, `vllm`). Unset = inherit legacy resolution
     /// (treated as `ollama`).
     pub backend: Option<String>,
 
@@ -7763,8 +7763,6 @@ fn backend_default_model(backend: &str) -> &'static str {
         "openai" => "gpt-5",
         "anthropic" => "claude-opus-4.7",
         "gemini" => "gemini-2.0-flash",
-        "kimi" | "moonshot" => "moonshot-v1-8k",
-        "qwen" | "dashscope" => "qwen-max",
         "mistral" => "mistral-large-latest",
         "groq" => "llama-3.3-70b-versatile",
         "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -7802,8 +7800,7 @@ fn backend_default_base_url(backend: &str) -> &'static str {
 /// its arm in `crate::llm::default_base_url_for_alias` — which stays
 /// the alias SSOT — AND its name here.
 pub(crate) const RECOGNIZED_LLM_BACKENDS: &str = "ollama, openai-compatible, openai, xai, \
-     anthropic, gemini, kimi, moonshot, qwen, dashscope, mistral, groq, together, cerebras, \
-     openrouter, fireworks, lmstudio, vllm";
+     anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm";
 
 /// #3627 — true when `backend` names a selector the substrate can
 /// actually build a wire shape for.
@@ -7848,8 +7845,6 @@ fn alias_api_key_env_vars_for_resolver(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -9255,6 +9250,37 @@ impl AppConfig {
         section.or(legacy).unwrap_or(DEFAULT_ARCHIVE_ON_GC)
     }
 
+    /// #9945 — the archive retention bound as configured: the documented
+    /// `[storage].archive_max_days` wins over the DEPRECATED flat key (the
+    /// [`AppConfig::effective_archive_on_gc`] precedence). Before #9945 the
+    /// serve loops read the flat key alone, so the `[storage]` key was dead.
+    #[must_use]
+    #[allow(deprecated)]
+    pub fn effective_archive_max_days(&self) -> Option<i64> {
+        let section = self.storage.as_ref().and_then(|s| s.archive_max_days);
+        section.or(self.archive_max_days)
+    }
+
+    /// #9945 (GA standard 1) — the typed retention bound the maintenance
+    /// loops purge with. `None` (unset, zero, negative or past
+    /// [`crate::validate::MAX_DURATION_DAYS`]) disables the purge; a set
+    /// value that is refused WARNs once, so the operator sees why.
+    #[must_use]
+    pub fn archive_retention(&self) -> Option<crate::validate::RetentionDays> {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        let days = self.effective_archive_max_days()?;
+        crate::validate::RetentionDays::new(days)
+            .inspect_err(|_| {
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        "archive purge disabled: archive_max_days = {days} is outside 1..={}",
+                        crate::validate::MAX_DURATION_DAYS
+                    );
+                });
+            })
+            .ok()
+    }
+
     /// v1.0.0 #3385 — provenance of the [`AppConfig::effective_archive_on_gc`]
     /// value, reported by `ai-memory doctor` so an operator can see WHICH
     /// layer decided whether expiry is reversible.
@@ -10093,9 +10119,7 @@ impl AppConfig {
 
         let archive_on_gc = self.effective_archive_on_gc();
 
-        let archive_max_days = cfg
-            .and_then(|s| s.archive_max_days)
-            .or(self.archive_max_days);
+        let archive_max_days = self.effective_archive_max_days();
 
         let max_memory_mb = cfg.and_then(|s| s.max_memory_mb).or(self.max_memory_mb);
         // FBL-13 — `max_memory_mb` is DEAD config: it is parsed, migrated, and
@@ -13895,8 +13919,7 @@ max_page_size = 1000000
     /// (`crate::llm::default_base_url_for_alias`), but
     /// [`RECOGNIZED_LLM_BACKENDS`] — the list the refusal prints — is a
     /// hand-maintained fourth copy of that vocabulary, and it had already
-    /// drifted: it omitted the documented synonyms `moonshot` and
-    /// `dashscope`, which the predicate accepts. A refusal that
+    /// drifted: it omitted documented synonyms that the predicate accepts. A refusal that
     /// under-advertises the accepted set sends an operator to the wrong
     /// remedy, so the two are pinned to agree.
     ///
@@ -13915,10 +13938,6 @@ max_page_size = 1000000
             "xai",
             "anthropic",
             "gemini",
-            "kimi",
-            "moonshot",
-            "qwen",
-            "dashscope",
             "mistral",
             "groq",
             "together",

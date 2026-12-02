@@ -34,7 +34,6 @@ Exit codes: 0 ok, 2 bad arguments or home, 3 sccache not found on PATH,
 Python 3.9+, standard library only.
 """
 import argparse
-import runpy
 import os
 import re
 import shutil
@@ -43,9 +42,118 @@ import sys
 import time
 from pathlib import Path
 
-# -I/-P removes the script directory; load the shared path-bound importer.
-load_sibling = runpy.run_path(str(Path(__file__).resolve().with_name("sibling_import.py")))["load_sibling"]
-shared = load_sibling("shared_cargo_target", __file__)
+
+# >>> sibling-load 9399 (canonical text; scripts/ci/sibling_load.py; test_sibling_load_9399 pins every copy)
+class SiblingLoadError(ImportError):
+    """A refused sibling load; ``reason`` is one of the fixed words the refusal line prints."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _sibling_path(filename):
+    import os
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+
+
+def _load_sibling(filename, module_name):
+    import os
+    import stat
+    import sys
+    import types
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:
+        here_st = os.stat(here)
+    except OSError:
+        raise SiblingLoadError("unreadable") from None
+    here_id = (here_st.st_dev, here_st.st_ino)
+    path = os.path.realpath(os.path.join(here, filename))
+    if os.path.commonpath([here, path]) != here:
+        raise SiblingLoadError("symlink leaves the script folder")
+    loaded = sys.modules.get(module_name)
+    if loaded is not None:
+        if os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+            return loaded
+        raise SiblingLoadError("module name taken")
+    # The script folder opened must have the device and inode the stat above recorded, so a swap of that folder or of
+    # any folder above it (for a symlink or by a rename) is refused; each component below it is opened relative to the
+    # descriptor before it and never through a symlink; the type check, the read and the compile use one descriptor.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+    parts = os.path.relpath(path, here).split(os.sep)
+    fds = []
+    try:
+        try:
+            fds.append(os.open(here, dir_flags))
+            opened = os.fstat(fds[0])
+            if (opened.st_dev, opened.st_ino) != here_id:
+                raise SiblingLoadError("unreadable")
+            for part in parts[:-1]:
+                fds.append(os.open(part, dir_flags, dir_fd=fds[-1]))
+            fds.append(os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=fds[-1]))
+        except FileNotFoundError:
+            raise SiblingLoadError("absent") from None
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+        try:
+            if not stat.S_ISREG(os.fstat(fds[-1]).st_mode):
+                raise SiblingLoadError("not a regular file")
+            with os.fdopen(fds[-1], "rb", closefd=False) as handle:
+                source = handle.read()
+        except OSError:
+            raise SiblingLoadError("unreadable") from None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if not source:
+        raise SiblingLoadError("empty")
+    module = types.ModuleType(module_name)
+    module.__file__ = path
+    saved_path = list(sys.path)
+    sys.modules[module_name] = module
+    try:
+        exec(compile(source, path, "exec"), module.__dict__)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+def _sibling_refusal(prog, filename, exc):
+    import sys
+    why = exc.reason if isinstance(exc, SiblingLoadError) else type(exc).__name__
+    if not why.replace(" ", "_").isidentifier():
+        why = "BaseException"
+    # The path comes from the checkout, so a control character in a folder name must not start a second output line
+    # (a runner reads workflow commands at a line start): every non-printable character is written as its escape.
+    shown = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in _sibling_path(filename))
+    print("%s: refused: sibling module %s at %s cannot be loaded (%s)" % (prog, filename, shown, why),
+          file=sys.stderr, flush=True)
+# <<< sibling-load 9399
+
+
+SIBLING_PROG = "sccache_env"
+SIBLING_EXIT_LOAD_REFUSED = 5
+
+WA_REQUIRED = ("env_file_value", "log_line")  # each must be a callable of workflow_annotation.py (#9365)
+
+try:
+    wa = _load_sibling("workflow_annotation.py", "workflow_annotation")
+    for wa_name in WA_REQUIRED:
+        if not callable(getattr(wa, wa_name, None)):
+            raise AttributeError("workflow_annotation.py lacks " + wa_name)
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "workflow_annotation.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
+
+try:
+    shared = _load_sibling("shared_cargo_target.py", "shared_cargo_target")
+except (Exception, SystemExit) as exc:  # any failed load ends here with one fixed line (#9399)
+    _sibling_refusal(SIBLING_PROG, "shared_cargo_target.py", exc)
+    sys.exit(SIBLING_EXIT_LOAD_REFUSED)
 
 SCCACHE_BINARY = "sccache"
 CACHE_ROOT_RELATIVE = shared.TARGET_ROOT_RELATIVE.parent
@@ -150,10 +258,10 @@ def print_stats():
             timeout=STATS_TIMEOUT_SECS, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as err:
-        print("sccache_env: could not read stats: %s" % err)
+        print(wa.log_line("sccache_env: could not read stats: %s" % err))
         return EXIT_OK
     for line in summarise_stats(result.stdout):
-        print(line)
+        print(wa.log_line(line))
     return EXIT_OK
 
 
@@ -185,7 +293,7 @@ def stop_server(home, runner_name):
     try:
         run_sccache(binary, ["--stop-server"], env)
     except (OSError, subprocess.TimeoutExpired) as err:
-        print("sccache_env: could not stop the CI server: %s" % err)
+        print(wa.log_line("sccache_env: could not stop the CI server: %s" % err))
         return EXIT_OK
     print("sccache_env: stopped the CI server on port %d" % SCCACHE_SERVER_PORT)
     return EXIT_OK
@@ -205,7 +313,7 @@ def main(argv=None):
         return print_stats()
     home = Path(args.home)
     if not home.is_absolute() or str(home) in ("/", ""):
-        print("sccache_env: refusing home %r" % args.home, file=sys.stderr)
+        print(wa.log_line("sccache_env: refusing home %r" % args.home), file=sys.stderr)
         return EXIT_USAGE
     if args.stop:
         return stop_server(home, args.runner_name)
@@ -221,7 +329,7 @@ def main(argv=None):
     env = ci_server_env(os.environ, cache_dir, cache_root / SCCACHE_ERROR_LOG_NAME)
     problem = start_and_verify(binary, env, cache_dir)
     if problem:
-        print("sccache_env: %s; refusing" % problem, file=sys.stderr)
+        print(wa.log_line("sccache_env: %s; refusing" % problem), file=sys.stderr)
         return EXIT_WRONG_CACHE
     values = (("RUSTC_WRAPPER", binary),) + tuple(
         (name, env[name]) for name in (
@@ -229,9 +337,9 @@ def main(argv=None):
             "SCCACHE_IDLE_TIMEOUT", "SCCACHE_IGNORE_SERVER_IO_ERROR"))
     with open(args.github_env, "a", encoding="utf-8") as handle:
         for name, value in values:
-            handle.write("%s=%s\n" % (name, value))
-    print("sccache_env: %s, dir %s, cap %s, port %d" % (
-        binary, cache_dir, SCCACHE_CACHE_SIZE, SCCACHE_SERVER_PORT))
+            handle.write("%s=%s\n" % (name, wa.env_file_value(value)))
+    print(wa.log_line("sccache_env: %s, dir %s, cap %s, port %d" % (
+        binary, cache_dir, SCCACHE_CACHE_SIZE, SCCACHE_SERVER_PORT)))
     return EXIT_OK
 
 
