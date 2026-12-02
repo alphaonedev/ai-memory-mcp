@@ -13,19 +13,23 @@
 //! ```ignore
 //! #[path = "common/mcp_wait.rs"]
 //! mod mcp_wait;
+//! #[path = "common/child_stdin_report.rs"]
+//! mod child_stdin_report;
 //! #[path = "common/mcp_stdio_child.rs"]
 //! mod mcp_stdio_child;
 //! ```
 
 #![allow(dead_code)]
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
 use super::mcp_wait;
+
+use super::child_stdin_report;
 
 /// Hermetic `ai-memory` command against `db`, with HOME / config / key dir
 /// sandboxed under `sandbox` and the ambient agent identity removed. The
@@ -39,6 +43,26 @@ pub fn command(sandbox: &Path, db: &Path) -> Command {
         .env("HOME", sandbox.join("home"))
         .env("XDG_CONFIG_HOME", sandbox.join("config"))
         .env("AI_MEMORY_KEY_DIR", sandbox.join("keys"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env(
+            ai_memory::governance::audit::WITNESS_KEY_DIR_ENV,
+            sandbox.join("witness-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::RECORDER_KEY_DIR_ENV,
+            sandbox.join("recorder-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::JUDGE_KEY_DIR_ENV,
+            sandbox.join("judge-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::STOPPER_KEY_DIR_ENV,
+            sandbox.join("stopper-keys"),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
@@ -56,6 +80,7 @@ pub struct Fixture {
 impl Fixture {
     #[must_use]
     pub fn new() -> Self {
+        let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
         let dir = tempfile::tempdir().expect("fixture directory");
         let db = dir.path().join("memory.db");
         drop(ai_memory::db::open(&db).expect("fixture database"));
@@ -82,7 +107,20 @@ impl Mcp {
     /// configured identity (the local-operator posture) when `None`.
     #[must_use]
     pub fn start(fixture: &Fixture, agent: Option<&str>) -> Self {
+        Self::spawn(fixture.command(), agent)
+    }
+
+    /// `start`, but the child loads `<sandbox>/config/ai-memory/config.toml`
+    /// (`AI_MEMORY_NO_CONFIG` removed), so a suite can drive config-driven
+    /// behaviour such as `[[permissions.rules]]` (#8760).
+    #[must_use]
+    pub fn start_with_config(fixture: &Fixture, agent: Option<&str>) -> Self {
         let mut cmd = fixture.command();
+        cmd.env_remove("AI_MEMORY_NO_CONFIG");
+        Self::spawn(cmd, agent)
+    }
+
+    fn spawn(mut cmd: Command, agent: Option<&str>) -> Self {
         if let Some(agent) = agent {
             cmd.env("AI_MEMORY_AGENT_ID", agent);
         }
@@ -126,8 +164,13 @@ impl Mcp {
         let mut request = request.clone();
         request["id"] = json!(self.next_id);
         self.next_id += 1;
-        writeln!(self.input, "{request}").expect("MCP request");
-        self.input.flush().expect("flush");
+        child_stdin_report::write_line_or_report(
+            &mut self.input,
+            &mut self.child,
+            None,
+            "MCP request",
+            &request.to_string(),
+        );
         loop {
             let line = mcp_wait::recv_mcp_response(&self.output, "fit4059-4065");
             let response: Value = serde_json::from_str(&line).expect("JSON RPC");

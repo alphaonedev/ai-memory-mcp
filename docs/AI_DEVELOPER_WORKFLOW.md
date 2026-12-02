@@ -255,9 +255,14 @@ Every store must set `--source` accurately:
 
 | Source value | Use when |
 |--------------|----------|
-| `claude` (or specific agent) | The AI authored the memory unprompted |
+| `nhi` | The AI authored the memory unprompted |
 | `user` | The user dictated or corrected the content |
-| `derived` | Aggregated/consolidated from other memories |
+| `consolidation` | Aggregated/consolidated from other memories |
+
+Set `agent_id` separately to the specific agent identity, for example
+`ai:codex-god-f2`. `source` is a validated provenance category, not an agent
+identifier; use the values in `src/validate.rs::VALID_SOURCES` rather than model
+or vendor names.
 
 User corrections take precedence over agent-authored memories on the same topic. When
 they conflict, write the user version with priority 9–10 and link the prior agent
@@ -295,9 +300,10 @@ cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
 AI_MEMORY_NO_CONFIG=1 cargo test
 cargo audit
 scripts/check-vendor-literals.sh        # vendor-monoculture + SECS_PER_* magic-number HARD-BLOCK (#1200)
-scripts/qc-codegraph-precheck.sh        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
+scripts/qc-codegraph-precheck.py        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
 scripts/check-l3-boundary.sh            # L3-boundary perma-ban HARD-BLOCK (§25.3 S5 / RQ-10, #1853)
 scripts/check-hardcoded-literals.sh     # hardcoded-literal duplication ratchet (pm-v3.1)
+python3 scripts/ci/check_src_path_literals.py  # src/ path-literal ratchet, fail-closed on a missing scan root (#7260)
 scripts/check-docs-vs-ssot.sh           # docs-vs-SSOT drift HARD-BLOCK (operator directive 2026-05-31)
 scripts/check-cloud-init-ascii.sh       # cloud-init template ASCII-only HARD-BLOCK (#1880)
 ```
@@ -314,6 +320,76 @@ logs, CORS).
 
 For documentation-only PRs the ten gates are still required (they should pass without
 changes), but the security checklist may be skipped if no source files changed.
+
+### CodeQL clearance for coder and reviewer lanes (#7337)
+
+Every coder/reviewer prompt naming CodeQL as a gate must require the aggregate
+check output title **`No new alerts` and 0 annotations** (GitHub's exact expanded
+title `No new alerts in code changed by this pull request` is also accepted).
+A workflow or check
+conclusion of `success` alone does not establish clearance. Record the exact head
+and the result of this read-only helper in lane evidence:
+
+```text
+python3 /absolute/worktree/scripts/ci/check_codeql_alerts.py CHECK_RUN_ID --repo OWNER/REPO --pr PR_NUMBER --head FULL_HEAD_SHA
+```
+
+Use the latest aggregate check named `CodeQL` from `github-advanced-security`,
+not a `CodeQL analysis (language)` Actions job. The helper needs Python 3.9+,
+authenticated `gh` with repository Actions, checks and code-scanning read access, and an
+explicit working directory when invoked by an orchestrator. Its `gh` subprocesses
+inherit that directory. Exit 0 means a complete clearance snapshot; exit 1 means
+refused (including API failure), and exit 2 means invalid CLI arguments.
+
+The helper requires the current open PR head, a merge commit whose parents match
+the current base and exact head, completed successful jobs, and current merge
+analyses for all four categories in `.github/workflows/codeql-rust.yml`. Each
+analysis must fall within its language job's execution interval. It checks both
+`refs/pull/PR_NUMBER/head` and `refs/pull/PR_NUMBER/merge` for open CodeQL alerts.
+Normal PR runs upload analyses only to the merge ref: an empty head analysis list
+is allowed, but an empty merge list, missing category, stale analysis or pending
+job is not clearance. Any head analyses present must also be current. Historical
+alert instances do not prove that a fixed head was analyzed. Unexpected workflows
+or categories require reconciling the helper's configured coverage; they fail
+closed. Pagination uses explicit page requests, without `gh --slurp`.
+
+After a reopen, the commit may retain successful language checks from historical
+suites. The helper resolves the configured workflow's ID and selects its greatest
+`run_number` for the exact PR/head. It verifies that run's current `run_attempt`
+through the run and attempt endpoints, requires completion with success, and
+correlates each configured language's attempt job with its exact check ID and
+check-suite ID. Check IDs and timestamps do not select between workflow runs.
+A queued current attempt with no jobs, a failed attempt, missing attempt coverage,
+or ambiguous ownership refuses clearance; historical green jobs cannot substitute.
+The aggregate may be reused by GitHub, but must still be the sole latest aggregate
+and satisfy the title, annotations, app and head checks above.
+
+The helper rechecks the PR, workflow attempt and jobs before returning. GitHub APIs are not an
+atomic snapshot: rerun immediately before landing and after any head/base change
+or CodeQL rerun. This result does not replace independent review, the conductor's
+separate full workflow/attempt gate or the remaining CI gates. External
+lane-dispatch coder and reviewer templates must carry this
+same requirement; the product documentation does not modify installed templates.
+
+Offline regression command (synthetic API fixtures and a mock `gh` executable):
+
+```text
+python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7337.py
+python3 /absolute/worktree/scripts/ci/tests/test_check_codeql_alerts_7833.py
+```
+
+### Remote lanes on a peer node (#7953)
+
+A lane may run on a peer node instead of the local one. The conductor tooling `remote_lane.py` drives it over ssh
+with argument lists only (no shell strings from the local side). Peer facts (ssh alias, PATH prefix, lane root,
+worktree and target roots, cores, free-disk floor, per-host lane cap) live in `peer-hosts.json`, keyed by host alias,
+never in `fleet.json`. `check --host H` is the gate: it refuses (exit 3) when the load exceeds the core count, free
+disk on `/` or the lane volume is below `min_free_gb`, or the running lanes (lane directories without an `EXIT`
+sentinel) reach `max_lanes`; an ssh failure is exit 2. `dispatch` repeats the check, copies the prompt and a launcher
+to the peer, and starts the launcher detached so the lane outlives the ssh session; `status` prints `EXIT <code>` or
+`running` plus the log tail; `pull` copies back `LANE-*-READY.md`, `LANE-*-BLOCKED.md` and `REVIEW-*.md`. The
+supervisor records the peer in the optional row column `host`. The peer has no `cargo-slot.py`; a lane there runs `cargo` directly, one cargo call at a time. Never bind-mount a peer worktree volume
+into Docker.
 
 ---
 
@@ -341,9 +417,10 @@ PRs target `develop`. **Never** target `main`.
 - [ ] AI_MEMORY_NO_CONFIG=1 cargo test
 - [ ] cargo audit
 - [ ] scripts/check-vendor-literals.sh (vendor-monoculture + SECS_PER_* — #1200)
-- [ ] scripts/qc-codegraph-precheck.sh (C8 caller-context allowlist + structural drift — #923)
+- [ ] scripts/qc-codegraph-precheck.py (C8 caller-context allowlist + structural drift — #923)
 - [ ] scripts/check-l3-boundary.sh (L3-boundary perma-ban — §25.3 S5 / RQ-10, #1853)
 - [ ] scripts/check-hardcoded-literals.sh (hardcoded-literal duplication ratchet — pm-v3.1)
+- [ ] python3 scripts/ci/check_src_path_literals.py (src/ path-literal ratchet, fail-closed on a missing scan root — #7260)
 - [ ] scripts/check-docs-vs-ssot.sh (docs-vs-SSOT drift — operator directive 2026-05-31)
 - [ ] scripts/check-cloud-init-ascii.sh (cloud-init template ASCII-only — #1880)
 - [ ] Manual security checklist (Engineering Standards §3.2) reviewed
@@ -352,6 +429,20 @@ PRs target `develop`. **Never** target `main`.
 ## Linked issues
 Closes #<n>  (or "Refs #<n>")
 ```
+
+When a task requires a PR body or READY report to make a no-ID claim, save the
+final body as UTF-8 and run `python3 scripts/ci/check_pr_body_ids.py --file BODY`.
+Omit `--file` to read stdin. Quote the command and its exact
+`suspected_ids=N offending_lines=M` output in READY. This opt-in suspicion check
+flags ASCII decimal tokens of 11 or more digits outside alphanumeric/underscore
+identifiers; it does not verify GitHub IDs. It prints each offending line once,
+counts every unallowlisted occurrence, and exits 1 for suspects, 0 for zero, or 2
+for input/output or usage errors. The exact assignment
+`SELF_HOSTED_TARGET_CAP_BYTES: 42949672960` allows only that value occurrence;
+other numbers on the same line still count. Review evidence may legitimately
+include IDs, so this is not a blanket requirement for all PR bodies.
+
+Every PR must also satisfy the Zero Shipped Defects policy in [ENGINEERING_STANDARDS.md section 8](ENGINEERING_STANDARDS.html).
 
 ### 8.3 Draft vs. ready
 
@@ -464,7 +555,7 @@ Quick reference: which `ai-memory` tools and external commands you use at each p
 | 4 Branching | — | `git checkout -b <type>/<slug> origin/develop` |
 | 5 Implementation | `memory_store` (debug, decision) | `git add`, `git commit` (with Co-Authored-By trailer) |
 | 6 Memory hygiene | `memory_store`, `memory_link`, `memory_detect_contradiction`, `memory_consolidate` | — |
-| 7 Self-review | — | `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo audit`, `scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.sh`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh` (10 gates) |
+| 7 Self-review | — | `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo audit`, `scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.py`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh` (10 gates) |
 | 8 PR submission | `memory_store` (followup) | `git push -u origin <branch>`, `gh pr create --base develop` |
 | 9 Handoff | `memory_promote`, `memory_store` (outcome), `memory_link` | `gh pr view`, `gh issue close` (only if necessary) |
 

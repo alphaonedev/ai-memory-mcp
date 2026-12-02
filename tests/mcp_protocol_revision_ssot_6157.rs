@@ -217,7 +217,7 @@ fn issue_6157_every_protocol_version_use_is_a_supported_revision() {
 
 #[test]
 fn issue_6157_supported_list_is_well_formed_newest_first() {
-    assert!(!SUPPORTED_PROTOCOL_REVISIONS.is_empty());
+    assert_ne!(SUPPORTED_PROTOCOL_REVISIONS, &[] as &[&str]);
     for rev in SUPPORTED_PROTOCOL_REVISIONS {
         assert_eq!(
             dates(rev),

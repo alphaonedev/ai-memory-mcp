@@ -182,7 +182,7 @@ async fn schema_init_json_reports_the_preflight_fields_3264() {
     let mut stderr = Vec::<u8>::new();
     let mut out = ai_memory::cli::CliOutput::from_std(&mut stdout, &mut stderr);
     let args = ai_memory::cli::schema_init::SchemaInitArgs {
-        store_url: url.clone(),
+        store_url: Some(url.clone()),
         json: true,
         embedding_dim: Some(384),
         force_reembed: false,
@@ -265,6 +265,14 @@ fn doctor_reports_the_postgres_extensions_section_3264() {
     let out = assert_cmd::Command::cargo_bin("ai-memory")
         .expect("ai-memory binary")
         .env("HOME", home.path())
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_STORE_URL", &url)
         .args(["doctor", "--json"])

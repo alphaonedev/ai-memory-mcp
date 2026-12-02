@@ -96,6 +96,8 @@ mod param_numeric_3374_tests;
 // sibling so `mod.rs` stays under its size ceiling. The #3549 structural
 // guard parses it from its own file.
 mod read_only_tools;
+// #9864 — replies wait for their forensic audit rows.
+mod ack_barrier;
 
 // v1.0.0 #3549 — doc-hidden test entry into the REAL `tools/call` dispatch
 // arm, so `tests/` can drive the dispatch-level authority refusal with the
@@ -189,11 +191,14 @@ fn ok_response(id: Value, result: Value) -> RpcResponse {
 /// "no reply after a stop" is uniform (parse-error and oversize replies carry
 /// no write, but the invariant must not depend on that). `false`: the request
 /// was fenced, nothing was written and the caller stops serving.
-fn reply_unless_fenced(stdout: &mut io::Stdout, resp: &RpcResponse) -> anyhow::Result<bool> {
+fn reply_unless_fenced(
+    stdout: &mut io::Stdout,
+    reply: &ack_barrier::Reply,
+) -> anyhow::Result<bool> {
     if !shutdown::gate().commit_ack() {
         return Ok(false);
     }
-    let out = serde_json::to_string(resp)?;
+    let out = serde_json::to_string(reply.response())?;
     writeln!(stdout, "{out}")?;
     stdout.flush()?;
     Ok(true)
@@ -676,8 +681,13 @@ mod verify;
 mod skill_export;
 #[path = "tools/skill_get.rs"]
 mod skill_get;
+#[path = "tools/skill_integrity.rs"]
+mod skill_integrity;
 #[path = "tools/skill_list.rs"]
 mod skill_list;
+// #9174 R2 — the one closed vocabulary of a skill read / export failure.
+#[path = "tools/skill_read_text.rs"]
+mod skill_read_text;
 #[path = "tools/skill_register.rs"]
 mod skill_register;
 #[path = "tools/skill_resource.rs"]
@@ -759,8 +769,8 @@ pub use namespace::{
     handle_namespace_get_standard, handle_namespace_set_standard,
     handle_namespace_set_standard_trusted,
 };
-pub(crate) use notify::handle_notify_as_sender;
 pub use notify::{handle_inbox, handle_notify};
+pub(crate) use notify::{handle_notify_as_sender, handle_notify_as_sender_stamped};
 #[cfg(feature = "sal")]
 pub(crate) use notify::{inbox_envelope, inbox_message, notify_receipt};
 pub use pending::{handle_pending_approve, handle_pending_reject};
@@ -856,14 +866,24 @@ pub use verify::handle_verify;
 // parity with the seven MCP `memory_skill_*` tools is the contract.
 pub use skill_compositional_context::handle_skill_compositional_context;
 pub use skill_export::{
-    DEFAULT_EXPORT_DIR_NAME, SKILLS_EXPORT_ROOT_ENV, handle_skill_export,
+    DEFAULT_EXPORT_DIR_NAME, EXPORT_FRONTMATTER_REFUSED, EXPORT_GOVERNANCE_REFUSED,
+    EXPORT_RESOURCE_PATH_REFUSED, SKILLS_EXPORT_ROOT_ENV, SkillExportClass, SkillExportFailure,
+    classify_skill_export_failure, handle_skill_export, handle_skill_export_classified,
     handle_skill_export_in_root,
 };
 pub use skill_get::handle_skill_get;
-pub use skill_list::handle_skill_list;
+// #8834 (code LOW 4) — test fixtures only; never in the release lib surface.
+#[cfg(any(test, feature = "test-support"))]
+pub use skill_integrity::reseal_skill_digest_for_tests;
+// #8832 (B-11) — the HTTP register route maps the typed refusal class to
+// its status and wire `code`.
+pub(crate) use skill_integrity::RegisterMetadataRefusal;
+pub use skill_list::{SKILL_LIST_PAGE_LIMIT, handle_skill_list};
 pub(crate) use skill_promote::handle_skill_promote_for_caller;
 pub use skill_promote::handle_skill_promote_from_reflection;
+pub use skill_read_text::SkillReadClass;
 pub use skill_register::handle_skill_register;
+pub(crate) use skill_register::handle_skill_register_as;
 pub use skill_resource::handle_skill_resource;
 pub use skill_retire::{handle_skill_delete, handle_skill_retire};
 
@@ -877,7 +897,7 @@ pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
 pub(crate) use export_reflection::handle_export_reflection_for_caller;
-pub use pending::handle_subscription_dlq_list;
+pub use pending::{DlqListError, handle_subscription_dlq_list, handle_subscription_dlq_list_for};
 pub use reflect::{handle_reflect, handle_reflect_caller};
 // Consumed only by the postgres SAL HTTP branch in `route_1111`, which is
 // `#[cfg(feature = "sal")]` — gate the re-export so a non-sal build does
@@ -3002,19 +3022,26 @@ fn dispatch_memory_skill_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, St
 }
 
 fn dispatch_memory_skill_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_list(ctx.conn, ctx.arguments)
+    handle_skill_list(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_get(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_get(ctx.conn, ctx.arguments)
+    handle_skill_get(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_resource(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_resource(ctx.conn, ctx.arguments)
+    handle_skill_resource(ctx.conn, ctx.arguments, ctx.authority.read_caller())
 }
 
 fn dispatch_memory_skill_export(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_export(ctx.conn, ctx.db_path, ctx.arguments, ctx.active_keypair)
+    let caller = ctx.authority.read_caller();
+    handle_skill_export(
+        ctx.conn,
+        ctx.db_path,
+        ctx.arguments,
+        ctx.active_keypair,
+        caller,
+    )
 }
 
 fn dispatch_memory_skill_promote_from_reflection(
@@ -4550,9 +4577,19 @@ pub fn run_mcp_server(
     crate::mcp::stdio_guard::enforce_stdin_is_inherited_channel()?;
 
     // #3356: configured-but-invalid identity aborts boot rather than becoming unresolved.
-    let _ = crate::identity::resolve_mcp_read_visibility_caller()?;
+    let session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
 
     let mut conn = db::open(db_path)?;
+
+    // #9926 — install the stdio session signer when
+    // AI_MEMORY_MCP_SIGNING_KEY_FILE is set (a no-op when unset). Every
+    // refusal (unsafe key file, drift from the bound key, unbound agent)
+    // aborts boot before the stdio loop opens, under both REQUIRE settings.
+    crate::identity::session_signer::install_from_env(
+        &conn,
+        session_agent.as_deref(),
+        app_config.mcp_federation_forward_url.is_some(),
+    )?;
 
     // #1775 — boot WARN when archive_on_gc is explicitly false (the GC
     // sweep + memory_forget become permanent hard-delete with no archive
@@ -4844,7 +4881,8 @@ pub fn run_mcp_server(
             }) => {
                 eprintln!(
                     "ai-memory: embedder DISABLED by inference-plane egress gate \
-                         (target={target}); {reason} — semantic recall degrades to keyword (#1963/#3822)"
+                         (target={}); {reason} — semantic recall degrades to keyword (#1963/#3822)",
+                    crate::url_display::url_origin(&target)
                 );
                 // #3429 (sibling of #1991) — audit into the store this MCP
                 // process actually opened (`db_path`).
@@ -5302,7 +5340,7 @@ pub fn run_mcp_server(
                          and drain ceiling {MCP_MAX_DRAIN_BYTES} hit; closing stream"
                     ),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 let _ = db::checkpoint(&conn);
@@ -5314,7 +5352,7 @@ pub fn run_mcp_server(
                 jsonrpc::PARSE_ERROR,
                 format!("parse error: line exceeded {MCP_MAX_LINE_BYTES} bytes"),
             );
-            if !reply_unless_fenced(&mut stdout, &resp)? {
+            if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                 break;
             }
             continue;
@@ -5334,7 +5372,7 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: invalid UTF-8: {e}"),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 continue;
@@ -5352,7 +5390,7 @@ pub fn run_mcp_server(
                     jsonrpc::PARSE_ERROR,
                     format!("parse error: {e}"),
                 );
-                if !reply_unless_fenced(&mut stdout, &resp)? {
+                if !reply_unless_fenced(&mut stdout, &ack_barrier::Reply::error(resp))? {
                     break;
                 }
                 continue;
@@ -5474,6 +5512,7 @@ pub fn run_mcp_server(
         let archive_on_gc = app_config.effective_archive_on_gc();
         let autonomous_hooks = app_config.effective_autonomous_hooks();
         let resolved_recall_scope = app_config.effective_recall_scope();
+        let pending_ack = ack_barrier::begin(&req);
         let resp = handle_request(
             &conn,
             db_path,
@@ -5503,11 +5542,12 @@ pub fn run_mcp_server(
         );
         // #4347 — test seam: hold the finished request before its ack.
         shutdown::hold_before_ack_for_test(req.id.as_ref());
-        // #4347 — the forensic row for this request is already queued. Commit
-        // to acknowledging it BEFORE the stop path can start its drain; once
-        // the stop fenced this request (its in-flight budget expired) it is
-        // never acknowledged, so no acknowledged request lacks its row.
-        if !reply_unless_fenced(&mut stdout, &resp)? {
+        // #9864 — wait until this request's forensic rows are durable (or
+        // answer with the named refusal), then commit to acknowledging it
+        // BEFORE the stop path can start its drain (#4347); a fenced request
+        // is never acknowledged, so no acknowledged request lacks its row.
+        let reply = ack_barrier::settle(pending_ack, resp);
+        if !reply_unless_fenced(&mut stdout, &reply)? {
             break;
         }
     }
@@ -5767,7 +5807,9 @@ mod tests {
     /// serial dispatch, which this test exercises.
     #[test]
     fn issue_965_audit_serial_dispatch_50_calls_through_single_connection() {
+        let _iso = crate::test_support::no_passphrase_guard();
         let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        passphrase_window_8659::probe_before_open();
         let conn = db::open(tmp.path()).expect("open db");
         let tier_config = crate::config::FeatureTier::Keyword.config();
         let resolved_ttl = crate::config::ResolvedTtl::default();
@@ -5835,6 +5877,8 @@ mod tests {
             .expect("count query");
         assert_eq!(n, 50, "expected 50 audit-stress rows, found {n}");
     }
+
+    mod passphrase_window_8659;
 
     // ----- issue #811 verification: load_active_keypair_for_mcp fallback -----
 
@@ -8161,6 +8205,8 @@ mod tests {
                         title: title.into(),
                         content: "source observation".into(),
                         metadata: json!({"scope": "collective"}),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
                         ..Memory::default()
                     },
                 )
@@ -8292,6 +8338,12 @@ mod tests {
     /// reshaped into an object.
     #[test]
     fn mcp_capabilities_v2_backwards_compatible() {
+        // #7450 — `memory_capabilities` resolves the key dir, so it reads the
+        // process-global `AI_MEMORY_KEY_DIR` the `handle_verify_*` tests
+        // rebind; serialise with them.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_capabilities", json!({}));
         let resp = invoke_handle_request(&conn, &req);
@@ -8359,6 +8411,10 @@ mod tests {
     /// already wired through to a real subsystem instead of zero-state.
     #[test]
     fn mcp_capabilities_pending_requests_reflects_db() {
+        // #7450 — same shared `AI_MEMORY_KEY_DIR` read as above.
+        let _g = verify_key_env_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         // Insert a pending action by hand (the queue path is exercised
         // elsewhere; here we only need the count to bump).
@@ -9323,19 +9379,18 @@ mod tests {
     }
 
     #[test]
-    fn handle_archive_purge_with_older_than_zero() {
-        // older_than_days=0 → purges all entries; on an empty DB this is
-        // a no-op that still hits the success branch.
+    fn handle_archive_purge_with_older_than_zero_refused_9945() {
+        // #9945 — older_than_days=0 is not a bound: refused over the wire
+        // with the exact reason (pre-#9945 it purged every archived row).
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let req = make_tools_call("memory_archive_purge", json!({"older_than_days": 0}));
         let resp = invoke_handle_request(&conn, &req);
-        assert!(resp.error.is_none());
-        let text = resp.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let val: Value = serde_json::from_str(&text).unwrap();
-        assert!(val["purged"].is_u64() || val["purged"].is_i64());
+        let result = resp.result.unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"].as_str(),
+            Some("older_than_days must be at least 1 day (got 0)")
+        );
     }
 
     #[test]
@@ -9694,6 +9749,11 @@ mod tests {
     /// resolved, and the read does not depend on one (#3523 arm (e)).
     #[test]
     fn a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400() {
+        if crate::test_support::run_env_isolated_child_or_spawn(
+            "mcp::tests::a_latched_audit_trail_refuses_mcp_writes_but_not_reads_4400",
+        ) {
+            return;
+        }
         let _sink = crate::audit::sink_test_lock();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         let _latch = crate::audit::fail_closed_latch_for_test();
@@ -14081,7 +14141,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::env::var("AI_MEMORY_KEY_DIR").ok();
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: lock acquired above; env writes are serialised.
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", tmp.path());
@@ -14733,7 +14793,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archdeny-bot",
             }),
         );
@@ -14764,7 +14824,7 @@ mod tests {
         let req = make_tools_call(
             "memory_archive_purge",
             json!({
-                "older_than_days": 0,
+                "older_than_days": 30,
                 "agent_id": "chunkc-archask-bot",
             }),
         );
@@ -17467,113 +17527,5 @@ mod backfill_resilience_1595_tests {
 }
 
 #[cfg(test)]
-mod read_gate_parity_1730 {
-    //! v0.8.0 PE-2 (§5.5 / #1730) — parity guard: EVERY MCP read surface
-    //! must route through the read-action governance gate
-    //! ([`crate::governance::agent_action::gate_read`]). A single blanket
-    //! `read_action` refuse rule must deny recall / search / list / get /
-    //! session_start; with NO read rules the fast-path lets them through.
-    //! If a 6th read surface is added, gate it + extend this test (mirrors
-    //! the no-silent-coverage discipline of
-    //! `mcp_input_schema_no_false_strict_1052`).
-    use crate::config::{ResolvedScoring, ResolvedTtl};
-    use crate::governance::rules_store::{self, Rule};
-    use serde_json::json;
-
-    fn full_conn() -> rusqlite::Connection {
-        crate::storage::open(std::path::Path::new(":memory:")).expect("open full schema")
-    }
-
-    fn add_blanket_read_deny(conn: &rusqlite::Connection) {
-        rules_store::insert(
-            conn,
-            &Rule {
-                id: "read-deny-all".to_string(),
-                kind: crate::governance::agent_action::action_kinds::READ_ACTION.to_string(),
-                matcher: r#"{"all":true}"#.to_string(),
-                severity: "refuse".to_string(),
-                reason: "parity: deny all reads".to_string(),
-                namespace: "_global".to_string(),
-                created_by: "test".to_string(),
-                created_at: 0,
-                enabled: true,
-                signature: None,
-                attest_level: crate::models::AttestLevel::Unsigned.as_str().to_string(),
-            },
-        )
-        .expect("insert read-deny rule");
-    }
-
-    #[test]
-    fn every_read_surface_is_gated_1730() {
-        // forensic-sink lock + no-operator-pubkey so the unsigned test rule
-        // passes the L1-6 signature gate in `list_enabled_by_kind`.
-        let _forensic = crate::governance::audit::forensic_sink_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _np = rules_store::force_no_operator_pubkey_for_test();
-        let conn = full_conn();
-        add_blanket_read_deny(&conn);
-        let ttl = ResolvedTtl::default();
-        let scoring = ResolvedScoring::default();
-
-        let recall = super::recall::handle_recall(
-            &conn,
-            &json!({"context": "x", "namespace": "ns"}),
-            None,
-            None,
-            None,
-            false,
-            &ttl,
-            &scoring,
-            None,
-        );
-        assert!(
-            recall.is_err_and(|e| e.contains("denied by")),
-            "recall must be read-gated"
-        );
-
-        let search = super::search::handle_search(&conn, &json!({"query": "x"}), None);
-        assert!(
-            search.is_err_and(|e| e.contains("denied by")),
-            "search must be read-gated"
-        );
-
-        let list = super::list::handle_list(&conn, &json!({}), None);
-        assert!(
-            list.is_err_and(|e| e.contains("denied by")),
-            "list must be read-gated"
-        );
-
-        let get = super::get::handle_get(
-            &conn,
-            &json!({"id": "11111111-2222-3333-4444-555555555555"}),
-            None,
-        );
-        assert!(
-            get.is_err_and(|e| e.contains("denied by")),
-            "get must be read-gated"
-        );
-
-        let ss = super::session_start::handle_session_start(&conn, &json!({}), None, None);
-        assert!(
-            ss.is_err_and(|e| e.contains("denied by")),
-            "session_start must be read-gated"
-        );
-    }
-
-    #[test]
-    fn reads_pass_when_no_read_rules_1730() {
-        // Zero-config fast-path: with NO read_action rules every surface
-        // proceeds (list/search over an empty corpus succeed, not refuse).
-        let conn = full_conn();
-        assert!(
-            super::list::handle_list(&conn, &json!({}), None).is_ok(),
-            "list must pass the fast-path"
-        );
-        assert!(
-            super::search::handle_search(&conn, &json!({"query": "x"}), None).is_ok(),
-            "search must pass the fast-path"
-        );
-    }
-}
+#[path = "read_gate_parity_1730_tests.rs"]
+mod read_gate_parity_1730;

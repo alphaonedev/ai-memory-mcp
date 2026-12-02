@@ -18,9 +18,10 @@
 //! rows and no generated `<agent>.priv`; the second finds the write
 //! accepted (rows appended unsigned) instead of refused.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+#[path = "common/child_stdin_report.rs"]
+mod child_stdin_report;
 
 const AGENT_ID: &str = "ai:ledger-3354";
 const ISSUE: &str = "#3354";
@@ -96,12 +97,7 @@ fn capture_turn(sb: &Sandbox, index: u32) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn capture-turn");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(params.to_string().as_bytes())
-        .expect("write stdin");
+    child_stdin_report::send_and_close(&mut child, "stdin payload", params.to_string().as_bytes());
     child.wait_with_output().expect("capture-turn output")
 }
 
@@ -174,7 +170,7 @@ fn fresh_store_generates_the_signing_key_at_boot_3354() {
 /// THE regression (review round 3): the property #3354 delivers is that a
 /// fresh store's first DAEMON-SIGNED row is actually signed under the key
 /// ensured at boot. `delete --hard` is such a writer: its forget tombstone is
-/// signed through `try_sign_audit_payload` with the daemon audit key. The
+/// signed through `daemon_signer::sign` with the daemon audit key. The
 /// plain `delete <id>` is ARCHIVE-FIRST since #3012 (`delete_archive_first`
 /// snapshots into `archived_memories` and writes NO tombstone), so it is not
 /// a tombstone writer and would leave nothing to verify (review round 4). On the pre-fix

@@ -10,8 +10,8 @@
 //!
 //! 1. **Schema-behind on first boot after upgrade.** A user upgrading
 //!    from an older schema has a stamp below this binary; `boot` is
-//!    read-only and must WARN with the typed behind refusal (repair:
-//!    `ai-memory migrate --in-place` / start the daemon) rather than
+//!    read-only and must WARN with the typed behind refusal (with the repair
+//!    clause of `schema_behind_repair_clause`) rather than
 //!    silently migrating. The writer funnel (`db::open`) still migrates.
 //! 2. **Corrupted DB.** Disk error, partial write, malware quarantine —
 //!    boot must exit 0 with a `warn` status rather than crashing the
@@ -33,6 +33,10 @@ use tempfile::TempDir;
 
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db.to_str().unwrap()]);
     cmd
@@ -116,7 +120,12 @@ fn boot_after_v18_to_v19_migration() {
     assert_eq!(parsed["status"], "warn");
     let note = parsed["note"].as_str().unwrap_or_default();
     assert!(
-        note.contains("behind") || note.contains("migrate --in-place"),
+        note.contains("behind")
+            && note.contains(
+                &ai_memory::storage::schema_guard::schema_behind_repair_clause(
+                    ai_memory::storage::schema_guard::BACKEND_SQLITE
+                )
+            ),
         "boot must name the behind repair, got note: {note}"
     );
     let still: i64 = rusqlite::Connection::open(&db_path)

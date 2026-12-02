@@ -391,7 +391,7 @@ apply_mutation() {
   local ctl="$1" shape="$2" payload="$3" target="$4"
   CERT_CTL="$ctl" CERT_SHAPE="$shape" CERT_PAYLOAD="$payload" CERT_TARGET="$target" \
   CERT_MARK="$MUT_MARK" \
-  python3 - <<'PY'
+  python3 -I - <<'PY'
 import os, re, sys
 
 path    = os.environ["CERT_TARGET"]
@@ -761,7 +761,7 @@ run_guard_test() {
       exec sleep 300 ) >"$out" 2>&1 &
   else
     ( umask 022
-      AI_MEMORY_NO_CONFIG=1 exec cargo test --features sal --test "$crate" "$fn" \
+      AI_MEMORY_NO_CONFIG=1 exec cargo test --locked --features sal --test "$crate" "$fn" \
         -- --exact --nocapture ) >"$out" 2>&1 &
   fi
   GUARD_CHILD_PID=$!
