@@ -24,20 +24,11 @@
 //!   route on SQLite and on PostgreSQL (the PG cell is `#[ignore]`d and
 //!   runs with `--include-ignored` against a minted database).
 
-// `await_holding_lock`: the HTTP cells hold the process-wide rule-registry
-// lock across the whole async matrix on purpose, so no other cell in this
-// binary can swap `ACTIVE_PERMISSION_RULES` mid-matrix (same discipline as
-// tests/admin_audit_chain_913.rs).
-#![allow(
-    clippy::doc_markdown,
-    clippy::expect_used,
-    clippy::too_many_lines,
-    clippy::await_holding_lock
-)]
+#![allow(clippy::doc_markdown, clippy::expect_used, clippy::too_many_lines)]
 
 use std::fmt::Write as _;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai_memory::config::{FeatureTier, PermissionsMode, ResolvedScoring, ResolvedTtl};
@@ -55,6 +46,8 @@ mod common;
 // #8734: the one declaration lives in `common`; `mcp_stdio_child` reaches it
 // as `super::child_stdin_report`.
 use common::child_stdin_report;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 #[path = "common/mcp_stdio_child.rs"]
 mod mcp_stdio_child;
 #[path = "common/mcp_wait.rs"]
@@ -86,12 +79,6 @@ const LONG_PATTERN_ROUNDS: usize = 1_000;
 const PREFIX_PATTERN_BYTES: usize = 3;
 /// Enforce-mode prefix of an escalated Ask (`governance::evaluate_with`).
 const ASK_ESCALATED: &str = "permission ask escalated to deny under enforce mode: ";
-
-/// Serialises the process-wide permission registry and the env mutation.
-fn registry_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 /// Every id form the validator accepts, by name.
 fn id_forms() -> Vec<(&'static str, String)> {
@@ -494,9 +481,6 @@ fn worst_case_long_pattern_against_the_longest_id_is_bounded() {
 
 #[test]
 fn sse_visibility_uses_the_same_agent_matcher() {
-    let _g = registry_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     clear_active_permission_rules_for_test();
     set_active_permission_rules(vec![PermissionRule {
         namespace_pattern: "sse8760/*".to_string(),
@@ -791,13 +775,169 @@ async fn http_matrix(router: &axum::Router, backend: &str) {
     clear_active_permission_rules_for_test();
 }
 
+const ATTESTATION_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
+const ISOLATED_CHILD_ENV: &str = "AI_MEMORY_TEST_8760_CHILD";
+
+/// Spawn this test in an isolated child process whose `execve` environment
+/// carries `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` (zero `unsafe set_var` in a
+/// multi-threaded Tokio runtime, zero `std::sync::Mutex` across `.await`).
+fn is_isolated_http_child_or_spawn(test_name: &str, ignored: bool) -> bool {
+    if std::env::var(ISOLATED_CHILD_ENV).as_deref() == Ok("1")
+        && std::env::var(ATTESTATION_ENV).as_deref() == Ok("0")
+    {
+        return true;
+    }
+    let exe = std::env::current_exe().expect("resolve current test binary");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"]);
+    if ignored {
+        cmd.arg("--ignored");
+    }
+    let output = cmd
+        .env(ATTESTATION_ENV, "0")
+        .env(ISOLATED_CHILD_ENV, "1")
+        .output()
+        .expect("spawn env-isolated child test process");
+    assert!(
+        output.status.success(),
+        "isolated child test `{test_name}` failed (status={:?}):\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
+}
+
+#[cfg(feature = "sal-postgres")]
+fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
+    let (without_query, query) = match base_url.split_once('?') {
+        Some((l, r)) => (l, Some(r)),
+        None => (base_url, None),
+    };
+    let (prefix, _) = without_query
+        .rsplit_once('/')
+        .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
+    let build = |name: &str| match query {
+        Some(q) => format!("{prefix}/{name}?{q}"),
+        None => format!("{prefix}/{name}"),
+    };
+    (build("postgres"), build(db_name))
+}
+
+#[cfg(feature = "sal-postgres")]
+fn quote_ident(ident: &str) -> String {
+    assert!(
+        !ident.is_empty()
+            && ident
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "unsafe postgres identifier: {ident}"
+    );
+    format!("\"{ident}\"")
+}
+
+#[cfg(feature = "sal-postgres")]
+struct OwnedScratchDb {
+    admin_url: String,
+    db_name: String,
+    dropped: bool,
+}
+
+#[cfg(feature = "sal-postgres")]
+impl OwnedScratchDb {
+    async fn create(base_url: &str) -> (Self, String) {
+        let sfx = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let db_name = format!("ai_memory_8760_{}_{}", std::process::id(), sfx);
+        let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
+        let admin_pool = sqlx::PgPool::connect(&admin_url)
+            .await
+            .expect("connect postgres admin database for isolated scratch DB");
+        let create_sql = format!("CREATE DATABASE {}", quote_ident(&db_name));
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create isolated scratch database");
+        admin_pool.close().await;
+
+        let ext_pool = sqlx::PgPool::connect(&db_url)
+            .await
+            .expect("connect isolated scratch database for extensions");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
+            .execute(&ext_pool)
+            .await
+            .expect("enable age extension on isolated scratch DB");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(&ext_pool)
+            .await
+            .expect("enable vector extension on isolated scratch DB");
+        ext_pool.close().await;
+
+        (
+            Self {
+                admin_url,
+                db_name,
+                dropped: false,
+            },
+            db_url,
+        )
+    }
+
+    async fn drop_db(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        if let Ok(admin_pool) = sqlx::PgPool::connect(&self.admin_url).await {
+            let drop_sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(&self.db_name));
+            for _ in 0..10 {
+                if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            admin_pool.close().await;
+        }
+    }
+}
+
+#[cfg(feature = "sal-postgres")]
+impl Drop for OwnedScratchDb {
+    fn drop(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        let admin_url = self.admin_url.clone();
+        let db_name = self.db_name.clone();
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Ok(admin_pool) = sqlx::PgPool::connect(&admin_url).await {
+                        let drop_sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(&db_name));
+                        for _ in 0..10 {
+                            if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        admin_pool.close().await;
+                    }
+                });
+            }
+        })
+        .join();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_capture_turn_refuses_every_id_form_sqlite() {
-    let _g = registry_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _attestation =
-        common::EnvVarGuard::set("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0".to_string());
+    if !is_isolated_http_child_or_spawn("http_capture_turn_refuses_every_id_form_sqlite", false) {
+        return;
+    }
+    let _sandbox = key_dir_sandbox::pin();
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("http8760.db");
     let router = sqlite_router(&db_path);
@@ -808,15 +948,15 @@ async fn http_capture_turn_refuses_every_id_form_sqlite() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires AI_MEMORY_TEST_POSTGRES_URL"]
 async fn http_capture_turn_refuses_every_id_form_postgres() {
-    let _g = registry_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _attestation =
-        common::EnvVarGuard::set("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0".to_string());
-    let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+    if !is_isolated_http_child_or_spawn("http_capture_turn_refuses_every_id_form_postgres", true) {
+        return;
+    }
+    let _sandbox = key_dir_sandbox::pin();
+    let base_url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .expect("AI_MEMORY_TEST_POSTGRES_URL unset: cannot run the live-pg #8760 cell");
+    let (mut scratch, db_url) = OwnedScratchDb::create(&base_url).await;
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let db: Db = Arc::new(tokio::sync::Mutex::new((
         conn,
@@ -825,10 +965,12 @@ async fn http_capture_turn_refuses_every_id_form_postgres() {
         true,
     )));
     let store: Arc<dyn ai_memory::store::MemoryStore> = Arc::new(
-        ai_memory::store::postgres::PostgresStore::connect(&url)
+        ai_memory::store::postgres::PostgresStore::connect(&db_url)
             .await
             .expect("connect postgres adapter"),
     );
     let router = router(app_state(db, store, StorageBackend::Postgres));
     http_matrix(&router, "postgres").await;
+    drop(router);
+    scratch.drop_db().await;
 }
