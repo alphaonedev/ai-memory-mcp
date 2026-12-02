@@ -288,6 +288,7 @@ src/storage/mod.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is hel
 src/storage/mod.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
 src/storage/record_stop.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
 src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
+src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -489,6 +490,7 @@ tests/federation_merge_scope_recheck_4023.rs	BLOCKED_4023	atomic: atomic value; 
 tests/federation_merge_scope_recheck_4023.rs	FED_ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/federation_merge_version_encrypted_replay_4216.rs	ENV_GATE_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/federation_namespace_meta_descendant_2536.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
+tests/federation_nonce_claims_9192.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/federation_nonce_replay_922.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/federation_ns_meta_ancestor_gate_4478.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global:)
 tests/federation_ns_meta_scope_2479.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex — these tests mutate process-wide env vars.)
@@ -628,6 +630,7 @@ tests/mcp_governance_pre_write_hook_1583.rs	ONCE	once: value computed once; no l
 tests/mcp_integration.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/mcp_store_form4_provenance_round_trips.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/memory_verify.rs	ENV_GUARD	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Single-process gate against parallel `env::set_var` racing.)
+tests/merge_barrier_9147.rs	DROP_METRIC_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/migrate_lineage_roundtrip_3435.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/mobile/harness.rs	ROOT	once: value computed once; no lock is held after init (Resolves the root sandbox directory for the active platform.)
 tests/mtls_agent_binding_8357.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads

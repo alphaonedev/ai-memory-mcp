@@ -389,6 +389,14 @@ impl PullCursorTracker {
         self.settled_ids.push(memory_id.to_string());
     }
 
+    /// #9147 C5 — the row `memory_id` was durably dropped by the receiver
+    /// merge barrier: it is NOT counted in `applied` and wakes no one, but
+    /// the row is durably decided so the cursor still settles past `ts`.
+    pub(crate) fn barrier_dropped(&mut self, ts: &str, memory_id: &str) {
+        self.settled_ts.push(ts.to_string());
+        self.settled_ids.push(memory_id.to_string());
+    }
+
     /// The admitted row was delivered but not applied for a TRANSIENT reason
     /// (a probe or apply error): the cursor stays strictly below `ts`, until
     /// the row stalls (see [`PULL_HOLD_STALL_PASSES`]).

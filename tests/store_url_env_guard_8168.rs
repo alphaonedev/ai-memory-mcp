@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 723;
+const STATICS_TABLE_ROWS: usize = 726;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -4937,7 +4937,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 src::metrics::Metrics=217ef5fb",
+        "type=0b452c42 src::metrics::Metrics=2e91dbc2",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
@@ -6746,6 +6746,8 @@ const LOCK_ROWS: &[(&str, &str)] = &[
         "SQLITE_CELLS",
     ),
     ("tests/federation_catchup_posture_3582.rs", "ENV_LOCK"),
+    ("tests/federation_nonce_claims_9192.rs", "LOCK"),
+    ("tests/merge_barrier_9147.rs", "DROP_METRIC_LOCK"),
     ("tests/federation_causal_order_3699.rs", "FED_ENV_LOCK"),
     ("tests/federation_checkpoint_ns_scope_2708.rs", "ENV_LOCK"),
     (
@@ -6969,7 +6971,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 358, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 360, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

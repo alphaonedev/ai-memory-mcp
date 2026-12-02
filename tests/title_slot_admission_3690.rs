@@ -109,8 +109,8 @@ fn sqlite_schema_tip_carries_the_partial_title_slot_index_3690() {
     let (_dir, conn) = open();
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
     // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
-    // #9082: tip pin moved 106 -> 107 with sync_seq.
-    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 107);
+    // #9187: tip pin moved 107 -> 108 with federation_nonce_claims.
+    assert_eq!(ai_memory::storage::current_schema_version_for_tests(), 108);
     let ddl: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_memories_title_ns'",
