@@ -24341,36 +24341,22 @@ pub fn execute_pending_action_gated(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
-                // #4357 / #9953 F2 / #10408 — require `metadata` to be a JSON object
-                // (null coerces to `{}`), stamp `metadata.agent_id = pa.requested_by`
-                // (`verify_payload_agent_id` above already refused any mismatch and
-                // emitted the S5-H4 signed audit event), and preserve a caller-signed
-                // pending payload's `created_at` and signature verbatim via
-                // `prepare_pending_store_memory` + `insert_no_overwrite`. Only unsigned
-                // pending rows get session-sealed inside `#10408`'s single write txn.
-                if mem.metadata.is_null() {
-                    mem.metadata = serde_json::json!({});
-                }
-                let Some(obj) = mem.metadata.as_object_mut() else {
-                    return Err(anyhow::Error::new(StorageError::InvalidArgument {
-                        reason: "invalid store payload: metadata must be a JSON object".into(),
-                    }));
-                };
-                obj.insert(
-                    crate::META_KEY_AGENT_ID.to_string(),
-                    serde_json::Value::String(pa.requested_by.clone()),
-                );
-                let has_signed_attestation = prepare_pending_store_memory(&mut mem)?;
+                // #4357 / #9953 F2 / #10408 — `prepare_pending_store_memory`
+                // enforces object metadata (null -> `{}`), stamps
+                // `metadata.agent_id = pa.requested_by`, scrubs stray
+                // attestation keys on unsigned rows, and preserves a verified
+                // signed payload's `created_at` and signature verbatim via
+                // `insert_no_overwrite`. Only unsigned pending rows covered by
+                // the session signer get sealed inside `#10408`'s single write
+                // transaction.
+                let has_signed_attestation =
+                    prepare_pending_store_memory(&mut mem, &pa.requested_by)?;
                 let session_agent = (!has_signed_attestation
                     && crate::identity::session_signer::covers(&pa.requested_by))
                 .then_some(pa.requested_by.as_str());
                 let actual_id = if has_signed_attestation {
                     insert_no_overwrite(conn, &mem)?
                 } else if let Some(agent) = session_agent {
-                    if let Some(obj) = mem.metadata.as_object_mut() {
-                        obj.remove(field_names::ATTEST_LEVEL);
-                        obj.remove(field_names::WRITE_SIGNATURE);
-                    }
                     let now = crate::identity::attest::now_attestable_rfc3339();
                     mem.created_at.clone_from(&now);
                     mem.updated_at = now;
@@ -24434,10 +24420,6 @@ pub fn execute_pending_action_gated(
                         insert_with_conflict(conn, &mem, ConflictMode::Error)
                     })?
                 } else {
-                    if let Some(obj) = mem.metadata.as_object_mut() {
-                        obj.remove(field_names::ATTEST_LEVEL);
-                        obj.remove(field_names::WRITE_SIGNATURE);
-                    }
                     crate::identity::attest::gate_unsigned_surface_attestation(&mut mem.metadata)?;
                     insert(conn, &mem)?
                 };
@@ -24525,24 +24507,38 @@ pub fn execute_pending_action_gated(
 /// #9953 F2 / #10408 — prepare a deserialised `PendingAction` `"store"`
 /// payload for execution on either SQLite or PostgreSQL.
 ///
-/// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
-/// When the queued payload carries `attest_level == "agent_attested"` (which
-/// holds for all genuinely verified v1/v2 caller-signed and queue-time
-/// session-sealed writes), `created_at` MUST be preserved verbatim so the
-/// signature (which commits to `created_at`) stays verifiable; a signed
-/// payload missing a valid RFC3339 `created_at` fails closed rather than
-/// overwriting `created_at` and landing an `agent_attested` row with a forged
-/// signature. A `claimed`/unsigned payload carrying a stray `write_signature`
-/// returns `false` so the caller scrubs it and runs session sealing or
-/// `gate_unsigned_surface_attestation`. Returns `true` when the payload
-/// carries a verified signed attestation.
-pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
+/// Enforces object metadata (`null` coerces to `{}`), stamps
+/// `metadata.agent_id = requested_by`, stamps a fresh `id`, resets
+/// `access_count`, and updates `updated_at = now`. When the queued payload
+/// carries `attest_level == "agent_attested"` (which holds for all genuinely
+/// verified v1/v2 caller-signed and queue-time session-sealed writes),
+/// `created_at` MUST be preserved verbatim so the signature (which commits to
+/// `created_at`) stays verifiable; a signed payload missing a valid RFC3339
+/// `created_at` fails closed rather than overwriting `created_at` and landing
+/// an `agent_attested` row with a forged signature. On any unsigned/claimed
+/// payload, removes any stray `attest_level` and `write_signature` keys in
+/// place and returns `Ok(false)` so the caller runs session sealing or
+/// `gate_unsigned_surface_attestation`.
+pub(crate) fn prepare_pending_store_memory(mem: &mut Memory, requested_by: &str) -> Result<bool> {
+    if mem.metadata.is_null() {
+        mem.metadata = serde_json::json!({});
+    }
+    let Some(obj) = mem.metadata.as_object_mut() else {
+        return Err(anyhow::Error::new(StorageError::InvalidArgument {
+            reason: "invalid store payload: metadata must be a JSON object".into(),
+        }));
+    };
+    obj.insert(
+        crate::META_KEY_AGENT_ID.to_string(),
+        serde_json::Value::String(requested_by.to_string()),
+    );
     let now = Utc::now().to_rfc3339();
-    let has_signed_attestation = mem
-        .metadata
-        .get(field_names::ATTEST_LEVEL)
-        .and_then(|v| v.as_str())
+    let has_signed_attestation = obj.get(field_names::ATTEST_LEVEL).and_then(|v| v.as_str())
         == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    if !has_signed_attestation {
+        obj.remove(field_names::ATTEST_LEVEL);
+        obj.remove(field_names::WRITE_SIGNATURE);
+    }
     mem.id = uuid::Uuid::new_v4().to_string();
     if has_signed_attestation {
         if mem.created_at.trim().is_empty()

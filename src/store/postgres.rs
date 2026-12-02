@@ -31703,18 +31703,26 @@ impl MemoryStore for PostgresStore {
                             });
                         }
                     };
-                    // #9953 F2 — stamp fresh id + updated_at; preserve the signed
-                    // `created_at` verbatim for attested payloads (SQLite parity).
+                    // #9953 F2 / #10408 — enforce object metadata + agent_id
+                    // parity, scrub stray attestation keys on unsigned rows,
+                    // preserve the signed `created_at` verbatim for attested
+                    // payloads, and enforce `gate_unsigned_surface_attestation`
+                    // on unsigned rows (SQLite parity).
                     let has_signed_attestation =
-                        crate::storage::prepare_pending_store_memory(&mut mem).map_err(|e| {
-                            StoreError::IntegrityFailed {
+                        crate::storage::prepare_pending_store_memory(&mut mem, &pa.requested_by)
+                            .map_err(|e| StoreError::IntegrityFailed {
                                 detail: e.to_string(),
-                            }
-                        })?;
+                            })?;
                     let actual_id = if has_signed_attestation {
                         self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
                             .await?
                     } else {
+                        crate::identity::attest::gate_unsigned_surface_attestation(
+                            &mut mem.metadata,
+                        )
+                        .map_err(|e| StoreError::InvalidInput {
+                            detail: e.to_string(),
+                        })?;
                         self.store(ctx, &mem).await?
                     };
                     Some(actual_id)

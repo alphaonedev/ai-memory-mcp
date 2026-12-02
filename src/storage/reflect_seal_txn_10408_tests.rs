@@ -796,10 +796,10 @@ fn disallowed_ident_refs(code: &str, ident: &str) -> Vec<usize> {
         if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
             continue;
         }
-        let after = code[end..].trim_start();
-        if after.starts_with('(') {
+        if code[end..].starts_with('(') {
             continue;
         }
+        let after = code[end..].trim_start();
         // Only plain (non-aliased) `use ...` imports are permitted without `(`.
         let valid_import_terminator =
             after.starts_with(',') || after.starts_with('}') || after.starts_with(';');
@@ -1159,5 +1159,14 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     assert!(
         !disallowed_ident_refs(&prod_code_only(m_fn_item_evasion), "seal_sync").is_empty(),
         "ratchet must catch function-item reference evasion (`let f = ...::seal_sync;`)"
+    );
+    let m_space_before_paren = r#"
+        fn sneaky() {
+            let _ = seal_sync (conn, &mut mem, agent);
+        }
+    "#;
+    assert!(
+        !disallowed_ident_refs(&prod_code_only(m_space_before_paren), "seal_sync").is_empty(),
+        "ratchet must catch whitespace-separated call evasion (`seal_sync (...)`)"
     );
 }

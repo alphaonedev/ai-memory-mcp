@@ -1403,3 +1403,93 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
         "refused strict stray-sig pending row must not land in memories"
     );
 }
+
+/// #10408 / #9953 F2: direct SQLite+Postgres parity unit test for
+/// `storage::prepare_pending_store_memory`.
+#[test]
+fn prepare_pending_store_memory_enforces_metadata_scrub_and_signed_preservation_10408() {
+    let requester = "ai:parity-requester-10408";
+
+    // 1. Null metadata coerces to `{}` and stamps `metadata.agent_id = requested_by`.
+    let mut null_mem = Memory {
+        metadata: serde_json::Value::Null,
+        ..Memory::default()
+    };
+    let is_signed_null = crate::storage::prepare_pending_store_memory(&mut null_mem, requester)
+        .expect("null metadata coerces cleanly");
+    assert!(!is_signed_null);
+    assert_eq!(
+        null_mem
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str),
+        Some(requester)
+    );
+
+    // 2. Non-object metadata fails closed with `StorageError::InvalidArgument`.
+    let mut bad_mem = Memory {
+        metadata: json!(["not", "an", "object"]),
+        ..Memory::default()
+    };
+    let bad_err = crate::storage::prepare_pending_store_memory(&mut bad_mem, requester)
+        .expect_err("non-object metadata must fail closed");
+    assert!(
+        bad_err
+            .downcast_ref::<db::StorageError>()
+            .is_some_and(|e| matches!(e, db::StorageError::InvalidArgument { .. })),
+        "expected StorageError::InvalidArgument, got: {bad_err:#}"
+    );
+
+    // 3. `claimed` payload carrying a stray `write_signature` returns `Ok(false)`
+    // and scrubs BOTH `attest_level` and `write_signature` in place (protecting
+    // both SQLite and PostgreSQL callers).
+    let mut stray_mem = Memory {
+        metadata: json!({
+            "attest_level": "claimed",
+            "write_signature": "Zm9yZ2VkLXBnLXN0cmF5"
+        }),
+        ..Memory::default()
+    };
+    let is_signed_stray = crate::storage::prepare_pending_store_memory(&mut stray_mem, requester)
+        .expect("stray claimed payload prepares cleanly");
+    assert!(!is_signed_stray);
+    assert!(stray_mem.metadata.get("attest_level").is_none());
+    assert!(stray_mem.metadata.get("write_signature").is_none());
+    assert_eq!(
+        stray_mem
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str),
+        Some(requester)
+    );
+
+    // 4. Verified `agent_attested` payload with valid RFC3339 `created_at`
+    // returns `Ok(true)` and preserves `created_at` and `write_signature` verbatim.
+    let signed_ts = "2026-12-01T12:00:00.123456+00:00";
+    let mut signed_mem = Memory {
+        created_at: signed_ts.to_string(),
+        metadata: json!({
+            "attest_level": "agent_attested",
+            "write_signature": "dmFsaWQtc2ln"
+        }),
+        ..Memory::default()
+    };
+    let is_signed = crate::storage::prepare_pending_store_memory(&mut signed_mem, requester)
+        .expect("signed payload prepares cleanly");
+    assert!(is_signed);
+    assert_eq!(signed_mem.created_at, signed_ts);
+    assert_eq!(
+        signed_mem
+            .metadata
+            .get("write_signature")
+            .and_then(serde_json::Value::as_str),
+        Some("dmFsaWQtc2ln")
+    );
+    assert_eq!(
+        signed_mem
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str),
+        Some(requester)
+    );
+}
