@@ -27,6 +27,7 @@ fn mem(id: &str, ns: &str, content: &str) -> Memory {
         content: content.to_string(),
         tier: Tier::Long,
         created_at: "2026-02-01T00:00:00+00:00".to_string(),
+        updated_at: "2026-02-01T00:00:00+00:00".to_string(),
         ..Memory::default()
     }
 }

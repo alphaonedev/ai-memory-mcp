@@ -980,3 +980,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "synthesis_reseal_txn_10408_tests.rs"]
+mod reseal_txn_10408_tests;

@@ -12735,6 +12735,8 @@ async fn http_delete_reports_archived_for_inbox_rows_and_erased_otherwise_3730()
                 title: "row".into(),
                 content: "content".into(),
                 metadata: meta,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Memory::default()
             };
             db::insert(&lock.0, &mem).unwrap();
