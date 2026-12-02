@@ -837,3 +837,212 @@ fn stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408() 
         .expect("provenance exists");
     assert_signature_verifies(&conn, &prov, "SEC-2 synthesis provenance");
 }
+
+/// #10408 (P3-SEC-1, P3-SEC-2, P3-SEC-3): verify `execute_pending_action_gated`
+/// `"store"` session-signer path enforces:
+/// 1. `AI_MEMORY_REQUIRE_WHY_TRACE=1` on same-owner `(title, namespace)` collisions.
+/// 2. `metadata.agent_id` parity with `pa.requested_by` (refuses mismatched
+///    `metadata.agent_id` even when top-level `agent_id` matches, and stamps
+///    `metadata.agent_id` when omitted).
+/// 3. Pre-lookup `redact_before_sign` so idempotent replay matches the redacted
+///    title under `AI_MEMORY_SECRET_SCREEN_MODE=redact`.
+#[test]
+fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
+    const CHILD_ROLE_ENV: &str = "AI_MEMORY_TEST_10408_PENDING_P3_CHILD";
+    const CHILD_DB_ENV: &str = "AI_MEMORY_TEST_10408_PENDING_P3_DB";
+    const EXACT_PATH: &str = "mcp::store::synthesis::reseal_txn_10408_tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408";
+    let approver = "ai:approver-p3-10408";
+    if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {
+        let _ = crate::identity::test_key_dir::install();
+        let tmp = tempfile::NamedTempFile::new().expect("tmp db");
+        {
+            let conn = db::open(tmp.path()).expect("open seed db");
+            db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
+            db::register_agent(&conn, approver, "nhi", &[]).expect("register approver");
+        }
+        let mut cmd = crate::spawn_audit::audited_command(
+            std::env::current_exe().expect("current_exe"),
+            "tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408",
+        );
+        cmd.args(["--exact", EXACT_PATH, "--nocapture", "--test-threads=1"])
+            .env(CHILD_ROLE_ENV, "child")
+            .env(CHILD_DB_ENV, tmp.path())
+            .env(db::REQUIRE_WHY_TRACE_ENV, "1")
+            .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact");
+        let output = cmd.output().expect("spawn isolated child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed") && !stdout.contains("0 passed"),
+            "child test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
+
+    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
+    assert_eq!(
+        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
+        AGENT_SYNTH_10408
+    );
+    crate::secret_screen::set_screen_mode(crate::secret_screen::SecretScreenMode::Redact);
+    let db_path = std::env::var(CHILD_DB_ENV).expect("child db path");
+    let conn = db::open(Path::new(&db_path)).expect("open seeded db");
+    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
+    let ns = "approve-p3-10408";
+
+    let mk_payload = |title: &str, content: &str, metadata: serde_json::Value| {
+        let now = attest::now_attestable_rfc3339();
+        serde_json::to_value(Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Mid,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            metadata,
+            created_at: now.clone(),
+            updated_at: now,
+            ..Memory::default()
+        })
+        .expect("serialize memory payload")
+    };
+
+    // P3-SEC-2 + P3-SEC-3: direct pending store with omitted `metadata.agent_id`
+    // and a credential-shaped value in title + valid `why_trace` stamps
+    // `metadata.agent_id == requested_by`, redacts title, and seals cleanly.
+    let redacted_probe = format!("{}-{}-{}", "sk", "proj", "AbCdEf0123456789AbCdEf0123");
+    let raw_title = format!("pending-secret-title {redacted_probe}");
+    let seed_payload = mk_payload(
+        &raw_title,
+        "Initial approved body with why_trace.",
+        json!({ "why_trace": "approved seed for P3-SEC-1/2/3" }),
+    );
+    let pa_seed = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &seed_payload,
+    )
+    .expect("create seed pending");
+    db::decide_pending_action(&conn, &pa_seed, true, approver).expect("approve seed");
+    let stored_id = db::execute_pending_action(&conn, &pa_seed)
+        .expect("execute seed pending")
+        .expect("stored id");
+    let stored = db::get(&conn, &stored_id).expect("get").expect("exists");
+    assert_eq!(
+        stored
+            .metadata
+            .get(crate::META_KEY_AGENT_ID)
+            .and_then(serde_json::Value::as_str),
+        Some(AGENT_SYNTH_10408),
+        "P3-SEC-2: omitted metadata.agent_id must be stamped with pa.requested_by"
+    );
+    assert!(
+        !stored.title.contains(&redacted_probe),
+        "P3-SEC-3: title must be redacted before persisting: {}",
+        stored.title
+    );
+    assert_signature_verifies(&conn, &stored, "P3-SEC-2/3 seed store");
+    assert_eq!(ledger_count(&conn), 1);
+
+    // P3-SEC-1 + P3-SEC-3: same-owner collision WITHOUT `why_trace` (using raw
+    // unredacted title!) must hit the collision branch via pre-lookup redaction
+    // AND be refused by `consult_why_trace_gate` under `AI_MEMORY_REQUIRE_WHY_TRACE=1`.
+    let no_trace_payload = mk_payload(
+        &raw_title,
+        "Attempted overwrite without why_trace.",
+        json!({ "agent_id": AGENT_SYNTH_10408 }),
+    );
+    let pa_no_trace = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &no_trace_payload,
+    )
+    .expect("create no-trace pending");
+    db::decide_pending_action(&conn, &pa_no_trace, true, approver).expect("approve no-trace");
+    let err_why = db::execute_pending_action(&conn, &pa_no_trace)
+        .expect_err("P3-SEC-1: collision without why_trace must be refused");
+    assert!(
+        format!("{err_why:#}").contains("why_trace"),
+        "expected why_trace refusal, got: {err_why:#}"
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        1,
+        "P3-SEC-1: refused collision must leave 0 new ledger rows"
+    );
+    let after_refusal = db::get(&conn, &stored_id).expect("get").expect("exists");
+    assert_eq!(
+        after_refusal.content,
+        "Initial approved body with why_trace."
+    );
+
+    // P3-SEC-3 positive replay: same raw unredacted title WITH `why_trace` matches
+    // the redacted row in place, updates it, and re-seals cleanly.
+    let replay_payload = mk_payload(
+        &raw_title,
+        "Updated approved body with why_trace.",
+        json!({ "why_trace": "legit replay update" }),
+    );
+    let pa_replay = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &replay_payload,
+    )
+    .expect("create replay pending");
+    db::decide_pending_action(&conn, &pa_replay, true, approver).expect("approve replay");
+    let replayed_id = db::execute_pending_action(&conn, &pa_replay)
+        .expect("P3-SEC-3: redacted title replay with why_trace must succeed")
+        .expect("replayed id");
+    assert_eq!(replayed_id, stored_id);
+    let replayed = db::get(&conn, &replayed_id).expect("get").expect("exists");
+    assert_eq!(replayed.content, "Updated approved body with why_trace.");
+    assert_signature_verifies(&conn, &replayed, "P3-SEC-3 redacted replay");
+    assert_eq!(ledger_count(&conn), 2);
+
+    // P3-SEC-2 negative: mismatched `metadata.agent_id` alongside matching top-level
+    // `agent_id` (which short-circuits `verify_payload_agent_id`) must fail closed
+    // with `ApproverLaundering` and add 0 ledger rows.
+    let mut spoofed_payload = mk_payload(
+        "spoofed-meta-agent-10408",
+        "Spoofed metadata.agent_id body.",
+        json!({
+            "agent_id": "ai:impersonated-victim-10408",
+            "why_trace": "spoof attempt"
+        }),
+    );
+    spoofed_payload
+        .as_object_mut()
+        .expect("payload obj")
+        .insert("agent_id".to_string(), json!(AGENT_SYNTH_10408));
+    let pa_spoof = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &spoofed_payload,
+    )
+    .expect("create spoofed pending");
+    db::decide_pending_action(&conn, &pa_spoof, true, approver).expect("approve spoofed");
+    let err_spoof = db::execute_pending_action(&conn, &pa_spoof)
+        .expect_err("P3-SEC-2: mismatched metadata.agent_id must fail closed");
+    assert!(
+        err_spoof
+            .downcast_ref::<db::StorageError>()
+            .is_some_and(|e| matches!(e, db::StorageError::ApproverLaundering { .. })),
+        "expected StorageError::ApproverLaundering, got: {err_spoof:#}"
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        2,
+        "P3-SEC-2: spoofed write adds 0 ledger rows"
+    );
+}

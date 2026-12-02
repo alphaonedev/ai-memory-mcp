@@ -24315,17 +24315,46 @@ pub fn execute_pending_action_gated(
                 // Stamp fresh id + timestamps so the execution is idempotent on replay.
                 mem.id = uuid::Uuid::new_v4().to_string();
                 mem.access_count = 0;
-                // #4357 / #10408 — scrub substrate-stamped attestation keys from the
-                // queued payload before persisting (any prior signature would not verify
-                // against the re-stamped `created_at` and caller metadata must never
-                // smuggle `agent_attested`).
+                // #4357 / #10408 — enforce `metadata.agent_id` matches `pa.requested_by`
+                // (even if a top-level `agent_id` field short-circuited `verify_payload_agent_id`),
+                // scrub substrate-stamped attestation keys from the queued payload before
+                // persisting, and stamp `metadata.agent_id` when absent/null.
+                if let Some(meta_agent) = mem.metadata.get(crate::META_KEY_AGENT_ID)
+                    && !meta_agent.is_null()
+                    && meta_agent.as_str() != Some(pa.requested_by.as_str())
+                {
+                    return Err(anyhow::Error::new(StorageError::ApproverLaundering {
+                        pending_id: pa.id.clone(),
+                        claimed: meta_agent
+                            .as_str()
+                            .map_or_else(|| meta_agent.to_string(), str::to_owned),
+                        requester: pa.requested_by.clone(),
+                    }));
+                }
+                if mem.metadata.is_null() {
+                    mem.metadata = serde_json::json!({});
+                }
                 if let Some(obj) = mem.metadata.as_object_mut() {
                     obj.remove(field_names::ATTEST_LEVEL);
                     obj.remove(field_names::WRITE_SIGNATURE);
+                    obj.insert(
+                        crate::META_KEY_AGENT_ID.to_string(),
+                        serde_json::Value::String(pa.requested_by.clone()),
+                    );
                 }
                 let session_agent = crate::identity::session_signer::covers(&pa.requested_by)
                     .then_some(pa.requested_by.as_str());
                 let actual_id = if let Some(agent) = session_agent {
+                    if mem
+                        .metadata
+                        .get(crate::META_KEY_AGENT_ID)
+                        .and_then(serde_json::Value::as_str)
+                        != Some(agent)
+                    {
+                        return Err(crate::errors::refusal(
+                            crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                        ));
+                    }
                     let now = crate::identity::attest::now_attestable_rfc3339();
                     mem.created_at.clone_from(&now);
                     mem.updated_at = now;
@@ -24333,23 +24362,27 @@ pub fn execute_pending_action_gated(
                         use crate::identity::session_signer::{
                             SEAL_REFUSAL_PREFIX, SealOutcome, reseal_row_sync, seal_sync,
                         };
-                        // #10408 (P2-SEC-1): under the write lock, if a live `(title, namespace)`
-                        // row already exists (e.g. idempotent pending replay or updating the
-                        // requester's own title), verify ownership, update in place, and re-seal
-                        // over the surviving row's preserved `created_at` instead of signing a
-                        // new `created_at` and letting SQLite's `ON CONFLICT DO UPDATE` discard it.
+                        // #10408 (P3-SEC-3): redact before title lookup so idempotent pending
+                        // replay matches the already-redacted row under secret-screen redact mode.
+                        crate::identity::attest::redact_before_sign(&mut mem);
+                        // #10408 (P2-SEC-1 / P3-SEC-1): under the write lock, if a live
+                        // `(title, namespace)` row already exists (e.g. idempotent pending replay
+                        // or updating the requester's own title), verify ownership, enforce the
+                        // why-trace gate, update in place, and re-seal over the surviving row's
+                        // preserved `created_at` instead of letting `ON CONFLICT DO UPDATE`
+                        // discard it.
                         if let Some(existing_id) =
                             find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
                             && let Some(dup) = get(conn, &existing_id)?
                         {
                             let existing_owner = dup
                                 .metadata
-                                .get("agent_id")
+                                .get(crate::META_KEY_AGENT_ID)
                                 .and_then(serde_json::Value::as_str);
                             if existing_owner != Some(agent) {
                                 return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));
                             }
-                            crate::identity::attest::redact_before_sign(&mut mem);
+                            consult_why_trace_gate(&mem)?;
                             let preserved = crate::identity::preserve_provenance_keys_for_merge(
                                 &dup.metadata,
                                 &mem.metadata,
