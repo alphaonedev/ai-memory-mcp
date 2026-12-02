@@ -2273,4 +2273,4 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-02
 
-- path: src/federation/receive_auth.rs (`redact_inbound_before_attestation`, #8855 round 2 fail-closed residual check)
+- path: src/federation/receive_auth.rs
