@@ -24522,28 +24522,27 @@ pub fn execute_pending_action_gated(
     Ok(memory_id)
 }
 
-/// #9953 F2 — prepare a deserialised `PendingAction` `"store"` payload for
-/// execution on either SQLite or PostgreSQL.
+/// #9953 F2 / #10408 — prepare a deserialised `PendingAction` `"store"`
+/// payload for execution on either SQLite or PostgreSQL.
 ///
 /// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
-/// When the queued payload carries a persisted `write_signature` or
-/// `attest_level == "agent_attested"`, `created_at` MUST be preserved verbatim
-/// so the signature (which commits to `created_at`) stays verifiable; a signed
+/// When the queued payload carries `attest_level == "agent_attested"` (which
+/// holds for all genuinely verified v1/v2 caller-signed and queue-time
+/// session-sealed writes), `created_at` MUST be preserved verbatim so the
+/// signature (which commits to `created_at`) stays verifiable; a signed
 /// payload missing a valid RFC3339 `created_at` fails closed rather than
 /// overwriting `created_at` and landing an `agent_attested` row with a forged
-/// signature. Returns `true` when the payload carries a signed attestation.
+/// signature. A `claimed`/unsigned payload carrying a stray `write_signature`
+/// returns `false` so the caller scrubs it and runs session sealing or
+/// `gate_unsigned_surface_attestation`. Returns `true` when the payload
+/// carries a verified signed attestation.
 pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
     let now = Utc::now().to_rfc3339();
     let has_signed_attestation = mem
         .metadata
-        .get(field_names::WRITE_SIGNATURE)
+        .get(field_names::ATTEST_LEVEL)
         .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.is_empty())
-        || mem
-            .metadata
-            .get(field_names::ATTEST_LEVEL)
-            .and_then(|v| v.as_str())
-            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+        == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
     mem.id = uuid::Uuid::new_v4().to_string();
     if has_signed_attestation {
         if mem.created_at.trim().is_empty()

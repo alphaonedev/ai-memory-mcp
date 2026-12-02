@@ -241,9 +241,10 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
         }),
     )
     .expect_err("blocked store insert must fail");
-    assert!(
-        !err_ins.is_empty(),
-        "blocked store insert must return an error message"
+    assert_eq!(
+        err_ins,
+        crate::mcp::error_text::DB_ERROR_TEXT,
+        "blocked store insert must return sanitized DB_ERROR_TEXT (#3713)"
     );
     assert_eq!(
         ledger_count(&conn),
@@ -598,9 +599,10 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         }),
     )
     .expect_err("blocked pending payload update must fail and roll back");
-    assert!(
-        !err_queue.is_empty(),
-        "expected non-empty error on blocked pending payload update"
+    assert_eq!(
+        err_queue,
+        crate::mcp::error_text::DB_ERROR_TEXT,
+        "blocked pending payload update must return sanitized DB_ERROR_TEXT (#3713)"
     );
     assert_eq!(
         ledger_count(&conn),
@@ -834,6 +836,80 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         "cross-owner refusal adds 0 ledger rows"
     );
 
+    // Unkeyed `memory_store` carrying forged `metadata.write_signature` MUST
+    // scrub `write_signature` before queueing `pending_actions.payload` so it
+    // cannot smuggle a stray signature past `prepare_pending_store_memory`.
+    let unkeyed_forger = "ai:unkeyed-forger-10408";
+    db::register_agent(&conn, unkeyed_forger, "nhi", &[]).expect("register unkeyed forger");
+    let queued_unkeyed = call_mcp_store(
+        &conn,
+        &json!({
+            "title": "unkeyed-forged-sig-10408",
+            "content": "Unkeyed store smuggling forged metadata.write_signature.",
+            "namespace": ns,
+            "agent_id": unkeyed_forger,
+            "metadata": {
+                "attest_level": "agent_attested",
+                "write_signature": "Zm9yZ2VkLXVua2V5ZWQ="
+            }
+        }),
+    )
+    .expect("approve policy queues unkeyed pending store");
+    let unkeyed_pending_id = queued_unkeyed["pending_id"]
+        .as_str()
+        .expect("unkeyed_pending_id")
+        .to_string();
+    let unkeyed_pa = db::get_pending_action(&conn, &unkeyed_pending_id)
+        .expect("get unkeyed pending")
+        .expect("unkeyed pending exists");
+    assert_eq!(
+        unkeyed_pa.payload["metadata"]["attest_level"].as_str(),
+        Some("claimed"),
+        "#10408: unkeyed pending store must downgrade forged attest_level to claimed"
+    );
+    assert!(
+        unkeyed_pa.payload["metadata"]
+            .get("write_signature")
+            .is_none(),
+        "#10408: unkeyed pending store must scrub forged metadata.write_signature"
+    );
+
+    // A raw unsigned pending row carrying `attest_level="claimed"` + a stray
+    // forged `write_signature` for the session-covered agent must NOT bypass
+    // `session_signer` sealing via `prepare_pending_store_memory`.
+    let mut stray_sig_payload = mk_unsigned_payload(
+        "stray-sig-covered-10408",
+        "Claimed pending row carrying stray forged write_signature.",
+    );
+    stray_sig_payload["metadata"]["write_signature"] = json!("Zm9yZ2VkLXN0cmF5");
+    let stray_pending_id = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &stray_sig_payload,
+    )
+    .expect("queue stray-sig pending store");
+    db::decide_pending_action(&conn, &stray_pending_id, true, approver)
+        .expect("approve stray-sig pending");
+    let stray_stored_id = db::execute_pending_action(&conn, &stray_pending_id)
+        .expect("stray-sig pending must scrub and session-seal cleanly")
+        .expect("stray stored id");
+    let stray_stored = db::get(&conn, &stray_stored_id)
+        .expect("get stray stored")
+        .expect("stray stored exists");
+    assert_ne!(
+        stray_stored
+            .metadata
+            .get("write_signature")
+            .and_then(serde_json::Value::as_str),
+        Some("Zm9yZ2VkLXN0cmF5"),
+        "#10408: stray forged write_signature must be replaced with genuine session seal"
+    );
+    assert_signature_verifies(&conn, &stray_stored, "#10408 stray-sig scrubbed + sealed");
+    assert_eq!(ledger_count(&conn), 4);
+
     // Revoking key before approving an unsigned pending store must fail closed (0 new rows).
     let pending_id2 = db::queue_pending_action(
         &conn,
@@ -855,7 +931,7 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         format!("{err_revoked:#}").contains(session_signer::SEAL_REFUSAL_PREFIX),
         "expected SEAL_REFUSAL_PREFIX, got: {err_revoked:#}"
     );
-    assert_eq!(ledger_count(&conn), 3, "no new ledger row on revoked key");
+    assert_eq!(ledger_count(&conn), 4, "no new ledger row on revoked key");
     // Revoked key at keyed stdio queue time must ALSO fail closed and leave 0 new pending/ledger rows.
     let err_queue_revoked = call_mcp_store(
         &conn,
@@ -873,7 +949,7 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     );
     assert_eq!(
         ledger_count(&conn),
-        3,
+        4,
         "revoked-key queue refusal adds 0 ledger rows"
     );
     crate::config::override_active_permissions_mode_for_test(crate::config::PermissionsMode::Off);
@@ -972,6 +1048,7 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     const CHILD_DB_ENV: &str = "AI_MEMORY_TEST_10408_PENDING_P3_DB";
     const EXACT_PATH: &str = "mcp::store::synthesis::reseal_txn_10408_tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408";
     let approver = "ai:approver-p3-10408";
+    let unkeyed_strict_agent = "ai:unkeyed-strict-10408";
     if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {
         let _ = crate::identity::test_key_dir::install();
         let scratch_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
@@ -985,6 +1062,8 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
             let conn = db::open(&db_file).expect("open seed db");
             db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
             db::register_agent(&conn, approver, "nhi", &[]).expect("register approver");
+            db::register_agent(&conn, unkeyed_strict_agent, "nhi", &[])
+                .expect("register unkeyed strict agent");
         }
         let mut cmd = crate::spawn_audit::audited_command(
             std::env::current_exe().expect("current_exe"),
@@ -994,7 +1073,8 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
             .env(CHILD_ROLE_ENV, "child")
             .env(CHILD_DB_ENV, &db_file)
             .env(db::REQUIRE_WHY_TRACE_ENV, "1")
-            .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact");
+            .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact")
+            .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "1");
         let output = cmd.output().expect("spawn isolated child");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1283,5 +1363,43 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
             .get(crate::META_KEY_AGENT_ID)
             .and_then(serde_json::Value::as_str),
         Some("ai:victim-owner-10408")
+    );
+
+    // #10408 strict-attestation regression: an unsigned pending store for an
+    // unkeyed agent carrying `attest_level="claimed"` + a stray forged
+    // `write_signature` MUST NOT bypass `gate_unsigned_surface_attestation`
+    // under `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
+    let stray_unkeyed_payload = mk_payload(
+        "unkeyed-stray-sig-strict-10408",
+        "Claimed pending row carrying stray write_signature under strict mode.",
+        json!({
+            crate::META_KEY_AGENT_ID: unkeyed_strict_agent,
+            "attest_level": "claimed",
+            "write_signature": "Zm9yZ2VkLXN0cmljdA==",
+            "why_trace": "strict stray-sig bypass regression"
+        }),
+    );
+    let pa_strict_stray = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        unkeyed_strict_agent,
+        &stray_unkeyed_payload,
+    )
+    .expect("queue unkeyed stray-sig pending");
+    db::decide_pending_action(&conn, &pa_strict_stray, true, approver)
+        .expect("approve unkeyed stray-sig pending");
+    let err_strict_stray = db::execute_pending_action(&conn, &pa_strict_stray)
+        .expect_err("stray write_signature on claimed pending row must refuse under REQUIRE=1");
+    assert!(
+        format!("{err_strict_stray:#}").contains("ATTESTATION_FAILED"),
+        "expected ATTESTATION_FAILED under strict mode, got: {err_strict_stray:#}"
+    );
+    assert!(
+        db::find_by_title_namespace(&conn, "unkeyed-stray-sig-strict-10408", ns, None)
+            .expect("lookup strict stray")
+            .is_none(),
+        "refused strict stray-sig pending row must not land in memories"
     );
 }

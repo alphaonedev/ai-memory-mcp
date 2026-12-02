@@ -702,12 +702,27 @@ fn handle_store_inner(
             }
             // #1801→#1954 item 2 — sender EMIT: persist the author's presented
             // signature so it propagates verbatim across federation relay hops.
+            // Strip any pre-existing caller metadata key first so a forged
+            // `metadata.write_signature` cannot shadow the verified top-level
+            // `params["signature"]` (`persist_write_signature` preserves an
+            // already-present key).
+            if let Some(obj) = mem.metadata.as_object_mut() {
+                obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+            }
             crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
             IncomingAttestation::CallerSigned
         } else if crate::identity::session_signer::covers(&agent_id) {
             prepare_session_sealed_memory(&mut mem);
             IncomingAttestation::SessionSealed
         } else {
+            // #10408 — scrub any caller-supplied attestation keys before
+            // stamping `claimed` so an unkeyed caller cannot smuggle a forged
+            // `metadata.write_signature` into `memories.metadata` or a queued
+            // `pending_actions.payload`.
+            if let Some(obj) = mem.metadata.as_object_mut() {
+                obj.remove(crate::models::field_names::ATTEST_LEVEL);
+                obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+            }
             // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
             // path (not only under strict), so the permissive MCP surface
             // lands an explicit `attest_level="claimed"` and an attestation

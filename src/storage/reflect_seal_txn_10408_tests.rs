@@ -749,9 +749,10 @@ fn call_offsets(code: &str, call_needle: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Verify that `call_offset` inside `fn_body` falls STRICTLY inside the
-/// balanced parentheses of an `in_write_txn(` invocation.
-fn offset_inside_in_write_txn(fn_body: &str, call_offset: usize) -> bool {
+/// Return the `(start, end)` byte span of the `in_write_txn(...)` invocation
+/// that strictly encloses `call_offset`, or `None` if `call_offset` is outside
+/// every `in_write_txn(...)` block.
+fn in_write_txn_span_for(fn_body: &str, call_offset: usize) -> Option<(usize, usize)> {
     let bytes = fn_body.as_bytes();
     for txn_start in call_offsets(fn_body, "in_write_txn(") {
         if txn_start >= call_offset {
@@ -768,10 +769,74 @@ fn offset_inside_in_write_txn(fn_body: &str, call_offset: usize) -> bool {
             i += 1;
         }
         if call_offset < i {
-            return true;
+            return Some((txn_start, i));
         }
     }
-    false
+    None
+}
+
+/// Verify that `call_offset` inside `fn_body` falls STRICTLY inside the
+/// balanced parentheses of an `in_write_txn(` invocation.
+fn offset_inside_in_write_txn(fn_body: &str, call_offset: usize) -> bool {
+    in_write_txn_span_for(fn_body, call_offset).is_some()
+}
+
+/// Return any identifier-boundary occurrences of `ident` in `code` that are
+/// neither a `fn <ident>(` definition, a direct `<ident>(` call, nor a plain
+/// non-aliased `use ...::<ident>` import (catching `as` aliases and function-
+/// item values such as `let f = session_signer::seal_sync;`).
+fn disallowed_ident_refs(code: &str, ident: &str) -> Vec<usize> {
+    let bytes = code.as_bytes();
+    let mut bad = Vec::new();
+    for (idx, _) in code.match_indices(ident) {
+        let end = idx + ident.len();
+        if idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_') {
+            continue;
+        }
+        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            continue;
+        }
+        let after = code[end..].trim_start();
+        if after.starts_with('(') {
+            continue;
+        }
+        // Only plain (non-aliased) `use ...` imports are permitted without `(`.
+        let valid_import_terminator =
+            after.starts_with(',') || after.starts_with('}') || after.starts_with(';');
+        if !valid_import_terminator {
+            bad.push(idx);
+            continue;
+        }
+        // Walk backward to the start of the enclosing statement (stepping over
+        // `::{` import group braces).
+        let mut stmt_start = 0usize;
+        let mut cursor = idx;
+        while cursor > 0 {
+            cursor -= 1;
+            match bytes[cursor] {
+                b';' | b'}' => {
+                    stmt_start = cursor + 1;
+                    break;
+                }
+                b'{' => {
+                    let before_brace = code[..cursor].trim_end();
+                    if !before_brace.ends_with("::") {
+                        stmt_start = cursor + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let stmt_head = code[stmt_start..idx].trim_start();
+        let is_use_stmt = stmt_head.starts_with("use ")
+            || stmt_head.starts_with("pub use ")
+            || stmt_head.starts_with("pub(crate) use ");
+        if !is_use_stmt {
+            bad.push(idx);
+        }
+    }
+    bad
 }
 
 fn check_txn_enclosure_write_txn(fn_body: &str, call_needle: &str, expected_calls: usize) -> bool {
@@ -779,10 +844,15 @@ fn check_txn_enclosure_write_txn(fn_body: &str, call_needle: &str, expected_call
     if calls.len() != expected_calls {
         return false;
     }
-    let Some(&txn_pos) = call_offsets(fn_body, "WriteTxn::begin(").first() else {
+    let begins = call_offsets(fn_body, "WriteTxn::begin(");
+    let commits: Vec<usize> = fn_body
+        .match_indices(".commit(")
+        .map(|(idx, _)| idx)
+        .collect();
+    let [txn_pos] = *begins.as_slice() else {
         return false;
     };
-    let Some((commit_pos, _)) = fn_body.match_indices(".commit(").last() else {
+    let [commit_pos] = *commits.as_slice() else {
         return false;
     };
     calls.iter().all(|&pos| txn_pos < pos && pos < commit_pos)
@@ -834,6 +904,12 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         }
         let src = fs::read_to_string(path).expect("read src file");
         let prod = prod_code_only(&src);
+        for sym in ["seal_sync", "reseal_row_sync", "reseal_merged_row"] {
+            assert!(
+                disallowed_ident_refs(&prod, sym).is_empty(),
+                "#10408: {rel} has aliased or non-call reference to `{sym}`"
+            );
+        }
         let n_seal = call_offsets(&prod, "seal_sync(").len();
         let n_reseal_raw = call_offsets(&prod, "reseal_row_sync(").len();
         let n_reseal_wrap = call_offsets(&prod, "reseal_merged_row(").len();
@@ -918,6 +994,14 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let store_prod = prod_code_only(
         &fs::read_to_string(root.join("src/mcp/tools/store/mod.rs")).expect("store/mod.rs"),
     );
+    let reseal_wrapper_fn = extract_fn_body(&store_prod, "reseal_merged_row");
+    assert!(
+        matches!(
+            call_offsets(reseal_wrapper_fn, "reseal_row_sync(").as_slice(),
+            [_]
+        ),
+        "#10408: store/mod.rs's single reseal_row_sync( call must live inside reseal_merged_row"
+    );
     let exact_dup_fn = extract_fn_body(&store_prod, "apply_exact_dup_merge");
     assert!(
         check_txn_enclosure_in_write_txn(exact_dup_fn, "reseal_merged_row(", 1),
@@ -938,6 +1022,12 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let [pending_seal_pos, insert_seal_pos] = *seal_positions.as_slice() else {
         panic!("#10408: expected exactly 2 seal_sync sites in handle_store_inner");
     };
+    let gov_txn_span = in_write_txn_span_for(store_fn, gov_pos);
+    let pending_seal_txn_span = in_write_txn_span_for(store_fn, pending_seal_pos);
+    assert!(
+        gov_txn_span.is_some() && gov_txn_span == pending_seal_txn_span,
+        "#10408: handle_store_inner enforce_governance and pending seal_sync must share the same in_write_txn span"
+    );
     assert!(
         pending_seal_pos > gov_pos && pending_seal_pos < quota_pos,
         "#10408: first handle_store_inner seal_sync must sit inside the governance Pending in_write_txn"
@@ -1036,5 +1126,38 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     assert!(
         check_txn_enclosure_write_txn(m_inside_commit_body, "seal_sync(", 1),
         "ratchet must accept seal_sync strictly between WriteTxn::begin and tx.commit()"
+    );
+    let m_two_txns_gap = r#"
+        fn sneaky() {
+            let tx1 = WriteTxn::begin(conn)?;
+            tx1.commit()?;
+            let _ = seal_sync(conn, &mut mem, agent);
+            let tx2 = WriteTxn::begin(conn)?;
+            tx2.commit()?;
+        }
+    "#;
+    let m_two_txns_prod = prod_code_only(m_two_txns_gap);
+    let m_two_txns_body = extract_fn_body(&m_two_txns_prod, "sneaky");
+    assert!(
+        !check_txn_enclosure_write_txn(m_two_txns_body, "seal_sync(", 1),
+        "ratchet must reject seal_sync sitting between two WriteTxn::begin/commit blocks"
+    );
+    let m_alias_evasion = r#"
+        use crate::identity::session_signer::seal_sync as sneaky_seal;
+        fn sneaky() { let _ = sneaky_seal(conn, &mut mem, agent); }
+    "#;
+    assert!(
+        !disallowed_ident_refs(&prod_code_only(m_alias_evasion), "seal_sync").is_empty(),
+        "ratchet must catch `use ...::seal_sync as alias` evasion"
+    );
+    let m_fn_item_evasion = r#"
+        fn sneaky() {
+            let f = crate::identity::session_signer::seal_sync;
+            let _ = f(conn, &mut mem, agent);
+        }
+    "#;
+    assert!(
+        !disallowed_ident_refs(&prod_code_only(m_fn_item_evasion), "seal_sync").is_empty(),
+        "ratchet must catch function-item reference evasion (`let f = ...::seal_sync;`)"
     );
 }
