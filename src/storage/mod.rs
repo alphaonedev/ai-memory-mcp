@@ -899,6 +899,8 @@ mod title_slot_archive;
 // #10011 — the attested-update entry point the session-signer re-seal uses.
 pub mod row_attestation;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
+mod merge_version_4216;
+mod version_repair_4371;
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
     ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
@@ -2281,7 +2283,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                 -- If-Match could overwrite the merge invisibly. The decay
                 -- sweep remains the only documented non-bumping mutator
                 -- (tests/non_version_bumping_sites_1036.rs).
-                version = memories.version + 1,
+                version = MIN(memories.version, 9223372036854775806) + 1,
                 -- v1.0.0 (#1945) + v1.0.0 #2394 — the epistemic-typing
                 -- provenance FOLLOWS THE KIND THAT ACTUALLY WON. `memory_kind`
                 -- above is STICKY (a stored `reflection` / `persona` is never
@@ -4152,7 +4154,7 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
         decontaminate::Observed::NotContained => return Ok(false),
     }
     let changed = tx.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = version + 1 \
+        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         params![
             crate::models::LifecycleState::Open.as_str(),
@@ -4214,7 +4216,7 @@ pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let now = Utc::now().to_rfc3339();
     let n = conn.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = version + 1 \
+        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
          WHERE id = ?3 AND lifecycle_state = ?4",
         params![
             crate::models::LifecycleState::Open.as_str(),
@@ -5570,7 +5572,7 @@ pub fn undo_in_place_edit(
     // with_daemon_signature + append idiom. `update_with_expected_version`
     // opens + commits its own tx, so we are back in autocommit here; use
     // the public `append_signed_event` which opens its own tx.
-    let after_version = live.version + 1;
+    let after_version = live.version.saturating_add(1);
     let ph = crate::signed_events::payload_hash(
         format!(
             "memory.undo_in_place_edit|{id}|{}|{after_version}",
@@ -13487,7 +13489,7 @@ pub(crate) fn stamp_contaminated_descendants_as(
         let mut read = conn.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
         let mut upd = conn.prepare(
             "UPDATE memories \
-                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = version + 1 \
+                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
         )?;
         for node in &descendants {
@@ -13792,7 +13794,7 @@ pub fn swarm_rewind(
         let mut read = tx.prepare(SELECT_LIFECYCLE_META_BY_ID_SQL)?;
         let mut upd = tx.prepare(
             "UPDATE memories \
-                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = version + 1 \
+                SET lifecycle_state = ?1, metadata = ?2, updated_at = ?3, version = MIN(version, 9223372036854775806) + 1 \
               WHERE id = ?4 AND lifecycle_state = ?5",
         )?;
 
@@ -18366,24 +18368,12 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // peer's agent left a row nothing could decrypt. Seal to the identity the
     // surviving row RETAINS instead. A losing inbound row keeps the local
     // envelope, which is already consistent — nothing to reconcile there.
-    // v1.0.0 #2383 (N1) — same atomic seal/upsert/reconcile unit as
-    // `insert_inner`: only taken under at-rest encryption, and only when this
-    // call owns the transaction (the federation receive loop wraps batches in
-    // its own tx). Encryption off ⇒ byte-identical to pre-#2383.
-    // v1.0.0 #2383 (N1) seal/upsert/reconcile atomicity AND #2954 append-only
-    // COW-SUPERSEDE probe/upsert/leaf atomicity share ONE `BEGIN IMMEDIATE`: the
-    // write lock is taken up front so BOTH the encryption reconcile and the
-    // newer-wins pre-image probe cannot race the upsert they bracket. Only taken
-    // when this call owns the connection (autocommit) and at least one of the
-    // two concerns is live (the federation receive loop wraps batches in its own
-    // tx, whose lock already covers both).
-    //
-    // #4206 — the pre-merge archive snapshot is a THIRD concern that is live on
-    // EVERY configuration: a newer inbound row that wins the title slot rewrites
-    // the local row's text, and the snapshot of the text it replaces must land
-    // in the same write transaction as that rewrite (probe → snapshot → upsert
-    // atomic, no window in which the text is neither archived nor live). So the
-    // write lock is now taken whenever this call owns the connection (above).
+    // v1.0.0 #2383 (N1) seal/upsert/reconcile atomicity, #2954 append-only
+    // COW-SUPERSEDE probe/upsert/leaf atomicity, #4206 pre-merge archive
+    // snapshot, AND #4216 pre-image/upsert/version-bump share ONE
+    // `BEGIN IMMEDIATE` (taken above whenever this call owns the connection;
+    // the federation receive loop wraps batches in its own tx, whose lock
+    // already covers all of them).
     let sealed_merge = (|| -> Result<String> {
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite (`None` when no live row holds the slot). Read under the
@@ -18397,6 +18387,13 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         // inbound row wins AND its plaintext differs (a replay must not replace
         // the last recoverable preimage).
         snapshot_title_slot_preimage_if_overwritten(conn, merge_preimage.as_ref(), mem)?;
+        // #4216 / #4218 — the slot row's user data + version before the upsert,
+        // and the inbound version bounded against it.
+        let slot_pre = merge_version_4216::read_slot_preimage(conn, &mem.title, &mem.namespace)?;
+        let bounded_version = crate::models::replicated_version::bounded_inbound_version(
+            mem.version,
+            slot_pre.as_ref().map(|p| p.version),
+        );
         let seal = seal_content_for_upsert(conn, mem)?;
         let content_to_store = seal.content_to_store.as_str();
         let encrypted_envelope: Option<&[u8]> = seal.envelope_bytes();
@@ -18450,7 +18447,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
                 confidence_signals_json,
                 mem.confidence_decayed_at,
                 mentioned_entity_id,
-                mem.version,
+                bounded_version,
                 mem.lifecycle_state.as_str(),
                 encrypted_envelope,
                 cid_stamp.cid,
@@ -18469,6 +18466,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
         // #2383 (N1) — invariant backstop; a no-op when the inbound row lost
         // the newer-wins tiebreak (our envelope is not the one on the row).
         reconcile_envelope_owner(conn, &actual_id, &mem.content, &seal)?;
+        merge_version_4216::bump_if_user_data_changed(conn, slot_pre.as_ref(), &actual_id)?;
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the
         // federation newer-wins upsert above rewrote an existing `(title,
         // namespace)` row's durable `content` in place ONLY when the inbound
@@ -19990,7 +19988,7 @@ pub fn reown(
         let update_sql = format!(
             "UPDATE memories \
              SET metadata = json_set(metadata, '$.agent_id', ?1), \
-                 version = version + 1, updated_at = ?2 \
+                 version = MIN(version, 9223372036854775806) + 1, updated_at = ?2 \
              WHERE {update_ns}{owner_filter}"
         );
         let rewritten = match namespace {
@@ -28740,7 +28738,9 @@ mod tests {
         assert_eq!(got.priority, 9);
         assert!((got.confidence - 0.8).abs() < f64::EPSILON);
         assert_eq!(got.access_count, 40, "access_count is max(40, 7)");
-        assert_eq!(got.version, 7, "version is max(7, 3) — never rolls back");
+        // #4216: GREATEST(7, 3) = 7 (never rolls back) and the merge changed user
+        // data (content / tags / priority), so the version moves one past it.
+        assert_eq!(got.version, 8, "version is max(7, 3) + 1 for a data change");
         // metadata deep-merge keeps disjoint keys on both sides.
         assert_eq!(got.metadata["k_local"], serde_json::json!(1));
         assert_eq!(got.metadata["k_remote"], serde_json::json!(2));
