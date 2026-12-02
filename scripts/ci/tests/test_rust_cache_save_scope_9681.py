@@ -160,6 +160,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "classify": ("run: # TWO SEPARATE BASES (#2496). Sharing one was the defect.",
                      "run: emit_all() {",
                      "Test impact selector security fallbacks",
+                     "Workflow Python isolation (#8202)",
                      "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",

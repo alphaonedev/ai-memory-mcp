@@ -193,13 +193,13 @@ class StepWiring9592(unittest.TestCase):
 
     # G14: the isolated step runs inside the #7914 host semaphore (C-M2).
     def test_the_isolated_step_outside_the_semaphore_is_caught(self):
-        self.caught(mutate_step(ISO_STEP, ALLOWED_RUN, 'python3 scripts/ci/pg_isolate_serial_step.py run'),
+        self.caught(mutate_step(ISO_STEP, ALLOWED_RUN, 'python3 -I scripts/ci/pg_isolate_serial_step.py run'),
                     'G14-host-semaphore', 'the isolated step does not run %r' % ALLOWED_RUN)
 
     def test_the_run_line_is_the_semaphore_wrapper(self):
         self.assertTrue(chk.ALLOWED_RUN.startswith('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests '))
         self.assertIn('--label linux-fed/enterprise-fed/iso', chk.ALLOWED_RUN)
-        self.assertTrue(chk.ALLOWED_RUN.endswith(' -- python3 scripts/ci/pg_isolate_serial_step.py run'))
+        self.assertTrue(chk.ALLOWED_RUN.endswith(' -- python3 -I scripts/ci/pg_isolate_serial_step.py run'))
 
     def test_semaphore_env_that_differs_from_run_tests_is_caught(self):
         for key in chk.SEMAPHORE_ENV:
@@ -248,7 +248,7 @@ ALLOWED_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 't
 # #9592 C-M2: the isolated step runs inside the #7914 host semaphore, like Run tests (canonical literal form per #9851/#9879).
 ALLOWED_RUN = ('python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 '
                '--max-wait-secs 600 --label linux-fed/enterprise-fed/iso '
-               '-- python3 scripts/ci/pg_isolate_serial_step.py run')
+               '-- python3 -I scripts/ci/pg_isolate_serial_step.py run')
 SITE = '          %s: "1"\n' % FLAG
 
 # A minimal workflow with exactly the one allowed site (#9592, vote 71472661 I-1 / I-3).
@@ -511,7 +511,7 @@ class SourceChecks(unittest.TestCase):
 
 
 WORKFLOW_TEXT = REPO / 'scripts' / 'ci' / 'tests' / 'workflow_text.py'
-MODE_BLOCK_FIRST = 'PG_ISO_KILL="$(python3 scripts/ci/pg_isolate_serial_step.py killswitch)"'
+MODE_BLOCK_FIRST = 'PG_ISO_KILL="$(python3 -I scripts/ci/pg_isolate_serial_step.py killswitch)"'
 MODE_BLOCK_LAST = 'echo "$PG_ISO_MODE" > "$PG_ISO_MODE_FILE"'
 MODE_SCRATCH = REPO / '.local-runs' / 'test-pg-isolate-mode-9753'
 # The full domain of the mode decision, and the expected (mode file, defer flag) per row, written by hand:

@@ -267,9 +267,9 @@ jobs:
       - name: Run docs-vs-SSOT drift gate
         run: bash scripts/check-docs-vs-ssot.sh
       - name: Reject private home paths in documentation (#8493)
-        run: python3 scripts/ci/check_docs_private_paths.py
+        run: python3 -I scripts/ci/check_docs_private_paths.py
       - name: Vendor-neutral provider wording in documentation
-        run: python3 scripts/ci/check_no_cn_ai_vendor.py
+        run: python3 -I scripts/ci/check_no_cn_ai_vendor.py
       - name: Self-test the vendor-neutral wording gate
         run: python3 -I scripts/ci/tests/test_check_no_cn_ai_vendor.py
       - name: Self-test the gate (regression evidence)
@@ -279,9 +279,9 @@ jobs:
         # = tmpdir; the gate must catch the drift.
         run: bash scripts/check-docs-vs-ssot.sh --self-test
       - name: CLAUDE.md size ceiling (#4507)
-        run: python3 scripts/check-claude-md-size.py
+        run: python3 -I scripts/check-claude-md-size.py
       - name: Self-test the CLAUDE.md size guard
-        run: python3 scripts/check-claude-md-size.py --self-test
+        run: python3 -I scripts/check-claude-md-size.py --self-test
       - name: Settings deny-rule guard (#6165)
         run: python3 -I scripts/check-settings-deny-rules.py
       - name: Self-test the settings deny-rule guard
@@ -437,13 +437,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Run MCP transport-isolation gate
-        run: python3 scripts/check-mcp-transport-isolation.py
+        run: python3 -I scripts/check-mcp-transport-isolation.py
       - name: Self-test the gate (regression evidence)
         # Plants a TcpListener::bind, an axum::serve, and an
         # out-of-allowlist reqwest client in mcp files (each must RED);
         # near-miss controls that must PASS: the allowlisted transport.rs
         # reqwest client, and a rusqlite `.bind(` SQL parameter.
-        run: python3 scripts/check-mcp-transport-isolation.py --self-test
+        run: python3 -I scripts/check-mcp-transport-isolation.py --self-test
 
   ci-job-claims-gate:
     # 3x7 claims register 3.3.3 — C-21 / C-23 / C-24 / C-31, all one
@@ -477,9 +477,9 @@ jobs:
         # The release build, the assert pin, the release-shaped proof job and
         # the INSTALL "pre-built binaries" claim all follow the one declaration
         # in scripts/release-features.sh (sal-postgres ships).
-        run: python3 scripts/check_release_features.py
+        run: python3 -I scripts/check_release_features.py
       - name: Release feature-set guard self-test (a broken declaration must fail the build, #4480)
-        run: python3 scripts/check_release_features.py --self-test
+        run: python3 -I scripts/check_release_features.py --self-test
       - name: Self-test the gate (regression evidence)
         # Plants all four historical claims. The C-31 leg is the
         # load-bearing one: the workflow EXISTS and its job EXISTS, so
@@ -859,14 +859,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Run test-env-lock gate
-        run: python3 scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
       - name: Self-test the gate (regression evidence)
         # --self-test stages a $HOME-mutating fixture with no
         # test_env_lock reference (the plain-omission shape) and a
         # second fixture that hand-rolls its own local lock instead of
         # the shared one (the #1998/#2115/#2127 recurrent shape); the
         # gate must reject both and spare a compliant control fixture.
-        run: python3 scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
       - name: Interrupted gate self-tests leave no probe behind (#4292)
         # This gate's self-test, like five others, must plant probe files
         # INSIDE the tree (the gate scans src/ and tests/). One interrupted
@@ -878,13 +878,13 @@ jobs:
         # appears; git status must be unchanged and the run must not exit 0.
         # A file already at any declared probe path must make the self-test
         # refuse (exit 2) and survive byte-identical.
-        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt
       - name: The interrupt harness itself never deletes or strands (#4292 r9)
         # The harness must hold itself to the same rule: a file someone
         # else creates in the tree mid-run is reported, never deleted, and
         # a harness killed by SIGTERM in its sentinel phase removes the
         # sentinel it planted instead of stranding it at a real probe path.
-        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
 
   required-contexts-gate:
     # Issues #2494 / #2496 — required-status-check SOUNDNESS. The required set
@@ -1628,7 +1628,7 @@ jobs:
           set -euo pipefail
           # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
           # refuses what it cannot decide; there is no fallback range here.
-          range="$(python3 scripts/ci-commit-range.py)"
+          range="$(python3 -I scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-stale-contract-assertions.sh --range "$range"
       - name: Self-test the gate (regression evidence)
@@ -1659,13 +1659,13 @@ jobs:
           set -euo pipefail
           # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
           # refuses what it cannot decide; there is no fallback range here.
-          range="$(python3 scripts/ci-commit-range.py)"
+          range="$(python3 -I scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-count-assertion-declared.sh --range "$range"
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-count-assertion-declared.sh --self-test
       - name: Self-test the range helper (#5579 regression evidence)
-        run: python3 scripts/ci-commit-range.py --self-test
+        run: python3 -I scripts/ci-commit-range.py --self-test
 
   claude-plugin-gate:
     # The `.claude-plugin/` manifest structural check; existed, ran nowhere.
@@ -1695,25 +1695,25 @@ jobs:
         with:
           persist-credentials: false
       - name: Run no-credentials-on-argv gate
-        run: python3 scripts/check-docs-no-argv-secrets.py
+        run: python3 -I scripts/check-docs-no-argv-secrets.py
       - name: Self-test the gate (regression evidence)
         # Red probes: inline, =, quoted, continuation and curator forms.
         # Green near-misses: file form, no password, redaction tokens,
         # shell expansion, the schema-init allowlist.
-        run: python3 scripts/check-docs-no-argv-secrets.py --self-test
+        run: python3 -I scripts/check-docs-no-argv-secrets.py --self-test
       - name: Reinit script against stubbed binaries (#5143, #5402, #5600)
         # Runs scripts/postgres-droplet-reinit.sh with stub ssh, psql, pg_dump,
         # sudo and ai-memory on PATH: the dry-run store URL pins verify-full and
         # hides the password, pg_dump pins verify-full and the CA, an ssh-host
         # run proves a remote verify-full psql connection first, and a refusal
         # (exit 7) comes before any pg_dump or DROP DATABASE.
-        run: python3 scripts/test/test_postgres_droplet_reinit.py
+        run: python3 -I scripts/test/test_postgres_droplet_reinit.py
       - name: hive-1461 pg-age docker build context holds no secret (#5401)
         # Runs the real docker build line of deploy/hive-1461/provision/20_pg_age.sh
         # against a fixture /opt/hive/pg-age holding tls-ca/ca.key and .secrets/,
         # with a stub docker that lists the build context: the context is empty,
         # and a context directory that is not empty is refused before docker runs.
-        run: python3 scripts/test/test_hive_pg_age_build_context.py
+        run: python3 -I scripts/test/test_hive_pg_age_build_context.py
 
   sqlite-write-txn-immediate-gate:
     # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
@@ -1728,9 +1728,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run SQLite write-transaction IMMEDIATE gate
-        run: python3 scripts/check-sqlite-write-txn-immediate.py
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py
       - name: Self-test the gate (regression evidence)
-        run: python3 scripts/check-sqlite-write-txn-immediate.py --self-test
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py --self-test
 
   cloud-init-serve-flags-gate:
     # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token

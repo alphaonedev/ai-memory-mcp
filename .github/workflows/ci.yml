@@ -1014,13 +1014,17 @@ jobs:
             cat "$impact_out" >> "$GITHUB_OUTPUT"
           fi
       - name: Test impact selector security fallbacks
-        run: python3 scripts/test/test_ci_test_impact.py
+        run: python3 -I scripts/test/test_ci_test_impact.py
+      - name: Workflow Python isolation (#8202)
+        run: |
+          python3 -I -m unittest discover -s scripts/test -p test_workflow_python_isolation_8202.py
+          python3 -I scripts/ci/check_workflow_python_isolation.py
       - name: Cert gate evidence and hermetic config tests (#7181/#7182)
         run: python3 -I scripts/test/test_cert_gate_evidence_7181.py
       - name: Workflow concurrency invariants (#6340)
-        run: python3 scripts/test/test_workflow_concurrency_6340.py
+        run: python3 -I scripts/test/test_workflow_concurrency_6340.py
       - name: AGE self-heal helper unit test (#6161)
-        run: python3 scripts/test/test_ensure_age_extension_6161.py
+        run: python3 -I scripts/test/test_ensure_age_extension_6161.py
       - name: Shared test database reference gate unit tests (#7031)
         run: python3 -I scripts/test/test_check_shared_test_db_refs_7031.py
       - name: Refuse shared test database references (#7031)
@@ -1033,11 +1037,11 @@ jobs:
       # sweep script tests (including the Linux-only O_PATH test, which this
       # ubuntu-latest job is where it executes) and the sweep workflow pin.
       - name: Target sweep unit tests (#7160)
-        run: python3 -m unittest scripts/test/test_ci_sweep_target.py scripts/test/test_workflow_sweep_7160.py
+        run: python3 -I -m unittest scripts/test/test_ci_sweep_target.py scripts/test/test_workflow_sweep_7160.py
       # #9965 #9982 #9983 - the certified AGE patch applier and its generator
       # (scripts/test/ is outside the discovery root above).
       - name: Patch applier and generator tests (#9965/#9982/#9983)
-        run: python3 -m unittest scripts/test/test_apply_age_patch_9965.py
+        run: python3 -I -m unittest scripts/test/test_apply_age_patch_9965.py
       # #8174 - decide the Check tiers post-cls (#8328). The github.* contexts come in through
       # env, never inlined into the run: body.
       - id: legs
@@ -1163,18 +1167,18 @@ jobs:
         # verifier then runs offline and content-pinned.
         run: cargo fetch --locked
       - name: Verify every custom-build package is ledgered
-        run: python3 scripts/check-build-script-vetting.py
+        run: python3 -I scripts/check-build-script-vetting.py
       - name: Self-test (prove the gate is load-bearing)
         # Runs AFTER the gate, mirroring the vendor-literal gate's convention:
         # if the detection logic regresses, this trips even when the ledger
         # happens to be clean. Includes the R-203 leg that runs the FROZEN
         # pre-#2635 ledger-only algorithm over a planted unvetted package and
         # requires it to MISS — so the leg cannot pass tautologically.
-        run: python3 scripts/check-build-script-vetting.py --self-test
+        run: python3 -I scripts/check-build-script-vetting.py --self-test
       # #9734: the step below keeps its #6344 name and runs only the shard wiring tests, so its time
       # stays under 10 s; the whole scripts/ci/tests discovery (659 s) runs in the next steps.
       - name: Shard partition and wiring unit tests (#6344)
-        run: python3 -m unittest discover -s scripts/ci/tests -p "*_shard_wiring_6344.py"
+        run: python3 -I -m unittest discover -s scripts/ci/tests -p "*_shard_wiring_6344.py"
       # #9593 - moved here from `classify`, where this 11.7 min step held every
       # `needs: classify` job (the four Check legs and seven others) back.
       # This job has no `needs:`, is no ancestor of any Check leg, runs on every
@@ -1207,7 +1211,7 @@ jobs:
       # out, prints no `Ran` line or runs zero tests fails the step); same discovery, wall time is the
       # slowest module plus the queue, not the sum (659 s and 983 s measured serial).
       - name: All scripts/ci unit tests (#9734)
-        run: python3 scripts/ci/run_unit_modules.py
+        run: python3 -I scripts/ci/run_unit_modules.py
       - name: Dashboard in a real browser, Trusted Types enforced (#7634 #7639)
         # Hosted ubuntu-latest ships google-chrome; the test drives it over CDP with the standard library only.
         # CF_DASH_REQUIRE_BROWSER=1 turns "no browser found" into a FAILURE instead of a skip, and -v prints
@@ -1278,7 +1282,7 @@ jobs:
         run: python3 -I scripts/check-dependency-floors.py --lock Cargo.lock --accepted scripts/ci/dependency-floors-accepted.toml
       - name: Python 3.12 suite (scripts/ci/tests)
         run: |
-          python3 --version
+          python3 -I --version
           python3 -I -m pip install pyyaml
           python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
       - if: ${{ !cancelled() }}
@@ -1288,7 +1292,7 @@ jobs:
       - name: Python current stable suite (scripts/ci/tests)
         if: ${{ !cancelled() }}
         run: |
-          python3 --version
+          python3 -I --version
           python3 -I -m pip install pyyaml
           python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
 
@@ -1749,7 +1753,7 @@ jobs:
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
-        run: python3 scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" --runner-name "$RUNNER_NAME_ARG"
+        run: python3 -I scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" --runner-name "$RUNNER_NAME_ARG"
 
       # #7199 - sccache for the self-hosted Linux enterprise-fed leg. Each runner
       # compiles into its own ~160 GiB target (#7188), so a cross-runner compile
@@ -1765,7 +1769,7 @@ jobs:
       # sccache.
       - name: sccache build cache (#7199)
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.shared_target && runner.os == 'Linux' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
-        run: python3 scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"
+        run: python3 -I scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"
 
       # #2452 — tests/conformance_readers.rs is FAIL-CLOSED: an absent
       # python3/node is a test FAILURE, not a silent pass. This job now spans
@@ -1895,7 +1899,7 @@ jobs:
         run: |
           command -v python3 >/dev/null || { echo "::error::python3 not on PATH on $RUNNER_NAME"; exit 1; }
           command -v node    >/dev/null || { echo "::error::node not on PATH on $RUNNER_NAME"; exit 1; }
-          echo "python3=$(python3 --version) node=$(node --version)"
+          echo "python3=$(python3 -I --version) node=$(node --version)"
 
       # FAIL CLOSED if rustup is missing on a self-hosted node — see the
       # `lint` job in ci.yml for the full rationale (#3128 / restore #3293).
@@ -2135,8 +2139,8 @@ jobs:
           AI_MEMORY_TEST_PG_LIVE_REQUIRED: "1"
         run: |
           set -euo pipefail
-          cd scripts/ci/tests
-          python3 -m unittest -v test_pg_isolated_binary.LiveEndToEnd test_pg_isolated_binary_hygiene_6983.LiveHygiene
+          python3 -I scripts/ci/tests/test_pg_isolated_binary.py -v LiveEndToEnd
+          python3 -I scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py -v LiveHygiene
 
       # Isolation shot after e380ca5d: mold + debuginfo=0 linked and RAN
       # the sqlite suite, then `hot_swap_llm_2166` SIGSEGV'd. That binary
@@ -2339,7 +2343,7 @@ jobs:
           # iso_targets.txt disagree (check_pg_isolate_invariants.py G10 pins
           # these lines).
           export AI_MEMORY_TEST_PG_ISOLATE=0
-          PG_ISO_KILL="$(python3 scripts/ci/pg_isolate_serial_step.py killswitch)"
+          PG_ISO_KILL="$(python3 -I scripts/ci/pg_isolate_serial_step.py killswitch)"
           PG_ISO_DEFER=0
           PG_ISO_MODE=none
           if [ "${CI_NODE:-}" = "linux-fed" ] && [ "${TIER:-}" = "enterprise-fed" ] && [ "$PG_ISO_KILL" = "off" ]; then
@@ -2848,13 +2852,13 @@ jobs:
               else
                 cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@" > "$sd/build.jsonl" || return "$?"
               fi
-              python3 scripts/ci/partition_test_binaries.py --build-json "$sd/build.jsonl" --repo-root . --out-dir "$sd" --with-doc "$with_doc" || return "$?"
+              python3 -I scripts/ci/partition_test_binaries.py --build-json "$sd/build.jsonl" --repo-root . --out-dir "$sd" --with-doc "$with_doc" || return "$?"
               if [ "$PG_ISO_DEFER" = "1" ]; then
                 # #9592: split the serial shard; its --test binaries run later in
                 # the "Serial shard isolated binaries" step, which reads
                 # iso_targets.txt and iso_residual.txt (residual is a subset of
                 # the targets by construction) from this directory.
-                python3 scripts/ci/pg_isolate_split.py --build-json "$sd/build.jsonl" --serial-file "$sd/serial.txt" --out-dir "$sd" || return "$?"
+                python3 -I scripts/ci/pg_isolate_split.py --build-json "$sd/build.jsonl" --serial-file "$sd/serial.txt" --out-dir "$sd" || return "$?"
                 if [ -s "$sd/iso_targets.txt" ]; then
                   echo deferred > "$PG_ISO_MODE_FILE"
                   echo "::notice::[#9592] serial shard --test binaries deferred to the isolated step: $(grep -c . "$sd/iso_targets.txt") targets"
@@ -3265,7 +3269,7 @@ jobs:
           CI_NODE: ${{ matrix.node }}
         shell: bash
         run: |
-          python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 --max-wait-secs 600 --label linux-fed/enterprise-fed/iso -- python3 scripts/ci/pg_isolate_serial_step.py run
+          python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 --max-wait-secs 600 --label linux-fed/enterprise-fed/iso -- python3 -I scripts/ci/pg_isolate_serial_step.py run
 
       # #9709: a red leg names its failing test binaries and tests in the step summary and as annotations, or the
       # first error line of the failing step, or "cause not identified" plus that step's name. Deterministic, no
@@ -3316,7 +3320,7 @@ jobs:
       - name: Redact isolated-lane per-binary logs (issue 9592)
         if: always() && needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         shell: bash
-        run: python3 scripts/ci/pg_isolate_serial_step.py redact-logs
+        run: python3 -I scripts/ci/pg_isolate_serial_step.py redact-logs
 
       # #6383 / #6386 review r1 M3 — one log file per isolated binary, written
       # by scripts/test/pg_isolated_binary.py under the shard directory. Only
@@ -3389,7 +3393,7 @@ jobs:
           # FORCE; another run's clones are never touched. The URL travels in
           # the environment ($GITHUB_ENV), never argv.
           iso_rc=0
-          python3 scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
+          python3 -I scripts/ci/pg_isolate_serial_step.py cleanup || iso_rc=$?
           if [ -z "${CI_FED_DB:-}" ]; then
             echo "::notice::no ephemeral db to drop (CI_FED_DB unset — sqlite leg or configure never ran)"
             exit "$iso_rc"
@@ -3418,13 +3422,13 @@ jobs:
       # SCCACHE_SERVER_PORT) unless a sibling runner's in-use marker is fresh.
       - name: sccache hit-rate summary (#7199)
         if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
-        run: python3 scripts/ci/sccache_env.py --stats
+        run: python3 -I scripts/ci/sccache_env.py --stats
 
       - name: sccache stop CI server (#7199)
         if: always() && matrix.shared_target && runner.os == 'Linux' && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
-        run: python3 scripts/ci/sccache_env.py --stop --runner-name "$RUNNER_NAME_ARG"
+        run: python3 -I scripts/ci/sccache_env.py --stop --runner-name "$RUNNER_NAME_ARG"
 
       # #7188 - post-job cleanup on the self-hosted legs: prune stale per-job
       # artifacts (leftover .tmp* dirs, workspace incremental state, old
@@ -3443,7 +3447,7 @@ jobs:
         if: always() && matrix.shared_target && needs.classify.outputs.cargo_skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         env:
           RUNNER_NAME_ARG: ${{ runner.name }}
-        run: python3 scripts/ci/prune_runner_artifacts.py --work-root "$RUNNER_WORKSPACE/.." --workspace "$GITHUB_WORKSPACE" --protected-root "$AI_MEMORY_CI_TARGET_ROOT" --evict-root "$AI_MEMORY_CI_TARGET_ROOT" --runner-name "$RUNNER_NAME_ARG"
+        run: python3 -I scripts/ci/prune_runner_artifacts.py --work-root "$RUNNER_WORKSPACE/.." --workspace "$GITHUB_WORKSPACE" --protected-root "$AI_MEMORY_CI_TARGET_ROOT" --evict-root "$AI_MEMORY_CI_TARGET_ROOT" --runner-name "$RUNNER_NAME_ARG"
 
       # #7160 - cap the persistent self-hosted target/debug (oldest-mtime
       # first). Last steps so they never race a running build. Two shapes,
@@ -3461,11 +3465,11 @@ jobs:
       # gated job's run text holds no expression).
       - name: Sweep target/debug to the size cap (self-hosted)
         if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && !matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
-        run: python3 scripts/ci-sweep-target.py --target target --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
+        run: python3 -I scripts/ci-sweep-target.py --target target --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
 
       - name: Sweep per-runner cargo target to the size cap (self-hosted, #7160)
         if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
-        run: python3 scripts/ci-sweep-target.py --target "${CARGO_TARGET_DIR:?per-runner cargo target not set}" --allow-root --within "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}" --lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.evict.lock" --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
+        run: python3 -I scripts/ci-sweep-target.py --target "${CARGO_TARGET_DIR:?per-runner cargo target not set}" --allow-root --within "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}" --lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.evict.lock" --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
 
       # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
       - name: Purge runner TMPDIR leftovers (#7748) (post-job)
@@ -3731,11 +3735,11 @@ jobs:
             echo "::error::cargo-audit ${CARGO_AUDIT_VERSION} is not the installed version"
             exit 1
           fi
-          python3 -m unittest discover -s scripts/ci/tests -p test_check_cargo_audit_8615.py
+          python3 -I -m unittest discover -s scripts/ci/tests -p test_check_cargo_audit_8615.py
           # Cross-check .cargo/audit.toml with .cargo/audit-exceptions.toml.
           # The gate prints its summary and every public identity diagnostic;
           # cargo-audit JSON and external stderr remain captured inside it.
-          python3 scripts/ci/check_cargo_audit.py
+          python3 -I scripts/ci/check_cargo_audit.py
 
       # The release build is a release-PROFILE compile smoke (opt-level 3,
       # fat LTO). The distributable per-OS artifacts are produced by

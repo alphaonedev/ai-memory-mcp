@@ -940,6 +940,7 @@ CENSUS_ALLOWLIST = {
     'ci/red_cause_summary.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/runner_disk_hook.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/shared_cargo_target.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/sibling_import.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_legs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/test_impact.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
@@ -966,6 +967,7 @@ CENSUS_ALLOWLIST = {
     'test/test_ci_sweep_target.py': (('spec_from_file_location',), REASON_TEST_MODULE),
     'test/test_ensure_age_extension_6161.py': (('load_module', 'spec_from_file_location'), REASON_TEST_MODULE),
     'test/test_pr_retarget_check_8332.py': (('spec_from_file_location',), REASON_TEST_MODULE),
+    'test/test_workflow_python_isolation_8202.py': (('spec_from_file_location',), REASON_TEST_MODULE),
 }
 
 
