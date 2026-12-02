@@ -467,6 +467,11 @@ fn reseal_row_sync_maps_refusals_and_seals_10379() {
         return;
     }
     let kp = keypair_10379();
+    // #10171: provision the agent's public key in the child's isolated
+    // out-of-database trust anchor (empty key dir is now refused fail-closed).
+    let anchor_dir =
+        crate::identity::keypair::resolved_default_key_dir_path().expect("child key dir");
+    crate::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
     // #10012: register and bind BEFORE installing the session signer, matching
     // stdio boot order (REFUSE_UNBOUND).
     let conn = open_bound(AGENT_10379, &kp);
