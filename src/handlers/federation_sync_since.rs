@@ -15,11 +15,15 @@ use axum::{
     Json,
     extract::{OriginalUri, Query, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde_json::json;
 
 use crate::db;
+use crate::federation::outbound_scope_serve::{
+    AuthenticatedPullPeer, SCOPE_STATUS_OUTBOUND_DENY, SignatureProof, admit_rows,
+    note_pull_refused, resolve_pull_scope,
+};
 use crate::federation::peer_attestation::{self, PeerAttestationConfig};
 use crate::models::Memory;
 use crate::validate;
@@ -27,6 +31,10 @@ use crate::validate;
 use super::AppState;
 use super::federation_receive::{SyncSinceQuery, extract_peer_id};
 use super::federation_signing_check::{GetSignatureOutcome, verify_get_signature_or_reject};
+
+/// `scope_status` of a pull refused because the attestation map has no
+/// scope row for the peer.
+const SCOPE_STATUS_NO_ALLOWLIST: &str = "no_allowlist_default_deny";
 #[cfg(feature = "sal")]
 use super::{StorageBackend, store_err_to_response};
 
@@ -38,6 +46,31 @@ const SYNC_SINCE_NO_SCOPE_REFUSAL: &str = "sync_since: no scope allowlist for pe
      AI_MEMORY_FED_SYNC_TRUST_PEER=1 disables the scope allowlist for this endpoint, leaving mTLS \
      as the only guarantee, and the enterprise posture check reports it as a weakening; use it \
      only for a legacy-peer migration window.";
+
+/// #9996 / #10037 — the empty page of a refused pull. `scope_status` names
+/// which gate refused it; no arm that returns this page reads the store.
+fn refused_page(limit: usize, since: Option<String>, scope_status: &str) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "count": 0,
+            "limit": limit,
+            (field_names::UPDATED_SINCE): since,
+            (field_names::EARLIEST_UPDATED_AT): serde_json::Value::Null,
+            (field_names::LATEST_UPDATED_AT): serde_json::Value::Null,
+            // #2441 — this arm never reads the DB, so there is no
+            // examined row set to derive a cursor from. `null` is the
+            // honest answer: `scope_status` says the pull was refused, so
+            // a pinned cursor here is a correct refusal, not a silent stall.
+            (field_names::NEXT_SINCE): serde_json::Value::Null,
+            "memories": Vec::<Memory>::new(),
+            (field_names::EXCLUDED_FOR_SCOPE): 0,
+            (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): 0,
+            (field_names::SCOPE_STATUS): scope_status,
+        })),
+    )
+        .into_response()
+}
 
 /// #9596 — `error` tag of the refusal a clock-writing pull gets when its
 /// `?peer=` or `X-Agent-Id` names a principal other than the authenticated
@@ -102,13 +135,14 @@ fn agent_id_unreadable(reason: &'static str) -> axum::response::Response {
         .into_response()
 }
 
-/// #9596 — the peer a `/sync/since` request is authenticated as. Built only
-/// by [`authenticated_pull_peer`], so holding one proves the id came from a
-/// verified signature or a cert binding, never from a bare request field.
+/// #9596 — the peer a `/sync/since` request is authenticated as for clock
+/// recording. Built only by [`authenticated_pull_peer`], so holding one proves
+/// the id came from a verified signature or a cert binding, never from a bare
+/// request field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AuthenticatedPullPeer(String);
+struct ClockAuthenticatedPeer(String);
 
-impl AuthenticatedPullPeer {
+impl ClockAuthenticatedPeer {
     fn as_str(&self) -> &str {
         &self.0
     }
@@ -126,20 +160,20 @@ fn authenticated_pull_peer(
     cert_peer: Option<&crate::tls::ClientCertPeerId>,
     sig_outcome: GetSignatureOutcome,
     peer_header: Option<&str>,
-) -> Option<AuthenticatedPullPeer> {
+) -> Option<ClockAuthenticatedPeer> {
     let asserted = peer_header?;
     let cert_bound = cert_peer
         .and_then(|c| c.0.as_deref())
         .is_some_and(|bound| bound == asserted);
     (sig_outcome == GetSignatureOutcome::Verified || cert_bound)
-        .then(|| AuthenticatedPullPeer(asserted.to_string()))
+        .then(|| ClockAuthenticatedPeer(asserted.to_string()))
 }
 
 /// #9596 — the refusal for an authenticated pull whose clock fields name
 /// another principal, or `None` when the request may proceed. A pull with
 /// no `?peer=` asks for no clock and is never refused here.
 fn clock_field_mismatch(
-    authn: Option<&AuthenticatedPullPeer>,
+    authn: Option<&ClockAuthenticatedPeer>,
     peer_param: Option<&str>,
     agent_header: Option<&str>,
 ) -> Option<axum::response::Response> {
@@ -166,7 +200,6 @@ fn clock_field_mismatch(
             .into_response(),
     )
 }
-
 /// #2441 — compute the honest PULL CURSOR for one `/sync/since` page.
 ///
 /// `examined` is the row set the SQL `LIMIT` returned, **before** the
@@ -295,6 +328,7 @@ pub async fn sync_since(
         Ok(outcome) => outcome,
         Err(rejection) => return rejection,
     };
+    let signature_verified = sig_outcome == GetSignatureOutcome::Verified;
     // #9596 — the durable sync clock this pull may record is keyed on the
     // AUTHENTICATED peer only. A clock-writing request whose `?peer=` or
     // `X-Agent-Id` names anyone else is refused here, before either backend
@@ -336,7 +370,41 @@ pub async fn sync_since(
     // Vec+JSON allocation (10k rows × 64 KiB `content`) before the
     // response CompressionLayer runs — an asymmetric, peer-triggered
     // memory-amplification vector. The pull page now matches the push cap.
-    let limit = q.limit.unwrap_or(500).min(app.max_page_size);
+    // #8743 — the default is the one constant both pull loops use to tell a
+    // full page (more rows may share its newest timestamp) from a short one.
+    let limit = q
+        .limit
+        .unwrap_or(crate::federation::pull_cursor::SYNC_SINCE_DEFAULT_LIMIT)
+        .min(app.max_page_size);
+
+    // #9996 / #10037 — the outbound namespace scope of the AUTHENTICATED
+    // peer bounds every row this pull hands out, exactly as it bounds the
+    // push lanes. The peer is the id bound to the mTLS client certificate,
+    // else an `X-Peer-Id` whose signature verified; a bare header selects
+    // nothing. An unauthenticated pull, an id no entry names and an unset
+    // or malformed config all resolve to Deny, which returns before the
+    // attestation check and before any store read. The trust-peer bypass
+    // below can widen the attestation test only, never this scope.
+    let auth_peer = cert_peer
+        .as_ref()
+        .and_then(|e| AuthenticatedPullPeer::tls_bound(&e.0))
+        .or_else(|| {
+            if signature_verified {
+                peer_header_for_sig.as_deref().and_then(|h| {
+                    AuthenticatedPullPeer::signature_verified(
+                        h,
+                        SignatureProof::mint_after_signature_check(),
+                    )
+                })
+            } else {
+                None
+            }
+        });
+    let serve_scope = resolve_pull_scope(auth_peer.as_ref());
+    if serve_scope.is_deny() {
+        note_pull_refused(&serve_scope);
+        return refused_page(limit, q.since, SCOPE_STATUS_OUTBOUND_DENY);
+    }
 
     // v0.7.0 #239 — per-peer namespace allowlist. Read the
     // `x-peer-id` header + the operator-configured attestation map
@@ -454,27 +522,7 @@ pub async fn sync_since(
             peer = %peer_header.as_deref().unwrap_or(""),
             "{SYNC_SINCE_NO_SCOPE_REFUSAL}"
         );
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "count": 0,
-                "limit": limit,
-                (field_names::UPDATED_SINCE): q.since,
-                (field_names::EARLIEST_UPDATED_AT): serde_json::Value::Null,
-                (field_names::LATEST_UPDATED_AT): serde_json::Value::Null,
-                // #2441 — this arm never reads the DB, so there is no
-                // examined row set to derive a cursor from. `null` is
-                // the honest answer: the peer is default-denied and
-                // `scope_status` already says so, so a pinned cursor
-                // here is a correct refusal, not a silent stall.
-                (field_names::NEXT_SINCE): serde_json::Value::Null,
-                "memories": Vec::<Memory>::new(),
-                (field_names::EXCLUDED_FOR_SCOPE): 0,
-                (field_names::EXCLUDED_FOR_SCOPE_PRIVATE): 0,
-                (field_names::SCOPE_STATUS): "no_allowlist_default_deny",
-            })),
-        )
-            .into_response();
+        return refused_page(limit, q.since, SCOPE_STATUS_NO_ALLOWLIST);
     }
 
     // Helper closure: namespace test for the resolved scope.
@@ -513,15 +561,17 @@ pub async fn sync_since(
         // the watermark over a straddling tie group.
         let next_since = next_since_watermark(&mems, raw_count, limit);
         warn_if_cursor_pinned(next_since.as_deref(), raw_count, limit);
-        let ns_filtered: Vec<Memory> = mems.into_iter().filter(|m| allowed(&m.namespace)).collect();
-        let after_ns = ns_filtered.len();
+        // #9996 / #10037 — the one admission funnel: outbound scope AND
+        // attestation allowlist, each row left out counted per peer.
+        let mut filtered = admit_rows(mems, &serve_scope, allowed);
+        let after_ns = filtered.len();
         let excluded = total.saturating_sub(after_ns);
         // #948 visibility post-filter (see `federation_caller`
         // resolution above): drop any scope=private row whose owner /
         // inbox-target does NOT match the federation caller. The
         // canonical helper centralises the predicate so future scope
         // semantics change once and land everywhere.
-        let filtered: Vec<Memory> = ns_filtered.into_iter().filter(visibility_ok).collect();
+        filtered.retain(visibility_ok);
         let excluded_for_scope_private = after_ns.saturating_sub(filtered.len());
         let earliest_updated_at = filtered.first().map(|m| m.updated_at.clone());
         let latest_updated_at = filtered.last().map(|m| m.updated_at.clone());
@@ -574,7 +624,8 @@ pub async fn sync_since(
     // watermark over a straddling tie group.
     let next_since = next_since_watermark(&mems, raw_count, limit);
     warn_if_cursor_pinned(next_since.as_deref(), raw_count, limit);
-    let mems: Vec<Memory> = mems.into_iter().filter(|m| allowed(&m.namespace)).collect();
+    // #9996 / #10037 — the one admission funnel (see the postgres arm).
+    let mut mems = admit_rows(mems, &serve_scope, allowed);
     let excluded = total.saturating_sub(mems.len());
 
     // v0.7.0 #948 — scope=private visibility post-filter. The
@@ -587,7 +638,7 @@ pub async fn sync_since(
     // namespace-allowlist count so operators can tell the two
     // filtering modes apart).
     let after_ns = mems.len();
-    let mems: Vec<Memory> = mems.into_iter().filter(visibility_ok).collect();
+    mems.retain(visibility_ok);
     let excluded_for_scope_private = after_ns.saturating_sub(mems.len());
 
     // Record the puller as a peer so subsequent incremental push/pull
@@ -605,7 +656,7 @@ pub async fn sync_since(
     // `mems.last()` (post namespace + visibility filter), so a window
     // that filtered to empty left the server's own record of the peer's
     // watermark pinned as well — the stall was recorded on BOTH sides.
-    if let Some(peer) = authn_peer.as_ref().map(AuthenticatedPullPeer::as_str)
+    if let Some(peer) = authn_peer.as_ref().map(ClockAuthenticatedPeer::as_str)
         && q.peer.as_deref() == Some(peer)
         && validate::validate_agent_id(peer).is_ok()
         && let Some(watermark) = next_since.as_deref()
@@ -772,7 +823,7 @@ mod refusal_hint_8290_tests {
 #[cfg(test)]
 mod authenticated_pull_peer_9596_tests {
     use super::{
-        AuthenticatedPullPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
+        ClockAuthenticatedPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
         authenticated_pull_peer, clock_field_mismatch,
     };
     use crate::tls::ClientCertPeerId;
@@ -836,7 +887,7 @@ mod authenticated_pull_peer_9596_tests {
         for (case, &(cert, outcome, header, want)) in cases.iter().enumerate() {
             let got = authenticated_pull_peer(cert, outcome, header);
             assert_eq!(
-                got.as_ref().map(AuthenticatedPullPeer::as_str),
+                got.as_ref().map(ClockAuthenticatedPeer::as_str),
                 want,
                 "#9596 case {case}: authenticated_pull_peer outcome={outcome:?}"
             );
@@ -847,7 +898,7 @@ mod authenticated_pull_peer_9596_tests {
     /// names another principal in `?peer=` or `X-Agent-Id`.
     #[test]
     fn clock_field_mismatch_table_9596() {
-        let authn = AuthenticatedPullPeer(ASSERTED.to_string());
+        let authn = ClockAuthenticatedPeer(ASSERTED.to_string());
         let cases: &[(bool, Option<&str>, Option<&str>, bool)] = &[
             (true, Some(ASSERTED), None, false),
             (true, Some(ASSERTED), Some(ASSERTED), false),

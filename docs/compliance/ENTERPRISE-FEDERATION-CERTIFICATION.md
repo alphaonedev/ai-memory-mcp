@@ -942,7 +942,7 @@ permissive one named here, so a reader must not assume the control:
 `ai-memory doctor --posture enterprise-federation` renders PASS/FAIL per
 requirement and **exits non-zero on any deviation of the running process**
 (the ruling's "a non-zero exit is falsifiable" bar). [`run_posture`](../../src/cli/doctor.rs)
-returns **0 iff all 22 checks pass, else 2**
+returns **0 iff all 23 checks pass, else 2**
 (the posture grew 16 → 18 when #2918/#2911 landed checks #17
 boot-refusal-env self-attest and #18 FED-RQ-03, then **18 → 19 when #2954
 landed check #19 append-only-audit-spine-armed** — append-only spine ON
@@ -957,7 +957,10 @@ rather than parking a forever-un-approvable pending — then **20 → 21 when
 signing key matches it; in a `sal-postgres` build a postgres backend is checked
 the same way, because its PostgreSQL-native backups are signed with the same
 keys (#10021); in any other build a postgres backend is `N/A` PASS, where
-`ai-memory backup` is SQLite-only). The four-leg capture
+`ai-memory backup` is SQLite-only), then **22 → 23 when #9996 landed check #23
+outbound-scope**: every configured peer has an explicit outbound namespace
+scope narrower than all namespaces: an unscoped peer or an explicit `**`
+scope fails the row). The four-leg capture
 below was taken 2026-08-13 on the release-built binary at the
 post-remediation tree (the merged cert wave: #2915-#2920, #2925-#2927,
 #2929); raw output in `docs/compliance/evidence/cert-54/` (see that
@@ -966,7 +969,7 @@ directory's `SANITIZATION.md` + `MANIFEST.sha256`):
 > **Evidence note (2026-08-29 recapture, `cert-55/`):** the four-leg
 > §2 captures are **measured** at 20 checks on the release-built binary
 > at `23f943ca` (Wave-2 B10 certified tip). [`ENTERPRISE_FEDERATION_CHECK_COUNT`](../../src/enterprise_federation_posture.rs)
-> was 20 at that tip (it is 22 on the current tree). Raw output in
+> was 20 at that tip (it is 23 on the current tree). Raw output in
 > `docs/compliance/evidence/cert-55/` (`SANITIZATION.md` +
 > `MANIFEST.sha256`). The `cert-54/` 18-check captures (2026-08-13)
 > remain the removal-proof evidence of record; they are **not** the
@@ -2084,6 +2087,30 @@ federation-wire surface changed AND cert doc re-issued/voided in the same
 change (...; banner EXPIRED - → VOID -)` and `check-cert-expiry: banner
 STATUS=VOID — the doc makes no live claim; nothing to hold it to`. The §8
 statuses below are historical records of earlier binds, not a live claim.
+
+**Re-cert trigger — FIRED by #8743, #8788 and #8789 (`src/federation/mod.rs`,
+`src/federation/pull_cursor.rs`, `src/federation/receive.rs`, 2026-11-10; PR #8815).**
+Three §7-watched paths changed. The catch-up pull cursor (serve catch-up and the sync
+daemon's `sync_cycle_once`, SQLite and PostgreSQL) is no longer derived from a
+peer-controlled timestamp: it is capped at the receiver clock, a peer row stamped beyond
+the named skew bound is deferred with a named outcome, and the cursor passes a row only
+when that row is applied or recorded as refused (WARN log, the
+`ai_memory_federation_pull_rows_refused_total{reason}` counter and an outcome entry). A
+row that fails `validate_memory` is now recorded instead of dropped silently, and one
+permanently refused row no longer halts the rows after it. No `AI_MEMORY_FED_*`
+identifier is added, removed or renamed; no wire format, route, signature check or
+migration changes. The per-row accept/refuse checks are unchanged, with one addition: a
+row whose apply keeps failing transiently while other rows apply is refused as
+`hold_stalled` after a bounded number of windows, and recorded like any other refusal. The posture
+is strictly MORE protective: rows that were lost or silently dropped are now pulled or
+recorded.
+
+*Disposition.* **This change does NOT re-mint the certification and does not approve
+its own control.** The re-issue stays with
+[**#6063**](https://github.com/alphaonedev/ai-memory-mcp/issues/6063) (WP-B1); this entry
+only records the firing against a banner that is already VOID. The last bound
+determination remains the 2026-10-02 re-issue at
+`385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5`.
 
 ---
 

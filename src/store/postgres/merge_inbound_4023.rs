@@ -90,6 +90,12 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("merge_inbound begin tx", e))?;
+        if tombstone_serial_4029::admit_or_tombstoned(&mut tx, &inbound.id)
+            .await
+            .map_err(|e| to_store_err("merge_inbound tombstone gate", e))?
+        {
+            return Ok(inbound.id.clone());
+        }
         let existing_row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE)
             .bind(&inbound.id)
             .fetch_optional(&mut *tx)

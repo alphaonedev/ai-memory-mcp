@@ -187,6 +187,8 @@ fn federation_cfg(
         peers: vec![PeerEndpoint {
             id: PEER_ID.to_string(),
             sync_push_url: format!("{}{}", peer.url, routes::SYNC_PUSH),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client,
         sender_agent_id: ADMIN_AGENT.to_string(),
@@ -592,6 +594,27 @@ fn memory_ids_in(bodies: &[Value]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The wire key a link's attestation class would travel under.
+const ATTEST_LEVEL_KEY: &str = "attest_level";
+
+/// L-8 (3-agent vote (71472661), #10388): the federation wire never carries
+/// a link's `attest_level`; every receiver derives it by verifying the
+/// signature itself. Each shipped link has no such key.
+fn assert_wire_links_unattested(label: &str, bodies: &[Value]) {
+    let links: Vec<&Value> = bodies
+        .iter()
+        .filter_map(|p| p.get("links").and_then(Value::as_array))
+        .flatten()
+        .collect();
+    assert!(!links.is_empty(), "{label}: no link reached the peer");
+    for l in links {
+        assert!(
+            l.get(ATTEST_LEVEL_KEY).is_none(),
+            "{label}: the federation wire carried {ATTEST_LEVEL_KEY}: {l}"
+        );
+    }
+}
+
 /// `(namespace, standard_id)` of every `namespace_meta[]` entry received.
 fn ns_meta_in(bodies: &[Value]) -> BTreeSet<(String, String)> {
     bodies
@@ -738,9 +761,12 @@ async fn run_extra(o: &Origin, op: Op, peer_down: bool) -> Option<(StatusCode, V
                 import_row(&ns, "imp-a", &now),
                 import_row(&ns, "imp-b", &now),
             );
+            // L-8 (#10388): the bundle claims an attestation class it cannot
+            // prove; the import lowers it and the wire still carries none.
             let link = json!({
                 "source_id": a["id"], "target_id": b["id"],
                 "relation": LINK_RELATION, "created_at": now,
+                ATTEST_LEVEL_KEY: "self_signed",
             });
             (
                 Method::POST,
@@ -815,6 +841,7 @@ async fn run_extra(o: &Origin, op: Op, peer_down: bool) -> Option<(StatusCode, V
                 link_shipped,
                 "{label}: imported link not shipped: {bodies:?}"
             );
+            assert_wire_links_unattested(&label, &bodies);
         }
         Op::NamespaceStandardSet => {
             let sid = seeded.expect("seeded");
@@ -977,6 +1004,7 @@ async fn run_cell(o: &Origin, op: Op, peer_down: bool) {
                         && l["relation"] == json!(LINK_RELATION)
                 });
             assert!(shipped, "{label}: peer must receive the link: {bodies:?}");
+            assert_wire_links_unattested(&label, &bodies);
             (status, body)
         }
         Op::Archive => {

@@ -34,7 +34,7 @@ use super::AppState;
 use super::federation_receive::{
     ATTESTATION_TRACE_TARGET, SyncPushBody, apply_inbound_write_attestation,
     check_sender_clock_skew, extract_peer_id, next_utc_midnight, resolve_inbound_attribution,
-    resolve_inbound_decider, signal_author_authorized,
+    resolve_inbound_decider, signal_author_authorized, signal_wire_signature_forged,
 };
 #[cfg(feature = "sal")]
 use crate::validate;
@@ -1278,11 +1278,25 @@ pub(super) async fn sync_push_via_store(
             skipped += 1;
             continue;
         }
+        // #4027 — refuse a forged (present-but-invalid) wire signature HERE, on
+        // the original bytes, BEFORE the #3049 secret screen below: the screen
+        // clears the attestation when it redacts a signed field, and the
+        // store-side check in `apply_remote_signal` only sees a non-empty
+        // signature — so a forged signal was laundered into an accepted
+        // unsigned one when `AI_MEMORY_FED_REQUIRE_SIGNAL_SIG=0`. One predicate
+        // shared with the sqlite twin (which always checked first).
+        if signal_wire_signature_forged(sig) {
+            tracing::warn!(
+                "sync_push(store): signal {} has an invalid signature — skipping (forged)",
+                sig.id
+            );
+            skipped += 1;
+            continue;
+        }
         // #1843 (v0.8.1) — bind `from_agent` to the enrolled peer's authorship
         // (sqlite-twin parity; see `federation_receive::signal_author_authorized`).
-        // The forged-signature check lives inside `apply_remote_signal` below; the
-        // author binding is checked here, before the quota charge + trait write,
-        // and is a PER-SIGNAL skip — the rest of the push still applies.
+        // The author binding is checked here, before the quota charge + trait
+        // write, and is a PER-SIGNAL skip — the rest of the push still applies.
         if !signal_author_authorized(
             sig,
             &body.sender_agent_id,
@@ -1310,6 +1324,23 @@ pub(super) async fn sync_push_via_store(
         ) {
             skipped += 1;
             continue;
+        }
+        // #4026 — idempotent replay: a signal already stored here is a
+        // converged no-op and must NOT be charged against the author's
+        // cumulative storage-bytes quota (sqlite-twin parity: that funnel probes
+        // before charging). The outcome-based refund after the write below
+        // covers the concurrent duplicate this probe cannot see.
+        match app.store.signal_get(&ctx, &sig.id).await {
+            Ok(Some(_)) => {
+                noop += 1;
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("sync_push(store): signal get failed for {}: {e}", sig.id);
+                skipped += 1;
+                continue;
+            }
         }
         if body.dry_run {
             noop += 1;
@@ -1344,8 +1375,23 @@ pub(super) async fn sync_push_via_store(
                 continue;
             }
         }
-        match app.store.apply_remote_signal(&ctx, sig).await {
-            Ok(_) => signals_applied += 1,
+        // #4026 — the charge above is committed on the SQLite metadata DB
+        // before this write on the postgres store, so it is compensated EXACTLY
+        // when this call stored nothing: `AlreadyPresent` (a duplicate that
+        // raced past the probe above) and any `Err`, which by the trait's
+        // documented invariant means nothing was persisted.
+        let outcome = app.store.apply_remote_signal(&ctx, sig).await;
+        if !matches!(&outcome, Ok(o) if o.stored_now()) {
+            let lock = app.db.lock().await;
+            if let Err(e) =
+                crate::quotas::refund_storage_only(&lock.0, &sig.from_agent, &sig.namespace, bytes)
+            {
+                crate::quotas::log_refund_op_failed(&sig.from_agent, &e);
+            }
+        }
+        match outcome {
+            Ok(crate::store::RemoteSignalApply::Inserted(_)) => signals_applied += 1,
+            Ok(crate::store::RemoteSignalApply::AlreadyPresent) => noop += 1,
             Err(crate::store::StoreError::InvalidInput { .. }) => {
                 tracing::warn!(
                     "sync_push(store): signal {} refused (invalid signature)",
@@ -1735,53 +1781,63 @@ pub(super) async fn sync_push_via_store(
                     ),
                     None => false,
                 };
+            // #4025 — ONE approve-then-effect unit: the approval (and a
+            // consensus threshold's final vote) commits in the transaction that
+            // holds the pending row `FOR UPDATE`, only after the effect landed.
+            // Pre-fix the approval committed first, so a failed or interrupted
+            // execution left an `approved` row with no effect that every
+            // redelivery refused as "already decided".
             match app
                 .store
-                .approve_with_approver_type(&apply_ctx, &dec.id, &bound_decider)
+                .approve_execute_pending_action(&apply_ctx, &dec.id, &bound_decider)
                 .await
             {
-                Ok(crate::store::ApproveOutcome::Approved) => {
+                Ok(crate::storage::FederatedApproveOutcome::Executed(_)) => {
                     pending_decisions_applied += 1;
-                    match app.store.execute_pending_action(&apply_ctx, &dec.id).await {
-                        Ok(_) => {
-                            if delete_target_existed {
-                                deleted += 1;
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "sync_push(store): execute_pending_action failed for {}: {e}",
-                                dec.id
-                            );
-                            // #2478 — without this the decision counted APPLIED
-                            // while its side effect never landed and `skipped`
-                            // stayed 0, so the sender ACKed a write that does
-                            // not exist here.
-                            skipped += 1;
-                        }
+                    if delete_target_existed {
+                        deleted += 1;
                     }
                 }
                 // Consensus-gated: the relayed vote was recorded but quorum is
                 // not yet met on this peer — nothing to execute.
-                Ok(crate::store::ApproveOutcome::Pending { .. }) => pending_decisions_applied += 1,
-                Ok(crate::store::ApproveOutcome::Rejected(reason)) => {
+                Ok(crate::storage::FederatedApproveOutcome::VotePending { .. }) => {
+                    pending_decisions_applied += 1;
+                }
+                // #4025 — `approved` means its effect landed: a redelivery
+                // (e.g. after a lost response) is the converged no-op.
+                Ok(
+                    crate::storage::FederatedApproveOutcome::AlreadyApproved
+                    | crate::storage::FederatedApproveOutcome::NotFound,
+                ) => noop += 1,
+                // #4345 — approved WITHOUT an execution marker: acknowledged (a
+                // retry cannot change it) but never reported as a verified
+                // converge; `doctor` counts these rows.
+                Ok(crate::storage::FederatedApproveOutcome::AlreadyApprovedUnmarked) => {
+                    tracing::warn!(
+                        pending_id = %dec.id,
+                        "sync_push: pending action is approved but carries no execution \
+                         marker; its effect cannot be proven landed (#4345)"
+                    );
+                    noop += 1;
+                }
+                Ok(crate::storage::FederatedApproveOutcome::Refused(reason)) => {
                     tracing::warn!(
                         target: ATTESTATION_TRACE_TARGET,
                         pending_id = %dec.id,
                         decider = %dec.decider,
                         bound_decider = %bound_decider,
-                        "sync_push(store): refusing forged / unauthorized federated approval \
-                         (#1920): {reason}"
+                        "sync_push(store): refusing forged / unauthorized / conflicting \
+                         federated approval (#1920): {reason}"
                     );
                     skipped += 1;
                 }
-                // The postgres adapter reports an unknown pending as a typed
-                // NotFound where the sqlite free function reports
-                // `ApproveOutcome::NotFound`; both are the converged no-op.
-                Err(crate::store::StoreError::NotFound { .. }) => noop += 1,
                 Err(e) => {
+                    // #4025 — the transaction rolled back: the row stays
+                    // `pending`, so the sender's retry re-runs the unit.
+                    // #2478 — `skipped`, so the sender never ACKs a write that
+                    // does not exist here.
                     tracing::warn!(
-                        "sync_push(store): approve_with_approver_type failed for {}: {e}",
+                        "sync_push(store): approve_execute_pending_action failed for {}: {e}",
                         dec.id
                     );
                     skipped += 1;
