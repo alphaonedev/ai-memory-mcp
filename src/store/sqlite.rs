@@ -256,6 +256,21 @@ fn box_err<E: std::fmt::Display + 'static>(e: E) -> StoreError {
     StoreError::Backend(BoxBackendError::new(e.to_string()))
 }
 
+/// #8557 / #8790 — the stored-object owner refusal as the ONE
+/// `PermissionDenied` envelope the postgres twin returns; anything else is
+/// a backend error.
+fn owner_refusal_or_backend(e: &anyhow::Error, target: &str) -> StoreError {
+    if crate::identity::object_owner::is_owner_refusal(e) {
+        StoreError::PermissionDenied {
+            action: crate::identity::object_owner::OWNER_GATE_ACTION.to_string(),
+            target: target.to_string(),
+            reason: crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT.to_string(),
+        }
+    } else {
+        box_anyhow_ref(e)
+    }
+}
+
 /// [`box_err`] for a BORROWED `anyhow::Error` (a delegate that first inspects
 /// the chain for its own typed variant): same #5035 schema-ahead recovery.
 fn box_anyhow_ref(e: &anyhow::Error) -> StoreError {
@@ -2257,7 +2272,8 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::delete(&conn, id).map_err(box_err)
+        // #8744 — an unheld id is recorded so a later, older store is refused.
+        db::delete_federated(&conn, id).map_err(box_err)
     }
 
     /// #4447 — in-transaction peer-scope re-check on the `deletions[]` lane.
@@ -2928,9 +2944,17 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = input.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            // Admin/substrate context: unscoped source read + internal
-            // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
-            db::reflect_with_hooks_internal(&conn, &stamped, &hooks)
+            match ctx.as_agent.as_deref() {
+                // #9185 (L-F, I-3) + #9953 F2 — a DERIVED write (admin write context that
+                // names the principal it read as, the curator reflection pass):
+                // re-verify every source under the write transaction + internal attestation bypass.
+                Some(principal) => {
+                    db::reflect_with_hooks_derived_internal(&conn, &stamped, &hooks, principal)
+                }
+                // Admin/substrate context: unscoped source read + internal
+                // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
+                None => db::reflect_with_hooks_internal(&conn, &stamped, &hooks),
+            }
         } else {
             // #3014 — a TENANT reflect crosses the attestation posture. The
             // production tenant reflect surfaces (MCP + HTTP-sqlite) route
@@ -3148,7 +3172,7 @@ impl MemoryStore for SqliteStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -3156,6 +3180,15 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
+        // #8790 — the caller must own both existing endpoints.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        crate::identity::object_owner::authorize_action_edge(
+            &conn,
+            &principal,
+            from_action,
+            to_action,
+        )
+        .map_err(|e| owner_refusal_or_backend(&e, from_action))?;
         // #3008 — a self-edge / ordering-cycle edge is refused (would wedge the
         // frontier). The typed outcome is mapped to an integrity error here.
         match crate::actions::add_edge(&conn, from_action, to_action, edge_type, now)
@@ -5071,15 +5104,18 @@ impl MemoryStore for SqliteStore {
             reason: m.to_string(),
         })?;
         let conn = self.state.lock().await;
-        db::entity_register(
+        // #8557 — the alias merge is owner-gated on the context principal.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        db::entity_register_as(
             &conn,
             canonical_name,
             namespace,
             aliases,
             extra_metadata,
             Some(&owner),
+            &principal,
         )
-        .map_err(box_err)
+        .map_err(|e| owner_refusal_or_backend(&e, namespace))
     }
 
     /// FX-C2-batch5 — list archived memories. Thin delegate to
