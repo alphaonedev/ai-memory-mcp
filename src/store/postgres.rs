@@ -52,6 +52,8 @@ mod coordination_create;
 // #4024 — federated transition identity recorded atomically with the CAS (own
 // module: postgres.rs is at its qual_10 budget).
 mod transition_identity_4024;
+// #8487 notify sender idempotency key (own module: qual_10 budget)
+mod notify_dedup;
 // #3064 lane L-PGP — postgres SAL for the tools whose HTTP mirrors were
 // fail-closed 501 on this backend. Its own module because postgres.rs is at
 // its qual_10 module-size budget (the lane brief mandates a submodule over a
@@ -909,6 +911,10 @@ const SQL_DELETE_DLQ_BY_MEMORY_IDS: &str =
 /// victim ids (slice-bound twin of [`SQL_DELETE_DLQ_BY_MEMORY_IDS`]).
 const SQL_DELETE_DEDUP_BY_MEMORY_IDS: &str =
     "DELETE FROM transcript_line_dedup WHERE memory_id = ANY($1)";
+/// #8487 — purge the notify idempotency row (it names the erased inbox row
+/// and its content digest) for the victim ids; same remanence class.
+const SQL_DELETE_NOTIFY_DEDUP_BY_MEMORY_IDS: &str =
+    "DELETE FROM notify_dedup WHERE memory_id = ANY($1)";
 /// #3272 C-2 — clear the FORGET tombstone for one id on an EXPLICIT
 /// operator/rollback RESTORE only (`restore_or_conflict` → the
 /// `RestoreSameId` CAS). Postgres twin of the sqlite
@@ -1859,6 +1865,12 @@ const MIGRATION_V104_ROW_ATTESTATIONS: &str =
 const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str =
     include_str!("../../migrations/postgres/0061_v105_action_transition_nonces.sql");
 
+/// v106 (#8487): the `notify_dedup` table backing the optional sender
+/// idempotency key on `memory_notify`. The sqlite twin is
+/// `MIGRATION_V106_SQLITE` (`migrations/sqlite/0089_v106_notify_dedup.sql`).
+const MIGRATION_V106_NOTIFY_DEDUP: &str =
+    include_str!("../../migrations/postgres/0062_v106_notify_dedup.sql");
+
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
 /// supporting the calibration scan (issue #767, PERF-4 + PERF-12).
@@ -2256,8 +2268,11 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 //       the sqlite 0087 twin (migrations/postgres/0060_v104_row_attestations.sql).
 // v105 — #4024: `action_transition_nonces` (additive), the durable operation
 //       identity of a federated action transition, written in the CAS
-//       transaction. CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 105;
+//       transaction.
+// v106 — #8487: `notify_dedup` (additive), backing the optional sender
+//       idempotency key on `memory_notify`. CURRENT_SCHEMA_VERSION stays pinned
+//       in lockstep with sqlite.
+const CURRENT_SCHEMA_VERSION: i32 = 106;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -4463,8 +4478,14 @@ impl PostgresStore {
         if current_version < 103 {
             self.migrate_v103().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 104 {
             self.migrate_v104().await?;
+        }
+        if current_version < 105 {
+            self.migrate_v105().await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.migrate_v106().await?;
         }
 
         Ok(())
@@ -7766,6 +7787,33 @@ impl PostgresStore {
             target: TRACE_TARGET,
             "schema migration v105 applied (#4024: federated transition identity is \
              recorded atomically with the CAS)"
+        );
+        Ok(())
+    }
+
+    /// v106 (#8487) — the `notify_dedup` table for the optional sender
+    /// idempotency key on `memory_notify`; additive, stamped literally.
+    async fn migrate_v106(&self) -> StoreResult<()> {
+        debug_assert!(
+            MIGRATION_V106_NOTIFY_DEDUP.contains("PRIMARY KEY (sender, target, key)"),
+            "#8487: the v106 DDL doc twin must key the table on (sender, target, key)"
+        );
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v106 notify-dedup migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V106_NOTIFY_DEDUP)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v106 notify-dedup migration", e))?;
+        record_schema_version(&mut tx, 106).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v106 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v106 applied (#8487: notify_dedup for the sender idempotency key)"
         );
         Ok(())
     }
@@ -17800,6 +17848,12 @@ pub(crate) async fn pg_purge_dlq_dedup_in_tx(
         .bind(ids)
         .execute(&mut **tx)
         .await?;
+    // #8487 — the notify idempotency row names the erased inbox row and its
+    // content digest: same remanence class.
+    sqlx::query(SQL_DELETE_NOTIFY_DEDUP_BY_MEMORY_IDS)
+        .bind(ids)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -23010,6 +23064,180 @@ impl PostgresStore {
     }
 }
 
+impl PostgresStore {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_inner(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        // #4338 — refuse an invalid recipient before any quota charge, write
+        // or wake; the shared validator never echoes the value.
+        crate::validate::validate_notify_target(target_agent).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
+        // #8487 — a bad idempotency key is refused before any quota charge or
+        // write; the error never echoes the key.
+        let key = idempotency_key
+            .map(crate::notify_dedup::validate_idempotency_key)
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput {
+                detail: e.to_string(),
+            })?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
+        let priority = priority.unwrap_or(5);
+        // #3639 — unique stored title + verbatim subject (see
+        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let stored_title = crate::inbox_stored_title(title, &row_id);
+        let mut metadata = serde_json::json!({
+            "agent_id": &ctx.agent_id,
+            (field_names::TARGET_AGENT_ID): target_agent,
+            "notify": true,
+            (crate::INBOX_SUBJECT_META_KEY): title,
+        });
+        // #2122 — caller-supplied covenant clause-1 rationale (the payload
+        // is verbatim caller content, so the substrate never stamps its own
+        // rationale here; see the trait docs). Sqlite adapter parity.
+        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
+            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
+        }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
+        let mem = Memory {
+            id: row_id,
+            tier: resolved_tier,
+            namespace: crate::inbox_namespace(target_agent),
+            title: stored_title,
+            content: payload.to_string(),
+            tags: vec!["notify".to_string()],
+            priority,
+            confidence: 1.0,
+            source: "notify".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata,
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+        };
+        // #8487 — keyed delivery: probe first (a hit or conflict charges and
+        // writes nothing), then insert the inbox row and the dedup row in ONE
+        // transaction; a lost concurrent-retry race re-probes and answers a hit.
+        let digest;
+        let dedup = match key.as_deref() {
+            Some(k) => {
+                digest = crate::notify_dedup::content_digest(
+                    target_agent,
+                    title,
+                    payload,
+                    crate::models::normalize_priority(i64::from(priority)),
+                    &mem.tier,
+                );
+                Some(notify_dedup::DedupRow {
+                    sender: &ctx.agent_id,
+                    target: target_agent,
+                    key: k,
+                    digest: &digest,
+                })
+            }
+            None => None,
+        };
+        if let Some(d) = dedup.as_ref() {
+            if let notify_dedup::Resolved::Hit(id) = self.notify_dedup_preflight(d).await? {
+                return Ok(super::NotifyOutcome {
+                    id,
+                    dedup_hit: true,
+                });
+            }
+        }
+        // #3639 — refuse-on-conflict: a delivery never merges into a row that
+        // already holds the key (the minted title makes that unreachable; a
+        // collision is a visible error, never a silent overwrite).
+        let stored = self
+            .store_with_embedding_inner(
+                ctx,
+                &mem,
+                None,
+                None,
+                crate::storage::InsertConflictArm::Refuse,
+                dedup.as_ref(),
+            )
+            .await;
+        let new_id = match (stored, dedup.as_ref()) {
+            (Ok(id), _) => id,
+            (Err(e), Some(d)) => {
+                let id = self.notify_dedup_after_failure(d, e).await?;
+                return Ok(super::NotifyOutcome {
+                    id,
+                    dedup_hit: true,
+                });
+            }
+            (Err(e), None) => return Err(e),
+        };
+        // #3465 — the row is durable: wake the recipient on the
+        // in-process bus. Only the WAKE half fires here; the webhook
+        // half needs the `AppState`-scoped `_subscriptions/<agent>` SAL
+        // scan and therefore lives at the HTTP funnel
+        // (`write_events::agent_notified_webhook_postgres`), the same
+        // split `create_memory_postgres` and the bulk lane already
+        // have. Both halves derive the same correlation id from the row
+        // id, so the two lanes name the same wake. Publishing here (not
+        // only at the handler) means a direct `MemoryStore::notify`
+        // caller on postgres still wakes its recipient — parity with
+        // the sqlite adapter.
+        crate::write_events::agent_notified_wake(&crate::write_events::AgentNotified {
+            recipient_agent_id: target_agent,
+            sender_agent_id: &ctx.agent_id,
+            inbox_row_id: &new_id,
+            namespace: &mem.namespace,
+            content: payload,
+        });
+        Ok(super::NotifyOutcome {
+            id: new_id,
+            dedup_hit: false,
+        })
+    }
+}
+
 #[async_trait]
 impl MemoryStore for PostgresStore {
     async fn native_backup(
@@ -24831,6 +25059,7 @@ impl MemoryStore for PostgresStore {
             embedding,
             space,
             crate::storage::InsertConflictArm::Merge,
+            None,
         )
         .await
     }
@@ -24855,6 +25084,7 @@ impl MemoryStore for PostgresStore {
             embedding,
             space,
             crate::storage::InsertConflictArm::Refuse,
+            None,
         )
         .await
     }
@@ -24891,6 +25121,7 @@ impl MemoryStore for PostgresStore {
             None,
             None,
             crate::storage::InsertConflictArm::RestoreSameId,
+            None,
         )
         .await
     }
@@ -32498,7 +32729,7 @@ impl MemoryStore for PostgresStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
-        self.notify_stamped(
+        self.notify_outcome(
             ctx,
             target_agent,
             title,
@@ -32509,6 +32740,7 @@ impl MemoryStore for PostgresStore {
             None,
         )
         .await
+        .map(|o| o.id)
     }
 
     async fn a2a_task_insert(
@@ -32565,104 +32797,44 @@ impl MemoryStore for PostgresStore {
         why_trace: Option<&str>,
         system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> StoreResult<String> {
-        // #4338 — refuse an invalid recipient before any quota charge, write
-        // or wake; the shared validator never echoes the value.
-        crate::validate::validate_notify_target(target_agent).map_err(|e| {
-            StoreError::InvalidInput {
-                detail: e.to_string(),
-            }
-        })?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
-        let priority = priority.unwrap_or(5);
-        // #3639 — unique stored title + verbatim subject (see
-        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
-        let row_id = uuid::Uuid::new_v4().to_string();
-        let stored_title = crate::inbox_stored_title(title, &row_id);
-        let mut metadata = serde_json::json!({
-            "agent_id": &ctx.agent_id,
-            (field_names::TARGET_AGENT_ID): target_agent,
-            "notify": true,
-            (crate::INBOX_SUBJECT_META_KEY): title,
-        });
-        // #2122 — caller-supplied covenant clause-1 rationale (the payload
-        // is verbatim caller content, so the substrate never stamps its own
-        // rationale here; see the trait docs). Sqlite adapter parity.
-        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
-            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
-        }
-        // #8444 - system-stamped provenance lands at memory formation, never
-        // via a post-hoc patch. Stamps overwrite any same-named key.
-        if let Some(stamp) = system_metadata {
-            for (k, v) in stamp {
-                metadata[k.as_str()] = v.clone();
-            }
-        }
-        // #8443: the payload is the sender's content, not the recipient's
-        // (parity with the MCP notify funnel). A note to self is owner content.
-        if ctx.agent_id != target_agent {
-            crate::role_grounding::stamp_content_principal(
-                &mut metadata,
-                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
-            );
-        }
-        let mem = Memory {
-            id: row_id,
-            tier: resolved_tier,
-            namespace: crate::inbox_namespace(target_agent),
-            title: stored_title,
-            content: payload.to_string(),
-            tags: vec!["notify".to_string()],
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
             priority,
-            confidence: 1.0,
-            source: "notify".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-        };
-        // #3639 — refuse-on-conflict: a delivery never merges into a row that
-        // already holds the key (the minted title makes that unreachable; a
-        // collision is a visible error, never a silent overwrite).
-        let new_id = self
-            .store_with_embedding_no_overwrite(ctx, &mem, None, None)
-            .await?;
-        // #3465 — the row is durable: wake the recipient on the
-        // in-process bus. Only the WAKE half fires here; the webhook
-        // half needs the `AppState`-scoped `_subscriptions/<agent>` SAL
-        // scan and therefore lives at the HTTP funnel
-        // (`write_events::agent_notified_webhook_postgres`), the same
-        // split `create_memory_postgres` and the bulk lane already
-        // have. Both halves derive the same correlation id from the row
-        // id, so the two lanes name the same wake. Publishing here (not
-        // only at the handler) means a direct `MemoryStore::notify`
-        // caller on postgres still wakes its recipient — parity with
-        // the sqlite adapter.
-        crate::write_events::agent_notified_wake(&crate::write_events::AgentNotified {
-            recipient_agent_id: target_agent,
-            sender_agent_id: &ctx.agent_id,
-            inbox_row_id: &new_id,
-            namespace: &mem.namespace,
-            content: payload,
-        });
-        Ok(new_id)
+            tier,
+            why_trace,
+            system_metadata,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+            idempotency_key,
+        )
+        .await
     }
 
     // v0.7.0 Wave-3 Continuation 3 (Phase 20) — full governance pipeline
@@ -35764,6 +35936,10 @@ impl PostgresStore {
         embedding: Option<&[f32]>,
         space: Option<&str>,
         conflict_arm: crate::storage::InsertConflictArm,
+        // #8487 — the sender idempotency key row, written in THIS transaction
+        // after the inbox row and before the quota records. `None` everywhere
+        // except the keyed notify.
+        dedup: Option<&notify_dedup::DedupRow<'_>>,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
         // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
@@ -36223,6 +36399,14 @@ impl PostgresStore {
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
         reconcile_envelope_owner(&mut *tx, &id, &memory.content, &embed_seal).await?;
+
+        // #8487 — the sender idempotency key row, atomic with the inbox row and
+        // the quota records below. A unique violation here is a concurrent retry
+        // that committed first: the error propagates, this transaction rolls back
+        // (quota included) and the keyed notify wrapper re-probes and answers a hit.
+        if let Some(d) = dedup {
+            notify_dedup::insert_in_tx(&mut tx, d, &id, &memory.created_at).await?;
+        }
 
         // v1.0.0 #2948 — record the COW SUPERSEDE for an in-place content
         // overwrite (a Merge conflict-merge, or a same-id RestoreSameId re-store).
