@@ -97,8 +97,6 @@ const FORGED_SIGNATURE_B64: &str = "!forged-8788!";
 /// below a newer row and the cursor passes it.
 const MAX_RECORDS_PER_REFUSED_ROW: usize = 2;
 
-static ENV_LOCK: Mutex<()> = Mutex::const_new(());
-
 /// How the hostile peer shapes a page beyond the production semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageShape {
@@ -818,15 +816,31 @@ async fn run_case(lp: Loop, case: &Case) {
     );
 }
 
-/// Receiver-side posture shared by every cell: no inbound signature or
-/// enrollment requirement interferes with the cursor under test.
-async fn run_loop(lp: Loop) {
-    let _g = ENV_LOCK.lock().await;
-    set_peer_scope();
-    for case in corpus() {
-        run_case(lp, &case).await;
+/// Receiver-side posture shared by every cell: run the test in an isolated
+/// child process whose environment carries `PEER_ATTESTATION_ENV` from
+/// `execve` (zero `unsafe set_var` in a multi-threaded Tokio runtime, and
+/// zero env leak on panic).
+async fn run_loop_isolated(test_name: &str, lp: Loop) {
+    let env_key = ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV;
+    if std::env::var(env_key).as_deref() == Ok(PEER_SCOPE_JSON) {
+        for case in corpus() {
+            run_case(lp, &case).await;
+        }
+        return;
     }
-    clear_peer_scope();
+    let exe = std::env::current_exe().expect("resolve current test binary");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--nocapture"])
+        .env(env_key, PEER_SCOPE_JSON)
+        .output()
+        .expect("spawn env-isolated child test process");
+    assert!(
+        output.status.success(),
+        "isolated child test `{test_name}` failed (status={:?}):\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
 
 /// The catch-up peer's inbound namespace scope: `NAMESPACE` only. The
@@ -834,43 +848,40 @@ async fn run_loop(lp: Loop) {
 /// from a peer with no configured scope (#3582).
 const PEER_SCOPE_JSON: &str = r#"{"peer-8743":{"allowed_namespaces":["fed-8743"]}}"#;
 
-fn set_peer_scope() {
-    // SAFETY: every env mutation in this binary runs under `ENV_LOCK`, and no
-    // other thread reads the environment while the guard is held (precedent
-    // tests/g_issue_239_sync_scope.rs `reset_env`).
-    unsafe {
-        std::env::set_var(
-            ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV,
-            PEER_SCOPE_JSON,
-        );
-    }
-}
-
-fn clear_peer_scope() {
-    // SAFETY: as `set_peer_scope`.
-    unsafe {
-        std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_sqlite_cursor_never_passes_receiver_clock_8743() {
-    run_loop(Loop::CatchupSqlite).await;
+    run_loop_isolated(
+        "catchup_sqlite_cursor_never_passes_receiver_clock_8743",
+        Loop::CatchupSqlite,
+    )
+    .await;
 }
 
 #[cfg(feature = "sal")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_store_sqlite_cursor_never_passes_receiver_clock_8743() {
-    run_loop(Loop::CatchupStoreSqlite).await;
+    run_loop_isolated(
+        "catchup_store_sqlite_cursor_never_passes_receiver_clock_8743",
+        Loop::CatchupStoreSqlite,
+    )
+    .await;
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catchup_store_postgres_cursor_never_passes_receiver_clock_8743() {
-    run_loop(Loop::CatchupStorePostgres).await;
+    run_loop_isolated(
+        "catchup_store_postgres_cursor_never_passes_receiver_clock_8743",
+        Loop::CatchupStorePostgres,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_cycle_cursor_never_passes_receiver_clock_8743() {
-    run_loop(Loop::SyncCycle).await;
+    run_loop_isolated(
+        "sync_cycle_cursor_never_passes_receiver_clock_8743",
+        Loop::SyncCycle,
+    )
+    .await;
 }

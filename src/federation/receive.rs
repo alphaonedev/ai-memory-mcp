@@ -187,6 +187,33 @@ fn catchup_refuse(
     tracker.refused(peer_id, id, Some(row_ts), reason);
 }
 
+/// #3582 + #8788 — distinguish a peer-wide posture refusal (peer has NO
+/// declared namespace allowlist under `require_push_ns_scope`) from a per-row
+/// out-of-scope refusal against an explicit peer allowlist.
+///
+/// When the peer has no declared namespace scope, every row from that peer is
+/// refused because of operator posture/config, so the pull cursor MUST hold
+/// fail-closed (`tracker.deferred`) until the scope is configured (#3582).
+/// When the peer DOES declare an explicit allowlist (Layer 1) and a single
+/// row falls outside it, settle that row as `RefusalReason::NamespaceScope`
+/// so one out-of-scope row never halts later in-scope rows (#8788).
+fn record_catchup_namespace_refusal(
+    tracker: &mut super::pull_cursor::PullCursorTracker,
+    attest_cfg: &crate::federation::peer_attestation::PeerAttestationConfig,
+    raw: &serde_json::Value,
+    peer_id: &str,
+    row_ts: &str,
+    memory_id: &str,
+) {
+    if attest_cfg.has_allowlist()
+        && crate::federation::receive_auth::peer_declares_namespace_scope(Some(peer_id), attest_cfg)
+    {
+        catchup_refuse(tracker, raw, peer_id, row_ts, RefusalReason::NamespaceScope);
+    } else {
+        tracker.deferred(row_ts, memory_id);
+    }
+}
+
 /// #8743 — the page size the peer applied to this window: its advertised
 /// `limit`, never above the default the catch-up request relies on.
 fn catchup_page_limit(body: &serde_json::Value) -> usize {
@@ -696,16 +723,16 @@ pub(super) async fn catchup_once_with_store(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #8788 (supersedes the #3233 halt) — a delivered row we
-                    // refuse to apply is recorded (WARN + counter + outcome)
-                    // and settled, so one refused row never halts every later
-                    // row. Distinct from #2441 (empty window: never delivered).
-                    catchup_refuse(
+                    // #3582 + #8788: hold cursor fail-closed when the peer has
+                    // no declared namespace scope; settle per-row out-of-scope
+                    // refusals against an explicit allowlist.
+                    record_catchup_namespace_refusal(
                         &mut tracker,
+                        &attest_cfg,
                         raw,
                         &peer.id,
                         &row_ts,
-                        RefusalReason::NamespaceScope,
+                        &mem.id,
                     );
                     continue;
                 }
@@ -836,13 +863,14 @@ pub(super) async fn catchup_once_with_store(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #8788 — delivered ns refusal is recorded (see SAL).
-                    catchup_refuse(
+                    // #3582 + #8788 — see SAL branch.
+                    record_catchup_namespace_refusal(
                         &mut tracker,
+                        &attest_cfg,
                         raw,
                         &peer.id,
                         &row_ts,
-                        RefusalReason::NamespaceScope,
+                        &mem.id,
                     );
                     continue;
                 }
@@ -1068,13 +1096,14 @@ async fn catchup_once_legacy(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #8788 — delivered ns refusal is recorded (see SAL).
-                    catchup_refuse(
+                    // #3582 + #8788 — see SAL branch.
+                    record_catchup_namespace_refusal(
                         &mut tracker,
+                        &attest_cfg,
                         raw,
                         &peer.id,
                         &row_ts,
-                        RefusalReason::NamespaceScope,
+                        &mem.id,
                     );
                     continue;
                 }
