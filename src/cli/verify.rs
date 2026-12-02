@@ -1665,7 +1665,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = TempDir::new().unwrap();
-        let keys_tmp = TempDir::new().unwrap();
+        let keys_tmp = crate::identity::test_key_dir::private_tempdir();
         let (conn, _) = open_test_db(&tmp);
 
         let agent = kp_mod::generate("tester-l13").expect("gen");
@@ -1852,7 +1852,7 @@ mod tests {
         let _g = kp_mod::key_dir_env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let keys_tmp = TempDir::new().unwrap();
+        let keys_tmp = crate::identity::test_key_dir::private_tempdir();
         // SAFETY: this test mutates a process-wide env var; the helper
         // chain assumes no concurrent test relies on the previous value
         // during this assertion.
@@ -1953,6 +1953,8 @@ mod tests {
             }],
             max_reflection_depth_per_namespace: std::collections::HashMap::new(),
             bounded_status: "within_cap".to_string(),
+            root_cid: None,
+            cid_sweep: None,
             signed_events: vec![],
             generated_at: "2026-11-11T00:00:00Z".to_string(),
         };
@@ -1961,7 +1963,7 @@ mod tests {
         let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
         render_text(&report, &mut out).expect("render");
         let s = String::from_utf8(stdout).expect("utf8");
-        let prefix = format!("a{}", "\u{e9}".repeat(3));
+        let prefix = format!("a{}", "\u{e9}".repeat(EDGE_ID_PREFIX_CHARS - 1));
         assert!(
             s.contains(&format!("{prefix} -> {prefix}")),
             "whole-char prefix: {s}"

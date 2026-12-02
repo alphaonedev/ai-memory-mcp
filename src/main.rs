@@ -24,6 +24,11 @@ use ai_memory::cli::helpers::{human_age, id_short};
 #[cfg(test)]
 use ai_memory::tls;
 
+// #6122 — test-only sidecar-clean temp files, the same leaf the lib crate takes.
+#[cfg(test)]
+#[path = "../tests/common/tmp_retain.rs"]
+mod test_tmp_retain;
+
 // COVERAGE NOTE (FUPC): the `#[tokio::main] async fn main()` body
 // (lines ~30-97 below) is the real process entry point. It is
 // UNREACHABLE from any in-process test — it performs `Cli::parse()`
@@ -55,6 +60,19 @@ use ai_memory::tls;
 // invariant actually true. The async daemon body then runs under a manually
 // built runtime that mirrors the previous `#[tokio::main]` default
 // (multi-thread + all drivers enabled).
+/// #3971 W-3 / W-10 — the packaging-internal snapshot hand-off runs as
+/// root, so it is the FIRST action after parsing: before the config,
+/// logging, audit, key material or any store is touched, and with no
+/// environment variable read. clap has already refused it beside any other
+/// wake-hub mode or serving flag.
+fn maybe_run_publish_snapshot(command: &daemon_runtime::Command) {
+    if let daemon_runtime::Command::WakeHub(args) = command
+        && let (Some(source), Some(dest)) = (&args.publish_snapshot, &args.allowlist)
+    {
+        std::process::exit(ai_memory::cli::wake_hub::run_publish_snapshot(source, dest));
+    }
+}
+
 fn main() -> Result<()> {
     // #10421 / #3516 — identify this process as the shipped CLI binary before
     // any config or witness resolution runs so the `test-support` feature
@@ -73,6 +91,8 @@ fn main() -> Result<()> {
     // asked for. It also still runs up front so `apply_startup_env` can read
     // `--db-passphrase-file`.
     let cli = Cli::parse();
+
+    maybe_run_publish_snapshot(&cli.command);
 
     // #3329 / TASK-01 — config-path advisories are emitted before tracing is
     // initialised, so an explicitly quiet boot seeds the one-way suppression
@@ -266,6 +286,10 @@ fn main() -> Result<()> {
                 ai_memory::tls::validate_peer_url_scheme(peer)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
             }
+            announce_peer_binding(
+                ai_memory::federation::shared_source::SERVE_PEERS_FLAG,
+                &args.quorum_peers,
+            )?;
         }
         daemon_runtime::Command::SyncDaemon(args) => {
             ai_memory::federation::peer_posture::enforce_at_boot(!args.peers.is_empty(), None)?;
@@ -273,6 +297,10 @@ fn main() -> Result<()> {
                 ai_memory::tls::validate_peer_url_scheme(peer)
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
             }
+            announce_peer_binding(
+                ai_memory::federation::shared_source::SYNC_DAEMON_PEERS_FLAG,
+                &args.peers,
+            )?;
         }
         _ => {}
     }
@@ -529,6 +557,21 @@ fn main() -> Result<()> {
     result
 }
 
+/// #10059 — bind a daemon's argv peer list to the shared source before any
+/// worker starts. Outside the enterprise-federation posture this is a no-op
+/// (the flag is used unchanged); under it the flag must name exactly the
+/// `AI_MEMORY_FED_QUORUM_PEERS` peers or boot refuses with the key and the
+/// fix, and a bound boot prints the source digest a fresh doctor prints.
+/// `flag_name` is the entry point's own flag, named in a refusal (#10065).
+fn announce_peer_binding(flag_name: &'static str, flag: &[String]) -> Result<()> {
+    use ai_memory::federation::shared_source::{ServePeerSet, boot_line, resolve_peers};
+    match resolve_peers(flag_name, flag).map_err(|e| anyhow::anyhow!("{e}"))? {
+        ServePeerSet::Bound(source) => eprintln!("{}", boot_line(&source)),
+        ServePeerSet::Unbound(_) => {}
+    }
+    Ok(())
+}
+
 /// #3166 — the ONLY subcommands allowed to keep running on compiled defaults
 /// when `config.toml` exists but cannot be honoured.
 ///
@@ -684,6 +727,23 @@ fn is_key_provisioning_verb(cmd: &daemon_runtime::Command) -> bool {
     )
 }
 
+/// #10040 A-3 — `audit verify-rows` takes the deployment's key directory as
+/// its trust anchor. The boot ensure would mint a key into that directory
+/// before the verifier reads it, so a missing or empty anchor would come
+/// back "anchored" to a key the verify run made itself. The verb loads only
+/// and, writing no ledger row, is no ledger writer: it observes the key
+/// directory as the operator left it.
+fn is_anchor_reading_verb(cmd: &daemon_runtime::Command) -> bool {
+    use ai_memory::cli::audit::{AuditAction, AuditArgs};
+    matches!(
+        cmd,
+        daemon_runtime::Command::Audit(AuditArgs {
+            action: AuditAction::VerifyRows(_),
+            ..
+        })
+    )
+}
+
 /// How the boot sets up the resolved id's signing key
 /// ([`init_forensic_audit`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -711,7 +771,7 @@ fn boot_key_setup(cmd: &daemon_runtime::Command) -> BootKeySetup {
     {
         return BootKeySetup::Skip;
     }
-    if is_key_provisioning_verb(cmd) {
+    if is_key_provisioning_verb(cmd) || is_anchor_reading_verb(cmd) {
         BootKeySetup::LoadOnly
     } else {
         BootKeySetup::Ensure
@@ -758,6 +818,7 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
     }
     !(is_egress_verb(cmd)
         || is_remediation_verb(cmd)
+        || is_anchor_reading_verb(cmd)
         || matches!(
             cmd,
             // Read-only and diagnostic verbs: no write funnel.
@@ -1388,7 +1449,7 @@ mod tests {
     #[test]
     fn boot_key_setup_skips_only_non_writer_wake_hub_modes_9562() {
         let parse = |argv: &[&str]| Cli::try_parse_from(argv).expect("argv parses").command;
-        let table: [(&[&str], BootKeySetup); 11] = [
+        let table: [(&[&str], BootKeySetup); 13] = [
             (&["ai-memory", "wake-hub", "--posture"], BootKeySetup::Skip),
             (
                 &["ai-memory", "wake-hub", "--posture", "--json"],
@@ -1415,10 +1476,19 @@ mod tests {
                 &["ai-memory", "identity", "generate", "--agent-id", "ai:x"],
                 BootKeySetup::LoadOnly,
             ),
+            // #10040 A-3: the row verifier reads the key dir as its anchor.
+            (
+                &["ai-memory", "audit", "verify-rows"],
+                BootKeySetup::LoadOnly,
+            ),
+            (&["ai-memory", "audit", "verify"], BootKeySetup::Ensure),
         ];
         for (argv, want) in table {
             let cmd = parse(argv);
             assert_eq!(boot_key_setup(&cmd), want, "{argv:?}");
+            if argv.ends_with(&["verify-rows"]) {
+                assert!(!ledger_writer(&cmd), "{argv:?} writes no ledger row");
+            }
             if want == BootKeySetup::Skip {
                 assert!(!ledger_writer(&cmd), "{argv:?} skips only as a non-writer");
             }
@@ -1613,7 +1683,7 @@ mod tests {
              sha256:{fp_b}\t# node-2 with tab\n\
              {fp_c}\n"
         );
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), body).unwrap();
         let set = tls::load_fingerprint_allowlist(tmp.path()).await.unwrap();
         assert_eq!(set.len(), 3, "expected 3 fingerprints, got {}", set.len());
@@ -1667,7 +1737,7 @@ mod tests {
         // `#` is fine (gets trimmed), but whitespace inside the hex run
         // still errors so soft-wrap copy-paste artefacts are caught.
         let body = format!("{} {}\n", "a".repeat(32), "a".repeat(32));
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), body).unwrap();
         let err = tls::load_fingerprint_allowlist(tmp.path())
             .await

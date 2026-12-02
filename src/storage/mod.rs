@@ -33,6 +33,10 @@ pub const MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE: &str =
     "vertical promote pending-store payload missing id or to_namespace";
 
 pub(crate) const TABLE_MEMORIES: &str = "memories";
+/// #9466 — the raw `metadata` text of the `memories` row `id`, unfiltered by
+/// lifecycle. Shared by the SQLite store adapter and the HTTP unlink gate
+/// (`handlers/links.rs`), which builds in every feature set.
+pub(crate) const MEMORY_METADATA_BY_ID_SQL: &str = "SELECT metadata FROM memories WHERE id = ?1";
 /// Cold mirror of [`TABLE_MEMORIES`]; see its docs.
 pub(crate) const TABLE_ARCHIVED_MEMORIES: &str = "archived_memories";
 /// v70 / #1771 / #3250 — edge-preservation snapshot of `memory_links`.
@@ -921,14 +925,16 @@ pub(crate) mod link_savepoint;
 mod title_slot_archive;
 // #10011 — the attested-update entry point the session-signer re-seal uses.
 pub mod row_attestation;
+// #10040 — the `row_attestations` side table: funnel, migration and verifier.
+pub mod row_attest;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
 mod merge_version_4216;
 mod version_repair_4371;
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
-    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, archive_memory_authorized,
-    create_link_inbound_authorized, delete_authorized, inbound_by_id_namespace_refused,
-    restore_archived_authorized,
+    ByIdNamespaceAuthorizer, InboundByIdNamespaceRefused, UNHELD_DELETE_TOMBSTONE_NAMESPACE,
+    archive_memory_authorized, create_link_inbound_authorized, delete_authorized, delete_federated,
+    inbound_by_id_namespace_refused, restore_archived_authorized,
 };
 #[cfg(feature = "sal-postgres")]
 pub(crate) use title_slot_archive::preimage_plaintext;
@@ -981,7 +987,10 @@ pub mod lineage_import;
 pub mod lockout;
 pub mod migration_meta;
 pub mod migrations;
+#[cfg(test)]
+mod migrations_attested_fixture_tests;
 pub mod model_attest;
+pub mod notify_dedup;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
 pub use pending_approve_execute_4025::{
@@ -1044,6 +1053,8 @@ pub use doctor::{
 // is re-published at `crate::storage::*` (and therefore `crate::db::*`
 // via the lib.rs shim) so callsites keep resolving without churn.
 pub use connection::open;
+// #10091 — the arming constructor for an existing store (no ladder).
+pub use connection::open_armed;
 // #1580 — read-only connection opener for the HTTP WAL read-pool.
 pub use connection::open_read_only;
 // #3411 / #3434 — missing-path refusal for advertised-read-only verbs.
@@ -1082,9 +1093,11 @@ pub use migrations::current_schema_version_for_tests;
 // locate / name-assert the snapshot file without restamping the literal.
 pub use migrations::pre_migration_backup_infix_for_tests;
 pub use reflect::{
-    ReflectError, ReflectHookDecision, ReflectHooks, ReflectInput, ReflectOutcome,
-    canonical_cbor_reflection_decorrelation_refused, canonical_cbor_reflection_depth_exceeded,
-    reflect, reflect_with_hooks, reflect_with_hooks_for_caller,
+    DERIVED_REFUSAL_PREFIX, ReflectError, ReflectHookDecision, ReflectHooks, ReflectInput,
+    ReflectOutcome, canonical_cbor_reflection_decorrelation_refused,
+    canonical_cbor_reflection_depth_exceeded, reflect, reflect_with_hooks,
+    reflect_with_hooks_derived, reflect_with_hooks_for_caller, validate_reflection_author,
+    verify_derived_sources,
 };
 // `emit_reflection_depth_exceeded_audit` is `pub(crate)` — preserve
 // the same visibility on the re-export so it remains reachable from
@@ -1096,7 +1109,7 @@ pub use reflect::{
 #[allow(unused_imports)]
 pub(crate) use reflect::emit_reflection_depth_exceeded_audit;
 #[cfg(feature = "sal")]
-pub(crate) use reflect::reflect_with_hooks_internal;
+pub(crate) use reflect::{reflect_with_hooks_derived_internal, reflect_with_hooks_internal};
 
 /// v1.0.0 #2383 (N1) — operator knob that reverts the read path to the
 /// pre-#2383 uniform fail-CLOSED posture: when truthy, an undecryptable
@@ -2211,7 +2224,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -2220,7 +2233,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -2414,12 +2427,13 @@ fn insert_inner(
     // backstop on the local-authorship funnel. Caller-origin writes are
     // REFUSED earlier (validate_*); any secret reaching here is from an
     // internal re-store path (curator / autonomy) that bypasses validation,
-    // so it is masked, never refused (preserving the internal write). #1844
+    // so it is masked; #8855 round 2 (e) refuses a residual copy. #1844
     // extends the mask from `content` to title / tags / metadata string-leaf
     // values (minus the crypto/system carve-out). No-op unless
     // `AI_MEMORY_SECRET_SCREEN_MODE` was seeded non-`off`.
     let redacted_mem;
-    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_storage(mem) {
+    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_storage_checked(mem)?
+    {
         redacted_mem = redacted;
         &redacted_mem
     } else {
@@ -5710,11 +5724,7 @@ pub(crate) fn caller_may_mutate_live_row(
 ) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let metadata: Option<String> = conn
-        .query_row(
-            "SELECT metadata FROM memories WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
+        .query_row(MEMORY_METADATA_BY_ID_SQL, params![id], |r| r.get(0))
         .optional()?;
     let Some(metadata) = metadata else {
         return Ok(false);
@@ -6160,7 +6170,13 @@ fn purge_and_tombstone_forget(
         q
     };
     let refs: Vec<&dyn rusqlite::ToSql> = bound.iter().map(AsRef::as_ref).collect();
-    for table in ["federation_push_dlq", "transcript_line_dedup"] {
+    // #8487 — `notify_dedup` holds the erased inbox row id and the sha256 of its
+    // content: the same remanence class, purged with the rest.
+    for table in [
+        "federation_push_dlq",
+        "transcript_line_dedup",
+        "notify_dedup",
+    ] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE memory_id IN ({victims})"),
             refs.as_slice(),
@@ -6821,6 +6837,7 @@ fn tombstone_and_erase(
     // content-hash oracle intact AFTER the "crypto-erase".
     conn.execute(SQL_DELETE_DLQ_BY_MEMORY_ID, params![id])?;
     conn.execute(SQL_DELETE_DEDUP_BY_MEMORY_ID, params![id])?;
+    conn.execute(notify_dedup::SQL_DELETE_BY_MEMORY_ID, params![id])?;
     Ok(())
 }
 
@@ -10529,6 +10546,9 @@ pub fn consolidate_with_expected_versions(
         // `consolidated_from_agents` for forensic attribution.
         // The consolidator's own agent_id becomes `agent_id` on the result.
         let mut source_agent_ids: Vec<String> = Vec::new();
+        // #8443 — each source's metadata, folded into the result's effective
+        // principal after the read loop (a missing key is not owner content).
+        let mut source_metas: Vec<serde_json::Value> = Vec::new();
         // v0.9.0 G13-mem (#1859) — per-source identity captured for the
         // disposition + CONSOLIDATE-leaf pass below: (id, cid, version,
         // namespace). Populated in this same read so the derived_from
@@ -10576,8 +10596,15 @@ pub fn consolidate_with_expected_versions(
                     // Merge metadata: later values overwrite earlier ones on key conflict.
                     // Intentionally SKIP `agent_id` to avoid last-write-wins forgery;
                     // the consolidator's id is authoritative on the result.
+                    // #8443 — the content principal is FOLDED over every source
+                    // below, never last-write-wins: a merge must not turn a
+                    // foreign source's content into owner content.
+                    source_metas.push(mem.metadata.clone());
                     if let serde_json::Value::Object(map) = mem.metadata {
                         for (k, v) in map {
+                            if k == crate::role_grounding::META_CONTENT_PRINCIPAL {
+                                continue;
+                            }
                             if k == "agent_id" {
                                 if let serde_json::Value::String(aid) = &v
                                     && !source_agent_ids.contains(aid)
@@ -10644,6 +10671,20 @@ pub fn consolidate_with_expected_versions(
             "agent_id".to_string(),
             serde_json::Value::String(consolidator_agent_id.to_string()),
         );
+        // #8443 — whose content the merged row is (owner / the one publisher /
+        // `mixed`); a substrate pass takes the namespace owner as its hint.
+        let ns_owner = substrate_authored.then(|| namespace_owner(conn, namespace));
+        if let Some(folded) = crate::role_grounding::fold_consolidated(
+            &source_metas,
+            ns_owner,
+            namespace,
+            consolidator_agent_id,
+        ) {
+            merged_metadata.insert(
+                crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                serde_json::Value::String(folded.as_str().to_string()),
+            );
+        }
         if !source_agent_ids.is_empty() {
             merged_metadata.insert(
                 "consolidated_from_agents".to_string(),
@@ -12329,6 +12370,29 @@ pub fn entity_register(
     extra_metadata: &serde_json::Value,
     agent_id: Option<&str>,
 ) -> Result<crate::models::EntityRegistration> {
+    let principal = crate::identity::object_owner::MutationPrincipal::from_resolved(agent_id);
+    entity_register_as(
+        conn,
+        canonical_name,
+        namespace,
+        aliases,
+        extra_metadata,
+        agent_id,
+        &principal,
+    )
+}
+
+/// [`entity_register`] with the mutation principal explicit (#8557): merging
+/// aliases into an EXISTING entity is admitted only for its recorded owner.
+pub fn entity_register_as(
+    conn: &Connection,
+    canonical_name: &str,
+    namespace: &str,
+    aliases: &[String],
+    extra_metadata: &serde_json::Value,
+    agent_id: Option<&str>,
+    principal: &crate::identity::object_owner::MutationPrincipal,
+) -> Result<crate::models::EntityRegistration> {
     use crate::models::{ENTITY_KIND, ENTITY_TAG, EntityRegistration};
 
     // Wave-2 B7 — fence the existing-entity alias INSERT OR IGNORE as
@@ -12363,23 +12427,25 @@ pub fn entity_register(
         // Look up an existing live entity in this namespace by stored_canonical +
         // metadata.kind. If a live non-entity memory occupies the same
         // (title, namespace), surface a hard error instead of upserting.
-        let existing_id: Option<String> = match conn.query_row(
+        let existing: Option<(String, String)> = match conn.query_row(
             &format!(
-                "SELECT id FROM memories
+                "SELECT id, metadata FROM memories
                  WHERE namespace = ?1 AND title = ?2
                    AND {}
                    AND COALESCE(json_extract(metadata, '$.kind'), '') = ?3",
                 crate::models::TITLE_SLOT_INDEX_PREDICATE
             ),
             params![namespace, &stored_canonical, ENTITY_KIND],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         ) {
-            Ok(id) => Some(id),
+            Ok(row) => Some(row),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
 
-        let (entity_id, created) = if let Some(id) = existing_id {
+        let (entity_id, created) = if let Some((id, meta)) = existing {
+            use crate::identity::object_owner::{authorize_stored_owner, funnel};
+            authorize_stored_owner(principal, &meta, &id, funnel::ENTITY_REGISTER)?;
             (id, false)
         } else {
             let collision: Option<String> = match conn.query_row(
@@ -12412,6 +12478,8 @@ pub fn entity_register(
                 serde_json::Value::Object(m) => m.clone(),
                 _ => serde_json::Map::new(),
             };
+            // #8443: `content_principal` is server-stamped; a caller value is dropped.
+            meta_map.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
             meta_map.insert(
                 "kind".to_string(),
                 serde_json::Value::String(ENTITY_KIND.to_string()),
@@ -15573,6 +15641,14 @@ fn revoke_agent_pubkey_no_tx(conn: &Connection, agent_id: &str) -> Result<()> {
 /// (pm-v3.1 no-hardcoded-literals discipline).
 const CTX_DECODE_RECOVERY_PUBKEY: &str = "decoding recovery pubkey";
 
+/// Shared refusal suffix when no lineage is enrolled (#10118).
+pub const SUCCESSION_ERR_NO_LINEAGE: &str = "run enroll-lineage first";
+/// Shared refusal suffix when `k_old` carries no private signing half (#10118).
+pub const SUCCESSION_ERR_PUBLIC_ONLY: &str = "is public-only — cannot sign a succession";
+/// Shared refusal suffix when `k_old` is not the current lineage head (#10118).
+pub const SUCCESSION_ERR_NOT_HEAD: &str =
+    "only the head key can hand the identity off (key-LOSS recovery lands in v1.0)";
+
 fn lineage_witness_event_type(reason: crate::identity::lineage::LineageReason) -> &'static str {
     use crate::identity::lineage::LineageReason;
     match reason {
@@ -15764,7 +15840,7 @@ pub fn append_lineage_record(
         };
         let successor_pubkey =
             crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)?;
-        bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
+        let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &successor_pubkey, &proof)?;
 
         // Append-only witness (C1/C3 anchor), in THIS transaction.
         let witness = crate::signed_events::SignedEvent {
@@ -16115,123 +16191,11 @@ pub fn enroll_lineage(
     Ok(record)
 }
 
-/// Mint + persist a ROTATION succession from the current head to
-/// `successor_pubkey_b64`, signed by `k_old` (#1828 G13).
-///
-/// `k_old` must hold the private half of the CURRENT head key.
-/// `recovery_pubkey_b64 = None` carries the head's recovery commitment
-/// forward unchanged; `Some(key)` re-registers it (the
-/// `register-recovery-key` CLI passes the current head as successor —
-/// a self-rotation that only updates the recovery commitment).
-///
-/// # Errors
-///
-/// No enrolled lineage, a `k_old` that is public-only or not the head
-/// key, an undecodable successor/recovery key, or any
-/// [`append_lineage_record`] failure.
-pub fn append_succession(
-    conn: &Connection,
-    agent_id: &str,
-    k_old: &crate::identity::keypair::AgentKeypair,
-    successor_pubkey_b64: &str,
-    recovery_pubkey_b64: Option<&str>,
-) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
-        anyhow::bail!("no lineage enrolled for '{agent_id}' — run enroll-lineage first");
-    };
-    if !k_old.can_sign() {
-        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a succession");
-    }
-    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
-        .context("decoding lineage head key")?;
-    if head_key.to_bytes() != k_old.public.to_bytes() {
-        anyhow::bail!(
-            "signing keypair is not the current lineage head for '{agent_id}' — only the \
-             head key can hand the identity off (key-LOSS recovery lands in v1.0)"
-        );
-    }
-    crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
-        .context("decoding successor pubkey")?;
-    if let Some(rec) = recovery_pubkey_b64 {
-        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
-    }
-    // None carries the existing recovery commitment forward so a plain
-    // rotation never silently drops an enrolled recovery key.
-    let recovery = recovery_pubkey_b64
-        .map(str::to_string)
-        .or_else(|| head.recovery_pubkey_b64.clone());
-    let record = crate::identity::lineage::LineageRecord::rotation(
-        &head,
-        successor_pubkey_b64,
-        recovery,
-        &Utc::now().to_rfc3339(),
-    )?;
-    let sig = crate::identity::sign::sign_succession(k_old, &record.to_signable())?;
-    append_lineage_record(conn, agent_id, &record, &sig)?;
-    Ok(record)
-}
-
-/// v1.0.0 #1949 — mint + persist a REVOCATION succession from the
-/// current head to `successor_pubkey_b64` (the fresh post-revocation
-/// head), signed by `k_old` (the current head key), dating a suspected
-/// compromise from `suspected_compromise_from_seq` (a `signed_events`
-/// witness SEQUENCE high-water mark — the ordering authority, never
-/// wall-clock).
-///
-/// Rides the same chain as [`append_succession`] (epoch +1,
-/// predecessor == head successor, C1/C3/C5 anchoring, single
-/// [`crate::identity::lineage::verify_lineage`] walk). **Verdict-surface
-/// only** — entries in `[suspected_compromise_from_seq, S_rev)` are
-/// downgraded to a Suspect verdict by the verify-audit-trail readout;
-/// there is NO write-path enforcement this train (R13).
-///
-/// # Errors
-///
-/// No enrolled lineage, a `k_old` that is public-only or not the head
-/// key, an undecodable successor/recovery key, or any
-/// [`append_lineage_record`] failure.
-pub fn append_revocation(
-    conn: &Connection,
-    agent_id: &str,
-    k_old: &crate::identity::keypair::AgentKeypair,
-    successor_pubkey_b64: &str,
-    suspected_compromise_from_seq: u64,
-    recovery_pubkey_b64: Option<&str>,
-) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
-        anyhow::bail!("no lineage enrolled for '{agent_id}' — nothing to revoke");
-    };
-    if !k_old.can_sign() {
-        anyhow::bail!("keypair for '{agent_id}' is public-only — cannot sign a revocation");
-    }
-    let head_key = crate::identity::keypair::decode_public_base64(&head.successor_pubkey_b64)
-        .context("decoding lineage head key")?;
-    if head_key.to_bytes() != k_old.public.to_bytes() {
-        anyhow::bail!(
-            "signing keypair is not the current lineage head for '{agent_id}' — only the \
-             head key can sign a revocation this train (recovery-signed revocation lands in v1.0)"
-        );
-    }
-    crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
-        .context("decoding successor pubkey")?;
-    if let Some(rec) = recovery_pubkey_b64 {
-        crate::identity::keypair::decode_public_base64(rec).context(CTX_DECODE_RECOVERY_PUBKEY)?;
-    }
-    // None carries the existing recovery commitment forward.
-    let recovery = recovery_pubkey_b64
-        .map(str::to_string)
-        .or_else(|| head.recovery_pubkey_b64.clone());
-    let record = crate::identity::lineage::LineageRecord::revocation(
-        &head,
-        successor_pubkey_b64,
-        suspected_compromise_from_seq,
-        recovery,
-        &Utc::now().to_rfc3339(),
-    )?;
-    let sig = crate::identity::sign::sign_succession(k_old, &record.to_signable())?;
-    append_lineage_record(conn, agent_id, &record, &sig)?;
-    Ok(record)
-}
+mod succession_preconditions;
+pub use succession_preconditions::{
+    SuccessionChecked, append_revocation, append_revocation_checked, append_succession,
+    append_succession_checked, succession_preconditions,
+};
 
 /// v1.0.0 #1831 (G17) — deterministically mint the recovery record that
 /// succeeds the current head, WITHOUT signing/persisting it. Shared by the
@@ -16449,6 +16413,9 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
     // `stats` lets `memory_stats` callers and `ai-memory doctor` (P7) flag
     // operators who are sustaining at the index cap.
     let index_evictions_total = crate::hnsw::index_evictions_total();
+    // #4024 — durable federated-transition identities (never pruned below the
+    // replay window); a pre-v101 database reports an honest 0.
+    let action_transition_nonces = crate::actions::count_transition_nonces(conn)?;
 
     Ok(Stats {
         total,
@@ -16462,6 +16429,7 @@ pub fn stats(conn: &Connection, db_path: &Path) -> Result<Stats> {
         db_size_bytes,
         dim_violations,
         index_evictions_total,
+        action_transition_nonces,
     })
 }
 
@@ -18438,7 +18406,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                             -- merge must not unbind a locally-bound key.
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -18449,7 +18417,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -18621,18 +18589,19 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     consult_why_trace_gate_inbound(mem);
 
     // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
-    // the write transaction below (#4029), not here: see `sealed_merge`.
+    // the write transaction below (#4029, #8744), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
-    // federation RECEIVE funnel. ALWAYS redact, NEVER refuse: a refused
-    // inbound row would diverge replicas (the merge primitive), so a relayed
-    // secret is masked, not rejected. #1844 extends the mask from `content`
+    // federation RECEIVE funnel. A relayed secret is masked; #8855 round 2
+    // (e) refuses only a row whose redacted copy still screens as a hit (no
+    // row is stored from it, on either backend). #1844: mask from `content`
     // to title / tags / metadata string-leaf values. #3299: receive uses
     // `redact_memory_for_receive` so attestation STRING leaves survive but
     // hostile `*_b64` OBJECT subtrees are screened.
     // No-op unless screening was seeded non-`off`.
     let redacted_mem;
-    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_receive(mem) {
+    let mem = if let Some(redacted) = crate::secret_screen::redact_memory_for_receive_checked(mem)?
+    {
         redacted_mem = redacted;
         &redacted_mem
     } else {
@@ -23476,7 +23445,7 @@ fn evaluate_level(
 ///
 /// #4043 — a read fault is an `Err`, never "no owner" (an Owner gate evaluated
 /// against a missing owner must not be reached on evidence nobody read).
-fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
+pub(crate) fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
     // build_namespace_chain returns top-down (`["*", root, ..., leaf]`).
     // We want leaf-first so the most-specific owner wins, matching how
     // resolve_governance_policy picks up the most-specific policy.
@@ -30097,9 +30066,36 @@ mod tests {
             "projects/alpha",
             &["pa".to_string(), "alpha".to_string()],
             &serde_json::json!({}),
-            Some("a2"),
+            Some("a1"),
         )
         .unwrap();
+        // #8557: a different agent may not merge aliases into a1's entity.
+        let refused = entity_register(
+            &conn,
+            "Project Alpha",
+            "projects/alpha",
+            &["beta".to_string()],
+            &serde_json::json!({}),
+            Some("a2"),
+        )
+        .expect_err("a non-owner alias merge must be refused");
+        assert_eq!(
+            refused.to_string(),
+            crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT
+        );
+        let after = entity_register(
+            &conn,
+            "Project Alpha",
+            "projects/alpha",
+            &[],
+            &serde_json::json!({}),
+            Some("a1"),
+        )
+        .unwrap();
+        assert_eq!(
+            after.aliases, second.aliases,
+            "refused merge left aliases unchanged"
+        );
         assert!(first.created);
         assert!(!second.created, "second call must reuse the entity");
         assert_eq!(first.entity_id, second.entity_id);
@@ -32846,7 +32842,7 @@ mod tests {
             backfilled.is_some(),
             "expected valid_from to be backfilled, got NULL"
         );
-        let _ = std::fs::remove_file(&path);
+        drop(crate::test_tmp_retain::DbFiles::new(path));
     }
 
     #[test]
@@ -33127,7 +33123,7 @@ mod tests {
     fn audit_log_migration_idempotent_on_re_open() {
         // Open the DB twice in succession; the audit_log CREATE TABLE
         // IF NOT EXISTS path must not error.
-        let p = tempfile::NamedTempFile::new().unwrap();
+        let p = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         let p = p.path().to_path_buf();
         let _ = open(&p).unwrap();
         let conn = open(&p).unwrap();

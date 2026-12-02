@@ -39,7 +39,7 @@ pub struct SyncArgs {
 #[derive(Args)]
 pub struct SyncDaemonArgs {
     /// Comma-separated list of peer HTTP endpoints to mesh with.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long = crate::federation::shared_source::SYNC_DAEMON_PEERS_FLAG, value_delimiter = ',')]
     pub peers: Vec<String>,
     /// Seconds between sync cycles. Minimum 1.
     #[arg(long, default_value_t = 2)]
@@ -83,7 +83,7 @@ fn restamp_agent_id(mem: &mut models::Memory, caller_id: &str) {
             "agent_id".to_string(),
             serde_json::Value::String(caller_id.to_string()),
         );
-        if let Some(orig) = original
+        if let Some(orig) = original.clone()
             && orig != caller_id
         {
             obj.insert(
@@ -91,6 +91,8 @@ fn restamp_agent_id(mem: &mut models::Memory, caller_id: &str) {
                 serde_json::Value::String(orig),
             );
         }
+        // #8443 (arXiv 2610.38209) - never keep a claimed content_principal.
+        crate::role_grounding::restamp_untrusted_import(obj, original.as_deref(), caller_id);
     }
 }
 

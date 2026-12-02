@@ -117,14 +117,12 @@ pub async fn authority_layer(
         return next.run(req).await;
     }
 
-    // #9342 — a PRESENT header that is not visible ASCII is refused, never
-    // read as "no header" (which would mint the anonymous principal).
-    let header_agent_id = match req.headers().get(crate::HEADER_AGENT_ID) {
-        None => None,
-        Some(v) => match v.to_str() {
-            Ok(s) => Some(s.to_string()),
-            Err(_) => return unreadable_header_refusal(&path, v.as_bytes()),
-        },
+    // #9616 / #9342 — read `X-Agent-Id` through the single reader: a non-UTF-8
+    // or repeated header is refused here with the same 400 envelope as a
+    // malformed one, never read as absent (anonymous) or as its first value.
+    let header_agent_id = match crate::handlers::caller_identity::header_agent_id(req.headers()) {
+        Ok(header) => header.map(str::to_string),
+        Err(refusal) => return resolve_failed_refusal(&path, None, refusal.message()),
     };
 
     // The per-agent-key principal, if the presented key is enrolled. ONE
@@ -398,6 +396,7 @@ pub fn bind_request_named_principal(
 /// #9342 — the typed `400` for a present `X-Agent-Id` that is not visible
 /// ASCII. The raw bytes are never echoed on the wire; the audit row carries
 /// them lossily decoded, escaped and cut as `claimed_agent_id` (PR 9390 L1).
+#[cfg(test)]
 fn unreadable_header_refusal(path: &str, raw: &[u8]) -> Response {
     let claimed = String::from_utf8_lossy(raw);
     crate::governance::audit::record_decision(

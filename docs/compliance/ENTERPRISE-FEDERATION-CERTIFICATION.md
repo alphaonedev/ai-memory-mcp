@@ -2266,3 +2266,27 @@ ruling, ratified under adversarial review.
 - path: src/federation/receive.rs
 - path: src/federation/receive_auth.rs
 - path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- path: src/federation/push_dlq.rs
+- path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- path: src/handlers/federation_receive.rs
+
+### Amendment 2026-12-02
+
+- path: src/federation/receive_auth.rs
+
+### Amendment 2026-12-02
+
+- path: src/federation/receive_auth.rs
+- path: src/federation/sync.rs
+- path: src/handlers/federation_receive.rs
+- path: src/handlers/federation_signing_check.rs

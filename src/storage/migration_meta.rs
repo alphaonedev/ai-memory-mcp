@@ -439,7 +439,7 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // `CREATE INDEX IF NOT EXISTS` + `INSERT OR IGNORE` on the composite PK make
     // the whole batch re-runnable, so a crash mid-arm self-heals on the next
     // open — idempotent. No full-table rebuild. Settled literal rung;
-    // v103 now owns the moving tip (v102 replaced the two triggers, #8341).
+    // v104 now owns the moving tip (v102 replaced the two triggers, #8341).
     // Postgres twin is `PostgresStore::migrate_v97`.
     meta(97, "AGENT_PUBKEY_HISTORY", true, true, NoLoss, Sqlite),
     // v98: live/archive namespace alias view; rollback drops the view, NoLoss.
@@ -474,7 +474,7 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // lower: the reconcile writes rows of a pre-existing table. NoLoss: the
     // values written are the ledger's, which v97 already made authoritative,
     // and the FTS index is regenerable. Postgres twin is a version stamp
-    // (`PostgresStore::migrate_v102`). Settled literal rung; v103 now owns the
+    // (`PostgresStore::migrate_v102`). Settled literal rung; v104 now owns the
     // moving tip.
     meta(102, "FTS_PROJECTION_GUARD", true, false, NoLoss, Sqlite),
     // v103 (#4371, v1.0.0, data-integrity): one-time clamp of `memories.version`
@@ -486,6 +486,31 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // restorable by a rollback (the clamp discards it), so not reversible.
     // Postgres twin is `PostgresStore::migrate_v103`.
     meta(103, "REPAIR_POISONED_VERSION", true, false, ColumnLoss, Sqlite),
+    // v104 (#10040, v1.0.0, GA standard 3): additive `row_attestations` side
+    // table, its store-identity row and one cutover watermark per attested
+    // table; no existing row is touched. Re-runnable (`IF NOT EXISTS` DDL and
+    // the identity/cutover rows are written only when absent). Reversible: a
+    // revert lowers the version and leaves `row_attestations` in place, so no
+    // attestation is lost and no code path drops the table. NoLoss holds only
+    // for that revert: dropping the table by hand would destroy every signed
+    // attestation, which cannot be regenerated without the signing key, and
+    // verify then reports each attested row as having no attestation. Postgres
+    // twin is `PostgresStore::migrate_v104`.
+    meta(104, "ROW_ATTESTATIONS", true, true, NoLoss, Sqlite),
+    // v105 (#4024, v1.0.0, security / data-integrity): additive
+    // `action_transition_nonces` table — the durable operation identity of a
+    // federated action transition, written in the SAME transaction as the CAS
+    // that applies it (recorded iff applied). No memory row is touched
+    // (NoLoss); `CREATE TABLE IF NOT EXISTS` is re-runnable (idempotent);
+    // rollback drops the table. Postgres twin is `PostgresStore::migrate_v105`.
+    meta(105, "ACTION_TRANSITION_NONCES", true, true, NoLoss, Sqlite),
+    // v106 (#8487, v1.0.0): additive `notify_dedup` table (PRIMARY KEY
+    // `(sender, target, key)`) plus its `memory_id` index, backing the optional
+    // sender idempotency key on `memory_notify`. `CREATE ... IF NOT EXISTS`
+    // makes the batch re-runnable (idempotent); revert is DROP TABLE, and the
+    // table is a derived retry index over the durable inbox rows, so NoLoss.
+    // Postgres twin is `PostgresStore::migrate_v106`.
+    meta(106, "NOTIFY_DEDUP", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

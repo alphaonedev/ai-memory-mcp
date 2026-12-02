@@ -325,6 +325,17 @@ impl std::fmt::Display for KgBackend {
     }
 }
 
+/// #8487 — the result of a notify: the inbox row id and whether it was
+/// answered from the sender idempotency key (`dedup_hit`) instead of a fresh
+/// insert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyOutcome {
+    /// The inbox row id (the original id on a dedup hit).
+    pub id: String,
+    /// `true` when the key matched an earlier identical delivery.
+    pub dedup_hit: bool,
+}
+
 /// The single error type returned by every `MemoryStore` method.
 ///
 /// Callers match on the variant they care about; the trailing
@@ -799,6 +810,13 @@ pub struct CallerContext {
     /// gate's own `agent_id` argument, so the binding cannot diverge
     /// from what the ACL authorised (closes the impersonation seam).
     pub capability: Option<crate::governance::capability::CapabilityToken>,
+    /// #8443 (arXiv 2610.38209) - trusted-import flag. The SAL store strips a
+    /// caller-supplied `content_principal` at ingress; when this flag is set the
+    /// strip keeps the value already on the row. Set ONLY by the HTTP import
+    /// handler AFTER `role_grounding::restamp_untrusted_import` has re-derived
+    /// the value server-side. It carries the principal through and nothing else:
+    /// it is not a bypass context and does not touch visibility or governance.
+    pub keep_server_principal: bool,
 }
 
 impl CallerContext {
@@ -812,6 +830,7 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: false,
             capability: None,
+            keep_server_principal: false,
         }
     }
 
@@ -839,7 +858,17 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: true,
             capability: None,
+            keep_server_principal: false,
         }
+    }
+
+    /// #8443 - mark this context as a trusted import whose `content_principal`
+    /// was server-stamped by `restamp_untrusted_import`; the SAL ingress strip
+    /// then keeps it. Only the HTTP import handler calls this.
+    #[must_use]
+    pub fn with_server_stamped_principal(mut self) -> Self {
+        self.keep_server_principal = true;
+        self
     }
 
     /// v0.9.0 G10.1 (#1827) — attach an edge-parsed capability token to
@@ -929,38 +958,107 @@ impl CallerContext {
 /// store::is_visible_to_caller`) used by the SAL adapter ports and
 /// substrate code so the move is a no-op for callers.
 
-/// v1.0.0 #3275 — shared caller-owns-a-link-endpoint predicate for the SAL
-/// `delete_link` funnel. Returns `true` when `caller` may sever the
-/// `(source, target)` edge. Mirrors the #939 HTTP `delete_link` gate exactly,
-/// so wiring it into the SAL adapters refuses precisely the set the handler
-/// already refuses (defense-in-depth; no legitimate call is newly rejected):
+/// #9466 — `IntegrityFailed` detail prefix of the `delete_link` refusal for
+/// a present endpoint whose owner cannot be read. The endpoint follows.
+pub(crate) const DELETE_LINK_UNREADABLE_OWNER: &str =
+    "delete_link refused: unreadable owner metadata on the";
+/// #9466 — the endpoint names the refusal detail carries (the shared
+/// predicate's names, so the HTTP log and the SAL error agree).
+pub(crate) const DELETE_LINK_ENDPOINT_SOURCE: &str =
+    crate::identity::owner_stamp::UNLINK_ENDPOINT_SOURCE;
+/// #9466 — see [`DELETE_LINK_ENDPOINT_SOURCE`].
+pub(crate) const DELETE_LINK_ENDPOINT_TARGET: &str =
+    crate::identity::owner_stamp::UNLINK_ENDPOINT_TARGET;
+/// #9466 — `to_store_err` / `box_err` context of the two owner reads, the
+/// same words on both backends.
+pub(crate) const DELETE_LINK_SOURCE_LOOKUP: &str = "delete_link source owner lookup";
+/// #9466 — see [`DELETE_LINK_SOURCE_LOOKUP`].
+pub(crate) const DELETE_LINK_TARGET_LOOKUP: &str = "delete_link target owner lookup";
+
+/// v1.0.0 #3275 / #9466 — the SAL `delete_link` caller-owns gate both
+/// adapters call, over the endpoint rows AS READ (each
+/// [`LinkEndpoint::Absent`] or present with its owner stamps; a FAILED read
+/// never reaches here — the adapter returns that error and deletes nothing).
 ///
-///   * caller owns EITHER endpoint — links are symmetric, either party may
-///     sever (author `agent_id` on source or target, or the source's inbox
-///     `target_agent_id`);
-///   * the legacy-unowned carve-out — BOTH endpoints unstamped (the
-///     single-operator default, where rows may carry no `agent_id`);
-///   * the `daemon` sentinel (curator / internal paths).
+/// The decision is [`crate::identity::owner_stamp::unlink_verdict`], the ONE
+/// predicate the HTTP `DELETE /api/v1/links` gate also takes, so the SAL and
+/// the handler refuse exactly the same set:
 ///
-/// The owner strings are the raw `metadata.agent_id` / `metadata.target_agent_id`
-/// of the endpoints (empty string when absent / row missing). NOTE: `agent_id`
-/// is a CLAIMED identity, so this gate's strength is bounded by caller
-/// attestation (#48) — it closes the cross-id gap, not impersonation.
-#[must_use]
-pub(crate) fn caller_may_delete_link(
-    source_owner: &str,
-    source_target: &str,
-    target_owner: &str,
+///   * the `daemon` sentinel, the stamped owner of EITHER endpoint, or the
+///     addressee of a source that is not unstamped → `Ok(true)` (sever);
+///   * an absent endpoint row → `Ok(false)`, the same "no edge removed" a
+///     non-owner gets (#9466 E-1: no `NotFound`, no distinct text). An
+///     absent row is never read as an unstamped one;
+///   * both rows present and an owner stamp malformed →
+///     [`StoreError::IntegrityFailed`] naming the endpoint;
+///   * both rows present and unstamped with NO source addressee (or the
+///     caller is the addressee of an unstamped source) →
+///     [`crate::identity::owner_stamp::admit_unstamped`] (UNLINK funnel), so
+///     `AI_MEMORY_UNSTAMPED_MUTATION=refuse` refuses it (#9466 E-3/E-4);
+///   * anything else → `Ok(false)`.
+///
+/// `agent_id` is a CLAIMED identity, so this gate's strength is bounded by
+/// caller attestation (#48) — it closes the cross-id gap, not impersonation.
+///
+/// # Errors
+///
+/// [`StoreError::IntegrityFailed`] as described above.
+pub(crate) fn delete_link_gate(
+    source: LinkEndpoint<'_>,
+    target: LinkEndpoint<'_>,
+    source_id: &str,
     caller: &str,
-) -> bool {
-    let is_unowned_legacy = source_owner.is_empty() && target_owner.is_empty();
-    let owns_source = source_owner == caller || source_target == caller;
-    let owns_target = !target_owner.is_empty() && target_owner == caller;
-    is_unowned_legacy
-        || owns_source
-        || owns_target
-        || caller == crate::identity::sentinels::DAEMON_PRINCIPAL
+    site: crate::identity::owner_stamp::MutationSite,
+) -> StoreResult<bool> {
+    delete_link_gate_with_mode(
+        source,
+        target,
+        source_id,
+        caller,
+        site,
+        crate::identity::owner_stamp::mode(),
+    )
 }
+
+/// [`delete_link_gate`] under an explicit #3124 `mode`, so a cell pins the
+/// `refuse` posture without mutating the process environment.
+pub(crate) fn delete_link_gate_with_mode(
+    source: LinkEndpoint<'_>,
+    target: LinkEndpoint<'_>,
+    source_id: &str,
+    caller: &str,
+    site: crate::identity::owner_stamp::MutationSite,
+    mode: crate::identity::owner_stamp::UnstampedMutationMode,
+) -> StoreResult<bool> {
+    use crate::identity::owner_stamp::{UnlinkVerdict, unlink_verdict_with_mode};
+    match unlink_verdict_with_mode(source, target, source_id, caller, site, mode) {
+        UnlinkVerdict::Admit => Ok(true),
+        UnlinkVerdict::Refuse => Ok(false),
+        UnlinkVerdict::Unreadable(endpoint) => Err(StoreError::IntegrityFailed {
+            detail: format!("{DELETE_LINK_UNREADABLE_OWNER} {endpoint}"),
+        }),
+    }
+}
+
+pub(crate) use crate::identity::owner_stamp::LinkEndpoint;
+
+/// #9466 — the SQL of one `delete_link` owner read. In a test build a cell
+/// can arm a read fault for ONE row id (so concurrent cells never see it):
+/// the read then runs against a relation that does not exist, which fails
+/// on both backends through the real error path.
+#[must_use]
+pub(crate) fn delete_link_owner_sql(id: &str, sql: &'static str) -> &'static str {
+    #[cfg(test)]
+    if delete_link_owner_9466::take_read_fault(id) {
+        return delete_link_owner_9466::READ_FAULT_SQL;
+    }
+    let _ = id;
+    sql
+}
+
+#[cfg(test)]
+#[path = "delete_link_owner_9466_tests.rs"]
+pub(crate) mod delete_link_owner_9466;
 
 // ---------------------------------------------------------------------------
 // #3176 — backend-blind `clear_namespace_standard` authorization core
@@ -4122,6 +4220,30 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #4024 — the federation receive path's CAS: apply `t` and durably
+    /// record its operation identity `(action_id, nonce)` in ONE transaction,
+    /// so the identity is recorded **iff** the transition applied. An identity
+    /// already recorded with the SAME op digest is
+    /// [`crate::actions::RemoteCasOutcome::AlreadyApplied`] (the #1805 replay
+    /// refusal, durable and exact); a DIFFERENT digest under the same identity
+    /// is [`crate::actions::RemoteCasOutcome::IdentityConflict`] (F1, never a
+    /// noop). Callers pass this ONLY for a signature-VERIFIED op (F2); a CAS miss, illegal edge
+    /// or not-found writes nothing (the op stays applicable on a retry); a
+    /// substrate error rolls both back.
+    ///
+    /// Default `UnsupportedCapability` — FAIL CLOSED: an adapter that cannot
+    /// make the identity atomic with the CAS must not apply remote transitions
+    /// at all, never fall back to a non-atomic record.
+    async fn action_transition_cas_once(
+        &self,
+        _ctx: &CallerContext,
+        _t: &crate::actions::RemoteTransition<'_>,
+    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "ACTIONS".to_string(),
+        })
+    }
+
     /// #1709 Pillar 1 — list actions, optionally filtered by `namespace`
     /// and/or `state`, newest-`updated_at` first, capped at `limit`. Default
     /// `UnsupportedCapability`.
@@ -4986,6 +5108,46 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<String> {
         Err(StoreError::UnsupportedCapability {
             capability: "NOTIFY_STAMPED".to_string(),
+        })
+    }
+
+    /// #8487 — [`MemoryStore::notify`] with the optional sender idempotency
+    /// key. `idempotency_key` is the already-validated (trimmed) key; the
+    /// sender is `ctx.agent_id`, never a request field. With `None` this is
+    /// exactly `notify`. With a key the probe, the inbox insert and the
+    /// `notify_dedup` insert share one transaction: a retry with the same
+    /// content returns the original id with `dedup_hit: true` and writes
+    /// nothing; the same key with different content is
+    /// [`StoreError::Conflict`] carrying the original id; any probe or insert
+    /// error is a typed store error with nothing written and the quota
+    /// refunded (fail closed).
+    ///
+    /// Default delegates to `notify` for `None` and returns
+    /// `UnsupportedCapability` for a key (an adapter that cannot dedup must
+    /// not pretend to).
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<NotifyOutcome> {
+        if idempotency_key.is_some() {
+            return Err(StoreError::UnsupportedCapability {
+                capability: "NOTIFY_IDEMPOTENCY_KEY".to_string(),
+            });
+        }
+        let id = self
+            .notify(ctx, target_agent, title, payload, priority, tier, why_trace)
+            .await?;
+        Ok(NotifyOutcome {
+            id,
+            dedup_hit: false,
         })
     }
 
@@ -6297,7 +6459,10 @@ pub struct VerifyReport {
     pub integrity_ok: bool,
     pub findings: Vec<String>,
     /// True iff the adapter performed a real cryptographic signature
-    /// verification. Always false pre-Task-1.4.
+    /// verification and it passed. `SQLite` (#10040 NOTICE 4c / E-3): the
+    /// in-row seal verifies against the owner's bound key AND the one
+    /// row-attestation verifier finds no defect in the store. `PostgreSQL`
+    /// reports false until its attestation funnel lands (#10040 C-9).
     pub signature_verified: bool,
     /// v0.9.0 G8 (#1825) — `Some(true)` when the row's `cid` was verified
     /// against its stored `cid_genesis` pre-image and matched; `Some(false)`

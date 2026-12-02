@@ -245,6 +245,7 @@ fn mcp_wire_format(tool_name: &str, arguments: &Value) -> Result<Option<WireForm
 mod provider_echo_sinks_3648_tests;
 #[cfg(test)]
 mod provider_redaction_3648_tests;
+mod rga_multistep_dispatch_8443_tests;
 #[cfg(test)]
 mod span_capture_4088_tests;
 
@@ -769,8 +770,10 @@ pub use namespace::{
     handle_namespace_get_standard, handle_namespace_set_standard,
     handle_namespace_set_standard_trusted,
 };
+pub(crate) use notify::{
+    DEDUP_HIT_FIELD, handle_notify_as_sender, handle_notify_as_sender_stamped,
+};
 pub use notify::{handle_inbox, handle_notify};
-pub(crate) use notify::{handle_notify_as_sender, handle_notify_as_sender_stamped};
 #[cfg(feature = "sal")]
 pub(crate) use notify::{inbox_envelope, inbox_message, notify_receipt};
 pub use pending::{handle_pending_approve, handle_pending_reject};
@@ -2638,6 +2641,7 @@ fn dispatch_memory_ingest_multistep(ctx: &ToolDispatchCtx<'_>) -> Result<Value, 
         ctx.arguments,
         ctx.ingest_multistep_handler,
         ctx.tier_config.tier,
+        ctx.authority.read_caller(),
     )
 }
 
@@ -3032,7 +3036,12 @@ fn dispatch_memory_dependents_of_invalidated(ctx: &ToolDispatchCtx<'_>) -> Resul
 }
 
 fn dispatch_memory_skill_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_register(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_register(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 fn dispatch_memory_skill_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -3072,11 +3081,21 @@ fn dispatch_memory_skill_compositional_context(ctx: &ToolDispatchCtx<'_>) -> Res
 }
 
 fn dispatch_memory_skill_retire(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_retire(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_retire(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 fn dispatch_memory_skill_delete(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_delete(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_delete(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 /// `memory_offload` dispatch — resolves caller's agent_id through the
@@ -3896,13 +3915,17 @@ fn handle_request(
                     use crate::mcp::registry::tool_names as tn;
                     let text = match wire_format {
                         Some(WireFormat::Toon) if tool_name == tn::MEMORY_SEARCH => {
-                            crate::toon::search_to_toon(&val, false)
+                            crate::toon::search_to_toon_for(&val, false, authority.read_caller())
                         }
                         Some(WireFormat::ToonCompact) if tool_name == tn::MEMORY_SEARCH => {
-                            crate::toon::search_to_toon(&val, true)
+                            crate::toon::search_to_toon_for(&val, true, authority.read_caller())
                         }
-                        Some(WireFormat::Toon) => crate::toon::memories_to_toon(&val, false),
-                        Some(WireFormat::ToonCompact) => crate::toon::memories_to_toon(&val, true),
+                        Some(WireFormat::Toon) => {
+                            crate::toon::memories_to_toon_for(&val, false, authority.read_caller())
+                        }
+                        Some(WireFormat::ToonCompact) => {
+                            crate::toon::memories_to_toon_for(&val, true, authority.read_caller())
+                        }
                         Some(WireFormat::Json) | None => {
                             serde_json::to_string_pretty(&val).unwrap_or_default()
                         }
@@ -5815,7 +5838,7 @@ mod tests {
     #[test]
     fn issue_965_audit_serial_dispatch_50_calls_through_single_connection() {
         let _iso = crate::test_support::no_passphrase_guard();
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         passphrase_window_8659::probe_before_open();
         let conn = db::open(tmp.path()).expect("open db");
         let tier_config = crate::config::FeatureTier::Keyword.config();

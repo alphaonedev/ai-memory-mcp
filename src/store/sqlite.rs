@@ -293,11 +293,42 @@ impl SqliteStore {
     }
 }
 
+/// NOTICE 4c / E-3 — the one verdict for a memory row: its in-row seal
+/// verifies against the owner's bound key AND the one completeness verifier
+/// (`row_attest::sqlite::verify_sqlite`) finds no defect in the store and
+/// does not name this id. #10094: a row drift (a live row with no, a stale or
+/// a delete attestation, and a table head those drifts explain) fails only
+/// the rows it names; any store-wide defect makes every row unverified (fail
+/// closed: a broken signature, chain, seal or unexplained head cannot be
+/// pinned on one row). The rule is `Report::memory_verified`.
+fn memory_signature_verdict(conn: &rusqlite::Connection, mem: &Memory) -> StoreResult<bool> {
+    if !crate::identity::session_signer::row_seal_verifies(conn, mem).map_err(box_err)? {
+        return Ok(false);
+    }
+    let report = crate::storage::row_attest::sqlite::verify_sqlite(conn).map_err(box_err)?;
+    Ok(report.memory_verified(&mem.id))
+}
+
 fn box_err<E: std::fmt::Display + 'static>(e: E) -> StoreError {
     if let Some(detail) = schema_ahead_detail(&e) {
         return StoreError::SchemaAheadOfBinary { detail };
     }
     StoreError::Backend(BoxBackendError::new(e.to_string()))
+}
+
+/// #8557 / #8790 — the stored-object owner refusal as the ONE
+/// `PermissionDenied` envelope the postgres twin returns; anything else is
+/// a backend error.
+fn owner_refusal_or_backend(e: &anyhow::Error, target: &str) -> StoreError {
+    if crate::identity::object_owner::is_owner_refusal(e) {
+        StoreError::PermissionDenied {
+            action: crate::identity::object_owner::OWNER_GATE_ACTION.to_string(),
+            target: target.to_string(),
+            reason: crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT.to_string(),
+        }
+    } else {
+        box_anyhow_ref(e)
+    }
 }
 
 /// [`box_err`] for a BORROWED `anyhow::Error` (a delegate that first inspects
@@ -494,45 +525,57 @@ fn models_governed_action(action: super::GovernedAction) -> crate::models::Gover
 /// callers receive the same typed 403 as PostgreSQL, never a backend-shaped
 /// 500. Every other storage failure retains the established mapping.
 fn pubkey_bind_err(error: anyhow::Error, agent_id: &str) -> StoreError {
-    if error
-        .downcast_ref::<crate::identity::pubkey_bind::BindProofError>()
-        .is_some()
+    use crate::identity::pubkey_bind::{BindProofError, StorageAuthRefusal};
+    if error.downcast_ref::<BindProofError>().is_some()
+        || error.downcast_ref::<StorageAuthRefusal>().is_some()
     {
+        let reason = error
+            .downcast_ref::<StorageAuthRefusal>()
+            .copied()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<StorageAuthRefusal>().copied())
+            })
+            .map_or(StorageAuthRefusal::AUDIT_UNCLASSIFIED_REFUSAL, |cause| {
+                cause.audit_reason()
+            });
         StoreError::PermissionDenied {
             action: crate::handlers::BIND_AGENT_PUBKEY_ACTION.to_string(),
             target: agent_id.to_string(),
-            reason: crate::errors::msg::BIND_PROOF_REFUSED.to_string(),
+            reason: reason.to_string(),
         }
     } else {
         box_err(error)
     }
 }
 
-/// v1.0.0 #3275 — `(agent_id, target_agent_id)` owner strings of a memory
-/// (empty when the key is absent), for the SAL `delete_link` caller-owns gate.
-fn link_owner_target_of(m: &Memory) -> (String, String) {
-    let owner = m
-        .metadata
-        .get(crate::META_KEY_AGENT_ID)
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let target = m
-        .metadata
-        .get(crate::META_KEY_TARGET_AGENT_ID)
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    (owner, target)
-}
+/// #9466 — the one `delete_link` owner read: the raw `metadata` column of
+/// row `id`, unfiltered by lifecycle (a tombstoned endpoint is still
+/// owner-checked). `None` = no such row. A query error is returned as
+/// `what: <error>`, the same context words the postgres adapter uses.
+const DELETE_LINK_METADATA_SQL: &str = crate::storage::MEMORY_METADATA_BY_ID_SQL;
 
-/// v1.0.0 #3275 — the `agent_id` owner string of a memory (empty when absent).
-fn link_owner_of(m: &Memory) -> String {
-    m.metadata
-        .get(crate::META_KEY_AGENT_ID)
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+/// #9466 — the decoded `metadata` of a present endpoint row, or `None` when
+/// the column is not JSON text (never folded to `{}`: that would read the
+/// row as unstamped and could take the legacy-unowned admission).
+fn delete_link_metadata(
+    conn: &rusqlite::Connection,
+    id: &str,
+    what: &str,
+) -> StoreResult<Option<Option<serde_json::Value>>> {
+    let raw: Option<rusqlite::types::Value> = conn
+        .query_row(
+            crate::store::delete_link_owner_sql(id, DELETE_LINK_METADATA_SQL),
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| box_err(format!("{what}: {e}")))?;
+    Ok(raw.map(|value| match value {
+        rusqlite::types::Value::Text(text) => serde_json::from_str(&text).ok(),
+        _ => None,
+    }))
 }
 
 /// Parity finding #4 (2026-08) — SAL-level caller-owns mutation gate for
@@ -773,6 +816,8 @@ fn owner_gate_test_hook(id: &str) {
 fn owner_gate_test_hook(_id: &str) {}
 
 #[cfg(test)]
+mod delete_link_owner_9466;
+#[cfg(test)]
 mod owner_gate_txn_3957;
 #[cfg(test)]
 mod reclassify_txn_5084_tests;
@@ -835,6 +880,224 @@ fn record_batch_quota(
         })?;
     }
     Ok(())
+}
+
+impl SqliteStore {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_inner(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        // #4338 — refuse an invalid recipient before any quota charge, write
+        // or wake; the shared validator never echoes the value.
+        crate::validate::validate_notify_target(target_agent).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
+        // #8487 — a bad idempotency key is refused before any quota charge or
+        // write; the error never echoes the key.
+        let key = idempotency_key
+            .map(crate::notify_dedup::validate_idempotency_key)
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput {
+                detail: e.to_string(),
+            })?;
+        // Compose the notify memory using the same shape as
+        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
+        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
+        let now = chrono::Utc::now().to_rfc3339();
+        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
+        let priority = priority.unwrap_or(5);
+        // #3639 — unique stored title + verbatim subject (see
+        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let stored_title = crate::inbox_stored_title(title, &row_id);
+        let mut metadata = serde_json::json!({
+            "agent_id": &ctx.agent_id,
+            (field_names::TARGET_AGENT_ID): target_agent,
+            "notify": true,
+            (crate::INBOX_SUBJECT_META_KEY): title,
+        });
+        // #2122 — caller-supplied covenant clause-1 rationale (the payload
+        // is verbatim caller content, so the substrate never stamps its own
+        // rationale here; see the trait docs).
+        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
+            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
+        }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
+        let mem = Memory {
+            id: row_id,
+            tier: resolved_tier,
+            namespace: crate::inbox_namespace(target_agent),
+            title: stored_title,
+            content: payload.to_string(),
+            tags: vec!["notify".to_string()],
+            priority,
+            confidence: 1.0,
+            source: "notify".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata,
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+        };
+        let conn = self.state.lock().await;
+        // #3358 — trait-routed SQLite notify must enforce the same sender
+        // quota as MCP/HTTP SQLite and PostgreSQL. The recipient owns the
+        // inbox namespace, but the authenticated sender pays for the write.
+        let payload_bytes =
+            quotas::coordination_payload_bytes(&[&mem.title, &mem.content], &[&mem.metadata]);
+        if let Some(key) = key.as_deref() {
+            // #8487 — keyed delivery: probe, charge, insert and dedup row in
+            // one funnel (`storage::notify_dedup::persist_keyed`).
+            let digest = crate::notify_dedup::content_digest(
+                target_agent,
+                title,
+                payload,
+                crate::models::normalize_priority(i64::from(priority)),
+                &mem.tier,
+            );
+            let delivery = crate::storage::notify_dedup::KeyedDelivery {
+                sender: &ctx.agent_id,
+                target: target_agent,
+                key,
+                digest: &digest,
+            };
+            return match crate::storage::notify_dedup::persist_keyed(
+                &conn,
+                &mem,
+                &delivery,
+                payload_bytes,
+            ) {
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Inserted(new_id)) => {
+                    crate::write_events::agent_notified(
+                        &conn,
+                        &self.path,
+                        &crate::write_events::AgentNotified {
+                            recipient_agent_id: target_agent,
+                            sender_agent_id: &ctx.agent_id,
+                            inbox_row_id: &new_id,
+                            namespace: &mem.namespace,
+                            content: payload,
+                        },
+                    );
+                    Ok(super::NotifyOutcome {
+                        id: new_id,
+                        dedup_hit: false,
+                    })
+                }
+                Ok(crate::storage::notify_dedup::KeyedOutcome::Hit(id)) => {
+                    Ok(super::NotifyOutcome {
+                        id,
+                        dedup_hit: true,
+                    })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Conflict { original_id }) => {
+                    Err(StoreError::Conflict { id: original_id })
+                }
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Quota(q),
+                )) => Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                }),
+                Err(crate::storage::notify_dedup::KeyedError::Quota(
+                    quotas::QuotaCheckError::Sql(e),
+                )) => Err(box_err(e)),
+                Err(crate::storage::notify_dedup::KeyedError::Db(e)) => Err(box_err(e)),
+            };
+        }
+        // #4359 — also charges the per-sender aggregate row.
+        match quotas::check_and_record_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes) {
+            Ok(()) => {}
+            Err(quotas::QuotaCheckError::Quota(q)) => {
+                return Err(StoreError::QuotaExceeded {
+                    agent_id: q.agent_id,
+                    namespace: q.namespace,
+                    limit: q.limit.as_str().to_string(),
+                    current: q.current,
+                    max: q.max,
+                });
+            }
+            Err(quotas::QuotaCheckError::Sql(e)) => return Err(box_err(e)),
+        }
+        match db::insert_no_overwrite(&conn, &mem) {
+            Ok(new_id) => {
+                // #3465 — the row is durable: wake the recipient on the
+                // in-process bus AND fan the `agent_notified` event to
+                // opted-in webhook subscribers, through the shared
+                // write-event funnel so this adapter cannot drift from the
+                // MCP twin on the event name or the envelope shape. Both
+                // are notify-class and infallible; the id is returned
+                // regardless.
+                crate::write_events::agent_notified(
+                    &conn,
+                    &self.path,
+                    &crate::write_events::AgentNotified {
+                        recipient_agent_id: target_agent,
+                        sender_agent_id: &ctx.agent_id,
+                        inbox_row_id: &new_id,
+                        namespace: &mem.namespace,
+                        content: payload,
+                    },
+                );
+                Ok(super::NotifyOutcome {
+                    id: new_id,
+                    dedup_hit: false,
+                })
+            }
+            Err(e) => {
+                if let Err(refund_err) =
+                    quotas::refund_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes)
+                {
+                    quotas::log_refund_op_failed(&ctx.agent_id, &refund_err);
+                }
+                Err(box_err(e))
+            }
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -949,7 +1212,13 @@ impl MemoryStore for SqliteStore {
             // #3696 — the admission runs as THIS caller (the read-visibility
             // identity the SAL read lanes use), so a `(title, namespace)`
             // holder it cannot read is refused typed and unnamed.
-            db::insert_as(&conn, memory, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
+            // #8443: `content_principal` is server-stamped; a non-substrate
+            // caller's own value is dropped before the row is admitted.
+            let mut ingress = memory.clone();
+            if !ctx.keep_server_principal {
+                crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+            }
+            db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str())).map_err(write_funnel_err)
         }
     }
 
@@ -1009,7 +1278,12 @@ impl MemoryStore for SqliteStore {
                     crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
                     db::insert(&conn, &stamped)
                 } else {
-                    db::insert_as(&conn, memory, Some(ctx.agent_id.as_str()))
+                    // #8443: same ingress strip as `store`.
+                    let mut ingress = memory.clone();
+                    if !ctx.keep_server_principal {
+                        crate::role_grounding::strip_content_principal(&mut ingress.metadata);
+                    }
+                    db::insert_as(&conn, &ingress, Some(ctx.agent_id.as_str()))
                 };
                 ids.push(inserted.map_err(slot_conflict_or_backend)?);
             }
@@ -1662,13 +1936,12 @@ impl MemoryStore for SqliteStore {
         let genesis = db::read_cid_genesis(&conn, id).map_err(box_err)?;
         let (cid_ok, cid_mismatch) =
             super::cid_verify_fields(mem.cid.as_deref(), genesis.as_deref());
+        let signature_verified = memory_signature_verdict(&conn, &mem)?;
         Ok(VerifyReport {
             memory_id: id.to_string(),
             integrity_ok: findings.is_empty(),
             findings,
-            // v0.6.0 does NOT perform signature verification; real
-            // cryptographic verify lands with Task 1.4. See #302.
-            signature_verified: false,
+            signature_verified,
             cid_ok,
             cid_mismatch,
         })
@@ -1908,26 +2181,35 @@ impl MemoryStore for SqliteStore {
         // so there is no existence oracle. Endpoint owners are read UNFILTERED
         // (`db::get_any`) so a tombstoned endpoint is still owner-checked.
         // Operator lanes (`ctx.bypass_visibility`) skip the gate.
+        // #9466 — the gate reads each endpoint as Absent / present-with-its-
+        // stamps (`delete_link_gate`, the ONE shared predicate): an absent row
+        // is a refusal, never an unstamped row; a failed read is returned as
+        // the store error and deletes nothing. The reads and the DELETE run in
+        // ONE `BEGIN IMMEDIATE` transaction (D-6), so no writer can re-stamp
+        // or remove an endpoint between the decision and the delete.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
         if !ctx.bypass_visibility {
-            let caller = ctx.effective_principal();
-            let (source_owner, source_target) = db::get_any(&conn, source_id)
-                .map_err(box_err)?
-                .map(|m| link_owner_target_of(&m))
-                .unwrap_or_default();
-            let target_owner = db::get_any(&conn, target_id)
-                .map_err(box_err)?
-                .map(|m| link_owner_of(&m))
-                .unwrap_or_default();
-            if !crate::store::caller_may_delete_link(
-                &source_owner,
-                &source_target,
-                &target_owner,
-                caller,
-            ) {
+            let source =
+                delete_link_metadata(&conn, source_id, crate::store::DELETE_LINK_SOURCE_LOOKUP)?;
+            let target =
+                delete_link_metadata(&conn, target_id, crate::store::DELETE_LINK_TARGET_LOOKUP)?;
+            if !crate::store::delete_link_gate(
+                crate::store::LinkEndpoint::of_stored(source.as_ref().map(Option::as_ref)),
+                crate::store::LinkEndpoint::of_stored(target.as_ref().map(Option::as_ref)),
+                source_id,
+                ctx.effective_principal(),
+                crate::identity::owner_stamp::MutationSite::sqlite(
+                    crate::identity::owner_stamp::funnel::UNLINK,
+                ),
+            )? {
+                // Nothing was written; the guard's drop rolls back.
                 return Ok(false);
             }
         }
-        db::delete_link(&conn, source_id, target_id).map_err(box_err)
+        owner_gate_test_hook(source_id);
+        let removed = db::delete_link(&conn, source_id, target_id).map_err(box_err)?;
+        txn.commit().map_err(box_err)?;
+        Ok(removed)
     }
 
     async fn list_links(&self, namespace: Option<&str>) -> StoreResult<Vec<MemoryLink>> {
@@ -2165,7 +2447,8 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::append_lineage_record(&conn, agent_id, record, signature).map_err(box_err)
+        db::append_lineage_record(&conn, agent_id, record, signature)
+            .map_err(|error| pubkey_bind_err(error, agent_id))
     }
 
     async fn read_lineage(
@@ -2301,7 +2584,8 @@ impl MemoryStore for SqliteStore {
     async fn apply_remote_deletion(&self, _ctx: &CallerContext, id: &str) -> StoreResult<bool> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::delete(&conn, id).map_err(box_err)
+        // #8744 — an unheld id is recorded so a later, older store is refused.
+        db::delete_federated(&conn, id).map_err(box_err)
     }
 
     /// #4447 — in-transaction peer-scope re-check on the `deletions[]` lane.
@@ -2972,9 +3256,17 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = input.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            // Admin/substrate context: unscoped source read + internal
-            // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
-            db::reflect_with_hooks_internal(&conn, &stamped, &hooks)
+            match ctx.as_agent.as_deref() {
+                // #9185 (L-F, I-3) + #9953 F2 — a DERIVED write (admin write context that
+                // names the principal it read as, the curator reflection pass):
+                // re-verify every source under the write transaction + internal attestation bypass.
+                Some(principal) => {
+                    db::reflect_with_hooks_derived_internal(&conn, &stamped, &hooks, principal)
+                }
+                // Admin/substrate context: unscoped source read + internal
+                // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
+                None => db::reflect_with_hooks_internal(&conn, &stamped, &hooks),
+            }
         } else {
             // #3014 — a TENANT reflect crosses the attestation posture. The
             // production tenant reflect surfaces (MCP + HTTP-sqlite) route
@@ -3179,6 +3471,18 @@ impl MemoryStore for SqliteStore {
         crate::actions::transition_cas(&conn, id, from, to, claimed_by, now).map_err(box_err)
     }
 
+    async fn action_transition_cas_once(
+        &self,
+        _ctx: &CallerContext,
+        t: &crate::actions::RemoteTransition<'_>,
+    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        // #4024 — the ONE sqlite implementation (the direct-db receive funnel
+        // calls the same free fn), gated like `action_transition_cas`.
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        crate::actions::transition_cas_once(&conn, t).map_err(box_err)
+    }
+
     async fn action_list(
         &self,
         _ctx: &CallerContext,
@@ -3192,7 +3496,7 @@ impl MemoryStore for SqliteStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -3200,6 +3504,15 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
+        // #8790 — the caller must own both existing endpoints.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        crate::identity::object_owner::authorize_action_edge(
+            &conn,
+            &principal,
+            from_action,
+            to_action,
+        )
+        .map_err(|e| owner_refusal_or_backend(&e, from_action))?;
         // #3008 — a self-edge / ordering-cycle edge is refused (would wedge the
         // frontier). The typed outcome is mapped to an integrity error here.
         match crate::actions::add_edge(&conn, from_action, to_action, edge_type, now)
@@ -4695,7 +5008,7 @@ impl MemoryStore for SqliteStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
-        self.notify_stamped(
+        self.notify_outcome(
             ctx,
             target_agent,
             title,
@@ -4706,6 +5019,7 @@ impl MemoryStore for SqliteStore {
             None,
         )
         .await
+        .map(|o| o.id)
     }
 
     async fn a2a_task_insert(
@@ -4770,125 +5084,44 @@ impl MemoryStore for SqliteStore {
         why_trace: Option<&str>,
         system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> StoreResult<String> {
-        // #4338 — refuse an invalid recipient before any quota charge, write
-        // or wake; the shared validator never echoes the value.
-        crate::validate::validate_notify_target(target_agent).map_err(|e| {
-            StoreError::InvalidInput {
-                detail: e.to_string(),
-            }
-        })?;
-        // Compose the notify memory using the same shape as
-        // `mcp::handle_notify`: a memory in `_inbox/<target_agent>` with
-        // `metadata.target_agent_id` set so subsequent inbox pulls find it.
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
-        let priority = priority.unwrap_or(5);
-        // #3639 — unique stored title + verbatim subject (see
-        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
-        let row_id = uuid::Uuid::new_v4().to_string();
-        let stored_title = crate::inbox_stored_title(title, &row_id);
-        let mut metadata = serde_json::json!({
-            "agent_id": &ctx.agent_id,
-            (field_names::TARGET_AGENT_ID): target_agent,
-            "notify": true,
-            (crate::INBOX_SUBJECT_META_KEY): title,
-        });
-        // #2122 — caller-supplied covenant clause-1 rationale (the payload
-        // is verbatim caller content, so the substrate never stamps its own
-        // rationale here; see the trait docs).
-        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
-            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
-        }
-        // #8444 - system-stamped provenance lands at memory formation, never
-        // via a post-hoc patch. Stamps overwrite any same-named key.
-        if let Some(stamp) = system_metadata {
-            for (k, v) in stamp {
-                metadata[k.as_str()] = v.clone();
-            }
-        }
-        let mem = Memory {
-            id: row_id,
-            tier: resolved_tier,
-            namespace: crate::inbox_namespace(target_agent),
-            title: stored_title,
-            content: payload.to_string(),
-            tags: vec!["notify".to_string()],
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
             priority,
-            confidence: 1.0,
-            source: "notify".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-        };
-        let conn = self.state.lock().await;
-        // #3358 — trait-routed SQLite notify must enforce the same sender
-        // quota as MCP/HTTP SQLite and PostgreSQL. The recipient owns the
-        // inbox namespace, but the authenticated sender pays for the write.
-        let payload_bytes =
-            quotas::coordination_payload_bytes(&[&mem.title, &mem.content], &[&mem.metadata]);
-        // #4359 — also charges the per-sender aggregate row.
-        match quotas::check_and_record_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes) {
-            Ok(()) => {}
-            Err(quotas::QuotaCheckError::Quota(q)) => {
-                return Err(StoreError::QuotaExceeded {
-                    agent_id: q.agent_id,
-                    namespace: q.namespace,
-                    limit: q.limit.as_str().to_string(),
-                    current: q.current,
-                    max: q.max,
-                });
-            }
-            Err(quotas::QuotaCheckError::Sql(e)) => return Err(box_err(e)),
-        }
-        match db::insert_no_overwrite(&conn, &mem) {
-            Ok(new_id) => {
-                // #3465 — the row is durable: wake the recipient on the
-                // in-process bus AND fan the `agent_notified` event to
-                // opted-in webhook subscribers, through the shared
-                // write-event funnel so this adapter cannot drift from the
-                // MCP twin on the event name or the envelope shape. Both
-                // are notify-class and infallible; the id is returned
-                // regardless.
-                crate::write_events::agent_notified(
-                    &conn,
-                    &self.path,
-                    &crate::write_events::AgentNotified {
-                        recipient_agent_id: target_agent,
-                        sender_agent_id: &ctx.agent_id,
-                        inbox_row_id: &new_id,
-                        namespace: &mem.namespace,
-                        content: payload,
-                    },
-                );
-                Ok(new_id)
-            }
-            Err(e) => {
-                if let Err(refund_err) =
-                    quotas::refund_notify(&conn, &ctx.agent_id, &mem.namespace, payload_bytes)
-                {
-                    quotas::log_refund_op_failed(&ctx.agent_id, &refund_err);
-                }
-                Err(box_err(e))
-            }
-        }
+            tier,
+            why_trace,
+            system_metadata,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+            idempotency_key,
+        )
+        .await
     }
 
     // ------------------------------------------------------------------
@@ -5115,15 +5348,18 @@ impl MemoryStore for SqliteStore {
             reason: m.to_string(),
         })?;
         let conn = self.state.lock().await;
-        db::entity_register(
+        // #8557 — the alias merge is owner-gated on the context principal.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        db::entity_register_as(
             &conn,
             canonical_name,
             namespace,
             aliases,
             extra_metadata,
             Some(&owner),
+            &principal,
         )
-        .map_err(box_err)
+        .map_err(|e| owner_refusal_or_backend(&e, namespace))
     }
 
     /// FX-C2-batch5 — list archived memories. Thin delegate to
@@ -5221,7 +5457,7 @@ mod tests {
     // `db::delete_link` against an unrelated local sqlite file.
     #[tokio::test]
     async fn fbl08_delete_link_removes_edge_and_reports_removal() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let a = test_memory("fbl08-src", "source body");
@@ -5266,7 +5502,7 @@ mod tests {
         // by `tests/sal_parity_batch_atomicity_3181.rs`. `list_unembedded`
         // is implemented (#2639) but admin-gated (#1586): a tenant context
         // still gets empty.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
 
@@ -5336,7 +5572,7 @@ mod tests {
     /// permanently invisible to semantic + hybrid recall.
     #[tokio::test]
     async fn list_unembedded_scans_null_embedding_rows_for_admin_2639() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let tenant = CallerContext::for_agent("alice");
         let admin = CallerContext::for_admin("test-backfill");
@@ -5391,7 +5627,7 @@ mod tests {
     /// stored fingerprint goes stale (healing path).
     #[tokio::test]
     async fn list_unembedded_persists_skip_for_undecryptable_3344() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let store = SqliteStore::open(&path).expect("open");
         let admin = CallerContext::for_admin("test-3344");
@@ -5487,7 +5723,7 @@ mod tests {
         // rows were invisible. Seed 260 high-priority non-matching
         // rows (crossing the 256-row page) + 2 LOW-priority matching
         // rows that sort last; the paged adapter impl must find both.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         for i in 0..260 {
@@ -5519,7 +5755,7 @@ mod tests {
         // #1634 — the sqlite adapter passed a literal None into the
         // expires_at slot (the pg twin honored it per #1423), so any
         // trait caller setting it had the field silently dropped.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let m = test_memory("exp-1634", "expiry-thread fixture body");
@@ -5595,7 +5831,7 @@ mod tests {
 
     #[tokio::test]
     async fn roundtrip_store_get() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mem = test_memory("hello", "world one two three four five six seven");
@@ -5606,7 +5842,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_missing_returns_not_found() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = store
@@ -5618,7 +5854,7 @@ mod tests {
 
     #[tokio::test]
     async fn capabilities_declare_sqlite_reality() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let caps = store.capabilities();
         assert!(caps.contains(Capabilities::DURABLE));
@@ -5713,7 +5949,7 @@ mod tests {
     /// (b) exercises the real `verify` detection via a raw metadata wipe.
     #[tokio::test]
     async fn verify_flags_missing_agent_id_update_preserves_2106() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let mut mem = test_memory("hello", "x content long enough to pass validate");
@@ -5778,13 +6014,13 @@ mod tests {
     // ---------------------------------------------------------------------
 
     fn fresh_store() -> SqliteStore {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
-        // Drop the NamedTempFile guard so close() doesn't race the DB
+        // Drop the SidecarTempFile guard so close() doesn't race the DB
         // open; the path leaks but it's under the OS tmp dir which
         // colima/macOS reaps. Tests run hermetically inside a worktree
         // tempdir; no /tmp violation per project rule.
-        std::mem::forget(tmp);
+        crate::test_tmp_retain::retain(tmp);
         SqliteStore::open(&path).expect("open SqliteStore")
     }
 
@@ -7067,7 +7303,7 @@ mod tests {
         // pin that begin_transaction fails LOUDLY (Unsupported) until
         // a real implementation lands, so no caller can ever hold a
         // transaction handle that doesn't transact.
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let store = SqliteStore::open(tmp.path()).expect("open");
         let ctx = CallerContext::for_agent("alice");
         let err = match store.begin_transaction(&ctx).await {
@@ -7082,7 +7318,7 @@ mod tests {
 
     #[tokio::test]
     async fn store_path_accessor_returns_open_path() {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let store = SqliteStore::open(&path).expect("open");
         assert_eq!(store.path(), path.as_path());

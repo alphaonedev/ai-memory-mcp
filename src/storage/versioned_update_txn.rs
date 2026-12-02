@@ -196,6 +196,11 @@ pub(super) fn update_with_expected_version_gated(
             );
         }
         let metadata = attest_reconciled.as_ref().unwrap_or(metadata);
+        // #8443 — drop a caller `content_principal` the row never had (the SQL
+        // overlay re-applies only an existing one).
+        let scrubbed =
+            crate::role_grounding::scrub_uninherited_principal(&existing.metadata, metadata);
+        let metadata = &*scrubbed;
 
         // #1451 (SEC, HIGH) — substrate governance pre-write gate on the
         // optimistic-update path. The insert/supersede/consolidate/restore
@@ -334,7 +339,7 @@ pub(super) fn update_with_expected_version_gated(
                             -- must not silently unbind the agent's key either.
                             (SELECT json_group_object(key, value)
                              FROM json_each(metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{}'
                         )
                     ),

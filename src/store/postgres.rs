@@ -49,6 +49,11 @@ mod hub;
 
 use crate::models::ConfidenceSource;
 mod coordination_create;
+// #4024 — federated transition identity recorded atomically with the CAS (own
+// module: postgres.rs is at its qual_10 budget).
+mod transition_identity_4024;
+// #8487 notify sender idempotency key (own module: qual_10 budget)
+mod notify_dedup;
 // #3064 lane L-PGP — postgres SAL for the tools whose HTTP mirrors were
 // fail-closed 501 on this backend. Its own module because postgres.rs is at
 // its qual_10 module-size budget (the lane brief mandates a submodule over a
@@ -151,6 +156,8 @@ mod link_audit_7095;
 mod archive_purge_9945;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
+// #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
+mod delete_link_owner_9466;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -847,6 +854,11 @@ static SQL_SELECT_MEMORY_ROW_BY_ID: std::sync::LazyLock<String> = std::sync::Laz
 /// lock is held to commit, so the merge is computed from the row it overwrites.
 static SQL_SELECT_MEMORY_ROW_BY_ID_FOR_UPDATE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("{} FOR UPDATE", *SQL_SELECT_MEMORY_ROW_BY_ID));
+/// #9185 (L-F) — the derived-reflection write-time re-read: a SHARE lock held
+/// to commit, so no UPDATE can narrow or move a source between the check and
+/// the reflection INSERT (KEY SHARE alone does not block a non-key UPDATE).
+static SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{} FOR SHARE", *SQL_SELECT_MEMORY_ROW_BY_ID));
 
 /// The same-id federation merge's full-row UPDATE (`merge_inbound`). The
 /// node-local metadata keys are overlaid from the row being updated by an
@@ -924,6 +936,10 @@ const SQL_DELETE_DLQ_BY_MEMORY_IDS: &str =
 /// victim ids (slice-bound twin of [`SQL_DELETE_DLQ_BY_MEMORY_IDS`]).
 const SQL_DELETE_DEDUP_BY_MEMORY_IDS: &str =
     "DELETE FROM transcript_line_dedup WHERE memory_id = ANY($1)";
+/// #8487 — purge the notify idempotency row (it names the erased inbox row
+/// and its content digest) for the victim ids; same remanence class.
+const SQL_DELETE_NOTIFY_DEDUP_BY_MEMORY_IDS: &str =
+    "DELETE FROM notify_dedup WHERE memory_id = ANY($1)";
 /// #3272 C-2 — clear the FORGET tombstone for one id on an EXPLICIT
 /// operator/rollback RESTORE only (`restore_or_conflict` → the
 /// `RestoreSameId` CAS). Postgres twin of the sqlite
@@ -1861,6 +1877,25 @@ const MIGRATION_V100_TITLE_SLOT_LIVE_ROWS: &str =
 const MIGRATION_V101_A2A_TASKS: &str =
     include_str!("../../migrations/postgres/0058_v101_a2a_tasks.sql");
 
+/// v104 (#10040, 3-agent vote (71472661) V1-10040): the additive
+/// `row_attestations` side table. The sqlite twin is
+/// `crate::storage::row_attest::sqlite::MIGRATION_V103_SQLITE`
+/// (`migrations/sqlite/0087_v104_row_attestations.sql`).
+const MIGRATION_V104_ROW_ATTESTATIONS: &str =
+    include_str!("../../migrations/postgres/0060_v104_row_attestations.sql");
+
+/// v105 (#4024): durable operation identity for federated action transitions,
+/// recorded in the same transaction as the CAS. The sqlite twin is
+/// `MIGRATION_V105_SQLITE` (`migrations/sqlite/0088_v105_action_transition_nonces.sql`).
+const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str =
+    include_str!("../../migrations/postgres/0061_v105_action_transition_nonces.sql");
+
+/// v106 (#8487): the `notify_dedup` table backing the optional sender
+/// idempotency key on `memory_notify`. The sqlite twin is
+/// `MIGRATION_V106_SQLITE` (`migrations/sqlite/0089_v106_notify_dedup.sql`).
+const MIGRATION_V106_NOTIFY_DEDUP: &str =
+    include_str!("../../migrations/postgres/0062_v106_notify_dedup.sql");
+
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
 /// supporting the calibration scan (issue #767, PERF-4 + PERF-12).
@@ -2254,7 +2289,15 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 // v102: #8341 SQLite FTS projection guard; postgres version-stamp only
 //       (doc twin migrations/postgres/0059_v102_fts_projection_guard_noop.sql).
 // v103: #4371 clamp poisoned `version` counters above the replicated ceiling.
-const CURRENT_SCHEMA_VERSION: i32 = 103;
+// v104: #10040 additive `row_attestations` side table, column parity with
+//       the sqlite 0087 twin (migrations/postgres/0060_v104_row_attestations.sql).
+// v105 — #4024: `action_transition_nonces` (additive), the durable operation
+//       identity of a federated action transition, written in the CAS
+//       transaction.
+// v106 — #8487: `notify_dedup` (additive), backing the optional sender
+//       idempotency key on `memory_notify`. CURRENT_SCHEMA_VERSION stays pinned
+//       in lockstep with sqlite.
+const CURRENT_SCHEMA_VERSION: i32 = 106;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -2760,11 +2803,15 @@ const REASON_UNSTAMPED_TENANT_ARCHIVE: &str = crate::errors::msg::REASON_UNSTAMP
 /// redacted clone when [`crate::secret_screen::redact_memory_for_storage`]
 /// detects credential material in `content`, `title`, any `tag`, or a
 /// metadata string-leaf value (minus the crypto/system carve-out), else
-/// `None` (caller keeps the original `&Memory`). NEVER refuses — the
-/// caller-origin REFUSE happens earlier in `validate::*`; the funnel only
-/// masks (federation / recovery / internal paths must converge).
-fn screen_storage_memory(memory: &Memory) -> Option<Memory> {
-    crate::secret_screen::redact_memory_for_storage(memory)
+/// `None` (caller keeps the original `&Memory`). #8855 round 2 (ruling
+/// (e)): a row whose redacted copy still screens as a hit is refused with
+/// `StoreError::InvalidInput` (the exact reason), so no row is stored.
+fn screen_storage_memory(memory: &Memory) -> StoreResult<Option<Memory>> {
+    crate::secret_screen::redact_memory_for_storage_checked(memory).map_err(|refusal| {
+        StoreError::InvalidInput {
+            detail: refusal.to_string(),
+        }
+    })
 }
 
 /// What one Postgres link write does (rust-1-98 CBC-02).
@@ -4453,8 +4500,17 @@ impl PostgresStore {
         if current_version < 102 {
             self.migrate_v102().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 103 {
             self.migrate_v103().await?;
+        }
+        if current_version < 104 {
+            self.migrate_v104().await?;
+        }
+        if current_version < 105 {
+            self.migrate_v105().await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.migrate_v106().await?;
         }
 
         Ok(())
@@ -7703,6 +7759,90 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// v104 (#10040) - the additive `row_attestations` side table (schema
+    /// parity with sqlite v104; idempotent DDL, NoLoss: no existing table or
+    /// row is touched). The store-identity row and the signed cutover
+    /// watermarks are written by the postgres row-attestation funnel when it
+    /// arms (#10040 C-9 lane); until then the completeness verifier reports
+    /// the missing identity as a defect, never as verified.
+    async fn migrate_v104(&self) -> StoreResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v104 row-attestations migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V104_ROW_ATTESTATIONS)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v104 row-attestations migration", e))?;
+        record_schema_version(&mut tx, 104).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v104 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v104 applied (#10040: row_attestations side table)"
+        );
+        Ok(())
+    }
+
+    /// v105 (#4024): additive `action_transition_nonces` — the durable
+    /// operation identity of a federated action transition, written by
+    /// `action_transition_cas_once` in the CAS transaction. Stamps literal 105.
+    async fn migrate_v105(&self) -> StoreResult<()> {
+        debug_assert!(
+            MIGRATION_V105_ACTION_TRANSITION_NONCES
+                .contains("CREATE TABLE IF NOT EXISTS action_transition_nonces"),
+            "#4024: the v105 DDL doc twin must create the identity table"
+        );
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v105 action-transition-nonces migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V105_ACTION_TRANSITION_NONCES)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v105 action-transition-nonces migration", e))?;
+        record_schema_version(&mut tx, 105).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v105 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v105 applied (#4024: federated transition identity is \
+             recorded atomically with the CAS)"
+        );
+        Ok(())
+    }
+
+    /// v106 (#8487) — the `notify_dedup` table for the optional sender
+    /// idempotency key on `memory_notify`; additive, stamped literally.
+    async fn migrate_v106(&self) -> StoreResult<()> {
+        debug_assert!(
+            MIGRATION_V106_NOTIFY_DEDUP.contains("PRIMARY KEY (sender, target, key)"),
+            "#8487: the v106 DDL doc twin must key the table on (sender, target, key)"
+        );
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v106 notify-dedup migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V106_NOTIFY_DEDUP)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v106 notify-dedup migration", e))?;
+        record_schema_version(&mut tx, 106).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v106 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v106 applied (#8487: notify_dedup for the sender idempotency key)"
+        );
+        Ok(())
+    }
+
     async fn migrate_v98(&self) -> StoreResult<()> {
         debug_assert!(
             MIGRATION_V98_CANONICAL_INBOX_NAMESPACE.contains("archived_memories"),
@@ -9359,7 +9499,7 @@ impl PostgresStore {
                         SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{}'::jsonb)
                         FROM jsonb_each(metadata) AS prov(k, v)
                         -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                        WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                        WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                     ))
                 END,
                 source_uri = COALESCE($10, source_uri),
@@ -15341,8 +15481,18 @@ impl PostgresStore {
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
         validate::validate_source(&input.source)
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
-        validate::validate_agent_id(&input.agent_id)
-            .map_err(|e| ReflectError::Validation(e.to_string()))?;
+        // #8443 C-1 + #9185 L-G: unified author check (sqlite reflect twin).
+        let derived_principal = if ctx.bypass_visibility {
+            ctx.as_agent.as_deref()
+        } else {
+            None
+        };
+        if derived_principal == Some(input.agent_id.as_str()) {
+            crate::storage::validate_reflection_author(&input.agent_id, derived_principal)?;
+        } else {
+            validate::validate_reflect_writer(&input.agent_id, ctx.bypass_visibility)
+                .map_err(|e| ReflectError::Validation(e.to_string()))?;
+        }
         if input.source_ids.is_empty() {
             return Err(ReflectError::Validation(
                 "source_ids cannot be empty — a reflection must reflect on at least one source memory".into(),
@@ -15612,6 +15762,38 @@ impl PostgresStore {
         lock_order_4209::lock_memories_in_id_order(&mut tx, &src_locks)
             .await
             .map_err(|e| ReflectError::Database(format!("lock reflect sources: {e}")))?;
+        // #9185 (L-F, I-3) — a DERIVED write (admin write context naming the
+        // principal it read as: the curator reflection pass) re-reads every
+        // source under this tx with a SHARE lock, ascending by id like the
+        // locks above, and refuses on drift through the SAME verifier the
+        // sqlite funnel runs (`crate::storage::verify_derived_sources`).
+        if let (true, Some(principal)) = (ctx.bypass_visibility, ctx.as_agent.as_deref()) {
+            let mut ids: Vec<&str> = input.source_ids.iter().map(String::as_str).collect();
+            ids.sort_unstable();
+            let mut by_id = std::collections::HashMap::with_capacity(ids.len());
+            for id in ids {
+                let row = sqlx::query(&SQL_SELECT_MEMORY_ROW_BY_ID_FOR_SHARE)
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| ReflectError::Database(format!("re-read reflect source: {e}")))?
+                    .ok_or_else(|| ReflectError::SourceNotFound(id.to_string()))?;
+                let fresh = Self::row_to_memory(&row)
+                    .map_err(|e| ReflectError::Database(format!("re-read reflect source: {e}")))?;
+                by_id.insert(id, fresh);
+            }
+            let fresh: Vec<Memory> = input
+                .source_ids
+                .iter()
+                .filter_map(|id| by_id.remove(id.as_str()))
+                .collect();
+            crate::storage::verify_derived_sources(
+                principal,
+                &target_namespace,
+                &input.metadata,
+                &fresh,
+            )?;
+        }
 
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
         // existing (title, namespace) row's version BEFORE the reflection upsert
@@ -15703,7 +15885,7 @@ impl PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop},
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
@@ -17547,7 +17729,8 @@ async fn pg_hard_delete_in_tx(
     // points here, so it never fabricates state for a delete that did not
     // happen — ONLY the forget-tombstone / crypto-erase below stays gated on
     // the row existing (a missing row writes no forget-tombstone: no namespace
-    // to bind — a first-arrival hole, not a resurrection of an erased row).
+    // to bind here; the federated `apply_remote_deletion` lane records the
+    // unheld id itself, #8744).
     // Pre-#3253 this sever ran pool-direct before the existence check; #3253
     // regressed it behind the leaf probe, contradicting the contract
     // `apply_remote_deletion` still documents — the #3272 audit reinstates it.
@@ -17699,6 +17882,12 @@ pub(crate) async fn pg_purge_dlq_dedup_in_tx(
         .bind(ids)
         .execute(&mut **tx)
         .await?;
+    // #8487 — the notify idempotency row names the erased inbox row and its
+    // content digest: same remanence class.
+    sqlx::query(SQL_DELETE_NOTIFY_DEDUP_BY_MEMORY_IDS)
+        .bind(ids)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -17825,6 +18014,35 @@ async fn pg_advisory_lock_action_edges(
     pg_advisory_xact_lock_key(tx, PG_ACTION_EDGES_LOCK_KEY).await
 }
 
+/// #8557 / #8790 — the ONE owner gate (`authorize_owner_mutation_on`) on
+/// the context principal, as the `PermissionDenied` envelope the sqlite twin
+/// returns (`target` = the namespace or the `from` action the caller named).
+///
+/// # Errors
+/// `PermissionDenied` with reason `CALLER_DOES_NOT_OWN_OBJECT`.
+fn pg_owner_gate(
+    ctx: &CallerContext,
+    owner_metadata: &serde_json::Value,
+    object_id: &str,
+    funnel: &'static str,
+    target: &str,
+) -> StoreResult<()> {
+    use crate::identity::object_owner::{
+        MutationPrincipal, OWNER_GATE_ACTION, authorize_owner_mutation_on,
+    };
+    authorize_owner_mutation_on(
+        &MutationPrincipal::from_context(ctx),
+        owner_metadata,
+        object_id,
+        crate::identity::owner_stamp::MutationSite::postgres(funnel),
+    )
+    .map_err(|refusal| StoreError::PermissionDenied {
+        action: OWNER_GATE_ACTION.to_string(),
+        target: target.to_string(),
+        reason: refusal.to_string(),
+    })
+}
+
 /// v1.0.0 #3535 — the ONE single-key transaction-scoped advisory lock.
 ///
 /// Three seams serialize a whole-relation check-and-act this way (action
@@ -17843,6 +18061,34 @@ pub(super) async fn pg_advisory_xact_lock_key(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(key)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+/// #8744 — the lock class of [`pg_lock_memory_id_in_tx`] (the first key of the
+/// two-key advisory lock; the memory id is the second).
+pub(super) const PG_MEMORY_ID_LOCK_CLASS: &str = "ai-memory.memory-id";
+
+/// #8744 — serialize every federation-receive upsert and every hard delete of
+/// one memory id. Under READ COMMITTED a hard delete cannot see (and so cannot
+/// remove) a row a concurrent receive has inserted but not committed, and the
+/// receive's tombstone probe cannot see the delete's uncommitted tombstone, so
+/// both can commit and the deleted id comes back. Taking this transaction-scoped
+/// lock as the FIRST statement of each transaction (before any row lock, so the
+/// order is the same everywhere) makes one of them commit first and the other
+/// see it. Released at commit or rollback.
+///
+/// # Errors
+///
+/// The `sqlx` error of the lock statement.
+pub(super) async fn pg_lock_memory_id_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+        .bind(PG_MEMORY_ID_LOCK_CLASS)
+        .bind(id)
         .execute(&mut **tx)
         .await
         .map(|_| ())
@@ -18856,6 +19102,11 @@ pub(crate) fn to_store_err(what: &str, e: sqlx::Error) -> StoreError {
         detail: format!("{what}: {e}"),
     }
 }
+
+/// Row-locking read of an action's current state: the compare-and-swap window
+/// opener shared by `action_transition`, `action_transition_cas` and the
+/// #4024 `action_transition_cas_once` (one spelling, one lock discipline).
+const PG_ACTION_STATE_FOR_UPDATE: &str = "SELECT state FROM actions WHERE id = $1 FOR UPDATE";
 
 /// #1709 Pillar 1 — `actions` by-id SELECT (canonical column order matching
 /// [`pg_row_to_action`]). One definition shared by the by-id reads.
@@ -20671,6 +20922,8 @@ fn normalize_app_search_path(search_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod delete_link_owner_9466_tests;
+#[cfg(test)]
 mod normalize_app_search_path_tests;
 
 /// v1.0.0 #3055 — relocate ai-memory app tables out of the AGE `ag_catalog`
@@ -22205,7 +22458,7 @@ fn pg_store_prepare<'m>(
     // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
     // parity with the sqlite db::insert funnel). No-op unless screening
     // was seeded non-`off` and content carries credential material.
-    let screened = screen_storage_memory(memory);
+    let screened = screen_storage_memory(memory)?;
     let mut memory = screened.map_or(std::borrow::Cow::Borrowed(memory), std::borrow::Cow::Owned);
     // ARCH-1 (CRITICAL) — substrate governance pre-write parity with
     // the SQLite path. The `GOVERNANCE_PRE_WRITE` hook is consulted
@@ -22234,6 +22487,10 @@ fn pg_store_prepare<'m>(
     // reflect/capture_turn/consolidate funnels exactly.
     if ctx.bypass_visibility {
         crate::storage::stamp_substrate_why_trace(&mut memory.to_mut().metadata);
+    } else if !ctx.keep_server_principal {
+        // #8443: `content_principal` is server-stamped; a non-substrate
+        // caller's own value is dropped (parity with the sqlite funnel).
+        crate::role_grounding::strip_content_principal(&mut memory.to_mut().metadata);
     }
     consult_why_trace_gate_pg(&memory)?;
 
@@ -22466,7 +22723,7 @@ impl PostgresStore {
                 SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                 FROM jsonb_each(memories.metadata) AS prov(k, v)
                 -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
             )) {unstamped_owner_drop},
             -- v0.7.0 Task 1/8 — recursion depth takes max on upsert so a
             -- newer reflection at higher depth doesn't lose its provenance
@@ -22843,6 +23100,180 @@ impl PostgresStore {
     }
 }
 
+impl PostgresStore {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify_inner(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        // #4338 — refuse an invalid recipient before any quota charge, write
+        // or wake; the shared validator never echoes the value.
+        crate::validate::validate_notify_target(target_agent).map_err(|e| {
+            StoreError::InvalidInput {
+                detail: e.to_string(),
+            }
+        })?;
+        // #8487 — a bad idempotency key is refused before any quota charge or
+        // write; the error never echoes the key.
+        let key = idempotency_key
+            .map(crate::notify_dedup::validate_idempotency_key)
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput {
+                detail: e.to_string(),
+            })?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
+        let priority = priority.unwrap_or(5);
+        // #3639 — unique stored title + verbatim subject (see
+        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
+        let row_id = uuid::Uuid::new_v4().to_string();
+        let stored_title = crate::inbox_stored_title(title, &row_id);
+        let mut metadata = serde_json::json!({
+            "agent_id": &ctx.agent_id,
+            (field_names::TARGET_AGENT_ID): target_agent,
+            "notify": true,
+            (crate::INBOX_SUBJECT_META_KEY): title,
+        });
+        // #2122 — caller-supplied covenant clause-1 rationale (the payload
+        // is verbatim caller content, so the substrate never stamps its own
+        // rationale here; see the trait docs). Sqlite adapter parity.
+        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
+            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
+        }
+        // #8444 - system-stamped provenance lands at memory formation, never
+        // via a post-hoc patch. Stamps overwrite any same-named key.
+        if let Some(stamp) = system_metadata {
+            for (k, v) in stamp {
+                metadata[k.as_str()] = v.clone();
+            }
+        }
+        // #8443: the payload is the sender's content, not the recipient's
+        // (parity with the MCP notify funnel). A note to self is owner content.
+        if ctx.agent_id != target_agent {
+            crate::role_grounding::stamp_content_principal(
+                &mut metadata,
+                &crate::role_grounding::ContentPrincipal::from_agent_id_or_unknown(&ctx.agent_id),
+            );
+        }
+        let mem = Memory {
+            id: row_id,
+            tier: resolved_tier,
+            namespace: crate::inbox_namespace(target_agent),
+            title: stored_title,
+            content: payload.to_string(),
+            tags: vec!["notify".to_string()],
+            priority,
+            confidence: 1.0,
+            source: "notify".to_string(),
+            access_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+            last_accessed_at: None,
+            expires_at: None,
+            metadata,
+            reflection_depth: 0,
+            memory_kind: crate::models::MemoryKind::Observation,
+            entity_id: None,
+            persona_version: None,
+            citations: Vec::new(),
+            source_uri: None,
+            source_span: None,
+            confidence_source: ConfidenceSource::CallerProvided,
+            confidence_signals: None,
+            confidence_decayed_at: None,
+            version: 1,
+            lifecycle_state: crate::models::LifecycleState::Open,
+            cid: None,
+            valid_from: None,
+            valid_until: None,
+        };
+        // #8487 — keyed delivery: probe first (a hit or conflict charges and
+        // writes nothing), then insert the inbox row and the dedup row in ONE
+        // transaction; a lost concurrent-retry race re-probes and answers a hit.
+        let digest;
+        let dedup = match key.as_deref() {
+            Some(k) => {
+                digest = crate::notify_dedup::content_digest(
+                    target_agent,
+                    title,
+                    payload,
+                    crate::models::normalize_priority(i64::from(priority)),
+                    &mem.tier,
+                );
+                Some(notify_dedup::DedupRow {
+                    sender: &ctx.agent_id,
+                    target: target_agent,
+                    key: k,
+                    digest: &digest,
+                })
+            }
+            None => None,
+        };
+        if let Some(d) = dedup.as_ref() {
+            if let notify_dedup::Resolved::Hit(id) = self.notify_dedup_preflight(d).await? {
+                return Ok(super::NotifyOutcome {
+                    id,
+                    dedup_hit: true,
+                });
+            }
+        }
+        // #3639 — refuse-on-conflict: a delivery never merges into a row that
+        // already holds the key (the minted title makes that unreachable; a
+        // collision is a visible error, never a silent overwrite).
+        let stored = self
+            .store_with_embedding_inner(
+                ctx,
+                &mem,
+                None,
+                None,
+                crate::storage::InsertConflictArm::Refuse,
+                dedup.as_ref(),
+            )
+            .await;
+        let new_id = match (stored, dedup.as_ref()) {
+            (Ok(id), _) => id,
+            (Err(e), Some(d)) => {
+                let id = self.notify_dedup_after_failure(d, e).await?;
+                return Ok(super::NotifyOutcome {
+                    id,
+                    dedup_hit: true,
+                });
+            }
+            (Err(e), None) => return Err(e),
+        };
+        // #3465 — the row is durable: wake the recipient on the
+        // in-process bus. Only the WAKE half fires here; the webhook
+        // half needs the `AppState`-scoped `_subscriptions/<agent>` SAL
+        // scan and therefore lives at the HTTP funnel
+        // (`write_events::agent_notified_webhook_postgres`), the same
+        // split `create_memory_postgres` and the bulk lane already
+        // have. Both halves derive the same correlation id from the row
+        // id, so the two lanes name the same wake. Publishing here (not
+        // only at the handler) means a direct `MemoryStore::notify`
+        // caller on postgres still wakes its recipient — parity with
+        // the sqlite adapter.
+        crate::write_events::agent_notified_wake(&crate::write_events::AgentNotified {
+            recipient_agent_id: target_agent,
+            sender_agent_id: &ctx.agent_id,
+            inbox_row_id: &new_id,
+            namespace: &mem.namespace,
+            content: payload,
+        });
+        Ok(super::NotifyOutcome {
+            id: new_id,
+            dedup_hit: false,
+        })
+    }
+}
+
 #[async_trait]
 impl MemoryStore for PostgresStore {
     async fn native_backup(
@@ -23187,10 +23618,15 @@ impl MemoryStore for PostgresStore {
         // or no row carries a secret; only materializes a screened copy on a
         // hit.
         let screened_holder;
-        let memories: &[Memory] = if memories.iter().any(|m| screen_storage_memory(m).is_some()) {
+        let screened_rows = memories
+            .iter()
+            .map(screen_storage_memory)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let memories: &[Memory] = if screened_rows.iter().any(Option::is_some) {
             screened_holder = memories
                 .iter()
-                .map(|m| screen_storage_memory(m).unwrap_or_else(|| m.clone()))
+                .zip(screened_rows)
+                .map(|(m, s)| s.unwrap_or_else(|| m.clone()))
                 .collect::<Vec<_>>();
             &screened_holder
         } else {
@@ -23219,7 +23655,18 @@ impl MemoryStore for PostgresStore {
                 .collect::<Vec<_>>();
             &stamped_holder
         } else {
-            memories
+            // #8443: ingress strip of the server-stamped content principal.
+            stamped_holder = memories
+                .iter()
+                .map(|m| {
+                    let mut m = m.clone();
+                    if !ctx.keep_server_principal {
+                        crate::role_grounding::strip_content_principal(&mut m.metadata);
+                    }
+                    m
+                })
+                .collect::<Vec<_>>();
+            &stamped_holder
         };
 
         // Substrate governance parity: each row still passes the
@@ -23563,7 +24010,7 @@ impl MemoryStore for PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop},
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
@@ -23843,8 +24290,11 @@ impl MemoryStore for PostgresStore {
         // REFUSED under AI_MEMORY_REQUIRE_WHY_TRACE=1 by the gate below
         // (postgres parity with the sqlite path, whose `insert` gate fires
         // transitively).
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::capture_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let captured = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -24038,7 +24488,7 @@ impl MemoryStore for PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop},
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
@@ -24303,8 +24753,11 @@ impl MemoryStore for PostgresStore {
         // (`crate::recover::recover_from_transcript_store`) runs under a
         // bypass context (env #95: never lose a recovered turn), while a
         // tenant-context recover write is gated below.
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::recover_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let recovered = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -24454,7 +24907,7 @@ impl MemoryStore for PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop},
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
                 memory_kind = CASE WHEN memories.memory_kind = 'reflection' THEN 'reflection'
@@ -24648,6 +25101,7 @@ impl MemoryStore for PostgresStore {
             embedding,
             space,
             crate::storage::InsertConflictArm::Merge,
+            None,
         )
         .await
     }
@@ -24672,6 +25126,7 @@ impl MemoryStore for PostgresStore {
             embedding,
             space,
             crate::storage::InsertConflictArm::Refuse,
+            None,
         )
         .await
     }
@@ -24708,6 +25163,7 @@ impl MemoryStore for PostgresStore {
             None,
             None,
             crate::storage::InsertConflictArm::RestoreSameId,
+            None,
         )
         .await
     }
@@ -25271,6 +25727,18 @@ impl MemoryStore for PostgresStore {
         // keeps the STORED row's agent_id, so the seal must too. Captured
         // before the governance builder consumes `cur_meta`.
         let retained_seal_agent_id = metadata_agent_id_slot(&cur_meta).map(str::to_string);
+        // #8443 - the SQL overlay re-applies only the STORED row's reserved
+        // keys, so a `content_principal` the row never had would survive from
+        // the caller's patch. The principal is server-derived: drop an
+        // incoming-only key (twin of `storage::update_with_expected_version`).
+        let mut patch = patch;
+        if cur_meta
+            .get(crate::role_grounding::META_CONTENT_PRINCIPAL)
+            .is_none()
+            && let Some(m) = patch.metadata.as_mut()
+        {
+            crate::role_grounding::strip_content_principal(m);
+        }
 
         // `content_changed` is true when the patch supplies a title OR
         // content that differs from the stored row. A metadata / tag /
@@ -25473,7 +25941,7 @@ impl MemoryStore for PostgresStore {
                         SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{}'::jsonb)
                         FROM jsonb_each(metadata) AS prov(k, v)
                         -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                        WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                        WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                     ))
                 END,
                 source_uri = COALESCE($10, source_uri),
@@ -25700,6 +26168,13 @@ impl MemoryStore for PostgresStore {
                     .begin()
                     .await
                     .map_err(|e| to_store_err("delete begin tx", e))?;
+                // #8744 — the per-id lock before any row lock (same order as
+                // `apply_remote_memory`), so a concurrent receive of this id
+                // either commits first and is deleted here, or sees the
+                // tombstone this delete commits.
+                pg_lock_memory_id_in_tx(&mut tx, id)
+                    .await
+                    .map_err(|e| to_store_err("delete id lock", e))?;
                 // #3953 — the gate of record for the IRREVERSIBLE path, on
                 // THIS tx: `SQL_DELETE_MEMORY_BY_ID` has no owner predicate,
                 // so only the probe's `FOR UPDATE` held to commit keeps a
@@ -26316,41 +26791,12 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("begin delete_link tx", e))?;
 
-        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
-        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
-        // future SAL caller could reach). Pre-fix this discarded `_ctx` and let
-        // any caller sever any edge by (source, target). A non-owner gets
-        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
-        // so there is no existence oracle. Endpoint owners are read INSIDE the
-        // tx (raw metadata, unfiltered by lifecycle). Operator lanes
-        // (`ctx.bypass_visibility`) skip the gate.
-        if !ctx.bypass_visibility {
-            let source: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT metadata->>'agent_id', metadata->>'target_agent_id' \
-                 FROM memories WHERE id = $1",
-            )
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("delete_link source owner lookup", e))?;
-            let target_owner: Option<Option<String>> =
-                sqlx::query_scalar("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
-                    .bind(target_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("delete_link target owner lookup", e))?;
-            let (source_owner, source_target) = source
-                .map(|(o, t)| (o.unwrap_or_default(), t.unwrap_or_default()))
-                .unwrap_or_default();
-            let target_owner = target_owner.flatten().unwrap_or_default();
-            if !crate::store::caller_may_delete_link(
-                &source_owner,
-                &source_target,
-                &target_owner,
-                ctx.effective_principal(),
-            ) {
-                return Ok(false);
-            }
+        // #9466 / #3275 — SAL-side caller-owns gate (`FOR SHARE` inside the
+        // DELETE tx via `delete_link_gate`; extracted for `qual_10` budget).
+        if !delete_link_owner_9466::check_delete_link_owner(&mut tx, ctx, source_id, target_id)
+            .await?
+        {
+            return Ok(false);
         }
 
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
@@ -26552,8 +26998,8 @@ impl MemoryStore for PostgresStore {
         // inbound write for a tombstoned id (tombstone-wins) so a stale
         // peer cannot revive a forgotten/GDPR-erased row via LWW —
         // idempotent no-op return, logged for audit. (b) G29 credential
-        // REDACT: ALWAYS redact, NEVER refuse (a refused inbound row
-        // would diverge replicas; no-op unless screening was seeded
+        // REDACT: redact; #8855 round 2 (e) refuses only a copy that
+        // still screens as a hit (no-op unless screening was seeded
         // non-`off`). Wave-2 B4 — use `redact_memory_for_receive`
         // (ReceiveAttestationLeaves), matching `merge_inbound`. The
         // pre-B4 TrustedByName carve-out
@@ -26574,7 +27020,12 @@ impl MemoryStore for PostgresStore {
             );
             return Ok(memory.id.clone());
         }
-        let screened = crate::secret_screen::redact_memory_for_receive(memory);
+        let screened =
+            crate::secret_screen::redact_memory_for_receive_checked(memory).map_err(|refusal| {
+                StoreError::InvalidInput {
+                    detail: refusal.to_string(),
+                }
+            })?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // Federation-pushed memories must clear the same pre-write
@@ -26855,7 +27306,7 @@ impl MemoryStore for PostgresStore {
                             SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                             FROM jsonb_each(memories.metadata) AS prov(k, v)
                             -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                            WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                            WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                         )) {unstamped_owner_drop}
                     ELSE memories.metadata
                 END,
@@ -28134,16 +28585,24 @@ impl MemoryStore for PostgresStore {
             .map(str::to_string);
 
         // Append/check history BEFORE changing the flat row. The helper
-        // rechecks the exact witness tuple against locked storage state.
-        self.append_pubkey_version_tx(
-            &mut tx,
-            agent_id,
-            &pubkey_b64,
-            flat_pubkey.as_deref(),
-            &proof,
-            &now,
-        )
-        .await?;
+        // rechecks the exact witness tuple against locked storage state;
+        // `KeyUnchanged` short-circuits before any UPDATE memories (#10109).
+        let crate::identity::pubkey_bind::LineageKeySync::KeyWritten(_write_cap) = self
+            .append_pubkey_version_tx(
+                &mut tx,
+                agent_id,
+                &pubkey_b64,
+                flat_pubkey.as_deref(),
+                &proof,
+                &now,
+            )
+            .await?
+        else {
+            tx.commit()
+                .await
+                .map_err(|e| to_store_err("bind_agent_pubkey commit tx", e))?;
+            return Ok(());
+        };
 
         if let Some(obj) = meta.as_object_mut() {
             obj.insert(
@@ -28838,29 +29297,16 @@ impl MemoryStore for PostgresStore {
         let successor_pubkey =
             crate::identity::keypair::canonical_public_base64(&record.successor_pubkey_b64)
                 .map_err(|e| invalid(format!("canonicalize lineage successor: {e:#}")))?;
-        self.append_pubkey_version_tx(
-            &mut tx,
-            agent_id,
-            &successor_pubkey,
-            flat_pubkey.as_deref(),
-            &proof,
-            &now_rfc,
-        )
-        .await?;
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert(
-                field_names::AGENT_PUBKEY.to_string(),
-                serde_json::Value::String(successor_pubkey),
-            );
-            obj.insert(
-                META_PUBKEY_BOUND_AT.to_string(),
-                serde_json::Value::String(now_rfc.clone()),
-            );
-        }
-        crate::storage::downgrade_registration_attestation(&mut meta);
-        let content = serde_json::to_string(&meta).map_err(|e| StoreError::IntegrityFailed {
-            detail: format!("serialize agent metadata for lineage append: {e}"),
-        })?;
+        let key_sync = self
+            .append_pubkey_version_tx(
+                &mut tx,
+                agent_id,
+                &successor_pubkey,
+                flat_pubkey.as_deref(),
+                &proof,
+                &now_rfc,
+            )
+            .await?;
 
         let epoch_i64 = i64::try_from(record.epoch)
             .map_err(|_| invalid("lineage epoch exceeds i64".to_string()))?;
@@ -28904,45 +29350,69 @@ impl MemoryStore for PostgresStore {
             )
         })?;
 
-        // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the flat
-        // agent_pubkey sync rewrites the registration row's content in
-        // the SAME tx as the lineage body + witness (C4/C6 — the
-        // untouched attest_write gate keeps reading this key). Same
-        // UPDATE shape as bind_agent_pubkey, including the flag-gated
-        // identity-only supersede leaf below.
-        sqlx::query(
-            "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz,
-                    -- #8907 — a rewritten document drops its old vector.
-                    embedding = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding END,
-                    embedding_space = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding_space END
-             WHERE namespace = $1 AND title = $2",
-        )
-        .bind(AGENTS_NAMESPACE)
-        .bind(&title)
-        .bind(&meta)
-        .bind(&content)
-        .bind(&now_rfc)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| to_store_err(crate::handlers::BIND_AGENT_PUBKEY_ACTION, e))?;
-        if crate::config::append_only_enabled() {
-            let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
+        // #10196/#10197: update the flat `_agents` row ONLY when the key
+        // actually changed (`LineageKeySync::KeyWritten(cap)`). Same-key
+        // genesis / self-succession (`KeyUnchanged`) records the lineage row
+        // and leaves `_agents` (`write_signature`, `attest_level`, `updated_at`,
+        // `pubkey_bound_at`) and `memory_revisions` untouched.
+        match key_sync {
+            crate::identity::pubkey_bind::LineageKeySync::KeyWritten(_write_cap) => {
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert(
+                        field_names::AGENT_PUBKEY.to_string(),
+                        serde_json::Value::String(successor_pubkey),
+                    );
+                    obj.insert(
+                        META_PUBKEY_BOUND_AT.to_string(),
+                        serde_json::Value::String(now_rfc.clone()),
+                    );
+                }
+                crate::storage::downgrade_registration_attestation(&mut meta);
+                let content =
+                    serde_json::to_string(&meta).map_err(|e| StoreError::IntegrityFailed {
+                        detail: format!("serialize agent metadata for lineage append: {e}"),
+                    })?;
+
+                // APPEND-ONLY-SANCTIONED (#1823 G6) — COW SUPERSEDE: the flat
+                // agent_pubkey sync rewrites the registration row's content in
+                // the SAME tx as the lineage body + witness (C4/C6 — the
+                // untouched attest_write gate keeps reading this key).
+                sqlx::query(
+                    "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz,
+                            -- #8907 — a rewritten document drops its old vector.
+                            embedding = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding END,
+                            embedding_space = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding_space END
+                     WHERE namespace = $1 AND title = $2",
+                )
                 .bind(AGENTS_NAMESPACE)
                 .bind(&title)
-                .fetch_one(&mut *tx)
+                .bind(&meta)
+                .bind(&content)
+                .bind(&now_rfc)
+                .execute(&mut *tx)
                 .await
-                .map_err(|e| to_store_err(CTX_READ_AGENT_ID_FOR_LEAF, e))?;
-            pg_emit_revision_leaf_if_enabled(
-                &mut tx,
-                &mid,
-                crate::revisions::RecordKind::Supersede,
-                None,
-                AGENTS_NAMESPACE,
-                None,
-                &now_rfc,
-            )
-            .await
-            .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+                .map_err(|e| to_store_err(crate::handlers::BIND_AGENT_PUBKEY_ACTION, e))?;
+                if crate::config::append_only_enabled() {
+                    let (mid,): (String,) = sqlx::query_as(SQL_SELECT_ID_BY_NS_TITLE)
+                        .bind(AGENTS_NAMESPACE)
+                        .bind(&title)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err(CTX_READ_AGENT_ID_FOR_LEAF, e))?;
+                    pg_emit_revision_leaf_if_enabled(
+                        &mut tx,
+                        &mid,
+                        crate::revisions::RecordKind::Supersede,
+                        None,
+                        AGENTS_NAMESPACE,
+                        None,
+                        &now_rfc,
+                    )
+                    .await
+                    .map_err(|e| to_store_err(CTX_APPEND_SUPERSEDE_LEAF, e))?;
+                }
+            }
+            crate::identity::pubkey_bind::LineageKeySync::KeyUnchanged(_) => {}
         }
 
         // C1/C3 witness — the IN-TX signed_events append (clone of the
@@ -29345,6 +29815,23 @@ impl MemoryStore for PostgresStore {
                 detail: crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE.to_string(),
             });
         }
+        // #8443 (code M1) — a substrate pass writes the formed row under its
+        // own id, so the owner hint for its fold is the NAMESPACE OWNER, never
+        // that id. Resolved before the tx opens (pool read, not the tx). A read
+        // fault is no owner: the fold then treats every non-writer author as
+        // foreign (fail closed).
+        let substrate_owner = if ctx.bypass_visibility {
+            let resolved = match self.pg_resolve_namespace_owner(namespace).await {
+                Ok(owner) => owner,
+                Err(e) => {
+                    crate::role_grounding::warn_owner_lookup_failed(namespace, &e);
+                    None
+                }
+            };
+            crate::role_grounding::substrate_owner_hint(resolved, namespace)
+        } else {
+            None
+        };
         let mut tx = self
             .pool
             .begin()
@@ -29371,6 +29858,8 @@ impl MemoryStore for PostgresStore {
         let mut total_access: i64 = 0;
         let mut merged_metadata = serde_json::Map::new();
         let mut source_agent_ids: Vec<String> = Vec::new();
+        // #8443 — each source's `content_principal` (None = absent).
+        let mut source_metas: Vec<serde_json::Value> = Vec::new();
         // v0.9.0 G13-mem (#1859) — per-source content-ids captured for the
         // `metadata.derived_from_cids` record + the tombstone-path edge
         // stamps below.
@@ -29433,8 +29922,13 @@ impl MemoryStore for PostgresStore {
             let metadata: serde_json::Value =
                 row.try_get("metadata").unwrap_or(serde_json::json!({}));
             source_trust_tiers.push(crate::trust::TrustTier::of_metadata(&metadata));
+            // #8443 — fold the content principal over every source (sqlite twin).
+            source_metas.push(metadata.clone());
             if let serde_json::Value::Object(map) = metadata {
                 for (k, v) in map {
+                    if k == crate::role_grounding::META_CONTENT_PRINCIPAL {
+                        continue;
+                    }
                     if k == "agent_id" {
                         if let serde_json::Value::String(aid) = &v
                             && !source_agent_ids.contains(aid)
@@ -29468,6 +29962,23 @@ impl MemoryStore for PostgresStore {
             "agent_id".to_string(),
             serde_json::Value::String(consolidator_agent_id.to_string()),
         );
+        // #8443 — folded content principal (sqlite `storage::consolidate` twin).
+        let source_refs: Vec<&serde_json::Value> = source_metas.iter().collect();
+        let folded = if ctx.bypass_visibility {
+            crate::role_grounding::fold_metadata_with(
+                &source_refs,
+                substrate_owner.as_deref(),
+                Some(consolidator_agent_id),
+            )
+        } else {
+            crate::role_grounding::fold_metadata(&source_refs, Some(consolidator_agent_id))
+        };
+        if let Some(folded) = folded {
+            merged_metadata.insert(
+                crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                serde_json::Value::String(folded.as_str().to_string()),
+            );
+        }
         if !source_agent_ids.is_empty() {
             merged_metadata.insert(
                 "consolidated_from_agents".to_string(),
@@ -29701,7 +30212,7 @@ impl MemoryStore for PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop}
                 -- reflection_depth intentionally not surfaced here: the
                 -- consolidate path mints a fresh memory and the DB column
@@ -30456,12 +30967,11 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin action_transition tx", e))?;
-        let current: Option<String> =
-            sqlx::query_scalar("SELECT state FROM actions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("action_transition select", e))?;
+        let current: Option<String> = sqlx::query_scalar(PG_ACTION_STATE_FOR_UPDATE)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("action_transition select", e))?;
         let Some(cs) = current else {
             return Err(StoreError::NotFound { id: id.to_string() });
         };
@@ -30534,12 +31044,11 @@ impl MemoryStore for PostgresStore {
             .map_err(|e| to_store_err("begin action_transition_cas tx", e))?;
         // `FOR UPDATE` locks the row for the compare-and-swap window so a
         // concurrent transition cannot slip between the read and the write.
-        let current: Option<String> =
-            sqlx::query_scalar("SELECT state FROM actions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| to_store_err("action_transition_cas select", e))?;
+        let current: Option<String> = sqlx::query_scalar(PG_ACTION_STATE_FOR_UPDATE)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("action_transition_cas select", e))?;
         let Some(cs) = current else {
             // tx rolls back on drop — nothing was written.
             return Ok(CasOutcome::NotFound);
@@ -30569,6 +31078,18 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("commit action_transition_cas", e))?;
         Ok(CasOutcome::Applied(action))
+    }
+
+    async fn action_transition_cas_once(
+        &self,
+        _ctx: &CallerContext,
+        t: &crate::actions::RemoteTransition<'_>,
+    ) -> StoreResult<crate::actions::RemoteCasOutcome> {
+        // Gate here as well as in the child module: the record-stop parity
+        // scanner (`qual_pg_record_stop_gate_parity_3175`) reads only this file.
+        self.gate_record_stop().await?;
+        // #4024 — one transaction: row lock, identity probe, CAS, identity insert.
+        self.transition_cas_once_tx(t).await
     }
 
     async fn action_list(
@@ -30601,7 +31122,7 @@ impl MemoryStore for PostgresStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -30616,6 +31137,28 @@ impl MemoryStore for PostgresStore {
         pg_advisory_lock_action_edges(&mut tx)
             .await
             .map_err(|e| to_store_err("action_add_edge advisory lock", e))?;
+        // #8790 — the caller must own both existing endpoints (the sqlite
+        // twin's `authorize_action_edge`); a missing endpoint keeps its
+        // shipped answer from the insert below.
+        if !ctx.bypass_visibility {
+            for endpoint in [from_action, to_action] {
+                let owner: Option<Option<String>> =
+                    sqlx::query_scalar("SELECT agent_id FROM actions WHERE id = $1")
+                        .bind(endpoint)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("action_add_edge owner lookup", e))?;
+                if let Some(owner) = owner {
+                    pg_owner_gate(
+                        ctx,
+                        &crate::identity::object_owner::optional_owner_metadata(owner.as_deref()),
+                        endpoint,
+                        crate::identity::object_owner::funnel::ACTION_ADD_EDGE,
+                        from_action,
+                    )?;
+                }
+            }
+        }
         self.add_action_edge_in_transaction(&mut tx, from_action, to_action, edge_type, now)
             .await?;
         tx.commit()
@@ -32270,7 +32813,7 @@ impl MemoryStore for PostgresStore {
         tier: Option<&Tier>,
         why_trace: Option<&str>,
     ) -> StoreResult<String> {
-        self.notify_stamped(
+        self.notify_outcome(
             ctx,
             target_agent,
             title,
@@ -32281,6 +32824,7 @@ impl MemoryStore for PostgresStore {
             None,
         )
         .await
+        .map(|o| o.id)
     }
 
     async fn a2a_task_insert(
@@ -32337,96 +32881,44 @@ impl MemoryStore for PostgresStore {
         why_trace: Option<&str>,
         system_metadata: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> StoreResult<String> {
-        // #4338 — refuse an invalid recipient before any quota charge, write
-        // or wake; the shared validator never echoes the value.
-        crate::validate::validate_notify_target(target_agent).map_err(|e| {
-            StoreError::InvalidInput {
-                detail: e.to_string(),
-            }
-        })?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let resolved_tier = tier.cloned().unwrap_or(Tier::Short);
-        let priority = priority.unwrap_or(5);
-        // #3639 — unique stored title + verbatim subject (see
-        // `crate::inbox_stored_title`); inserted refuse-on-conflict below.
-        let row_id = uuid::Uuid::new_v4().to_string();
-        let stored_title = crate::inbox_stored_title(title, &row_id);
-        let mut metadata = serde_json::json!({
-            "agent_id": &ctx.agent_id,
-            (field_names::TARGET_AGENT_ID): target_agent,
-            "notify": true,
-            (crate::INBOX_SUBJECT_META_KEY): title,
-        });
-        // #2122 — caller-supplied covenant clause-1 rationale (the payload
-        // is verbatim caller content, so the substrate never stamps its own
-        // rationale here; see the trait docs). Sqlite adapter parity.
-        if let Some(wt) = why_trace.filter(|s| !s.trim().is_empty()) {
-            metadata[crate::storage::META_KEY_WHY_TRACE] = serde_json::json!(wt);
-        }
-        // #8444 - system-stamped provenance lands at memory formation, never
-        // via a post-hoc patch. Stamps overwrite any same-named key.
-        if let Some(stamp) = system_metadata {
-            for (k, v) in stamp {
-                metadata[k.as_str()] = v.clone();
-            }
-        }
-        let mem = Memory {
-            id: row_id,
-            tier: resolved_tier,
-            namespace: crate::inbox_namespace(target_agent),
-            title: stored_title,
-            content: payload.to_string(),
-            tags: vec!["notify".to_string()],
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
             priority,
-            confidence: 1.0,
-            source: "notify".to_string(),
-            access_count: 0,
-            created_at: now.clone(),
-            updated_at: now,
-            last_accessed_at: None,
-            expires_at: None,
-            metadata,
-            reflection_depth: 0,
-            memory_kind: crate::models::MemoryKind::Observation,
-            entity_id: None,
-            persona_version: None,
-            citations: Vec::new(),
-            source_uri: None,
-            source_span: None,
-            confidence_source: ConfidenceSource::CallerProvided,
-            confidence_signals: None,
-            confidence_decayed_at: None,
-            version: 1,
-            lifecycle_state: crate::models::LifecycleState::Open,
-            cid: None,
-            valid_from: None,
-            valid_until: None,
-        };
-        // #3639 — refuse-on-conflict: a delivery never merges into a row that
-        // already holds the key (the minted title makes that unreachable; a
-        // collision is a visible error, never a silent overwrite).
-        let new_id = self
-            .store_with_embedding_no_overwrite(ctx, &mem, None, None)
-            .await?;
-        // #3465 — the row is durable: wake the recipient on the
-        // in-process bus. Only the WAKE half fires here; the webhook
-        // half needs the `AppState`-scoped `_subscriptions/<agent>` SAL
-        // scan and therefore lives at the HTTP funnel
-        // (`write_events::agent_notified_webhook_postgres`), the same
-        // split `create_memory_postgres` and the bulk lane already
-        // have. Both halves derive the same correlation id from the row
-        // id, so the two lanes name the same wake. Publishing here (not
-        // only at the handler) means a direct `MemoryStore::notify`
-        // caller on postgres still wakes its recipient — parity with
-        // the sqlite adapter.
-        crate::write_events::agent_notified_wake(&crate::write_events::AgentNotified {
-            recipient_agent_id: target_agent,
-            sender_agent_id: &ctx.agent_id,
-            inbox_row_id: &new_id,
-            namespace: &mem.namespace,
-            content: payload,
-        });
-        Ok(new_id)
+            tier,
+            why_trace,
+            system_metadata,
+            None,
+        )
+        .await
+        .map(|o| o.id)
+    }
+
+    async fn notify_outcome(
+        &self,
+        ctx: &CallerContext,
+        target_agent: &str,
+        title: &str,
+        payload: &str,
+        priority: Option<i32>,
+        tier: Option<&Tier>,
+        why_trace: Option<&str>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<super::NotifyOutcome> {
+        self.notify_inner(
+            ctx,
+            target_agent,
+            title,
+            payload,
+            priority,
+            tier,
+            why_trace,
+            None,
+            idempotency_key,
+        )
+        .await
     }
 
     // v0.7.0 Wave-3 Continuation 3 (Phase 20) — full governance pipeline
@@ -34613,6 +35105,7 @@ impl MemoryStore for PostgresStore {
             // postgres uses pgvector indexes which don't expose either.
             dim_violations: 0,
             index_evictions_total: 0,
+            action_transition_nonces: self.count_transition_nonces().await?,
         })
     }
 
@@ -35060,6 +35553,18 @@ impl MemoryStore for PostgresStore {
         .await
         .map_err(|e| to_store_err("entity_register prior lookup", e))?;
 
+        // #8557 — merging aliases into an EXISTING entity is owner-gated on
+        // the context principal (the sqlite twin's `entity_register_as`).
+        if let Some((prior_id, prior_meta)) = prior.as_ref() {
+            pg_owner_gate(
+                ctx,
+                prior_meta,
+                prior_id,
+                crate::identity::object_owner::funnel::ENTITY_REGISTER,
+                namespace,
+            )?;
+        }
+
         // Detect a colliding non-entity row at (title, namespace).
         // The list-then-filter above only finds entity rows; a
         // non-entity collision lives in `find_by_title_namespace`.
@@ -35099,6 +35604,8 @@ impl MemoryStore for PostgresStore {
             serde_json::Value::Object(m) => serde_json::Value::Object(m.clone()),
             _ => serde_json::json!({}),
         };
+        // #8443: `content_principal` is server-stamped; a caller value is dropped.
+        crate::role_grounding::strip_content_principal(&mut metadata);
         let meta_map = metadata.as_object_mut().expect("metadata is an object");
         meta_map.insert(
             "kind".to_string(),
@@ -35513,11 +36020,15 @@ impl PostgresStore {
         embedding: Option<&[f32]>,
         space: Option<&str>,
         conflict_arm: crate::storage::InsertConflictArm,
+        // #8487 — the sender idempotency key row, written in THIS transaction
+        // after the inbox row and before the quota records. `None` everywhere
+        // except the keyed notify.
+        dedup: Option<&notify_dedup::DedupRow<'_>>,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
         // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
         // parity); masks before the embedding + bind. No-op unless seeded.
-        let screened = screen_storage_memory(memory);
+        let screened = screen_storage_memory(memory)?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // The semantic-recall write path MUST consult the hook just
@@ -35721,7 +36232,7 @@ impl PostgresStore {
                     SELECT COALESCE(jsonb_object_agg(prov.k, prov.v), '{{}}'::jsonb)
                     FROM jsonb_each(memories.metadata) AS prov(k, v)
                     -- #2941 — reserved set, lockstep-gated on crate::RESERVED_UPSERT_METADATA_KEYS.
-                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')
+                    WHERE prov.k IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')
                 )) {unstamped_owner_drop},
                 -- v0.7.0 Task 1/8 — recursion depth takes max on upsert.
                 reflection_depth = GREATEST(memories.reflection_depth, EXCLUDED.reflection_depth),
@@ -35980,6 +36491,14 @@ impl PostgresStore {
         // `metadata.agent_id`. Repairs the concurrent-first-creation race the
         // pre-read cannot close under READ COMMITTED.
         reconcile_envelope_owner(&mut *tx, &id, &memory.content, &embed_seal).await?;
+
+        // #8487 — the sender idempotency key row, atomic with the inbox row and
+        // the quota records below. A unique violation here is a concurrent retry
+        // that committed first: the error propagates, this transaction rolls back
+        // (quota included) and the keyed notify wrapper re-probes and answers a hit.
+        if let Some(d) = dedup {
+            notify_dedup::insert_in_tx(&mut tx, d, &id, &memory.created_at).await?;
+        }
 
         // v1.0.0 #2948 — record the COW SUPERSEDE for an in-place content
         // overwrite (a Merge conflict-merge, or a same-id RestoreSameId re-store).
@@ -38143,11 +38662,11 @@ mod tests {
     //   cargo test --features sal-postgres store::postgres -- --nocapture
     // ------------------------------------------------------------------
 
-    fn postgres_url() -> Option<String> {
+    pub(super) fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
     }
 
-    fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
+    pub(super) fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             id: id.to_string(),
@@ -42361,986 +42880,11 @@ mod tests {
                 .execute(&store.pool)
                 .await;
     }
-
-    /// #2317 — the pg backfill scan must never hand the embedder the
-    /// at-rest seal PLACEHOLDER. A row whose `encrypted_envelope` is
-    /// present but undecryptable (key absent / corrupt) is SKIPPED (pg
-    /// twin of the sqlite #1779 `resolve_embeddable_content` posture) —
-    /// pre-fix `list_unembedded` returned its empty `content` verbatim and
-    /// the sweep wrote a title-only vector that permanently left the scan
-    /// set. A plain unencrypted row in the same pass must still be
-    /// returned verbatim. Skips without AI_MEMORY_TEST_POSTGRES_URL.
-    #[tokio::test]
-    async fn list_unembedded_skips_undecryptable_sealed_rows_2317() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("unemb-2317-{unique}");
-        let sealed_id = format!("unemb2317-sealed-{unique}");
-        let plain_id = format!("unemb2317-plain-{unique}");
-        // Sealed row: content holds the EMPTY placeholder, the (here
-        // deliberately undecryptable) envelope carries the ciphertext, no
-        // embedding — the exact post-#2288 at-rest shape the sweep scans.
-        sqlx::query(
-            "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
-                 confidence, source, access_count, created_at, updated_at, metadata, \
-                 encrypted_envelope) \
-             VALUES ($1, 'mid', $2, 'sealed row', '', '[]', 5, 1.0, 'test', 0, now(), \
-                 now(), '{\"agent_id\":\"ai:sal-test\"}', $3)",
-        )
-        .bind(&sealed_id)
-        .bind(&ns)
-        .bind(vec![3u8, 0xde, 0xad, 0xbe, 0xef])
-        .execute(&store.pool)
-        .await
-        .expect("insert sealed row");
-        sqlx::query(
-            "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, \
-                 confidence, source, access_count, created_at, updated_at, metadata) \
-             VALUES ($1, 'mid', $2, 'plain row', 'plain unencrypted body', '[]', 5, 1.0, \
-                 'test', 0, now(), now(), '{\"agent_id\":\"ai:sal-test\"}')",
-        )
-        .bind(&plain_id)
-        .bind(&ns)
-        .execute(&store.pool)
-        .await
-        .expect("insert plain row");
-
-        let admin = CallerContext::for_admin("ai:sal-test");
-        let scanned = store
-            .list_unembedded(&admin, 1_000_000)
-            .await
-            .expect("list_unembedded");
-        assert!(
-            !scanned.iter().any(|(id, _, _)| id == &sealed_id),
-            "an undecryptable sealed row must be SKIPPED, never returned as the placeholder"
-        );
-        let plain = scanned.iter().find(|(id, _, _)| id == &plain_id);
-        assert!(
-            matches!(plain, Some((_, _, content)) if content == "plain unencrypted body"),
-            "a plain row in the same pass is returned with its verbatim content"
-        );
-
-        // Cleanup.
-        let _ = sqlx::query("DELETE FROM memories WHERE namespace = $1")
-            .bind(&ns)
-            .execute(&store.pool)
-            .await;
-    }
-
-    /// #2196 (data-integrity archive-parity) — postgres twin of the sqlite
-    /// `archive_lifecycle_state_survives_restore_parity_2196`. A memory
-    /// archived in a non-`open` lifecycle_state must restore in THAT state.
-    /// FAILS on the pre-fix postgres archive INSERT (forget / run_gc /
-    /// archive_by_ids) that omitted lifecycle_state so restore COALESCEd the
-    /// NULL to `open`. Skips cleanly when `AI_MEMORY_TEST_POSTGRES_URL` unset.
-    #[tokio::test]
-    async fn archive_lifecycle_state_survives_restore_parity_2196() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("archive-lifecycle-2196-{unique}");
-        let id = format!("lc-2196-{unique}");
-        let mut mem = sample_memory(&id, &ns, "lifecycle-roundtrip-2196", "content");
-        mem.lifecycle_state = crate::models::LifecycleState::Blocked;
-        store.store(&ctx, &mem).await.expect("store");
-
-        let moved = store
-            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
-            .await
-            .expect("archive_by_ids");
-        assert_eq!(moved, 1);
-
-        let restored = store
-            .archive_restore(&ctx, &id)
-            .await
-            .expect("archive_restore");
-        assert!(restored, "restore must succeed");
-
-        let got = store.get(&ctx, &id).await.expect("get restored");
-        assert_eq!(
-            got.lifecycle_state,
-            crate::models::LifecycleState::Blocked,
-            "lifecycle_state must survive the archive->restore round-trip on postgres",
-        );
-
-        // #2195 (F1 audit pin) - delete-on-restore parity: the archive copy must
-        // be gone after a successful restore, so a second restore of the same id
-        // is a no-op (Ok(false)). If the pg restore RETAINED the copy, this second
-        // call would surface it (the now-active row -> Conflict) and .expect would
-        // panic - pins the delete-on-restore disposition no prior test covered.
-        let second = store
-            .archive_restore(&ctx, &id)
-            .await
-            .expect("second restore");
-        assert!(
-            !second,
-            "archive copy must be deleted on restore (second restore is a no-op) on postgres",
-        );
-    }
-
-    /// #2195 (data-integrity archive-parity) — postgres twin of the sqlite
-    /// `archive_rearchive_is_last_wins_parity_2195`. Re-archiving the SAME id
-    /// whose payload changed must be LAST-WINS. FAILS on the pre-fix postgres
-    /// `ON CONFLICT (id) DO UPDATE` that refreshed only archived_at /
-    /// archive_reason (first-payload-wins). Skips cleanly when the env is unset.
-    #[tokio::test]
-    async fn archive_rearchive_is_last_wins_parity_2195() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("archive-lastwins-2195-{unique}");
-        let id = format!("lw-2195-{unique}");
-        let m1 = sample_memory(&id, &ns, "rearchive-lastwins-2195", "content-v1");
-        store.store(&ctx, &m1).await.expect("store v1");
-
-        let moved = store
-            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
-            .await
-            .expect("archive v1");
-        assert_eq!(moved, 1);
-
-        // Re-seed the SAME id into `memories` with changed content (federation
-        // LWW insert preserves the id), then re-archive so the archive INSERT
-        // hits the ON CONFLICT (id) path.
-        let mut m2 = m1.clone();
-        m2.content = "content-v2".to_string();
-        m2.updated_at = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
-        store
-            .merge_inbound(&ctx, &m2, false)
-            .await
-            .expect("merge_inbound v2");
-
-        let moved = store
-            .archive_by_ids(&ctx, &[id.clone()], Some("manual"))
-            .await
-            .expect("archive v2");
-        assert_eq!(moved, 1);
-
-        let restored = store
-            .archive_restore(&ctx, &id)
-            .await
-            .expect("archive_restore");
-        assert!(restored, "restore must succeed");
-
-        let got = store.get(&ctx, &id).await.expect("get restored");
-        assert_eq!(
-            got.content, "content-v2",
-            "re-archive must be last-wins (newest payload) on postgres, not first-wins",
-        );
-
-        // #2195 (F1 audit pin) - delete-on-restore parity: the archive copy must
-        // be gone after the restore, so a second restore of the same id is a no-op
-        // (Ok(false)). Retention would leave the copy present and .expect would
-        // panic on the resulting conflict - pins the disposition no prior test
-        // covered (reverting the pg DELETE would fail this).
-        let second = store
-            .archive_restore(&ctx, &id)
-            .await
-            .expect("second restore");
-        assert!(
-            !second,
-            "archive copy must be deleted on restore (second restore is a no-op) on postgres",
-        );
-    }
-
-    // ============================================================    // v0.9.0 coverage uplift — live-PG exercise of large `MemoryStore`
-    // methods that had no direct in-module coverage: batch write + hybrid
-    // recall, consolidate, forget (guard + archive), link listing +
-    // verification, the audit-trail verifier, the AGE find-paths /
-    // kg-projection-outbox drain, and the optimistic-concurrency +
-    // append-and-archive update paths. Each runs ONLY when a live
-    // Postgres URL is configured (mirrors every `live_*` test above) and
-    // uuid-randomises its namespace so a shared DB can't cross-collide.
-    //
-    // Rust rules applied: `test-tokio-async` (`#[tokio::test]`),
-    // `test-descriptive-names`, `test-arrange-act-assert`, and
-    // M-MOCKABLE-SYSCALLS / M-TAUTOLOGICAL-TESTS (assert observable
-    // round-trip behaviour against the real backend, not restated
-    // constants).
-    // ============================================================
-    #[tokio::test]
-    async fn live_cov1859_store_batch_then_recall_hybrid() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-batch-{}", uuid::Uuid::new_v4());
-        let mems: Vec<Memory> = (0..3)
-            .map(|i| {
-                sample_memory(
-                    &format!("batch-{i}-{}", uuid::Uuid::new_v4()),
-                    &ns,
-                    &format!("batch title {i}"),
-                    "distinctive corpus token qwertyzz for batch hybrid recall",
-                )
-            })
-            .collect();
-        let ids = store.store_batch(&ctx, &mems).await.expect("store_batch");
-        assert_eq!(ids.len(), 3, "store_batch returns one id per memory");
-        for id in &ids {
-            assert!(!id.is_empty(), "each batched id is non-empty");
-        }
-        let filter = Filter {
-            namespace: Some(ns.clone()),
-            limit: 10,
-            ..Filter::default()
-        };
-        let hits = store
-            .recall_hybrid(&ctx, "qwertyzz", None, &filter)
-            .await
-            .expect("recall_hybrid");
-        assert!(!hits.is_empty(), "hybrid recall surfaces the batched rows");
-        assert!(
-            hits.iter()
-                .all(|(m, score)| m.namespace == ns && score.is_finite()),
-            "hits are namespace-scoped with finite scores"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_consolidate_merges_sources_into_new_row() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-consol-{}", uuid::Uuid::new_v4());
-        let a = sample_memory(
-            &format!("consol-a-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "source alpha",
-            "alpha body about ownership",
-        );
-        let b = sample_memory(
-            &format!("consol-b-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "source beta",
-            "beta body about borrowing",
-        );
-        let id_a = store.store(&ctx, &a).await.expect("store a");
-        let id_b = store.store(&ctx, &b).await.expect("store b");
-        let new_id = store
-            .consolidate(
-                &ctx,
-                &[id_a.clone(), id_b.clone()],
-                "consolidated summary",
-                "a durable digest of alpha and beta",
-                &ns,
-                &Tier::Long,
-                "sal-cov-consolidate",
-                "ai:sal-test",
-            )
-            .await
-            .expect("consolidate");
-        assert!(!new_id.is_empty(), "consolidate mints a new row id");
-        let got = store.get(&ctx, &new_id).await.expect("get consolidated");
-        assert_eq!(got.title, "consolidated summary");
-        assert!(matches!(got.tier, Tier::Long), "consolidated tier honoured");
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_forget_requires_filter_then_archives_namespace() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        // Guard: an all-`None` filter is rejected (never a table-wipe).
-        let err = store
-            .forget(&ctx, None, None, None, false)
-            .await
-            .expect_err("all-None forget must be rejected");
-        assert!(
-            matches!(err, StoreError::InvalidInput { .. }),
-            "empty forget filter is InvalidInput, got {err:?}"
-        );
-        // Seed a namespace then forget it with archival.
-        let ns = format!("cov1859-forget-{}", uuid::Uuid::new_v4());
-        for i in 0..2 {
-            let m = sample_memory(
-                &format!("forget-{i}-{}", uuid::Uuid::new_v4()),
-                &ns,
-                &format!("forget title {i}"),
-                "ephemeral body destined for archival",
-            );
-            store.store(&ctx, &m).await.expect("store");
-        }
-        let removed = store
-            .forget(&ctx, Some(&ns), None, None, true)
-            .await
-            .expect("forget by namespace");
-        assert!(
-            removed >= 2,
-            "forgot at least the two seeded rows, got {removed}"
-        );
-        let listed = store
-            .list(
-                &ctx,
-                &Filter {
-                    namespace: Some(ns.clone()),
-                    limit: 10,
-                    ..Filter::default()
-                },
-            )
-            .await
-            .expect("list after forget");
-        assert!(listed.is_empty(), "namespace is emptied after forget");
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_link_list_and_verify() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-links-{}", uuid::Uuid::new_v4());
-        let a = sample_memory(
-            &format!("lk-a-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "link-a",
-            "body a",
-        );
-        let b = sample_memory(
-            &format!("lk-b-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "link-b",
-            "body b",
-        );
-        let a_id = store.store(&ctx, &a).await.expect("store a");
-        let b_id = store.store(&ctx, &b).await.expect("store b");
-        let link = crate::models::MemoryLink {
-            source_id: a_id.clone(),
-            target_id: b_id.clone(),
-            relation: crate::models::MemoryLinkRelation::RelatedTo,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            signature: None,
-            observed_by: None,
-            valid_from: None,
-            valid_until: None,
-            attest_level: None,
-            source_cid: None,
-            target_cid: None,
-        };
-        store.link(&ctx, &link).await.expect("create link");
-        // list_links scoped to the source memory's namespace surfaces it.
-        let listed = store.list_links(Some(&ns)).await.expect("list_links");
-        assert!(
-            listed
-                .iter()
-                .any(|l| l.source_id == a_id && l.target_id == b_id),
-            "list_links returns the freshly-created edge"
-        );
-        // verify_link over the source id reports on the edge; an empty
-        // filter is rejected.
-        let report = store
-            .verify_link(VerifyFilter {
-                source_id: Some(a_id.clone()),
-                ..VerifyFilter::default()
-            })
-            .await
-            .expect("verify_link by source");
-        assert_eq!(
-            report.source_id, a_id,
-            "verify_link resolves the source edge"
-        );
-        assert_eq!(
-            report.target_id, b_id,
-            "verify_link resolves the target edge"
-        );
-        let empty = store.verify_link(VerifyFilter::default()).await;
-        assert!(
-            matches!(empty, Err(StoreError::InvalidInput { .. })),
-            "verify_link with no selectors is InvalidInput"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_verify_audit_trail_reports_a_head() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        // The verifier walks the whole signed_events chain and recomputes
-        // each row's hash. It must return a coherent report whether the
-        // chain is empty or populated; both the unbounded and the
-        // since-windowed calls exercise the recompute loop.
-        let full = store
-            .verify_audit_trail(None, None)
-            .await
-            .expect("verify full trail");
-        assert!(
-            full.head_sequence >= 0,
-            "head_sequence is non-negative, got {}",
-            full.head_sequence
-        );
-        let windowed = store
-            .verify_audit_trail(Some("2000-01-01T00:00:00Z"), None)
-            .await
-            .expect("verify windowed trail");
-        assert!(windowed.head_sequence >= 0, "windowed report is coherent");
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_find_paths_and_drain_kg_outbox() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-paths-{}", uuid::Uuid::new_v4());
-        let a = sample_memory(
-            &format!("p-a-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "path-a",
-            "body a",
-        );
-        let b = sample_memory(
-            &format!("p-b-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "path-b",
-            "body b",
-        );
-        let a_id = store.store(&ctx, &a).await.expect("store a");
-        let b_id = store.store(&ctx, &b).await.expect("store b");
-        store
-            .link(
-                &ctx,
-                &crate::models::MemoryLink {
-                    source_id: a_id.clone(),
-                    target_id: b_id.clone(),
-                    relation: crate::models::MemoryLinkRelation::RelatedTo,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    signature: None,
-                    observed_by: None,
-                    valid_from: None,
-                    valid_until: None,
-                    attest_level: None,
-                    source_cid: None,
-                    target_cid: None,
-                },
-            )
-            .await
-            .expect("link a->b");
-        // Drain any pending AGE projection work (no-op-safe): exercises the
-        // outbox scan + projection loop and returns rows processed.
-        let drained = store
-            .drain_kg_projection_outbox(100)
-            .await
-            .expect("drain kg projection outbox");
-        assert!(drained <= 100, "drain honours the batch ceiling");
-        // #2613 — exercise the `find_paths` DISPATCHER (what production
-        // serves), not the deleted `find_paths_cypher`. Since #2582 the
-        // dispatcher routes to the relational recursive-CTE over the durable
-        // `memory_links` on BOTH `KgBackend` values, so this is the true
-        // AGE-fixture path-finding path even though no Cypher is invoked.
-        // The source==target shortcut is a trivial one-node path...
-        let trivial = store
-            .find_paths(&a_id, &a_id, Some(2), Some(5))
-            .await
-            .expect("find_paths self");
-        assert_eq!(
-            trivial,
-            vec![vec![a_id.clone()]],
-            "self path is the single node"
-        );
-        // ...and a real two-node query walks the A->B edge via the CTE.
-        // The link was written to `memory_links` above, so the CTE returns
-        // it deterministically regardless of AGE projection state; assert
-        // any returned path spans both endpoints.
-        match store.find_paths(&a_id, &b_id, Some(3), Some(10)).await {
-            Ok(paths) => assert!(
-                paths.iter().all(|p| p.len() >= 2),
-                "any returned path spans at least the two endpoints"
-            ),
-            Err(StoreError::BackendUnavailable { .. }) => {}
-            Err(other) => panic!("unexpected find_paths error: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_update_with_expected_version_cas() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-cas-{}", uuid::Uuid::new_v4());
-        let id = format!("cas-{}", uuid::Uuid::new_v4());
-        let mem = sample_memory(&id, &ns, "cas title", "cas body v1");
-        store.store(&ctx, &mem).await.expect("store");
-        let base = store.get(&ctx, &id).await.expect("get").version;
-        // If-Match with the correct version succeeds and advances it.
-        let next = store
-            .update_with_expected_version(
-                &ctx,
-                &id,
-                UpdatePatch {
-                    content: Some("cas body v2".to_string()),
-                    ..UpdatePatch::default()
-                },
-                Some(base),
-            )
-            .await
-            .expect("expected-version update");
-        assert!(
-            next > base,
-            "version advances past the base, {next} > {base}"
-        );
-        // A stale If-Match (the now-superseded base version) must not win.
-        let stale = store
-            .update_with_expected_version(
-                &ctx,
-                &id,
-                UpdatePatch {
-                    content: Some("cas body stale".to_string()),
-                    ..UpdatePatch::default()
-                },
-                Some(base),
-            )
-            .await;
-        assert!(stale.is_err(), "a stale If-Match update is rejected");
-        let got = store.get(&ctx, &id).await.expect("get after cas");
-        assert_eq!(got.content, "cas body v2", "the winning write persists");
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_update_with_archive_on_supersede() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-supersede-{}", uuid::Uuid::new_v4());
-        let id = format!("sup-{}", uuid::Uuid::new_v4());
-        let mem = sample_memory(&id, &ns, "supersede title", "original body");
-        store.store(&ctx, &mem).await.expect("store");
-        // Append-and-archive: mint a NEW row, archive the OLD one, and wire
-        // the supersedes link. Returns (new_id, superseded_old_id).
-        let (old_id, new_id) = store
-            .update_with_archive_on_supersede(
-                &id,
-                UpdatePatch {
-                    content: Some("revised body".to_string()),
-                    ..UpdatePatch::default()
-                },
-                None,
-                crate::models::EditSource::Llm,
-            )
-            .await
-            .expect("supersede update");
-        assert_eq!(old_id, id, "the superseded row is the original id");
-        assert_ne!(new_id, id, "supersede mints a distinct new row id");
-        let fresh = store.get(&ctx, &new_id).await.expect("get superseding row");
-        assert_eq!(
-            fresh.content, "revised body",
-            "new row carries the revision"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_apply_remote_memory_is_idempotent() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        // Admin ctx: a federation apply is a substrate-privileged write.
-        let ctx = CallerContext::for_admin("ai:sal-test");
-        let ns = format!("cov1859-remote-{}", uuid::Uuid::new_v4());
-        let mem = sample_memory(
-            &format!("remote-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "remote-origin title",
-            "remote-origin body from a peer push",
-        );
-        // First apply INSERTs the row and clears the governance pre-write gate.
-        let first = store
-            .apply_remote_memory(&ctx, &mem)
-            .await
-            .expect("apply_remote_memory insert");
-        assert!(!first.is_empty(), "insert returns the new id");
-        let fetched = store.get(&ctx, &first).await.expect("get applied");
-        assert_eq!(fetched.title, "remote-origin title");
-        // Re-applying the same (equal updated_at) row is an insert_if_newer
-        // NOOP that returns the existing id rather than duplicating.
-        let again = store
-            .apply_remote_memory(&ctx, &mem)
-            .await
-            .expect("apply_remote_memory idempotent re-apply");
-        assert_eq!(again, first, "idempotent re-apply returns the existing id");
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_merge_inbound_and_apply_remote_link() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_admin("ai:sal-test");
-        let ns = format!("cov1859-merge-{}", uuid::Uuid::new_v4());
-        let a = sample_memory(
-            &format!("mi-a-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "merge-a",
-            "body a",
-        );
-        let b = sample_memory(
-            &format!("mi-b-{}", uuid::Uuid::new_v4()),
-            &ns,
-            "merge-b",
-            "body b",
-        );
-        // merge_inbound persists an inbound peer memory and returns its id.
-        let a_id = store
-            .merge_inbound(&ctx, &a, false)
-            .await
-            .expect("merge_inbound a");
-        let b_id = store
-            .merge_inbound(&ctx, &b, false)
-            .await
-            .expect("merge_inbound b");
-        assert!(!a_id.is_empty() && !b_id.is_empty());
-        assert_eq!(store.get(&ctx, &a_id).await.expect("get a").namespace, ns);
-        // apply_remote_link lands a peer-origin edge with an attest level.
-        let link = crate::models::MemoryLink {
-            source_id: a_id.clone(),
-            target_id: b_id.clone(),
-            relation: crate::models::MemoryLinkRelation::RelatedTo,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            signature: None,
-            observed_by: Some("ai:peer".to_string()),
-            valid_from: None,
-            valid_until: None,
-            attest_level: None,
-            source_cid: None,
-            target_cid: None,
-        };
-        // The `memory_links_attest_signature_atomic_ck` DB constraint ties
-        // attest-level and signature together: an unsigned edge carries no
-        // signature (which this link has), so we apply it at Unsigned.
-        store
-            .apply_remote_link(&ctx, &link, crate::models::AttestLevel::Unsigned.as_str())
-            .await
-            .expect("apply_remote_link");
-        let links = store.list_links(Some(&ns)).await.expect("list_links");
-        assert!(
-            links
-                .iter()
-                .any(|l| l.source_id == a_id && l.target_id == b_id),
-            "the applied remote edge is listed"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_cov1859_reclassify_memory_kind() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let ns = format!("cov1859-reclass-{}", uuid::Uuid::new_v4());
-        let id = format!("reclass-{}", uuid::Uuid::new_v4());
-        // sample_memory defaults to MemoryKind::Observation.
-        let mem = sample_memory(&id, &ns, "reclass title", "reclass body");
-        store.store(&ctx, &mem).await.expect("store");
-        let changed = store
-            .reclassify_memory_kind(&ctx, &id, crate::models::MemoryKind::Concept)
-            .await
-            .expect("reclassify_memory_kind");
-        assert!(changed, "reclassify reports the row was changed");
-        let got = store.get(&ctx, &id).await.expect("get reclassified");
-        assert_eq!(
-            got.memory_kind,
-            crate::models::MemoryKind::Concept,
-            "the persisted memory_kind is updated"
-        );
-    }
-
-    // ── #2059 / #2060 — TRACT covenant clauses 1+2, postgres twins ──
-    //
-    // `consult_why_trace_gate_pg` / `consult_authorship_immutable_gate_pg`
-    // are private (module-scoped, no `pub`) thin downcast-and-map wrappers
-    // over the shared `crate::storage` gate — the SAME shape as the
-    // pre-existing `consult_governance_pre_write_pg`, which likewise has no
-    // dedicated in-module unit test (its coverage is transitive via the
-    // live-PG `#[tokio::test]` suite above). A direct unit test here would
-    // need to mutate the process-global `AI_MEMORY_REQUIRE_WHY_TRACE` /
-    // `AI_MEMORY_REQUIRE_IMMUTABLE_AUTHORSHIP` env vars, which is unsafe in
-    // this shared multi-threaded `cargo test --lib` binary (see the
-    // sqlite-side note in `storage::tests`); the underlying shared gate
-    // logic is exhaustively covered by the isolated integration-test
-    // process `tests/issue_2059_2060_covenant_write_gates.rs` instead.
-
-    // ---- #3272 / #3286 erasure-primitive data-integrity pins (live PG) -----
-
-    /// #3272 C-1 — `apply_remote_deletion` of an id whose live row is ALREADY
-    /// GONE but whose `namespace_meta.standard_id` still dangles at it (#1642)
-    /// MUST still sever the pointer to the #2503 severed floor. Pre-fix
-    /// `pg_hard_delete_in_tx` returned before the sever when the leaf was None.
-    #[tokio::test]
-    async fn apply_remote_deletion_of_gone_id_still_severs_namespace_meta_pg_3272() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("c1-sever-3272-{unique}");
-        let sid = format!("c1std-{unique}");
-        let standard = sample_memory(&sid, &ns, "std", "namespace governance standard");
-        store.store(&ctx, &standard).await.expect("store standard");
-        store
-            .set_namespace_standard(&ctx, &ns, &sid, None)
-            .await
-            .expect("set standard");
-        // Create the #1642 dangling state: drop the memories row WITHOUT the
-        // sever funnel, leaving namespace_meta.standard_id pointing at it.
-        sqlx::query("DELETE FROM memories WHERE id = $1")
-            .bind(&sid)
-            .execute(&store.pool)
-            .await
-            .expect("raw delete memories row");
-        let (dangling,): (bool,) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM namespace_meta WHERE namespace = $1 AND standard_id = $2)",
-        )
-        .bind(&ns)
-        .bind(&sid)
-        .fetch_one(&store.pool)
-        .await
-        .expect("dangling probe");
-        assert!(
-            dangling,
-            "precondition: pointer dangles at the already-gone id"
-        );
-        // The federated deletions[] lane for an already-gone id.
-        let removed = store
-            .apply_remote_deletion(&ctx, &sid)
-            .await
-            .expect("apply_remote_deletion");
-        assert!(!removed, "no live row remained to delete");
-        let (still_points,): (bool,) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM namespace_meta WHERE namespace = $1 AND standard_id = $2)",
-        )
-        .bind(&ns)
-        .bind(&sid)
-        .fetch_one(&store.pool)
-        .await
-        .expect("post-sever probe");
-        assert!(
-            !still_points,
-            "#3272 C-1: sever must run unconditionally even when the row is gone"
-        );
-        // Cleanup.
-        let _ = sqlx::query("DELETE FROM namespace_meta WHERE namespace = $1")
-            .bind(&ns)
-            .execute(&store.pool)
-            .await;
-    }
-
-    /// #3272 C-2 — a rollback restore via `restore_or_conflict` MUST clear the
-    /// FORGET tombstone so the restored original is federation-syncable again
-    /// (`apply_remote_memory` accepts it) rather than staying silently
-    /// federation-deaf.
-    #[tokio::test]
-    async fn restore_clears_forget_tombstone_so_restored_is_syncable_pg_3272() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("c2-restore-3272-{unique}");
-        let id = format!("c2orig-{unique}");
-        let m = sample_memory(&id, &ns, "orig", "durable original content");
-        store.store(&ctx, &m).await.expect("store original");
-        // Hard delete → tombstone written (#3192).
-        store.delete(&ctx, &id).await.expect("delete");
-        let (has_tomb,): (bool,) =
-            sqlx::query_as("SELECT EXISTS(SELECT 1 FROM forget_tombstones WHERE memory_id = $1)")
-                .bind(&id)
-                .fetch_one(&store.pool)
-                .await
-                .expect("tombstone probe");
-        assert!(has_tomb, "delete tombstones the id");
-        // While tombstoned, a federation re-push is refused (resurrection guard).
-        let mut premature = sample_memory(&id, &ns, "orig", "resurrection attempt");
-        premature.updated_at = "2099-12-31T23:59:59Z".to_string();
-        store
-            .apply_remote_memory(&ctx, &premature)
-            .await
-            .expect("apply is an idempotent no-op while tombstoned");
-        assert!(
-            matches!(store.get(&ctx, &id).await, Err(StoreError::NotFound { .. })),
-            "tombstone-wins: re-push refused while forgotten"
-        );
-        // Operator rollback restore via the sanctioned funnel.
-        store
-            .restore_or_conflict(&ctx, &m)
-            .await
-            .expect("restore_or_conflict");
-        assert!(
-            store.get(&ctx, &id).await.is_ok(),
-            "restore brings the row back"
-        );
-        let (still_tomb,): (bool,) =
-            sqlx::query_as("SELECT EXISTS(SELECT 1 FROM forget_tombstones WHERE memory_id = $1)")
-                .bind(&id)
-                .fetch_one(&store.pool)
-                .await
-                .expect("post-restore tombstone probe");
-        assert!(
-            !still_tomb,
-            "#3272 C-2: restore must clear the forget tombstone"
-        );
-        // A later legitimate federation update of the restored row is ACCEPTED.
-        let mut newer = sample_memory(&id, &ns, "orig", "updated after restore");
-        newer.updated_at = "2099-12-31T23:59:59Z".to_string();
-        store
-            .apply_remote_memory(&ctx, &newer)
-            .await
-            .expect("apply_remote_memory after restore");
-        let got = store
-            .get(&ctx, &id)
-            .await
-            .expect("restored row is syncable");
-        assert_eq!(
-            got.content, "updated after restore",
-            "#3272 C-2: apply_remote_memory now accepts an update to the restored id"
-        );
-        // Cleanup.
-        let _ = sqlx::query("DELETE FROM forget_tombstones WHERE memory_id = $1")
-            .bind(&id)
-            .execute(&store.pool)
-            .await;
-    }
-
-    /// #3286 — TTL/byte-cap eviction (`size_gc`, hard path via
-    /// `postgres_parity::evict_tombstone_and_erase_in_tx`) MUST purge the two
-    /// non-cascaded crypto-erase remanence tables. Pre-fix only the `delete`
-    /// twin purged, so an evicted encrypted row kept its `federation_push_dlq`
-    /// cleartext + `transcript_line_dedup` content-hash oracle.
-    #[tokio::test]
-    async fn size_gc_eviction_purges_dlq_and_dedup_remanence_pg_3286() {
-        let Some(url) = postgres_url() else {
-            eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let store = PostgresStore::connect(&url).await.expect("connect");
-        let ctx = CallerContext::for_agent("ai:sal-test");
-        let unique = uuid::Uuid::new_v4();
-        let ns = format!("c3-evict-3286-{unique}");
-        let id = format!("c3victim-{unique}");
-        let mut m = sample_memory(&id, &ns, "victim", "size gc eviction victim");
-        m.tier = Tier::Short;
-        store.store(&ctx, &m).await.expect("store victim");
-        // Seed the two non-cascaded remanence rows for the victim id.
-        sqlx::query(
-            "INSERT INTO federation_push_dlq \
-                 (memory_id, peer_id, payload_json, attempt_count, last_error, failed_at) \
-             VALUES ($1, 'peer-x', '{\"secret\":\"undelivered cleartext\"}', 1, 'boom', \
-                     '2026-01-01T00:00:00Z')",
-        )
-        .bind(&id)
-        .execute(&store.pool)
-        .await
-        .expect("seed dlq");
-        sqlx::query(
-            "INSERT INTO transcript_line_dedup \
-                 (sha256, memory_id, host_kind, recovered_at) \
-             VALUES ($1, $2, 'claude-code', 1)",
-        )
-        .bind(vec![9u8; 32])
-        .bind(&id)
-        .execute(&store.pool)
-        .await
-        .expect("seed dedup");
-        // Byte-cap just under the corpus → hard-evict the victim (archive=false).
-        let corpus: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(\
-                 length(title) + length(content) + length(metadata::text)), 0)::bigint \
-             FROM memories WHERE namespace = $1",
-        )
-        .bind(&ns)
-        .fetch_one(&store.pool)
-        .await
-        .expect("corpus sum");
-        assert!(corpus > 0, "precondition: the namespace has a corpus");
-        let evicted = store
-            .size_gc(&ns, corpus - 1, false)
-            .await
-            .expect("size_gc hard eviction");
-        assert!(evicted >= 1, "size_gc must evict the victim");
-        assert!(
-            matches!(store.get(&ctx, &id).await, Err(StoreError::NotFound { .. })),
-            "victim is hard-evicted from live memories"
-        );
-        let (dlq,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*)::bigint FROM federation_push_dlq WHERE memory_id = $1")
-                .bind(&id)
-                .fetch_one(&store.pool)
-                .await
-                .expect("dlq count");
-        let (dedup,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(*)::bigint FROM transcript_line_dedup WHERE memory_id = $1",
-        )
-        .bind(&id)
-        .fetch_one(&store.pool)
-        .await
-        .expect("dedup count");
-        assert_eq!(
-            dlq, 0,
-            "#3286: eviction must purge federation_push_dlq cleartext"
-        );
-        assert_eq!(
-            dedup, 0,
-            "#3286: eviction must purge the transcript_line_dedup content-hash oracle"
-        );
-        // The resurrection guard (tombstone) is still written by the evict primitive.
-        let (has_tomb,): (bool,) =
-            sqlx::query_as("SELECT EXISTS(SELECT 1 FROM forget_tombstones WHERE memory_id = $1)")
-                .bind(&id)
-                .fetch_one(&store.pool)
-                .await
-                .expect("tombstone probe");
-        assert!(
-            has_tomb,
-            "eviction still tombstones for the resurrection guard"
-        );
-        // Cleanup.
-        let _ = sqlx::query("DELETE FROM forget_tombstones WHERE memory_id = $1")
-            .bind(&id)
-            .execute(&store.pool)
-            .await;
-    }
 }
 
 // Test module declarations live at EOF (the literal gate treats code after the
 // first `#[cfg(test)]` as test code).
 #[cfg(test)]
 mod pgvector_preflight_tests_3264;
+#[cfg(test)]
+mod sal_tail_qual10_tests;

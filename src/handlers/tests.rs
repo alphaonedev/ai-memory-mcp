@@ -32,7 +32,6 @@ use serde_json::json;
 // pre-split mod.rs. Re-declared here at this file's top so the
 // inline tests below resolve identifiers identically.
 use crate::config::ResolvedTtl;
-use crate::embeddings::Embedder;
 use crate::models::Tier;
 use crate::profile::Family;
 use chrono::Duration;
@@ -517,12 +516,13 @@ fn test_app_state_with_admin(db: Db, agent_id: &str) -> AppState {
 /// to satisfy the `AppState` field shape.
 #[cfg(feature = "sal")]
 fn test_sqlite_store_handle() -> Arc<dyn crate::store::MemoryStore> {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile for test SqliteStore");
+    let tmp =
+        crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile for test SqliteStore");
     // Keep the tempfile alive for the lifetime of the process by
     // leaking the path — the OS reclaims it on exit. Tests that
     // touch the trait-routed path open their own dedicated stores.
     let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    crate::test_tmp_retain::retain(tmp);
     Arc::new(
         crate::store::sqlite::SqliteStore::open(&path)
             .expect("open SqliteStore for test_app_state"),
@@ -933,6 +933,19 @@ async fn http_update_illegal_edge_rolls_the_content_patch_back_3152() {
 }
 
 use tests_3582_legacy_push::with_legacy_push_env;
+
+/// `DELETE /api/v1/links` alone over the shared test fixtures, for the
+/// #9466 module. Built here (like `lineage_router`) because the #3549
+/// structural pin keeps every `.route(` call in the router builder or in a
+/// `tests.rs` file.
+fn delete_link_router(state: Db) -> Router {
+    Router::new()
+        .route("/api/v1/links", axum::routing::delete(delete_link))
+        .with_state(test_app_state(state))
+}
+
+#[path = "tests/delete_link_owner_9466.rs"]
+mod delete_link_owner_9466;
 
 #[cfg(test)]
 mod tests_3582_legacy_push {
@@ -4772,13 +4785,15 @@ async fn http_entity_register_creates_then_idempotent_returns_200() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
 
-    // Second call with same canonical_name+namespace: 200 OK + created=false.
+    // Second call by the same owner with same canonical_name+namespace:
+    // 200 OK + created=false (#8557: only the recorded owner may merge).
     let resp2 = app
         .oneshot(
             axum::http::Request::builder()
                 .uri("/api/v1/entities")
                 .method("POST")
                 .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
+                .header("x-agent-id", "alice")
                 .body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
@@ -15454,31 +15469,26 @@ fn b3_precompute_with_no_embedder_returns_empty() {
 
 #[test]
 fn b3_precompute_with_local_embedder_populates_eight_descriptors() {
-    // Boot with a real local embedder when the model is downloadable
-    // in this environment; otherwise skip — keeps CI green on
-    // sandboxed runners that block hf-hub.
-    let Ok(embedder) = Embedder::new_local() else {
-        eprintln!(
-            "b3_precompute_with_local_embedder_populates_eight_descriptors: \
-             Embedder::new_local() failed (likely sandboxed network); skipping",
-        );
-        return;
-    };
-    let cache =
-        AppState::precompute_family_embeddings(Some(&embedder as &dyn crate::embeddings::Embed));
-    assert_eq!(
-        cache.len(),
-        8,
-        "embedder-available boot must produce 8 family-descriptor embeddings",
-    );
-    let dim = embedder.dim();
-    for (family, vec) in &cache {
+    // #9509/#9515 - boots a REAL local embedder from the staged offline cache
+    // (never from the network). A missing cache keeps its named failure
+    // ("prerequisite missing: offline embedder cache"); there is no skip.
+    crate::embeddings::test_support::with_offline_staged_embedder(|embedder| {
+        let cache =
+            AppState::precompute_family_embeddings(Some(embedder as &dyn crate::embeddings::Embed));
         assert_eq!(
-            vec.len(),
-            dim,
-            "descriptor vector for {family:?} must match embedder dim",
+            cache.len(),
+            8,
+            "embedder-available boot must produce 8 family-descriptor embeddings",
         );
-    }
+        let dim = embedder.dim();
+        for (family, vec) in &cache {
+            assert_eq!(
+                vec.len(),
+                dim,
+                "descriptor vector for {family:?} must match embedder dim",
+            );
+        }
+    });
 }
 
 #[test]
@@ -16744,7 +16754,7 @@ async fn postgres_update_pre_get_fault_is_503_and_does_not_update_9390() {
 async fn http_capture_turn_namespace_governance_pending_returns_202() {
     let _gate = pin_governance_enforce_for_test();
     crate::governance::clear_active_permission_rules_for_test();
-    let f = tempfile::NamedTempFile::new().unwrap();
+    let f = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
     let path = f.path().to_path_buf();
     let conn = crate::db::open(&path).unwrap();
     let ns = "gov-capture-3225";

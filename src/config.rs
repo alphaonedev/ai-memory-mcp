@@ -10510,7 +10510,11 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) fn test_env_mutex() -> &'static std::sync::Mutex<()> {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    LOCK.get_or_init(|| {
+        // #9509: pin the pristine HOME before any lock holder can change it.
+        let _ = crate::test_support::pristine_home_env();
+        Mutex::new(())
+    })
 }
 
 /// The env-isolation child-spawn helpers live in `test_support` so this file
@@ -11587,14 +11591,41 @@ legacy_scoring = false
         assert!(!cfg.effective_anonymize_default());
     }
 
+    /// #8634: local drop-guard that sets and restores `HOME` on scope exit
+    /// (including panic) while the caller's `env_var_lock()` guard is held.
+    struct HomeRestoreGuard(Option<std::ffi::OsString>);
+
+    impl HomeRestoreGuard {
+        fn set(val: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os("HOME");
+            // SAFETY: callers always declare `let _g = env_var_lock();` first.
+            unsafe { std::env::set_var("HOME", val) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for HomeRestoreGuard {
+        fn drop(&mut self) {
+            // SAFETY: callers always declare `let _g = env_var_lock();` before
+            // constructing `HomeRestoreGuard`, so Drop runs while `_g` is held.
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn write_default_if_missing_creates_file_then_noops() {
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
         // Use a temp dir as $HOME so we don't clobber a real config.
         let tmp = tempfile::tempdir().unwrap();
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        // #8634: restore HOME on drop (also on panic); a HOME left pointing at this
+        // removed tempdir let a later model download recreate it under TMPDIR.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
         // First call writes the file.
         AppConfig::write_default_if_missing().expect("first call writes the default config");
         let expected = AppConfig::config_path().unwrap();
@@ -11660,13 +11691,14 @@ legacy_scoring = false
         // M9 — process-wide serialization via env_var_lock.
         let _g = env_var_lock();
         let prev_xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        // #8634: restore HOME on drop (also on panic); the test used to leave it at /some/home.
+        let _home_guard = HomeRestoreGuard::set("/some/home");
         // SAFETY: env mutation serialised by `_g`.
         unsafe {
             // Clear XDG_CONFIG_HOME so `dirs::config_dir()` falls back to
             // `$HOME/.config` for this assertion (#3002 makes config_path
             // XDG-aware; without this the host's XDG value would win).
             std::env::remove_var("XDG_CONFIG_HOME");
-            std::env::set_var("HOME", "/some/home");
         }
         let path = AppConfig::config_path().unwrap();
         assert!(path.starts_with("/some/home"));
@@ -12222,7 +12254,7 @@ legacy_scoring = false
     #[test]
     fn load_from_returns_default_for_unparseable_toml() {
         // Garbage TOML → load_from prints a warning and returns default.
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), "this is not [valid toml]]]").unwrap();
         let cfg = AppConfig::load_from(tmp.path());
         assert!(cfg.tier.is_none());
@@ -12230,7 +12262,7 @@ legacy_scoring = false
 
     #[test]
     fn load_from_parses_valid_toml() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(
             tmp.path(),
             r#"
@@ -12265,7 +12297,7 @@ legacy_scoring = false
 
     #[test]
     fn try_load_from_optional_propagates_parse_error_3166() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(
             tmp.path(),
             "db = \"/var/lib/ai-memory/prod.db\"\nnot toml]]]",
@@ -12286,7 +12318,7 @@ legacy_scoring = false
 
     #[test]
     fn try_load_from_optional_does_not_echo_api_key_on_toml_error_3277() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), "api_key = \"sekrit-must-not-leak\"unclosed\n").unwrap();
         let err = AppConfig::try_load_from_optional(tmp.path())
             .expect_err("malformed api_key TOML must refuse, not default");
@@ -12319,7 +12351,7 @@ legacy_scoring = false
 
     #[test]
     fn try_load_from_optional_preserves_the_configured_db_3166() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().unwrap();
         std::fs::write(tmp.path(), "db = \"/var/lib/ai-memory/prod.db\"\n").unwrap();
         let cfg = AppConfig::try_load_from_optional(tmp.path()).expect("valid config");
         assert_eq!(cfg.db.as_deref(), Some("/var/lib/ai-memory/prod.db"));
@@ -12432,7 +12464,7 @@ legacy_scoring = false
     #[test]
     fn unknown_keys_refuse_the_boot_loader_at_every_level() {
         let toml_src = "tier = \"autonomous\"\n\n[memory]\ntier = \"ignored\"\n\n[storage]\ndb_mmap_size_byte = 1\n";
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
         std::fs::write(tmp.path(), toml_src).expect("write temp config");
 
         let err = AppConfig::try_load_from_optional(tmp.path())
@@ -12467,7 +12499,7 @@ legacy_scoring = false
     fn egress_loader_applies_known_keys_and_warns_on_unknown_ones() {
         let toml_src =
             "tier = \"keyword\"\ndb = \"/srv/ai-memory/live.db\"\n\n[memory]\ntier = \"x\"\n";
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
         std::fs::write(tmp.path(), toml_src).expect("write temp config");
         assert!(
             AppConfig::try_load_from_optional(tmp.path()).is_err(),
@@ -12507,7 +12539,7 @@ legacy_scoring = false
     #[test]
     fn clean_config_loads_unchanged_under_unknown_key_refusal() {
         let toml_src = "schema_version = 2\ntier = \"autonomous\"\napi_key = \"k\"\n\n[deployment]\nshape = \"team\"\n\n[storage]\ndb_mmap_size_bytes = 1\n";
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("create temp file");
         std::fs::write(tmp.path(), toml_src).expect("write temp config");
         let cfg = AppConfig::try_load_from_optional(tmp.path()).expect("clean config loads");
         assert_eq!(cfg.tier.as_deref(), Some("autonomous"));
@@ -12634,8 +12666,8 @@ legacy_scoring = false
         // mid-mutation.
         let _g = env_var_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
-        // SAFETY: env mutation serialised by `_g`.
-        unsafe { std::env::set_var("HOME", tmp.path()) };
+        // #8634: restore HOME on drop (also on panic), see the sibling test above.
+        let _home_guard = HomeRestoreGuard::set(tmp.path());
         AppConfig::write_default_if_missing().expect("default config written");
         let written = AppConfig::config_path().expect("config_path resolves");
         let contents = std::fs::read_to_string(&written).expect("default toml written");
@@ -12819,7 +12851,7 @@ legacy_scoring = false
         // (byte-identical to a pre-R9 deployment); present custody ⇒ an
         // Admin-ceiling issuer.
         use crate::governance::capability as cap;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let dir = tmp.path();
         assert!(
             load_owner_issuer_config(dir).is_none(),
@@ -12845,7 +12877,7 @@ legacy_scoring = false
         // (4) an owner token attenuated to Read cannot cover a Write Pending.
         use crate::governance::capability as cap;
         use crate::models::{GovernanceDecision, GovernanceLevel, GovernedAction};
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let dir = tmp.path();
         let kp = crate::identity::keypair::generate(cap::OWNER_ISSUER).unwrap();
         crate::identity::keypair::save(&kp, dir).unwrap();
@@ -12939,7 +12971,7 @@ legacy_scoring = false
         let _env = crate::identity::keypair::key_dir_env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = crate::identity::test_key_dir::private_tempdir();
         let prior = std::env::var("AI_MEMORY_KEY_DIR").ok();
         unsafe {
             std::env::set_var("AI_MEMORY_KEY_DIR", tmp.path());

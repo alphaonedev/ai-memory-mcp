@@ -38,6 +38,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::db;
+use crate::identity::owner_stamp::{LinkEndpoint, UnlinkVerdict};
 use crate::identity::sentinels;
 use crate::models::LinkBody;
 #[cfg(feature = "sal")]
@@ -49,6 +50,30 @@ use super::AppState;
 use super::StorageBackend;
 #[cfg(feature = "sal")]
 use super::store_err_to_response;
+
+/// Explicitly parse a JSON object into [`LinkBody`] without
+/// `serde_json::from_value`, avoiding CodeQL `rust/unsafe-deserialization`
+/// findings on untrusted HTTP JSON bodies.
+fn parse_link_body(raw: &serde_json::Value) -> Result<LinkBody, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "expected JSON object body".to_string())?;
+    let opt_str = |key: &str| -> Result<Option<String>, String> {
+        match obj.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("invalid type for field `{key}`: expected string")),
+        }
+    };
+    Ok(LinkBody {
+        source_id: opt_str(crate::mcp::param_names::SOURCE_ID)?,
+        from: opt_str("from")?,
+        target_id: opt_str(crate::mcp::param_names::TARGET_ID)?,
+        to: opt_str("to")?,
+        relation: opt_str(crate::mcp::param_names::RELATION)?,
+        rel_type: opt_str("rel_type")?,
+    })
+}
 
 /// JSON body for `POST /api/v1/links/verify`.
 ///
@@ -209,6 +234,16 @@ pub async fn verify_link_handler(
 
     #[cfg(feature = "sal")]
     {
+        // #9616 — resolve the caller BEFORE the store is consulted, so an
+        // unusable `X-Agent-Id` is its named 400 on every path (no nonce, an
+        // unknown link, a store error), never a 404, a 200 or a store answer.
+        // #2032 LM3 — the replay cache below is partitioned by this caller;
+        // an ABSENT header is a fresh per-request `anonymous:req-<uuid8>`, so
+        // an anonymous partition can only ever evict itself.
+        let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
+        };
         let filter = crate::store::VerifyFilter {
             source_id: body.source_id.clone(),
             target_id: body.target_id.clone(),
@@ -237,17 +272,8 @@ pub async fn verify_link_handler(
                     // 100k FIFO let any caller's 10k+ unique nonces flush
                     // another caller's fingerprints (the module doc's
                     // "eviction-flush attack"), re-opening the replay window
-                    // for the victim. Resolve the caller from `X-Agent-Id`
-                    // (like `create_link` / `get_links`), falling back to a
-                    // fresh per-request `anonymous:req-<uuid8>` — an
-                    // anonymous partition can only ever evict itself.
-                    let caller = {
-                        let header_agent_id = headers
-                            .get(crate::HEADER_AGENT_ID)
-                            .and_then(|v| v.to_str().ok());
-                        crate::identity::resolve_http_agent_id(None, header_agent_id)
-                            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
-                    };
+                    // for the victim. The caller was resolved from
+                    // `X-Agent-Id` at the top of this arm (#9616).
                     // Empty bytes as the "signature" component —
                     // the resolved link's identity already binds the
                     // signature material via canonical_id.
@@ -451,14 +477,10 @@ pub async fn create_link(
         )
             .into_response();
     }
-    let body: LinkBody = match serde_json::from_value(raw) {
+    let body: LinkBody = match parse_link_body(&raw) {
         Ok(b) => b,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
         }
     };
     // S82's wire shape uses `{from, to, rel_type}`; resolve canonical
@@ -1008,14 +1030,10 @@ pub async fn delete_link(
         )
             .into_response();
     }
-    let body: LinkBody = match serde_json::from_value(raw) {
+    let body: LinkBody = match parse_link_body(&raw) {
         Ok(b) => b,
         Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response();
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
         }
     };
     let (source_id, target_id, relation) = body.resolved();
@@ -1046,11 +1064,10 @@ pub async fn delete_link(
     // action audit. Link delete mutates the graph topology; emit the
     // forensic-chain entry BEFORE the storage write so the audit trail
     // captures intent regardless of downstream success.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| sentinels::ANONYMOUS_INVALID.to_string());
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     crate::governance::audit::record_decision(
         &caller,
         "allow",
@@ -1074,35 +1091,61 @@ pub async fn delete_link(
             Ok(ctx) => ctx,
             Err(refusal) => return refusal,
         };
-        // #8994 / #9043 — the ONE unlink gate shared with the sqlite
-        // branch below. Both lookups are visibility-scoped (`ctx`), so a
-        // row the caller cannot read comes back `NotFound` exactly like an
-        // absent one; when neither endpoint is visible the gate answers
-        // the link's not-found shape and NOTHING is deleted. Pre-fix a
-        // `NotFound` source fell through to `delete_link` (#9043).
-        let source_mem = match app.store.get(&ctx, &source_id).await {
-            Ok(m) => Some(m),
-            Err(crate::store::StoreError::NotFound { .. }) => None,
+        // #9466 + #8994/#9043 — owner-gate parity with the sqlite #939 gate
+        // below: the ONE shared predicate (`owner_stamp::unlink_verdict`) over
+        // the visibility-scoped endpoint rows as read. A FAILED read of either
+        // endpoint is the store error (never folded into "no row"); when
+        // neither endpoint is visible, return `deleted: false` without calling
+        // `delete_link`; a 403 is given when both rows are visible and the
+        // caller is refused.
+        let read = |res: Result<crate::models::Memory, crate::store::StoreError>| match res {
+            Ok(m) => Ok(Some(m)),
+            Err(crate::store::StoreError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let source_mem = match read(app.store.get(&ctx, &source_id).await) {
+            Ok(m) => m,
             Err(e) => return store_err_to_response(e),
         };
-        let target_mem = match app.store.get(&ctx, &target_id).await {
-            Ok(m) => Some(m),
-            Err(crate::store::StoreError::NotFound { .. }) => None,
+        let target_mem = match read(app.store.get(&ctx, &target_id).await) {
+            Ok(m) => m,
             Err(e) => return store_err_to_response(e),
         };
-        if let Some(refusal) = crate::handlers::parity::unlink_gate(
-            source_mem.as_ref(),
-            target_mem
+        if source_mem.is_none() && target_mem.is_none() {
+            return Json(json!({"deleted": false})).into_response();
+        }
+        if let Some(source_mem) = source_mem.as_ref() {
+            let source = LinkEndpoint::of(&source_mem.metadata);
+            let target = target_mem
                 .as_ref()
-                .map(|m| (m, crate::handlers::parity::RowVisibility::Visible)),
-            &source_id,
-            &target_id,
-            &caller,
-            crate::identity::owner_stamp::MutationSite::postgres(
-                crate::identity::owner_stamp::funnel::UNLINK,
-            ),
-        ) {
-            return refusal;
+                .map_or(LinkEndpoint::Absent, |m| LinkEndpoint::of(&m.metadata));
+            let verdict = crate::identity::owner_stamp::unlink_verdict(
+                source,
+                target,
+                &source_id,
+                &caller,
+                crate::identity::owner_stamp::MutationSite::postgres(
+                    crate::identity::owner_stamp::funnel::UNLINK,
+                ),
+            );
+            if verdict != UnlinkVerdict::Admit && target != LinkEndpoint::Absent {
+                tracing::warn!(
+                    target: super::AUTHZ_TRACE_TARGET,
+                    "DELETE /api/v1/links 403 (postgres): caller {caller} refused ({verdict:?}); source owner {} target owner {} (source_id={source_id})",
+                    source.owner_for_display(),
+                    target.owner_for_display()
+                );
+                // #3426 — leak-resistant refusal: both endpoint owners stay
+                // in the AUTHZ trace line above, never on the wire.
+                return crate::handlers::parity::owner_gate_refusal(
+                    crate::errors::msg::CALLER_NOT_LINK_ENDPOINT_OWNER,
+                    Some(caller.as_str()),
+                    crate::handlers::parity::RefusedResource::Link {
+                        source_id: &source_id,
+                        target_id: &target_id,
+                    },
+                );
+            }
         }
         return match app.store.delete_link(&ctx, &source_id, &target_id).await {
             Ok(removed) => Json(json!({"deleted": removed})).into_response(),
@@ -1116,57 +1159,138 @@ pub async fn delete_link(
     // authored either endpoint. The audit row above logs intent;
     // this gate enforces the actual write authorization.
     //
-    // Permits: caller owns EITHER endpoint (mirrors the symmetric
-    // nature of a link delete — either party can sever), inbox
-    // carve-out on either endpoint, legacy "daemon" sentinel, legacy
-    // unowned rows.
-    // #8994 / #9043 — the source counts only when the caller can READ it;
-    // the target is handed in with its visibility so the ownership
-    // predicate keeps seeing it. Neither endpoint visible answers the
-    // link's not-found shape (identical for a private and an absent pair)
-    // and NOTHING is deleted; pre-fix an absent source fell through to
-    // `db::delete_link` and answered `200 {"deleted": false}`.
+    // #9466 — the decision is the ONE shared predicate
+    // (`owner_stamp::unlink_verdict`, the SAL gate's too) over each
+    // endpoint row AS READ:
+    //   * an absent row (either endpoint, #9483 the source) is a refusal,
+    //     `{"deleted": false}` with no DELETE — never an unstamped row and
+    //     never an ungated fall-through. The owner of the OTHER endpoint and
+    //     the daemon still sever the orphan edge (D-3, E-7);
+    //   * a FAILED read of either endpoint is a 500 and no DELETE runs;
+    //   * the both-unstamped legacy admission needs an EMPTY source
+    //     addressee and goes through `admit_unstamped` (E-3, E-4).
+    // The reads and the DELETE run in ONE `BEGIN IMMEDIATE` transaction
+    // (D-6), so no writer can change an endpoint between them.
     let lock = app.db.lock().await;
-    let lookup = db::get(&lock.0, &source_id)
-        .and_then(|src| db::get(&lock.0, &target_id).map(|tgt| (src, tgt)));
-    let (source_mem, target_mem) = match lookup {
-        Ok(pair) => pair,
+    let internal_error = || {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
+        )
+            .into_response()
+    };
+    let txn = match crate::storage::connection::WriteTxn::begin(&lock.0) {
+        Ok(txn) => txn,
         Err(e) => {
-            drop(lock);
-            tracing::error!("delete_link: endpoint lookup failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": crate::errors::msg::INTERNAL_SERVER_ERROR})),
-            )
-                .into_response();
+            tracing::error!("delete_link: begin transaction failed: {e}");
+            return internal_error();
         }
     };
-    let visible_source = source_mem.as_ref().filter(|m| {
-        crate::handlers::parity::RowVisibility::of(m, &caller)
-            == crate::handlers::parity::RowVisibility::Visible
-    });
-    if let Some(refusal) = crate::handlers::parity::unlink_gate(
-        visible_source,
-        target_mem
-            .as_ref()
-            .map(|m| (m, crate::handlers::parity::RowVisibility::of(m, &caller))),
+    let (source_mem, target_mem) =
+        match (db::get(&lock.0, &source_id), db::get(&lock.0, &target_id)) {
+            (Ok(source), Ok(target)) => (source, target),
+            (Err(e), _) | (_, Err(e)) => {
+                drop(txn);
+                drop(lock);
+                tracing::error!("delete_link: endpoint lookup failed: {e}");
+                return internal_error();
+            }
+        };
+    // `db::get` folds an undecodable `metadata` column to `{}` (an unstamped
+    // row); the owner decision reads the column AS STORED instead, so a
+    // corrupt owner is `Malformed` (refused), as on the SAL path.
+    let (source_meta, target_meta) = match (
+        endpoint_metadata_as_stored(&lock.0, &source_id),
+        endpoint_metadata_as_stored(&lock.0, &target_id),
+    ) {
+        (Ok(source), Ok(target)) => (source, target),
+        (Err(e), _) | (_, Err(e)) => {
+            drop(txn);
+            drop(lock);
+            tracing::error!("delete_link: endpoint metadata lookup failed: {e}");
+            return internal_error();
+        }
+    };
+    let (source, target) = (
+        stored_endpoint(source_mem.as_ref(), source_meta.as_ref()),
+        stored_endpoint(target_mem.as_ref(), target_meta.as_ref()),
+    );
+    let verdict = crate::identity::owner_stamp::unlink_verdict(
+        source,
+        target,
         &source_id,
-        &target_id,
         &caller,
         crate::identity::owner_stamp::MutationSite::sqlite(
             crate::identity::owner_stamp::funnel::UNLINK,
         ),
-    ) {
+    );
+    if verdict != UnlinkVerdict::Admit {
+        drop(txn);
         drop(lock);
-        return refusal;
+        tracing::warn!(
+            target: super::AUTHZ_TRACE_TARGET,
+            "DELETE /api/v1/links refused: caller {caller} ({verdict:?}); source owner {} target owner {} (source_id={source_id})",
+            source.owner_for_display(),
+            target.owner_for_display()
+        );
+        if source == LinkEndpoint::Absent || target == LinkEndpoint::Absent {
+            // E-1: the same "no edge removed" a missing edge gives; no
+            // existence oracle, no DELETE.
+            return Json(json!({"deleted": false})).into_response();
+        }
+        // #3426 — leak-resistant refusal: both endpoint owners stay in the
+        // AUTHZ trace line above, never on the wire.
+        return crate::handlers::parity::owner_gate_refusal(
+            crate::errors::msg::CALLER_NOT_LINK_ENDPOINT_OWNER,
+            Some(caller.as_str()),
+            crate::handlers::parity::RefusedResource::Link {
+                source_id: &source_id,
+                target_id: &target_id,
+            },
+        );
     }
 
-    let delete_result = db::delete_link(&lock.0, &source_id, &target_id);
+    let delete_result = db::delete_link(&lock.0, &source_id, &target_id)
+        .and_then(|removed| txn.commit().map(|()| removed).map_err(Into::into));
     drop(lock);
     match delete_result {
         Ok(removed) => Json(json!({"deleted": removed})).into_response(),
         Err(e) => crate::handlers::errors::handler_error_500(&e),
     }
+}
+
+/// #9466 — one endpoint of the sqlite `DELETE /api/v1/links` decision: an
+/// absent row is `Absent`, a present row is classified from its `metadata`
+/// AS STORED, and a present row whose stored column did not decode is
+/// `LinkEndpoint::UNDECODABLE` (never `{}`).
+fn stored_endpoint<'a>(
+    row: Option<&crate::models::Memory>,
+    stored: Option<&'a serde_json::Value>,
+) -> LinkEndpoint<'a> {
+    LinkEndpoint::of_stored(row.map(|_| stored))
+}
+
+/// #9466 — the `metadata` column of one endpoint row AS STORED, for the
+/// sqlite `DELETE /api/v1/links` owner decision: `Some(value)` when it is
+/// JSON text, `None` when it is anything else (the decision reads that as an
+/// undecodable owner, never as `{}`), and `None` for an absent row too (the
+/// caller already knows absence from `db::get`).
+fn endpoint_metadata_as_stored(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<Option<serde_json::Value>> {
+    use rusqlite::OptionalExtension as _;
+    let raw: Option<rusqlite::types::Value> = conn
+        .query_row(
+            crate::storage::MEMORY_METADATA_BY_ID_SQL,
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match raw {
+        Some(rusqlite::types::Value::Text(text)) => serde_json::from_str(&text).ok(),
+        _ => None,
+    })
 }
 
 pub async fn get_links(
@@ -1201,12 +1325,9 @@ pub async fn get_links(
     // enumerate that memory's outgoing link topology regardless of
     // whether either endpoint memory was scope=private owned by a
     // different agent. Admin callers still apply the substrate gate.
-    let caller = {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     let caller_is_admin =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
@@ -1398,12 +1519,9 @@ pub async fn get_lineage(
 
     // Caller resolution + root-visibility gate (the #959/#910 post-filter
     // family `get_links` rides, applied to the walk ROOT).
-    let caller = {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     let caller_is_admin =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);

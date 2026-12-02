@@ -91,6 +91,12 @@ SITES = (
     ("bench/wake_latency.py", "wake_latency", 3, (("benchlib.py", "benchlib"),), ()),
     ("bench/host-facts.py", "host-facts", 3, (("benchlib.py", "benchlib"),), ()),
     ("evidence/continuity-cycle.py", "continuity-cycle", 3, (("predicates.py", "predicates"),), ()),
+    ("regen-argv-secrets-allow.py", "regen-argv-secrets-allow", 2,
+     (("check-docs-no-argv-secrets.py", "argv_gate"),), ("-I",)),
+    ("regen-exec-secret-argv-allow.py", "regen-exec-secret-argv-allow", 2,
+     (("check-exec-secret-argv.py", "gate_exec"),), ("-I",)),
+    ("check-exec-secret-argv.py", "check-exec-secret-argv", 2,
+     (("check-docs-no-argv-secrets.py", "argv_denylist"),), ("-I",)),
 )
 SITE_FILES = frozenset(row[0] for row in SITES)
 MIN_FILES_SCANNED = 150  # the whole tree holds about 200 Python files; fewer means the walk lost a folder
@@ -965,6 +971,7 @@ CENSUS_ALLOWLIST = {
     'ci/test_impact.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/clean_job_tmpdir.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/hf_home_private.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/tests/cf_cdp_7313.py': (('import cf_headers_7313',), REASON_TEST_HELPER),
     'ci/tests/cf_csp_allowlist_7313.py': (('import cf_headers_7313', 'import cf_origin_7313'), REASON_TEST_HELPER),

@@ -132,7 +132,8 @@ class ActionFacts:
 KNOWN_ACTIONS: dict[str, ActionFacts] = {
     "actions/attest-build-provenance": ActionFacts(default_token=True),
     "actions/cache": ActionFacts(),
-    # The split halves of actions/cache (#9681): same code, same facts as the combined action.
+    # The split halves of actions/cache (#9681, #9509): same code, same facts as the combined action;
+    # save runs only after the job verified the staged bytes, so an unverified tree is never cached.
     "actions/cache/restore": ActionFacts(),
     "actions/cache/save": ActionFacts(),
     "actions/checkout": ActionFacts(),

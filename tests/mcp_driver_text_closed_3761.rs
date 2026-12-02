@@ -21,9 +21,9 @@
 #![allow(clippy::missing_panics_doc)]
 
 use ai_memory::mcp::error_text::DB_ERROR_TEXT;
+use common::tmp_retain;
 use serde_json::json;
 
-#[cfg(feature = "sal")]
 mod common;
 
 /// #7361: the tests below write the process environment (`open_mem` and
@@ -197,7 +197,7 @@ fn namespace_ownership_refusal_body() {
     // SAFETY: the caller holds ENV_LOCK; `_restore` puts both back on return.
     unsafe { std::env::set_var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0") };
     unsafe { std::env::remove_var("AI_MEMORY_AGENT_ID") };
-    let dir = tempfile::NamedTempFile::new().expect("tempfile");
+    let dir = tmp_retain::SidecarTempFile::new().expect("tempfile");
     let conn = ai_memory::db::open(dir.path()).expect("open");
     let ttl = ai_memory::config::ResolvedTtl::default();
     let owner = "ai:owner-3761";
