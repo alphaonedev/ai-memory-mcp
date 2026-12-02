@@ -8,9 +8,12 @@
 //! the sidecar cannot share one with the rows. The coordinator ruling on
 //! vote condition A-3 for this path, pinned here:
 //!
-//! 1. before any write, every sidecar id must be a row of the body and
-//!    every `atom_of` target must be in the body or at the destination; a
-//!    miss refuses the whole request with the exact reason and zero rows;
+//! 1. before any write, every sidecar id must be a row of the body; a miss
+//!    refuses the whole request with the exact reason and zero rows. An
+//!    `atom_of` target in neither the body nor the destination is not a
+//!    refusal (#10411, 3-agent vote (71472661), vote B): the atom is
+//!    restored with `atom_of` NULL, its other three columns intact, and the
+//!    receipt counts and names it;
 //! 2. after the row loop the whole sidecar is applied in ONE transaction or
 //!    not at all;
 //! 3. when a row the sidecar needs was refused by the per-row rules, no
@@ -272,10 +275,12 @@ fn want_child() -> AtomRow {
     )
 }
 
-/// Ruling point 1: an `atom_of` target in neither the body nor the
-/// destination refuses the whole request before any write.
+/// Ruling point 1 as amended by #10411 (vote B): an `atom_of` target in
+/// neither the body nor the destination restores the atom with `atom_of`
+/// NULL and its other three columns intact, and the receipt counts and names
+/// the loss.
 #[tokio::test(flavor = "multi_thread")]
-async fn pg_admin_import_refuses_an_absent_atom_of_before_any_write_10034() {
+async fn pg_admin_import_counts_an_absent_atom_of_10034() {
     let Some(admin) = admin_url() else { return };
     let (_db, dst) = scratch_store(&admin).await;
     enable_admin_header_trust();
@@ -283,20 +288,30 @@ async fn pg_admin_import_refuses_an_absent_atom_of_before_any_write_10034() {
     let body = json!({
         "memories": [row(CHILD_ID, "child", 5)],
         SIDECAR_KEY: [{ "id": CHILD_ID, "atomised_into": null, "atom_of": ABSENT_ID,
-                        "mentioned_entity_id": null, "kind_provenance": null }],
+                        "mentioned_entity_id": ENTITY, "kind_provenance": PROVENANCE }],
     });
     let (status, resp) = import(&router, &body).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(resp["atom_parents_absent"].as_u64(), Some(1), "{resp}");
     assert_eq!(
-        resp["error"].as_str(),
-        Some(
-            "import REJECTED: memory_atom_columns entry a0000000-0000-4000-8000-000000000002 \
-             has atom_of a0000000-0000-4000-8000-0000000000ff, which is not present at the \
-             destination; NO rows were applied"
-        ),
+        resp["atom_parents_absent_warnings"],
+        json!([
+            "memory_atom_columns entry a0000000-0000-4000-8000-000000000002: atom_of parent \
+             a0000000-0000-4000-8000-0000000000ff is not present at the destination; the atom \
+             was restored with atom_of NULL"
+        ]),
         "{resp}"
     );
-    assert_eq!(memory_count(&dst).await, 0, "a refused import wrote a row");
+    assert_eq!(
+        atom_columns(&dst, CHILD_ID).await,
+        Some((
+            None,
+            None,
+            Some(ENTITY.to_string()),
+            Some(PROVENANCE.to_string())
+        ))
+    );
+    assert_eq!(memory_count(&dst).await, 1);
 }
 
 /// Ruling point 1 and vote decision 2: a sidecar id absent from the body's

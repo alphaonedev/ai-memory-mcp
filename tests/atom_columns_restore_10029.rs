@@ -15,9 +15,10 @@
 //!   non-NULL column, none for an all-NULL row or a row the export screens
 //!   out, and no key at all when no carried row has one.
 //! * A-3 refusals on the three SQLite import paths: an entry whose id is not
-//!   in the bundle, and an entry whose `atom_of` target is absent (refused
-//!   AFTER the live inserts ran), each refuse the whole import with the exact
-//!   reason and leave zero rows.
+//!   in the bundle refuses the whole import with the exact reason and leaves
+//!   zero rows. An entry whose `atom_of` target is absent (#10411, 3-agent
+//!   vote (71472661), vote B) is restored with `atom_of` NULL and its other
+//!   three columns intact, and the receipt counts and names it.
 //! * A-7: an `export --full` bundle carrying the key is refused, never read
 //!   lossy, by a reader whose envelope does not know the key
 //!   (`deny_unknown_fields`).
@@ -466,9 +467,43 @@ async fn admin_import_restores_every_atom_column_10031() {
 const REASON_ABSENT_ID: &str = "import REJECTED: memory_atom_columns entry \
      b0000000-0000-4000-8000-0000000000ff names no row in this bundle's memories[]; NO rows \
      were applied";
-const REASON_ABSENT_TARGET: &str = "import REJECTED: memory_atom_columns entry \
-     b0000000-0000-4000-8000-000000000002 has atom_of b0000000-0000-4000-8000-0000000000ff, \
-     which is not present at the destination; NO rows were applied";
+/// #10411 F1 (3-agent vote (71472661), vote B): an `atom_of` parent absent at
+/// the destination is a counted, named loss, not a refusal.
+const WARN_ABSENT_TARGET: &str = "memory_atom_columns entry \
+     b0000000-0000-4000-8000-000000000002: atom_of parent b0000000-0000-4000-8000-0000000000ff \
+     is not present at the destination; the atom was restored with atom_of NULL";
+const IMPORT_LINE_ONE: &str = "warning: 1 atom(s) restored with atom_of NULL because the \
+     parent is absent";
+
+/// The child restored without its parent: `atom_of` NULL, its other three
+/// columns intact; the parent and the plain row as restored.
+fn assert_restored_orphan(dest: &Path) {
+    assert_eq!(atom_columns(dest, PARENT_ID), (Some(1), None, None, None));
+    assert_eq!(
+        atom_columns(dest, CHILD_ID),
+        (
+            None,
+            None,
+            Some(ENTITY.to_string()),
+            Some(PROVENANCE.to_string())
+        )
+    );
+    assert_eq!(atom_columns(dest, PLAIN_ID), (None, None, None, None));
+    assert_eq!(memory_count(dest), 3);
+}
+
+/// `(atom_parents_absent, atom_parents_absent_warnings)` of a receipt.
+fn parents_absent(receipt: &Value) -> (Option<u64>, Vec<String>) {
+    let warnings = receipt["atom_parents_absent_warnings"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|w| w.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (receipt["atom_parents_absent"].as_u64(), warnings)
+}
 
 fn with_absent_id(mut bundle: Value) -> Value {
     sidecar_mut(&mut bundle).push(json!({ "id": ABSENT_ID, "atomised_into": 2 }));
@@ -506,12 +541,26 @@ fn export_full_import_refuses_a_sidecar_id_not_in_the_bundle_10031() {
 }
 
 #[test]
-fn export_full_import_refuses_an_absent_atom_of_after_the_inserts_10031() {
+fn export_full_import_counts_an_absent_atom_of_after_the_inserts_10031() {
     let dir = TempDir::new().expect("tempdir");
     let src = dir.path().join("src.db");
     seed(&src, true);
     let bundle = with_absent_target(export(&src, true));
-    assert_cli_refused(dir.path(), "dest.db", &bundle, REASON_ABSENT_TARGET);
+    let dest = dir.path().join("dest.db");
+    ai_memory(&dest).args(["stats"]).assert().success();
+    let out = ai_memory(&dest)
+        .args(["import", "--trust-source"])
+        .write_stdin(serde_json::to_vec(&bundle).expect("bundle bytes"))
+        .output()
+        .expect("import runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let report: Value = serde_json::from_slice(&out.stdout).expect("import report json");
+    assert_eq!(
+        parents_absent(&report),
+        (Some(1), vec![WARN_ABSENT_TARGET.to_string()])
+    );
+    assert_restored_orphan(&dest);
 }
 
 #[test]
@@ -524,12 +573,18 @@ fn convenience_import_refuses_a_sidecar_id_not_in_the_bundle_10029() {
 }
 
 #[test]
-fn convenience_import_refuses_an_absent_atom_of_after_the_inserts_10029() {
+fn convenience_import_counts_an_absent_atom_of_after_the_inserts_10029() {
     let dir = TempDir::new().expect("tempdir");
     let src = dir.path().join("src.db");
     seed(&src, true);
     let bundle = with_absent_target(export(&src, false));
-    assert_cli_refused(dir.path(), "dest.db", &bundle, REASON_ABSENT_TARGET);
+    let (dest, code, stderr) = import(dir.path(), "dest.db", &bundle);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{IMPORT_LINE_ONE}\n  {WARN_ABSENT_TARGET}\n")),
+        "{stderr}"
+    );
+    assert_restored_orphan(&dest);
 }
 
 async fn assert_admin_refused(dir: &Path, body: &Value, reason: &str) {
@@ -551,12 +606,20 @@ async fn admin_import_refuses_a_sidecar_id_not_in_the_body_10031() {
 }
 
 #[tokio::test]
-async fn admin_import_refuses_an_absent_atom_of_after_the_inserts_10031() {
+async fn admin_import_counts_an_absent_atom_of_after_the_inserts_10031() {
     let dir = TempDir::new().expect("tempdir");
     let src = dir.path().join("src.db");
     seed(&src, true);
     let body = with_absent_target(admin_body(&admin_export(&src).await));
-    assert_admin_refused(dir.path(), &body, REASON_ABSENT_TARGET).await;
+    let dest = dir.path().join("dest.db");
+    ai_memory(&dest).args(["stats"]).assert().success();
+    let (status, resp) = send(&router_for(&dest), "POST", IMPORT_ROUTE, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        parents_absent(&resp),
+        (Some(1), vec![WARN_ABSENT_TARGET.to_string()])
+    );
+    assert_restored_orphan(&dest);
 }
 
 // ── A-7 ────────────────────────────────────────────────────────────────────
