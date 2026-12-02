@@ -368,6 +368,7 @@ fn pending_action(id: &str) -> PendingAction {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     }
 }
 

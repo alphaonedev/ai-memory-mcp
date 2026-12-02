@@ -528,6 +528,13 @@ pub const MIGRATION_LADDER: &[MigrationMeta] = &[
     // backfill). Re-runnable (`CREATE TABLE IF NOT EXISTS`, idempotent).
     // Postgres twin is `PostgresStore::migrate_v108`.
     meta(108, "FEDERATION_NONCE_CLAIMS", true, true, NoLoss, Sqlite),
+    // v109 (#8542, v1.0.0, security): add nullable `decision_sig` and
+    // `decision_sig_version` to `pending_actions` so stored approval/rejection
+    // decisions and consensus votes are cryptographically verifiable at rest
+    // (`decision_attestation`: verified | invalid | legacy_unsigned).
+    // Additive `ALTER TABLE ... ADD COLUMN` guarded by `PRAGMA table_info`,
+    // idempotent, NoLoss. Postgres twin is `PostgresStore::migrate_v109`.
+    meta(109, "PENDING_DECISION_SIG", true, true, NoLoss, Sqlite),
 ];
 
 /// Look up the metadata for a target schema version.

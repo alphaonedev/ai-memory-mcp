@@ -150,6 +150,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             approvals: Vec::new(),
+            decision_attestation: None,
         };
         assert_eq!(execute_arm_target(&pa), Some((ExecuteArm::TierBump, "m1")));
         pa.payload = serde_json::json!({ field_names::TO_NAMESPACE: "ns" });

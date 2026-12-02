@@ -35,6 +35,8 @@ pub enum DaemonDomain {
     RevisionLeaf,
     /// The one legacy cutoff row of a `signed_events` chain.
     LegacyCutoff,
+    /// A stored `pending_actions` approval/rejection decision (#8542).
+    PendingDecision,
 }
 
 /// decision: the tombstone and revision-leaf tags are the domain prefixes those
@@ -47,9 +49,10 @@ const TAG_GOVERNANCE: &[u8] = b"ai-memory/daemon-sig/v2/governance\0";
 const TAG_TOMBSTONE: &[u8] = b"forget-tombstone-v1\x00";
 const TAG_REVISION_LEAF: &[u8] = b"memory-revision-v1\x00";
 const TAG_LEGACY_CUTOFF: &[u8] = b"ai-memory/daemon-sig/v2/legacy-cutoff\0";
+const TAG_PENDING_DECISION: &[u8] = b"ai-memory/daemon-sig/v1/pending-decision\0";
 
 impl DaemonDomain {
-    /// Every domain, for the cross-domain tests.
+    /// The six `#10074` signed-events domains.
     pub const ALL: [DaemonDomain; 6] = [
         DaemonDomain::EventRow,
         DaemonDomain::EventPayload,
@@ -57,6 +60,18 @@ impl DaemonDomain {
         DaemonDomain::Tombstone,
         DaemonDomain::RevisionLeaf,
         DaemonDomain::LegacyCutoff,
+    ];
+
+    /// Every daemon signing domain (including `#8542` `PendingDecision`), for
+    /// prefix-freedom and cross-domain tests.
+    pub const ALL_DOMAINS: [DaemonDomain; 7] = [
+        DaemonDomain::EventRow,
+        DaemonDomain::EventPayload,
+        DaemonDomain::Governance,
+        DaemonDomain::Tombstone,
+        DaemonDomain::RevisionLeaf,
+        DaemonDomain::LegacyCutoff,
+        DaemonDomain::PendingDecision,
     ];
 
     /// The domain tag prefixed to every preimage of this domain. No tag is a
@@ -70,6 +85,7 @@ impl DaemonDomain {
             DaemonDomain::Tombstone => TAG_TOMBSTONE,
             DaemonDomain::RevisionLeaf => TAG_REVISION_LEAF,
             DaemonDomain::LegacyCutoff => TAG_LEGACY_CUTOFF,
+            DaemonDomain::PendingDecision => TAG_PENDING_DECISION,
         }
     }
 }
@@ -134,8 +150,8 @@ mod tests {
 
     #[test]
     fn no_domain_tag_is_a_prefix_of_another_10074() {
-        for a in DaemonDomain::ALL {
-            for b in DaemonDomain::ALL {
+        for a in DaemonDomain::ALL_DOMAINS {
+            for b in DaemonDomain::ALL_DOMAINS {
                 if a != b {
                     assert!(
                         !b.tag().starts_with(a.tag()),

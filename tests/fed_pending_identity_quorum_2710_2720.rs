@@ -310,6 +310,7 @@ fn upsert_conflict_bound_to_original_author_2720_f7() {
         decided_by: None,
         decided_at: None,
         approvals: vec![],
+        decision_attestation: None,
     };
     ai_memory::db::upsert_pending_action(&conn, &hijack).unwrap();
 
@@ -347,6 +348,7 @@ fn upsert_conflict_same_author_still_converges_2710() {
         decided_by: None,
         decided_at: None,
         approvals: vec![],
+        decision_attestation: None,
     };
     ai_memory::db::upsert_pending_action(&conn, &pa).unwrap();
     pa.payload = json!({"title": "v2", "content": "v2"});
@@ -385,6 +387,7 @@ async fn federated_reject_rebinds_forged_decider_2720() {
             decided_by: None,
             decided_at: None,
             approvals: vec![],
+            decision_attestation: None,
         };
         ai_memory::db::upsert_pending_action(&guard.0, &pa).unwrap();
     }
@@ -442,6 +445,7 @@ async fn federated_reject_converges_explicit_scope_opt_out_2720() {
             decided_by: None,
             decided_at: None,
             approvals: vec![],
+            decision_attestation: None,
         };
         ai_memory::db::upsert_pending_action(&guard.0, &pa).unwrap();
     }
@@ -522,6 +526,7 @@ async fn federated_approve_rebinds_forged_decider_3628() {
                 decided_by: None,
                 decided_at: None,
                 approvals: vec![],
+                decision_attestation: None,
             };
             ai_memory::db::upsert_pending_action(&guard.0, &pa).unwrap();
         }

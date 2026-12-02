@@ -664,7 +664,11 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     -- (NULL → cluster default) and the stamp set when the sweep
     -- transitions a stale row to status='expired'.
     default_timeout_seconds  BIGINT,
-    expired_at               TIMESTAMPTZ
+    expired_at               TIMESTAMPTZ,
+    -- v1.0.0 #8542 (v109) — at-rest daemon signature over the stored decision
+    -- (`pending_id`, `status`, `decided_by`, `decided_at`, `approvals`).
+    decision_sig             BYTEA,
+    decision_sig_version     INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS pending_actions_status_idx    ON pending_actions (status);
