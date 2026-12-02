@@ -1583,7 +1583,7 @@ class OptionBRegion(LedgerCase):
         subprocess.run(["git", "-C", str(scratch), "add", CERT_REL], check=True)
         subprocess.run(
             ["git", "-C", str(scratch), "-c", "commit.gpgsign=false",
-             "-c", "user.name=Test", "-c", "user.email=t@e.invalid",
+             "-c", "user.name=Test", "-c", "user.email=amendment-test@localhost",
              "commit", "-q", "-m", "d3 scratch amendment"],
             check=True,
         )
