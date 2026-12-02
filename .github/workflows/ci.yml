@@ -1026,6 +1026,10 @@ jobs:
         run: python3 -I scripts/test/test_check_shared_test_db_refs_7031.py
       - name: Refuse shared test database references (#7031)
         run: python3 -I scripts/ci/check_shared_test_db_refs.py --root .
+      # #7748 - scripts/test/ is outside the discovery root below; run the TMPDIR purge
+      # workflow pin on every event (a separate step: no overlap with the #7160 run line).
+      - name: Runner TMPDIR purge workflow pin (#7748)
+        run: python3 -I scripts/test/test_workflow_tmpdir_purge_7748.py
       # #7160 - scripts/test/ is outside the discovery root above; run the
       # sweep script tests (including the Linux-only O_PATH test, which this
       # ubuntu-latest job is where it executes) and the sweep workflow pin.
@@ -1201,6 +1205,14 @@ jobs:
       # slowest module plus the queue, not the sum (659 s and 983 s measured serial).
       - name: All scripts/ci unit tests (#9734)
         run: python3 scripts/ci/run_unit_modules.py
+      - name: Dashboard in a real browser, Trusted Types enforced (#7634 #7639)
+        # Hosted ubuntu-latest ships google-chrome; the test drives it over CDP with the standard library only.
+        # CF_DASH_REQUIRE_BROWSER=1 turns "no browser found" into a FAILURE instead of a skip, and -v prints
+        # each test name so the log shows the browser test RAN.
+        working-directory: scripts/ci/tests
+        env:
+          CF_DASH_REQUIRE_BROWSER: "1"
+        run: python3 -I -m unittest -v test_cf_browser_7634
 
   # actionlint — workflow-injection guard (#1851, audit follow-up #1855).
   # actionlint's NATIVE expression-injection check flags the #1851 class: an
@@ -1642,6 +1654,14 @@ jobs:
       - name: Prune stale runner TMPDIR (#8634)
         if: needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         uses: ./.github/actions/prune-runner-tmp
+
+      # #7748 - pre-job purge of the marked runner TMPDIR: one job runs per runner at a
+      # time, so anything left there is a leftover of a failed, killed or cancelled job.
+      # Opt-in by the .ai-memory-ci-purgeable marker the node operator writes; an unmarked
+      # or unset TMPDIR is a notice and exit 0. Same-repo only (fork code never runs here).
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
       # #8322 - ONE line naming the reason and the rules version. STEP-level:
       # this is a required matrix job (rule (b1), #2494).
@@ -3317,6 +3337,11 @@ jobs:
       - name: Sweep per-runner cargo target to the size cap (self-hosted, #7160)
         if: always() && needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'self-hosted' && matrix.shared_target && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
         run: python3 scripts/ci-sweep-target.py --target "${CARGO_TARGET_DIR:?per-runner cargo target not set}" --allow-root --within "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}" --lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.evict.lock" --max-bytes "${SELF_HOSTED_TARGET_CAP_BYTES:?size cap not set}"
+
+      # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
   # Postgres feature gate — the `sal-postgres` CLIPPY-parity leg.
   #
