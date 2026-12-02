@@ -82,11 +82,9 @@ fn register_valid_time_functions(conn: &Connection) -> rusqlite::Result<()> {
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
         |ctx| {
             let raw = ctx.get::<Option<String>>(0)?;
-            Ok(raw.and_then(|value| {
-                chrono::DateTime::parse_from_rfc3339(&value)
-                    .ok()
-                    .map(|instant| instant.timestamp_micros())
-            }))
+            // #10403: the ONE ordering key every newer-wins comparison
+            // uses, shared with the Rust side.
+            Ok(raw.and_then(|value| crate::models::write_clock::clock_key(&value)))
         },
     )
 }
@@ -182,6 +180,29 @@ pub struct WriteTxn<'c> {
     frame_id: u64,
 }
 
+/// Own the BEGIN until frame registration can transfer it to `WriteTxn`.
+/// Like the existing transaction drop guard, this covers panic unwinds
+/// without catching them (OWNERSHIP-24/25).
+struct OpeningTxnRollback<'c>(Option<&'c Connection>);
+
+impl Drop for OpeningTxnRollback<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0
+            && !conn.is_autocommit()
+            && let Err(error) = conn.execute_batch(SQL_ROLLBACK)
+        {
+            // Registration can panic inside a subscriber. Do not invoke
+            // that subscriber again while unwinding (OWNERSHIP-25).
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "ERROR #6541: ROLLBACK after WriteTxn frame registration failed: {error}\n"
+                ),
+            );
+        }
+    }
+}
+
 impl<'c> WriteTxn<'c> {
     /// Open an immediate write transaction on `conn`.
     ///
@@ -193,9 +214,6 @@ impl<'c> WriteTxn<'c> {
     /// already inside one. No guard is constructed on failure, so nothing
     /// is left to roll back.
     pub fn begin(conn: &'c Connection) -> rusqlite::Result<Self> {
-        // #6541: report stale frames BEFORE `BEGIN`; the debug-build assertion
-        // inside may unwind and must not strand an open write transaction.
-        super::escalation_deferral::report_stale_frames(conn);
         conn.execute_batch(SQL_BEGIN_IMMEDIATE)?;
         Ok(Self::opened(conn))
     }
@@ -208,8 +226,6 @@ impl<'c> WriteTxn<'c> {
     /// Propagates the `rusqlite` error from `BEGIN EXCLUSIVE`. As with
     /// [`WriteTxn::begin`], no guard is constructed on failure.
     pub fn begin_exclusive(conn: &'c Connection) -> rusqlite::Result<Self> {
-        // #6541: see `WriteTxn::begin`.
-        super::escalation_deferral::report_stale_frames(conn);
         conn.execute_batch(SQL_BEGIN_EXCLUSIVE)?;
         Ok(Self::opened(conn))
     }
@@ -249,10 +265,13 @@ impl<'c> WriteTxn<'c> {
 
     /// Register a freshly-opened transaction's #4116 escalation frame.
     fn opened(conn: &'c Connection) -> Self {
+        let mut opening = OpeningTxnRollback(Some(conn));
+        let frame_id = super::escalation_deferral::open_frame(conn);
+        opening.0 = None;
         Self {
             conn,
             finished: false,
-            frame_id: super::escalation_deferral::open_frame(conn),
+            frame_id,
         }
     }
 
@@ -313,6 +332,111 @@ impl<'c> WriteTxn<'c> {
 impl Drop for WriteTxn<'_> {
     fn drop(&mut self) {
         let _settled = self.finish();
+    }
+}
+
+/// #8662 / #8707 - `busy_timeout` (ms) for [`NoWaitWriteTxn::try_begin`]:
+/// never wait for the write lock.
+const NOWAIT_BUSY_TIMEOUT_MS: i64 = 0;
+/// SQLite pragma [`NoWaitWriteTxn::try_begin`] saves, zeroes and restores.
+const PRAGMA_BUSY_TIMEOUT: &str = "busy_timeout";
+
+/// #8707 - restores a connection's `busy_timeout` when dropped, including on
+/// a panic unwind between the zeroing and the restore.
+struct RestoreBusyTimeout<'c> {
+    conn: &'c Connection,
+    prior: i64,
+}
+
+impl Drop for RestoreBusyTimeout<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self
+            .conn
+            .pragma_update(None, PRAGMA_BUSY_TIMEOUT, self.prior)
+        {
+            // Degrades only contention handling on this connection (it now
+            // fails fast instead of retrying); never panics (OWNERSHIP-25).
+            tracing::error!(%error, prior = self.prior, "#8707: busy_timeout not restored after a no-wait BEGIN");
+        }
+    }
+}
+
+/// #8662 / #8707 - the RAII guard for a NO-WAIT `BEGIN IMMEDIATE`: the
+/// write-lock liveness probe of `storage::escalation_deferral`.
+///
+/// [`NoWaitWriteTxn::try_begin`] issues `BEGIN IMMEDIATE` with `busy_timeout`
+/// set to 0 and restores the prior `busy_timeout` before it returns, on every
+/// path. `Ok(None)` means another connection holds the write lock.
+///
+/// The guard keeps the [`WriteTxn`] contract except for the frame: it does
+/// NOT register a #4116 escalation frame, because its only work is the one
+/// pending-row INSERT the probe exists for, and nothing may be deferred into
+/// it. [`NoWaitWriteTxn::commit`] is the only way to keep that work; every
+/// other exit (an early `?`, a failed COMMIT, a panic unwind) rolls back in
+/// [`Drop`], which never panics.
+#[must_use = "dropping the guard rolls the transaction back immediately"]
+pub struct NoWaitWriteTxn<'c> {
+    conn: &'c Connection,
+    finished: bool,
+}
+
+impl<'c> NoWaitWriteTxn<'c> {
+    /// Try to open an immediate write transaction on `conn` without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a `busy_timeout` read or write failure, and any `BEGIN`
+    /// failure other than `SQLITE_BUSY` / `SQLITE_LOCKED` (for example a
+    /// nested BEGIN). No guard is constructed on failure, and the prior
+    /// `busy_timeout` is restored on every path once it was changed.
+    pub fn try_begin(conn: &'c Connection) -> rusqlite::Result<Option<Self>> {
+        let prior: i64 = conn.pragma_query_value(None, PRAGMA_BUSY_TIMEOUT, |r| r.get(0))?;
+        conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, NOWAIT_BUSY_TIMEOUT_MS)?;
+        let restore = RestoreBusyTimeout { conn, prior };
+        let begun = conn.execute_batch(SQL_BEGIN_IMMEDIATE);
+        // Restore before the guard exists, so the caller's work inside the
+        // transaction already runs with the connection's own busy_timeout.
+        drop(restore);
+        match begun {
+            Ok(()) => Ok(Some(Self {
+                conn,
+                finished: false,
+            })),
+            Err(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Commit the transaction, consuming the guard.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the `rusqlite` error from `COMMIT`. The guard stays ARMED
+    /// on failure, so its drop rolls the transaction back.
+    pub fn commit(mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(SQL_COMMIT)?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for NoWaitWriteTxn<'_> {
+    fn drop(&mut self) {
+        if self.finished || self.conn.is_autocommit() {
+            return;
+        }
+        if let Err(error) = self.conn.execute_batch(SQL_ROLLBACK) {
+            // Never panic in a destructor (OWNERSHIP-25); the connection is
+            // left for the next `ensure_autocommit` sweep, which fails closed.
+            tracing::error!(%error, "#8707: ROLLBACK of a no-wait write transaction failed");
+        }
     }
 }
 
@@ -990,6 +1114,44 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// #6106 — rusqlite appends the raw path to a `CannotOpen` failure message
+/// (`unable to open database file: <path>`), carries it in `InvalidPath`,
+/// and keeps the path bytes of a NUL-bearing path in `NulError`, so a `db =`
+/// value that holds a credential would reach every `{e:#}` / `{e:?}` sink
+/// through the error chain. When the db-path funnel redacts the path, EVERY
+/// variant is scrubbed (security LOW-4, ERRORS-09): a `SqliteFailure`
+/// message has the raw text swapped for the funnel's rendering (a message
+/// that does not carry it verbatim is dropped, fail closed); `InvalidPath`
+/// and `NulError` become `InvalidPath(<rendering>)`; any other variant whose
+/// `Display` or `Debug` names the raw path becomes `InvalidPath(<rendering>)`
+/// too, so a variant this match does not list cannot carry the path out.
+fn scrub_open_error(err: rusqlite::Error, path: &Path) -> rusqlite::Error {
+    let raw = path.to_string_lossy();
+    let shown = crate::url_display::db_path_display(path);
+    if shown == raw {
+        return err;
+    }
+    match err {
+        rusqlite::Error::SqliteFailure(code, Some(msg)) => {
+            let scrubbed =
+                (!raw.is_empty() && msg.contains(&*raw)).then(|| msg.replace(&*raw, &shown));
+            rusqlite::Error::SqliteFailure(code, scrubbed)
+        }
+        rusqlite::Error::SqliteFailure(code, None) => rusqlite::Error::SqliteFailure(code, None),
+        rusqlite::Error::InvalidPath(_) | rusqlite::Error::NulError(_) => {
+            rusqlite::Error::InvalidPath(shown.into())
+        }
+        other if names_raw_path(&other, &raw) => rusqlite::Error::InvalidPath(shown.into()),
+        other => other,
+    }
+}
+
+/// Does the `Display` or `Debug` form of `err` contain `raw`? An empty
+/// `raw` names nothing.
+fn names_raw_path(err: &rusqlite::Error, raw: &str) -> bool {
+    !raw.is_empty() && (err.to_string().contains(raw) || format!("{err:?}").contains(raw))
+}
+
 /// v1.0.0 #2445 — open an EXISTING database WITHOUT applying the bootstrap
 /// schema, the migration ladder, the CHECK triggers, or the downgrade guard.
 ///
@@ -1015,7 +1177,9 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
 /// Propagates connection-open failures, the SQLCipher unlock failure, or any
 /// PRAGMA failure.
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path)
+        .map_err(|e| scrub_open_error(e, path))
+        .context("failed to open database")?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1046,7 +1210,9 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path)
+        .map_err(|e| scrub_open_error(e, path))
+        .context("failed to open database")?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1058,7 +1224,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     // EXISTS` bootstrap set replaying over a NEWER database first, which can
     // resurrect a table or index the newer ladder deliberately removed. #2424
     // proved bootstrap-vs-ladder shape disagreement is a live class here.
-    if resolve_schema_posture(&conn, &path.display().to_string())?
+    if resolve_schema_posture(&conn, &crate::url_display::db_path_display(path))?
         == SchemaPosture::AheadButAuthorised
     {
         // The operator hatch authorised THIS database. Hand it back exactly as
@@ -1143,6 +1309,7 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| scrub_open_error(e, path))
         .context("failed to open read-only database connection")?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
@@ -1186,12 +1353,19 @@ pub const MISSING_DATABASE_REFUSAL: &str =
 /// guards can produce.
 pub fn open_existing_read_only(path: &Path) -> Result<Connection> {
     match path.try_exists() {
-        Ok(false) => anyhow::bail!("{}: {}", MISSING_DATABASE_REFUSAL, path.display()),
+        Ok(false) => anyhow::bail!(
+            "{}: {}",
+            MISSING_DATABASE_REFUSAL,
+            crate::url_display::db_path_display(path)
+        ),
         Ok(true) => {}
-        Err(e) => anyhow::bail!("cannot stat {}: {e}", path.display()),
+        Err(e) => anyhow::bail!(
+            "cannot stat {}: {e}",
+            crate::url_display::db_path_display(path)
+        ),
     }
     let conn = open_read_only(path)?;
-    let target = path.display().to_string();
+    let target = crate::url_display::db_path_display(path);
     // Diagnose schema-ahead / poisoned / zeroed WITHOUT migrating so
     // boot/doctor keep the #2445/#2555/#2564 typed refusals.
     assert_schema_not_ahead(&conn, &target)?;
@@ -1199,7 +1373,7 @@ pub fn open_existing_read_only(path: &Path) -> Result<Connection> {
     // silent migrate (`db::open`). After the read-only funnel, the first
     // query against a missing column failed as raw rusqlite. Probe the
     // stamp and refuse with a typed error naming both versions + the
-    // repair (`ai-memory migrate --in-place` / start the daemon).
+    // repair (the clause of `schema_behind_repair_clause`).
     let stamp = probe_schema_stamp(&conn)?;
     let observed = stamp.version();
     let supported = super::migrations::current_schema_version();
@@ -1312,12 +1486,17 @@ fn apply_check_constraint_triggers(conn: &Connection) -> Result<()> {
 /// `AI_MEMORY_ENCRYPT_AT_REST` is app-level ChaCha and is allowed here.
 #[cfg(feature = "sqlcipher")]
 pub(crate) fn apply_sqlcipher_key(conn: &Connection) -> Result<()> {
-    let passphrase = db_passphrase()
-        .or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok())
-        .ok_or_else(|| {
-            // #962 typed envelope — fatal boot refusal.
-            anyhow::Error::new(super::error::StorageError::SqlcipherMissingPassphrase)
-        })?;
+    // #6590 / #6581 (CodeQL rust/cleartext-logging) — the passphrase is
+    // bound by `let … else`, never carried inside a `Result` that `?`
+    // propagates: a `?` on a passphrase-bearing `Result` makes this
+    // function's return value (and every error message a caller derives
+    // from it) data-dependent on the secret.
+    let Some(passphrase) = db_passphrase().or_else(|| std::env::var(ENV_DB_PASSPHRASE).ok()) else {
+        // #962 typed envelope — fatal boot refusal.
+        return Err(anyhow::Error::new(
+            super::error::StorageError::SqlcipherMissingPassphrase,
+        ));
+    };
     // PRAGMA key must be the FIRST operation on a new connection. The
     // passphrase is quoted with SQL string-literal quoting rules.
     let escaped = passphrase.replace('\'', "''");
@@ -1344,6 +1523,88 @@ pub(crate) fn apply_sqlcipher_key(_conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security LOW-4 (#6106): one row per `rusqlite::Error` shape an open
+    /// can produce, plus a variant the match does not list. A credential-
+    /// bearing path never survives in `Display` or `Debug`.
+    #[test]
+    fn scrub_open_error_scrubs_every_variant_6106() {
+        const CANARY: &str = "SCRUBX6106pw";
+        const SHOWN: &str = "<redacted-db-path: '@' or '=' may delimit a credential>";
+        /// The Display of a `SqliteFailure` whose message was dropped.
+        const NO_MESSAGE: &str = "Error code 14: Unable to open the database file";
+        let path_text = format!("/srv/svc:{CANARY}@db.example/mem.db");
+        let path = Path::new(&path_text);
+        let cant_open = || rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN);
+        let nul = std::ffi::CString::new(format!("{path_text}\0x").into_bytes())
+            .expect_err("an interior NUL is refused");
+        let rows: Vec<(&str, rusqlite::Error, String)> = vec![
+            (
+                "SqliteFailure with the raw path",
+                rusqlite::Error::SqliteFailure(
+                    cant_open(),
+                    Some(format!("unable to open database file: {path_text}")),
+                ),
+                format!("unable to open database file: {SHOWN}"),
+            ),
+            (
+                "SqliteFailure with a message that only partly names it",
+                rusqlite::Error::SqliteFailure(cant_open(), Some(format!("x {CANARY} y"))),
+                NO_MESSAGE.to_string(),
+            ),
+            (
+                "SqliteFailure without a message",
+                rusqlite::Error::SqliteFailure(cant_open(), None),
+                NO_MESSAGE.to_string(),
+            ),
+            (
+                "InvalidPath",
+                rusqlite::Error::InvalidPath(path.to_path_buf()),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "NulError",
+                rusqlite::Error::NulError(nul),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "an unlisted variant that names the path",
+                rusqlite::Error::InvalidParameterName(path_text.clone()),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "an unlisted variant that does not name the path",
+                rusqlite::Error::QueryReturnedNoRows,
+                "Query returned no rows".to_string(),
+            ),
+        ];
+        for (name, err, want) in rows {
+            let scrubbed = scrub_open_error(err, path);
+            assert_eq!(scrubbed.to_string(), want, "{name}: Display");
+            assert!(
+                !format!("{scrubbed:?}").contains(CANARY),
+                "{name}: Debug {scrubbed:?}"
+            );
+        }
+        // A path the funnel shows as written keeps the error unchanged.
+        let plain = Path::new("/var/lib/ai-memory/plain.db");
+        let kept = scrub_open_error(rusqlite::Error::InvalidPath(plain.to_path_buf()), plain);
+        assert_eq!(
+            kept.to_string(),
+            "Invalid path: /var/lib/ai-memory/plain.db"
+        );
+    }
+
+    /// End to end through [`open`]: a NUL-bearing credential path is refused
+    /// without its bytes in the error chain.
+    #[test]
+    fn open_refusal_of_a_nul_path_carries_no_credential_6106() {
+        const CANARY: &str = "NULX6106pw";
+        let path_text = format!("svc:{CANARY}@db.example/mem\0.db");
+        let err = open(Path::new(&path_text)).expect_err("a NUL path cannot open");
+        assert!(!format!("{err:#}").contains(CANARY), "{err:#}");
+        assert!(!format!("{err:?}").contains(CANARY), "{err:?}");
+    }
 
     #[test]
     fn valid_time_projection_accepts_sql_null_2266() {
@@ -1434,7 +1695,9 @@ mod tests {
             "refusal must name the slug: {msg}"
         );
         assert!(
-            msg.contains(crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR),
+            msg.contains(&crate::storage::schema_guard::schema_behind_repair_clause(
+                crate::storage::schema_guard::BACKEND_SQLITE
+            )),
             "refusal must name the repair: {msg}"
         );
         let still: i64 = Connection::open(&path)
@@ -1939,6 +2202,108 @@ mod tests {
             .expect("insert");
         write_txn.commit().expect("second commit must succeed");
         assert_eq!(row_count(&conn), 1, "the post-failure write must persist");
+    }
+
+    /// `busy_timeout` (ms) the #8707 `NoWaitWriteTxn` tests give a connection,
+    /// so a restore is distinguishable from the zero the probe sets.
+    const NOWAIT_TEST_BUSY_TIMEOUT_MS: i64 = 5_000;
+    /// A no-wait BEGIN that found the lock held must return well inside
+    /// the connection's own `busy_timeout` (it must not have waited).
+    const NOWAIT_TEST_RETURN_CEILING: std::time::Duration = std::time::Duration::from_secs(2);
+    /// SQLite's text for a BEGIN issued inside an open transaction.
+    const MSG_NESTED_BEGIN: &str = "cannot start a transaction within a transaction";
+
+    /// A file database (two connections can contend for its write lock) with
+    /// the `txn_test_conn` table and a known `busy_timeout`.
+    fn nowait_test_conn(path: &Path) -> Connection {
+        let conn = Connection::open(path).expect("open file database");
+        conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, NOWAIT_TEST_BUSY_TIMEOUT_MS)
+            .expect("set busy_timeout");
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
+            .expect("create t");
+        conn
+    }
+
+    fn busy_timeout_ms(conn: &Connection) -> i64 {
+        conn.pragma_query_value(None, PRAGMA_BUSY_TIMEOUT, |r| r.get(0))
+            .expect("read busy_timeout")
+    }
+
+    #[test]
+    fn nowait_write_txn_commit_persists_and_restores_busy_timeout_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let probe = NoWaitWriteTxn::try_begin(&conn)
+            .expect("try_begin")
+            .expect("nothing holds the lock");
+        assert!(!conn.is_autocommit(), "the guard holds an open transaction");
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        conn.execute("INSERT INTO t (id) VALUES (1)", [])
+            .expect("insert");
+        probe.commit().expect("commit");
+        assert!(conn.is_autocommit(), "COMMIT must restore autocommit");
+        assert_eq!(row_count(&conn), 1, "committed row must survive");
+    }
+
+    /// Code F1 (#8707): a panic inside the guarded scope rolls back, leaves
+    /// the connection in autocommit and keeps the restored busy_timeout.
+    #[test]
+    fn nowait_write_txn_rolls_back_on_panic_unwind_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _probe = NoWaitWriteTxn::try_begin(&conn)
+                .expect("try_begin")
+                .expect("nothing holds the lock");
+            conn.execute("INSERT INTO t (id) VALUES (1)", [])
+                .expect("partial write");
+            panic!("#8707: injected panic inside the no-wait transaction");
+        }));
+        assert!(unwound.is_err(), "the injected panic must have unwound");
+        assert!(conn.is_autocommit(), "the unwind left the transaction open");
+        assert_eq!(row_count(&conn), 0, "the partial write survived the unwind");
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+    }
+
+    /// Another connection holds the write lock: `Ok(None)` at once, nothing
+    /// opened on the prober, busy_timeout restored.
+    #[test]
+    fn nowait_write_txn_is_none_while_another_connection_writes_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("nowait.db");
+        let holder = nowait_test_conn(&path);
+        let prober = nowait_test_conn(&path);
+        let held = WriteTxn::begin(&holder).expect("holder BEGIN IMMEDIATE");
+        let started = std::time::Instant::now();
+        let probe = NoWaitWriteTxn::try_begin(&prober).expect("busy is not an error");
+        let elapsed = started.elapsed();
+        assert!(probe.is_none(), "the lock is held by another connection");
+        assert!(elapsed < NOWAIT_TEST_RETURN_CEILING, "waited {elapsed:?}");
+        assert!(prober.is_autocommit(), "a refused BEGIN opened nothing");
+        assert_eq!(busy_timeout_ms(&prober), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        held.rollback();
+    }
+
+    /// Code F4 (#8707): a BEGIN failure other than BUSY / LOCKED (here a
+    /// nested BEGIN) is `Err` with SQLite's exact text, constructs no guard,
+    /// leaves the outer transaction alone and restores busy_timeout.
+    #[test]
+    fn nowait_write_txn_nested_begin_is_err_and_restores_busy_timeout_8707() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let conn = nowait_test_conn(&tmp.path().join("nowait.db"));
+        let outer = WriteTxn::begin(&conn).expect("outer BEGIN");
+        let error = NoWaitWriteTxn::try_begin(&conn).map_or_else(
+            |e| e.to_string(),
+            |guard| format!("unexpected Ok(is_some={})", guard.is_some()),
+        );
+        assert_eq!(error, MSG_NESTED_BEGIN);
+        assert!(
+            !conn.is_autocommit(),
+            "the outer transaction must stay open"
+        );
+        assert_eq!(busy_timeout_ms(&conn), NOWAIT_TEST_BUSY_TIMEOUT_MS);
+        outer.rollback();
+        assert!(conn.is_autocommit());
     }
 
     #[test]

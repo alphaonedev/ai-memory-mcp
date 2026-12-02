@@ -36,7 +36,7 @@
 #       (with or without underscore separators) is a HARD-BLOCK.
 #
 # Production-vs-test boundary heuristic (mirrors
-# `scripts/qc-codegraph-precheck.sh`):
+# `scripts/qc-codegraph-precheck.py`):
 #   - Test files (basename `*test*.rs` or `tests.rs`) are skipped entirely.
 #   - Per-file, the first occurrence of `mod tests {` (or
 #     `pub mod tests {`) starts the test region; lines at or below that
@@ -147,7 +147,7 @@ scan_production_lines () {
     # (exit 133) under macOS system bash 3.2.57 on arm64 once enough
     # sub-processes fork; the here-string is behaviour-identical and
     # runs the loop in the current shell. Mirrors the same fix applied
-    # to scripts/qc-codegraph-precheck.sh (#1486 / 941b5a706).
+    # to scripts/qc-codegraph-precheck.py (#1486 / 941b5a706).
     local matches
     local production
     production="$(production_lines "$f")"
@@ -168,7 +168,7 @@ scan_production_lines () {
 # Self-test mode — inject a contrived violation, run the gate, confirm
 # it catches the violation, then clean up.
 if [[ "${1:-}" == "--self-test" ]]; then
-    python3 "${ROOT}/scripts/tests/gate-production-3623.py" "$(basename "$0")"
+    python3 -I "${ROOT}/scripts/tests/gate-production-3623.py" "$(basename "$0")"
     echo "Vendor-literal gate: self-test mode (contrived violation -> expect HARD-BLOCK -> cleanup)"
     # Plant a production file for the original vendor-literal probe.
     contrived="${ROOT}/src/.vendor_literal_gate_probe.rs"

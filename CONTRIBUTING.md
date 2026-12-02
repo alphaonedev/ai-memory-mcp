@@ -61,9 +61,10 @@ cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic
 AI_MEMORY_NO_CONFIG=1 cargo test
 cargo audit
 scripts/check-vendor-literals.sh        # vendor-monoculture + SECS_PER_* magic-number HARD-BLOCK (#1200)
-scripts/qc-codegraph-precheck.sh        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
+scripts/qc-codegraph-precheck.py        # C8 caller-context allowlist + structural-drift HARD-BLOCK (#923)
 scripts/check-l3-boundary.sh            # L3-boundary perma-ban HARD-BLOCK (§25.3 S5 / RQ-10, #1853)
 scripts/check-hardcoded-literals.sh     # hardcoded-literal duplication ratchet (pm-v3.1)
+python3 scripts/ci/check_src_path_literals.py  # src/ path-literal ratchet, fail-closed on a missing scan root (#7260)
 scripts/check-docs-vs-ssot.sh           # docs-vs-SSOT drift HARD-BLOCK (operator directive 2026-05-31)
 scripts/check-cloud-init-ascii.sh       # cloud-init template ASCII-only HARD-BLOCK (#1880)
 ```
@@ -177,10 +178,12 @@ the standing thresholds-rise-NEVER-fall discipline.
 1. Fork the repository (external contributors) or branch directly (collaborators).
 2. Create a feature branch from `develop` (`git checkout develop && git checkout -b feature/my-change`).
 3. Make your changes, following the code style and testing guidelines above.
-4. Ensure all ten gates pass: the four cargo gates (`cargo fmt`, `cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic`, `AI_MEMORY_NO_CONFIG=1 cargo test`, `cargo audit`) plus the six script/workflow gates (`scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.sh`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh`) — see [CODE_STYLE.md §"Lint gates"](docs/reference/CODE_STYLE.md).
+4. Ensure all ten gates pass: the four cargo gates (`cargo fmt`, `cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic`, `AI_MEMORY_NO_CONFIG=1 cargo test`, `cargo audit`) plus the six script/workflow gates (`scripts/check-vendor-literals.sh`, `scripts/qc-codegraph-precheck.py`, `scripts/check-l3-boundary.sh`, `scripts/check-hardcoded-literals.sh`, `scripts/check-docs-vs-ssot.sh`, `scripts/check-cloud-init-ascii.sh`) — see [CODE_STYLE.md §"Lint gates"](docs/reference/CODE_STYLE.md).
 5. Push your branch and open a pull request against `develop` (not `main`).
 6. Fill out the PR description with what changed and why.
 7. Address any review feedback.
+
+Every PR is also bound by the Zero Shipped Defects policy (red-first proof, two independent reviews for production changes, honest CI): see [ENGINEERING_STANDARDS.md section 8](docs/ENGINEERING_STANDARDS.md).
 
 **Note:** All PRs target the `develop` branch. The `main` branch is for production releases only — `develop` → `main` merges are done by maintainers when cutting a release.
 
@@ -225,6 +228,7 @@ The `main` branch is protected. The following rules are enforced:
 - **Single-authority merge (no independent approving review).** Under the operator's single-authority model, `@alphaonedev` — and the AI-NHI agents acting under it — authors and merges every PR, so GitHub's `required_approving_review_count` is `0`: there is no second account that could supply an approving review, and GitHub forbids self-approval. `.github/CODEOWNERS` (`* @alphaonedev`) is a routing/notification marker, **not** an enforced merge gate. Review is delivered by the three-layer model documented in [`docs/AI_DEVELOPER_GOVERNANCE.md`](docs/AI_DEVELOPER_GOVERNANCE.md) §5.0 (per-PR AI review + security audit, per-PR CI/`enforce_admins` enforcement, and the independent per-release operator review at tag-cut).
 - **CI must pass.** The `check` job in `.github/workflows/ci.yml` runs across a 2-OS matrix — `Check (ubuntu-latest)` and `Check (macos-latest)` — and both must succeed before merge. Those two matrix legs *are* the required-status-check set on `main`. The much larger set required on the release branch is declared — and mechanically verified against the workflows on every PR — in [`scripts/qc-allowlists/required-contexts-release.txt`](scripts/qc-allowlists/required-contexts-release.txt). [`.github/branch-protection.yml`](.github/branch-protection.yml) is **documentation only**: nothing reads or applies it, and it deliberately declares no check set (see #2443).
 - **Branch freshness is enforced, not review freshness.** `strict: true` requires a PR to be up to date with its base branch before merge. The "dismiss stale approvals" setting is inert under the single-authority model — no approving review is required, so none can become stale (see [`docs/AI_DEVELOPER_GOVERNANCE.md`](docs/AI_DEVELOPER_GOVERNANCE.md) §5.0).
+- **CHANGELOG.md conflicts are resolved by hand.** `CHANGELOG.md` has no union merge driver (removed in #8583: GitHub never honoured it, and the local union merges produced duplicated bullets). A clone whose `.git/info/attributes` still sets `CHANGELOG.md merge=union` must delete that line. Resolve a `CHANGELOG.md` conflict with the normal three-way markers, keeping every bullet exactly once, and before landing run `git merge-tree --write-tree <tip> <head>` (rc 0, no `CONFLICT` line) and `cargo test --test qual_changelog_no_duplicate_bullets`.
 - **Force pushes and branch deletion are blocked** on `main`.
 
 PRs to `develop` do not require owner approval but must pass CI (fmt, clippy pedantic, tests). Maintainers merge `develop` into `main` for releases.

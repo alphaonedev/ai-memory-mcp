@@ -22,6 +22,9 @@
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -133,6 +136,14 @@ fn run_bin(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, String) 
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_KEY_DIR", &keys)
         .env("HOME", &home)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("RUST_LOG", "trace");
     for (k, v) in env {
@@ -596,7 +607,10 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 fn no_production_site_renders_a_url_through_the_userinfo_maskers_3711() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    rust_files(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     let mut offenders = Vec::new();
     for file in files {
         let rel = file

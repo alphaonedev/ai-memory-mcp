@@ -53,6 +53,10 @@ use tempfile::TempDir;
 /// returned `Command` still needs the subcommand and any extra args.
 fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         // #1751 — permissive attestation opt-out for unsigned store dispatches.
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
@@ -64,6 +68,10 @@ fn ai_memory(db: &Path) -> Command {
 /// load-bearing (install, help, unknown-command).
 fn ai_memory_bare() -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1");
     cmd
 }
