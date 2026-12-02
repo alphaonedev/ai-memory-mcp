@@ -22,6 +22,8 @@ use crate::portability::dto::AtomColumnsDto;
 use crate::store::postgres::to_store_err;
 use crate::store::{StoreError, StoreResult};
 
+const OP_READ_ATOM_COLUMNS_DECODE: &str = "read_atom_columns decode";
+
 /// Read the four columns of the live rows `ids` names, in `ids` order. Absent
 /// rows and rows whose four columns are all NULL get no entry (vote A-2).
 ///
@@ -38,22 +40,22 @@ pub(crate) async fn read(pool: &PgPool, ids: &[String]) -> StoreResult<Vec<AtomC
         .bind(id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| to_store_err("read_atom_columns", e))?;
+        .map_err(|e| to_store_err(super::OP_READ_ATOM_COLUMNS, e))?;
         let Some(row) = row else { continue };
         let entry = AtomColumnsDto {
             id: id.clone(),
             atomised_into: row
-                .try_get("atomised_into")
-                .map_err(|e| to_store_err("read_atom_columns decode", e))?,
+                .try_get(crate::models::field_names::ATOMISED_INTO)
+                .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
             atom_of: row
                 .try_get("atom_of")
-                .map_err(|e| to_store_err("read_atom_columns decode", e))?,
+                .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
             mentioned_entity_id: row
-                .try_get("mentioned_entity_id")
-                .map_err(|e| to_store_err("read_atom_columns decode", e))?,
+                .try_get(crate::models::field_names::MENTIONED_ENTITY_ID)
+                .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
             kind_provenance: row
                 .try_get("kind_provenance")
-                .map_err(|e| to_store_err("read_atom_columns decode", e))?,
+                .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
         };
         if !entry.is_all_null() {
             out.push(entry);

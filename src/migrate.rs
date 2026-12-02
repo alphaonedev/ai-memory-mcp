@@ -290,6 +290,9 @@ async fn run(
     batch_size: usize,
     namespace_filter: Option<String>,
 ) -> MigrationReport {
+    fn format_probe_error(id: &str, err: &dyn std::fmt::Display) -> String {
+        format!("probe {id} failed: {err}")
+    }
     let dry_run = to.is_none();
     // #910 — migrate is an admin/operator surface that must round-
     // trip every row regardless of metadata.scope; use the admin
@@ -451,13 +454,13 @@ async fn run(
                         cols.is_empty(),
                     )),
                     Err(e) => {
-                        report.errors.push(format!("probe {} failed: {e}", mem.id));
+                        report.errors.push(format_probe_error(&mem.id, &e));
                         continue;
                     }
                 },
                 Err(crate::store::StoreError::NotFound { .. }) => None,
                 Err(e) => {
-                    report.errors.push(format!("probe {} failed: {e}", mem.id));
+                    report.errors.push(format_probe_error(&mem.id, &e));
                     continue;
                 }
             };
@@ -473,7 +476,7 @@ async fn run(
                         let after_same = match to.get(&ctx, &mem.id).await {
                             Ok(after) => !crate::storage::imported_row_diverges(&after, mem),
                             Err(e) => {
-                                report.errors.push(format!("probe {} failed: {e}", mem.id));
+                                report.errors.push(format_probe_error(&mem.id, &e));
                                 false
                             }
                         };

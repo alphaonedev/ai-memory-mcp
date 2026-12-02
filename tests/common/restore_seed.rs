@@ -123,8 +123,9 @@ pub fn generated_value(table: &str, column: &str, decl: &str, k: usize) -> Value
         || matches!(column, "valid_from" | "valid_until" | "ts" | "timestamp");
     if is_time {
         return Value::Text(format!(
-            "2031-05-0{}T0{k}:00:00.000000+00:00",
-            k.saturating_add(1)
+            "2031-05-{:02}T{:02}:00:00.000000+00:00",
+            k.saturating_add(1),
+            k
         ));
     }
     if column.ends_with("_json") {

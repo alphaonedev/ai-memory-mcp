@@ -98,6 +98,10 @@ fn spawn_mcp(db_path: &std::path::Path, mode: &str) -> (McpChild, mpsc::Receiver
         .join(format!("keys-{}", uuid::Uuid::new_v4()));
     key_dir_sandbox::mkdir_0700(&key_dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_KEY_DIR", &key_dir)
         .env("AI_MEMORY_SECRET_SCREEN_MODE", mode)
@@ -351,6 +355,10 @@ fn mcp_store_verbatim_under_off_g29() {
 fn cli_store_refuses_credential_under_refuse_g29() {
     let db_path = unique_db();
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_SECRET_SCREEN_MODE", "refuse")
         .args([

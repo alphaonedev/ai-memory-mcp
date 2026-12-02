@@ -20,10 +20,12 @@
 //! * pages taken in order never carry an edge before both endpoints are
 //!   carried, and every carriable edge is emitted exactly once.
 //!
-//! The pg suite shares one database, so each test confines its assertions to
-//! a uuid-suffixed probe namespace dated after everything else the suite
-//! writes, and walks from a cursor just before it. Gated on
-//! `AI_MEMORY_TEST_POSTGRES_URL` (skips cleanly when unset).
+//! Each PostgreSQL cell mints its own per-cell scratch database via
+//! `common/pg_barrier.rs` (`ScratchDb`, dropped automatically on scope exit
+//! and panic unwind) with `age` created before `vector` (#9930) and witness
+//! keys sandboxed (#10421), so parallel cells never race even on unscoped
+//! `store.export_memories()` walks. Fails closed when
+//! `AI_MEMORY_TEST_POSTGRES_URL` is unset or blank (no soft skip).
 
 #![cfg(feature = "sal-postgres")]
 #![allow(clippy::missing_panics_doc)]
@@ -35,8 +37,100 @@ use ai_memory::models::{Memory, MemoryLink, MemoryLinkRelation};
 use ai_memory::store::postgres::PostgresStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 
-fn postgres_url() -> Option<String> {
-    std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
+
+/// Environment variable providing the PostgreSQL admin URL for `sal-postgres` tests.
+const POSTGRES_URL_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
+/// Exact refusal message when [`POSTGRES_URL_ENV`] is unset.
+const ERR_PG_URL_UNSET: &str =
+    "AI_MEMORY_TEST_POSTGRES_URL must be set for sal-postgres tests; no soft skip";
+/// Exact refusal message when [`POSTGRES_URL_ENV`] is empty or whitespace.
+const ERR_PG_URL_BLANK: &str =
+    "AI_MEMORY_TEST_POSTGRES_URL must be non-empty for sal-postgres tests; no soft skip";
+/// Per-cell scratch database prefix (`exp3288_<10-digit-unix>_<8-hex>`).
+const SCRATCH_PREFIX: &str = "exp3288";
+/// Extensions every scratch database installs, `age` before `vector` (#9930).
+const EXTENSIONS: &[&str] = &["age", "vector"];
+/// Garbage envelope byte length used to prove refusal precedes any decrypt.
+const GARBAGE_ENVELOPE_BYTES: usize = 96;
+
+/// Validate that a PostgreSQL URL is present and non-blank (fail closed, no soft skip).
+fn require_postgres_url_from(raw: Option<&str>) -> Result<String, &'static str> {
+    let Some(url) = raw else {
+        return Err(ERR_PG_URL_UNSET);
+    };
+    if url.trim().is_empty() {
+        return Err(ERR_PG_URL_BLANK);
+    }
+    Ok(url.to_string())
+}
+
+fn require_postgres_url() -> String {
+    let raw = std::env::var(POSTGRES_URL_ENV).ok();
+    require_postgres_url_from(raw.as_deref()).unwrap_or_else(|msg| panic!("{msg}"))
+}
+
+/// Serialises `CREATE DATABASE` across concurrent cells in this binary so
+/// parallel tests never contend on PostgreSQL's `template1` (SQLSTATE 55006).
+/// Uses `tokio::sync::Mutex` (never held as a `std::sync::Mutex` across `.await`,
+/// per CONCURRENCY-20).
+static CREATE_DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Per-cell isolated PostgreSQL store backed by a dedicated [`pg_barrier::ScratchDb`].
+///
+/// Field declaration order guarantees `store` drops (releasing its pool) before
+/// `_scratch` drops the scratch database, including on panic unwind.
+struct IsolatedPgStore {
+    store: PostgresStore,
+    _scratch: pg_barrier::ScratchDb,
+}
+
+impl IsolatedPgStore {
+    async fn new() -> Self {
+        let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
+        let admin_url = require_postgres_url();
+        let scratch = {
+            let _guard = CREATE_DB_LOCK.lock().await;
+            pg_barrier::ScratchDb::create(&admin_url, SCRATCH_PREFIX)
+                .await
+                .expect("create scratch database")
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&scratch.url())
+            .await
+            .expect("connect scratch database");
+        for ext in EXTENSIONS {
+            sqlx::raw_sql(&format!("CREATE EXTENSION IF NOT EXISTS {ext}"))
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("CREATE EXTENSION {ext}: {e}"));
+        }
+        pool.close().await;
+        let store = PostgresStore::connect(&scratch.url())
+            .await
+            .expect("connect postgres scratch store");
+        Self {
+            store,
+            _scratch: scratch,
+        }
+    }
+}
+
+#[test]
+fn postgres_url_gate_fails_closed_when_unset_or_blank_10058() {
+    assert_eq!(require_postgres_url_from(None), Err(ERR_PG_URL_UNSET));
+    assert_eq!(require_postgres_url_from(Some("")), Err(ERR_PG_URL_BLANK));
+    assert_eq!(
+        require_postgres_url_from(Some("   \t\n  ")),
+        Err(ERR_PG_URL_BLANK)
+    );
+    let sample = "postgres://localhost:5432/scratch_probe";
+    assert_eq!(
+        require_postgres_url_from(Some(sample)),
+        Ok(sample.to_string())
+    );
 }
 
 fn mem(id: &str, ns: &str, created_at: &str) -> Memory {
@@ -85,10 +179,9 @@ async fn seed(store: &PostgresStore, ns: &str, n: usize) -> Vec<String> {
     ids
 }
 
-/// Walk with `limit` from just before the probe rows' `created_at` (year
-/// 2031, after anything the rest of the shared suite writes) to the end of
-/// the corpus, returning each page. Starting from a cursor keeps the walk
-/// short on a large shared database and exercises resume-from-cursor.
+/// Walk with `limit` from a cursor just before the probe rows' `created_at`
+/// (year 2031) to the end of the corpus, returning each page and exercising
+/// resume-from-cursor.
 async fn walk(store: &PostgresStore, limit: usize) -> Vec<ExportMemoriesPage> {
     let as_of = chrono::Utc::now();
     let mut cursor: Option<ExportCursor> = Some(ExportCursor {
@@ -118,16 +211,12 @@ async fn walk(store: &PostgresStore, limit: usize) -> Vec<ExportMemoriesPage> {
 
 #[tokio::test]
 async fn pg_export_walk_is_bounded_and_complete_3288() {
-    let Some(url) = postgres_url() else {
-        return; // no live PG — skip cleanly
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let ns = format!("export-3288-{}", uuid::Uuid::new_v4());
-    let expected: HashSet<String> = seed(&store, &ns, 17).await.into_iter().collect();
+    let expected: HashSet<String> = seed(store, &ns, 17).await.into_iter().collect();
 
-    let pages = walk(&store, 7).await;
+    let pages = walk(store, 7).await;
     let mut seen: Vec<String> = Vec::new();
     for page in &pages {
         seen.extend(
@@ -140,11 +229,6 @@ async fn pg_export_walk_is_bounded_and_complete_3288() {
     let unique: HashSet<String> = seen.iter().cloned().collect();
     assert_eq!(unique.len(), seen.len(), "no row is returned twice");
     assert_eq!(unique, expected, "every live probe row is carried");
-    sqlx::query("DELETE FROM memories WHERE namespace = $1")
-        .bind(&ns)
-        .execute(store.pool())
-        .await
-        .expect("cleanup");
 }
 
 /// The exact refusal code, written out here rather than taken from the code
@@ -155,17 +239,11 @@ const SEALED_REFUSAL_CODE: &str = "SEALED_EXPORT_REFUSED";
 /// export page, on the first page of a scoped walk (whatever page the row
 /// would fall on) and on a page resumed from a cursor just before it. The
 /// envelope is garbage, so the refusal is proven to be decided from the
-/// column, before any decrypt. The probe rows are dated 2030, before the
-/// 2031 window the other cells of this binary walk, so a parallel cell never
-/// meets the sealed row.
+/// column, before any decrypt.
 #[tokio::test]
 async fn pg_export_refuses_a_sealed_row_instead_of_skipping_it_10033() {
-    let Some(url) = postgres_url() else {
-        return;
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let ns = format!("export-10033-sealed-{}", uuid::Uuid::new_v4());
     let ctx = CallerContext::for_agent("ai:3288");
     let mut ids = Vec::new();
@@ -179,7 +257,7 @@ async fn pg_export_refuses_a_sealed_row_instead_of_skipping_it_10033() {
         ids.push(id);
     }
     sqlx::query("UPDATE memories SET encrypted_envelope = $1 WHERE id = $2")
-        .bind(vec![0_u8; 96])
+        .bind(vec![0_u8; GARBAGE_ENVELOPE_BYTES])
         .bind(&ids[4])
         .execute(store.pool())
         .await
@@ -210,11 +288,6 @@ async fn pg_export_refuses_a_sealed_row_instead_of_skipping_it_10033() {
         later.to_string().contains(SEALED_REFUSAL_CODE),
         "not the sealed-export refusal: {later}"
     );
-    sqlx::query("DELETE FROM memories WHERE namespace = $1")
-        .bind(&ns)
-        .execute(store.pool())
-        .await
-        .expect("cleanup");
 }
 
 /// #10033 on the one-shot keyset walk (`MemoryStore::export_memories` on
@@ -224,12 +297,8 @@ async fn pg_export_refuses_a_sealed_row_instead_of_skipping_it_10033() {
 /// is decided from the column, before any decrypt.
 #[tokio::test]
 async fn pg_export_memories_walk_refuses_a_sealed_row_10033() {
-    let Some(url) = postgres_url() else {
-        return;
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let ns = format!("export-10033-keyset-{}", uuid::Uuid::new_v4());
     let ctx = CallerContext::for_agent("ai:3288");
     let id = format!("{ns}-sealed");
@@ -238,7 +307,7 @@ async fn pg_export_memories_walk_refuses_a_sealed_row_10033() {
         .await
         .expect("seed row");
     sqlx::query("UPDATE memories SET encrypted_envelope = $1 WHERE id = $2")
-        .bind(vec![0_u8; 96])
+        .bind(vec![0_u8; GARBAGE_ENVELOPE_BYTES])
         .bind(&id)
         .execute(store.pool())
         .await
@@ -248,11 +317,6 @@ async fn pg_export_memories_walk_refuses_a_sealed_row_10033() {
         .await
         .expect_err("a keyset export over a sealed row must refuse");
     let msg = refused.to_string();
-    sqlx::query("DELETE FROM memories WHERE namespace = $1")
-        .bind(&ns)
-        .execute(store.pool())
-        .await
-        .expect("cleanup");
     assert!(
         msg.contains(SEALED_REFUSAL_CODE) && msg.contains(&id),
         "not the sealed-export refusal naming the row: {msg}"
@@ -269,16 +333,10 @@ const SAL_REFUSAL_LIMITS_10062: [usize; 4] = [1, 2, 3, 10];
 /// first page of a scoped walk at every limit and on a page resumed after the
 /// row is sealed mid-walk; the SQLite twin is
 /// `tests/export_paging_3288.rs`, `sqlite_sal_adapter_keeps_the_sealed_refusal_typed_10062`.
-/// Every result is collected and the rows removed BEFORE any assertion, so a
-/// red never leaves a sealed row behind for another cell.
 #[tokio::test]
 async fn pg_sal_adapter_keeps_the_sealed_refusal_typed_10062() {
-    let Some(url) = postgres_url() else {
-        return;
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let ns = format!("export-10062-typed-{}", uuid::Uuid::new_v4());
     let ctx = CallerContext::for_agent("ai:3288");
     let mut ids = Vec::new();
@@ -299,7 +357,7 @@ async fn pg_sal_adapter_keeps_the_sealed_refusal_typed_10062() {
         .expect("an unsealed scope pages");
     let cursor = first.next_cursor.clone().expect("a second page");
     sqlx::query("UPDATE memories SET encrypted_envelope = $1 WHERE id = $2")
-        .bind(vec![0_u8; 96])
+        .bind(vec![0_u8; GARBAGE_ENVELOPE_BYTES])
         .bind(&sealed_id)
         .execute(store.pool())
         .await
@@ -325,11 +383,6 @@ async fn pg_sal_adapter_keeps_the_sealed_refusal_typed_10062() {
         "export_memories".to_string(),
         store.export_memories().await.err(),
     ));
-    sqlx::query("DELETE FROM memories WHERE namespace = $1")
-        .bind(&ns)
-        .execute(store.pool())
-        .await
-        .expect("cleanup");
     for (what, err) in results {
         let err = err.unwrap_or_else(|| panic!("{what}: a sealed row must refuse the export"));
         assert_eq!(
@@ -351,14 +404,10 @@ async fn pg_sal_adapter_keeps_the_sealed_refusal_typed_10062() {
 
 #[tokio::test]
 async fn pg_export_links_page_never_dangles_in_import_order_3288() {
-    let Some(url) = postgres_url() else {
-        return;
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let ns = format!("export-3288-lnk-{}", uuid::Uuid::new_v4());
-    let ids = seed(&store, &ns, 10).await;
+    let ids = seed(store, &ns, 10).await;
     let ctx = CallerContext::for_agent("ai:3288");
     let edges = [(0, 9), (9, 1), (2, 3), (4, 8), (8, 4), (6, 0), (5, 7)];
     for (s, t) in edges {
@@ -374,7 +423,7 @@ async fn pg_export_links_page_never_dangles_in_import_order_3288() {
         .await
         .expect("quarantine");
 
-    let pages = walk(&store, 3).await;
+    let pages = walk(store, 3).await;
     let mut carried: HashSet<String> = HashSet::new();
     let mut emitted: HashMap<(String, String), usize> = HashMap::new();
     let mut dangling_mine = 0_usize;
@@ -414,11 +463,6 @@ async fn pg_export_links_page_never_dangles_in_import_order_3288() {
         dangling_mine >= 1,
         "the edge to the withheld row is counted on the page carrying its live endpoint"
     );
-    sqlx::query("DELETE FROM memories WHERE namespace = $1")
-        .bind(&ns)
-        .execute(store.pool())
-        .await
-        .expect("cleanup");
 }
 
 /// #3427 (pg) — the namespace scope is a WHERE predicate on the page query:
@@ -427,17 +471,13 @@ async fn pg_export_links_page_never_dangles_in_import_order_3288() {
 /// not carried by the export).
 #[tokio::test]
 async fn pg_export_namespace_scope_is_honoured_on_every_page_3427() {
-    let Some(url) = postgres_url() else {
-        return;
-    };
-    let store = PostgresStore::connect(&url)
-        .await
-        .expect("connect postgres");
+    let env = IsolatedPgStore::new().await;
+    let store = &env.store;
     let run = uuid::Uuid::new_v4().simple().to_string();
     let alice = format!("alice-3427-{run}");
     let bob = format!("bob-3427-{run}");
-    let alice_ids = seed(&store, &alice, 5).await;
-    let bob_ids = seed(&store, &bob, 2).await;
+    let alice_ids = seed(store, &alice, 5).await;
+    let bob_ids = seed(store, &bob, 2).await;
 
     let mut cursor: Option<ExportCursor> = None;
     let mut seen = Vec::new();

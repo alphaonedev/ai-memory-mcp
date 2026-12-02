@@ -47,6 +47,8 @@ use sqlx::Row as _;
 
 mod common;
 use common::pg_barrier;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 /// The admin every router call presents; also the owner of every row.
 const ADMIN: &str = "ai:atoms-10034";
@@ -87,6 +89,7 @@ fn admin_url() -> Option<String> {
 }
 
 async fn scratch_store(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
+    let _ = key_dir_sandbox::pin();
     let db = pg_barrier::ScratchDb::create(admin, SCRATCH_PREFIX)
         .await
         .expect("create scratch database");
@@ -109,15 +112,8 @@ async fn scratch_store(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
 }
 
 fn enable_admin_header_trust() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: set once before any reader, never cleared for the life of
-        // the test binary.
-        unsafe {
-            std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, "1");
-        }
-    });
+    let _ = key_dir_sandbox::pin();
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
 }
 
 fn router_for(store: PostgresStore) -> axum::Router {

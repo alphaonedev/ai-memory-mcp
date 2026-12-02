@@ -36,6 +36,10 @@ use tempfile::TempDir;
 /// Build the `ai-memory --db <path>` command with `AI_MEMORY_NO_CONFIG=1`.
 fn ai_memory_cmd(db_path: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db_path.to_str().unwrap()]);
     cmd

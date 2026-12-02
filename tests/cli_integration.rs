@@ -26,6 +26,10 @@ mod child_stdin_report;
 /// subcommand and any extra args.
 fn ai_memory(db: &std::path::Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["--db", db.to_str().unwrap()]);
@@ -36,6 +40,10 @@ fn ai_memory(db: &std::path::Path) -> Command {
 /// to/from stdin / stdout (`assert_cmd::Command` doesn't surface those).
 fn ai_memory_std(db: &std::path::Path) -> StdCommand {
     let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["--db", db.to_str().unwrap()]);
@@ -46,6 +54,10 @@ fn ai_memory_std(db: &std::path::Path) -> StdCommand {
 fn binary_help_succeeds() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("--help")
@@ -58,6 +70,10 @@ fn binary_help_succeeds() {
 fn binary_version_succeeds() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("--version")
@@ -110,6 +126,10 @@ fn each_subcommand_help() {
     for sub in subcommands {
         Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
             .args([sub, "--help"])
@@ -540,6 +560,10 @@ fn shell_quit_immediately() {
 fn invalid_subcommand_errors_with_useful_message() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("notarealcommand")

@@ -889,9 +889,9 @@ mod tests {
             "embedding",
             "embedding_dim",
             "embedding_space",
-            "atomised_into",
+            crate::models::field_names::ATOMISED_INTO,
             "atom_of",
-            "mentioned_entity_id",
+            crate::models::field_names::MENTIONED_ENTITY_ID,
             "kind_provenance",
         ];
         let memory_json = serde_json::to_value(Memory::default()).unwrap();
@@ -917,10 +917,10 @@ mod tests {
     fn atom_columns_dto_field_set_is_pinned_10031() {
         const ATOM_COLUMN_FIELD_NAMES: &[&str] = &[
             "atom_of",
-            "atomised_into",
+            crate::models::field_names::ATOMISED_INTO,
             "id",
             "kind_provenance",
-            "mentioned_entity_id",
+            crate::models::field_names::MENTIONED_ENTITY_ID,
         ];
         let full = AtomColumnsDto {
             id: "m1".into(),
