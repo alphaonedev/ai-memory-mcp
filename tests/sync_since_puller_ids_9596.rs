@@ -165,6 +165,8 @@ fn fed_config(peer_url: &str, local_id: &str) -> FederationConfig {
         peers: vec![PeerEndpoint {
             id: "peer-0".to_string(),
             sync_push_url: format!("{peer_url}{SYNC_PUSH_PATH}"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: client(),
         sender_agent_id: local_id.to_string(),
@@ -197,6 +199,7 @@ async fn first_pull(
                     &url,
                     None,
                     DAEMON_BATCH,
+                    &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
                 ),
             )
             .await

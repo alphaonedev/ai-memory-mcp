@@ -818,7 +818,7 @@ mod refusal_hint_8290_tests {
 #[cfg(test)]
 mod authenticated_pull_peer_9596_tests {
     use super::{
-        AuthenticatedPullPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
+        ClockAuthenticatedPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
         authenticated_pull_peer, clock_field_mismatch,
     };
     use crate::tls::ClientCertPeerId;
@@ -882,7 +882,7 @@ mod authenticated_pull_peer_9596_tests {
         for (case, &(cert, outcome, header, want)) in cases.iter().enumerate() {
             let got = authenticated_pull_peer(cert, outcome, header);
             assert_eq!(
-                got.as_ref().map(AuthenticatedPullPeer::as_str),
+                got.as_ref().map(ClockAuthenticatedPeer::as_str),
                 want,
                 "#9596 case {case}: authenticated_pull_peer outcome={outcome:?}"
             );
@@ -893,7 +893,7 @@ mod authenticated_pull_peer_9596_tests {
     /// names another principal in `?peer=` or `X-Agent-Id`.
     #[test]
     fn clock_field_mismatch_table_9596() {
-        let authn = AuthenticatedPullPeer(ASSERTED.to_string());
+        let authn = ClockAuthenticatedPeer(ASSERTED.to_string());
         let cases: &[(bool, Option<&str>, Option<&str>, bool)] = &[
             (true, Some(ASSERTED), None, false),
             (true, Some(ASSERTED), Some(ASSERTED), false),
