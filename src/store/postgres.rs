@@ -17768,7 +17768,7 @@ impl PgWriteClock {
     fn from_caller(updated_at: &str) -> StoreResult<Self> {
         Self::normalise(
             parse_rfc3339_required(updated_at)?,
-            "updated_at",
+            crate::models::field_names::UPDATED_AT,
             updated_at,
         )
     }
