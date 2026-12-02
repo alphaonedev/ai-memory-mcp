@@ -866,7 +866,7 @@ fn v102_store_migrates_with_a_baseline_for_every_memory_10040() {
         .expect("version");
     assert!(
         version >= ai_memory::storage::row_attest::ROW_ATTEST_SCHEMA_VERSION,
-        "expected schema version >= {}, got {version}",
+        "migrated version {version} must reach at least ROW_ATTEST_SCHEMA_VERSION ({})",
         ai_memory::storage::row_attest::ROW_ATTEST_SCHEMA_VERSION
     );
     let report = sb.report();
@@ -1267,6 +1267,18 @@ const C8_SUPERSEDE_EXTRA_ROWS: i64 = 2;
 /// Renews made more than a second apart, so each changes the lease row.
 const C8_SPACED_RENEWS: usize = 3;
 const C8_RENEW_SPACING: std::time::Duration = std::time::Duration::from_millis(1_100);
+/// On a loaded host (the unsigned p95 above the budget) the armed p95
+/// overhead may be at most this many times the unsigned p95 (#10144).
+const C8_LOADED_OVERHEAD_RATIO: u64 = 1;
+
+/// The load-normalised bound of a p95 overhead (#10144): exactly `budget`
+/// on a quiet host, where the unsigned p95 is within it; on a loaded host
+/// the overhead is bounded by the unsigned call itself times
+/// [`C8_LOADED_OVERHEAD_RATIO`]. The primary, counted gate is the lib test
+/// `storage::row_attest::tests::recall_cost_10144`.
+fn load_normalised_budget(budget: u64, plain_p95: u64) -> u64 {
+    budget.max(plain_p95.saturating_mul(C8_LOADED_OVERHEAD_RATIO))
+}
 
 fn table_attestations(sb: &Sandbox, table: &str) -> i64 {
     sb.conn()
@@ -1328,7 +1340,8 @@ fn c8_seed(mcp: &mut Mcp) -> Value {
 /// and `leases` at the live key count (plus the cutover and one delete): a
 /// lease renewed `C8_RENEWS` times keeps one attestation, and a round of
 /// recalls adds no more than `MAX_ATTESTATIONS_PER_10K_RECALLS` per 10,000;
-/// the two p95 overhead budgets (signed session minus an unsigned one) hold.
+/// the two p95 overhead budgets (signed session minus an unsigned one) hold,
+/// load-normalised by [`load_normalised_budget`] (#10144).
 #[test]
 fn operational_tables_supersede_and_stay_in_budget_10040() {
     use ai_memory::storage::row_attest::{
@@ -1400,13 +1413,17 @@ fn operational_tables_supersede_and_stay_in_budget_10040() {
     drop(mcp);
     let recall_over = armed_recall.saturating_sub(plain_recall);
     let renew_over = armed_renew.saturating_sub(plain_renew);
+    let recall_bound = load_normalised_budget(RECALL_ATTEST_P95_BUDGET_US, plain_recall);
+    let renew_bound = load_normalised_budget(LEASE_RENEW_ATTEST_P95_BUDGET_US, plain_renew);
     assert!(
-        recall_over <= RECALL_ATTEST_P95_BUDGET_US,
-        "memory_recall p95 overhead {recall_over}us (armed {armed_recall}us, unsigned {plain_recall}us)"
+        recall_over <= recall_bound,
+        "memory_recall p95 overhead {recall_over}us over {recall_bound}us \
+         (budget {RECALL_ATTEST_P95_BUDGET_US}us; armed {armed_recall}us, unsigned {plain_recall}us)"
     );
     assert!(
-        renew_over <= LEASE_RENEW_ATTEST_P95_BUDGET_US,
-        "lease renew p95 overhead {renew_over}us (armed {armed_renew}us, unsigned {plain_renew}us)"
+        renew_over <= renew_bound,
+        "lease renew p95 overhead {renew_over}us over {renew_bound}us \
+         (budget {LEASE_RENEW_ATTEST_P95_BUDGET_US}us; armed {armed_renew}us, unsigned {plain_renew}us)"
     );
     eprintln!(
         "c8: recall p95 armed {armed_recall}us unsigned {plain_recall}us; \
@@ -2390,369 +2407,31 @@ fn rotation_keeps_history_verifiable_and_never_re_signs_10089() {
     assert_ok(&sb.report(), "after the archive is restored");
 }
 
-/// #10111: a write seal (`write_signature`) made under `K_old` still verifies
-/// after a lawful key rotation to `K_new` via `MemoryStore::verify`, a
-/// post-rotation update of that pre-rotation memory under `K_new` succeeds
-/// without tripping `Tampered` and stays clean, and removing or predating
-/// `K_old`'s archive under the trust anchor makes `id_old` fail verification
-/// (never falling back to `K_new` or a database key).
-#[cfg(feature = "sal")]
+const ENV_HTTP_BIND_10109_DB: &str = "AI_MEMORY_TEST_HTTP_BIND_10109_DB";
+const ENV_HTTP_BIND_10109_KEY: &str = "AI_MEMORY_TEST_HTTP_BIND_10109_KEY";
+
+/// #10109: on an armed SQLite store served by a verify-only HTTP daemon (no
+/// session signer installed):
+/// 1. Same-key HTTP rebind (`K_old -> K_old`) returns HTTP 200 with the exact
+///    same success payload as a first bind (not 500 `ATTESTATION_FAILED`), writes
+///    nothing across `memories`, `_agents`, `agent_pubkey_history`, and
+///    `row_attestations`, and leaves `verify_sqlite_with` Clean.
+/// 2. Different-key HTTP rebind (`K_old -> K_new`) returns HTTP 403 with exact
+///    `BIND_PROOF_REFUSED`, writes nothing across all four tables, and leaves
+///    `verify_sqlite_with` Clean.
+/// 3. Non-admin HTTP bind attempt returns HTTP 403, writes nothing across all
+///    four tables, and leaves `verify_sqlite_with` Clean (#10109 r1 item 6).
+///
+/// Runs under BOTH `--features sal` and default (non-SAL) builds (#10109 r1 item 6).
 #[test]
-fn write_seal_verifies_under_retired_key_after_rotation_10111() {
+fn http_bind_pubkey_armed_store_same_key_noop_and_different_key_refused_10109() {
     let (sb, old_key_file, mut mcp) = armed();
-    let id_old = mcp.store("write seal 10111 before rotation");
+    let _id = mcp.store("armed http bind 10109");
     drop(mcp);
-    assert_ok(&sb.report(), "before rotation");
-    let old_key_id = latest(&sb, &id_old).key_id;
-    let old_priv_bytes: [u8; 32] = std::fs::read(&old_key_file)
-        .expect("read K_old priv bytes")
-        .try_into()
-        .expect("32-byte K_old priv");
-    let old_signing = ed25519_dalek::SigningKey::from_bytes(&old_priv_bytes);
-    let old_kp = ai_memory::identity::keypair::AgentKeypair {
-        agent_id: AGENT.to_string(),
-        public: old_signing.verifying_key(),
-        private: Some(old_signing),
-    };
-    let before_copy = vacuum_copy(&sb, "seal-10111-before-rot.db");
-    assert!(
-        store_verdict(&sb, &before_copy, &id_old),
-        "pre-rotation memory verifies under K_old before rotation"
-    );
+    assert_ok(&sb.report(), "before http bind probes");
+    let copy = vacuum_copy(&sb, "armed-http-bind-10109.db");
 
-    let recovery = sb.generate(EXTRA_AGENT);
-    sb.cli_ok(
-        AGENT,
-        &[
-            "identity",
-            "enroll-lineage",
-            "--agent-id",
-            AGENT,
-            "--recovery-pubkey",
-            &recovery,
-        ],
-    );
-    sb.cli_ok(AGENT, &["identity", "succeed", "--agent-id", AGENT]);
-    let archives = retired_archives(&sb);
-    assert_eq!(archives.len(), 1, "rotation archived K_old");
-    assert_ok(&sb.report(), "after rotation");
-
-    let rotated_copy = vacuum_copy(&sb, "seal-10111-after-rot.db");
-    assert!(
-        store_verdict(&sb, &rotated_copy, &id_old),
-        "pre-rotation memory sealed under K_old must still verify after rotation to K_new (#10111)"
-    );
-
-    // Start a K_new session: store a new row AND verify both old and new rows.
-    let key_new = current_key_file(&sb, "rotated-10111.key");
-    let mut mcp = sb.start(&key_new);
-    let id_new = mcp.store("write seal 10111 after rotation");
-    drop(mcp);
-    assert_ok(&sb.report(), "after K_new insert");
-
-    let both_copy = vacuum_copy(&sb, "seal-10111-both-keys.db");
-    assert!(
-        store_verdict(&sb, &both_copy, &id_old),
-        "K_old row still verifies after K_new writes"
-    );
-    assert!(
-        store_verdict(&sb, &both_copy, &id_new),
-        "K_new row verifies under current key"
-    );
-
-    // Post-rotation content update of the pre-rotation K_old row must recognize
-    // the prior K_old seal as intact (not Tampered), re-seal under K_new while
-    // preserving created_at, and verify clean.
-    let mut mcp = sb.start(&key_new);
-    mcp.ok(
-        "memory_update",
-        &json!({
-            "id": id_old,
-            "content": "Updated body after rotation to K_new: long enough prose to store cleanly."
-        }),
-    );
-    drop(mcp);
-    assert_ok(
-        &sb.report(),
-        "after post-rotation content update of K_old row",
-    );
-    let updated_copy = vacuum_copy(&sb, "seal-10111-updated.db");
-    assert!(
-        store_verdict(&sb, &updated_copy, &id_old),
-        "pre-rotation row updated and re-sealed under K_new must verify (#10111)"
-    );
-
-    // On the pre-update snapshot (`both_copy`, where `id_old` still carries K_old's
-    // seal): removing K_old's archive or moving its retirement timestamp before
-    // `id_old`'s write time must refuse verification (no fallback to K_new) and
-    // surface the exact named SealDefect via verify_row_seal_with.
-    let old_row = {
-        let conn = ai_memory::db::open(&both_copy).expect("open both_copy");
-        ai_memory::db::get(&conn, &id_old)
-            .expect("get old_row")
-            .expect("old_row present")
-    };
-    let keys_dir = sb.root.join("keys");
-    assert_eq!(
-        ai_memory::identity::session_signer::verify_row_seal_with(
-            &old_row,
-            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
-        ),
-        ai_memory::identity::session_signer::StoredSealCheck::Verified {
-            key_id: old_key_id.clone(),
-        },
-        "verify_row_seal_with must verify K_old row under K_old's retired anchor key"
-    );
-
-    let archive = &archives[0];
-    let archive_ts: i64 = archive
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.rsplit_once(".pub."))
-        .and_then(|(_, tail)| tail.split('-').next())
-        .and_then(|ts| ts.parse().ok())
-        .expect("parse retired archive unix timestamp");
-    // Sealing a row with K_old dated AFTER the real archive instant against the
-    // unmodified key directory must return the exact OutOfRange defect.
-    let post_ret_ts = chrono::DateTime::from_timestamp(archive_ts + 60, 0)
-        .expect("post-retirement timestamp")
-        .to_rfc3339();
-    let mut post_ret_row = ai_memory::models::Memory {
-        id: uuid::Uuid::new_v4().to_string(),
-        namespace: "seal-10111".to_string(),
-        title: "post-retirement seal 10111".to_string(),
-        content: "row sealed with retired K_old after retirement".to_string(),
-        created_at: post_ret_ts.clone(),
-        updated_at: post_ret_ts,
-        metadata: json!({
-            "agent_id": AGENT,
-            "attest_level": "agent_attested",
-        }),
-        ..ai_memory::models::Memory::default()
-    };
-    let post_ret_sig =
-        ai_memory::identity::attest::sign_memory_write(&old_kp, &post_ret_row, AGENT)
-            .expect("sign post-retirement row with K_old");
-    ai_memory::identity::attest::persist_write_signature(&mut post_ret_row, &post_ret_sig);
-    assert_eq!(
-        ai_memory::identity::session_signer::verify_row_seal_with(
-            &post_ret_row,
-            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
-        ),
-        ai_memory::identity::session_signer::StoredSealCheck::Defect(
-            ai_memory::identity::session_signer::SealDefect::OutOfRange {
-                key_id: old_key_id.clone(),
-                valid_from: None,
-                valid_to: Some(archive_ts),
-            }
-        ),
-        "K_old seal dated after its real archive instant must be exact OutOfRange defect"
-    );
-
-    let retired_bytes = std::fs::read(archive).expect("read retired archive");
-    std::fs::remove_file(archive).expect("remove retired archive");
-    assert_eq!(
-        ai_memory::identity::session_signer::verify_row_seal_with(
-            &old_row,
-            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
-        ),
-        ai_memory::identity::session_signer::StoredSealCheck::Defect(
-            ai_memory::identity::session_signer::SealDefect::UnknownKey {
-                agent_id: AGENT.to_string(),
-            }
-        ),
-        "missing retired archive must report UnknownKey defect, never fallback to K_new"
-    );
-    assert!(
-        !store_verdict(&sb, &both_copy, &id_old),
-        "missing retired key archive must not verify or fall back to K_new"
-    );
-
-    let early = sb
-        .root
-        .join("keys")
-        .join(format!("{AGENT}.pub.{EARLY_ARCHIVE_TS}"));
-    std::fs::write(&early, &retired_bytes).expect("write early archive");
-    let expected_oor = ai_memory::identity::session_signer::SealDefect::OutOfRange {
-        key_id: old_key_id.clone(),
-        valid_from: None,
-        valid_to: Some(EARLY_ARCHIVE_TS),
-    };
-    assert_eq!(
-        ai_memory::identity::session_signer::verify_row_seal_with(
-            &old_row,
-            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
-        ),
-        ai_memory::identity::session_signer::StoredSealCheck::Defect(expected_oor.clone()),
-        "retired key ending before write time must report exact OutOfRange defect"
-    );
-    assert_eq!(
-        expected_oor.to_string(),
-        format!(
-            "write seal key_id {old_key_id} used outside its anchored validity (from None to Some({EARLY_ARCHIVE_TS}))"
-        )
-    );
-    assert!(
-        !store_verdict(&sb, &both_copy, &id_old),
-        "retired key with validity ending before write time must not verify"
-    );
-
-    // Unanchored empty key dir -> exact Unanchored::Empty defect (never falls back to DB key).
-    let empty_keys = sb.root.join("empty-keys-10111");
-    std::fs::create_dir_all(&empty_keys).expect("empty key dir");
-    set_mode(&empty_keys, 0o700);
-    assert_eq!(
-        ai_memory::identity::session_signer::verify_row_seal_with(
-            &old_row,
-            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&empty_keys),
-        ),
-        ai_memory::identity::session_signer::StoredSealCheck::Defect(
-            ai_memory::identity::session_signer::SealDefect::Unanchored(
-                ai_memory::storage::row_attest::anchor::Unanchored::Empty { path: empty_keys }
-            )
-        )
-    );
-
-    std::fs::remove_file(&early).expect("remove early archive");
-    std::fs::write(archive, &retired_bytes).expect("restore archive");
-    assert!(
-        store_verdict(&sb, &both_copy, &id_old),
-        "restoring retired archive restores verification"
-    );
-}
-
-/// S1 (#10173): a malformed key directory (one badly named archive file) must
-/// refuse BOTH `memory_update` and `memory_store` with the exact named
-/// `Unanchored` reason (never `Tampered` / "stored seal does not verify" and
-/// never bare `SEAL_REFUSAL_PREFIX`).
-#[cfg(feature = "sal")]
-#[test]
-fn malformed_key_dir_refuses_update_and_store_with_exact_unanchored_reason_10173() {
-    let (sb, _key_file, mut mcp) = armed();
-    let id = mcp.store("seed row before anchor corruption 10173");
-
-    let bad_file = sb.root.join("keys").join("stray.pub.not-a-ts");
-    std::fs::write(&bad_file, b"garbage").expect("plant badly named file in keys dir");
-
-    let (upd_err, upd_text) = mcp.call_raw(
-        "memory_update",
-        &json!({
-            "id": id,
-            "content": "Attempted update after key dir became malformed (10173)."
-        }),
-    );
-    assert!(
-        upd_err,
-        "update under malformed anchor must fail: {upd_text}"
-    );
-    assert!(
-        !upd_text.contains("stored seal does not verify"),
-        "S1: malformed anchor must NOT be misreported as Tampered, got: {upd_text}"
-    );
-    assert!(
-        upd_text.contains("trust anchor unusable") && upd_text.contains("stray.pub.not-a-ts"),
-        "S1: update must surface exact Unanchored reason naming bad file, got: {upd_text}"
-    );
-
-    let (store_err, store_text) = mcp.call_raw(
-        "memory_store",
-        &json!({
-            "title": "store under malformed anchor 10173",
-            "content": "Attempted store after key dir became malformed (10173).",
-            "namespace": ATTEST_NS_10040,
-            "kind": "observation"
-        }),
-    );
-    assert!(
-        store_err,
-        "store under malformed anchor must fail: {store_text}"
-    );
-    assert!(
-        store_text.contains("trust anchor unusable") && store_text.contains("stray.pub.not-a-ts"),
-        "S1: store must surface exact Unanchored reason naming bad file, got: {store_text}"
-    );
-}
-
-#[cfg(feature = "sal")]
-#[test]
-#[ignore = "subprocess helper for bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171"]
-fn store_verify_report_child_10171() {
-    use ai_memory::store::sqlite::SqliteStore;
-    use ai_memory::store::{CallerContext, MemoryStore as _};
-    let db = std::env::var_os(ENV_VERDICT_DB).expect("verify-report child: no store path");
-    let id = std::env::var(ENV_VERDICT_ID).expect("verify-report child: no memory id");
-    let store = SqliteStore::open(PathBuf::from(db)).expect("open store copy");
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("runtime");
-    let report = rt
-        .block_on(store.verify(&CallerContext::for_agent(AGENT), &id))
-        .expect("verify");
-    let json_report = serde_json::json!({
-        "signature_verified": report.signature_verified,
-        "integrity_ok": report.integrity_ok,
-        "findings": report.findings,
-    });
-    println!("VERIFY_REPORT_10171={json_report}");
-}
-
-/// F2 (#10171): a key bound in the database but absent from the trust anchor is
-/// refused at `install_from_env` admission (never admitted only to fail later
-/// as `Tampered`), and `MemoryStore::verify` surfaces the exact `SealDefect`
-/// reason in `VerifyReport.findings` (never bare `false`).
-#[cfg(feature = "sal")]
-#[test]
-fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171() {
-    let (sb, key_file, mut mcp) = armed();
-    let id = mcp.store("row for verify defect check 10171");
-    drop(mcp);
-
-    let copy = vacuum_copy(&sb, "verify-defect-10171.db");
-    let _other = sb.generate(EXTRA_AGENT);
-
-    // Part A: MCP boot with a bound-but-unanchored key must refuse at install_from_env.
-    // Use an anchor dir that has only EXTRA_AGENT's key (no AGENT.pub / AGENT.priv,
-    // so main's #3147 public-from-private self-heal cannot re-derive AGENT.pub).
-    let part_a_keys = sb.root.join("keys-unanchored-10171");
-    std::fs::create_dir_all(&part_a_keys).expect("create part-a anchor dir");
-    set_mode(&part_a_keys, 0o700);
-    std::fs::copy(
-        sb.root.join("keys").join(format!("{EXTRA_AGENT}.pub")),
-        part_a_keys.join(format!("{EXTRA_AGENT}.pub")),
-    )
-    .expect("copy extra agent pub");
-    let mut cmd = sb.base_command(AGENT, "0");
-    cmd.args([
-        "--db",
-        sb.db().to_str().expect("db utf8"),
-        "mcp",
-        "--profile",
-        "full",
-        "--tier",
-        "keyword",
-    ])
-    .env("AI_MEMORY_KEY_DIR", &part_a_keys)
-    .env(ENV_KEY_FILE, &key_file)
-    .stdin(Stdio::null());
-    let out = cmd.output().expect("run mcp boot with unanchored key");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "F2: MCP boot with bound-but-unanchored key must be refused (status={:?}, stdout={stdout:?}, stderr={stderr:?})",
-        out.status
-    );
-    assert!(
-        stderr.contains(ai_memory::identity::session_signer::REFUSE_KEY_NOT_ANCHORED),
-        "F2: expected exact unanchored-key install refusal, got: {stderr}"
-    );
-
-    // Part B: `MemoryStore::verify` on `copy` with AGENT's key absent from
-    // anchor must surface the exact SealDefect reason in `findings` (not bare false).
-    let agent_pub = sb.root.join("keys").join(format!("{AGENT}.pub"));
-    let saved_pub = std::fs::read(&agent_pub).expect("read agent pub");
-    std::fs::remove_file(&agent_pub).expect("remove agent pub from anchor");
-    let child = Command::new(std::env::current_exe().expect("test binary path"))
+    let out = Command::new(std::env::current_exe().expect("test binary"))
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", sb.root.join("home"))
@@ -2760,38 +2439,326 @@ fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171()
         .env("TMPDIR", &sb.root)
         .env("AI_MEMORY_KEY_DIR", sb.root.join("keys"))
         .env("AI_MEMORY_NO_CONFIG", "1")
-        .env(ENV_VERDICT_DB, &copy)
-        .env(ENV_VERDICT_ID, &id)
+        .env(ENV_HTTP_BIND_10109_DB, &copy)
+        .env(ENV_HTTP_BIND_10109_KEY, &old_key_file)
         .args([
             "--exact",
-            "store_verify_report_child_10171",
+            "http_bind_pubkey_armed_child_10109",
             "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
         .stdin(Stdio::null())
         .output()
-        .expect("run verify-report child");
-    let stdout = String::from_utf8_lossy(&child.stdout);
+        .expect("run armed http bind child");
     assert!(
-        child.status.success(),
-        "verify-report child failed: {stdout}{}",
-        String::from_utf8_lossy(&child.stderr)
+        out.status.success(),
+        "armed http bind child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    let payload = stdout
-        .lines()
-        .find_map(|ln| ln.split_once("VERIFY_REPORT_10171=").map(|(_, v)| v))
-        .unwrap_or_else(|| panic!("VERIFY_REPORT_10171 line missing in: {stdout}"));
-    let parsed: Value = serde_json::from_str(payload).expect("parse verify report json");
-    assert_eq!(parsed["signature_verified"], false);
-    let findings = parsed["findings"].as_array().expect("findings array");
-    let want = format!("write seal names agent {AGENT} with no key in the trust anchor");
-    assert!(
-        findings.iter().any(|f| f.as_str() == Some(want.as_str())),
-        "F2: memory verify must surface exact SealDefect in findings ({want:?}), got: {findings:?}"
-    );
+}
 
-    std::fs::write(&agent_pub, &saved_pub).expect("restore agent pub");
+const ADMIN_CALLER_10109: &str = "ai:ops-admin-10109";
+const ADMIN_TOKEN_10109: &str = "10109-admin-per-agent-token-0123456789abcdef";
+const NON_ADMIN_CALLER_10109: &str = "ai:non-admin-10109";
+const NON_ADMIN_TOKEN_10109: &str = "10109-non-admin-token-0123456789abcdef";
+
+#[derive(Debug, PartialEq, Eq)]
+struct FourTableSnapshot {
+    memories: Vec<(String, String, String, String)>,
+    agents: Vec<(String, String, String)>,
+    history: Vec<(i64, String, String, Option<String>)>,
+    attestations: Vec<Attestation>,
+}
+
+fn snapshot_four_tables_10109(path: &Path) -> FourTableSnapshot {
+    let c = rusqlite::Connection::open(path).expect("inspect db");
+    let memories = c
+        .prepare("SELECT id, updated_at, metadata, content FROM memories ORDER BY id")
+        .expect("prep memories")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .expect("q memories")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("col memories");
+    let agents = c
+        .prepare(
+            "SELECT updated_at, metadata, content FROM memories WHERE namespace = '_agents' ORDER BY id",
+        )
+        .expect("prep _agents")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("q _agents")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("col _agents");
+    let history = c
+        .prepare(
+            "SELECT version, pubkey_b64, bound_at, superseded_at FROM agent_pubkey_history ORDER BY agent_id, version",
+        )
+        .expect("prep history")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .expect("q history")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("col history");
+    let attestations = read_attestations(&c).expect("read attestations");
+    FourTableSnapshot {
+        memories,
+        agents,
+        history,
+        attestations,
+    }
+}
+
+fn build_verify_only_http_router_10109(db_path: &Path) -> axum::Router {
+    use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
+    use ai_memory::handlers::{ApiKeyState, AppState, Db};
+    use std::sync::Arc;
+
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
+    let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
+    registry.mutate(|m| {
+        *m = std::collections::HashMap::from([
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN_10109),
+                ADMIN_CALLER_10109.to_string(),
+            ),
+            (
+                ai_memory::handlers::identity_binding::api_key_sha256_hex(NON_ADMIN_TOKEN_10109),
+                NON_ADMIN_CALLER_10109.to_string(),
+            ),
+        ]);
+    });
+    let conn = ai_memory::db::open(db_path).expect("open db");
+    let db: Db = Arc::new(tokio::sync::Mutex::new((
+        conn,
+        db_path.to_path_buf(),
+        ResolvedTtl::default(),
+        true,
+    )));
+    #[cfg(feature = "sal")]
+    let store: Arc<dyn ai_memory::store::MemoryStore> =
+        Arc::new(ai_memory::store::sqlite::SqliteStore::open(db_path).expect("SqliteStore"));
+    let app_state = AppState {
+        db,
+        embedder: Arc::new(None),
+        vector_index: Arc::new(tokio::sync::Mutex::new(None)),
+        federation: Arc::new(None),
+        tier_config: Arc::new(FeatureTier::Keyword.config()),
+        scoring: Arc::new(ResolvedScoring::default()),
+        profile: Arc::new(ai_memory::profile::Profile::core()),
+        mcp_config: Arc::new(None),
+        active_keypair: Arc::new(None),
+        family_embeddings: Arc::new(tokio::sync::RwLock::new(Some(Vec::new()))),
+        storage_backend: ai_memory::handlers::StorageBackend::Sqlite,
+        #[cfg(feature = "sal")]
+        store,
+        llm: Arc::new(ai_memory::reload::SwappableLlm::new(None)),
+        auto_tag_model: Arc::new(None),
+        llm_call_timeout: std::time::Duration::from_secs(30),
+        replay_cache: Arc::new(ai_memory::identity::replay::ReplayCache::default()),
+        verify_require_nonce: false,
+        federation_nonce_cache: Arc::new(
+            ai_memory::identity::replay::FederationNonceCache::default(),
+        ),
+        autonomous_hooks: false,
+        auto_tag_queue: None,
+        atomise_queue: None,
+        recall_scope: Arc::new(None),
+        deferred_audit_queue: Arc::new(None),
+        admin_agent_ids: Arc::new(vec![ADMIN_CALLER_10109.to_string()]),
+        rule_cache: Arc::new(ai_memory::governance::rule_cache::RuleCache::new()),
+        resolved_models: Arc::new(ai_memory::reload::Swappable::new(
+            ai_memory::config::ResolvedModels::default(),
+        )),
+        runtime: ai_memory::runtime_context::RuntimeContext::global_arc(),
+        max_page_size: ai_memory::handlers::MAX_BULK_SIZE,
+        enrolled_agent_keys: Arc::clone(&registry),
+        http_identity_mode: ai_memory::config::HttpIdentityMode::default(),
+    };
+    ai_memory::build_router(
+        ApiKeyState {
+            key: None,
+            mtls_enforced: false,
+            enrolled_agent_keys: registry,
+            identity_mode: ai_memory::config::HttpIdentityMode::default(),
+            ..Default::default()
+        },
+        app_state,
+    )
+}
+
+async fn send_http_bind_10109(
+    router: axum::Router,
+    kp: &ai_memory::identity::keypair::AgentKeypair,
+) -> (axum::http::StatusCode, Value) {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    let pubkey_b64 = kp.public_base64();
+    let signing = kp.private.as_ref().expect("private key");
+    let ch_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/agents/{AGENT}/pubkey/challenge"))
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER_10109)
+        .header("x-api-key", ADMIN_TOKEN_10109)
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "pubkey_b64": pubkey_b64 })).expect("json"),
+        ))
+        .expect("ch req");
+    let ch_resp = router.clone().oneshot(ch_req).await.expect("ch resp");
+    assert_eq!(ch_resp.status(), StatusCode::OK, "challenge issued");
+    let ch_bytes = axum::body::to_bytes(ch_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .expect("ch bytes");
+    let ch_json: Value = serde_json::from_slice(&ch_bytes).expect("ch json");
+    let challenge = ai_memory::identity::pubkey_bind::BindChallenge {
+        nonce_b64: ch_json["nonce"].as_str().expect("nonce").to_string(),
+        agent_id: AGENT.to_string(),
+        pubkey_b64: pubkey_b64.clone(),
+        expires_at: ch_json["expires_at"]
+            .as_str()
+            .expect("expires_at")
+            .to_string(),
+    };
+    let proof_b64 = ai_memory::identity::pubkey_bind::sign_bind_challenge(signing, &challenge);
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/agents/{AGENT}/pubkey"))
+        .header("content-type", "application/json")
+        .header("x-agent-id", ADMIN_CALLER_10109)
+        .header("x-api-key", ADMIN_TOKEN_10109)
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "pubkey_b64": pubkey_b64,
+                "nonce": challenge.nonce_b64,
+                "proof_b64": proof_b64,
+            }))
+            .expect("json"),
+        ))
+        .expect("put req");
+    let put_resp = router.oneshot(put_req).await.expect("put resp");
+    let status = put_resp.status();
+    let bytes = axum::body::to_bytes(put_resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .expect("put bytes");
+    let body: Value = serde_json::from_slice(&bytes).expect("put json");
+    (status, body)
+}
+
+#[test]
+#[ignore = "child helper of http_bind_pubkey_armed_store_same_key_noop_and_different_key_refused_10109"]
+fn http_bind_pubkey_armed_child_10109() {
+    use axum::http::StatusCode;
+
+    let db_path = PathBuf::from(std::env::var_os(ENV_HTTP_BIND_10109_DB).expect("db env"));
+    let key_path = PathBuf::from(std::env::var_os(ENV_HTTP_BIND_10109_KEY).expect("key env"));
+    let key_dir = PathBuf::from(std::env::var_os("AI_MEMORY_KEY_DIR").expect("key dir env"));
+
+    let priv_bytes: [u8; 32] = std::fs::read(&key_path)
+        .expect("read K_old")
+        .try_into()
+        .expect("32-byte key");
+    let k_old_signing = ed25519_dalek::SigningKey::from_bytes(&priv_bytes);
+    let k_old = ai_memory::identity::keypair::AgentKeypair {
+        agent_id: AGENT.to_string(),
+        public: k_old_signing.verifying_key(),
+        private: Some(k_old_signing),
+    };
+    let k_new = ai_memory::identity::keypair::generate("attacker-10109").expect("k_new");
+
+    // No session signer installed: verify-only HTTP daemon on an armed store.
+    assert!(ai_memory::identity::session_signer::session_signer().is_none());
+    let router = build_verify_only_http_router_10109(&db_path);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+
+    let before = snapshot_four_tables_10109(&db_path);
+    let anchor = TrustAnchor::load_dir(&key_dir);
+
+    // 1. Same-key rebind on armed store with verify-only daemon: 200 OK, zero writes, Clean.
+    let (same_status, same_body) = rt.block_on(send_http_bind_10109(router.clone(), &k_old));
+    assert_eq!(
+        same_status,
+        StatusCode::OK,
+        "armed verify-only daemon same-key rebind must succeed (not 500): body={same_body}"
+    );
+    assert_eq!(same_body, json!({ "bound": true, "agent_id": AGENT }));
+    assert_eq!(
+        snapshot_four_tables_10109(&db_path),
+        before,
+        "same-key rebind on armed store must write zero rows in all four tables"
+    );
+    let inspect = rusqlite::Connection::open(&db_path).expect("verify db");
+    assert_ok(
+        &verify_sqlite_with(&inspect, &anchor).expect("verify"),
+        "after armed same-key rebind",
+    );
+    drop(inspect);
+
+    // 2. Different-key rebind on armed store: 403 BIND_PROOF_REFUSED, zero writes, Clean.
+    let (diff_status, diff_body) = rt.block_on(send_http_bind_10109(router.clone(), &k_new));
+    assert_eq!(
+        diff_status,
+        StatusCode::FORBIDDEN,
+        "different-key rebind on armed store must return 403: body={diff_body}"
+    );
+    assert_eq!(
+        diff_body,
+        json!({ "error": ai_memory::errors::msg::BIND_PROOF_REFUSED }),
+        "different-key refusal body must remain exact BIND_PROOF_REFUSED"
+    );
+    assert_eq!(
+        snapshot_four_tables_10109(&db_path),
+        before,
+        "different-key refusal on armed store must write zero rows in all four tables"
+    );
+    let inspect = rusqlite::Connection::open(&db_path).expect("verify db");
+    assert_ok(
+        &verify_sqlite_with(&inspect, &anchor).expect("verify"),
+        "after armed different-key refusal",
+    );
+    drop(inspect);
+
+    // 3. Non-admin caller on armed store (#10109 r1 item 6): 403, zero writes, Clean.
+    let non_admin_status = rt.block_on(async {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/v1/agents/{AGENT}/pubkey"))
+            .header("content-type", "application/json")
+            .header("x-agent-id", NON_ADMIN_CALLER_10109)
+            .header("x-api-key", NON_ADMIN_TOKEN_10109)
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "pubkey_b64": k_old.public_base64(),
+                    "nonce": "non-admin-nonce",
+                    "proof_b64": "non-admin-proof",
+                }))
+                .expect("json"),
+            ))
+            .expect("non-admin req");
+        router.oneshot(req).await.expect("non-admin resp").status()
+    });
+    assert_eq!(
+        non_admin_status,
+        StatusCode::FORBIDDEN,
+        "non-admin bind attempt on armed store must return 403"
+    );
+    assert_eq!(
+        snapshot_four_tables_10109(&db_path),
+        before,
+        "non-admin refusal on armed store must write zero rows in all four tables"
+    );
+    let inspect = rusqlite::Connection::open(&db_path).expect("verify db");
+    assert_ok(
+        &verify_sqlite_with(&inspect, &anchor).expect("verify"),
+        "after armed non-admin refusal",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3249,4 +3216,529 @@ fn boot_and_list(sb: &Sandbox, key: &Path) -> (Vec<i64>, String) {
         .filter_map(|v| v.get("id").and_then(Value::as_i64))
         .collect();
     (answered, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+// ---------------------------------------------------------------------------
+// #10116: the streaming SQLite read fails closed
+// ---------------------------------------------------------------------------
+
+/// The streamed attestation read stops at the attestation that cannot be
+/// decoded. That stops the whole verify with this exact error. It never
+/// gives a report built from the rows read before it.
+const UNDECODABLE_SEQ_10116: &str = "Invalid column type Text at index: 3, name: seq";
+
+/// I4 (#10116): an attestation whose `seq` cannot be decoded, in the middle
+/// of the streamed `memories` read, makes `verify_sqlite_with` an error
+/// with its exact reason, never a clean or partial report.
+#[test]
+fn streaming_read_fails_closed_on_an_undecodable_row_10116() {
+    let (sb, _key, mut mcp) = armed();
+    for i in 0..3 {
+        mcp.store(&format!("attest stream {i} 10116"));
+    }
+    drop(mcp);
+    assert!(sb.report().ok(), "clean before the cut");
+    let n = sb
+        .seed_conn()
+        .execute(
+            "UPDATE row_attestations SET seq = 'x-10116' WHERE id = \
+             (SELECT min(id) FROM row_attestations WHERE table_name = 'memories' AND seq > 0)",
+            [],
+        )
+        .expect("raw write");
+    assert_eq!(n, 1, "one attestation made undecodable");
+    let got = verify_sqlite_with(&sb.conn(), &TrustAnchor::load_dir(&sb.root.join("keys")));
+    assert_eq!(
+        got.map(|r| r.ok()).map_err(|e| format!("{e:#}")),
+        Err(UNDECODABLE_SEQ_10116.to_string())
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #10116 lane 2, J3: a clean verify rewrites the anchored seal only when a
+// mark moves
+// ---------------------------------------------------------------------------
+
+/// The one seal file of `sb` with its bytes, inode and mtime.
+fn seal_file_id_10116(sb: &Sandbox) -> (Vec<u8>, u64, std::time::SystemTime) {
+    let seals = sb
+        .root
+        .join("keys")
+        .join(ai_memory::storage::row_attest::seal::SEAL_DIR);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&seals).expect("seal dir") {
+        let path = entry.expect("seal entry").path();
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    assert_eq!(files.len(), 1, "one seal for the one store: {files:?}");
+    let meta = std::fs::metadata(&files[0]).expect("seal metadata");
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let ino = 0;
+    (
+        std::fs::read(&files[0]).expect("seal bytes"),
+        ino,
+        meta.modified().expect("seal mtime"),
+    )
+}
+
+/// J3 end to end through `audit verify-rows`: a second clean verify that
+/// sees nothing new leaves the seal file as it was (bytes, inode, mtime);
+/// a clean verify after a new signed write moves it (a new file, new
+/// marks); a defective verify never writes it.
+#[test]
+fn clean_verify_rewrites_the_seal_only_when_a_mark_moves_10116() {
+    let (sb, key, mut mcp) = armed();
+    mcp.store("seal cost one 10116");
+    drop(mcp);
+    let keys = sb.root.join("keys");
+    let (code, report) = verify_rows(&sb, &keys);
+    assert_eq!(code, VERIFY_ROWS_EXIT_CLEAN, "first clean verify: {report}");
+    let first = seal_file_id_10116(&sb);
+
+    let (code, report) = verify_rows(&sb, &keys);
+    assert_eq!(
+        code, VERIFY_ROWS_EXIT_CLEAN,
+        "second clean verify: {report}"
+    );
+    assert_eq!(
+        seal_file_id_10116(&sb),
+        first,
+        "an equal clean verify leaves the seal as it was"
+    );
+
+    let mut mcp = sb.start(&key);
+    let id = mcp.store("seal cost two 10116");
+    drop(mcp);
+    let (code, report) = verify_rows(&sb, &keys);
+    assert_eq!(
+        code, VERIFY_ROWS_EXIT_CLEAN,
+        "verify after a write: {report}"
+    );
+    let moved = seal_file_id_10116(&sb);
+    assert_ne!(moved.0, first.0, "the seal records the new marks");
+    #[cfg(unix)]
+    assert_ne!(moved.1, first.1, "an advance is a new file (atomic rename)");
+
+    sb.raw(
+        "UPDATE memories SET content = 'tampered 10116' WHERE id = ?1",
+        &id,
+    );
+    let (code, report) = verify_rows(&sb, &keys);
+    assert_eq!(
+        code, VERIFY_ROWS_EXIT_DEFECTIVE,
+        "tampered verify: {report}"
+    );
+    assert_eq!(
+        seal_file_id_10116(&sb),
+        moved,
+        "a defective verify never writes the seal"
+    );
+}
+
+/// #10111: a write seal (`write_signature`) made under `K_old` still verifies
+/// after a lawful key rotation to `K_new` via `MemoryStore::verify`, a
+/// post-rotation update of that pre-rotation memory under `K_new` succeeds
+/// without tripping `Tampered` and stays clean, and removing or predating
+/// `K_old`'s archive under the trust anchor makes `id_old` fail verification
+/// (never falling back to `K_new` or a database key).
+#[cfg(feature = "sal")]
+#[test]
+fn write_seal_verifies_under_retired_key_after_rotation_10111() {
+    let (sb, old_key_file, mut mcp) = armed();
+    let id_old = mcp.store("write seal 10111 before rotation");
+    drop(mcp);
+    assert_ok(&sb.report(), "before rotation");
+    let old_key_id = latest(&sb, &id_old).key_id;
+    let old_priv_bytes: [u8; 32] = std::fs::read(&old_key_file)
+        .expect("read K_old priv bytes")
+        .try_into()
+        .expect("32-byte K_old priv");
+    let old_signing = ed25519_dalek::SigningKey::from_bytes(&old_priv_bytes);
+    let old_kp = ai_memory::identity::keypair::AgentKeypair {
+        agent_id: AGENT.to_string(),
+        public: old_signing.verifying_key(),
+        private: Some(old_signing),
+    };
+    let before_copy = vacuum_copy(&sb, "seal-10111-before-rot.db");
+    assert!(
+        store_verdict(&sb, &before_copy, &id_old),
+        "pre-rotation memory verifies under K_old before rotation"
+    );
+
+    let recovery = sb.generate(EXTRA_AGENT);
+    sb.cli_ok(
+        AGENT,
+        &[
+            "identity",
+            "enroll-lineage",
+            "--agent-id",
+            AGENT,
+            "--recovery-pubkey",
+            &recovery,
+        ],
+    );
+    sb.cli_ok(AGENT, &["identity", "succeed", "--agent-id", AGENT]);
+    let archives = retired_archives(&sb);
+    assert_eq!(archives.len(), 1, "rotation archived K_old");
+    assert_ok(&sb.report(), "after rotation");
+
+    let rotated_copy = vacuum_copy(&sb, "seal-10111-after-rot.db");
+    assert!(
+        store_verdict(&sb, &rotated_copy, &id_old),
+        "pre-rotation memory sealed under K_old must still verify after rotation to K_new (#10111)"
+    );
+
+    // Start a K_new session: store a new row AND verify both old and new rows.
+    let key_new = current_key_file(&sb, "rotated-10111.key");
+    let mut mcp = sb.start(&key_new);
+    let id_new = mcp.store("write seal 10111 after rotation");
+    drop(mcp);
+    assert_ok(&sb.report(), "after K_new insert");
+
+    let both_copy = vacuum_copy(&sb, "seal-10111-both-keys.db");
+    assert!(
+        store_verdict(&sb, &both_copy, &id_old),
+        "K_old row still verifies after K_new writes"
+    );
+    assert!(
+        store_verdict(&sb, &both_copy, &id_new),
+        "K_new row verifies under current key"
+    );
+
+    // Post-rotation content update of the pre-rotation K_old row must recognize
+    // the prior K_old seal as intact (not Tampered), re-seal under K_new while
+    // preserving created_at, and verify clean.
+    let mut mcp = sb.start(&key_new);
+    mcp.ok(
+        "memory_update",
+        &json!({
+            "id": id_old,
+            "content": "Updated body after rotation to K_new: long enough prose to store cleanly."
+        }),
+    );
+    drop(mcp);
+    assert_ok(
+        &sb.report(),
+        "after post-rotation content update of K_old row",
+    );
+    let updated_copy = vacuum_copy(&sb, "seal-10111-updated.db");
+    assert!(
+        store_verdict(&sb, &updated_copy, &id_old),
+        "pre-rotation row updated and re-sealed under K_new must verify (#10111)"
+    );
+
+    // On the pre-update snapshot (`both_copy`, where `id_old` still carries K_old's
+    // seal): removing K_old's archive or moving its retirement timestamp before
+    // `id_old`'s write time must refuse verification (no fallback to K_new) and
+    // surface the exact named SealDefect via verify_row_seal_with.
+    let old_row = {
+        let conn = ai_memory::db::open(&both_copy).expect("open both_copy");
+        ai_memory::db::get(&conn, &id_old)
+            .expect("get old_row")
+            .expect("old_row present")
+    };
+    let keys_dir = sb.root.join("keys");
+    assert_eq!(
+        ai_memory::identity::session_signer::verify_row_seal_with(
+            &old_row,
+            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
+        ),
+        ai_memory::identity::session_signer::StoredSealCheck::Verified {
+            key_id: old_key_id.clone(),
+        },
+        "verify_row_seal_with must verify K_old row under K_old's retired anchor key"
+    );
+
+    let archive = &archives[0];
+    let archive_ts: i64 = archive
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.rsplit_once(".pub."))
+        .and_then(|(_, tail)| tail.split('-').next())
+        .and_then(|ts| ts.parse().ok())
+        .expect("parse retired archive unix timestamp");
+    // Sealing a row with K_old dated AFTER the real archive instant against the
+    // unmodified key directory must return the exact OutOfRange defect.
+    let post_ret_ts = chrono::DateTime::from_timestamp(archive_ts + 60, 0)
+        .expect("post-retirement timestamp")
+        .to_rfc3339();
+    let mut post_ret_row = ai_memory::models::Memory {
+        id: uuid::Uuid::new_v4().to_string(),
+        namespace: "seal-10111".to_string(),
+        title: "post-retirement seal 10111".to_string(),
+        content: "row sealed with retired K_old after retirement".to_string(),
+        created_at: post_ret_ts.clone(),
+        updated_at: post_ret_ts,
+        metadata: json!({
+            "agent_id": AGENT,
+            "attest_level": "agent_attested",
+        }),
+        ..ai_memory::models::Memory::default()
+    };
+    let post_ret_sig =
+        ai_memory::identity::attest::sign_memory_write(&old_kp, &post_ret_row, AGENT)
+            .expect("sign post-retirement row with K_old");
+    ai_memory::identity::attest::persist_write_signature(&mut post_ret_row, &post_ret_sig);
+    assert_eq!(
+        ai_memory::identity::session_signer::verify_row_seal_with(
+            &post_ret_row,
+            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
+        ),
+        ai_memory::identity::session_signer::StoredSealCheck::Defect(
+            ai_memory::identity::session_signer::SealDefect::OutOfRange {
+                key_id: old_key_id.clone(),
+                valid_from: None,
+                valid_to: Some(archive_ts),
+            }
+        ),
+        "K_old seal dated after its real archive instant must be exact OutOfRange defect"
+    );
+
+    let retired_bytes = std::fs::read(archive).expect("read retired archive");
+    std::fs::remove_file(archive).expect("remove retired archive");
+    assert_eq!(
+        ai_memory::identity::session_signer::verify_row_seal_with(
+            &old_row,
+            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
+        ),
+        ai_memory::identity::session_signer::StoredSealCheck::Defect(
+            ai_memory::identity::session_signer::SealDefect::UnknownKey {
+                agent_id: AGENT.to_string(),
+            }
+        ),
+        "missing retired archive must report UnknownKey defect, never fallback to K_new"
+    );
+    assert!(
+        !store_verdict(&sb, &both_copy, &id_old),
+        "missing retired key archive must not verify or fall back to K_new"
+    );
+
+    let early = sb
+        .root
+        .join("keys")
+        .join(format!("{AGENT}.pub.{EARLY_ARCHIVE_TS}"));
+    std::fs::write(&early, &retired_bytes).expect("write early archive");
+    let expected_oor = ai_memory::identity::session_signer::SealDefect::OutOfRange {
+        key_id: old_key_id.clone(),
+        valid_from: None,
+        valid_to: Some(EARLY_ARCHIVE_TS),
+    };
+    assert_eq!(
+        ai_memory::identity::session_signer::verify_row_seal_with(
+            &old_row,
+            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&keys_dir),
+        ),
+        ai_memory::identity::session_signer::StoredSealCheck::Defect(expected_oor.clone()),
+        "retired key ending before write time must report exact OutOfRange defect"
+    );
+    assert_eq!(
+        expected_oor.to_string(),
+        format!(
+            "write seal key_id {old_key_id} used outside its anchored validity (from None to Some({EARLY_ARCHIVE_TS}))"
+        )
+    );
+    assert!(
+        !store_verdict(&sb, &both_copy, &id_old),
+        "retired key with validity ending before write time must not verify"
+    );
+
+    // Unanchored empty key dir -> exact Unanchored::Empty defect (never falls back to DB key).
+    let empty_keys = sb.root.join("empty-keys-10111");
+    std::fs::create_dir_all(&empty_keys).expect("empty key dir");
+    set_mode(&empty_keys, 0o700);
+    assert_eq!(
+        ai_memory::identity::session_signer::verify_row_seal_with(
+            &old_row,
+            &ai_memory::storage::row_attest::anchor::TrustAnchor::load_dir(&empty_keys),
+        ),
+        ai_memory::identity::session_signer::StoredSealCheck::Defect(
+            ai_memory::identity::session_signer::SealDefect::Unanchored(
+                ai_memory::storage::row_attest::anchor::Unanchored::Empty { path: empty_keys }
+            )
+        )
+    );
+
+    std::fs::remove_file(&early).expect("remove early archive");
+    std::fs::write(archive, &retired_bytes).expect("restore archive");
+    assert!(
+        store_verdict(&sb, &both_copy, &id_old),
+        "restoring retired archive restores verification"
+    );
+}
+
+/// S1 (#10173): a malformed key directory (one badly named archive file) must
+/// refuse BOTH `memory_update` and `memory_store` with the exact named
+/// `Unanchored` reason (never `Tampered` / "stored seal does not verify" and
+/// never bare `SEAL_REFUSAL_PREFIX`).
+#[cfg(feature = "sal")]
+#[test]
+fn malformed_key_dir_refuses_update_and_store_with_exact_unanchored_reason_10173() {
+    let (sb, _key_file, mut mcp) = armed();
+    let id = mcp.store("seed row before anchor corruption 10173");
+
+    let bad_file = sb.root.join("keys").join("stray.pub.not-a-ts");
+    std::fs::write(&bad_file, b"garbage").expect("plant badly named file in keys dir");
+
+    let (upd_err, upd_text) = mcp.call_raw(
+        "memory_update",
+        &json!({
+            "id": id,
+            "content": "Attempted update after key dir became malformed (10173)."
+        }),
+    );
+    assert!(
+        upd_err,
+        "update under malformed anchor must fail: {upd_text}"
+    );
+    assert!(
+        !upd_text.contains("stored seal does not verify"),
+        "S1: malformed anchor must NOT be misreported as Tampered, got: {upd_text}"
+    );
+    assert!(
+        upd_text.contains("trust anchor unusable") && upd_text.contains("stray.pub.not-a-ts"),
+        "S1: update must surface exact Unanchored reason naming bad file, got: {upd_text}"
+    );
+
+    let (store_err, store_text) = mcp.call_raw(
+        "memory_store",
+        &json!({
+            "title": "store under malformed anchor 10173",
+            "content": "Attempted store after key dir became malformed (10173).",
+            "namespace": ATTEST_NS_10040,
+            "kind": "observation"
+        }),
+    );
+    assert!(
+        store_err,
+        "store under malformed anchor must fail: {store_text}"
+    );
+    assert!(
+        store_text.contains("trust anchor unusable") && store_text.contains("stray.pub.not-a-ts"),
+        "S1: store must surface exact Unanchored reason naming bad file, got: {store_text}"
+    );
+}
+
+#[cfg(feature = "sal")]
+#[test]
+#[ignore = "subprocess helper for bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171"]
+fn store_verify_report_child_10171() {
+    use ai_memory::store::sqlite::SqliteStore;
+    use ai_memory::store::{CallerContext, MemoryStore as _};
+    let db = std::env::var_os(ENV_VERDICT_DB).expect("verify-report child: no store path");
+    let id = std::env::var(ENV_VERDICT_ID).expect("verify-report child: no memory id");
+    let store = SqliteStore::open(PathBuf::from(db)).expect("open store copy");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let report = rt
+        .block_on(store.verify(&CallerContext::for_agent(AGENT), &id))
+        .expect("verify");
+    let json_report = serde_json::json!({
+        "signature_verified": report.signature_verified,
+        "integrity_ok": report.integrity_ok,
+        "findings": report.findings,
+    });
+    println!("VERIFY_REPORT_10171={json_report}");
+}
+
+/// F2 (#10171): a key bound in the database but absent from the trust anchor is
+/// refused at `install_from_env` admission (never admitted only to fail later
+/// as `Tampered`), and `MemoryStore::verify` surfaces the exact `SealDefect`
+/// reason in `VerifyReport.findings` (never bare `false`).
+#[cfg(feature = "sal")]
+#[test]
+fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171() {
+    let (sb, key_file, mut mcp) = armed();
+    let id = mcp.store("row for verify defect check 10171");
+    drop(mcp);
+
+    let copy = vacuum_copy(&sb, "verify-defect-10171.db");
+    let _other = sb.generate(EXTRA_AGENT);
+
+    // Part A: MCP boot with a bound-but-unanchored key must refuse at install_from_env.
+    // Use an anchor dir that has only EXTRA_AGENT's key (no AGENT.pub / AGENT.priv,
+    // so main's #3147 public-from-private self-heal cannot re-derive AGENT.pub).
+    let part_a_keys = sb.root.join("keys-unanchored-10171");
+    std::fs::create_dir_all(&part_a_keys).expect("create part-a anchor dir");
+    set_mode(&part_a_keys, 0o700);
+    std::fs::copy(
+        sb.root.join("keys").join(format!("{EXTRA_AGENT}.pub")),
+        part_a_keys.join(format!("{EXTRA_AGENT}.pub")),
+    )
+    .expect("copy extra agent pub");
+    let mut cmd = sb.base_command(AGENT, "0");
+    cmd.args([
+        "--db",
+        sb.db().to_str().expect("db utf8"),
+        "mcp",
+        "--profile",
+        "full",
+        "--tier",
+        "keyword",
+    ])
+    .env("AI_MEMORY_KEY_DIR", &part_a_keys)
+    .env(ENV_KEY_FILE, &key_file)
+    .stdin(Stdio::null());
+    let out = cmd.output().expect("run mcp boot with unanchored key");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "F2: MCP boot with bound-but-unanchored key must be refused (status={:?}, stdout={stdout:?}, stderr={stderr:?})",
+        out.status
+    );
+    assert!(
+        stderr.contains(ai_memory::identity::session_signer::REFUSE_KEY_NOT_ANCHORED),
+        "F2: expected exact unanchored-key install refusal, got: {stderr}"
+    );
+
+    // Part B: `MemoryStore::verify` on `copy` with AGENT's key absent from
+    // anchor must surface the exact SealDefect reason in `findings` (not bare false).
+    let agent_pub = sb.root.join("keys").join(format!("{AGENT}.pub"));
+    let saved_pub = std::fs::read(&agent_pub).expect("read agent pub");
+    std::fs::remove_file(&agent_pub).expect("remove agent pub from anchor");
+    let child = Command::new(std::env::current_exe().expect("test binary path"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", sb.root.join("home"))
+        .env("XDG_CONFIG_HOME", sb.root.join("home/.config"))
+        .env("TMPDIR", &sb.root)
+        .env("AI_MEMORY_KEY_DIR", sb.root.join("keys"))
+        .env("AI_MEMORY_NO_CONFIG", "1")
+        .env(ENV_VERDICT_DB, &copy)
+        .env(ENV_VERDICT_ID, &id)
+        .args([
+            "--exact",
+            "store_verify_report_child_10171",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run verify-report child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success(),
+        "verify-report child failed: {stdout}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let payload = stdout
+        .lines()
+        .find_map(|ln| ln.split_once("VERIFY_REPORT_10171=").map(|(_, v)| v))
+        .unwrap_or_else(|| panic!("VERIFY_REPORT_10171 line missing in: {stdout}"));
+    let parsed: Value = serde_json::from_str(payload).expect("parse verify report json");
+    assert_eq!(parsed["signature_verified"], false);
+    let findings = parsed["findings"].as_array().expect("findings array");
+    let want = format!("write seal names agent {AGENT} with no key in the trust anchor");
+    assert!(
+        findings.iter().any(|f| f.as_str() == Some(want.as_str())),
+        "F2: memory verify must surface exact SealDefect in findings ({want:?}), got: {findings:?}"
+    );
+
+    std::fs::write(&agent_pub, &saved_pub).expect("restore agent pub");
 }
