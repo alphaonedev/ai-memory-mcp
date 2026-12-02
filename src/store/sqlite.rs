@@ -2724,9 +2724,17 @@ impl MemoryStore for SqliteStore {
         if ctx.bypass_visibility {
             let mut stamped = input.clone();
             crate::storage::stamp_substrate_why_trace(&mut stamped.metadata);
-            // Admin/substrate context: unscoped source read + internal
-            // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
-            db::reflect_with_hooks_internal(&conn, &stamped, &hooks)
+            match ctx.as_agent.as_deref() {
+                // #9185 (L-F, I-3) + #9953 F2 — a DERIVED write (admin write context that
+                // names the principal it read as, the curator reflection pass):
+                // re-verify every source under the write transaction + internal attestation bypass.
+                Some(principal) => {
+                    db::reflect_with_hooks_derived_internal(&conn, &stamped, &hooks, principal)
+                }
+                // Admin/substrate context: unscoped source read + internal
+                // attestation bypass, matching `PostgresStore::reflect` (#3176, #9953 F2).
+                None => db::reflect_with_hooks_internal(&conn, &stamped, &hooks),
+            }
         } else {
             // #3014 — a TENANT reflect crosses the attestation posture. The
             // production tenant reflect surfaces (MCP + HTTP-sqlite) route
