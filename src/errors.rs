@@ -364,6 +364,11 @@ pub mod msg {
     /// four MCP mutation handlers (the HTTP twin lives in
     /// `handlers::parity::require_caller_owns_memory`).
     pub const CALLER_DOES_NOT_OWN_MEMORY: &str = "caller does not own this memory";
+    /// #3193 / #7596 - the archive-verb refusal reason for a live row with
+    /// no `agent_id` stamp. The one SSOT both SAL adapters
+    /// (`archive_by_ids`) refuse with; refusing leaves the row live.
+    pub const REASON_UNSTAMPED_TENANT_ARCHIVE: &str =
+        "memory has no agent_id stamp; tenant archives refused (use admin path)";
     /// #939 / #3426 — the symmetric link-DELETE owner-gate refusal (either
     /// endpoint's owner may sever an edge; a caller owning neither is
     /// refused). Hoisted from the two `DELETE /api/v1/links` branches so the
@@ -417,6 +422,13 @@ pub mod msg {
     pub const ID_REQUIRED: &str = "id is required";
     pub const CONTENT_REQUIRED: &str = "content is required";
     pub const TITLE_REQUIRED: &str = "title is required";
+    /// #9018 — consolidate with no caller summary and no LLM wired. One
+    /// text for MCP and HTTP, so neither transport writes a placeholder.
+    pub const CONSOLIDATE_SUMMARY_REQUIRED: &str =
+        "summary is required (or use smart/autonomous tier for auto-summarization)";
+    /// #9018 — prefix of the consolidate refusal when the LLM summary fails
+    /// (transport error, timeout, truncated, empty or malformed reply).
+    pub const CONSOLIDATE_LLM_SUMMARY_FAILED: &str = "LLM summarization failed";
     pub const MEMORY_ID_REQUIRED: &str = "memory_id is required";
     pub const NAMESPACE_REQUIRED: &str = "namespace is required";
     pub const SOURCE_ID_REQUIRED: &str = "source_id is required";

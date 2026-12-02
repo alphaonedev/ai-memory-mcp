@@ -80,6 +80,18 @@ fn unparseable(url: &str) -> String {
     }
 }
 
+/// `true` when `parsed` is an opaque (`cannot-be-a-base`) URL: the parser
+/// found a `word:` prefix but no authority, so the "scheme" is whatever
+/// text precedes the first `:` and the "path" is everything after it. A
+/// no-scheme `user:pass@host` parses this way with the USERNAME as the
+/// scheme and the password in the path (#8180, #9307 L2). Nothing parsed
+/// from such an input is safe to show, so every renderer sends it to
+/// [`unparseable`], which echoes only a `://`-delimited RFC 3986 scheme
+/// token and otherwise the fixed [`NO_SCHEME`] placeholder.
+fn is_opaque(parsed: &reqwest::Url) -> bool {
+    parsed.cannot_be_a_base()
+}
+
 /// The rendering of an ambiguous-authority URL (#6096 #6101): its scheme and
 /// [`REDACTED_AUTHORITY`], nothing parsed from the authority.
 fn redacted_authority(parsed: &reqwest::Url) -> String {
@@ -117,7 +129,8 @@ fn at_after_authority(parsed: &reqwest::Url) -> bool {
 }
 
 /// `scheme://host[:port]` — the origin of `url` and nothing else. No
-/// userinfo, no path, no query, no fragment.
+/// userinfo, no path, no query, no fragment. An opaque input (no
+/// authority) renders the [`unparseable`] placeholder.
 ///
 /// Use it for a federation peer, a webhook target, an LLM / embedder base
 /// URL, an MCP forward URL — any URL that reaches a log line, a refusal,
@@ -128,6 +141,7 @@ fn at_after_authority(parsed: &reqwest::Url) -> bool {
 pub fn url_origin(url: &str) -> String {
     let trimmed = url.trim();
     match reqwest::Url::parse(trimmed) {
+        Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => origin_of(&parsed),
         Err(_) => unparseable(trimmed),
@@ -151,6 +165,7 @@ pub fn url_origin(url: &str) -> String {
 pub fn url_origin_and_path(url: &str) -> String {
     let trimmed = url.trim();
     match reqwest::Url::parse(trimmed) {
+        Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => {
             let mut out = origin_of(&parsed);
@@ -340,6 +355,9 @@ pub fn db_path_display(path: &std::path::Path) -> String {
 /// - A URL whose authority is ambiguous (an unencoded `/`, `?` or `#` in the
 ///   userinfo, #6096) renders `scheme://<redacted-authority>`: the parsed
 ///   host, port and path of such a URL are credential bytes.
+/// - An opaque input (no authority: `user:pass@host`, `word:REST`) renders
+///   the fixed `<no scheme>://<unparseable>` placeholder (#8180, #9307):
+///   the text before its first `:` is not a scheme anyone wrote.
 #[must_use]
 pub fn store_url_display(url: &str) -> String {
     let trimmed = url.trim();
@@ -347,6 +365,7 @@ pub fn store_url_display(url: &str) -> String {
         return sqlite_store_display(rest);
     }
     match reqwest::Url::parse(trimmed) {
+        Ok(parsed) if is_opaque(&parsed) => unparseable(trimmed),
         Ok(parsed) if at_after_authority(&parsed) => redacted_authority(&parsed),
         Ok(parsed) => {
             let mut out = origin_of(&parsed);
@@ -613,6 +632,97 @@ mod tests {
         );
     }
 
+    /// Canary carried by every edge row below; no rendering may hold it
+    /// except the documented path-token row.
+    const EDGE_CANARY_8180: &str = "STORECANARY8180";
+
+    /// #8180 / #9307 X-5 - `(input, exact store_url_display rendering)` over
+    /// the edge shapes: IPv6, percent-encoded userinfo, `@` and `:` in the
+    /// password, no scheme (`user:pass@host`), scp-like, empty, whitespace,
+    /// a path token past the database segment, and an opaque `word:REST`.
+    const STORE_URL_EDGE_ROWS_8180: &[(&str, &str)] = &[
+        (
+            "postgres://svc:STORECANARY8180@[::1]:5432/mem",
+            "postgres://[::1]:5432/mem",
+        ),
+        ("postgres://[fe80::1]/mem", "postgres://[fe80::1]/mem"),
+        (
+            "postgres://s%40vc:p%3ASTORECANARY8180@db.example/mem",
+            "postgres://db.example/mem",
+        ),
+        (
+            "postgres://svc:p@STORECANARY8180@db.example/mem",
+            "postgres://db.example/mem",
+        ),
+        (
+            "postgres://svc:p:STORECANARY8180@db.example/mem",
+            "postgres://db.example/mem",
+        ),
+        (
+            "svc:STORECANARY8180@db.example:5432/mem",
+            "<no scheme>://<unparseable>",
+        ),
+        (
+            "svc@db.example:STORECANARY8180",
+            "<no scheme>://<unparseable>",
+        ),
+        ("", "<no scheme>://<unparseable>"),
+        (" \t \n", "<no scheme>://<unparseable>"),
+        (
+            "postgres://db.example/mem/STORECANARY8180",
+            "postgres://db.example/mem",
+        ),
+        ("svc:STORECANARY8180", "<no scheme>://<unparseable>"),
+    ];
+
+    #[test]
+    fn store_url_edge_rows_render_exactly_8180() {
+        let mut wrong = Vec::new();
+        for (row, (input, expected)) in STORE_URL_EDGE_ROWS_8180.iter().enumerate() {
+            let rendered = store_url_display(input);
+            if rendered.contains(EDGE_CANARY_8180) {
+                wrong.push(format!("row {row}: the rendering holds the canary"));
+            } else if rendered != *expected {
+                wrong.push(format!("row {row}: got {rendered:?}, want {expected:?}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "store_url_display edge rows:\n{}",
+            wrong.join("\n")
+        );
+    }
+
+    /// #8180 / #9307 X-5 - opaque (cannot-be-a-base) inputs: the parser
+    /// cannot place a host, so the text before `:` (a username in the
+    /// `user:pass@host` typo) and the path bytes after it are never shown.
+    const OPAQUE_INPUTS_8180: &[&str] = &[
+        "svc:STORECANARY8180",
+        "svc:STORECANARY8180@db.example:5432/mem",
+        "alice:STORECANARY8180@host.example:8080/p",
+        "word:STORECANARY8180/x?y#z",
+    ];
+
+    #[test]
+    fn opaque_inputs_render_the_fixed_placeholder_8180() {
+        let mut wrong = Vec::new();
+        for input in OPAQUE_INPUTS_8180 {
+            for (name, f) in [
+                ("url_origin", url_origin as fn(&str) -> String),
+                ("url_origin_and_path", url_origin_and_path),
+                ("store_url_display", store_url_display),
+            ] {
+                let rendered = f(input);
+                if rendered.contains(EDGE_CANARY_8180) {
+                    wrong.push(format!("{name}: the rendering holds the canary"));
+                } else if rendered != "<no scheme>://<unparseable>" {
+                    wrong.push(format!("{name}: got {rendered:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "opaque inputs:\n{}", wrong.join("\n"));
+    }
+
     #[test]
     fn sqlite_store_url_is_a_path_and_renders_verbatim_3711() {
         assert_eq!(
@@ -876,7 +986,9 @@ mod tests {
             ),
             (
                 format!("postgres:svc:{m}@db.example/mem"),
-                "postgres://<redacted-authority>",
+                // #8180: opaque input (no `://`) renders the fixed placeholder
+                // so a pre-colon username in `user:pass@host` is never echoed.
+                "<no scheme>://<unparseable>",
             ),
         ] {
             let r = store_url_display(&url);

@@ -2252,4 +2252,20 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-02
 
+- path: src/federation/dlq_class.rs
+- path: src/federation/erasure_outbox.rs
+- path: src/federation/identity/credential.rs
+- path: src/federation/identity/outbound.rs
+- path: src/federation/identity/reconcile.rs
+- path: src/federation/identity/renewal.rs
+- path: src/federation/mod.rs
+- path: src/federation/outbound_scope_tests.rs
+- path: src/federation/peer.rs
+- path: src/federation/peer_posture.rs
+- path: src/federation/peer_tasks.rs
+- path: src/federation/receive.rs
+- path: src/federation/receive_auth.rs
+
+### Amendment 2026-12-02
+
 - path: src/handlers/federation_receive.rs
