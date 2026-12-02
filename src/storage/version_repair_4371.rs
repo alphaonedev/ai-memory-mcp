@@ -47,7 +47,10 @@ pub(crate) struct VersionRepair {
 /// Any SQLite failure (the caller's transaction rolls the whole step back).
 pub(crate) fn repair_poisoned_versions(conn: &Connection) -> Result<VersionRepair> {
     let memories = clamp_table(conn, "memories")?;
-    let archived = clamp_table(conn, "archived_memories")?;
+    let archived = clamp_table(
+        conn,
+        crate::storage::schema_integrity::TABLE_ARCHIVED_MEMORIES,
+    )?;
     if memories > 0 || archived > 0 {
         tracing::warn!(
             memories,
