@@ -147,7 +147,7 @@ CONTROL_RE = re.compile("[\x00-\x08\x0e-\x1b\x1f\x7f]")
 TEMPLATE_GLOB = "infra/*/cloud-init-memory*.tpl"
 ALLOW_FILE = ROOT / "scripts" / "qc-allowlists" / "cloud-init-token-allow.txt"
 HBA_CAT = 'cat "$HBA"; } > "$HBA.new"'
-HBA_ORDER = ['HBA="/etc/postgresql/18/main/pg_hba.conf"', 'if ! grep -q "^# ai-memory-tls (#4635)" "$HBA"; then', HBA_CAT,
+HBA_ORDER = ['HBA="/etc/postgresql/19/main/pg_hba.conf"', 'if ! grep -q "^# ai-memory-tls (#4635)" "$HBA"; then', HBA_CAT,
              'chown --reference="$HBA" "$HBA.new"', 'chmod --reference="$HBA" "$HBA.new"', 'mv "$HBA.new" "$HBA"', "fi"]
 HBA_SHAPE = set(HBA_ORDER[:-1])
 HBA_PIN = "the pinned pg_hba write (HBA_ORDER in scripts/check-cloud-init-serve-flags.py)"
@@ -2952,7 +2952,7 @@ EXT = "      sudo -u postgres psql -d aimemory -c \"CREATE EXTENSION IF NOT EXIS
 RELOAD = "      systemctl daemon-reload\n"
 CHMOD = "      chmod 0600 /etc/ai-memory/store-url\n"
 AGE = "        fetch_pinned https://github.com/apache/age.git /opt/age-src \"$AGE_COMMIT\"\n"
-PIN = "AGE_COMMIT=e43dc1a12b78fba4acef9835b2b10379b8d243b4"
+PIN = "AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958"
 DSNFILE = PG + "aimemory:CHANGEME@localhost/aimemory?sslmode=verify-full&sslrootcert=/etc/ai-memory/tls/pg-ca.crt"
 DSN = PG + "aimemory:" + PW + "@localhost/aimemory?sslmode=verify-full"
 NOPW = PG + "aimemory@localhost/aimemory?sslmode=verify-full"
@@ -3016,9 +3016,9 @@ def build_probes() -> list:
     red("S-N16 psql keyword conninfo password= (#4692)", [ins(EXT, ["psql \"host=localhost dbname=aimemory user=aimemory password=$DB_PASS sslmode=verify-full\" -c \"SELECT 1\""])])
     red("S-N17 lax-permission opt-out with a 0644 store-url (#4688)", [(ENVF, ENVF + "      Environment=AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1\n"), (CHMOD, CHMOD.replace("0600", "0644"))])
     # ---- code reviewer round 1 and round 2 (#4657, #4682-#4685)
-    red("C-R1 git -C checkout of a branch", [(AGE, "        git init -q /opt/age-src && git -C /opt/age-src remote add origin https://github.com/apache/age.git\n        git -C /opt/age-src fetch -q origin release/PG18/1.8.0\n        git -C /opt/age-src checkout -q FETCH_HEAD\n")], autolist=False)
+    red("C-R1 git -C checkout of a branch", [(AGE, "        git init -q /opt/age-src && git -C /opt/age-src remote add origin https://github.com/apache/age.git\n        git -C /opt/age-src fetch -q origin release/PG19/1.7.0\n        git -C /opt/age-src checkout -q FETCH_HEAD\n")], autolist=False)
     red("C-R1 fetch_pinned without rev-parse", [("          && [ \"$(git -C \"$2\" rev-parse HEAD)\" = \"$3\" ] \\\n", "")], autolist=False)
-    red("C-R1 fetch_pinned with a branch literal", [("\"$AGE_COMMIT\"", "release/PG18/1.8.0")], autolist=False)
+    red("C-R1 fetch_pinned with a branch literal", [("\"$AGE_COMMIT\"", "release/PG19/1.7.0")], autolist=False)
     red("C-R1 weak DSN through Environment=", [(ENVF, "      Environment=AI_MEMORY_STORE_URL=" + PG + "aimemory:x@localhost/aimemory\n")])
     red("C-R1 unknown short flag", [("serve --host 0.0.0.0", "serve -b 0.0.0.0:9077 --host 0.0.0.0")])
     red("C-R1 systemd ${VAR} serve argument", [("--port 9077", "--port 9077 $${EXTRA_SERVE_FLAGS}")])
@@ -3131,7 +3131,8 @@ def build_probes() -> list:
         ("apt-add-repository, neutral argument (#4794)", [(dec, "      apt-add-repository -y ppa:someone/foo\n" + dec)]),
         ("wget2, neutral argument (#4794)", [(dec, "      wget2 -O f example.com/x\n" + dec)]),
         ("pipx run (#4794)", [(dec, "      pipx run cowsay\n" + dec)]),
-        ("AGE_COMMIT value changed", [("      AGE_COMMIT=e43dc1a12b78fba4acef9835b2b10379b8d243b4\n", "      AGE_COMMIT=e43dc1a22b78fba4acef9835b2b10379b8d243b4\n")]),
+        # Self-test mutation of the AGE_COMMIT pin (the cloud-init AGE build also runs apply_age_patch.py).
+        ("AGE_COMMIT value changed", [("      AGE_COMMIT=c6b043d1c8f4909331b9080d6640b487782fc958\n", "      AGE_COMMIT=c6b043d2c8f4909331b9080d6640b487782fc958\n")]),
         ("store-url chmod 0640", [(CHMOD, CHMOD.replace("0600", "0640"))]),
         ("digest check made non-fatal", [(sha, sha.replace("exit 1; }", "exit 1; } || true"))]),
         ("runcmd folded scalar", [(RUNCMD, RUNCMD + "  - >\n    curl https://x.example/a\n")]),
@@ -3518,13 +3519,13 @@ def build_probes() -> list:
     for hl, hm in HMUTS:
         dred("D-4784 " + hl, hm, autolist=True)
         red("S-4784 " + hl + " (aws)", hm)
-    HSET = '      HBA="/etc/postgresql/18/main/pg_hba.conf"\n'
+    HSET = '      HBA="/etc/postgresql/19/main/pg_hba.conf"\n'
     HMVFI = '        mv "$HBA.new" "$HBA"\n      fi\n'
     HMUTS2 = (("mv over $HBA dropped (rejects never reach the live file)", [('        mv "$HBA.new" "$HBA"\n', "")]),
               ("whole pg_hba write inside if false", [(HSET, "      if false; then\n" + HSET), (HMVFI, HMVFI + "      fi\n")]),
               ("whole pg_hba write behind false &&", [(HSET, "      false && {\n" + HSET), (HMVFI, HMVFI + "      }\n")]),
               ("rejects written by one echo (one pg_hba line, no reject)", [(HHEAD, HHEAD.replace("{ printf '%s\\n'", "{ echo"))]),
-              ("packaged sample copied over $HBA after the write", [(HMVFI, HMVFI + '      cp /usr/share/postgresql/18/pg_hba.conf.sample "$HBA"\n')]))
+              ("packaged sample copied over $HBA after the write", [(HMVFI, HMVFI + '      cp /usr/share/postgresql/19/pg_hba.conf.sample "$HBA"\n')]))
     for hl, hm in HMUTS2:
         dred("D-4784 " + hl, hm, autolist=True)
         red("S-4784 " + hl + " (aws)", hm)
