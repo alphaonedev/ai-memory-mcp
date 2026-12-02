@@ -450,10 +450,11 @@ OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BA
     || bad "s18 hostile selector output must leave the verdicts and degrade" \
            "docs_only=$(getout "$OUT" docs_only) cargo_skip=$(getout "$OUT" cargo_skip) impact=$(getout "$OUT" test_impact) reason=$(getout "$OUT" test_impact_reason)"
 CLS_ONLY="$(IMPACT_BLOCK= run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1")"
-case "$CLS_ONLY" in
-    *test_impact*=*) bad "s18 the cls step must not emit test_impact keys" "$(printf '%s\n' "$CLS_ONLY" | grep 'test_impact.*=' | head -1)" ;;
-    *) ok "s18 the cls step output carries no test_impact key (they come from the impact step)" ;;
-esac
+if printf '%s\n' "$CLS_ONLY" | grep -qE '^test_impact[^=]*='; then
+    bad "s18 the cls step must not emit test_impact keys" "$(printf '%s\n' "$CLS_ONLY" | grep -E '^test_impact[^=]*=' | head -1)"
+else
+    ok "s18 the cls step output carries no test_impact key (they come from the impact step)"
+fi
 
 # s19 (#8338 class; REVIEW-8328-*-r3 F1, REVIEW-8328-*-r4 F1/F2): the consumer
 # is the boundary, and it is tested as the WHOLE step, not an extracted block.

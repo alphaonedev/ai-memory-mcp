@@ -1145,6 +1145,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/watchdog_margin.py": (),  # #7343 watchdog margin warning
     "scripts/ci/clean_job_tmpdir.py": ("scripts/ci/safe_remove.py",),  # #7748 marked runner TMPDIR purge
     "scripts/ci/check_shared_test_db_refs.py": (),  # #7031 shared test database reference gate
+    "scripts/ci/check_legs.py": (),  # #8174 chain-only enterprise-fed tier decider
     "scripts/ci/test_impact.py": (),  # #8077 Python test-impact selector
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
@@ -1413,9 +1414,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 21 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + test_impact #8077): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 22 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + test_impact #8077): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 21)
+        self.assertEqual(len(scripts), 22)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1460,6 +1461,7 @@ GATE_LOAD_EXIT_CODES = {
     "scripts/ci/watchdog_margin.py": 3,  # WA_EXIT_LOAD_REFUSED (#7343; workflow ignores with || true)
     "scripts/ci/clean_job_tmpdir.py": 2,  # WA_EXIT_LOAD_REFUSED (#7748)
     "scripts/ci/check_shared_test_db_refs.py": 2,  # WA_EXIT_LOAD_REFUSED (#7031)
+    "scripts/ci/check_legs.py": 3,  # WA_EXIT_LOAD_REFUSED (#8174)
     "scripts/ci/test_impact.py": 3,  # WA_EXIT_LOAD_REFUSED (#8077)
 }
 GATE_LOAD_ERROR_LINE = ("::error title={prog} refused::{prog}: refused: shared module workflow_annotation.py next to "
@@ -2397,7 +2399,7 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 22  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511) + test_impact (#8077)
+STREAM_SCRIPT_COUNT = 23  # 14 + suite_budget (#9229) + red_cause_summary (#9709) + check_external_pr_approval (#8004) + watchdog_margin (#7343) + clean_job_tmpdir (#7748) + check_shared_test_db_refs (#7031) + build_lock (#9511) + check_legs (#8174) + test_impact (#8077)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).

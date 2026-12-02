@@ -209,7 +209,7 @@ class Evaluator:
         raise ValueError("unknown function %r" % name)
 
 
-def context(event, draft, labels, runner, fork=False, leg_skip=None):
+def context(event, draft, labels, runner, fork=False, leg_skip=None, check_tiers="sqlite,enterprise-fed", tier="enterprise-fed"):
     ctx = {
         "github.event_name": event,
         "github.event.pull_request.draft": draft,
@@ -217,7 +217,9 @@ def context(event, draft, labels, runner, fork=False, leg_skip=None):
         "github.event.pull_request.head.repo.full_name": FORK_REPOSITORY if fork else REPOSITORY,
         "github.repository": REPOSITORY,
         "matrix.runner": runner,
+        "matrix.tier": tier,
         "needs.classify.outputs.cargo_skip": "false",
+        "needs.classify.outputs.check_tiers": check_tiers,
     }
     if leg_skip is not None:
         ctx["env.LEG_SKIP"] = leg_skip
@@ -516,8 +518,12 @@ class AdmissionTables(unittest.TestCase):
     def test_runs_on_and_env_share_one_condition(self):
         runs_on = job_expr("runs-on")
         leg_skip = job_expr(SKIP_ENV)
-        m = re.match(r"fromJSON\((.*) && '\[\"ubuntu-latest\"\]' \|\| matrix\.runner\)$", runs_on)
-        self.assertIsNotNone(m, "runs-on is not fromJSON(<condition> && hosted || matrix.runner): %s" % runs_on)
+        m = re.match(
+            r"fromJSON\(\(\((.*)\) \|\| !contains\(needs\.classify\.outputs\.check_tiers, matrix\.tier\)\) "
+            r"&& '\[\"ubuntu-latest\"\]' \|\| matrix\.runner\)$",
+            runs_on,
+        )
+        self.assertIsNotNone(m, "runs-on is not fromJSON(((<draft-cond>) || !contains(...)) && hosted || matrix.runner): %s" % runs_on)
         self.assertEqual(leg_skip, "%s && 'true' || 'false'" % m.group(1))
 
 
@@ -577,7 +583,10 @@ class SkippedLegConclusion(unittest.TestCase):
         # draft-era run (after ready_for_review or after the label) sees draft == true
         # again and fails again.  Only the new run of the ready_for_review event runs.
         self.assertLessEqual(referenced(job_expr(SKIP_ENV)), FROZEN_CONTEXTS)
-        self.assertLessEqual(referenced(job_expr("runs-on")), FROZEN_CONTEXTS)
+        self.assertLessEqual(
+            referenced(job_expr("runs-on")),
+            FROZEN_CONTEXTS | {"needs.classify.outputs.check_tiers", "matrix.tier"},
+        )
         frozen = (True, [])
         self.assertEqual(conclusion("linux-fed,enterprise-fed", LINUX_FED, "pull_request", *frozen),
                          (FAILURE, SKIP_STEP_NAME, DRAFT_ERROR))

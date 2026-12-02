@@ -35,10 +35,12 @@ GUARD = (
     "github.event.pull_request.head.repo.full_name == github.repository)"
 )
 CI_PREFIX = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
+TIER_SUFFIX = " && contains(needs.classify.outputs.check_tiers, matrix.tier)"
 DOCS_SUFFIX = " && steps.docs.outputs.docs_only != 'true'"
 # (workflow file, job id, pre-step expected if, post-step expected if, preceding step label)
 JOBS = (
-    ("ci.yml", "check", CI_PREFIX + GUARD, "always() && " + CI_PREFIX + GUARD, "Prune stale runner TMPDIR (#8634)"),
+    ("ci.yml", "check", CI_PREFIX + GUARD + TIER_SUFFIX, "always() && " + CI_PREFIX + GUARD + TIER_SUFFIX,
+     "Prune stale runner TMPDIR (#8634)"),
     ("cert-postgres-age.yml", "cert-postgres-age", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
     ("postgres-ignored.yml", "postgres-ignored", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
     ("session-boot-lifetime.yml", "lifetime-tests", GUARD, "always() && " + GUARD, "actions/checkout"),

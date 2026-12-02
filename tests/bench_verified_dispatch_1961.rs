@@ -14,6 +14,10 @@ use std::process::Output;
 /// `AI_MEMORY_NO_CONFIG=1`.
 fn run_bench(args: &[&str]) -> Output {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.arg("bench");
     for a in args {
         cmd.arg(a);
