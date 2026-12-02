@@ -6,7 +6,7 @@ layout: doc
 **Document classification:** Public-facing, procurement-grade.
 **Date:** first published 2026-05-23; version stamp, coverage postures, and code
 anchors re-verified against `release/v1.0.0` HEAD on 2026-08-01.
-**ai-memory version:** v1.0.0 (sqlite + postgres schema **v100**, lockstep).
+**ai-memory version:** v1.0.0 (sqlite + postgres schema **v102**, lockstep).
 **Source-of-truth inventory:** [`docs/compliance/_inventory/v1.0.0-capabilities.json`](_inventory/v1.0.0-capabilities.json) (46 capabilities, codegraph-verified at commit `580d8427bb4da887f7a25731792c55c4e49d56d6` on `release/v1.0.0`). The v0.7.0 file is retained as a historical artefact.
 **Companion document:** [`docs/compliance/honest-limitations.md`](honest-limitations.html) — what the substrate does NOT defend against.
 
@@ -86,8 +86,12 @@ principal is the `X-Agent-Id` header — a **self-asserted** value, while the
 closing the last two members of the class) shipped the control that binds them:
 an enrolled per-agent API key (schema v83 `agent_api_keys`, `sha256(token) →
 agent_id`) binds the header, and the IDOR-sensitive single-row read/mutate
-routes, the bulk read surfaces, the approvals SSE stream, and `require_admin`
-refuse a merely-*claimed* named principal with `403 attested_identity_required`.
+routes, the bulk read surfaces, the approvals SSE stream
+refuse a merely-*claimed* named principal with `403 attested_identity_required`,
+and `require_admin` refuses every non-attested admin elevation (unknown id or
+allowlisted but unkeyed) with the generic `403 admin role required` in every
+identity mode once keys are enrolled; the reason lives in the audit row and the
+operator warning, never on the wire.
 That control is real, it is tested, and it closes the concern —
 **under `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with per-agent keys
 enrolled.**
@@ -102,7 +106,7 @@ shared-key deployment (the #1985 trap) — but a procurement reviewer must be
 told which posture the coverage claim describes. **A multi-principal deployment
 that leaves the default in place is running the posture this project rates
 finding H1 (High, OWASP A01/A07).** Closing it is two steps:
-`ai-memory agents bind-api-key --agent-id <a> --token <t>` per principal, then
+`ai-memory agents bind-api-key --agent-id <a> --token-file <0600 path>` per principal, then
 `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce`. As of v1.0.0 #3418 the
 enrolled key map is a LIVE registry, not a boot snapshot: a running `serve`
 re-reads it from the configured backend (sqlite or postgres) every
@@ -144,7 +148,7 @@ The NSA document warns that MCP servers handling tokens (API keys, signed bearer
 - **Client-side mTLS is OPT-IN, on both ends.** With no client-cert flags and no insecure flag, `ai-memory sync-daemon` starts normally on the CA-validated path with **no client certificate** (`sync_client_identity` returns `None` unless both PEM paths are given). Server side, `--mtls-allowlist` is an `Option<PathBuf>` — absent means no client-certificate verification is installed at all.
 - **The empty-allowlist refusal is a guard on an already-enabled control.** Once mTLS *has* been configured, an empty allowlist file is a fail-closed boot refusal ("refuse to start rather than silently accept all peers"). It does not cause mTLS to be required.
 - **Once enabled, mTLS Layer 1 is exactly as advertised.** `tls::FingerprintAllowlistVerifier` returns `client_auth_mandatory() -> true`, compares SHA-256 over the presented client certificate's DER against the operator allowlist in constant time, and rejects **inside the TLS handshake** — before any Axum layer or handler executes.
-- **Federation replicates PLAINTEXT memory content.** The at-rest envelope is per-node and is not a wire field: federation catch-up decrypts `content` and the receiving peer re-seals under its own per-node key, so a federated peer holds plaintext at apply time (`src/encryption/mod.rs`; end-to-end federation encryption is open as #1968). Transport TLS/mTLS, enrolled-peer gating, and `PeerScope` namespace scoping are therefore the **entire** confidentiality boundary between peers — which is precisely why the server-verification default above is fail-closed, and why a reviewer evaluating multi-tenant federation should read it as the load-bearing control it is.
+- **Federation replicates PLAINTEXT memory content.** The at-rest envelope is per-node and is not a wire field: federation catch-up decrypts `content` and the receiving peer re-seals under its own per-node key, so a federated peer holds plaintext at apply time (`src/encryption/mod.rs`). Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262). Transport TLS/mTLS, enrolled-peer gating, and `PeerScope` namespace scoping are therefore the **entire** confidentiality boundary between peers — which is precisely why the server-verification default above is fail-closed, and why a reviewer evaluating multi-tenant federation should read it as the load-bearing control it is.
 
 ### 3.5 Misconfigurations and poor implementation (NSA concern e)
 
@@ -168,7 +172,7 @@ The NSA document warns that MCP servers exposed to high-volume or adversarial qu
 
 ### 3.9 Tool parameter injection (NSA concern i, real-world issue)
 
-The NSA document cites tool-parameter injection as a recurring real-world failure class — an attacker embeds adversarial parameters in a tool-invocation payload that the MCP server does not adequately validate. ai-memory's defense is the `RequestValidator` DTO-bundled validation surface introduced under #966 (`pub struct RequestValidator` in `src/validate.rs`). Every wire-entry layer — **103 production HTTP route registrations over 89 unique paths, 104 advertised MCP entries at `--profile full`, 97 CLI subcommands in the default build / 99 under `sal`** (the mechanically-pinned SSOT counts at v1.0.0; this section previously published the stale v0.7.0 figures 89 / 74 / 82 / 80) — routes DTO-bundling validation through `RequestValidator::validate_create`, `validate_update`, `validate_memory`, `validate_link_triple`, `validate_consolidate`, `validate_id_and_namespace`, `validate_owner_write`, `validate_confidence_and_priority`. The typed `ValidationError { field, reason }` carries explicit field attribution while preserving byte-equal wire-side error messages via a `Display` impl that mirrors the legacy `bail!` shape. Single-field free functions (`validate_id`, `validate_namespace`, `validate_agent_id`, `validate_source_uri`, `validate_citation`, `validate_source_span`) remain the lowest-level primitive. Adding a new cross-field invariant is one struct method addition rather than three audited per-surface edits.
+The NSA document cites tool-parameter injection as a recurring real-world failure class — an attacker embeds adversarial parameters in a tool-invocation payload that the MCP server does not adequately validate. ai-memory's defense is the `RequestValidator` DTO-bundled validation surface introduced under #966 (`pub struct RequestValidator` in `src/validate.rs`). Every wire-entry layer — **105 production HTTP route registrations over 91 unique paths, 104 advertised MCP entries at `--profile full`, 97 CLI subcommands in the default build / 99 under `sal`** (the mechanically-pinned SSOT counts at v1.0.0; this section previously published the stale v0.7.0 figures 91 / 74 / 82 / 80) — routes DTO-bundling validation through `RequestValidator::validate_create`, `validate_update`, `validate_memory`, `validate_link_triple`, `validate_consolidate`, `validate_id_and_namespace`, `validate_owner_write`, `validate_confidence_and_priority`. The typed `ValidationError { field, reason }` carries explicit field attribution while preserving byte-equal wire-side error messages via a `Display` impl that mirrors the legacy `bail!` shape. Single-field free functions (`validate_id`, `validate_namespace`, `validate_agent_id`, `validate_source_uri`, `validate_citation`, `validate_source_span`) remain the lowest-level primitive. Adding a new cross-field invariant is one struct method addition rather than three audited per-surface edits.
 
 ### 3.10 Tool invocation path confusion (NSA concern j, real-world issue)
 
@@ -194,7 +198,7 @@ The NSA document recommends every MCP implementation declare and enforce its bou
 
 ### 4.3 Validate parameters (NSA recommendation c)
 
-The NSA document recommends MCP servers validate every parameter at every wire entry. ai-memory's `RequestValidator` (§3.9) realises this recommendation as a single struct method covering all three protocol surfaces. The validation surface is pinned by the co-located test module in `src/validate.rs` plus the property-based suite `tests/proptest_validate.rs` (there is no `tests/validate.rs`; an earlier revision of this document cited one), and the wire-boundary contract is preserved (errors carry the byte-equal v0.6.x message shape via `ValidationError`'s `Display` impl).
+The NSA document recommends MCP servers validate every parameter at every wire entry. ai-memory's `RequestValidator` (§3.9) realises this recommendation as a single struct method covering all three protocol surfaces. The validation surface is pinned by the co-located test module in `src/validate.rs` plus the property-based suite `tests/proptest_validate.rs` (there is no `validate.rs` under `tests/`; an earlier revision of this document cited one), and the wire-boundary contract is preserved (errors carry the byte-equal v0.6.x message shape via `ValidationError`'s `Display` impl).
 
 ### 4.4 Constrain and sandbox tool execution (NSA recommendation d)
 

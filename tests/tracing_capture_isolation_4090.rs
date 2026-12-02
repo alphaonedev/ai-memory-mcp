@@ -28,6 +28,9 @@
 //! Stale allowlist entries fail too, so the lists cannot rot — including a
 //! PENDING entry whose test has since been guarded (#4327).
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -44,14 +47,32 @@ const INSTALL_PATTERNS: &[&str] = &[
     "with_default(",
 ];
 
+/// Bare imports and builder methods must start at an identifier boundary.
+/// Qualified install patterns keep their existing matching semantics (#8652).
+fn contains_install(line: &str) -> bool {
+    INSTALL_PATTERNS.iter().any(|pattern| {
+        line.match_indices(pattern).any(|(start, _)| {
+            pattern.contains("::")
+                || start == 0
+                || !line.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    && line.as_bytes()[start - 1] != b'_'
+        })
+    })
+}
+
 const GUARD: &str = "run_env_isolated_child_or_spawn(";
 
 /// (file, fn): capture helpers whose CALLERS must be isolated. A caller that
 /// is itself listed here is followed in turn (same file).
 const HELPERS: &[(&str, &str)] = &[
+    (
+        "src/cli/commands/export_reflections/private_file/tests.rs",
+        "stale_removal_failure_keeps_export_working",
+    ),
     ("src/mcp/span_capture_4088_tests.rs", "run_with_capture"),
     ("src/mcp/provider_echo_sinks_3648_tests.rs", "assert_sink"),
     ("src/mcp/provider_echo_sinks_3648_tests.rs", "run_matrix"),
+    ("src/subscriptions/scan_failure.rs", "captured"),
 ];
 
 /// (file, enclosing fn, tracking): known-unguarded sites whose guard is
@@ -289,7 +310,10 @@ fn check_install(
 fn every_lib_tracing_capture_runs_in_an_isolated_child_4090() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    walk_rs(&root.join("src"), &mut files);
+    walk_rs(
+        &pathpin::pin_rs_root(root.join("src"), pathpin::SRC_RS_MIN),
+        &mut files,
+    );
     files.sort();
 
     let mut failures = Vec::new();
@@ -306,9 +330,7 @@ fn every_lib_tracing_capture_runs_in_an_isolated_child_4090() {
         let text = fs::read_to_string(path).expect("read src file");
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            if line.trim_start().starts_with("//")
-                || !INSTALL_PATTERNS.iter().any(|p| line.contains(p))
-            {
+            if line.trim_start().starts_with("//") || !contains_install(line) {
                 continue;
             }
             sites += 1;
@@ -358,6 +380,8 @@ fn install_patterns_match_every_install_shape_4090() {
     let shapes = [
         "let _g = tracing::subscriber::set_default(sub);",
         "tracing::subscriber::with_default(sub, || f());",
+        "subscriber::with_default(sub, || f());",
+        "dispatcher::with_default(&d, || f());",
         "let _g = tracing::dispatcher::set_default(&d);",
         "tracing::dispatcher::with_default(&d, || f());",
         "let _g = set_default(sub);",
@@ -366,8 +390,37 @@ fn install_patterns_match_every_install_shape_4090() {
     ];
     for shape in shapes {
         assert!(
-            INSTALL_PATTERNS.iter().any(|p| shape.contains(p)),
+            contains_install(shape),
             "INSTALL_PATTERNS misses the install shape: {shape}"
+        );
+    }
+}
+
+/// #8652: unrelated identifiers ending in an install name are not captures.
+#[test]
+fn install_patterns_require_identifier_boundary_8652() {
+    for shape in [
+        "fn webhook_host_port_with_default(url: &str) {}",
+        "webhook_host_port_with_default(url);",
+        "awith_default(value);",
+        "Zwith_default(value);",
+        "9with_default(value);",
+        "_with_default(value);",
+        "reset_default(value);",
+    ] {
+        assert!(
+            !contains_install(shape),
+            "identifier suffix is not a tracing install: {shape}"
+        );
+    }
+    for shape in [
+        "with_default(sub, || f());",
+        "(with_default(sub, || f()));",
+        "webhook_host_port_with_default(url); with_default(sub, || f());",
+    ] {
+        assert!(
+            contains_install(shape),
+            "actual install must remain visible: {shape}"
         );
     }
 }
