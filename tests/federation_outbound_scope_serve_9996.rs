@@ -889,7 +889,7 @@ async fn http_sync_since_records_peer_via_observe() {
         .clone()
         .oneshot(
             signed_all_scope_get(&h, "/api/v1/sync/since?peer=peer-x")
-                .header("x-agent-id", "alice")
+                .header("x-agent-id", "peer-x")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -897,7 +897,7 @@ async fn http_sync_since_records_peer_via_observe() {
         .expect("router");
     assert_eq!(resp.status(), StatusCode::OK);
     let lock = h.db.lock().await;
-    let clock = ai_memory::storage::sync_state_load(&lock.0, "alice").expect("load clock");
+    let clock = ai_memory::storage::sync_state_load(&lock.0, "peer-x").expect("load clock");
     assert!(
         clock.entries.contains_key("peer-x"),
         "the pull recorded the peer: {clock:?}"
