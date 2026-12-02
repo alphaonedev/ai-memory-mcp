@@ -27,7 +27,9 @@ FAILS when that diff touches ANY of:
   * src/handlers/federation_receive.rs
   * src/handlers/federation_signing_check.rs
   * added / removed / renamed `AI_MEMORY_FED_[A-Z0-9_]+` identifiers anywhere
-    in src/  (set-diff of identifiers at merge-base vs the judged commit)
+    in src/  (names new to the judged commit, and names gone from it or
+    that lost an occurrence line, keyed on (identifier, trimmed line text), at
+    merge-base vs the judged commit)
 
 UNLESS the same change also modifies
 `docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md` (a re-issue or voiding
@@ -109,9 +111,24 @@ precondition (clean_banner) proves both ends carry exactly one strict STATUS lin
 at most one strict Binds-to line and no banner-like line the strict grammar did not
 consume.
 
-WHAT THIS DOES NOT CLAIM. A value-only edit of an existing AI_MEMORY_FED_*
-identifier in a file outside the three path watches does not trip the
-identifier check. This gate does not re-run 5.4(2)-(5); it only forces the
+WHAT THIS DOES NOT CLAIM. The identifier check compares, per identifier, the
+trimmed text of every line under src/ that names it (#6427). So a value edited
+on the line that carries an AI_MEMORY_FED_* identifier, a rewrap of that line,
+a trailing comment on it, or a block comment opened and closed ON it is drift
+and RED unless the old line text still occurs elsewhere under src/; a value
+that sits on a different line from the name is not seen. The base's
+identifier-bearing line texts are compared as a multiset over all of src/,
+without the path: a change that keeps every one of them, as often as before,
+somewhere under src/ (in any file, in a comment, in a string, or in code that
+is compiled out) is not seen, and the (value-copy-bound) cell pins that (a
+value edited with the old line kept in a block comment is GREEN, #6652).
+LEXICAL BOUND: the check is a text scan, so a change that leaves every
+identifier-bearing line byte-identical is not seen. Measured examples, each
+GREEN: a multi-line comment opened and closed on the neighbouring lines, an
+attribute that compiles the definition out added on the line above, a raw-string
+wrap, and a move of the line into a file that is not compiled (tracked in
+#6560). A block comment AROUND a definition is therefore caught only in the
+same-line form. This gate does not re-run 5.4(2)-(5); it only forces the
 cert-doc to be touched so a human/re-issue cannot be skipped.
 
 Usage:
@@ -150,7 +167,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CERT_DOC = "docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md"
 FED_ID_PATTERN = "AI_MEMORY_FED_[A-Z0-9_]+"
-FED_ID_RE = re.compile(FED_ID_PATTERN)
+# Left word boundary (#6427): a longer token that merely ends in an identifier
+# (NOTAI_MEMORY_FED_X) is not a mention of it. git grep still selects lines with
+# the unanchored FED_ID_PATTERN; the match itself is taken here.
+FED_ID_RE = re.compile(r"(?<![A-Za-z0-9_])" + FED_ID_PATTERN)
 # The only skip-worthy before-sha: exactly 40 (SHA-1) or 64 (SHA-256) zeros, matched
 # with `fullmatch`; a zero value of any other length is malformed and reaches the
 # hex validator (#6201).
@@ -420,32 +440,80 @@ def changed_paths(repo, frm, to):
     return [p.decode("utf-8", "replace") for p in proc.stdout.split(b"\0") if p]
 
 
-def extract_fed_ids(repo, tree):
-    """Unique AI_MEMORY_FED_* identifiers in src/ at TREE (set of str)."""
-    # -a scans every blob as text: -I would take its binary/text decision from
-    # attributes (a head's .gitattributes `binary` line could hide a new id,
-    # #6174). The attributes file is also neutralised and textconv is off, so
-    # the match is on the raw tree-object bytes only.
+def extract_fed_id_counts(repo, tree):
+    """Occurrences of each AI_MEMORY_FED_* identifier in src/ at TREE
+    (Counter: (identifier, trimmed line text) -> number of occurrences).
+
+    -a scans every blob as text: -I would take its binary/text decision from
+    attributes (a head's .gitattributes `binary` line could hide a new id,
+    #6174). The attributes file is also neutralised and textconv is off, so
+    the match is on the raw tree-object bytes only. Occurrences, not just
+    names (#6370): a name that merely survives in a comment elsewhere must not
+    hide the removal of its definition. Keyed on the trimmed line as well as
+    the name (#6427): a single global count per name could be offset by a
+    mention added anywhere else, so a line that carried a name and is gone
+    from the head is a loss whatever else mentions the name. Lines are
+    compared without their path, so moving a line between files and
+    re-indenting it is not drift."""
     proc = run_git(
         repo, "-c", "core.attributesFile=/dev/null", "grep", "-h", "-a", "--no-textconv",
         "-E", FED_ID_PATTERN, tree, "--", "src",
     )
     if proc.returncode == 1:  # no match
-        return set()
+        return Counter()
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", "replace").strip()
         raise GateError(f"git grep at {tree} exited {proc.returncode}: {err}")
-    return set(FED_ID_RE.findall(proc.stdout.decode("utf-8", "replace")))
+    counts = Counter()
+    for line in proc.stdout.decode("utf-8", "replace").split("\n"):
+        text = line.strip()
+        for name in FED_ID_RE.findall(text):
+            counts[(name, text)] += 1
+    return counts
+
+
+def fed_id_delta(base_counts, head_counts):
+    """(added, removed) identifier drift between two keyed occurrence Counters.
+
+    added: names new to the head. removed: names gone from the head, and names
+    that lost an occurrence line: some (name, trimmed line) pair has fewer
+    matches at the head than at the base (the definition may have been removed,
+    replaced by a comment or wrapped in one while a mention elsewhere still
+    names it, #6370, #6427). Such a name carries the count change. An extra
+    mention of an existing name, or a line moved between files, is not drift."""
+    base_names = Counter()
+    head_names = Counter()
+    for (name, _), n in base_counts.items():
+        base_names[name] += n
+    for (name, _), n in head_counts.items():
+        head_names[name] += n
+    added = sorted(set(head_names) - set(base_names))
+    lost = Counter()
+    for (name, text), before in base_counts.items():
+        if head_counts.get((name, text), 0) < before:
+            lost[name] += before - head_counts.get((name, text), 0)
+    removed = []
+    for name in sorted(base_names):
+        before, after = base_names[name], head_names.get(name, 0)
+        if after == 0:
+            removed.append(name)
+        elif lost[name]:
+            if after < before:
+                removed.append(f"{name} (occurrences in src/ fell {before} -> {after})")
+            else:
+                removed.append(f"{name} ({lost[name]} occurrence(s) on lines that changed or no "
+                               f"longer exist in src/; the total did not fall: {before} -> {after})")
+    return added, removed
 
 
 def wire_drift(repo, frm, to):
     """Section 7 surface that differs between two trees: watched paths, then
     +added / -removed AI_MEMORY_FED_* identifiers. Empty list = no drift."""
     out = [p for p in changed_paths(repo, frm, to) if is_watched_path(p)]
-    from_ids = extract_fed_ids(repo, frm)
-    to_ids = extract_fed_ids(repo, to)
-    out.extend("+" + i for i in sorted(to_ids - from_ids))
-    out.extend("-" + i for i in sorted(from_ids - to_ids))
+    added, removed = fed_id_delta(extract_fed_id_counts(repo, frm),
+                                  extract_fed_id_counts(repo, to))
+    out.extend("+" + i for i in added)
+    out.extend("-" + i for i in removed)
     return out
 
 
@@ -1533,10 +1601,9 @@ def _judge_banners(repo, base, head, judged, mb, tip, banner_mb, banner_head, re
             cert_touched = True
         if is_watched_path(p):
             watched.append(p)
-    base_ids = extract_fed_ids(repo, mb)
-    head_ids = extract_fed_ids(repo, judged)
-    added = sorted(head_ids - base_ids)
-    removed = sorted(base_ids - head_ids)
+    added, removed = fed_id_delta(extract_fed_id_counts(repo, mb),
+                                  extract_fed_id_counts(repo, judged))
+    removed_names = {entry.split(" ", 1)[0] for entry in removed}
     id_changed = bool(added or removed)
 
     # I1 (#6124 round 1): ONE clean-banner precondition, before ANY pass decision, while a
@@ -1560,7 +1627,7 @@ def _judge_banners(repo, base, head, judged, mb, tip, banner_mb, banner_head, re
     except BannerError as exc:
         return False, "\n".join(exc.lines())
     if new_records:
-        check_amendment_names(new_records, set(watched) | set(added) | set(removed))
+        check_amendment_names(new_records, set(watched) | set(added) | removed_names)
     # I2 / I3: while both ends are VOID or EXPIRED, the bind never changes (a drop to "-"
     # included) and the STATUS line is frozen (B-1, B-2); a word flip is not a re-issue.
     both_ls = banner_mb.status in LEDGER_STATUSES and banner_head.status in LEDGER_STATUSES
