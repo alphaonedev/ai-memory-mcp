@@ -37,6 +37,8 @@ src/cli/commands/export_reflections/private_file.rs	STAGING_SWEEP_COUNT	thread-l
 src/cli/commands/export_reflections/private_file.rs	STALE_REMOVAL_ATTEMPTED	thread-local: thread-local state; orders nothing across threads
 src/cli/curator.rs	READY	atomic: atomic value; single atomic operations, not a lock over the environment
 src/cli/governance_install_defaults.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (v0.7.0 #1042 lock — env-var manipulation in these tests races when run in parallel.)
+src/cli/governance_migrate.rs	BEFORE_BACKUP_READ	thread-local: thread-local state; orders nothing across threads
+src/cli/governance_migrate.rs	BEFORE_REPLACE	thread-local: thread-local state; orders nothing across threads
 src/cli/helpers.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide cwd guard.)
 src/cli/identity/succession_txn_10141_tests.rs	RACE_BARRIERS	lock: thread-local RefCell holding test-only race Barriers; orders nothing across unrelated tests
 src/cli/install.rs	DIR	once: value computed once; no lock is held after init (`cfg(test)`-only:)
