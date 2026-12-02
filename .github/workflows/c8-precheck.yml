@@ -271,7 +271,7 @@ jobs:
       - name: Vendor-neutral provider wording in documentation
         run: python3 scripts/ci/check_no_cn_ai_vendor.py
       - name: Self-test the vendor-neutral wording gate
-        run: python3 -m unittest scripts/ci/tests/test_check_no_cn_ai_vendor.py
+        run: python3 -I scripts/ci/tests/test_check_no_cn_ai_vendor.py
       - name: Self-test the gate (regression evidence)
         # Mirrors the vendor-literal self-test discipline. The
         # --self-test mode stages a contrived stale-claim CLAUDE.md
@@ -282,6 +282,10 @@ jobs:
         run: python3 scripts/check-claude-md-size.py
       - name: Self-test the CLAUDE.md size guard
         run: python3 scripts/check-claude-md-size.py --self-test
+      - name: Settings deny-rule guard (#6165)
+        run: python3 -I scripts/check-settings-deny-rules.py
+      - name: Self-test the settings deny-rule guard
+        run: python3 -I scripts/check-settings-deny-rules.py --self-test
 
   doc-symbol-anchor-gate:
     # Issue #2629 / 3x7 claims register. `check-docs-vs-ssot.sh` pins
@@ -304,11 +308,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Run doc symbol-anchor gate
-        run: bash scripts/check-doc-symbol-anchors.sh
+        run: python3 -I scripts/check-doc-symbol-anchors.py
       - name: Check maintained debt-register anchors (#8599)
-        run: python3 scripts/ci/check_debt_doc_anchors.py
+        run: python3 -I scripts/ci/check_debt_doc_anchors.py
       - name: Test maintained debt-register anchors (#8599)
-        run: python3 -m unittest scripts.ci.tests.test_debt_doc_anchors_8599
+        run: python3 -I scripts/ci/tests/test_debt_doc_anchors_8599.py
       - name: Self-test the gate (regression evidence)
         # Plants the audit's OWN finding (the decorate_memory rename), a
         # pre-modularisation path, a past-EOF file:line anchor, a stale
@@ -320,7 +324,7 @@ jobs:
         # so the rule is proven to fire on the defect and not on its
         # neighbourhood. Both allowlist directions are exercised, and an
         # empty src/ tree must fail CLOSED rather than green a no-op.
-        run: bash scripts/check-doc-symbol-anchors.sh --self-test
+        run: python3 -I scripts/check-doc-symbol-anchors.py --self-test
 
   sdk-route-path-gate:
     # 3x7 claims register 3.3.2 — C-19 and C-20. NOTHING pinned the SDK
@@ -593,7 +597,7 @@ jobs:
     # declaration's SHA-256 (scripts/qc-allowlists/declaration.sha256), refuses
     # a change without a `revision:` bump and a dated "revised after miss"
     # line, refuses a re-pin that does not raise the revision (D1b, against
-    # the PR base), refuses placeholders, and checks that every N-id the
+    # the base of the helper's range), refuses placeholders, and checks that every N-id the
     # standard's §6 cites is indexed to a filed issue (§7.4). No toolchain.
     name: "Declaration hash gate (#3557)"
     runs-on: ubuntu-latest
@@ -605,10 +609,16 @@ jobs:
           fetch-depth: 0
       - name: Run declaration hash gate
         env:
-          # D1b compares the pin against its content at the PR base (a push
-          # compares against the previous head); an absent ref is tolerated
-          # only by SKIPPING D1b, never the hash check itself.
-          DECLARATION_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # D1b compares the pin against its content at the base of the range,
+          # which the script takes only from scripts/ci-commit-range.py (#5604):
+          # an undecidable base (creation push, force-push, merge_group without
+          # base_sha, unknown event) is a red job, never a skipped D1b.
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: bash scripts/check-declaration-hash.sh
       - name: Self-test the gate (regression evidence)
         # Plants a softened target without a re-pin (D1), a re-pin without a
@@ -984,7 +994,7 @@ jobs:
         # git repositories, canned check-runs and PATH shims. Every R-203 leg
         # runs the frozen pre-#3546 copy and must see it ACCEPT what the live
         # workflow refuses, so the harness cannot pass vacuously.
-        run: bash scripts/test/test-release-hardening.sh
+        run: python3 -I scripts/test/test_release_hardening.py
 
       - name: Self-test the evidence-bundle gate (#3547)
         # Fixture-only: untracked producer refused, run→binary mismatch,
@@ -1083,17 +1093,56 @@ jobs:
     # GIT_COMMITTER_EMAIL/GIT_AUTHOR_EMAIL env-var overrides, which a
     # host-side file fix cannot reach) and is not hypothetical.
     #
-    # For every commit in the PR's OWN range (`scripts/check-commit-signing-
-    # posture.sh`, never a GitHub web-flow squash/merge artifact — those
-    # exist only AFTER merge and are the separate, explicitly out-of-scope
-    # #2486 item 3 "merge-mechanism decision"): the committer AND author
-    # email must each be an enrolled principal in
-    # `scripts/qc-allowlists/enrolled-commit-signers.txt`, AND
-    # `git log --format=%G?` verified against that SAME registry must report
-    # exactly `G` (good signature, principal matched) — not merely "some
-    # signature is present", which would let an unenrolled key sign under a
-    # spoofed enrolled email and pass (the #2444 "reports success while
-    # doing nothing" shape).
+    # For every NON-MERGE commit in the PR's OWN range
+    # (`merge-base(base,HEAD)..HEAD --no-merges`, never a GitHub web-flow
+    # squash/merge artifact — those exist only AFTER merge and are the
+    # separate, explicitly out-of-scope #2486 item 3 "merge-mechanism
+    # decision"): the committer AND author email must each be an enrolled
+    # principal in `scripts/qc-allowlists/enrolled-commit-signers.txt`, AND
+    # `git log --format=%G?` must report exactly `G` (good signature,
+    # principal matched) AND `%GF` — the fingerprint of the key that
+    # ACTUALLY verified — must be a member of the PINNED fingerprint set.
+    # Not merely "some signature is present", which would let an unenrolled
+    # key sign under a spoofed enrolled email and pass (the #2444 "reports
+    # success while doing nothing" shape).
+    #
+    # The `--no-merges` scoping, the `%GF` pin, the hermetic OpenPGP keyring
+    # and the non-vacuity floor below are the #5045 / #5046 / #5047 repair,
+    # per the crossroads verdict `5-agent vote (4d3ea1c5)` (ai-memory
+    # 86c7ae16-2591-461c-a797-dfd779f05edf):
+    #
+    #   * #5045 — git dispatches verification on the signature type carried
+    #     IN THE COMMIT OBJECT, and `gpg.format` does not override that
+    #     dispatch, so an OpenPGP-signed commit is checked against the
+    #     OpenPGP keyring and never against the SSH registry. On a stock
+    #     runner that keyring is EMPTY, so `%G?` is `E` and the gate refused
+    #     67 commits the operator legitimately signed. The gate now builds a
+    #     HERMETIC, job-scoped GNUPGHOME (never the ambient runner keyring,
+    #     never a live GitHub API call) from the hand-enrolled
+    #     `scripts/qc-allowlists/enrolled-gpg-commit-signers.{txt,asc}`, and
+    #     pins `%GF` against the union of the SSH and OpenPGP registries.
+    #     `%GK` is deliberately NEVER pinned: it is read from the UNVERIFIED
+    #     signature packet, is populated even against an empty keyring and on
+    #     commits whose `%GF` is empty, so a `%GK` pin is forgeable.
+    #   * #5046 — the gate's own header has always scoped the rule to the
+    #     PR's source commits, but that carve-out was DOCUMENTED ONLY, so 8
+    #     two-parent web-flow merge commits (committer `GitHub
+    #     <noreply@github.com>`) were refused for unbound-committer-email.
+    #     All 8 of 8 are merges, so `--no-merges` clears them WITHOUT pinning
+    #     GitHub's web-flow key — deliberately, because pinning a third-party
+    #     key would extend this repo's sole-authority trust boundary to a key
+    #     whose continued ownership no self-test can prove.
+    #   * #5047 — an EMPTY range previously PASSED (exit 0, no output): a
+    #     gate reporting success while scanning nothing, inside the very gate
+    #     that exists to close that class. Zero commits scanned is now a FAIL
+    #     (exit 2) with a diagnostic naming the resolved base and head SHAs.
+    #
+    # Exit codes: 0 clean (or non-pull_request event, N/A) · 1 a commit in
+    # range violated the rule · 2 the gate could not do its job and refuses
+    # to report PASS (registry loss, unresolvable range, keyring-setup
+    # failure, zero commits scanned, or `PR_BASE_SHA` unset on a
+    # pull_request event). A wiring fault reports 2, not 1, so it is never
+    # misattributed to the PR author as a commit violation.
     #
     # This is #2486's "load-bearing item" (its proposed-fix #1): a CI posture
     # gate on the release branch's PR range. It does NOT stand in for
@@ -1129,27 +1178,164 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/check-commit-signing-posture.sh
       - name: Self-test the gate (#2486 regression evidence)
-        # --self-test constructs a throwaway repo with an ephemeral SSH
-        # keypair (no network, no dependency on the real enrolled key) and
-        # asserts SEVEN shapes: (a) an enrolled identity with a valid
-        # signature PASSES; (b) the exact #2486 identity-drift shape
-        # (unbound email, unsigned) is REJECTED naming both violations
-        # independently; (c) an enrolled email with NO signature at all is
-        # REJECTED (isolates the signature check from the email check); (d)
-        # an enrolled email CLAIMED but signed with a non-enrolled ROGUE key
-        # is REJECTED (proves verification is against the registry, not
-        # merely "a signature exists" — the spoofed-identity case a bare
-        # has-a-signature check would miss); (e) an unresolvable commit
-        # range fails CLOSED; (f) a MISSING enrolled-signers registry fails
-        # CLOSED; (g) an EMPTY (zero-principal) registry fails CLOSED — (f)
-        # and (g) are the explicit `assert_registry_usable` guard (Fable
-        # review finding L5, #2486): the fail-closed-on-registry-loss
-        # property was previously ACCIDENTAL (an artifact of `set -e`/
-        # `pipefail` reacting to grep's no-match exit inside
-        # `enrolled_principals`), not directly asserted, so a future
-        # refactor (e.g. `local x=$(...)`, which swallows the substitution's
-        # exit status, or a stray `|| true`) could have silently flipped it
-        # fail-open with nothing catching the regression.
+        # --self-test constructs a throwaway repo with TWO ephemeral SSH
+        # keypairs and TWO ephemeral OpenPGP keys (no network, no dependency
+        # on the real enrolled keys) and asserts FORTY-FOUR shapes, printing
+        # each case's observed and expected exit code so the evidence is
+        # readable straight out of this job's log:
+        #
+        #   (a) an enrolled identity with a valid SSH signature PASSES.
+        #   (b) the exact #2486 identity-drift shape (unbound email,
+        #       unsigned) is REJECTED naming both violations independently.
+        #   (c) an enrolled email with NO signature at all is REJECTED
+        #       (isolates the signature check from the email check).
+        #   (d) an enrolled email CLAIMED but signed with a non-enrolled
+        #       ROGUE SSH key is REJECTED (proves verification is against
+        #       the registry, not merely "a signature exists" — the
+        #       spoofed-identity case a bare has-a-signature check misses).
+        #   (e) an unresolvable commit range fails CLOSED with exit 2.
+        #   (f) a MISSING enrolled-signers registry fails CLOSED.
+        #   (g) an EMPTY (zero-principal) registry fails CLOSED. (f) and (g)
+        #       are the explicit `assert_registry_usable` guard (Fable review
+        #       finding L5, #2486): the fail-closed-on-registry-loss property
+        #       was previously ACCIDENTAL (an artifact of `set -e`/`pipefail`
+        #       reacting to grep's no-match exit inside
+        #       `enrolled_principals`), not directly asserted, so a future
+        #       refactor (e.g. `local x=$(...)`, which swallows the
+        #       substitution's exit status, or a stray `|| true`) could have
+        #       silently flipped it fail-open with nothing catching it.
+        #   (g2) the same, for the #5045 OpenPGP fingerprint registry: both
+        #       MISSING and zero-well-formed-fingerprint fail CLOSED, so
+        #       losing the OpenPGP pin cannot degrade into "the SSH half
+        #       still passes, nothing noticed".
+        #   (h) a commit signed with the PINNED OpenPGP key PASSES, in a
+        #       range that also contains an SSH-signed commit — proving both
+        #       verification paths pass under ONE unioned pin (#5045).
+        #   (i) LOAD-BEARING, NEVER DELETE. A fully-verifying (`%G?=G`)
+        #       OpenPGP signature from a key that is IN THE SAME KEYRING but
+        #       NOT PINNED is REJECTED, specifically as
+        #       `signing-key-not-pinned`. This is the only case that fails if
+        #       a future edit drops the `%GF` pin while keeping the keyring
+        #       import — without it the OpenPGP path silently widens from
+        #       "the enrolled operator key" to "ANY key in the runner
+        #       keyring" (#2444 shape). Verified by mutation: deleting the
+        #       `%GF` branch turns (i) red and leaves (a) and (h) green.
+        #   (j) an EMPTY commit range fails CLOSED with exit 2 — the #5047
+        #       non-vacuity floor. This case PASSED before the repair.
+        #   (k) a hermetic keyring really builds from the SHIPPED registry +
+        #       `.asc` material (no ephemeral stand-in) and the shipped pin
+        #       still carries BOTH halves — this is what proves the import
+        #       step the step above depends on is not vapour, and that
+        #       `enrolled-gpg-commit-signers.txt` has not drifted from its
+        #       `.asc` sibling.
+        #   (l) the gate's ENTRY POINT, which no other case reaches: a
+        #       non-pull_request event reports N/A at exit 0, and a
+        #       pull_request event with `PR_BASE_SHA` unset fails CLOSED at
+        #       exit 2 (inoperative — a CI-wiring fault), never 0 and never 1.
+        #       Sibling precedent: check-cert-expiry.sh case (k).
+        #
+        #
+        #   --- #5065 merge-evaluation cases, per 5-agent vote (4d3ea1c5) ---
+        #   The scan no longer passes `--no-merges`. A merge is EXEMPT only
+        #   when all three terms hold: committer is the web-flow identity
+        #   `noreply@github.com`, AND `%P` is exactly two parents, AND the
+        #   recorded tree equals `git merge-tree --write-tree p1 p2`. Every
+        #   other merge is evaluated under the normal rule. The identity term
+        #   alone is NOT sufficient: `GIT_COMMITTER_NAME`/`EMAIL` are plain
+        #   environment variables, so `git commit-tree <any-tree> -p p1 -p p2`
+        #   mints a two-parent merge with the web-flow identity pointing at a
+        #   tree containing content that is in NEITHER parent and in no
+        #   scanned commit. The tree term is the only term an attacker with no
+        #   key cannot set, and it is what substitutes for the GitHub key pin
+        #   that was refused 5-0 (pinning `B5690EEEBB952194` would make a
+        #   third-party key a standing trust root this repo cannot revoke, and
+        #   the key id is forgeable without the keyring import anyway).
+        #   (7a) a two-parent web-flow-identity merge that is UNSIGNED
+        #       (`%G? = N`) with a tree that is NOT the clean automerge is
+        #       REJECTED naming `signature-not-verified`.
+        #   (7b) the same shape carrying a signature that does NOT verify
+        #       (`%G? = E`, populated `%GK`) is REJECTED the same way. This is
+        #       the REALISTIC shape — the real web-flow cohort reads `E` — so
+        #       (7a) alone would be left green by any future `%G? != N` filter
+        #       while the hole stayed open. Both ship; neither may be deleted.
+        #   (7c) LOAD-BEARING POSITIVE, NEVER DELETE. A two-parent web-flow
+        #       merge whose tree EQUALS the automerge stays EXEMPT and is
+        #       counted as exempted. This pins the measured zero-false-refusal
+        #       property (382/382 web-flow merges in reachable history
+        #       reproduce their tree) and records the NAMED RESIDUAL: a forged
+        #       noreply merge whose tree equals the automerge is still exempt.
+        #       It is content-harmless (every byte derives from two parents
+        #       that are themselves scanned; 0 of 202 in-range merge parents
+        #       fall outside the scanned set) and is recorded, not "fixed".
+        #   (5065-octopus) a web-flow merge with THREE parents whose tree
+        #       EQUALS the clean automerge of its first two is EVALUATED, not
+        #       exempted. Terms (1) and (3) both hold on that fixture, so the
+        #       parent-count term alone refuses it: deleting the term, or
+        #       weakening `-ne 2` to `-lt 2`, turns this case red (#5271).
+        #   (5065-local) a NON-web-flow unsigned two-parent merge is REJECTED
+        #       naming `signature-not-verified` and no email violation. This
+        #       is the red-first merge cell: it is impossible to satisfy while
+        #       merges are dropped before evaluation.
+        #   (5065-unpinned-key) a merge whose OpenPGP signature FULLY VERIFIES
+        #       (`%G? = G`) from a key in the same keyring that is NOT pinned
+        #       is REJECTED as `signing-key-not-pinned` — case (i) extended
+        #       across the merge boundary, which `--no-merges` had voided.
+        #   (5065-conflict) an enrolled, SSH-signed, CONFLICT-RESOLVING merge
+        #       whose tree necessarily differs from the automerge PASSES, and
+        #       the case asserts it was counted as EVALUATED. This is the
+        #       false-refusal guard for the operator's own merges (10 such
+        #       merges measured in `4fff967ce..6e3f6066b`, all `%G? = G`, all
+        #       `merge-tree` rc=1 true conflicts) and it also proves a PASS
+        #       cannot be manufactured by an exemption.
+        #   (5065-floor) a range whose only commits are EXEMPTED web-flow
+        #       merges fails CLOSED with exit 2. The #5047 floor at case (j)
+        #       counted NON-MERGE commits, which said nothing about merges
+        #       once merges are evaluated; it now counts EVALUATED commits and
+        #       prints `SCANNED: N commits (M merges evaluated, X merges
+        #       exempted content-neutral web-flow)`, so an all-exempt range
+        #       can never report PASS (#2444 shape).
+        #   (5065-merge-author-email-pipe) a two-parent merge whose AUTHOR
+        #       email is `evil|noreply@github.com` and whose real committer
+        #       is enrolled is REFUSED, counted as EVALUATED, quoted whole as
+        #       an unbound author email, and raises NO committer violation:
+        #       no author-written text can reach exemption term (1).
+        #   (5138-nonmerge-*-email-shift) three UNSIGNED single-parent
+        #       commits whose email fields carry `|` and copy the pinned
+        #       fingerprint are REFUSED as `signature-not-verified (%G?=N)`.
+        #       The walk record is NUL-delimited (`log -z`, `%x00`), so no
+        #       email text can occupy the signature fields. Under the earlier
+        #       `|`-split record these PASSED at bdc0723ae (rc=0) and were
+        #       refused at df880a3f5 (rc=1).
+        #   (5272-walk-*) a walk that exits non-zero, ends short with rc 0,
+        #       tears its last record, carries a value git never emits, ends
+        #       inside an unterminated field, or whose producer dies before
+        #       recording git's exit status is INOPERATIVE (exit 2) with a
+        #       named reason; a two-commit control range through the same seam
+        #       PASSES. The walk's exit status is checked and its record count
+        #       must equal `rev-list --count`.
+        #   (5065-probe-merge-tree-absent / -lies / -probe-git-binary-missing)
+        #       the MANDATORY capability probe exits 2 (INOPERATIVE) when
+        #       `merge-tree --write-tree` is missing (rc=129 + usage on bare
+        #       `ubuntu-latest`, where git is not version-pinned), when it
+        #       returns a well-formed and resolvable but WRONG tree oid, and
+        #       when the git binary cannot be executed at all. The probe
+        #       asserts rc=0, exactly one 40-hex line, that the oid resolves
+        #       as a tree, AND that the tree carries BOTH sides' content. One
+        #       cell reaches each assertion (`-lies` the content check;
+        #       `5277-two-lines`, `-non-hex`, `-ghost-oid` the shape checks)
+        #       and greps that assertion's refusal text, after a pass-through
+        #       call proves the shim executes (#5277).
+        #   (5276-merge-only-range-*) a range whose only commit is one
+        #       evaluated local merge is JUDGED (0 signed, 1 unsigned), never
+        #       INOPERATIVE: the floor counts evaluated commits.
+        #   (5278-webflow-conflict-merge-*) an unsigned web-flow merge of
+        #       CONFLICTING parents that records the conflicted tree is
+        #       EVALUATED and refused, through real git and through a
+        #       merge-tree that prints only the conflicted oid at rc=1.
+        #       There is no `|| true` and no `2>/dev/null` on that call: the
+        #       gate must never degrade to cannot-compute-therefore-exempt.
+        # `gpg(1)` is required: if it is unavailable the self-test fails
+        # CLOSED (exit 2) rather than silently skipping the OpenPGP half.
         run: bash scripts/check-commit-signing-posture.sh --self-test
 
   cert-expiry-gate:
@@ -1200,6 +1386,10 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: python3 -I scripts/check_cert_expiry.py
+      - name: Compliance documents name only existing scripts (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py
+      - name: Self-test the compliance script-name gate (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py --self-test
       # #7988: case_7988_prefix_replay reads the PR 7393 commits the probes were verified against.
       - name: Fetch the corpus replay objects (#7988)
         run: python3 -I scripts/ci/tests/test_check_cert_expiry_corpus.py --print-replay-shas | xargs git fetch --no-tags --depth=1 origin
@@ -1295,15 +1485,30 @@ jobs:
     # it mechanically.
     #
     # RULE. If the PR author is not OWNER / MEMBER / COLLABORATOR, or the head
-    # is a fork, this job HARD-FAILS unless an APPROVED review by the
-    # accountable operator account (`alphaonedev`) exists for the PR's CURRENT
-    # head SHA. That review is a native GitHub review the biological operator
+    # is a fork, this job HARD-FAILS unless the accountable operator account's
+    # (`alphaonedev`) latest review of the PR's CURRENT head SHA is APPROVED
+    # (#6329: a later CHANGES_REQUESTED or a dismissal fails the next run of
+    # this job; there is no pull_request_review trigger, so a check that
+    # already passed stays green until the job runs again, tracked in #6511).
+    # That review is a native GitHub review the biological operator
     # submits by hand ("Approve" on the PR); it is NOT a label, NOT a comment,
     # and NOT something an AI agent acting under the operator's token may
     # submit (docs/AI_DEVELOPER_GOVERNANCE.md §3.1 — Restricted). A new push
     # to the PR changes the head SHA and voids the approval, so the operator
     # re-reviews what will actually merge. Team-authored same-repo PRs pass
     # unconditionally: the single-authority merge train is untouched.
+    #
+    # EVERY EVENT (#6117 / #6193 / #6227). A push or merge_group run reports
+    # this REQUIRED context on the same sha as the PR run, so it is judged
+    # too: scripts/check_external_pr_approval.py judges the event's own pull
+    # request on pull_request; on merge_group the PR named by the queue ref
+    # (whose sha must equal merge_group.base_sha, the queue commit's
+    # parent; #6325), and only when the base branch's merge_queue rule has
+    # max_entries_to_merge == 1 so no queued PR goes unjudged (#6229); on push
+    # the open PRs whose head is GITHUB_SHA (none: pass). Exit 2 is an
+    # undecidable verdict; any API error fails closed. Residual (#6213): a PR opened LATER
+    # on a sha a push run already judged still sits beside that earlier
+    # run's result.
     #
     # Commit signing is enforced separately (live `required_signatures`
     # ruleset + `Commit-signing posture gate (#2486)`); this job does not
@@ -1318,48 +1523,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # #3591 — `Evaluate external-PR approval requirement` calls
-    # `gh api repos/$REPO/pulls/$PR_NUMBER/reviews` (read-only). Job-level
+    # `gh api repos/$REPO/pulls/<n>/reviews` and, off pull_request (#6193),
+    # `gh api repos/$REPO/pulls?state=open` and, on merge_group (#6229),
+    # `gh api repos/$REPO/rules/branches/<base>` (all read-only). Job-level
     # permissions replace the workflow default, so contents: read stays listed.
     permissions:
       contents: read
       pull-requests: read
     steps:
+      # #6117 / #6193: the evaluator runs on EVERY event. On pull_request it
+      # judges the event's PR; on merge_group it judges the PR named by
+      # merge_group.head_ref (#6227); on push it judges every OPEN PR whose
+      # head is GITHUB_SHA by the same rule (a push run reports this
+      # REQUIRED context on the same sha as the PR run, so it may never pass
+      # where the PR run fails). Any API error fails closed. The checkout only
+      # supplies the evaluator; it does not keep the token on disk.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Self-test the external-PR approval evaluator (#6193)
+        run: python3 -I scripts/check_external_pr_approval.py --self-test
       - name: Evaluate external-PR approval requirement
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_ASSOC: ${{ github.event.pull_request.author_association }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           OPERATOR_LOGIN: alphaonedev
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "event=$EVENT — not a pull_request; gate not applicable (pass)"; exit 0
-          fi
-          team=false
-          case "$PR_ASSOC" in OWNER|MEMBER|COLLABORATOR) team=true ;; esac
-          if [ "$team" = true ] && [ "$PR_HEAD_REPO" = "$REPO" ]; then
-            echo "author=$PR_AUTHOR ($PR_ASSOC), same-repo head — team PR (pass)"; exit 0
-          fi
-          echo "author=$PR_AUTHOR ($PR_ASSOC) head_repo=$PR_HEAD_REPO — EXTERNAL contribution; operator approval required"
-          # An APPROVED review by the operator account for THIS head SHA.
-          approved=$(gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --paginate             --jq "[.[] | select(.user.login == \"$OPERATOR_LOGIN\" and .state == \"APPROVED\" and .commit_id == \"$PR_HEAD_SHA\")] | length")
-          if [ "${approved:-0}" -ge 1 ]; then
-            echo "APPROVED review by @$OPERATOR_LOGIN found for head $PR_HEAD_SHA (pass)"; exit 0
-          fi
-          cat >&2 <<MSG
-          ::error::External-PR operator-approval gate FAILED.
-          This PR was authored by '$PR_AUTHOR' ($PR_ASSOC) from '$PR_HEAD_REPO'. Per project policy
-          (docs/AI_DEVELOPER_GOVERNANCE.md), contributions from outside the team are welcome but can
-          only merge after the accountable biological operator (@$OPERATOR_LOGIN) has reviewed the
-          exact head commit ($PR_HEAD_SHA) and submitted an APPROVED review on it. After approving,
-          re-run this job. Any new push voids the approval.
-          MSG
-          exit 1
+        run: python3 -I scripts/check_external_pr_approval.py
 
   # ---------------------------------------------------------------------------
   # #3967 — three gates that existed and ran NOWHERE. Rule (g) of
@@ -1406,17 +1594,13 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-stale-contract-assertions.sh --range "$range"
       - name: Self-test the gate (regression evidence)
@@ -1441,21 +1625,19 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-count-assertion-declared.sh --range "$range"
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-count-assertion-declared.sh --self-test
+      - name: Self-test the range helper (#5579 regression evidence)
+        run: python3 scripts/ci-commit-range.py --self-test
 
   claude-plugin-gate:
     # The `.claude-plugin/` manifest structural check; existed, ran nowhere.

@@ -575,7 +575,7 @@ The v3 L3-5 blocks report compile-time-static presence, so on the default `sqlit
 
 Each release section below names the seven-property contributions explicitly. Every commitment passes the §3 scope test or is reclassified.
 
-> **Companion documents.** [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md) is the v1.1.0 workstream document — seven workstreams on use-time applicability, measurement and docs truth, with the MemTrapBench workstream 5 harness as the **P1 gate** on any downstream-benefit claim. §11.9 below is the release-line summary; that file is the workstream detail, and the two must be read together.
+> **Companion documents.** [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md) is the v1.1.0 workstream document — ten workstreams (w1–w10) on use-time applicability, measurement, docs truth and enterprise-federation hardening, with the MemTrapBench workstream 5 harness as the **P1 gate** on any downstream-benefit claim. §11.9 below is the release-line summary; that file is the workstream detail, and the two must be read together.
 > Certification posture, the standard, the pre-registered declaration and the procurement appendix live in `docs/compliance/` (see §9.8 for what is on this branch today and what arrives with the rehearsal promotion).
 
 ### 11.1 v0.6.3 — Structured Memory + Performance — SHIPPED 2026-04-27
@@ -767,10 +767,11 @@ queue-collapse.
 
 PgBouncer (≥1.21, for `max_prepared_statements`) as the per-module connection pooler
 in front of each module's Postgres+AGE backbone. Transaction-mode multiplexing with
-`max_prepared_statements` set so the Fix #4 sqlx prepared-statement / generic-plan
-pinning (shipped v0.7.0) survives the pooler (pre-1.21 transaction-mode broke named
-prepared statements). Deliverables: deploy templates (compose + k8s), expansion of
-`docs/enterprise-deployment.md §10.4`, and an `infra/lan-parity-test/` integration
+`max_prepared_statements` set, because the sqlx layer uses named prepared statements
+(no code sets `plan_cache_mode` or forces generic plans, so there is no plan pinning to
+preserve; pre-1.21 transaction-mode broke named prepared statements). Deliverables:
+deploy templates (compose + k8s), expansion of
+`docs/enterprise-deployment.md §10.4` (posture detail in §5.6.6), and an `infra/lan-parity-test/` integration
 test proving plan-caching holds through PgBouncer. **Supavisor is explicitly NOT
 adopted** — the documented hive (Topology 8/9, `docs/reference-architectures.md`)
 absorbs millions-agent fan-in via hierarchical tiering (1:10–1:100 per tier) + the
@@ -1163,6 +1164,20 @@ experiment behind it.
   CLOSED and was the docs-drift reconciliation only, never an implementation carrier. *Cost until done:* an
   operator with an existing OTLP collector has no standard export and must scrape the Prometheus surface
   instead.
+
+**Enterprise-federation hardening (research checkpoint, issue #4404)**
+
+- [#4404](https://github.com/alphaonedev/ai-memory-mcp/issues/4404#issuecomment-7080826506) research checkpoint
+  (2026-11-22): its APPLICABLE items and top-5 actions are workstream **w10** in
+  [`docs/ROADMAP-v110.md`](docs/ROADMAP-v110.md), rows H1–H18 — caller binding on every route, role checks on
+  governance writes, tenancy leaks, audit-tamper detection, PostgreSQL parity of shipped surfaces, no lost
+  writes under concurrency, provenance through reflection and consolidation, poisoning and erasure proofs,
+  enterprise-scale measurement, and positioning on federation, attested identity, audit and security. Every row
+  is first-party hardening, a fix, a test or docs for an existing capability; none adds a new feature, and most
+  carriers sit on the v1.0.0 GA milestone, so a row still open at the GA tag is a v1.1.0 entry condition.
+  *Cost until done:* the multi-tenant federation posture cannot be called production-ready while a caller can
+  claim another agent's identity, a tenant can read another tenant's pending rows, or the PostgreSQL tier
+  behaves differently from SQLite on a shipped surface.
 
 ---
 

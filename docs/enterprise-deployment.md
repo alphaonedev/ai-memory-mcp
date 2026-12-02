@@ -813,11 +813,23 @@ PgBouncer.
 > **Caveat — server-side prepared statements.** `transaction` mode
 > shares server connections across clients, so session-scoped
 > server-side prepared statements are not guaranteed to survive across
-> transactions. ai-memory's sqlx layer pins query plans via the
-> generic-plan path (#1472 follow-on, see CLAUDE.md) rather than
-> relying on long-lived named prepared statements, so it is compatible;
-> if you add a custom query path, do not assume a named prepared
-> statement persists beyond its transaction under PgBouncer.
+> transactions. ai-memory's `sqlx` layer uses named prepared statements
+> (cached per connection by `sqlx` under names `sqlx_s_<n>`), so
+> PgBouncer >= 1.21 with `max_prepared_statements > 0` is required
+> (`infra/pgbouncer/pgbouncer.ini` sets `256`). With tracking disabled
+> (`max_prepared_statements = 0`, or PgBouncer < 1.21), a statement
+> prepared on one server connection is missing on the next one
+> PgBouncer assigns, and queries fail with "prepared statement does not
+> exist" errors. That is not the only outcome: `sqlx` names its
+> statements `sqlx_s_<n>` from a counter that starts at the same value
+> on every client connection, so two clients that share one server
+> connection also reuse the same names. Without tracking this can fail
+> with "prepared statement ... already exists", or run a same-named
+> statement that another client prepared, so a different query executes
+> instead of the request failing. Treat `max_prepared_statements > 0`
+> as mandatory wherever server connections are shared between clients,
+> not as tuning. If you add a custom query path, do not assume a named
+> prepared statement persists beyond its transaction under PgBouncer.
 
 > **Caveat — `statement_timeout` / `lock_timeout` under transaction
 > mode (REQUIRED ops step).** The daemon installs its query-safety
@@ -1568,7 +1580,7 @@ Upgrade procedure:
 5. Start Postgres; verify `SELECT extversion FROM pg_extension WHERE
    extname='age';` reports the new version (expect `1.8.0`).
 6. Start the ai-memory daemons.
-7. Run the `tests/recall_scoring_parity.rs` + `tests/age_vs_cte.rs`
+7. Run the `tests/recall_scoring_parity.rs` + `benches/age_vs_cte.rs`
    parity suite against the upgraded host (operator-side, against a
    non-production copy) to confirm AGE Cypher still wins the S76 perf
    gate.
