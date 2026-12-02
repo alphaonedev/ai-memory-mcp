@@ -45,6 +45,10 @@ const MANAGED_PRETOOL_MATCHER: &str = "Bash|Edit|Write";
 /// host's `~/.config/ai-memory/config.toml`.
 fn install_cmd() -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .args(["install", "claude-code"]);
     cmd
@@ -291,6 +295,10 @@ fn install_rejects_hook_flag_on_non_claude_code() {
     // Override the subcommand to `cursor`. We can't use `install_cmd()`
     // because it pins `claude-code`.
     let mut cmd = Command::cargo_bin("ai-memory").unwrap();
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1");
     cmd.args([
         "install",
@@ -458,6 +466,10 @@ fn install_help_mentions_hook_flag() {
     // Make sure clap renders `--hook` in `ai-memory install claude-code --help`.
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["install", "claude-code", "--help"])
         .assert()
@@ -487,6 +499,10 @@ fn binary_remains_operable_after_install() {
         .success();
 
     let out = StdCommand::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--version")
         .output()

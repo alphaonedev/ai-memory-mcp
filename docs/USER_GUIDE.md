@@ -975,7 +975,7 @@ Permanently delete archived memories. Optionally only those older than N days. T
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
-| `older_than_days` | integer | No | -- | Only purge entries archived more than N days ago. Omit to purge all |
+| `older_than_days` | integer | No | -- | Only purge entries archived more than N days ago (`1..=36500`; `0`, a negative or a malformed value is refused and deletes nothing). Omit to purge all |
 
 **Example request:**
 
@@ -1927,6 +1927,18 @@ Recall itself is a **pure read** — it writes zero rows to `memories` and recor
 - **No access-driven promotion**: recall never changes a memory's tier or priority (v1.0.0 Boids item 1). Promote with `memory_promote`; change priority with `memory_update`
 - **Garbage collection**: Expired memories are cleaned up every 30 minutes (optionally archived instead of deleted when `archive_on_gc = true` in `config.toml`)
 - **Deduplication**: Storing a memory with the same title+namespace updates the existing one (tier never downgrades, priority takes the higher value)
+
+### Read-path side effects
+
+"Pure read" (#1953, P01) means recall writes zero rows to `memories` and to every other table except the sanctioned ledger and the opportunistic sweep below. The declared read-path side-effect set is exactly these three members, and nothing else except the CLI backfill named below (#7779):
+
+1. **`gc_if_needed` probe.** The MCP recall handler (`handle_recall_dto`, `src/mcp/tools/recall.rs`) and the CLI `ai-memory recall` (`src/cli/recall.rs`) each call `db::gc_if_needed` once per recall (`src/storage/mod.rs`, #2308). It runs one indexed `EXISTS` probe for expired rows and reaps only when that probe finds any; the probe error is swallowed inside the function (`unwrap_or(false)`), and both callers discard the returned `Result` on purpose, with a comment citing rust-1.98 ERRORS-19. Reaping goes through `gc`, which folds pending recall accesses first, so a row whose folded expiry lies in the future survives (fold-before-gc).
+2. **`recall_observations` append.** `record_recall_observations` (`src/mcp/tools/recall.rs`) appends one row per returned memory to the append-only `recall_observations` ledger. This is the sanctioned P01 exception: it is neither silent nor memory state, and the purity kill-test `tests/recall_purity_p01.rs` excludes exactly this table from its full-database dump-compare. The HTTP (`src/handlers/recall.rs`), CLI (`src/cli/recall.rs`), shell (`src/cli/shell.rs`) and SAL SQLite (`src/store/sqlite.rs`) recall paths append the same rows through `observations::record_recall_with_identity`, the function `record_recall_observations` wraps. On Postgres, `recall_hybrid` and the HTTP daemon append them through `MemoryStore::record_recall_observation` / `recall_observation_insert` (`src/store/postgres.rs`).
+3. **Background fold of recall accesses.** `fold_recall_accesses` (`src/storage/mod.rs`, its SAL twin `MemoryStore::fold_recall_accesses` with the SQLite and Postgres implementations) applies the access ladders (access count, TTL floor-extension) from unfolded ledger rows, out of band. Its callers are the periodic fold job (`src/background/access_fold.rs`), the daemon gc and maintenance ticks (`src/daemon_runtime.rs`), the admin gc handler (`src/handlers/admin.rs`), the MCP archive tool (`src/mcp/tools/archive.rs`), the `ai-memory gc` CLI (`src/cli/gc.rs`) and the pre-gc fold inside `gc`. Recall itself never calls it inline.
+
+One read-path write is outside this set today: `ai-memory recall` with an embedder configured backfills missing embedding vectors into `memories` (`run_embedding_backfill_with_batch_size`, `src/cli/recall.rs`) before it reads; it is a P01 purity defect tracked in #7779, and the keyword tier, MCP, HTTP and shell recall do not do it.
+
+This is the set the Mission-Critical Certification Standard's `EXPECTED_REFUSAL` delta excludes: a read-path write outside these three members is a purity defect, and `tests/recall_purity_p01.rs` fails on it (its assertion message cites this section). `scripts/check-docs-vs-ssot.sh` (rule `READ_PATH_SIDE_EFFECTS`) fails if that citation stops resolving to this heading or if this section stops naming all three members.
 
 ## Namespaces
 

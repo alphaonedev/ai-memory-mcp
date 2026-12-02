@@ -166,7 +166,6 @@ fn take_require_seen() -> Vec<bool> {
 /// stamp step seals the same input, so the refusal is the outcome check.
 #[test]
 fn seal_with_refuses_claimed_outcome_10379() {
-    attest::permissive_attestation_for_lib_tests();
     let _serial = SERIAL_10379
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -204,7 +203,6 @@ fn seal_with_refuses_claimed_outcome_10379() {
 /// re-seals the same row.
 #[test]
 fn reseal_with_refuses_claimed_outcome_10379() {
-    attest::permissive_attestation_for_lib_tests();
     let _serial = SERIAL_10379
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

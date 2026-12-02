@@ -360,12 +360,59 @@ pub fn reflect_with_hooks(
 ///
 /// Same variants as [`reflect_with_hooks`]; a source the caller cannot see
 /// surfaces as [`ReflectError::SourceNotFound`].
+/// #9953 F2 (CBC-02) — whether `reflect_with_hooks_inner` enforces
+/// `gate_unsigned_surface_attestation` when no stdio session signer covers the
+/// reflection's agent. Every public entry point uses [`Self::Enforce`]; only
+/// the internal substrate curator pass (`SqliteStore::reflect` under
+/// `CallerContext::bypass_visibility`) uses [`Self::BypassInternal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReflectAttestationPolicy {
+    Enforce,
+    #[cfg(feature = "sal")]
+    BypassInternal,
+}
+
+/// #9953 F2 — internal substrate reflect entry point for `bypass_visibility`
+/// curator passes (`SqliteStore::reflect`), mirroring `PostgresStore::reflect`'s
+/// `if !ctx.bypass_visibility` attestation gate.
+#[cfg(feature = "sal")]
+pub(crate) fn reflect_with_hooks_internal(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_hooks_inner(
+        conn,
+        input,
+        hooks,
+        None,
+        ReflectAttestationPolicy::BypassInternal,
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn reflect_with_hooks_for_caller(
     conn: &Connection,
     input: &ReflectInput,
     hooks: &ReflectHooks<'_>,
     caller: Option<&str>,
+) -> std::result::Result<ReflectOutcome, ReflectError> {
+    reflect_with_hooks_inner(
+        conn,
+        input,
+        hooks,
+        caller,
+        ReflectAttestationPolicy::Enforce,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn reflect_with_hooks_inner(
+    conn: &Connection,
+    input: &ReflectInput,
+    hooks: &ReflectHooks<'_>,
+    caller: Option<&str>,
+    attestation_policy: ReflectAttestationPolicy,
 ) -> std::result::Result<ReflectOutcome, ReflectError> {
     use crate::validate;
     // ─── 1. Validate inputs ──────────────────────────────────────────
@@ -641,15 +688,28 @@ pub fn reflect_with_hooks_for_caller(
         lifecycle_state: crate::models::LifecycleState::Open,
     };
 
-    // #9926 — the stdio session signer seals a reflection of its own agent
-    // (sign, verify against the bound key, stamp `agent_attested`, admit to
-    // the replay ledger, persist the signature). A refusal refuses the
-    // reflection; there is no fallback to `claimed`. No signer (HTTP, CLI)
-    // or another agent leaves the row exactly as before.
+    // #9926 / #9953 F2 — the stdio session signer seals a reflection of its
+    // own agent (sign, verify against the bound key, stamp `agent_attested`,
+    // admit to the replay ledger, persist the signature). A refusal refuses
+    // the reflection; there is no fallback to `claimed`. When no signer covers
+    // the agent (including an approved `pending_actions` replay on CLI/HTTP),
+    // enforce `gate_unsigned_surface_attestation` unless the caller is an
+    // exempt internal substrate pass (`BypassInternal`), so an unsigned
+    // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
     {
         use crate::identity::session_signer::{SealOutcome, seal_sync};
         match seal_sync(conn, &mut new_mem, &input.agent_id) {
-            SealOutcome::Signed | SealOutcome::UnsignedOtherAgent => {}
+            SealOutcome::Signed => {}
+            SealOutcome::UnsignedOtherAgent => match attestation_policy {
+                ReflectAttestationPolicy::Enforce => {
+                    crate::identity::attest::gate_unsigned_surface_attestation(
+                        &mut new_mem.metadata,
+                    )
+                    .map_err(|e| ReflectError::Validation(e.to_string()))?;
+                }
+                #[cfg(feature = "sal")]
+                ReflectAttestationPolicy::BypassInternal => {}
+            },
             SealOutcome::Refused(reason) => return Err(ReflectError::Validation(reason)),
         }
     }
