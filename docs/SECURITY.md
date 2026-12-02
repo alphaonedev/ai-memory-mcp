@@ -5,6 +5,8 @@ layout: doc
 
 Threat model, trust boundaries, and hardening options for operators.
 
+What the v1.0.0 GA candidate certifies and what it does not claim: see the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262) (#8262).
+
 For responsible disclosure: **security@alpha-one.mobi**. Please encrypt
 against the maintainer key listed in `SECURITY.md.sig` (if present)
 or via the fingerprint on our releases page.
@@ -70,6 +72,24 @@ capabilities:
    hooks never `exec` or write to disk outside the database. Worst
    case: bad tags, spurious contradiction flags. Reversible via the
    rollback log.
+5. **Remote Agent2Agent (A2A) caller** (#8444). `POST /api/v1/a2a` and
+   `GET /.well-known/agent-card.json` are reachable by any holder of an API
+   key, and an inbound A2A message is untrusted content. Controls: both routes
+   sit behind the existing `api_key_auth` (the Agent Card is NOT served
+   unauthenticated and no auth exemption was added); every JSON-RPC method
+   needs an agent identity derived from the credential, fail-closed, so an
+   open/keyless server serves no RPC; each inbound message is stamped with the
+   AUTHENTICATED agent id as `content_principal` (never `X-Agent-Id` or the
+   request body) and the remote role string as an untrusted `a2a_role` label;
+   tasks are owned by the creating credential, and another caller's task
+   answers `-32001` with HTTP 404 (never 403) so ids do not leak; state
+   changes are atomic compare-and-set; request bodies are bounded by the
+   HTTP body limit, `pageSize` is capped, terminal tasks are retained only up
+   to a fixed per-agent bound, and `file` parts are refused. Streaming and push
+   notification delivery are not served, so there is no server-initiated
+   outbound request (no webhook SSRF surface) from this binding. The card
+   discloses no namespace, agent-id or deployment facts, and `mtls` is not
+   declared as a card scheme.
 
 Out of scope (non-goals):
 
@@ -202,7 +222,7 @@ every transit surface consults it.
 
 | surface | funnel | behaviour since #3705 |
 |---|---|---|
-| the daemon listener — every API route, MCP-over-HTTP, `/metrics` | `tls_bind_guard` in `bootstrap_serve` | a bind without `--tls-cert` + `--tls-key` is REFUSED on every host, loopback included; the refusal names the plaintext path |
+| the daemon listener — every API route, MCP-over-HTTP, `/metrics` | `resolve_tls_material` in `bootstrap_serve` (then `tls_bind_guard`) | TLS on every host, loopback included, and no path serves plaintext: `--tls-cert` + `--tls-key` serve that pair; with neither flag a singleton serves the local-CA material it generates and renews, or operator material installed by `ai-memory tls import`; no in-process TLS material (a declared non-singleton shape without operator material, expired operator material, half a pair) is REFUSED at boot |
 | outbound federation peers (`--quorum-peers`, `sync-daemon --peers`) | `tls::validate_peer_url_scheme` | every `http://` peer is REFUSED, loopback included |
 | webhook targets | `subscriptions::validate_url` (create AND dispatch) | every `http://` target is REFUSED, loopback included; https only — a receiver behind a private PKI is trusted via `[subscriptions] ca_cert` (a PEM the dispatcher adds to the public roots; unreadable/unparseable refuses boot) |
 | PostgreSQL store DSN | `PostgresStore` connect funnel | a DSN that does not pin `sslmode=verify-full` (last `sslmode` wins) is REFUSED before a socket opens |
@@ -261,11 +281,10 @@ Operators with their own PKI pass `--tls-cert`/`--tls-key`; the local CA
 is then not consulted for the listener. Every refusal names its fix, and
 names only what exists in this release: the `--tls-cert`/`--tls-key` flags,
 the `sslmode=verify-full&sslrootcert=<ca.crt>` DSN parameters, and the files
-under `<key_dir>/tls/`. The `ai-memory tls init|import|renew` and
-`ai-memory db check-tls` verbs are #3709 items 2–4 (v1.0.1, a separate
-branch); a refusal never points at a verb that does not ship with it. Until
-they land, first-boot generation (singleton) and `--tls-cert`/`--tls-key`
-are the two paths.
+under `<key_dir>/tls/`, and the `ai-memory tls` verbs. v1.0.0 ships
+`ai-memory tls init`, `tls import`, and `tls status` (#3709 item 2); `tls
+renew` and `ai-memory db check-tls` are not shipped in v1.0.0, and a refusal
+never points at a verb that does not ship (#4006).
 
 #### Bring your own certificate (enterprise PKI) — the fleet path
 
@@ -285,15 +304,18 @@ by the bundled clients on that host — never by a peer).
   `localhost` if anything dials loopback). Wildcards are acceptable where
   your PKI policy allows them.
 - **How it is supplied.** `--tls-cert <fullchain.pem>` (leaf first, then
-  intermediates, PEM) and `--tls-key <key.pem>` (PKCS#8 PEM; SEC1/RSA
-  are accepted). The key file must be owner-only (`chmod 0600`), the
+  intermediates, PEM) and `--tls-key <key.pem>` (PKCS#8 PEM; PKCS#1 RSA
+  and SEC1 EC are accepted). The key file must be owner-only (`chmod 0600`), the
   directory `0700`; the daemon refuses lax modes the same way it refuses a
   lax key directory (#3198).
-- **Rotation.** Replace the files in place and restart, or use
-  `--tls-cert <fullchain.pem> --tls-key <key.pem>` (an `ai-memory tls import` verb is #3709 item 2, v1.0.1, separate
-  owner) which validates the pair and hands it to the daily reload task so
-  the listener picks the new material up without a restart. Expiry shows in
-  `ai-memory doctor` (`local_tls_material`) before it bites.
+- **Rotation.** Re-run `ai-memory tls import` with `--cert <fullchain.pem>`
+  and `--key <key.pem>` (it validates the pair the way the listener will
+  before installing it under `<key_dir>/tls/`), or replace the files passed
+  to `--tls-cert`/`--tls-key`, then restart `serve` (#4006): operator
+  material is read once at boot. Only the local-CA material of a singleton
+  is renewed by the daemon itself (a daily task that hot-reloads the
+  listener). Expiry shows in `ai-memory doctor` (`local_tls_material`)
+  before it bites.
 - **What refuses.** A `serve` under a declared non-singleton shape without
   operator material is refused at boot
   (`transit_encryption::fleet_needs_enterprise_pki_refusal`, naming the
@@ -317,8 +339,8 @@ by the bundled clients on that host — never by a peer).
   `http://localhost:11434`). #3705 DETECTS a plaintext endpoint in doctor
   (`llm_egress_plaintext`) but does not yet refuse it; the operator's
   ruling on local model servers is pending.
-- *Federation content is not end-to-end encrypted* (#1968;
-  `src/tls.rs` records it). Transport TLS satisfies "encrypted in transit"
+- Federation content is not end-to-end encrypted today (mTLS transport only); the end-to-end content encryption status is stated only in the [certification scope statement](compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md#certification-scope-statement-for-the-v100-ga-candidate-8262).
+  `src/tls.rs` records it. Transport TLS satisfies "encrypted in transit"
   on the wire; a TLS-terminating intermediary — a load balancer, a reverse
   proxy, a compromised peer — sees plaintext memory content. Whether the
   mandate reaches that far is put to the operator, not assumed.
@@ -334,8 +356,8 @@ by the bundled clients on that host — never by a peer).
 │ (Claude Code)│  stdio JSON-RPC     │ daemon /     │
 ├──────────────┤                     │ MCP server / │
 │ HTTP client  │────────────────────▶│ CLI          │
-│ (SDK, curl)  │  API key + mTLS     │              │
-├──────────────┤   mTLS + sync       └──────┬───────┘
+│ (SDK, curl)  │  TLS; key if set    │              │
+├──────────────┤   TLS + enrollment  └──────┬───────┘
 │ peer daemon  │◀────────────────────┐      │
 └──────────────┘                     │      │ SQLite mutex
                                      │      ▼
@@ -348,9 +370,45 @@ by the bundled clients on that host — never by a peer).
 
 - **MCP (stdio)**: trusts the parent process. Run as the same user
   as the MCP client. No authentication needed.
-- **HTTP daemon**: trusts no one by default. API key + mTLS gate
-  inbound.
-- **Peer sync**: trusts peers on the mTLS allowlist.
+- **HTTP daemon, default bind**: `serve` binds `127.0.0.1` by default
+  and demands an API key only when top-level `api_key` is set in
+  `config.toml`; nothing sets one by default.
+- **HTTP daemon, keyless loopback**: a keyless bind to a loopback
+  address serves, and the boot logs these two WARN lines (verbatim):
+
+```text
+API key NOT configured — daemon bound to loopback "127.0.0.1". Privileged endpoints (POST /memories, /links, /agents, /subscriptions) accept any caller that reaches this listener. #1458: a reverse proxy, --network=host container, or socat forward presents loopback to the daemon while exposing it off-host, re-opening this keyless write surface — set top-level `api_key = "..."` (or AI_MEMORY_REQUIRE_API_KEY=1 to hard-require it) for any deployment that is not strictly single-tenant on this host. /approve and /reject remain HMAC-gated regardless.
+TLS enabled but mTLS NOT configured — no client certificate is requested, so the TLS transport admits any client; the sync endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 lifts that). Set --mtls-allowlist for production peer-mesh deployments (red-team #231).
+```
+
+- **HTTP daemon, keyless non-loopback**: a keyless bind to a
+  non-loopback address is refused at boot (`refusing to bind to
+  non-loopback address ... without an API key`), exit 75 (`EX_TEMPFAIL`).
+- **HTTP daemon, hard requirement**: with `AI_MEMORY_REQUIRE_API_KEY=1`
+  a keyless bind is refused on every address, loopback included
+  (`AI_MEMORY_REQUIRE_API_KEY is set`), exit 75.
+- **HTTP daemon, mTLS**: client certificates apply only when
+  `--mtls-allowlist` is passed (with `--tls-cert` and `--tls-key`).
+- **HTTP daemon, what that means**: on the default configuration an
+  unauthenticated local client can read: `GET /api/v1/memories` answers
+  200 with no header at all. `X-Agent-Id` is self-asserted when no
+  `api_key` is set, so a local client that names an agent in the
+  self-asserted `X-Agent-Id` header can also link and delete that
+  agent's memories (`POST /api/v1/links` 201,
+  `DELETE /api/v1/memories/{id}` 200). An unsigned
+  `POST /api/v1/memories` is refused `403 ATTESTATION_FAILED` by agent
+  attestation (`AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` lifts it), and
+  `POST /api/v1/agents` and `POST /api/v1/subscriptions` without an
+  agent header are refused 403, so the first WARN line above states the
+  keyless surface more broadly than a probe finds it. Even so,
+  attestation and enrollment are not authentication; the default-on API
+  key is #2046. Set `api_key` on anything but a single-user host.
+- **Peer sync**: by default `/api/v1/sync/push` and `/api/v1/sync/since`
+  refuse a peer that is not enrolled (`401 peer_not_enrolled`, #1789;
+  `AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1` lifts that gate). With
+  `--mtls-allowlist` set, the TLS handshake also refuses a client
+  without an allowlisted certificate; without it the TLS transport
+  requests no client certificate.
 - **Governance**: trusts registered agents for approvals. Adding an
   approver is the only way in.
 
@@ -365,7 +423,8 @@ Set via the `api_key` field in `config.toml` (`serve` has no
 api_key = "long-random-string"   # e.g. pwgen -s 48 1
 ```
 
-Every HTTP endpoint except `/api/v1/health` enforces the key (when
+When `api_key` is set, every HTTP endpoint except `/api/v1/health`
+enforces the key (when
 the mTLS allowlist is enforced, the `/api/v1/sync/*` federation
 endpoints additionally bypass the key check — they have already
 cleared a stronger transport gate; see #702 and
@@ -392,6 +451,13 @@ separately scoped.
 Rotation: generate new key, update config, restart the daemon.
 Clients have a grace period determined by their connection
 lifetime — there's no in-flight rotation today.
+This covers the HTTP API key only. Rotation of end-to-end content keys
+(the `0x05` scope keys) is a separate mechanism: rewrap by default or a
+full re-encrypt, on one resumable cursor, verify-then-swap, old key kept
+until completion — see the rotation modes in
+[`docs/design/E2E_FEDERATION_ENCRYPTION.md`](design/E2E_FEDERATION_ENCRYPTION.md).
+Scope-key rotation is built by the Codex lane in #8278 slice E2; E1 has no
+rotation path (a reader removal mints a new epoch, nothing is re-sealed).
 
 ### mTLS (Layer 1 + Layer 2)
 
@@ -516,6 +582,48 @@ certification declaration (#3557), not silent. The guardian set
 identity-lineage recovery record, not a secret-sharing split of this
 file; splitting the recovery secret is a separate, later decision.
 
+### End-to-end scope envelope `0x05` (#8278)
+
+The `0x02`/`0x03` envelopes seal content to ONE node's key, so federation
+decrypts on the sender and re-seals on the receiver. The `0x05` scope
+envelope seals content under a per-namespace **scope key** shared by the
+namespace's reader set (3-agent vote (6def5ab6), decisions D1/D2): each row
+has its own random DEK, wrapped under a per-record key derived from the
+scope key; both AEAD operations bind the AAD role, the envelope format
+version, the scope key id, the epoch, the row's `memory_id` and its
+`namespace`, so a ciphertext moved to another row or namespace, or an
+edited key id or epoch, fails authentication. The row version is NOT bound
+(it moves on non-content writes and on federation merge without a
+re-seal), so rollback or replay of an older envelope of the same row is
+not detected in E1; that is the record-signing property of #8278 slice
+E2. The scope key is
+symmetric: any reader can write an envelope that opens, so the envelope
+gives confidentiality and row binding, not writer authenticity; that is
+record signing in #8278 slice E2. Opening a
+`0x05` row needs that row binding: `open_content` without it refuses with
+the typed `scope_envelope_refused` class (binding required), never a guess.
+Each scope key is wrapped per reader node under its X25519 KEK, and
+escrowed under the deployment recovery key at mint (mint refuses without
+an enrolled recovery key). Records live in `<key_dir>/scope-keys/`, mode
+`0600`, holding only wrapped keys, read without following links and
+checked on the open descriptor. Every mint, reader add, reader removal and
+supersede appends one entry to a hash-chained, append-only audit log next
+to the records (who, what, previous and new epoch, time, recovery
+fingerprint); a load that finds the log and the records disagreeing
+refuses the namespace. A namespace is end-to-end exactly when its ledger
+holds an epoch. Title, tags, metadata and namespace stay plaintext.
+Crypto-erase (`0x04`) applies to `0x05` rows exactly as to `0x03`: the
+DEK exists only in the column, so the marker destroys the record even for
+a scope-key holder. This is #8278 slice E1: envelope, store, audit log and
+escrow, with no sync path, so no `0x05` row or vector leaves the node.
+#8278 slice E2 adds the federation sync path, the `/keys/scope` key pull,
+withholding of embeddings of `0x05` rows from non-readers, refusal of a
+non-`0x05` representation for an end-to-end namespace, and the
+no-placeholder rule at the two open sites that today fall back to the raw
+column when `open_content` refuses (`restored_cid_stamp`,
+`archive_restore_inner`). Full contract and threat model:
+[`docs/design/E2E_FEDERATION_ENCRYPTION.md`](design/E2E_FEDERATION_ENCRYPTION.md).
+
 ### File permissions
 
 The daemon expects the DB file + WAL/SHM companions to be writable
@@ -582,6 +690,22 @@ Two related hardening knobs:
   `/pending`, `/taxonomy`) via the authn-gated `is_admin_caller_trusted`
   predicate (#1582), so a self-asserted admin header on a keyless
   deployment cannot read other tenants' private rows.
+- Admin elevation under `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` (#7707) —
+  the `advisory` default (and `off`) keep ordinary identity decisions
+  WARN-only, but admin elevation fails closed as soon as any per-agent key
+  is enrolled: `is_admin_caller_trusted` and `require_admin` admit an
+  allowlisted admin id only when the request presents that admin's own
+  enrolled per-agent `X-API-Key` (even when `AI_MEMORY_MTLS_AGENT_BINDING` is
+  enabled), and a shared-key `Claimed` admin is refused. Every
+  `require_admin` refusal is the SAME generic `403 {"error":"admin role
+  required"}` (same status, headers and body bytes for an unknown id and for
+  an allowlisted-but-unattested admin), so a probe cannot enumerate the admin
+  allowlist; the specific reason is only in the audit outcome
+  `rejected_unattested_admin_identity` and the operator WARN. A keyless daemon
+  is unchanged. Bind the admin's key with `ai-memory agents bind-api-key
+  --agent-id <admin> --token-file <0600 path>` (live, no restart); boot WARNs
+  for every admin id that has no enrolled key and refuses to start under the
+  certified / asi-hard posture.
 
 ### Webhooks (SSRF-hardened)
 

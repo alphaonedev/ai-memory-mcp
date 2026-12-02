@@ -1734,6 +1734,28 @@ mod tests {
 
         #[async_trait::async_trait]
         impl MemoryStore for FaultStore<'_> {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> crate::store::Capabilities {
                 self.inner.capabilities()
             }
@@ -2673,6 +2695,28 @@ mod tests {
 
         #[async_trait::async_trait]
         impl MemoryStore for RollbackFailStore {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> crate::store::Capabilities {
                 self.inner.capabilities()
             }

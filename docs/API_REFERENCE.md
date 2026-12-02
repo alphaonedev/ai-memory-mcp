@@ -53,13 +53,17 @@ mTLS-enforced `/sync` lane are not counted.
 > `{"error": "missing or invalid API key"}`** — the same body a caller
 > with no credential at all gets.
 >
-> **Migration.** Move the credential from the query string to the header:
+> **Migration.** Move the credential from the query string to the header.
+> Before (v0.7.0 – v0.10.0), now answered with 401:
 >
 > ```bash
-> # before (v0.7.0 – v0.10.0) — now 401
 > curl "https://127.0.0.1:9077/api/v1/memories?api_key=$KEY"
-> # after (v1.0.0)
-> curl -H "x-api-key: $KEY" https://127.0.0.1:9077/api/v1/memories
+> ```
+>
+> After (v1.0.0):
+>
+> ```bash
+> printf 'header = "x-api-key: %s"\n' "$KEY" | curl --config - https://127.0.0.1:9077/api/v1/memories
 > ```
 >
 > **Diagnosing it.** The daemon emits a once-per-process WARN under the
@@ -101,6 +105,17 @@ was the #874-class spoof vector):
    (`agent_id_body_header_mismatch` / `agent_id_query_header_mismatch`).
 3. With no header and no body claim, a per-request anonymous id
    (`anonymous:req-<uuid8>`) is synthesized and logged at WARN.
+4. **mTLS certificate binding (v1.0.0, #8357).** When the operator sets
+   `AI_MEMORY_MTLS_AGENT_BINDING_MAP`, the presenting client
+   certificate's agent id is the effective `X-Agent-Id`. A claimed
+   `X-Agent-Id` that differs is rejected with **403**
+   (`agent_id_certificate_mismatch`) under
+   `AI_MEMORY_MTLS_AGENT_BINDING=enforce`, or rewritten to the
+   certificate's agent under `warn`. On `/api/v1/sync/*` a certificate
+   that maps to no agent is rejected with **403**
+   (`agent_id_certificate_unmapped`) under `enforce`. A body or query
+   `agent_id` that differs from the certificate-bound header is then
+   rejected by rule 2.
 
 Validation pattern: `^[A-Za-z0-9_\-:@./]{1,128}$`.
 
@@ -140,7 +155,21 @@ deployment with **no `api_key` configured**, a bare self-asserted
 `X-Agent-Id` naming an admin id is NOT trusted for admin-role
 resolution (boot emits a WARN); set `AI_MEMORY_ADMIN_HEADER_TRUST=1`
 only to restore the legacy header-trust posture on isolated/mTLS-fronted
-deployments.
+deployments. `POST /agents/{id}/pubkey/challenge` and `PUT /agents/{id}/pubkey`
+additionally require a key-authenticated admin (the admin's own enrolled
+per-agent `X-API-Key`), not a claimed header (#8494); a refusal is a 403 with a
+forensic audit row. For the Postgres enrollment/refresh/HTTP sequence and the
+SQLite-only `agents bind-key` distinction, see [ADMIN_GUIDE, SQLite and Postgres
+bootstrap](ADMIN_GUIDE.md#sqlite-and-postgres-bootstrap-8537) (#8537).
+`POST /agents/{id}/api-key` and
+`POST /agents/{id}/api-key/revoke` carry the same requirement (#8535): a
+claimed admin header is a `403` with a forensic audit row (reason
+`claimed_admin_not_key_authenticated`), and a malformed `{id}` is a `400`
+before any audit row is written (#8536). On all four credential routes the
+`AI_MEMORY_ADMIN_HEADER_TRUST=1` opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`) (#8574):
+once any per-agent api key is enrolled it is ignored, in every identity mode,
+and the refusal is a `403` with a forensic audit row (reason
+`header_trust_refused_registry_enrolled`).
 
 ### mTLS (Layer 2 peer mesh)
 
@@ -502,7 +531,7 @@ Series an operator should wire alerts to (canonical registration:
 | `ai_memory_query_embed_cache_hits_total` | counter | Query-embedding cache hits (#2577). |
 | `ai_memory_embed_task_failed_total{surface}` | counter | HTTP-path embed/rerank tasks run on the blocking pool that did not complete (a panic or runtime shutdown), by surface (`bulk`, `create`, `update`, `check_duplicate`, `recall`, `rerank`, `smart_load`, `reflect`). Each request degraded as on an embed failure or failed closed; any increment is a bug to investigate (#4089). |
 | `ai_memory_corrupt_provenance_rows_total{column}` | counter | Rows skipped by a discovery scan because a provenance column would not open (e.g. `encrypted_envelope`, #2383). |
-| `ai_memory_fed_quarantined_unattributed_total` | counter | Inbound relayed memories quarantined by the route-IN provenance gate (`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED`, #2966). Always zero when the quarantine knob is off (the default); a non-zero rate means a peer is relaying provenance-less content this node is black-holing until dequarantine. Pairs with the `federation.quarantine.unattributed` WARN. |
+| `ai_memory_fed_quarantined_unattributed_total` | counter | Inbound relayed memories quarantined by the route-IN provenance gate (`AI_MEMORY_FED_QUARANTINE_UNATTRIBUTED`, #2966). Always zero when the quarantine knob is off (the singleton and team shapes unless set; the federated, hive and production shapes force it on); a non-zero rate means a peer is relaying provenance-less content this node is black-holing until dequarantine. Pairs with the `federation.quarantine.unattributed` WARN. |
 | `ai_memory_operator_dequarantined_total` | counter | The route-OUT twin (#2402): quarantined memories released by an OPERATOR through `ai-memory quarantine release` or `POST /api/v1/admin/quarantine/{id}/release`. Each increment also appends a `memory.dequarantined` signed-chain row naming the authenticated caller, in the same transaction as the state change; a no-op release does not increment. Pairs with the `quarantine.operator_release` WARN. |
 | `ai_memory_hnsw_evictions_total`, `ai_memory_hnsw_size` | counter, gauge | Vector-index pressure; see `AI_MEMORY_VECTOR_INDEX_CAPACITY`. |
 | `ai_memory_federation_push_dlq_depth`, `..._quarantined_by_cause_total{cause}` | gauge, counter | Federation push-DLQ backlog and its cause breakdown. |
@@ -670,8 +699,9 @@ with `_`: that prefix is reserved for substrate-owned funnels such as
 - **400 / 403 / 500** per validation / governance / server error.
 
 ```bash
-curl -X POST https://127.0.0.1:9077/api/v1/memories \
-  -H "X-API-Key: KEY" -H "X-Agent-Id: alice" \
+printf 'header = "X-API-Key: %s"\n' "$API_KEY" |
+  curl -X POST https://127.0.0.1:9077/api/v1/memories --config - \
+  -H "X-Agent-Id: alice" \
   -H "Content-Type: application/json" \
   -d '{"title":"Meeting notes","content":"Q2 roadmap","tier":"mid"}'
 ```
@@ -1128,6 +1158,18 @@ Response: `{"entity_id":"ent-...","canonical_name":"PostgreSQL","namespace":"my-
 Returns `409` if a non-entity memory with the same
 `(title, namespace)` exists.
 
+**Owner semantics (#8497).** The entity is owned by the verified caller:
+the `X-Agent-Id` header, or the anonymous fallback when the header is
+absent. The owner is stamped into `metadata.agent_id` on both backends
+(sqlite and postgres) and always replaces an inline value. A body
+`agent_id` that differs from the header, or an inline
+`metadata.agent_id` that differs from the verified owner, is refused with
+**403** `{"code":"AGENT_ID_MISMATCH","error":...}` and an `outcome: deny`
+audit row; no entity row is written. The MCP tool `memory_entity_register`
+applies the same rule against the process principal (`AI_MEMORY_AGENT_ID`):
+an `agent_id` argument or inline `metadata.agent_id` that differs from it
+is refused with a mismatch error and an audit row.
+
 ### `GET /api/v1/entities/by_alias`
 
 Resolve an alias to its canonical entity.
@@ -1372,8 +1414,10 @@ Equivalent MCP tool: `memory_archive_restore` (`src/mcp/tools/archive.rs`).
 
 ### `DELETE /api/v1/archive?older_than_days=30` — purge archived memories
 
-Query: `older_than_days` (optional, `0..=36500`). Without the query param, all
-archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
+Query: `older_than_days` (optional, `1..=36500`). A zero, negative or
+over-cap value is refused with 400 and the reason (for example
+`older_than_days must be at least 1 day (got 0)`) and deletes nothing
+(#9945). Without the query param, all archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
 tool: `memory_archive_purge` (`src/mcp/tools/archive.rs`).
 
 ### `GET /api/v1/archive/stats` — archive counters
@@ -1414,6 +1458,18 @@ Equivalent MCP tool: `memory_pending_list` (`src/mcp/tools/pending.rs`).
 ### `POST /api/v1/pending/{id}/approve` — approve pending action
 
 Path param: `id`. Stamps `decided_by` with the caller's `X-Agent-Id`.
+K10 HMAC-gated with signature layout version 2 (#8495): the signature covers
+`<ts>.POST.<n>:<id>@<m>:<X-Agent-Id>.<body>`, where `<n>` and `<m>` are the
+decimal byte lengths of `<id>` and `<X-Agent-Id>` (#8546), so the approver is
+inside the signed bytes and no other split of the subject reads as a different
+approver; a non-empty body that is not JSON is refused **400** before the
+signature is checked; a layout 1 signature (subject `<id>` alone) is refused **401**
+`{"error":"legacy_unbound_approver","signature_layout_version":2}`. Under
+`identity_mode = enforce` a caller whose `X-Agent-Id` is not bound to its
+credential gets **403**: with a per-agent api-key whose bound agent differs from
+`X-Agent-Id` the transport middleware refuses first with
+`identity_binding_mismatch`; with the shared api-key (no per-agent binding) the
+decide gate refuses with `attested_identity_required` (#8549).
 200 if consensus reached (and the governed action is executed). 202 if
 still collecting approvers. Equivalent MCP tool: `memory_pending_approve`
 (`src/mcp/tools/pending.rs`).
@@ -1421,6 +1477,7 @@ still collecting approvers. Equivalent MCP tool: `memory_pending_approve`
 ### `POST /api/v1/pending/{id}/reject` — reject pending action
 
 Path param: `id`. Returns `{"rejected":true,"id":"…","decided_by":"alice"}`.
+Signed and identity-gated exactly like approve (layout version 2, #8495).
 Equivalent MCP tool: `memory_pending_reject` (`src/mcp/tools/pending.rs`).
 
 **Approver-gated (#3448).** Rejecting is a governance decision, so it requires
@@ -1472,11 +1529,42 @@ signed-message gate over canonical GET bytes
 ### `GET /api/v1/sync/since`
 
 Query: `since` (RFC3339, optional), `limit` (default 500, max 10000),
-`peer` (attribution tag).
+`peer` (optional; the peer id whose sync clock this pull records).
 
 ```json
 { "count": 5, "limit": 500, "memories": [ … ] }
 ```
+
+**Sync clock (#9596).** Only an authenticated pull records a durable
+`sync_state` clock row. The pull is authenticated when `X-Memory-Sig`
+verified against the enrolled key of the asserted `X-Peer-Id`, or when the
+mTLS client certificate is bound to exactly that id. The row is keyed
+`(peer, peer)` on that authenticated id, and only when `?peer=` names it. A
+pull with no authenticated peer (signature not required, the
+unenrolled-peer rollout arm, no `X-Peer-Id`, or a certificate bound to
+another id or to none) is still served and records nothing. An absent
+`X-Agent-Id`, or one with an empty value (treated as absent, #9656), is not
+compared: an authenticated pull without it still records its own
+`(peer, peer)` row, and an unauthenticated pull is served and records
+nothing.
+
+Refusals specific to this route:
+
+- `403` when an authenticated pull sends `?peer=` and its `?peer=` or
+  `X-Agent-Id` names anyone other than the authenticated peer:
+
+  ```json
+  { "error": "sync_since_peer_mismatch", "authenticated_peer": "<id>", "note": "…" }
+  ```
+
+- `400` when `X-Agent-Id` cannot be read as one value (#9665): `reason` is
+  `repeated` (the header was sent more than once) or `not_visible_ascii`:
+
+  ```json
+  { "error": "sync_since_agent_id_unreadable", "reason": "repeated", "note": "…" }
+  ```
+
+A failed clock write is logged at WARN and the pull is still served.
 
 ## Import / export
 
@@ -1509,6 +1597,18 @@ withheld). In paged mode the counts are per page: sum them, and OR `partial`,
 across the walk. Refusals: `400 EXPORT_LIMIT_OUT_OF_RANGE` (with `max`) and
 `400 EXPORT_CURSOR_INVALID`. The Python SDK's `export_pages()` performs the
 walk.
+
+**Sealed rows refuse the export (#10028, #10033).** No export body has a
+field for a row's at-rest envelope (`encrypted_envelope`), so a row that is
+sealed at rest is never exported as plaintext and never silently skipped:
+the export answers `409 {"code":"SEALED_EXPORT_REFUSED","error":…}` on
+both backends, naming the table, the count and the least sealed id (never
+content). A paged walk refuses on its first page when the scope holds a
+sealed row at that time. A row sealed later refuses on the page that reads
+it, after earlier pages were delivered, so a client discards a walk that
+ends in `SEALED_EXPORT_REFUSED`. Move an encrypted store with `backup` /
+`restore`. The CLI
+`export` and `export --full` refuse the same way and write nothing.
 
 **Namespace scope (`?namespace=<ns>`, #3427).** Restricts the export — the
 unpaged body and every page — to one namespace, as a `WHERE` predicate on the
@@ -1629,24 +1729,37 @@ returns the appropriate error status.
 
 ## Curl recipes
 
-```bash
-# Health
-curl https://127.0.0.1:9077/api/v1/health
+Health:
 
-# Store a memory
+```bash
+curl https://127.0.0.1:9077/api/v1/health
+```
+
+Store a memory:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/memories \
   -d '{"title":"hi","content":"there","tier":"mid"}'
+```
 
-# Recall
+Recall:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/recall \
   -d '{"context":"what did I store","limit":5}'
+```
 
-# Incremental sync pull since a timestamp
+Incremental sync pull since a timestamp:
+
+```bash
 curl 'https://127.0.0.1:9077/api/v1/sync/since?since=2026-04-01T00:00:00Z&limit=1000'
+```
 
-# Prometheus scrape
+Prometheus scrape:
+
+```bash
 curl https://127.0.0.1:9077/metrics
 ```
 
@@ -1693,7 +1806,7 @@ router in `src/lib.rs`.
 |---|---|---|
 | `POST` | `/api/v1/quota/status` | K8 quota status — read the calling agent's daily quota row. Auto-inserts a default row on first call. See [`docs/k8-quotas.md`](k8-quotas.html). MCP: `memory_quota_status`. |
 | `GET`  | `/api/v1/approvals/stream` | K10 SSE approval channel — server-sent events for pending-approval state changes. See [`docs/k10-sse-approvals.md`](k10-sse-approvals.html). |
-| `POST` | `/api/v1/approvals/{pending_id}` | K10 approval decide path — body `{"decision":"approve|deny","remember":"once|session"}` (`forever` is refused, #3394), HMAC-gated via `X-AI-Memory-Signature`. |
+| `POST` | `/api/v1/approvals/{pending_id}` | K10 approval decide path — body `{"decision":"approve|deny","remember":"once|session"}` (`forever` is refused, #3394), HMAC-gated via `X-AI-Memory-Signature`, signature layout version 2 (#8495): signed over `<ts>.POST.<n>:<pending_id>@<m>:<X-Agent-Id>.<body>` (`<n>`, `<m>` = decimal byte lengths, #8546), a layout 1 signature is `401 legacy_unbound_approver`, and under `identity_mode = enforce` an unbound `X-Agent-Id` is `403 identity_binding_mismatch` (per-agent api-key bound to another agent, raised first by the transport middleware) or `403 attested_identity_required` (shared api-key), #8549. |
 | `POST` | `/api/v1/auto_tag` | LLM auto-tag endpoint (v0.7 smart-tier surface; 503 when no LLM is configured). |
 | `POST` | `/api/v1/expand_query` | HTTP parity for the MCP `memory_expand_query` tool. |
 | `POST` | `/api/v1/kg/find_paths` | KG chain-walk over HTTP; relational recursive-CTE (bounded BFS) on SQLite **and** Postgres (not AGE Cypher — #2582 / #3297). |
@@ -1709,6 +1822,8 @@ router in `src/lib.rs`.
 | `POST` | `/api/v1/notify` | Agent-to-agent inbox message. Sender resolved from `X-Agent-Id` only (#901); body `agent_id` must match or 403. MCP: `memory_notify`. Every delivery is a NEW row (#3639): the stored `title` is `<subject> [<id prefix>]` (unique by construction), the caller's title is kept verbatim as `metadata.subject`, a repeated subject never merges into, overwrites or re-attributes an earlier message, and the receipt carries `id`, `title` and `subject`. |
 | `GET`  | `/api/v1/inbox` | Read the calling agent's inbox — the messages it has not yet HANDLED. Handled = the recipient deleted the message (`DELETE /api/v1/memories/{id}`, archived on this namespace, see the delete route); reads never mark anything (#1869 purity) and there is no read marker — `access_count` counts touches, never handling ([#3730](https://github.com/alphaonedev/ai-memory-mcp/issues/3730)). `unread_only` is accepted for compatibility and narrows nothing (every listed message is unhandled); `unread_count == count`. MCP: `memory_inbox`; when `AI_MEMORY_AGENT_ID` is unset, access is bound to the same process-derived identity used by `memory_notify`, and an explicit `agent_id` must match it. MCP refuses startup when `AI_MEMORY_AGENT_ID` is configured empty or malformed. An isolated single-tenant process may explicitly set `[mcp] single_tenant_trust_all = true` to restore caller-unbound inbox selection; every use emits a WARN. |
 | `GET`  | `/api/v1/inbox/stream` | v1.0.0 [#3465](https://github.com/alphaonedev/ai-memory-mcp/issues/3465) — SSE wake stream for the calling agent's OWN inbox (`handlers::inbox_sse`). One `agent_notified` frame per committed `memory_notify`, plus a synthetic `lagged` frame when a slow subscriber overruns the bounded broadcast buffer; keepalive every 15 s. Identity-bound at stream open — no delegation, no namespace widening, and an unresolved identity (absent/unreadable `X-Agent-Id`, or a self-asserted `host:` principal) gets a stream that never emits. Frames carry the inbox row id, namespace, sender, a correlation id and a `sha256:` content digest — **never the body**; the woken client reads its mail through `GET /api/v1/inbox`. Fed from the in-process wake bus, not the webhook lane. No MCP twin (SSE has no MCP transport). |
+| `GET`  | `/.well-known/agent-card.json` | #8444 — Agent2Agent (A2A 1.0) Agent Card. **Authenticated callers only** (posture P1): the route sits behind the existing `api_key_auth`, so an unauthenticated GET is `401`; no exemption exists. Declares `capabilities {streaming:false, pushNotifications:false, extendedAgentCard:false, extensions:[]}`, one `supportedInterfaces` entry (`protocolBinding:"JSONRPC"`, `protocolVersion:"1.0"`, url `<base>/api/v1/a2a`, where `<base>` is the configured `AI_MEMORY_PUBLIC_URL` or else the daemon's own scheme (`https` under TLS) and bind address, never the request `Host` or `X-Forwarded-Proto`), the `apiKey` security scheme (header `x-api-key`) and one skill, `memory-inbox`. `mtls` is deliberately not declared (it would need a wider `/api/v1/sync/*` auth bypass). Served on both backends. |
+| `POST` | `/api/v1/a2a` | #8444 — the ONE Agent2Agent JSON-RPC 2.0 endpoint. Behind `api_key_auth` plus a credential-derived agent identity (fail-closed; an open/keyless server answers `401`). Methods: `SendMessage` (synchronous: the Task is `TASK_STATE_COMPLETED` in the response), `GetTask`, `ListTasks`, `CancelTask`. Declared unsupported: `SendStreamingMessage`, `SubscribeToTask`, `GetExtendedAgentCard` answer `-32004`; the four `*TaskPushNotificationConfig` methods answer `-32003`; an unknown method answers `-32601`. Requires `Content-Type: application/json`; `A2A-Version` is accepted when absent or `1.0` (anything else `-32009`) and `A2A-Version: 1.0` is returned on every response the A2A handlers produce (a `401` from the shared authentication layer is answered before the handler runs and carries none). Every inbound message is stored in the caller's `_inbox/<caller>` and stamped with `content_principal` (the authenticated agent id, never `X-Agent-Id` or the body) and `a2a_role` (untrusted label). A task owned by another caller answers `-32001` with HTTP `404`, never `403`. See *A2A error table* below and `docs/a2a-integration.md` section 10. |
 | `GET` `POST` `DELETE` | `/api/v1/skill/list`, `/api/v1/skill/register`, `/api/v1/skill/{id}`, `/api/v1/skill/{id}/resource`, `/api/v1/skill/{id}/export`, `/api/v1/skill/{id}/promote`, `/api/v1/skill/{id}/compose` | Cluster E API-2 (#767) — Agent Skills HTTP parity for the seven `memory_skill_*` MCP tools. **Admin-gated.** `…/export` writes on the daemon host and is **jailed** — see *Skills export root* below. |
 | `POST` | `/api/v1/memory_smart_load`, `/api/v1/memory_reflect`, `/api/v1/memory_recall_observations`, `/api/v1/memory_reflection_origin`, `/api/v1/memory_dependents_of_invalidated`, `/api/v1/memory_export_reflection`, `/api/v1/memory_atomise`, `/api/v1/memory_calibrate_confidence`, `/api/v1/memory_verify`, `/api/v1/memory_replay`, `/api/v1/memory_subscription_replay`, `/api/v1/memory_subscription_dlq_list`, `/api/v1/memory_rule_list`, `/api/v1/memory_check_agent_action` | #1111 — 14 thin HTTP wrappers around the same-named MCP substrate handlers (`src/handlers/route_1111.rs`); wire envelopes are byte-equal across MCP and HTTP. `memory_subscription_replay` events carry `delivery_status`: `ack` / `failed` are terminal; **`pending` means no terminal status was recorded — including a delivery that settled but whose terminal status write failed** ([#3659](https://github.com/alphaonedev/ai-memory-mcp/issues/3659)), so the field alone cannot separate in-flight from lost; a row still `pending` past the 60 s settle window is the lost case (`doctor` warns; the reliable write is [#3735](https://github.com/alphaonedev/ai-memory-mcp/issues/3735)). **`/api/v1/memory_calibrate_confidence` is a caller-scoped aggregate ([#3507](https://github.com/alphaonedev/ai-memory-mcp/issues/3507)):** the report's `baselines` NAME namespaces, so the sweep is computed only over rows the caller can read, using the store's own visibility predicates (subtree scopes, owner-keyed `scope=private`, substrate exclusion) on BOTH backends. `X-Agent-Id` is REQUIRED — an absent header answers `403`, never the pre-#3507 corpus-wide sweep, because the shared resolver would otherwise synthesize a per-request `anonymous:req-…` that owns no rows. An admin caller (the existing `is_admin_caller_trusted` gate) keeps the global aggregate; every other caller is scoped, and for a scoped caller the sweep is strictly read-only (the `recall_outcome` backfill is admin-only, so `consumption_utility` may report `null`). |
 | `GET`  | `/api/v1/admin/quarantine` | v1.0.0 [#2402](https://github.com/alphaonedev/ai-memory-mcp/issues/2402) — list the memories currently held in federation quarantine (`handlers::list_quarantined`). **Admin-gated.** Identifying metadata ONLY (id, namespace, title, source, kind, timestamps) — never `content`: a quarantined row is untrusted input by construction and its content may be an at-rest seal sentinel. `?namespace=` narrows, `?limit=` pages (clamped to 1000). |
@@ -1730,8 +1845,55 @@ or hidden sources refuse before bundle/resource registration or promotion audit.
 PostgreSQL promotion remains 501 (#3183); its allowed path is not applicable until
 #2804. Unscoped substrate namespaces remain excluded.
 
+`GET /api/v1/skill/{id}`, `GET /api/v1/skill/{id}/resource`,
+`POST /api/v1/skill/{id}/export` and `POST /api/v1/skill/{id}/compose` verify the
+skill digest, every resource digest and the stored signature on each read
+(#8834) and render one closed vocabulary: `404` for `skill not found: <id>`
+(a missing skill and a skill the caller may not read alike)
+or `resource not found: skill_id=<id> path=<path>`, `400` for a verify-on-read
+failure (`skill integrity check failed: ...`, including a signer named without
+a signature; see
+[`agent-skills.md`](agent-skills.html#ed25519-attestation)) or a reference-only
+resource, and the sanitized `500` for a store or decode failure and anything
+else (#1261). Export additionally answers `400` with its own target-folder
+refusals (#3762). `signing_agent` appears in a read payload only for a
+signature that verified. `GET /api/v1/skill/list` returns at most 1000 rows
+with `truncated: true` when more matched, and answers the sanitized `500`
+when the store fails rather than an empty list. `POST /api/v1/skill` refuses
+caller-supplied metadata keys beginning with `_` with `400` (#8832), except a
+top-level `_visibility` binding in exactly the shape promote stamps for the
+authenticated admin caller; a binding naming another principal is refused
+with a message naming the remedy (see
+[`agent-skills.md`](agent-skills.html#round-trip-semantics)).
+
 
 HTTP `POST /api/v1/capture_turn` uses the HTTP-direct attestation posture (#3406): unsigned requests are refused with `403 ATTESTATION_FAILED` by default; `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=0` or `false` explicitly permits them and emits an audit admission event. A presented host signature must verify against the L4 host-key allowlist **and** the resolved caller's bound public key, on both SQLite and PostgreSQL; the opt-out never relaxes these checks. The legacy envelope signs only `host_session_id`, `host_turn_index`, `role`, and `content` (NUL-separated), so it remains `signed_by_peer`, never `agent_attested`: identity, namespace, and timestamp are not signed fields. Durable `(session, turn)` deduplication makes repeats idempotent (`200`, the original memory ID, no new write); the 600-second `SignableWrite` replay ledger does not apply. MCP capture behavior is unchanged. A fully bound capture envelope is tracked separately in #3575.
+
+#### A2A error table (#8444)
+
+`POST /api/v1/a2a` answers every failure as a JSON-RPC error envelope. Parse
+errors (`-32700`) and invalid requests (`-32600`) answer HTTP `200`, per
+JSON-RPC over HTTP; every other code maps as below.
+
+| Code | Meaning | HTTP |
+|---|---|---|
+| `-32001` | task not found (also another caller's task) | 404 |
+| `-32002` | task not cancelable (terminal state) | 400 |
+| `-32003` | push notification not supported | 400 |
+| `-32004` | operation not supported (streaming, subscribe, extended card) | 400 |
+| `-32005` | content type not supported (non-JSON request, or a `file` part) | 400 |
+| `-32006` | invalid agent response | 500 |
+| `-32007` | authenticated extended card not configured | 400 |
+| `-32008` | extension support required | 400 |
+| `-32009` | version not supported (`A2A-Version` other than `1.0`) | 400 |
+| `-32601` | method not found | 404 |
+| `-32602` | invalid params (includes `pageSize` below 1 and a `taskId`/`contextId` mismatch) | 400 |
+| `-32603` | internal error | 500 |
+
+`ListTasks` is scoped to the caller; `pageSize` above 100 is clamped to 100;
+a negative `historyLength` clamps to 0. Terminal tasks are retained per agent
+up to a fixed bound (the oldest terminal tasks beyond it are pruned; active
+tasks are never pruned).
 
 #### Skills export root (#3357)
 
@@ -1761,12 +1923,12 @@ This is the write-side twin of the `AI_MEMORY_SKILLS_IMPORT_ROOT` register jail
 (#1923). The process working directory is deliberately NOT the fallback root: a
 daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 
-> **Total HTTP surface at v1.0.0: 89 unique URL paths across 103
+> **Total HTTP surface at v1.0.0: 91 unique URL paths across 105
 > production route registrations** (several paths carry more than one
 > method), on the sqlite-backed daemon and on the postgres-backed daemon
 > under `--features sal-postgres`. Both numbers are pinned in
-> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 89` and
-> `EXPECTED_PRODUCTION_ROUTES_COUNT = 103`, asserted by
+> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 91` and
+> `EXPECTED_PRODUCTION_ROUTES_COUNT = 105`, asserted by
 > `tests/route_count_invariant.rs`. Three further routes are
 > `#[cfg(test)]`-gated and never registered in a production build
 > (`EXPECTED_TEST_ROUTES_COUNT = 3`).
@@ -1777,7 +1939,7 @@ daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 > grep -oE '"/[^"]*"' src/handlers/routes.rs | sort -u | wc -l
 > ```
 >
-> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (89): the
+> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (91): the
 > `/api/v1/*` paths plus the bare `/metrics`. Do not count `.route(`
 > occurrences in `src/lib.rs` to get the registration total — the
 > router also registers test-only routes under `#[cfg(test)]`, so a
@@ -1808,7 +1970,7 @@ caller. Delegated routine execution is deferred to #3576.
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/actions/{id}/transition` | Coordination action-state transition (`handlers::transition_action`) — local CAS write + W-of-N federation fanout. MCP: `memory_action_transition`. |
-| `POST` | `/api/v1/signals` | Signed inter-agent signal send (`handlers::send_signal`) — local write + W-of-N fanout. MCP: `memory_signal_send`. |
+| `POST` | `/api/v1/signals` | Signed inter-agent signal send (`handlers::send_signal`) — local write + W-of-N fanout. The sender is always the authenticated caller (`X-Agent-Id`), never a body `from_agent`. MCP: `memory_signal_send`; in forward mode a `from_agent` that differs from the enforced caller (`AI_MEMORY_AGENT_ID`) is refused with `agent_id mismatch` before any network I/O (#8496). |
 
 ### v0.9.0 + v1.0.0 net-new endpoints
 
@@ -1819,10 +1981,10 @@ value, not a transcription.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `PUT` | `/api/v1/agents/{id}/pubkey` | Bootstrap an Ed25519 attestation public key for a registered agent (`handlers::bind_agent_pubkey`, [#1539](https://github.com/alphaonedev/ai-memory-mcp/issues/1539)). **Admin-gated, and since v1.0.0 [#3464](https://github.com/alphaonedev/ai-memory-mcp/issues/3464) it requires a proof of possession** answering a challenge from the route below. Candidate proof is accepted only when no key/history exists or for an idempotent same-key retry; a distinct replacement must use the current-key-signed lineage succession (`ai-memory identity succeed`). The bound key is what the write-attestation and federation author-verification paths check a presented signature against — see §"Admin-gated endpoints". CLI twin: `ai-memory agents bind-key`. |
-| `POST` | `/api/v1/agents/{id}/pubkey/challenge` | Issue the single-use, domain-separated bind challenge the candidate key must sign (`handlers::bind_agent_pubkey_challenge`, [#3464](https://github.com/alphaonedev/ai-memory-mcp/issues/3464)). **Admin-gated.** Returns `{nonce, expires_at, transcript_b64}`; both the agent id and the candidate key are inside the signed transcript, so a challenge minted for one pair can never admit the bind of another. CLI twin: `ai-memory agents bind-challenge` (+ `bind-key --proof-file`). |
-| `POST` | `/api/v1/agents/{id}/api-key` | MINT or BIND a per-agent HTTP api-key (`handlers::agent_api_key::mint_agent_api_key`, [#3474](https://github.com/alphaonedev/ai-memory-mcp/issues/3474)). **Admin-gated** through the canonical `require_admin` gate; a non-admin gets the same generic `403 {"error":"admin role required"}` whether or not the agent exists. Body `{}` MINTS a fresh 256-bit token and returns it **exactly once** as `token`; `{"token": "<operator-supplied>"}` BINDS that token's digest and echoes nothing back — a supplied token must be at least 32 bytes (`MIN_SUPPLIED_TOKEN_BYTES`, the same width the mint form draws; 16 is the floor it may never be lowered past), and a shorter one is a fixed `400 {"error":"token too short","min_token_bytes":32}` that echoes nothing of the candidate and binds nothing. Only `sha256(token)` is ever persisted (the #2044 contract) and only its 12-hex-character `key_fingerprint` is ever logged or audited. The response is `Cache-Control: no-store`, and the route is REFUSED unless the daemon's listener is loopback or TLS-terminated in-process — a minted bearer secret must not cross a cleartext off-host hop that `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` merely acknowledges. **The TARGET must be a REGISTERED agent** ([#3535](https://github.com/alphaonedev/ai-memory-mcp/issues/3535)): an id the `_agents` roster does not know is refused with `404 {"error":"agent_not_registered"}` and nothing is bound, because a key bound to an id nothing registered is a credential for a principal that does not exist — every other identity control (the governance `registered` level, the approver-eligibility gate, `agents bind-key`) consults that roster, and a typo'd `{id}` would otherwise mint a live bearer secret none of them can see. Register the target first with `POST /api/v1/agents`, then enrol its key; the refusal is reachable only after `require_admin` admits, so it is no oracle beyond what that gate already grants, and the CLI twin is deliberately NOT gated this way (it is a shell on the data tier, the bootstrap and recovery path). **A supplied token whose digest is already enrolled to a DIFFERENT agent is refused** with `409 {"error":"api_key_already_bound"}` and nothing changes (#3535): `agent_api_keys` is keyed by `sha256(token)`, so the previous upsert silently RE-POINTED a live bearer credential at another principal; the refusal names no incumbent, and re-binding the SAME `(agent, token)` pair remains an idempotent success that does not move the recorded `bound_at`. Rate-limited per admitted caller (10 mints / 60 s; the N+1th is `429 rate_limited`) — the window is FIXED, not sliding, so a caller straddling a boundary can issue up to **2N (twenty) mints across two adjacent seconds** (#3535); that is burst-shaping, not a bypass of the cap, and a sliding window is deliberately not used. **When the identity namespace's governance policy parks a MINT, the token is returned to the APPROVER, not to the requester** (#3535): the `202` carries a `pending_id` and NO token, because a token cannot be produced at queue time and delivered later without persisting it in raw form — the mint is deferred to the apply step, so the token appears exactly once, in the `200` the approving principal receives. (The queued BIND form has no such wrinkle: its payload already carries the digest of a token the operator holds.) Effective through the #3418 live registry with NO daemon restart. A malformed `{id}` is refused with a `400` on SHAPE alone BEFORE any audit row is written ([#3530](https://github.com/alphaonedev/ai-memory-mcp/issues/3530)), so a never-validated path segment cannot reach the signed chain; the `400` depends on neither target existence nor transport posture. **Behind a TLS-terminating reverse proxy this route refuses by design** — see [ADMIN_GUIDE "Minting an api-key behind a TLS-terminating reverse proxy"](ADMIN_GUIDE.md#minting-an-api-key-behind-a-tls-terminating-reverse-proxy-3474--3531) for the supported CLI / loopback / native-TLS paths; there is no trust-the-proxy header. CLI twin: `ai-memory agents bind-api-key`. |
-| `POST` | `/api/v1/agents/{id}/api-key/revoke` | REVOKE every api-key bound to the agent (`handlers::agent_api_key::revoke_agent_api_key`, [#3474](https://github.com/alphaonedev/ai-memory-mcp/issues/3474)). **Admin-gated.** Revoking your OWN key is IMMEDIATE — a principal that believes its credential is compromised must never be told to find a second operator first. Revoking ANOTHER principal's key, or the LAST enrolled key on the deployment (which would make the identity gate inert in every mode, [#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985)), returns `202` with a `pending_id`: a DIFFERENT registered approver must re-POST `{"approve_pending_id": "<id>"}` with the K10 `X-AI-Memory-Signature` / `X-AI-Memory-Timestamp` headers, signed over `<ts>.POST.<pending_id>@<approver-agent-id>.<body>` — the approver is INSIDE the signed subject (unlike `POST /api/v1/pending/{id}/approve`, whose canonical names only the row), so a captured signature cannot be presented by a different principal. Self-approval is refused, and one approval applies exactly once: a decided row is `409`, never a re-application. The last-key rule is enforced ATOMICALLY in the store — the count and the delete run in ONE transaction ([#3529](https://github.com/alphaonedev/ai-memory-mcp/issues/3529)), so two concurrent self-revokes by the last two key-holders can never both apply; the loser is parked with `reason: "last_enrolled_key"` instead of emptying the registry. Every `202` carries `empties_registry`, so an approver is told whether approving leaves the deployment with NO enrolled keys, and an approval that did NOT disclose that is re-checked at APPLY time: if the target has since become the last key the apply is refused with `409 {"error":"revoke_would_empty_registry"}`, nothing is revoked, and the refusal is audited. Unlike the mint/bind form, revoke is deliberately NOT gated on the target being a registered agent ([#3535](https://github.com/alphaonedev/ai-memory-mcp/issues/3535)): refusing a revocation is strictly worse than performing one, and revoking a key bound to an unregistered id is exactly the cleanup an operator needs for a binding that predates that rule. CLI twin: `ai-memory agents revoke-api-key`. |
+| `PUT` | `/api/v1/agents/{id}/pubkey` | Bootstrap an Ed25519 attestation public key for a registered agent (`handlers::bind_agent_pubkey`, [#1539](https://github.com/alphaonedev/ai-memory-mcp/issues/1539)). **Admin-gated, and since v1.0.0 [#3464](https://github.com/alphaonedev/ai-memory-mcp/issues/3464) it requires a proof of possession** answering a challenge from the route below. Candidate proof is accepted only when no key/history exists or for an idempotent same-key retry; a distinct replacement must use the current-key-signed lineage succession (`ai-memory identity succeed`). The bound key is what the write-attestation and federation author-verification paths check a presented signature against — see §"Admin-gated endpoints". CLI twin: `ai-memory agents bind-key`. Per [#8574](https://github.com/alphaonedev/ai-memory-mcp/issues/8574) the `AI_MEMORY_ADMIN_HEADER_TRUST=1` opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`): it is ignored on this route once any per-agent api key is enrolled (`403`, reason `header_trust_refused_registry_enrolled`). |
+| `POST` | `/api/v1/agents/{id}/pubkey/challenge` | Issue the single-use, domain-separated bind challenge the candidate key must sign (`handlers::bind_agent_pubkey_challenge`, [#3464](https://github.com/alphaonedev/ai-memory-mcp/issues/3464)). **Admin-gated.** Returns `{nonce, expires_at, transcript_b64}`; both the agent id and the candidate key are inside the signed transcript, so a challenge minted for one pair can never admit the bind of another. CLI twin: `ai-memory agents bind-challenge` (+ `bind-key --proof-file`). Per [#8574](https://github.com/alphaonedev/ai-memory-mcp/issues/8574) the `AI_MEMORY_ADMIN_HEADER_TRUST=1` opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`): it is ignored on this route once any per-agent api key is enrolled (`403`, reason `header_trust_refused_registry_enrolled`). |
+| `POST` | `/api/v1/agents/{id}/api-key` | MINT or BIND a per-agent HTTP api-key (`handlers::agent_api_key::mint_agent_api_key`, [#3474](https://github.com/alphaonedev/ai-memory-mcp/issues/3474)). **Admin-gated** through the canonical `require_admin` gate AND a verified principal ([#8535](https://github.com/alphaonedev/ai-memory-mcp/issues/8535)): the admin must present its own enrolled per-agent key (or the operator opted into `AI_MEMORY_ADMIN_HEADER_TRUST=1` with no per-agent key enrolled (bootstrap, or after every key is revoked; confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`), [#8574](https://github.com/alphaonedev/ai-memory-mcp/issues/8574)); a claimed admin header is `403` with an audit row; a non-admin gets the same generic `403 {"error":"admin role required"}` whether or not the agent exists. Body `{}` MINTS a fresh 256-bit token and returns it **exactly once** as `token`; `{"token": "<operator-supplied>"}` BINDS that token's digest and echoes nothing back — a supplied token must be at least 32 bytes (`MIN_SUPPLIED_TOKEN_BYTES`, the same width the mint form draws; 16 is the floor it may never be lowered past), and a shorter one is a fixed `400 {"error":"token too short","min_token_bytes":32}` that echoes nothing of the candidate and binds nothing. Only `sha256(token)` is ever persisted (the #2044 contract) and only its 12-hex-character `key_fingerprint` is ever logged or audited. The response is `Cache-Control: no-store`, and the route is REFUSED unless the daemon's listener is loopback or TLS-terminated in-process — a minted bearer secret must not cross a cleartext off-host hop that `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` merely acknowledges. **The TARGET must be a REGISTERED agent** ([#3535](https://github.com/alphaonedev/ai-memory-mcp/issues/3535)): an id the `_agents` roster does not know is refused with `404 {"error":"agent_not_registered"}` and nothing is bound, because a key bound to an id nothing registered is a credential for a principal that does not exist — every other identity control (the governance `registered` level, the approver-eligibility gate, `agents bind-key`) consults that roster, and a typo'd `{id}` would otherwise mint a live bearer secret none of them can see. Register the target first with `POST /api/v1/agents`, then enrol its key; the refusal is reachable only after `require_admin` admits, so it is no oracle beyond what that gate already grants, and the CLI twin is deliberately NOT gated this way (it is a shell on the data tier, the bootstrap and recovery path). **A supplied token whose digest is already enrolled to a DIFFERENT agent is refused** with `409 {"error":"api_key_already_bound"}` and nothing changes (#3535): `agent_api_keys` is keyed by `sha256(token)`, so the previous upsert silently RE-POINTED a live bearer credential at another principal; the refusal names no incumbent, and re-binding the SAME `(agent, token)` pair remains an idempotent success that does not move the recorded `bound_at`. Rate-limited per admitted caller (10 mints / 60 s; the N+1th is `429 rate_limited`) — the window is FIXED, not sliding, so a caller straddling a boundary can issue up to **2N (twenty) mints across two adjacent seconds** (#3535); that is burst-shaping, not a bypass of the cap, and a sliding window is deliberately not used. **When the identity namespace's governance policy parks a MINT, the token is returned to the APPROVER, not to the requester** (#3535): the `202` carries a `pending_id` and NO token, because a token cannot be produced at queue time and delivered later without persisting it in raw form — the mint is deferred to the apply step, so the token appears exactly once, in the `200` the approving principal receives. (The queued BIND form has no such wrinkle: its payload already carries the digest of a token the operator holds.) Effective through the #3418 live registry with NO daemon restart. A malformed `{id}` is refused with a `400` on SHAPE alone BEFORE any audit row is written ([#3530](https://github.com/alphaonedev/ai-memory-mcp/issues/3530)), so a never-validated path segment cannot reach the signed chain; the `400` depends on neither target existence nor transport posture. **Behind a TLS-terminating reverse proxy this route refuses by design** — see [ADMIN_GUIDE "Minting an api-key behind a TLS-terminating reverse proxy"](ADMIN_GUIDE.md#minting-an-api-key-behind-a-tls-terminating-reverse-proxy-3474--3531) for the supported CLI / loopback / native-TLS paths; there is no trust-the-proxy header. CLI twin: `ai-memory agents bind-api-key`. |
+| `POST` | `/api/v1/agents/{id}/api-key/revoke` | REVOKE every api-key bound to the agent (`handlers::agent_api_key::revoke_agent_api_key`, [#3474](https://github.com/alphaonedev/ai-memory-mcp/issues/3474)). **Admin-gated, verified principal required** ([#8535](https://github.com/alphaonedev/ai-memory-mcp/issues/8535); a claimed admin header is `403`). Revoking your OWN key is IMMEDIATE — a principal that believes its credential is compromised must never be told to find a second operator first. Revoking ANOTHER principal's key, or the LAST enrolled key on the deployment (which would make the identity gate inert in every mode, [#1985](https://github.com/alphaonedev/ai-memory-mcp/issues/1985)), returns `202` with a `pending_id`: a DIFFERENT registered approver must re-POST `{"approve_pending_id": "<id>"}` with the K10 `X-AI-Memory-Signature` / `X-AI-Memory-Timestamp` headers, signed over `<ts>.POST.<n>:<pending_id>@<m>:<approver-agent-id>.<body>` (`<n>`, `<m>` = the decimal byte lengths of the two ids, #8546) — the approver is INSIDE the signed subject (the same layout version 2 subject `POST /api/v1/pending/{id}/approve` and `POST /api/v1/approvals/{pending_id}` use since #8495), so a captured signature cannot be presented by a different principal. Self-approval is refused, and one approval applies exactly once: a decided row is `409`, never a re-application. The last-key rule is enforced ATOMICALLY in the store — the count and the delete run in ONE transaction ([#3529](https://github.com/alphaonedev/ai-memory-mcp/issues/3529)), so two concurrent self-revokes by the last two key-holders can never both apply; the loser is parked with `reason: "last_enrolled_key"` instead of emptying the registry. Every `202` carries `empties_registry`, so an approver is told whether approving leaves the deployment with NO enrolled keys, and an approval that did NOT disclose that is re-checked at APPLY time: if the target has since become the last key the apply is refused with `409 {"error":"revoke_would_empty_registry"}`, nothing is revoked, and the refusal is audited. Unlike the mint/bind form, revoke is deliberately NOT gated on the target being a registered agent ([#3535](https://github.com/alphaonedev/ai-memory-mcp/issues/3535)): refusing a revocation is strictly worse than performing one, and revoking a key bound to an unregistered id is exactly the cleanup an operator needs for a binding that predates that rule. CLI twin: `ai-memory agents revoke-api-key`. Per [#8574](https://github.com/alphaonedev/ai-memory-mcp/issues/8574) the `AI_MEMORY_ADMIN_HEADER_TRUST=1` opt-in works only while this daemon's enrolled registry is empty (bootstrap, or after every key is revoked; emptiness is confirmed by an authoritative store read, and a store error refuses, recorded with reason `header_trust_refused_registry_unreadable`): it is ignored on this route once any per-agent api key is enrolled (`403`, reason `header_trust_refused_registry_enrolled`). |
 | `GET` | `/api/v1/memories/{id}/lineage` | Walk a memory's derivation lineage-DAG — ancestors/descendants over the provenance relation subset `derived_from` / `reflects_on` / `derives_from` (`handlers::get_lineage`, v0.9.0 G13-mem [#1859](https://github.com/alphaonedev/ai-memory-mcp/issues/1859)). Three-surface parity with the `memory_lineage` MCP tool and `ai-memory lineage`. Requires the lineage DAG to be enabled (`AI_MEMORY_LINEAGE_DAG`, default on). |
 | `POST` | `/api/v1/checkpoints/{id}/resolve` | Resolve a commit-checkpoint (`handlers::resolve_checkpoint`, [#2391](https://github.com/alphaonedev/ai-memory-mcp/issues/2391)) — local resolve plus W-of-N federation fanout via `federation::broadcast_checkpoint_resolution_quorum`. This is the SEND leg of the FED-RQ-01 ([#1936](https://github.com/alphaonedev/ai-memory-mcp/issues/1936)) checkpoint-federation transport; the receive leg is gated by `AI_MEMORY_FED_REQUIRE_CHECKPOINT_SIG` (fail-closed by default). MCP: `memory_checkpoint_resolve`. |
 | `POST` | `/api/v1/skill/{id}/retire` | Retire or unretire a skill lineage (`handlers::skill_retire_route`, [#2024](https://github.com/alphaonedev/ai-memory-mcp/issues/2024)). **Admin-gated and reversible** — it sets the schema-v82 `retired_at` / `retired_by` / `retire_reason` columns and deletes nothing. Pass `unretire=true` to reverse. The irreversible sibling `memory_skill_delete` is deliberately MCP-only with no HTTP route; see [`agent-skills.md`](agent-skills.html). |

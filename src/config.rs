@@ -138,6 +138,9 @@ pub use shape::{
 /// #3808 + #3819 — the `[llm.auto_tag]` reality gap (ignored endpoint keys +
 /// the live model override). Child module so config.rs stays under its ceiling.
 mod auto_tag_endpoint;
+/// #9620 — the default config write. Child module so config.rs stays under
+/// its ceiling.
+mod default_config_write;
 /// v1.0.0 #3715 item 3 — the key deprecation lifecycle, as data.
 pub mod deprecated_keys;
 /// #3823 — refuse a non-loopback plaintext inference endpoint at config
@@ -973,7 +976,7 @@ pub struct CapabilityModels {
 /// - `llm` — `"none"` when no LLM is configured; bare `model` for
 ///   Ollama backends (legacy banner shape); `backend:model` for
 ///   every OpenAI-compatible vendor (xAI, OpenAI, Anthropic,
-///   Gemini, Kimi, Qwen, Mistral, Groq, Together,
+///   Gemini, Mistral, Groq, Together,
 ///   Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp).
 /// - `embedding` — `"none"` when the tier preset disables the
 ///   embedder (`keyword` tier); otherwise the resolver's canonical
@@ -3864,9 +3867,9 @@ pub struct LlmSection {
     /// Backend selector. One of: `ollama` (native `/api/chat` +
     /// `/api/embed`, no auth), `openai-compatible` (generic; requires
     /// explicit `base_url`), or an alias that pre-fills `base_url`
-    /// (`openai`, `xai`, `anthropic`, `gemini`, `kimi`,
-    /// `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
-    /// `fireworks`, `lmstudio`). Unset = inherit legacy resolution
+    /// (`openai`, `xai`, `anthropic`, `gemini`,
+    /// `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
+    /// `fireworks`, `lmstudio`, `vllm`). Unset = inherit legacy resolution
     /// (treated as `ollama`).
     pub backend: Option<String>,
 
@@ -7763,8 +7766,6 @@ fn backend_default_model(backend: &str) -> &'static str {
         "openai" => "gpt-5",
         "anthropic" => "claude-opus-4.7",
         "gemini" => "gemini-2.0-flash",
-        "kimi" | "moonshot" => "moonshot-v1-8k",
-        "qwen" | "dashscope" => "qwen-max",
         "mistral" => "mistral-large-latest",
         "groq" => "llama-3.3-70b-versatile",
         "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -7802,8 +7803,7 @@ fn backend_default_base_url(backend: &str) -> &'static str {
 /// its arm in `crate::llm::default_base_url_for_alias` — which stays
 /// the alias SSOT — AND its name here.
 pub(crate) const RECOGNIZED_LLM_BACKENDS: &str = "ollama, openai-compatible, openai, xai, \
-     anthropic, gemini, kimi, moonshot, qwen, dashscope, mistral, groq, together, cerebras, \
-     openrouter, fireworks, lmstudio, vllm";
+     anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm";
 
 /// #3627 — true when `backend` names a selector the substrate can
 /// actually build a wire shape for.
@@ -7848,8 +7848,6 @@ fn alias_api_key_env_vars_for_resolver(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -9255,6 +9253,37 @@ impl AppConfig {
         section.or(legacy).unwrap_or(DEFAULT_ARCHIVE_ON_GC)
     }
 
+    /// #9945 — the archive retention bound as configured: the documented
+    /// `[storage].archive_max_days` wins over the DEPRECATED flat key (the
+    /// [`AppConfig::effective_archive_on_gc`] precedence). Before #9945 the
+    /// serve loops read the flat key alone, so the `[storage]` key was dead.
+    #[must_use]
+    #[allow(deprecated)]
+    pub fn effective_archive_max_days(&self) -> Option<i64> {
+        let section = self.storage.as_ref().and_then(|s| s.archive_max_days);
+        section.or(self.archive_max_days)
+    }
+
+    /// #9945 (GA standard 1) — the typed retention bound the maintenance
+    /// loops purge with. `None` (unset, zero, negative or past
+    /// [`crate::validate::MAX_DURATION_DAYS`]) disables the purge; a set
+    /// value that is refused WARNs once, so the operator sees why.
+    #[must_use]
+    pub fn archive_retention(&self) -> Option<crate::validate::RetentionDays> {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        let days = self.effective_archive_max_days()?;
+        crate::validate::RetentionDays::new(days)
+            .inspect_err(|_| {
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        "archive purge disabled: archive_max_days = {days} is outside 1..={}",
+                        crate::validate::MAX_DURATION_DAYS
+                    );
+                });
+            })
+            .ok()
+    }
+
     /// v1.0.0 #3385 — provenance of the [`AppConfig::effective_archive_on_gc`]
     /// value, reported by `ai-memory doctor` so an operator can see WHICH
     /// layer decided whether expiry is reversible.
@@ -10093,9 +10122,7 @@ impl AppConfig {
 
         let archive_on_gc = self.effective_archive_on_gc();
 
-        let archive_max_days = cfg
-            .and_then(|s| s.archive_max_days)
-            .or(self.archive_max_days);
+        let archive_max_days = self.effective_archive_max_days();
 
         let max_memory_mb = cfg.and_then(|s| s.max_memory_mb).or(self.max_memory_mb);
         // FBL-13 — `max_memory_mb` is DEAD config: it is parsed, migrated, and
@@ -10393,157 +10420,37 @@ impl AppConfig {
         }
     }
 
-    /// Write a default config file if one doesn't exist yet.
-    pub fn write_default_if_missing() {
-        let Some(path) = Self::config_path() else {
-            return;
-        };
-        if path.exists() {
-            return;
+    /// Write a default config file if one doesn't exist yet (#9620).
+    ///
+    /// No config path resolvable is `Ok(())`. A regular file already present
+    /// is left byte for byte alone; a non-regular entry is refused (see
+    /// [`Self::write_default_at`]). Any other failure is returned so the caller can
+    /// name the path (rust-1-98 ERRORS-19); the caller decides which commands
+    /// write at all (`writes_default_config` in `src/main.rs`).
+    ///
+    /// # Errors
+    /// The I/O error from creating the config directory or the file.
+    pub fn write_default_if_missing() -> std::io::Result<()> {
+        match Self::config_path() {
+            Some(path) => Self::write_default_at(&path),
+            None => Ok(()),
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let default_toml = r#"# ai-memory configuration
-# See: https://github.com/alphaonedev/ai-memory-mcp
+    }
 
-# Feature tier: keyword, semantic, smart, autonomous
-# tier = "semantic"
-
-# Path to SQLite database
-# db = "~/.claude/ai-memory.db"
-
-# App-level ChaCha20-Poly1305 content encryption (NOT SQLCipher whole-DB).
-# Either this or AI_MEMORY_ENCRYPT_AT_REST=1 engages at-rest content sealing.
-# Default off. Whole-DB SQLCipher still needs --features sqlcipher + a passphrase.
-# [encryption]
-# at_rest = false
-
-# Ollama base URL (for smart/autonomous tiers)
-# ollama_url = "http://localhost:11434"
-
-# Embedding model: mini_lm_l6_v2 (384-dim) or nomic_embed_v15 (768-dim)
-# embedding_model = "mini_lm_l6_v2"
-
-# LLM model tag for Ollama
-# llm_model = "gemma4:e2b"
-
-# Dedicated model for auto_tag (short structured output).
-# Defaults to gemma3:4b. Reasoning-heavy features still use llm_model.
-# auto_tag_model = "gemma3:4b"
-
-# Enable neural cross-encoder reranking (autonomous tier)
-# cross_encoder = true
-
-# Default namespace for new memories
-# default_namespace = "global"
-
-# Archive expired memories before GC deletion (default: true)
-# archive_on_gc = true
-
-# Postgres connection-pool sizing (postgres store only; sqlite ignores).
-# Precedence per field: AI_MEMORY_PG_POOL_MAX / _MIN /
-# _ACQUIRE_TIMEOUT_SECS env > these fields > compiled default.
-# Non-positive / unparseable values fall through to the default.
-# postgres_pool_max_connections = 16        # hard ceiling on open connections
-# postgres_pool_min_connections = 2         # always-open warm-connection floor
-# postgres_acquire_timeout_secs = 30        # acquire() wait before erroring (secs)
-
-# Per-tier TTL overrides (uncomment to customize)
-# [ttl]
-# short_ttl_secs = 21600        # 6 hours (default)
-# mid_ttl_secs = 604800         # 7 days (default)
-# long_ttl_secs = 0             # 0 = never expires (default)
-# short_extend_secs = 3600      # +1h on access (default)
-# mid_extend_secs = 86400       # +1d on access (default)
-
-# v0.6.3.1 (PR-5 / issue #487) — operational logging facility.
-# Default-OFF. Uncomment + set enabled = true to capture every
-# `tracing::*` call site to a rotating on-disk log file. See
-# `docs/security/audit-trail.md` §SIEM ingestion guide for Splunk /
-# Datadog / Elastic / Loki recipes.
-# [logging]
-# enabled = false
-# path = "~/.local/state/ai-memory/logs/"
-# max_size_mb = 100
-# max_files = 30
-# retention_days = 90
-# structured = false              # true = emit JSON lines for SIEM ingest
-# level = "info"                  # tracing EnvFilter directive
-# rotation = "daily"              # minutely | hourly | daily | never
-
-# v0.6.3.1 (PR-5 / issue #487) — security audit trail. Default-OFF.
-# When enabled, every memory mutation emits one hash-chained JSON
-# line per event suitable for SOC2 / HIPAA / GDPR / FedRAMP evidence.
-# `ai-memory audit verify` walks the chain; `ai-memory logs tail`
-# streams events. The forensic log (integrity rows and screened governance
-# decision rows: keyed commitments, never request content) is written
-# regardless. redact_content=false is unsupported and ignored with a warning.
-# [audit]
-# enabled = false
-# path = "~/.local/state/ai-memory/audit/"
-# schema_version = 1
-# redact_content = true            # v1 schema never emits content; reserved
-# hash_chain = true
-# attestation_cadence_minutes = 60
-# append_only = true               # best-effort chflags(2) / FS_IOC_SETFLAGS
-
-# Compliance presets. Set `applied = true` and the documented retention
-# / cadence values override the defaults above. See
-# `docs/security/audit-trail.md` §Compliance.
-# [audit.compliance.soc2]
-# applied = false
-# retention_days = 730
-# redact_content = true
-# attestation_cadence_minutes = 60
-#
-# [audit.compliance.hipaa]
-# applied = false
-# retention_days = 2190
-# redact_content = true
-# # encrypt_at_rest is an ENFORCEMENT-GATED CLAIM, not a switch (#2401): it does
-# # NOT turn on at-rest encryption. That requires AI_MEMORY_ENCRYPT_AT_REST=1
-# # (env #37) or [encryption].at_rest = true; an applied preset asserting it
-# # without the gate REFUSES to boot (a compliance defaults-lie is a hard error)
-# # rather than silently storing content in PLAINTEXT. Whole-DB SQLCipher is a
-# # separate control (--features sqlcipher + passphrase).
-# # encrypt_at_rest = true
-#
-# [audit.compliance.gdpr]
-# applied = false
-# retention_days = 1095
-# redact_content = true
-# # pseudonymize_actors is RESERVED / NOT IMPLEMENTED at v1.0.0 (#2401): the knob
-# # has no consumer, actor ids are recorded verbatim, and an applied preset
-# # asserting it REFUSES to boot (unsatisfiable). Do not set it; retired from the
-# # shipped presets.
-# # pseudonymize_actors = true
-#
-# [audit.compliance.fedramp]
-# applied = false
-# retention_days = 1095
-# redact_content = true
-# attestation_cadence_minutes = 30
-
-# v0.6.3.1 (PR-9h / issue #487 PR #497 req #73) — boot privacy controls.
-# Default-ON (omit the section entirely for the historical pre-v0.6.3.1
-# behavior). Two knobs:
-#
-# - `enabled = false` silences `ai-memory boot` entirely: empty stdout,
-#   empty stderr, exit 0. The SessionStart hook injects nothing. Use on
-#   privacy-sensitive hosts where memory titles must never enter CI
-#   logs. The env var `AI_MEMORY_BOOT_ENABLED=0` takes precedence over
-#   this config (same precedence pattern as PR-5's log-dir resolution).
-#
-# - `redact_titles = true` keeps the manifest header but replaces row
-#   `title` fields with `<redacted>` — useful for compliance contexts
-#   that need the audit-trail signal of "boot ran with N memories"
-#   without exposing memory subjects.
-# [boot]
-# enabled = true
-# redact_titles = false
-"#;
-        let _ = std::fs::write(&path, default_toml);
+    /// Create `path` with the default template, or leave it as it was
+    /// (#9620). A regular file already there is kept byte for byte; any other
+    /// entry (symlink, directory, FIFO, ...) is refused with one named
+    /// `AlreadyExists` error and left unchanged. A missing path is filled
+    /// through a synced temp file in the same directory published with
+    /// `hard_link`, so the path never holds a partial file. Detail:
+    /// `src/config/default_config_write.rs`.
+    ///
+    /// # Errors
+    /// The I/O error from creating the parent directory, examining the path,
+    /// creating, filling or publishing the temp file, or removing it; the
+    /// named refusal for a non-regular entry at the path.
+    pub fn write_default_at(path: &std::path::Path) -> std::io::Result<()> {
+        default_config_write::write_default_at(path)
     }
 }
 
@@ -10606,71 +10513,12 @@ pub(crate) fn test_env_mutex() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Role env marker for [`run_env_isolated_child_or_spawn`] (#2905).
+/// The env-isolation child-spawn helpers live in `test_support` so this file
+/// stays under its QUAL-10 ceiling (#2967 r5); callers keep this path.
 #[cfg(test)]
-pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATION_ROLE";
-
-/// #2905 test-isolation: run an env-MUTATING posture / security-profile
-/// test in an ISOLATED CHILD process so its process-global
-/// `std::env::set_var`s cannot leak to concurrent handler tests in the
-/// same `--lib` binary.
-///
-/// The class this closes (a `lib-test-blind-spots` process-global
-/// interference): `security_profile::enforce_at_boot` writes
-/// `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` (and the rest of the `asi-hard`
-/// KNOBS) into the process env, and the HTTP create handler tests read
-/// that env WITHOUT taking [`test_env_lock`], so during a posture test's
-/// set→remove window a concurrent create test fail-closes with `403`
-/// instead of `201`. `enforce_at_boot`'s `set_var` is only safe in the
-/// synchronous pre-runtime phase (its own module doc) — never on the
-/// parallel libtest harness. Precedent for this fix:
-/// `governance::deferred_audit` + `recover::durability` `current_exe()`
-/// role-env subprocess isolation.
-///
-/// Returns `true` in the PARENT role — the caller MUST `return` immediately,
-/// because the real assertions already ran (and passed) in the spawned
-/// child. Returns `false` in the CHILD role — the caller runs its body,
-/// alone in a fresh process where its `set_var`s cannot race any other test.
-///
-/// `exact_path` MUST be the test's full `module::tests::fn_name` path. A
-/// mistyped path would run ZERO tests and libtest would STILL exit 0 — a
-/// silent false-green (the #2444 shape) — so the parent additionally
-/// asserts the child stdout reports `1 passed` and never `0 passed`.
-#[cfg(test)]
-pub(crate) fn run_env_isolated_child_or_spawn(exact_path: &str) -> bool {
-    let _ = crate::identity::test_key_dir::install();
-    if std::env::var(TEST_ENV_ISOLATION_ROLE_ENV).as_deref() == Ok("child") {
-        return false; // caller runs the real body in this isolated child
-    }
-    // The child inherits the parent's environment (incl. AI_MEMORY_NO_CONFIG
-    // and TMPDIR), so we only add the role marker.
-    // Route the spawn through the #1937 audited chokepoint (never a raw
-    // process-constructor, which the `spawn_audit_gate_1937` guard bans
-    // outside `src/spawn_audit.rs`). The best-effort audit emit is a no-op
-    // here because no spawn-audit DB is seeded in a unit-test process.
-    let output = crate::spawn_audit::audited_command(
-        std::env::current_exe().expect("current_exe for env-isolated test spawn"),
-        "config::run_env_isolated_child_or_spawn",
-    )
-    .args(["--exact", exact_path, "--nocapture", "--test-threads=1"])
-    .env(TEST_ENV_ISOLATION_ROLE_ENV, "child")
-    .output()
-    .expect("spawn env-isolated child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "env-isolated child test {exact_path} FAILED:\n--- child stdout ---\n{stdout}\n--- child stderr ---\n{stderr}"
-    );
-    // False-green guard: a mistyped `exact_path` runs zero tests and still
-    // exits 0. Require proof exactly one test actually RAN.
-    assert!(
-        stdout.contains("1 passed") && !stdout.contains("0 passed"),
-        "env-isolated child test {exact_path} did NOT run (expected `1 passed`); \
-         a mistyped path silently runs zero tests. child stdout:\n{stdout}"
-    );
-    true // caller must `return`
-}
+pub(crate) use crate::test_support::{
+    run_env_isolated_child_or_spawn, run_env_isolated_child_or_spawn_scrubbing,
+};
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -11748,16 +11596,63 @@ legacy_scoring = false
         // SAFETY: env mutation serialised by `_g`.
         unsafe { std::env::set_var("HOME", tmp.path()) };
         // First call writes the file.
-        AppConfig::write_default_if_missing();
+        AppConfig::write_default_if_missing().expect("first call writes the default config");
         let expected = AppConfig::config_path().unwrap();
         assert!(expected.exists(), "config not written at {expected:?}");
         let original = std::fs::read_to_string(&expected).unwrap();
         assert!(original.contains("ai-memory configuration"));
         // Second call must NOT overwrite (idempotent).
         std::fs::write(&expected, "# user-edited\n").unwrap();
-        AppConfig::write_default_if_missing();
+        AppConfig::write_default_if_missing().expect("second call is a no-op");
         let after = std::fs::read_to_string(&expected).unwrap();
         assert_eq!(after, "# user-edited\n");
+    }
+
+    /// #9620 — an existing file is left byte for byte alone and reported Ok.
+    #[test]
+    fn write_default_at_leaves_an_existing_file_alone_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ai-memory").join("config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::io::Write::write_all(&mut std::fs::File::create_new(&path).unwrap(), b"# mine\n")
+            .unwrap();
+        AppConfig::write_default_at(&path).expect("AlreadyExists is Ok");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+    }
+
+    /// #9620 — a missing file is created with the template, parents included.
+    #[test]
+    fn write_default_at_creates_parents_and_template_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a").join("b").join("config.toml");
+        AppConfig::write_default_at(&path).expect("creates");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.starts_with("# ai-memory configuration"), "{body:.40}");
+    }
+
+    /// Kind `create_dir_all` reports when the parent path is a regular file
+    /// (measured on Linux: the std fallback maps a non-directory that already
+    /// exists to `AlreadyExists`).
+    const REFUSED_PARENT_KIND_9620: std::io::ErrorKind = std::io::ErrorKind::AlreadyExists;
+
+    /// #9620 — a refused write is an Err, never dropped: here the parent
+    /// path is a regular file, so the directory cannot be created.
+    #[test]
+    fn write_default_at_reports_a_refused_parent_9620() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("blocker");
+        std::io::Write::write_all(&mut std::fs::File::create_new(&blocker).unwrap(), b"x").unwrap();
+        let path = blocker.join("config.toml");
+        let err = AppConfig::write_default_at(&path).expect_err("parent is a file");
+        // `create_dir_all` reports a non-directory in the way as an error;
+        // it must reach the caller instead of being read as "already there".
+        assert_eq!(
+            err.kind(),
+            REFUSED_PARENT_KIND_9620,
+            "a file in the way of the parent directory must give exactly this kind: {err}"
+        );
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "x");
     }
 
     #[test]
@@ -12741,7 +12636,7 @@ legacy_scoring = false
         let tmp = tempfile::tempdir().expect("tempdir");
         // SAFETY: env mutation serialised by `_g`.
         unsafe { std::env::set_var("HOME", tmp.path()) };
-        AppConfig::write_default_if_missing();
+        AppConfig::write_default_if_missing().expect("default config written");
         let written = AppConfig::config_path().expect("config_path resolves");
         let contents = std::fs::read_to_string(&written).expect("default toml written");
         assert!(
@@ -13954,8 +13849,7 @@ max_page_size = 1000000
     /// (`crate::llm::default_base_url_for_alias`), but
     /// [`RECOGNIZED_LLM_BACKENDS`] — the list the refusal prints — is a
     /// hand-maintained fourth copy of that vocabulary, and it had already
-    /// drifted: it omitted the documented synonyms `moonshot` and
-    /// `dashscope`, which the predicate accepts. A refusal that
+    /// drifted: it omitted documented synonyms that the predicate accepts. A refusal that
     /// under-advertises the accepted set sends an operator to the wrong
     /// remedy, so the two are pinned to agree.
     ///
@@ -13974,10 +13868,6 @@ max_page_size = 1000000
             "xai",
             "anthropic",
             "gemini",
-            "kimi",
-            "moonshot",
-            "qwen",
-            "dashscope",
             "mistral",
             "groq",
             "together",
@@ -14267,7 +14157,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-key"));
         match &resolved.api_key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "XAI_API_KEY"),
-            other => panic!("expected AliasFallback(XAI_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(XAI_API_KEY)", other),
         }
         scrub_llm_env();
     }
@@ -14394,7 +14284,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-config-env-var"));
         match &resolved.api_key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_LLM_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_LLM_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_LLM_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_LLM_KEY");
@@ -14428,10 +14318,10 @@ max_page_size = 1000000
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("lax permissions") && reason.contains("0400"),
-                    "error must name the perm policy: {reason}"
+                    "error must name the perm policy"
                 );
             }
-            other => panic!("expected KeySource::Error(lax perms), got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error(lax perms)", other),
         }
         // Cleanup.
         let _ = std::fs::remove_file(&key_path);
@@ -14747,7 +14637,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-embed-key"));
         match &resolved.key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "OPENROUTER_API_KEY"),
-            other => panic!("expected AliasFallback(OPENROUTER_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(OPENROUTER_API_KEY)", other),
         }
         scrub_embed_env();
     }
@@ -14770,7 +14660,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-embed-config-env-var"));
         match &resolved.key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_EMBED_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_EMBED_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_EMBED_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_EMBED_KEY");
@@ -14799,15 +14689,18 @@ max_page_size = 1000000
             ..EmbeddingsSection::default()
         });
         let resolved = cfg.resolve_embeddings();
-        assert_eq!(resolved.api_key(), None, "lax-perm file must be refused");
+        assert!(
+            resolved.api_key().is_none(),
+            "lax-perm file must be refused"
+        );
         match &resolved.key_source {
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("[embeddings].api_key_file") && reason.contains("lax"),
-                    "error must attribute the embeddings field: {reason}"
+                    "error must attribute the embeddings field"
                 );
             }
-            other => panic!("expected KeySource::Error, got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error", other),
         }
 
         let _ = std::fs::remove_file(&key_path);

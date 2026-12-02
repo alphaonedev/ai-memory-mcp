@@ -104,6 +104,11 @@ pub enum Binding {
     /// this principal (`agent_api_keys`, `sha256(token) → agent_id`) —
     /// cryptographic-secret possession of the principal.
     ApiKey,
+    /// HTTP over mTLS (#8357): the presenting client certificate's SHA-256
+    /// fingerprint is bound to this principal by the operator's
+    /// `AI_MEMORY_MTLS_AGENT_BINDING_MAP` — possession of the certificate's
+    /// private key proves the principal.
+    ClientCert,
     /// Reserved — a per-request Ed25519 `SignableWrite` attestation. Not
     /// produced at dispatch in v1.0.0 (#1950 froze the read/mutate request
     /// envelope); the store funnels verify write signatures per row.
@@ -119,6 +124,7 @@ impl Binding {
             Self::LocalOperator => "local_operator",
             Self::Claimed => "claimed",
             Self::ApiKey => "api_key",
+            Self::ClientCert => "client_cert",
             Self::Attested => "attested",
         }
     }
@@ -127,7 +133,7 @@ impl Binding {
     /// server-held secret (mirrors `AuthLevel::is_key_bound`).
     #[must_use]
     pub fn is_key_bound(self) -> bool {
-        matches!(self, Self::ApiKey | Self::Attested)
+        matches!(self, Self::ApiKey | Self::ClientCert | Self::Attested)
     }
 }
 
@@ -136,8 +142,10 @@ impl Binding {
 pub enum Admin {
     /// The principal is on the operator's admin allowlist AND the surface's
     /// admin-admission predicate holds (HTTP: request authentication is
-    /// configured or the legacy header-trust hatch is on, and the #2044
-    /// identity gate admits the binding).
+    /// configured or the legacy header-trust hatch is on, and once per-agent
+    /// keys are enrolled the admin presents its own enrolled per-agent
+    /// `X-API-Key` — `Binding::ApiKey` or `Binding::Attested` — in every
+    /// identity mode per #7707).
     Enrolled,
     /// Not an admin. The secure default: an empty allowlist, an anonymous or
     /// reserved principal, and an untrusted header identity all land here.
@@ -287,6 +295,28 @@ impl Authority {
     /// `daemon` included) — a malformed assertion is refused, never
     /// downgraded to anonymous.
     pub fn resolve_http(inputs: HttpAuthorityInputs<'_>) -> Result<Self, AuthorityError> {
+        Self::resolve_http_with_cert(inputs, None)
+    }
+
+    /// [`Self::resolve_http`] plus the #8357 certificate-to-agent binding:
+    /// `cert_bound` is the agent the presenting mTLS client certificate is
+    /// mapped to (by the `crate::mtls_agent_binding` gate, which has already
+    /// rewritten or refused a differing `X-Agent-Id`). When it equals the
+    /// resolved principal the binding is [`Binding::ClientCert`], which is
+    /// checked before the per-agent key so a request carrying both credentials
+    /// for the same agent is labelled `client_cert`. Both count as key-bound
+    /// for #8357 / #2044 identity binding; for #7707 HTTP admin elevation
+    /// once per-agent keys are enrolled, [`Admin::Enrolled`] requires the
+    /// admin's own enrolled per-agent `X-API-Key` (`inputs.key_bound_principal`),
+    /// matching `handlers::admin_role::require_admin` and
+    /// `handlers::identity_binding::admin_identity_attested`.
+    ///
+    /// # Errors
+    /// As [`Self::resolve_http`].
+    pub fn resolve_http_with_cert(
+        inputs: HttpAuthorityInputs<'_>,
+        cert_bound: Option<&str>,
+    ) -> Result<Self, AuthorityError> {
         let principal = match inputs.header_agent_id.filter(|h| !h.is_empty()) {
             Some(asserted) => {
                 validate::validate_agent_id(asserted)
@@ -295,16 +325,27 @@ impl Authority {
             }
             None => crate::identity::anonymous_request_id(),
         };
-        let binding = if inputs.key_bound_principal == Some(principal.as_str()) {
+        let api_key_bound = inputs.key_bound_principal == Some(principal.as_str());
+        let binding = if cert_bound == Some(principal.as_str()) {
+            Binding::ClientCert
+        } else if api_key_bound {
             Binding::ApiKey
         } else {
             Binding::Claimed
+        };
+        // Preserve `Binding::ClientCert` as the request's provenance label
+        // while honoring the admin's own per-agent key when both credentials
+        // are presented together on an enrolled daemon (#7707 / #8357).
+        let admin_binding = if api_key_bound {
+            Binding::ApiKey
+        } else {
+            binding
         };
         let admin = if crate::identity::is_admin_agent_in(&principal, inputs.admin_allowlist)
             && inputs.header_trusted
             && http_admin_binding_admitted(
                 inputs.identity_mode,
-                binding,
+                admin_binding,
                 inputs.enrolled_keys_present,
             ) {
             Admin::Enrolled
@@ -366,30 +407,31 @@ impl Authority {
     pub fn read_caller(&self) -> Option<&str> {
         match self.binding {
             Binding::LocalOperator => None,
-            Binding::Env | Binding::Claimed | Binding::ApiKey | Binding::Attested => {
-                Some(&self.principal)
-            }
+            Binding::Env
+            | Binding::Claimed
+            | Binding::ApiKey
+            | Binding::ClientCert
+            | Binding::Attested => Some(&self.principal),
         }
     }
 }
 
-/// The pure #2044 admin-admission arm, WITHOUT the advisory WARN that
-/// `identity_binding::enforce_sensitive_identity` emits (the resolver runs
-/// on every request; the WARN belongs to the sensitive gate that acts).
+/// The pure #2044 / #7707 admin-admission arm, aligned with
+/// `handlers::identity_binding::admin_identity_attested`:
 ///
-/// * no per-agent key enrolled → the gate is INERT (#1985): admitted;
-/// * `off` → admitted;
-/// * key-bound → admitted (possession of the principal's secret);
-/// * `advisory` → admitted (WARNed by the gate when it acts);
-/// * `enforce` + merely claimed → REFUSED.
+/// * no per-agent key enrolled → inert (#1985): admitted;
+/// * per-agent `X-API-Key` or attested binding (`Binding::ApiKey` /
+///   `Binding::Attested`) → admitted;
+/// * keys enrolled + merely claimed or certificate-only (`Binding::Claimed` /
+///   `Binding::ClientCert` without the admin's own enrolled `X-API-Key`) →
+///   REFUSED in EVERY identity mode (`off`, `advisory`, `enforce`) per #7707
+///   Decision A (while `Binding::ClientCert::is_key_bound()` remains `true`
+///   for #8357 / #2044 authority binding).
 #[must_use]
 pub fn http_admin_binding_admitted(
-    mode: HttpIdentityMode,
+    _mode: HttpIdentityMode,
     binding: Binding,
     enrolled_keys_present: bool,
 ) -> bool {
-    if !enrolled_keys_present || binding.is_key_bound() {
-        return true;
-    }
-    mode != HttpIdentityMode::Enforce
+    !enrolled_keys_present || matches!(binding, Binding::ApiKey | Binding::Attested)
 }
