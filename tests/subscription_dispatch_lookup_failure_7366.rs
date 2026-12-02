@@ -407,6 +407,28 @@ mod postgres_funnel {
 
     #[async_trait::async_trait]
     impl MemoryStore for LookupFaultStore {
+        async fn read_atom_columns(
+            &self,
+            _ctx: &ai_memory::store::CallerContext,
+            _ids: &[String],
+        ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>>
+        {
+            Err(ai_memory::store::StoreError::UnsupportedCapability {
+                capability: "READ_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            _ctx: &ai_memory::store::CallerContext,
+            _entries: &[ai_memory::portability::dto::AtomColumnsDto],
+        ) -> ai_memory::store::StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied>
+        {
+            Err(ai_memory::store::StoreError::UnsupportedCapability {
+                capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }

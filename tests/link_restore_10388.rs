@@ -136,6 +136,7 @@ fn envelope(links: Vec<MemoryLink>, archived: Vec<ArchivedMemoryLinkDto>) -> Exp
         archived_memories: Vec::new(),
         namespace_meta: Vec::new(),
         archived_memory_links: archived,
+        memory_atom_columns: Vec::new(),
         portability_complete: false,
         conformance_level: "L1".into(),
         conformance_by_class: BTreeMap::new(),

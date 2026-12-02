@@ -450,12 +450,7 @@ pub(super) async fn sync_push_via_store(
             skipped += 1;
             continue;
         }
-        if latest_seen
-            .as_deref()
-            .is_none_or(|current| mem.updated_at.as_str() > current)
-        {
-            latest_seen = Some(mem.updated_at.clone());
-        }
+        crate::models::write_clock::advance_clock_watermark(&mut latest_seen, &mem.updated_at);
         if body.dry_run {
             noop += 1;
             continue;

@@ -29,6 +29,7 @@
 //! honest minimum. See [`hex_bytes`] for the byte-field codec that makes L2
 //! byte-preservation possible.
 
+pub mod atom_columns;
 pub mod dto;
 pub mod emit;
 pub mod hex_bytes;

@@ -2666,6 +2666,8 @@ mod tests {
             content: dup.to_string(),
             tier: crate::models::Tier::Mid,
             access_count: 5,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Default::default()
         };
         let m1 = mk("aaa11111", "t1");

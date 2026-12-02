@@ -489,7 +489,15 @@ class AiMemoryClient:
                 return
 
     def import_(self, payload: Any) -> dict[str, Any]:
-        """``POST /api/v1/import``."""
+        """``POST /api/v1/import``.
+
+        The receipt is returned as the daemon sent it. #10411: an atom whose
+        ``atom_of`` parent is absent at the destination is restored with
+        ``atom_of`` NULL, and the receipt counts it in ``atom_parents_absent``
+        (exact) and names it in ``atom_parents_absent_warnings`` (at most 50,
+        then one "more" entry). A 200 with a non-zero count is a success
+        with a named loss; read the count rather than the status alone.
+        """
         return self._request("POST", "/api/v1/import", json_body=payload)
 
     # -- subscriptions / webhooks ------------------------------------------

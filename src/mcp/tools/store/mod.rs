@@ -868,7 +868,10 @@ fn handle_store_inner(
                 if let Some(reason) = pending_seal_refusal {
                     return Err(reason);
                 }
-                return Err(crate::mcp::error_text::mcp_foreign_err("as_ref", e));
+                return Err(crate::mcp::error_text::mcp_foreign_err(
+                    crate::mcp::error_text::site::ENFORCE_GOVERNANCE,
+                    e,
+                ));
             }
         };
         match decision {
