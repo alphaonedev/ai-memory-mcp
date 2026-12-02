@@ -3451,7 +3451,7 @@ impl MemoryStore for SqliteStore {
         &self,
         ctx: &CallerContext,
         entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> StoreResult<usize> {
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
         super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
         let conn = self.state.lock().await;
         // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal

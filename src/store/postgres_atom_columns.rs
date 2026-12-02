@@ -15,7 +15,8 @@
 use sqlx::{PgPool, Row};
 
 use crate::portability::atom_columns::{
-    parent_present_sql, reason_atom_of_absent, reason_atomised_into_range, reason_row_absent,
+    AtomColumnsApplied, parent_present_sql, parent_state_sql, reason_atomised_into_range,
+    reason_row_absent, record_absent, state_label,
 };
 use crate::portability::dto::AtomColumnsDto;
 use crate::store::postgres::to_store_err;
@@ -61,22 +62,28 @@ pub(crate) async fn read(pool: &PgPool, ids: &[String]) -> StoreResult<Vec<AtomC
     Ok(out)
 }
 
-/// Write every entry in ONE transaction, or none. A missing row or a missing
-/// `atom_of` parent refuses the whole call ([`StoreError::InvalidInput`] with
-/// the exact reason) and the transaction rolls back on drop.
+/// Write every entry in ONE transaction, or none. A missing row refuses the
+/// whole call ([`StoreError::InvalidInput`] with the exact reason) and the
+/// transaction rolls back on drop. #10411 F1 (3-agent vote (71472661)): an
+/// entry whose `atom_of` parent is not recall-visible is written with
+/// `atom_of` NULL, its other three columns intact, and is counted and named
+/// in the outcome, with the same rule and words as the `SQLite` apply.
 ///
 /// # Errors
 ///
 /// [`StoreError::InvalidInput`] on a refusal, otherwise the backend error.
-pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreResult<usize> {
+pub(crate) async fn apply(
+    pool: &PgPool,
+    entries: &[AtomColumnsDto],
+) -> StoreResult<AtomColumnsApplied> {
+    let mut out = AtomColumnsApplied::default();
     if entries.is_empty() {
-        return Ok(0);
+        return Ok(out);
     }
     let mut tx = pool
         .begin()
         .await
         .map_err(|e| to_store_err("apply_atom_columns begin", e))?;
-    let mut applied = 0usize;
     for e in entries {
         let atomised_into = match e.atomised_into {
             None => None,
@@ -84,7 +91,8 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
                 detail: reason_atomised_into_range(&e.id, v),
             })?),
         };
-        if let Some(target) = e.atom_of.as_deref() {
+        let mut atom_of = e.atom_of.as_deref();
+        if let Some(target) = atom_of {
             // #10411 F3b — the shared rule: present only when visible.
             let present = sqlx::query(&parent_present_sql("$1"))
                 .bind(target)
@@ -93,9 +101,18 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
                 .map_err(|err| to_store_err("apply_atom_columns parent", err))?
                 .is_some();
             if !present {
-                return Err(StoreError::InvalidInput {
-                    detail: reason_atom_of_absent(&e.id, target),
-                });
+                let found: Option<String> = sqlx::query_scalar(&parent_state_sql("$1"))
+                    .bind(target)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|err| to_store_err("apply_atom_columns parent state", err))?;
+                record_absent(
+                    &mut out.parents_absent,
+                    &e.id,
+                    target,
+                    found.as_deref().map(state_label),
+                );
+                atom_of = None;
             }
         }
         let changed = sqlx::query(
@@ -105,7 +122,7 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
         )
         .bind(&e.id)
         .bind(atomised_into)
-        .bind(e.atom_of.as_deref())
+        .bind(atom_of)
         .bind(e.mentioned_entity_id.as_deref())
         .bind(e.kind_provenance.as_deref())
         .execute(&mut *tx)
@@ -117,10 +134,10 @@ pub(crate) async fn apply(pool: &PgPool, entries: &[AtomColumnsDto]) -> StoreRes
                 detail: reason_row_absent(&e.id),
             });
         }
-        applied += 1;
+        out.applied = out.applied.saturating_add(1);
     }
     tx.commit()
         .await
         .map_err(|e| to_store_err("apply_atom_columns commit", e))?;
-    Ok(applied)
+    Ok(out)
 }

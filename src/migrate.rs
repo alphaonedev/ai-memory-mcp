@@ -103,9 +103,33 @@ pub struct MigrationReport {
     /// than inferring it from a silent success.
     #[serde(default)]
     pub embeddings_unattributed: usize,
+    /// #10411 F1 (3-agent vote (71472661)) — the exact number of atoms
+    /// written with `atom_of` NULL because their parent is not recall-visible
+    /// at the destination (absent, quarantined or tombstoned there).
+    #[serde(default)]
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    #[serde(default)]
+    pub atom_parents_absent_warnings: Vec<String>,
     pub batches: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
+}
+
+impl MigrationReport {
+    /// #10411 F1 — the text-report rows for the atoms written with
+    /// `atom_of` NULL: the exact count, then one indented row per warning.
+    #[must_use]
+    pub fn atom_parents_absent_text(&self) -> String {
+        let mut text = format!("  atom_parents_absent: {}", self.atom_parents_absent);
+        for w in &self.atom_parents_absent_warnings {
+            text.push_str("\n    - ");
+            text.push_str(w);
+        }
+        text
+    }
 }
 
 /// Build a `Box<dyn MemoryStore>` from a URL. Feature-gated — the
@@ -524,10 +548,18 @@ async fn run(
                         "atomisation columns not applied: {}",
                         refused.reason
                     ));
-                } else if let Err(e) = to.apply_atom_columns(&ctx, &entries).await {
-                    report
-                        .errors
-                        .push(format!("atomisation columns not applied: {e}"));
+                } else {
+                    match to.apply_atom_columns(&ctx, &entries).await {
+                        // #10411 F1 — an absent parent is a counted, named
+                        // loss, not a refusal.
+                        Ok(applied) => {
+                            report.atom_parents_absent = applied.parents_absent.total();
+                            report.atom_parents_absent_warnings = applied.parents_absent.warnings();
+                        }
+                        Err(e) => report
+                            .errors
+                            .push(format!("atomisation columns not applied: {e}")),
+                    }
                 }
             }
             Err(e) => report
@@ -1342,7 +1374,8 @@ mod tests {
             &self,
             ctx: &crate::store::CallerContext,
             entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<usize> {
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
             self.inner.apply_atom_columns(ctx, entries).await
         }
 

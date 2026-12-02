@@ -502,8 +502,11 @@ impl From<ArchivedMemoryDto> for ArchivedMemoryRow {
 /// columns of an archived row. An exporter emits an entry only for a row it
 /// carries in `memories[]` and only when at least one column is set; an
 /// importer applies the entries after the live rows, in the same
-/// transaction, and refuses the whole import on an entry whose id (or whose
-/// `atom_of` target) is absent.
+/// transaction, and refuses the whole import on an entry whose id is absent.
+/// An entry whose `atom_of` parent is absent, quarantined or tombstoned at the
+/// destination is restored with `atom_of` NULL and its other three columns
+/// intact, and is counted in the receipt's `atom_parents_absent` (#10411 F1,
+/// 3-agent vote (71472661)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtomColumnsDto {
     /// The live `memories.id` the columns belong to.

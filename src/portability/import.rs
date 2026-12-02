@@ -279,6 +279,14 @@ pub struct ImportReport {
     pub committed: bool,
     /// Human-readable non-fatal notes (dropped governance rules).
     pub warnings: Vec<String>,
+    /// #10411 F1 (3-agent vote (71472661) A-2) — the exact number of atoms
+    /// restored with `atom_of` NULL because their parent was absent from the
+    /// bundle and the destination (or quarantined or tombstoned there).
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    pub atom_parents_absent_warnings: Vec<String>,
 }
 
 /// Import the full v2 envelope into `conn`, FAIL-CLOSED and ALL-OR-NOTHING.
@@ -381,10 +389,13 @@ pub fn import_full_envelope(
     let atom_present = check_atom_columns(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
     // #10031 — after every live insert, inside the same transaction: any
-    // refusal here rolls the whole import back.
-    crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
+    // refusal here rolls the whole import back. #10411 F1 — an atom whose
+    // parent is absent is restored with atom_of NULL and counted.
+    let atoms = crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
         !atom_present.contains(id)
     })?;
+    report.atom_parents_absent = atoms.parents_absent.total();
+    report.atom_parents_absent_warnings = atoms.parents_absent.warnings();
 
     // ── FAIL-CLOSED spine gate ──
     // Re-verify the STAGED audit spine with the substrate's own authoritative

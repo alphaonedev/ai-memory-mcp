@@ -384,6 +384,12 @@ class AsyncAiMemoryClient:
                 return
 
     async def import_(self, payload: Any) -> dict[str, Any]:
+        """``POST /api/v1/import``; see :meth:`AiMemoryClient.import_` (#10411).
+
+        The receipt carries ``atom_parents_absent`` and
+        ``atom_parents_absent_warnings`` for atoms restored with ``atom_of``
+        NULL because the parent is absent.
+        """
         return await self._request("POST", "/api/v1/import", json_body=payload)
 
     # -- subscriptions / webhooks ------------------------------------------

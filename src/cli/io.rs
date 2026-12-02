@@ -238,6 +238,15 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
             envelope.portability_complete = false;
         }
         writeln!(out.stdout, "{}", serde_json::to_string_pretty(&envelope)?)?;
+        // #10411 F1 (3-agent vote (71472661) A-6) — the v2 envelope is
+        // `deny_unknown_fields`, so it has no receipt key for the export
+        // count; the count goes to stderr, where the stdout JSON stays valid.
+        let carried: Vec<String> = envelope.memories.iter().map(|m| m.id.clone()).collect();
+        let left_out = crate::portability::atom_columns::parents_left_out(
+            &envelope.memory_atom_columns,
+            &carried,
+        );
+        write_parents_left_out(&left_out, out)?;
         return finish_export_report(&ledger, &source_db, envelope.count, args, out);
     }
 
@@ -307,6 +316,7 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
     // binary older than this key ignores it: the named lossy boundary.
     let carried_ids: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
     let atom_columns = crate::portability::atom_columns::read(&conn, &carried_ids)?;
+    let left_out = crate::portability::atom_columns::parents_left_out(&atom_columns, &carried_ids);
     if !atom_columns.is_empty()
         && let Some(obj) = bundle.as_object_mut()
     {
@@ -315,9 +325,16 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
             serde_json::to_value(&atom_columns)?,
         );
     }
+    // #10411 F1 (3-agent vote (71472661) A-6) — the export-time count of
+    // atoms whose parent this bundle leaves out, as additive keys present
+    // only with the sidecar (a bundle without one keeps its earlier shape).
+    if !atom_columns.is_empty() {
+        left_out.insert_into(&mut bundle);
+    }
     writeln!(out.stdout, "{}", serde_json::to_string_pretty(&bundle)?)?;
     // Prominent WARN to STDERR only, so the stdout JSON stays pipeline-valid.
     writeln!(out.stderr, "{}", export_scope::export_scope_warn())?;
+    write_parents_left_out(&left_out, out)?;
     let exported = memories.len();
     finish_export_report(&ledger, &source_db, exported, args, out)
 }
@@ -483,6 +500,11 @@ pub(crate) fn import_from_str(
                 "warning: --trust-source: agent_id from imported JSON was preserved as-is"
             )?;
         }
+        write_parents_absent_lines(
+            report.atom_parents_absent,
+            &report.atom_parents_absent_warnings,
+            out,
+        )?;
         // v1.0.0 #2490 — the v2 importer already counts every per-row
         // refusal in its report, but returned `Ok(())` unconditionally, so a
         // bundle whose rows were ALL refused still exited 0. Refusals are a
@@ -958,40 +980,42 @@ pub(crate) fn import_from_str(
     // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
     // #10411 F2 — an entry whose row merged into another row refuses the import.
     crate::portability::atom_columns::check_merged(&atom_columns, &atom_merged)?;
-    crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| atom_written.contains(id))?;
+    let atoms = crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| {
+        atom_written.contains(id)
+    })?;
     write_txn.commit()?;
     if json_out {
-        writeln!(
-            out.stdout,
-            "{}",
-            serde_json::json!({
-                "imported": imported,
-                "restamped": restamped,
-                "trusted_source": args.trust_source,
-                // #2490 — links are now REPORTED. `links_imported` is the
-                // count that actually landed; the two skip counters carry the
-                // reason so a restore can be audited from the report alone.
-                "links_imported": links_imported,
-                "links_refused": links_refused,
-                "links_skipped_by_covenant": links_skipped_by_covenant,
-                // #3405 — edges the BUNDLE could not resolve. Reported
-                // separately from `links_refused` so an operator can tell a
-                // producer defect (re-export) from a destination refusal.
-                "links_skipped_dangling": links_skipped_dangling,
-                "allow_dangling": args.allow_dangling,
-                "refused": refused,
-                "skipped_by_covenant": covenant_skipped,
-                // v1.0.0 #2569 — rows whose id was ALREADY present (idempotent
-                // re-import onto an existing corpus). A success, NOT a refusal:
-                // excluded from the exit-code sum so a restore of an unchanged
-                // corpus exits 0.
-                "idempotent_skipped": idempotent_skipped,
-                (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
-                (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
-                (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
-                "errors": errors
-            })
-        )?;
+        let mut receipt = serde_json::json!({
+            "imported": imported,
+            "restamped": restamped,
+            "trusted_source": args.trust_source,
+            // #2490 — links are now REPORTED. `links_imported` is the
+            // count that actually landed; the two skip counters carry the
+            // reason so a restore can be audited from the report alone.
+            "links_imported": links_imported,
+            "links_refused": links_refused,
+            "links_skipped_by_covenant": links_skipped_by_covenant,
+            // #3405 — edges the BUNDLE could not resolve. Reported
+            // separately from `links_refused` so an operator can tell a
+            // producer defect (re-export) from a destination refusal.
+            "links_skipped_dangling": links_skipped_dangling,
+            "allow_dangling": args.allow_dangling,
+            "refused": refused,
+            "skipped_by_covenant": covenant_skipped,
+            // v1.0.0 #2569 — rows whose id was ALREADY present (idempotent
+            // re-import onto an existing corpus). A success, NOT a refusal:
+            // excluded from the exit-code sum so a restore of an unchanged
+            // corpus exits 0.
+            "idempotent_skipped": idempotent_skipped,
+            (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
+            (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
+            (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
+            "errors": errors
+        });
+        // #10411 F1 (3-agent vote (71472661)) — atoms restored with atom_of
+        // NULL: the exact total and the capped, named list.
+        atoms.parents_absent.insert_into(&mut receipt);
+        writeln!(out.stdout, "{receipt}")?;
     } else {
         writeln!(
             out.stdout,
@@ -1022,9 +1046,55 @@ pub(crate) fn import_from_str(
                 writeln!(out.stderr, "  {e}")?;
             }
         }
+        write_parents_absent(&atoms.parents_absent, out)?;
     }
     let dangling_counted = account_dangling_links(links_skipped_dangling, args, out)?;
     import_exit_code(refused + links_refused + dangling_counted, out)
+}
+
+/// #10411 F1 (3-agent vote (71472661)) — the text-receipt rows for the atoms
+/// an import restored with `atom_of` NULL: one count line and the capped,
+/// named list, on stderr. Nothing is written when there are none.
+fn write_parents_absent(
+    absent: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    write_parents_absent_lines(absent.total(), &absent.warnings(), out)
+}
+
+fn write_parents_absent_lines(
+    total: usize,
+    warnings: &[String],
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if total == 0 {
+        return Ok(());
+    }
+    writeln!(
+        out.stderr,
+        "warning: {total} atom(s) restored with atom_of NULL because the parent is absent"
+    )?;
+    for w in warnings {
+        writeln!(out.stderr, "  {w}")?;
+    }
+    Ok(())
+}
+
+/// #10411 F1 (vote A-6) — the one stderr line an export prints when its
+/// sidecar names parents the export does not carry. Nothing is written when
+/// there are none.
+fn write_parents_left_out(
+    left_out: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if left_out.total() > 0 {
+        writeln!(
+            out.stderr,
+            "{}",
+            crate::portability::atom_columns::export_warning_line(left_out)
+        )?;
+    }
+    Ok(())
 }
 
 /// v1.0.0 #3405 — report the edges a bundle named but does not carry, and

@@ -121,7 +121,8 @@ impl MemoryStore for ProbeStore {
         &self,
         _ctx: &ai_memory::store::CallerContext,
         _entries: &[ai_memory::portability::dto::AtomColumnsDto],
-    ) -> ai_memory::store::StoreResult<usize> {
+    ) -> ai_memory::store::StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied>
+    {
         Err(ai_memory::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })

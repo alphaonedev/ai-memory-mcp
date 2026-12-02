@@ -11,9 +11,14 @@
 //! * F3a — a row already present keeps its own columns; a present row takes
 //!   its entry only when the stored content after the write is the bundle's
 //!   (`written_row_takes_entry`).
-//! * F3b — a quarantined `atom_of` parent counts as ABSENT.
-//! * F1 — a parent the export left out (expired, quarantined, another
-//!   namespace) refuses the import into an EMPTY destination (a DESIGN item).
+//! * F3b — a quarantined `atom_of` parent counts as ABSENT, with its own
+//!   warning text.
+//! * F1 (3-agent vote (71472661), vote B) — an atom whose parent is absent at
+//!   the destination is restored with `atom_of` NULL and its other three
+//!   columns intact; the loss is counted (`atom_parents_absent`, exact) and
+//!   named (`atom_parents_absent_warnings`, capped) on the export page and
+//!   on the import receipt, and `migrate` reports the same two fields. A
+//!   self-referencing or cyclic `atom_of` still refuses.
 //!
 //! Every expected reason is written out as a literal.
 
@@ -62,17 +67,29 @@ const PARENT_ID: &str = "c0000000-0000-4000-8000-000000000001";
 const CHILD_ID: &str = "c0000000-0000-4000-8000-000000000002";
 const OTHER_ID: &str = "c0000000-0000-4000-8000-0000000000ee";
 
-const REASON_PARENT_ABSENT: &str = "import REJECTED: memory_atom_columns entry \
-     c0000000-0000-4000-8000-000000000002 has atom_of c0000000-0000-4000-8000-000000000001, \
-     which is not present at the destination; NO rows were applied";
+const WARN_PARENT_ABSENT: &str = "memory_atom_columns entry \
+     c0000000-0000-4000-8000-000000000002: atom_of parent c0000000-0000-4000-8000-000000000001 \
+     is not present at the destination; the atom was restored with atom_of NULL";
+const WARN_PARENT_QUARANTINED: &str = "memory_atom_columns entry \
+     c0000000-0000-4000-8000-000000000002: atom_of parent c0000000-0000-4000-8000-000000000001 \
+     is present at the destination but quarantined, so it counts as absent; the atom was \
+     restored with atom_of NULL";
+const WARN_PARENT_LEFT_OUT: &str = "memory_atom_columns entry \
+     c0000000-0000-4000-8000-000000000002: atom_of parent c0000000-0000-4000-8000-000000000001 \
+     is not in this export; an import restores the atom with atom_of NULL unless the parent is \
+     present at the destination";
+const REASON_SELF: &str = "import REJECTED: memory_atom_columns entry \
+     c0000000-0000-4000-8000-000000000002 has atom_of c0000000-0000-4000-8000-000000000002, the \
+     atom itself; NO rows were applied";
+const REASON_CYCLE: &str = "import REJECTED: memory_atom_columns entry \
+     c0000000-0000-4000-8000-000000000001 is on an atom_of cycle inside this sidecar; NO rows \
+     were applied";
+const PARENTS_ABSENT_KEY: &str = "atom_parents_absent";
+const PARENTS_ABSENT_WARNINGS_KEY: &str = "atom_parents_absent_warnings";
 const REASON_ADMIN_MERGED: &str = "memory_atom_columns not applied: memory_atom_columns entry \
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
      c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it; 2 row(s) \
      were written without atomisation columns; remove the cause and run the import again";
-const REASON_APPLY_PARENT_ABSENT: &str = "memory_atom_columns not applied: memory_atom_columns \
-     entry c0000000-0000-4000-8000-000000000002 has atom_of c0000000-0000-4000-8000-000000000001, \
-     which is not present at the destination; 2 row(s) were written without atomisation columns; \
-     remove the cause and run the import again";
 const REASON_MIGRATE_MERGED: &str = "atomisation columns not applied: memory_atom_columns entry \
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
      c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it";
@@ -324,6 +341,41 @@ fn want_child() -> AtomRow {
     )
 }
 
+/// `(atom_parents_absent, atom_parents_absent_warnings)` of a receipt or an
+/// export page.
+fn parents_absent(receipt: &Value) -> (Option<u64>, Vec<String>) {
+    let warnings = receipt[PARENTS_ABSENT_WARNINGS_KEY]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|w| w.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (receipt[PARENTS_ABSENT_KEY].as_u64(), warnings)
+}
+
+/// The child restored without its parent: `atom_of` NULL, the other three
+/// columns intact.
+fn want_orphan() -> AtomRow {
+    (
+        None,
+        None,
+        Some(ENTITY.to_string()),
+        Some(PROVENANCE.to_string()),
+    )
+}
+
+/// The child's sidecar entry exactly as the export writes it.
+fn want_child_entry() -> Value {
+    json!({
+        "id": CHILD_ID,
+        "atom_of": PARENT_ID,
+        "mentioned_entity_id": ENTITY,
+        "kind_provenance": PROVENANCE,
+    })
+}
+
 // ── F2 ─────────────────────────────────────────────────────────────────────
 
 /// The child collides on `(title, namespace)` with a destination row under
@@ -532,10 +584,12 @@ async fn migrate_applies_the_shared_present_row_rule_10411() {
     }
 }
 
-// ── F3b ────────────────────────────────────────────────────────────────────
+// ── F3b: a quarantined parent counts as absent ─────────────────────────────
 
+/// The parent row exists at the destination but is quarantined: the child is
+/// restored with `atom_of` NULL and the receipt names the quarantine.
 #[tokio::test(flavor = "multi_thread")]
-async fn pg_admin_import_refuses_a_quarantined_parent_10411() {
+async fn pg_admin_import_counts_a_quarantined_parent_as_absent_10411() {
     let Some(admin) = admin_url() else { return };
     let (_db, dst) = scratch_store(&admin).await;
     enable_admin_header_trust();
@@ -546,59 +600,113 @@ async fn pg_admin_import_refuses_a_quarantined_parent_10411() {
         SIDECAR_KEY: [sidecar()[1].clone()],
     });
     let (status, resp) = import(&dst, &child_only).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
-    assert_eq!(resp["error"].as_str(), Some(REASON_PARENT_ABSENT), "{resp}");
-    assert_eq!(memory_count(&dst).await, 1, "a refused import wrote a row");
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        parents_absent(&resp),
+        (Some(1), vec![WARN_PARENT_QUARANTINED.to_string()])
+    );
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_orphan()));
+    assert_eq!(memory_count(&dst).await, 2);
 }
 
-// ── F1 ─────────────────────────────────────────────────────────────────────
-
-/// A postgres store's own admin export, with the parent left out (expired,
-/// quarantined, or in another namespace than the one exported), into an
-/// EMPTY postgres destination: refused with the exact reason, zero rows.
+/// A bundle parent row that arrives quarantined is written, so the pre-check
+/// counts it present, and the apply (one transaction) decides it is absent:
+/// the parent keeps its own entry, the child is restored with `atom_of` NULL
+/// and the receipt carries the quarantined text.
 #[tokio::test(flavor = "multi_thread")]
-async fn pg_own_backup_with_a_left_out_parent_is_refused_10411() {
+async fn pg_admin_import_bundle_parent_arriving_quarantined_counts_as_absent_10411() {
+    let Some(admin) = admin_url() else { return };
+    let (_db, dst) = scratch_store(&admin).await;
+    enable_admin_header_trust();
+    let mut bundle = body();
+    bundle["memories"][0]["lifecycle_state"] = json!("quarantined");
+    let (status, resp) = import(&dst, &bundle).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        parents_absent(&resp),
+        (Some(1), vec![WARN_PARENT_QUARANTINED.to_string()])
+    );
+    assert_eq!(memory_count(&dst).await, 2);
+    assert_eq!(
+        atom_columns(&dst, PARENT_ID).await,
+        Some((Some(1), None, None, None))
+    );
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_orphan()));
+}
+
+// ── F1: a parent the export left out, into an EMPTY destination ────────────
+
+async fn seed_atomised(store: &PostgresStore) {
+    seed(store, &[(PARENT_ID, "parent"), (CHILD_ID, CHILD_TITLE)]).await;
+    exec(
+        store,
+        "UPDATE memories SET atomised_into = 1 WHERE id = $1",
+        PARENT_ID,
+    )
+    .await;
+    exec(
+        store,
+        "UPDATE memories SET atom_of = 'c0000000-0000-4000-8000-000000000001', \
+         mentioned_entity_id = 'entity-atoms-10411', kind_provenance = 'declared' \
+         WHERE id = $1",
+        CHILD_ID,
+    )
+    .await;
+}
+
+async fn leave_out(store: &PostgresStore, kind: &str) {
+    match kind {
+        EXPIRED => {
+            exec(
+                store,
+                "UPDATE memories SET expires_at = '2001-01-01T00:00:00+00:00' WHERE id = $1",
+                PARENT_ID,
+            )
+            .await;
+        }
+        QUARANTINED => quarantine(store, PARENT_ID).await,
+        _ => {
+            exec(
+                store,
+                "UPDATE memories SET namespace = 'atoms-10411-other' WHERE id = $1",
+                PARENT_ID,
+            )
+            .await;
+        }
+    }
+}
+
+async fn export_page(store: &PostgresStore, namespace: Option<&str>) -> Value {
+    let uri = match namespace {
+        Some(ns) => format!("{EXPORT_ROUTE}?limit=100&namespace={ns}"),
+        None => format!("{EXPORT_ROUTE}?limit=100"),
+    };
+    let (status, page) = send(&router_for(store.clone()), "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    page
+}
+
+fn restore_body(page: &Value) -> Value {
+    json!({
+        "memories": page["memories"].clone(),
+        SIDECAR_KEY: page[SIDECAR_KEY].clone(),
+    })
+}
+
+/// vote A-2/A-3/A-6: a postgres store's own admin export, with the parent
+/// left out (expired, quarantined, or in another namespace than the one
+/// exported), counts the loss on the page, carries the child's entry
+/// unchanged, and imports into an EMPTY postgres destination with the child
+/// restored with `atom_of` NULL and the loss counted and named.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_own_backup_with_a_left_out_parent_imports_with_atom_of_null_10411() {
     let Some(admin) = admin_url() else { return };
     enable_admin_header_trust();
     for kind in [EXPIRED, QUARANTINED, OTHER_NAMESPACE] {
         let (_src_db, src) = scratch_store(&admin).await;
-        seed(&src, &[(PARENT_ID, "parent"), (CHILD_ID, CHILD_TITLE)]).await;
-        exec(
-            &src,
-            "UPDATE memories SET atomised_into = 1 WHERE id = $1",
-            PARENT_ID,
-        )
-        .await;
-        exec(
-            &src,
-            "UPDATE memories SET atom_of = 'c0000000-0000-4000-8000-000000000001', \
-             mentioned_entity_id = 'entity-atoms-10411', kind_provenance = 'declared' \
-             WHERE id = $1",
-            CHILD_ID,
-        )
-        .await;
-        match kind {
-            EXPIRED => {
-                exec(
-                    &src,
-                    "UPDATE memories SET expires_at = '2001-01-01T00:00:00+00:00' WHERE id = $1",
-                    PARENT_ID,
-                )
-                .await;
-            }
-            QUARANTINED => quarantine(&src, PARENT_ID).await,
-            _ => {
-                exec(
-                    &src,
-                    "UPDATE memories SET namespace = 'atoms-10411-other' WHERE id = $1",
-                    PARENT_ID,
-                )
-                .await;
-            }
-        }
-        let uri = format!("{EXPORT_ROUTE}?limit=100&namespace={NAMESPACE}");
-        let (status, page) = send(&router_for(src.clone()), "GET", &uri, None).await;
-        assert_eq!(status, StatusCode::OK, "{kind}: {page}");
+        seed_atomised(&src).await;
+        leave_out(&src, kind).await;
+        let page = export_page(&src, Some(NAMESPACE)).await;
         let ids: Vec<&str> = page["memories"]
             .as_array()
             .expect("memories")
@@ -610,48 +718,272 @@ async fn pg_own_backup_with_a_left_out_parent_is_refused_10411() {
             vec![CHILD_ID],
             "{kind}: the export left the parent out"
         );
-        let restore = json!({
-            "memories": page["memories"].clone(),
-            SIDECAR_KEY: page[SIDECAR_KEY].clone(),
-        });
-        let (_dst_db, dst) = scratch_store(&admin).await;
-        let (status, resp) = import(&dst, &restore).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {resp}");
         assert_eq!(
-            resp["error"].as_str(),
-            Some(REASON_PARENT_ABSENT),
-            "{kind}: {resp}"
+            parents_absent(&page),
+            (Some(1), vec![WARN_PARENT_LEFT_OUT.to_string()]),
+            "{kind}"
         );
-        assert_eq!(memory_count(&dst).await, 0, "{kind}");
+        assert_eq!(page[SIDECAR_KEY], json!([want_child_entry()]), "{kind}");
+        let (_dst_db, dst) = scratch_store(&admin).await;
+        let (status, resp) = import(&dst, &restore_body(&page)).await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {resp}");
+        assert_eq!(
+            parents_absent(&resp),
+            (Some(1), vec![WARN_PARENT_ABSENT.to_string()]),
+            "{kind}"
+        );
+        assert_eq!(
+            atom_columns(&dst, CHILD_ID).await,
+            Some(want_orphan()),
+            "{kind}"
+        );
+        assert_eq!(memory_count(&dst).await, 1, "{kind}");
     }
 }
 
-// ── apply is one transaction ───────────────────────────────────────────────
-
-/// The admin pre-check counts a parent the bundle carries as present, so a
-/// bundle parent row that arrives quarantined passes it, is written, and is
-/// refused only inside the apply. The apply is ONE transaction: the parent's own
-/// entry, applied before the child's refusal, rolls back with it, so no row
-/// keeps a partial sidecar.
+/// The bundle's order never decides: the parent listed after the child (in
+/// memories[] and in the sidecar) is present.
 #[tokio::test(flavor = "multi_thread")]
-async fn pg_admin_import_apply_refusal_rolls_back_every_entry_10411() {
+async fn pg_a_parent_later_in_the_bundle_is_not_absent_10411() {
+    let Some(admin) = admin_url() else { return };
+    enable_admin_header_trust();
+    let (_src_db, src) = scratch_store(&admin).await;
+    seed_atomised(&src).await;
+    let page = export_page(&src, None).await;
+    assert_eq!(parents_absent(&page), (Some(0), Vec::new()));
+    let forward = restore_body(&page);
+    let mut reversed = forward.clone();
+    for key in ["memories", SIDECAR_KEY] {
+        reversed[key].as_array_mut().expect("array").reverse();
+    }
+    for (order, bundle) in [("forward", forward), ("reversed", reversed)] {
+        let (_dst_db, dst) = scratch_store(&admin).await;
+        let (status, resp) = import(&dst, &bundle).await;
+        assert_eq!(status, StatusCode::OK, "{order}: {resp}");
+        assert_eq!(parents_absent(&resp), (Some(0), Vec::new()), "{order}");
+        assert_eq!(
+            atom_columns(&dst, CHILD_ID).await,
+            Some(want_child()),
+            "{order}"
+        );
+        assert_eq!(
+            atom_columns(&dst, PARENT_ID).await,
+            Some((Some(1), None, None, None)),
+            "{order}"
+        );
+    }
+}
+
+/// vote A-7: the parent arrives in a later import. The child row is present
+/// with its own columns set, so the F3 present-row rule keeps it as stored
+/// (`atom_of` stays NULL, no stored row is rewritten); the parent lands with
+/// its own entry. The same receipt numbers as the sqlite cell.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_reimport_after_the_parent_arrives_rewrites_no_stored_row_10411() {
+    let Some(admin) = admin_url() else { return };
+    enable_admin_header_trust();
+    let (_whole_db, whole_src) = scratch_store(&admin).await;
+    seed_atomised(&whole_src).await;
+    let whole = restore_body(&export_page(&whole_src, None).await);
+    let (_left_db, left_src) = scratch_store(&admin).await;
+    seed_atomised(&left_src).await;
+    leave_out(&left_src, EXPIRED).await;
+    let partial = restore_body(&export_page(&left_src, None).await);
+    let (_dst_db, dst) = scratch_store(&admin).await;
+    let (status, first) = import(&dst, &partial).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(parents_absent(&first).0, Some(1));
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_orphan()));
+    let (status, second) = import(&dst, &whole).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(parents_absent(&second), (Some(0), Vec::new()));
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_orphan()));
+    assert_eq!(
+        atom_columns(&dst, PARENT_ID).await,
+        Some((Some(1), None, None, None))
+    );
+    assert_eq!(memory_count(&dst).await, 2);
+}
+
+/// vote A-9: a self-referencing or cyclic `atom_of` still refuses on the
+/// admin path with its exact reason, writing nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_a_self_or_cyclic_parent_is_refused_10411() {
+    let Some(admin) = admin_url() else { return };
+    enable_admin_header_trust();
+    for (tag, reason, entry, parent) in [
+        ("self", REASON_SELF, 1_usize, CHILD_ID),
+        ("cycle", REASON_CYCLE, 0_usize, CHILD_ID),
+    ] {
+        let (_dst_db, dst) = scratch_store(&admin).await;
+        let mut bundle = body();
+        bundle[SIDECAR_KEY][entry]["atom_of"] = json!(parent);
+        let (status, resp) = import(&dst, &bundle).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tag}: {resp}");
+        assert_eq!(resp["error"].as_str(), Some(reason), "{tag}: {resp}");
+        assert_eq!(memory_count(&dst).await, 0, "{tag}");
+    }
+}
+
+/// vote A-2: `migrate` into postgres counts and names the atom whose parent
+/// the namespace filter left behind, and restores it with `atom_of` NULL.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_migrate_counts_a_parent_left_behind_10411() {
+    let Some(admin) = admin_url() else { return };
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let src_path = dir.path().join("source.db");
+    let src = ai_memory::store::sqlite::SqliteStore::open(&src_path).expect("open source");
+    let ctx = CallerContext::for_agent(ADMIN);
+    for (id, title) in [(PARENT_ID, "parent"), (CHILD_ID, CHILD_TITLE)] {
+        src.store(&ctx, &memory(id, title))
+            .await
+            .expect("seed source row");
+    }
+    {
+        let conn = rusqlite::Connection::open(&src_path).expect("raw source");
+        conn.execute(
+            "UPDATE memories SET atomised_into = 1, namespace = ?1 WHERE id = ?2",
+            rusqlite::params![OTHER_NAMESPACE, PARENT_ID],
+        )
+        .expect("parent column");
+        conn.execute(
+            "UPDATE memories SET atom_of = ?1, mentioned_entity_id = ?2, kind_provenance = ?3 \
+             WHERE id = ?4",
+            rusqlite::params![PARENT_ID, ENTITY, PROVENANCE, CHILD_ID],
+        )
+        .expect("child columns");
+    }
+    let (_db, dst) = scratch_store(&admin).await;
+    let report =
+        ai_memory::migrate::migrate(&src, &dst, 10, Some(NAMESPACE.to_string()), false).await;
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.atom_parents_absent, 1, "{report:?}");
+    assert_eq!(
+        report.atom_parents_absent_warnings,
+        vec![WARN_PARENT_ABSENT.to_string()]
+    );
+    assert_eq!(
+        report.atom_parents_absent_text(),
+        format!("  atom_parents_absent: 1\n    - {WARN_PARENT_ABSENT}")
+    );
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_orphan()));
+    assert_eq!(memory_count(&dst).await, 1);
+}
+
+/// vote A-1 & A-4 on PostgreSQL: an orphan atom restored with `atom_of` NULL
+/// and the other three atom columns non-NULL (`atomised_into`,
+/// `mentioned_entity_id`, `kind_provenance`) keeps `metadata.atom_source_id`,
+/// is read via `get`, recalled via `recall`, and re-exports via
+/// `GET /api/v1/export` carrying the three columns with `atom_of` absent and
+/// `atom_parents_absent == 0`.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_an_orphan_atom_with_other_three_non_null_is_read_recalled_and_reexported_10411() {
+    let Some(admin) = admin_url() else { return };
+    enable_admin_header_trust();
+    let (_dst_db, dst) = scratch_store(&admin).await;
+    let mut child_row = row(CHILD_ID, CHILD_TITLE);
+    child_row["metadata"]["atom_source_id"] = json!(PARENT_ID);
+    let sidecar_entry = json!({
+        "id": CHILD_ID,
+        "atomised_into": 1,
+        "atom_of": PARENT_ID,
+        "mentioned_entity_id": ENTITY,
+        "kind_provenance": PROVENANCE,
+    });
+    let bundle = json!({
+        "memories": [child_row],
+        SIDECAR_KEY: [sidecar_entry.clone()],
+    });
+    let before_bytes = serde_json::to_vec(&bundle).expect("before bytes");
+    let (status, resp) = import(&dst, &bundle).await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(
+        serde_json::to_vec(&bundle).expect("after bytes"),
+        before_bytes,
+        "vote A-3: bundle sidecar bytes unchanged"
+    );
+    assert_eq!(
+        parents_absent(&resp),
+        (Some(1), vec![WARN_PARENT_ABSENT.to_string()])
+    );
+    let want_three: AtomRow = (
+        Some(1),
+        None,
+        Some(ENTITY.to_string()),
+        Some(PROVENANCE.to_string()),
+    );
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_three));
+
+    let ctx = CallerContext::for_agent(ADMIN);
+    let got = dst.get(&ctx, CHILD_ID).await.expect("get orphan on pg");
+    assert_eq!(got.content, format!("content of {CHILD_TITLE}"));
+    assert_eq!(
+        got.metadata.get("atom_source_id").and_then(Value::as_str),
+        Some(PARENT_ID),
+        "vote A-4: metadata.atom_source_id round-trips untouched on pg"
+    );
+
+    let mut filter = ai_memory::store::Filter::default();
+    filter.namespace = Some(NAMESPACE.to_string());
+    filter.limit = 10;
+    let recalled = dst
+        .search(&ctx, "content of child", &filter)
+        .await
+        .expect("recall orphan on pg");
+    assert!(
+        recalled.iter().any(|m| m.id == CHILD_ID),
+        "orphan atom must be recalled on pg"
+    );
+
+    let reexport = export_page(&dst, Some(NAMESPACE)).await;
+    assert_eq!(parents_absent(&reexport), (Some(0), Vec::new()));
+    assert_eq!(
+        reexport[SIDECAR_KEY],
+        json!([{
+            "id": CHILD_ID,
+            "atomised_into": 1,
+            "mentioned_entity_id": ENTITY,
+            "kind_provenance": PROVENANCE,
+        }])
+    );
+}
+
+/// A mid-loop refusal inside `postgres_atom_columns::apply` (entry 1 updates
+/// `PARENT_ID`, entry 2 fails `reason_row_absent` on a missing row) rolls back
+/// the entire transaction so entry 1 leaves `PARENT_ID` untouched (`ALL_NULL`).
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_apply_atom_columns_refusal_rolls_back_earlier_entry_10411() {
     let Some(admin) = admin_url() else { return };
     let (_db, dst) = scratch_store(&admin).await;
-    enable_admin_header_trust();
-    let mut bundle = body();
-    bundle["memories"][0]["lifecycle_state"] = json!("quarantined");
-    let (status, resp) = import(&dst, &bundle).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
-    assert_eq!(
-        resp["error"].as_str(),
-        Some(REASON_APPLY_PARENT_ABSENT),
-        "{resp}"
+    seed(&dst, &[(PARENT_ID, "parent")]).await;
+    let ctx = CallerContext::for_admin(ADMIN);
+    let entries = vec![
+        ai_memory::portability::dto::AtomColumnsDto {
+            id: PARENT_ID.to_string(),
+            atomised_into: Some(1),
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        },
+        ai_memory::portability::dto::AtomColumnsDto {
+            id: OTHER_ID.to_string(),
+            atomised_into: Some(1),
+            atom_of: None,
+            mentioned_entity_id: None,
+            kind_provenance: None,
+        },
+    ];
+    let err = dst
+        .apply_atom_columns(&ctx, &entries)
+        .await
+        .expect_err("missing second row must refuse the sidecar apply");
+    assert!(
+        matches!(err, ai_memory::store::StoreError::InvalidInput { .. }),
+        "expected StoreError::InvalidInput, got {err:?}"
     );
-    assert_eq!(memory_count(&dst).await, 2, "both rows were written");
     assert_eq!(
         atom_columns(&dst, PARENT_ID).await,
         Some(ALL_NULL),
-        "the parent's entry rolled back with the child's refusal"
+        "entry 1 must roll back when entry 2 refuses in the same transaction"
     );
-    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(ALL_NULL));
 }

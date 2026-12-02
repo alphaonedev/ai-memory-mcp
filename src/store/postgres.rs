@@ -31051,7 +31051,7 @@ impl MemoryStore for PostgresStore {
         &self,
         ctx: &CallerContext,
         entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> StoreResult<usize> {
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
         super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
         crate::store::postgres_atom_columns::apply(&self.pool, entries).await
     }

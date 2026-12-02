@@ -4635,10 +4635,13 @@ pub trait MemoryStore: Send + Sync {
     ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>;
 
     /// #10034 — write `entries` onto their live rows in ONE transaction, or
-    /// none of them. Every entry's row and every `atom_of` parent must be
-    /// present; a miss refuses the whole call with
-    /// [`StoreError::InvalidInput`] carrying the exact reason, and nothing is
-    /// written. Returns the number of rows updated. Admin surface: a caller
+    /// none of them. Every entry's row must be present; a miss refuses the
+    /// whole call with [`StoreError::InvalidInput`] carrying the exact
+    /// reason, and nothing is written. #10411 F1 (3-agent vote (71472661)):
+    /// an entry whose `atom_of` parent is not recall-visible is written with
+    /// `atom_of` NULL and its other three columns, and is counted and named
+    /// in the returned outcome's `parents_absent`. Returns the rows updated
+    /// and that tally. Admin surface: a caller
     /// without `ctx.bypass_visibility` is refused with
     /// [`StoreError::PermissionDenied`].
     ///
@@ -4648,7 +4651,7 @@ pub trait MemoryStore: Send + Sync {
         &self,
         ctx: &CallerContext,
         entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> StoreResult<usize>;
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied>;
 
     /// v1.0.0 #3288 — one BOUNDED page of the admin export walk: at most
     /// `limit` memory rows strictly after `cursor` in `(created_at, id)`
@@ -6462,7 +6465,8 @@ mod tests {
             &self,
             _ctx: &crate::store::CallerContext,
             _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<usize> {
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),
             })
@@ -6818,7 +6822,8 @@ mod tests {
                 &self,
                 _ctx: &crate::store::CallerContext,
                 _entries: &[crate::portability::dto::AtomColumnsDto],
-            ) -> crate::store::StoreResult<usize> {
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
                 Err(crate::store::StoreError::UnsupportedCapability {
                     capability: "APPLY_ATOM_COLUMNS".to_string(),
                 })
@@ -7465,7 +7470,8 @@ mod tests {
             &self,
             _ctx: &crate::store::CallerContext,
             _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<usize> {
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),
             })
@@ -7688,7 +7694,8 @@ mod tests {
             &self,
             _ctx: &crate::store::CallerContext,
             _entries: &[crate::portability::dto::AtomColumnsDto],
-        ) -> crate::store::StoreResult<usize> {
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),
             })

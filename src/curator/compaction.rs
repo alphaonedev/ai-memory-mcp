@@ -1749,7 +1749,8 @@ mod tests {
                 &self,
                 _ctx: &crate::store::CallerContext,
                 _entries: &[crate::portability::dto::AtomColumnsDto],
-            ) -> crate::store::StoreResult<usize> {
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
                 Err(crate::store::StoreError::UnsupportedCapability {
                     capability: "APPLY_ATOM_COLUMNS".to_string(),
                 })
@@ -2709,7 +2710,8 @@ mod tests {
                 &self,
                 _ctx: &crate::store::CallerContext,
                 _entries: &[crate::portability::dto::AtomColumnsDto],
-            ) -> crate::store::StoreResult<usize> {
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
                 Err(crate::store::StoreError::UnsupportedCapability {
                     capability: "APPLY_ATOM_COLUMNS".to_string(),
                 })

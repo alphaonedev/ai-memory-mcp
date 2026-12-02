@@ -51,11 +51,176 @@ pub fn reason_duplicate_id(id: &str) -> String {
     format!("{SIDECAR_KEY} carries more than one entry for {id}")
 }
 
-/// Reason text: an entry's `atom_of` parent is absent at the destination.
+/// Reason text: an entry's `atom_of` names the entry's own row.
 #[must_use]
-pub fn reason_atom_of_absent(id: &str, target: &str) -> String {
+pub fn reason_atom_of_self(id: &str) -> String {
+    format!("{SIDECAR_KEY} entry {id} has atom_of {id}, the atom itself")
+}
+
+/// Reason text: an entry is on an `atom_of` chain inside the sidecar that
+/// returns to itself.
+#[must_use]
+pub fn reason_atom_of_cycle(id: &str) -> String {
+    format!("{SIDECAR_KEY} entry {id} is on an atom_of cycle inside this sidecar")
+}
+
+/// #10411 F1 — receipt key: the exact, uncapped number of atoms whose
+/// `atom_of` parent was absent. On an import receipt each was restored with
+/// `atom_of` NULL; on an export body each names a parent the export does not
+/// carry.
+pub const ATOM_PARENTS_ABSENT_KEY: &str = "atom_parents_absent";
+
+/// #10411 F1 — receipt key: the capped list naming each such atom and its
+/// absent parent, ending in one "more" entry when the cap is reached.
+pub const ATOM_PARENTS_ABSENT_WARNINGS_KEY: &str = "atom_parents_absent_warnings";
+
+/// #10411 F1 (3-agent vote (71472661) A-2) — how many atoms the warnings list
+/// names before its final "more" entry; the count stays exact.
+pub const ATOM_PARENTS_ABSENT_WARNINGS_MAX: usize = 50;
+
+/// #10411 F1 — the atoms whose `atom_of` parent was absent: the exact total
+/// and the first [`ATOM_PARENTS_ABSENT_WARNINGS_MAX`] warnings.
+///
+/// decision: a capped list plus an exact count over an uncapped list,
+/// because a 100K-atom sidecar with every parent left out must not grow the
+/// receipt without bound, and the count keeps the loss exact (vote A-2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AtomParentsAbsent {
+    total: usize,
+    named: Vec<String>,
+}
+
+impl AtomParentsAbsent {
+    /// Count one atom and name it while the list is under the cap.
+    pub fn record(&mut self, warning: String) {
+        self.total = self.total.saturating_add(1);
+        if self.named.len() < ATOM_PARENTS_ABSENT_WARNINGS_MAX {
+            self.named.push(warning);
+        }
+    }
+
+    /// The exact number of atoms counted.
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        self.total
+    }
+
+    /// The warnings as reported: every named atom, then one entry for the
+    /// atoms the cap left unnamed (only when there are any).
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut out = self.named.clone();
+        let unnamed = self.total.saturating_sub(self.named.len());
+        if unnamed > 0 {
+            out.push(warning_more(unnamed));
+        }
+        out
+    }
+
+    /// Insert both receipt keys into a JSON object receipt (a non-object
+    /// receipt is left as it is; every caller builds an object).
+    pub fn insert_into(&self, receipt: &mut serde_json::Value) {
+        if let Some(obj) = receipt.as_object_mut() {
+            obj.insert(ATOM_PARENTS_ABSENT_KEY.to_string(), self.total.into());
+            obj.insert(
+                ATOM_PARENTS_ABSENT_WARNINGS_KEY.to_string(),
+                self.warnings().into(),
+            );
+        }
+    }
+}
+
+/// #10411 F1 — what an apply did: the rows it updated and the atoms it
+/// restored with `atom_of` NULL because their parent was absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AtomColumnsApplied {
+    /// Rows whose four columns were written (atoms in `parents_absent`
+    /// included).
+    pub applied: usize,
+    /// Atoms written with `atom_of` NULL.
+    pub parents_absent: AtomParentsAbsent,
+}
+
+/// Warning text: an atom's parent has no row at the destination.
+#[must_use]
+pub fn warning_parent_absent(id: &str, parent: &str) -> String {
     format!(
-        "{SIDECAR_KEY} entry {id} has atom_of {target}, which is not present at the destination"
+        "{SIDECAR_KEY} entry {id}: atom_of parent {parent} is not present at the destination; \
+         the atom was restored with atom_of NULL"
+    )
+}
+
+/// Warning text: an atom's parent row is at the destination in a lifecycle
+/// state no reader sees (quarantined, tombstoned), so it counts as absent
+/// (F3b, vote A-5).
+#[must_use]
+pub fn warning_parent_not_visible(id: &str, parent: &str, state: &str) -> String {
+    format!(
+        "{SIDECAR_KEY} entry {id}: atom_of parent {parent} is present at the destination but \
+         {state}, so it counts as absent; the atom was restored with atom_of NULL"
+    )
+}
+
+/// Warning text (export): an atom's parent is not carried by this export.
+#[must_use]
+pub fn warning_parent_left_out(id: &str, parent: &str) -> String {
+    format!(
+        "{SIDECAR_KEY} entry {id}: atom_of parent {parent} is not in this export; an import \
+         restores the atom with atom_of NULL unless the parent is present at the destination"
+    )
+}
+
+/// Warning text: the final entry of a capped warnings list.
+#[must_use]
+pub fn warning_more(unnamed: usize) -> String {
+    format!("{unnamed} more atom(s) with an absent atom_of parent are not named here")
+}
+
+/// The CLI stderr line an export prints when it leaves parents out.
+#[must_use]
+pub fn export_warning_line(left_out: &AtomParentsAbsent) -> String {
+    format!(
+        "warning: {} atom(s) in {SIDECAR_KEY} name an atom_of parent this export does not \
+         carry; an import restores them with atom_of NULL unless the parent is present at the \
+         destination",
+        left_out.total()
+    )
+}
+
+/// #10411 F1 (vote A-6) — the export-time count: the entries whose `atom_of`
+/// parent is not among `carried` (the ids this export carries). An import
+/// can count more, because it also depends on the destination's state.
+#[must_use]
+pub fn parents_left_out(entries: &[AtomColumnsDto], carried: &[String]) -> AtomParentsAbsent {
+    let carried: HashSet<&str> = carried.iter().map(String::as_str).collect();
+    let mut out = AtomParentsAbsent::default();
+    for e in entries {
+        if let Some(parent) = e.atom_of.as_deref()
+            && !carried.contains(parent)
+        {
+            out.record(warning_parent_left_out(&e.id, parent));
+        }
+    }
+    out
+}
+
+/// Record one absent parent. `state` is the parent row's lifecycle state
+/// when a row with that id exists at the destination (`None`: no row).
+pub fn record_absent(out: &mut AtomParentsAbsent, id: &str, parent: &str, state: Option<&str>) {
+    match state {
+        Some(state) => out.record(warning_parent_not_visible(id, parent, state)),
+        None => out.record(warning_parent_absent(id, parent)),
+    }
+}
+
+/// The one parent-state query both backends run when a parent is not
+/// visible (`placeholder` as in [`parent_present_sql`]): the lifecycle state
+/// of a row with that id, if any.
+#[must_use]
+pub fn parent_state_sql(placeholder: &str) -> String {
+    format!(
+        "SELECT COALESCE({}, '') FROM memories WHERE id = {placeholder}",
+        crate::models::field_names::LIFECYCLE_STATE
     )
 }
 
@@ -222,6 +387,46 @@ pub fn check_bundle(
                 reason: reason_duplicate_id(&e.id),
             });
         }
+        if e.atom_of.as_deref() == Some(e.id.as_str()) {
+            return Err(AtomColumnsRefused {
+                reason: reason_atom_of_self(&e.id),
+            });
+        }
+    }
+    check_no_cycle(entries)
+}
+
+/// Refuse an `atom_of` chain inside the sidecar that returns to an entry it
+/// already passed. Every entry enters the walk once via a single
+/// pass-stamped map (no per-iteration `HashSet::drain` scan), so the check
+/// stays strictly O(N) in any sidecar order, including reversed 100K chains
+/// (ids are unique here: [`check_bundle`] refused repeats).
+fn check_no_cycle(entries: &[AtomColumnsDto]) -> std::result::Result<(), AtomColumnsRefused> {
+    let parent: std::collections::HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|e| e.atom_of.as_deref().map(|p| (e.id.as_str(), p)))
+        .collect();
+    let mut visit: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(entries.len());
+    for (pass, e) in entries.iter().enumerate() {
+        let mut at = e.id.as_str();
+        loop {
+            match visit.get(at).copied() {
+                Some(seen_pass) if seen_pass == pass => {
+                    return Err(AtomColumnsRefused {
+                        reason: reason_atom_of_cycle(at),
+                    });
+                }
+                Some(_) => break,
+                None => {
+                    visit.insert(at, pass);
+                    match parent.get(at) {
+                        Some(next) => at = next,
+                        None => break,
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -330,42 +535,59 @@ pub fn parent_present_sql(placeholder: &str) -> String {
 }
 
 /// Write the entries whose row `written` names, on `conn` (the caller's
-/// open transaction: this opens none of its own). Returns how many rows were
-/// updated. Entries for rows this import did not write are skipped.
+/// open transaction: this opens none of its own). Entries for rows this
+/// import did not write are skipped.
+///
+/// #10411 F1 (3-agent vote (71472661)) — an entry whose `atom_of` parent is
+/// not recall-visible at the destination (no row, or a quarantined or
+/// tombstoned row) is written with `atom_of` NULL and its other three
+/// columns intact, and is counted and named in the outcome; the import goes
+/// on. The bundle's sidecar is not changed (vote A-3).
+///
+/// decision: decide each parent inside this transaction after every bundle
+/// row is written, over a pre-pass before the writes, because the parent
+/// check and the write then see the same rows (no check-then-use gap) and a
+/// parent later in the bundle's file order is already written (order does
+/// not matter).
 ///
 /// # Errors
 ///
-/// [`AtomColumnsRefused`] (as `anyhow`) when an entry's `atom_of` parent or
-/// its own row is absent; the caller's transaction must then roll back.
-/// Otherwise the underlying `SQLite` error.
+/// [`AtomColumnsRefused`] (as `anyhow`) when an entry's own row is absent;
+/// the caller's transaction must then roll back. Otherwise the underlying
+/// `SQLite` error.
 pub fn apply(
     conn: &Connection,
     entries: &[AtomColumnsDto],
     written: &dyn Fn(&str) -> bool,
-) -> Result<usize> {
+) -> Result<AtomColumnsApplied> {
     // #10411 F3b — a parent is present only in a recall-visible lifecycle
-    // state, the same rule the postgres apply and the postgres admin
-    // pre-check (`get`, which folds quarantined and tombstoned rows into
-    // NotFound) use.
+    // state, the same rule the postgres apply uses.
     let mut exists = conn.prepare_cached(&parent_present_sql("?1"))?;
+    let mut state = conn.prepare_cached(&parent_state_sql("?1"))?;
     let mut update = conn.prepare_cached(
         "UPDATE memories SET atomised_into = ?2, atom_of = ?3, \
          mentioned_entity_id = ?4, kind_provenance = ?5 WHERE id = ?1",
     )?;
-    let mut applied = 0usize;
+    let mut out = AtomColumnsApplied::default();
     for e in entries.iter().filter(|e| written(&e.id)) {
-        if let Some(target) = e.atom_of.as_deref()
+        let mut atom_of = e.atom_of.as_deref();
+        if let Some(target) = atom_of
             && !exists.exists(params![target])?
         {
-            return Err(AtomColumnsRefused {
-                reason: reason_atom_of_absent(&e.id, target),
-            }
-            .into());
+            let found: Option<String> =
+                state.query_row(params![target], |r| r.get(0)).optional()?;
+            record_absent(
+                &mut out.parents_absent,
+                &e.id,
+                target,
+                found.as_deref().map(state_label),
+            );
+            atom_of = None;
         }
         let changed = update.execute(params![
             e.id,
             e.atomised_into,
-            e.atom_of,
+            atom_of,
             e.mentioned_entity_id,
             e.kind_provenance
         ])?;
@@ -375,9 +597,21 @@ pub fn apply(
             }
             .into());
         }
-        applied += 1;
+        out.applied = out.applied.saturating_add(1);
     }
-    Ok(applied)
+    Ok(out)
+}
+
+/// The label a parent's stored lifecycle state gets in a warning (the state
+/// itself; an empty value never reaches here because a NULL state is
+/// recall-visible, and is named rather than printed blank).
+#[must_use]
+pub fn state_label(state: &str) -> &str {
+    if state.is_empty() {
+        "in no lifecycle state"
+    } else {
+        state
+    }
 }
 
 /// Run one row's writes under a `SAVEPOINT` inside the caller's open
@@ -560,6 +794,174 @@ mod tests {
         assert_eq!(
             check_merged(&[entry("a")], &std::collections::HashMap::new()),
             Ok(())
+        );
+    }
+
+    fn atom(id: &str, parent: &str) -> AtomColumnsDto {
+        AtomColumnsDto {
+            atom_of: Some(parent.into()),
+            ..entry(id)
+        }
+    }
+
+    /// #10411 F1 (vote A-9) — the two NEW refusal texts, exact: an entry
+    /// whose `atom_of` is itself, and an `atom_of` cycle inside the sidecar.
+    #[test]
+    fn check_bundle_refuses_a_self_parent_and_a_cycle_with_the_exact_text_10411() {
+        let ids: HashSet<&str> = ["a", "b", "c"].into_iter().collect();
+        assert_eq!(
+            check_bundle(&[atom("a", "a")], &ids).unwrap_err().reason,
+            "memory_atom_columns entry a has atom_of a, the atom itself"
+        );
+        assert_eq!(
+            check_bundle(&[atom("a", "b"), atom("b", "c"), atom("c", "a")], &ids)
+                .unwrap_err()
+                .reason,
+            "memory_atom_columns entry a is on an atom_of cycle inside this sidecar"
+        );
+        // A chain that ends outside the sidecar is no cycle, in either order.
+        assert_eq!(
+            check_bundle(&[atom("a", "b"), atom("b", "zz")], &ids),
+            Ok(())
+        );
+        assert_eq!(
+            check_bundle(&[atom("b", "zz"), atom("a", "b")], &ids),
+            Ok(())
+        );
+    }
+
+    /// #10411 F1 (vote A-2) — the count stays exact past the cap, the list
+    /// names the first 50 and ends with one "more" entry.
+    #[test]
+    fn parents_absent_count_is_exact_and_the_list_is_capped_10411() {
+        let mut out = AtomParentsAbsent::default();
+        for i in 0..=ATOM_PARENTS_ABSENT_WARNINGS_MAX {
+            record_absent(&mut out, &format!("a{i}"), "p", None);
+        }
+        assert_eq!(out.total(), 51);
+        let warnings = out.warnings();
+        assert_eq!(warnings.len(), 51);
+        assert_eq!(
+            warnings[0],
+            "memory_atom_columns entry a0: atom_of parent p is not present at the destination; \
+             the atom was restored with atom_of NULL"
+        );
+        assert_eq!(
+            warnings[50],
+            "1 more atom(s) with an absent atom_of parent are not named here"
+        );
+        let mut receipt = serde_json::json!({});
+        out.insert_into(&mut receipt);
+        assert_eq!(receipt["atom_parents_absent"], 51);
+        assert_eq!(
+            receipt["atom_parents_absent_warnings"]
+                .as_array()
+                .map(Vec::len),
+            Some(51)
+        );
+        // At the cap exactly there is no "more" entry.
+        let mut at_cap = AtomParentsAbsent::default();
+        for i in 0..ATOM_PARENTS_ABSENT_WARNINGS_MAX {
+            record_absent(&mut at_cap, &format!("a{i}"), "p", None);
+        }
+        assert_eq!(at_cap.warnings().len(), ATOM_PARENTS_ABSENT_WARNINGS_MAX);
+        assert_eq!(
+            AtomParentsAbsent::default().warnings(),
+            Vec::<String>::new()
+        );
+    }
+
+    /// #10411 F1 (vote A-5) — a quarantined parent gets its own text.
+    #[test]
+    fn record_absent_names_a_quarantined_parent_apart_from_an_absent_one_10411() {
+        let mut out = AtomParentsAbsent::default();
+        record_absent(&mut out, "a", "p", Some("quarantined"));
+        record_absent(&mut out, "b", "q", None);
+        assert_eq!(
+            out.warnings(),
+            vec![
+                "memory_atom_columns entry a: atom_of parent p is present at the destination but \
+                 quarantined, so it counts as absent; the atom was restored with atom_of NULL"
+                    .to_string(),
+                "memory_atom_columns entry b: atom_of parent q is not present at the destination; \
+                 the atom was restored with atom_of NULL"
+                    .to_string(),
+            ]
+        );
+        assert_eq!(state_label(""), "in no lifecycle state");
+    }
+
+    /// #10411 F1 (vote A-6) — the export count: an entry whose parent the
+    /// export carries is not counted, in either order.
+    #[test]
+    fn parents_left_out_counts_only_parents_the_export_does_not_carry_10411() {
+        let carried = ["p".to_string(), "a".to_string()];
+        let left = parents_left_out(&[atom("a", "p"), atom("b", "gone"), entry("p")], &carried);
+        assert_eq!(left.total(), 1);
+        assert_eq!(
+            left.warnings(),
+            vec![
+                "memory_atom_columns entry b: atom_of parent gone is not in this export; an \
+                 import restores the atom with atom_of NULL unless the parent is present at the \
+                 destination"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            export_warning_line(&left),
+            "warning: 1 atom(s) in memory_atom_columns name an atom_of parent this export does \
+             not carry; an import restores them with atom_of NULL unless the parent is present \
+             at the destination"
+        );
+    }
+
+    /// #10411 F1 — the SQLite apply into a store whose parent is absent,
+    /// present-but-quarantined, or written later in the entry list.
+    #[test]
+    fn apply_restores_an_absent_parent_as_null_and_counts_it_10411() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, lifecycle_state TEXT, \
+             atomised_into INTEGER, atom_of TEXT, mentioned_entity_id TEXT, \
+             kind_provenance TEXT);
+             INSERT INTO memories (id) VALUES ('a'), ('b'), ('c'), ('p');
+             INSERT INTO memories (id, lifecycle_state) VALUES ('q', 'quarantined');",
+        )
+        .unwrap();
+        let mut a = atom("a", "gone");
+        a.mentioned_entity_id = Some("e".into());
+        a.kind_provenance = Some("declared".into());
+        // `c` names `p`, which comes AFTER it in the entry list.
+        let entries = [a, atom("b", "q"), atom("c", "p"), entry("p")];
+        let out = apply(&conn, &entries, &|_| true).unwrap();
+        assert_eq!(out.applied, 4);
+        assert_eq!(out.parents_absent.total(), 2);
+        let row: (Option<i64>, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT atomised_into, atom_of, mentioned_entity_id, kind_provenance \
+                 FROM memories WHERE id = 'a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (Some(1), None, Some("e".into()), Some("declared".into()))
+        );
+        let of = |id: &str| -> Option<String> {
+            conn.query_row("SELECT atom_of FROM memories WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(of("b"), None);
+        assert_eq!(of("c"), Some("p".into()));
+        assert_eq!(
+            out.parents_absent.warnings(),
+            vec![
+                warning_parent_absent("a", "gone"),
+                warning_parent_not_visible("b", "q", "quarantined")
+            ]
         );
     }
 

@@ -1192,6 +1192,16 @@ fn export_body(
             json!(atom_columns),
         );
     }
+    // #10411 F1 (3-agent vote (71472661) A-6) — the export-time count of this
+    // page's atoms whose parent the page does not carry, as additive keys
+    // present only with the sidecar. Scoped to the page: a parent carried by
+    // another page of the walk is counted here and is present at import time
+    // when that page was imported first.
+    if !atom_columns.is_empty() {
+        let carried: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+        crate::portability::atom_columns::parents_left_out(atom_columns, &carried)
+            .insert_into(&mut body);
+    }
     Json(body).into_response()
 }
 
@@ -1559,15 +1569,14 @@ pub async fn import_memories(
         // #10034 ruling points 1-2 — this backend writes each row in its own
         // transaction, so the sidecar cannot share one with the rows. Every
         // check that can be made before a write is made here: an
-        // `atomised_into` the destination `INTEGER` cannot hold, and an
-        // `atom_of` parent that is neither in this body nor at the
-        // destination, refuse the whole request with zero rows written.
+        // `atomised_into` the destination `INTEGER` cannot hold refuses the
+        // whole request with zero rows written.
         //
-        // decision: a parent the destination holds only as quarantined or
-        // tombstoned counts as absent over counting it present, because the
-        // check reads through the ordinary `get` lane, which folds those
-        // states into NotFound, and a restore must not link an atom to a row
-        // no reader can see.
+        // #10411 F1 (3-agent vote (71472661) B) — an `atom_of` parent that is
+        // absent, quarantined or tombstoned at the destination no longer
+        // refuses: `apply_atom_columns` decides it inside its own transaction
+        // (the F3b lifecycle-visible rule), writes `atom_of` NULL and counts
+        // the atom in the receipt's `atom_parents_absent`.
         let atom_ctx =
             crate::store::CallerContext::for_admin(crate::identity::sentinels::DAEMON_PRINCIPAL);
         for e in &atom_entries {
@@ -1577,19 +1586,6 @@ pub async fn import_memories(
                 return atom_columns_refused(
                     crate::portability::atom_columns::reason_atomised_into_range(&e.id, v),
                 );
-            }
-            if let Some(target) = e.atom_of.as_deref()
-                && !atom_bundle_ids.contains(target)
-            {
-                match app.store.get(&atom_ctx, target).await {
-                    Ok(_) => {}
-                    Err(crate::store::StoreError::NotFound { .. }) => {
-                        return atom_columns_refused(
-                            crate::portability::atom_columns::reason_atom_of_absent(&e.id, target),
-                        );
-                    }
-                    Err(err) => return store_err_to_response(err),
-                }
             }
         }
         let mut imported = 0usize;
@@ -1851,7 +1847,7 @@ pub async fn import_memories(
             }
         }
         effects.extend(linked.into_iter().map(super::fed_fanout::OwnedEffect::Link));
-        let receipt = json!({
+        let mut receipt = json!({
             "imported": imported,
             "errors": errors,
             "pending": pending,
@@ -1882,10 +1878,19 @@ pub async fn import_memories(
                     &m.reason, imported,
                 ))
             } else if to_apply.is_empty() {
+                // Same keys as the sqlite receipt for a sidecar with nothing
+                // left to apply (backend parity): zero atoms lost.
+                crate::portability::atom_columns::AtomParentsAbsent::default()
+                    .insert_into(&mut receipt);
                 Ok(())
             } else if refused.is_empty() {
                 match app.store.apply_atom_columns(&atom_ctx, &to_apply).await {
-                    Ok(_) => Ok(()),
+                    // #10411 F1 (vote A-2) — the exact count and the capped,
+                    // named list of atoms written with `atom_of` NULL.
+                    Ok(applied) => {
+                        applied.parents_absent.insert_into(&mut receipt);
+                        Ok(())
+                    }
                     Err(crate::store::StoreError::InvalidInput { detail }) => Err(
                         crate::portability::atom_columns::reason_apply_refused(&detail, imported),
                     ),
@@ -2159,6 +2164,9 @@ pub async fn import_memories(
     // #10031 — the sidecar, after every live row and link, inside the import
     // transaction: only rows this import wrote take an entry; an absent
     // parent or row rolls the whole import back.
+    // #10411 F1 (vote A-2) — the atoms restored with `atom_of` NULL; the
+    // receipt keys are present only with a sidecar, as on postgres.
+    let mut atoms_absent: Option<crate::portability::atom_columns::AtomParentsAbsent> = None;
     if !atom_entries.is_empty() {
         if let Err(refused) =
             crate::portability::atom_columns::check_merged(&atom_entries, &atom_merged)
@@ -2166,21 +2174,24 @@ pub async fn import_memories(
             drop(import_txn);
             return atom_columns_refused(refused.reason);
         }
-        if let Err(e) = crate::portability::atom_columns::apply(&lock.0, &atom_entries, &|id| {
+        match crate::portability::atom_columns::apply(&lock.0, &atom_entries, &|id| {
             atom_written.contains(id)
         }) {
-            drop(import_txn);
-            return match e.downcast::<crate::portability::atom_columns::AtomColumnsRefused>() {
-                Ok(refused) => atom_columns_refused(refused.reason),
-                Err(other) => {
-                    tracing::error!("import_memories: atom columns apply failed: {other}");
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": "import rolled back: atom columns apply failed"})),
-                    )
-                        .into_response()
-                }
-            };
+            Ok(applied) => atoms_absent = Some(applied.parents_absent),
+            Err(e) => {
+                drop(import_txn);
+                return match e.downcast::<crate::portability::atom_columns::AtomColumnsRefused>() {
+                    Ok(refused) => atom_columns_refused(refused.reason),
+                    Err(other) => {
+                        tracing::error!("import_memories: atom columns apply failed: {other}");
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "import rolled back: atom columns apply failed"})),
+                        )
+                            .into_response()
+                    }
+                };
+            }
         }
     }
     if let Err(e) = import_txn.commit() {
@@ -2206,12 +2217,15 @@ pub async fn import_memories(
     // no way to learn a row was parked awaiting consensus, because the sqlite
     // lane never produced one. Additive — `imported` / `errors` are unchanged,
     // and an empty `pending` is the ordinary case.
-    let receipt = json!({
+    let mut receipt = json!({
         "imported": imported,
         "errors": errors,
         "pending": pending,
         (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
     });
+    if let Some(absent) = atoms_absent {
+        absent.insert_into(&mut receipt);
+    }
     import_delivered(&app, effects, &unread, receipt).await
 }
 

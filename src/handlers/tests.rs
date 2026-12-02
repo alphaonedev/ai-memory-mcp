@@ -16739,7 +16739,7 @@ impl crate::store::MemoryStore for B17B2FaultStore {
         &self,
         _ctx: &crate::store::CallerContext,
         _entries: &[crate::portability::dto::AtomColumnsDto],
-    ) -> crate::store::StoreResult<usize> {
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
         Err(crate::store::StoreError::UnsupportedCapability {
             capability: "APPLY_ATOM_COLUMNS".to_string(),
         })
