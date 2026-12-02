@@ -168,6 +168,10 @@ fn early_exit_of_the_product_binary_names_its_stderr_8734() {
     // path and exits before it reads the request.
     let mut child = spawn_locked(
         Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .args(["--db", "/nonexistent-8734/dir/x.db", "mcp"])
             .stdin(Stdio::piped())

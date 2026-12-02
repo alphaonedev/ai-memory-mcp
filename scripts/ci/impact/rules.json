@@ -19,13 +19,15 @@
     "docs_globs": ["docs/**", "**/*.md"],
     "never_skip_globs": [
       "src/**", "tests/**", "benches/**", "crates/**", "examples/**", "migrations/**",
-      "**/Cargo.toml", "**/Cargo.lock", "**/build.rs", "**/rust-toolchain*", "**/deny.toml",
+      "**/Cargo.toml", "**/Cargo.lock", "**/Cargo.*", "**/build.rs", "**/rust-toolchain*", "**/deny.toml",
+      "coverage/**", ".cargo/**",
       ".github/**", "**/Dockerfile*", "**/*.sh", "scripts/*.py", "scripts/qc-allowlists/**",
       "scripts/test/**", "scripts/ci/*", "scripts/ci/impact/**",
       "scripts/ci/tests/test_pg_isolated_binary.py",
       "scripts/ci/tests/test_retired_alias_walk_3627.py",
       "scripts/ci/tests/test_docs_crypto_erase_census_walk_8346.py",
-      "scripts/ci/tests/test_check_no_cn_ai_vendor.py"
+      "scripts/ci/tests/test_check_no_cn_ai_vendor.py",
+      "scripts/ci/tests/test_debt_doc_anchors_8599.py"
     ],
     "ci_tree_globs": [".github/**", "scripts/ci/**"],
     "ci_tree_exempt_globs": ["scripts/ci/tests/**"],
@@ -48,6 +50,7 @@
       "CHANGELOG.md", "CLAUDE.md", "CONTRIBUTING.md", "PERFORMANCE.md", "README.md", "ROADMAP.md",
       "**/README.md",
       "docs/ADMIN_GUIDE.md", "docs/API_REFERENCE.md", "docs/CLI_REFERENCE.md", "docs/USER_GUIDE.md",
+      "docs/forensic-export.md",
       "docs/reference/ARCHITECTURE_REFERENCE.md",
       "docs/benchmarks/longmemeval-reflection.md",
       "docs/compliance/**", "docs/contracts/**", "docs/deploy/**",
@@ -67,7 +70,14 @@
       "scripts/ci/tests/test_check_npm_audit_8615.py",
       "scripts/ci/tests/data/npm_audit_8615/**",
       "scripts/ci/tests/test_ci_select_gating_8240.py",
-      "scripts/ci/tests/test_impact_cargo_skip_8328.py"
+      "scripts/ci/tests/test_impact_cargo_skip_8328.py",
+      "scripts/ci/tests/test_coverage_classify_9263.py",
+      "changelog.d/9945.fixed.md",
+      "docs/kg-backend-fallback.md",
+      "docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv",
+      "docs/superpowers/handoff/2026-09-03-codex-conductor-handoff.md",
+      "docs/v0.7.0/test-campaign-2026-05-18-dogfood/a2a-non-corpus-round1.md",
+      "scripts/ci/tests/test_check_pg_isolate_invariants.py"
     ]
   },
   "job_map": {

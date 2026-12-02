@@ -132,6 +132,8 @@ mod lifecycle_tx_3152;
 mod forensic_outage_4199;
 // v1.0.0 #4209/#4210 — one ascending-id lock order for multi-row `memories` locks.
 mod lock_order_4209;
+// #9945 — the archive purge funnel, typed bound (qual_10 budget).
+mod archive_purge_9945;
 
 use crate::models::field_names;
 use std::time::Duration;
@@ -8960,8 +8962,10 @@ impl PostgresStore {
             serde_json::Value,
             String,
         )> = sqlx::query_as(
+            // #4034 — FOR UPDATE: the merge below is composed from this read,
+            // so the row is held until commit (the owner gate may be bypassed).
             "SELECT version, namespace, tier, title, memory_kind, metadata, content \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -24202,8 +24206,9 @@ impl MemoryStore for PostgresStore {
         // `install_governance_pre_write_hook` in src/daemon_runtime.rs).
         let cur: Option<(String, String, serde_json::Value, String, String, String)> =
             sqlx::query_as(
+                // #4034 — FOR UPDATE: hold the row the merge reads until commit.
                 "SELECT title, content, metadata, namespace, tier, memory_kind \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
             )
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -28293,7 +28298,10 @@ impl MemoryStore for PostgresStore {
                     ));
                 }
             }
-            source_cids.push(row.try_get::<Option<String>, _>("cid").unwrap_or(None));
+            source_cids.push(
+                row.try_get::<Option<String>, _>("cid")
+                    .map_err(|e| to_store_err("read source cid", e))?,
+            );
             let priority: i32 = row.try_get("priority").unwrap_or(5);
             max_priority = max_priority.max(priority);
             // v1.0.0 #2935 — running min over the source confidences.
@@ -30905,76 +30913,20 @@ impl MemoryStore for PostgresStore {
     async fn archive_purge(
         &self,
         ctx: &CallerContext,
-        older_than_days: Option<i64>,
+        older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
-        self.gate_record_stop().await?;
-        let cutoff = older_than_days
-            .map(|days| {
-                crate::validate::checked_days_ago(chrono::Utc::now(), "older_than_days", days, 0)
-                    .map_err(|error| StoreError::InvalidInput {
-                        detail: error.to_string(),
-                    })
-            })
-            .transpose()?;
+        // #9945 — the body (and the #936 owner gate) lives in
+        // `postgres/archive_purge_9945.rs`.
+        self.archive_purge_bounded(
+            ctx,
+            crate::validate::ArchivePurgeBound::OlderThan(older_than),
+        )
+        .await
+    }
 
-        // #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
-        // Pre-#936 the postgres branch issued an unconstrained DELETE so
-        // any authenticated HTTP caller could destroy every owner's
-        // archive corpus. We now constrain the DELETE to rows whose
-        // `metadata.agent_id` matches the caller (with the
-        // `_inbox/<target>` carve-out: rows where
-        // `metadata.target_agent_id == caller` are also purgeable by
-        // the inbox owner — mirrors the `is_visible_to_caller`
-        // visibility predicate). The operator/admin surface skips
-        // the gate by setting `ctx.bypass_visibility = true` via
-        // [`CallerContext::for_admin`], which the SHIP cluster admin
-        // role gate at `handlers::admin_role::require_admin`
-        // exclusively controls.
-        let caller = ctx.effective_principal();
-        let bypass = ctx.bypass_visibility;
-
-        let res = match (cutoff, bypass) {
-            // Admin path — full owner-blind purge. The route's role
-            // gate ensures only admin callers can reach this branch.
-            (Some(cutoff), true) => {
-                sqlx::query("DELETE FROM archived_memories WHERE archived_at < $1")
-                    .bind(cutoff)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|e| to_store_err("archive_purge admin", e))?
-            }
-            (None, true) => sqlx::query("DELETE FROM archived_memories")
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("archive_purge admin all", e))?,
-            // Owner-scoped path — narrow to rows the caller owns
-            // (`metadata.agent_id == caller` OR the inbox-target
-            // carve-out `metadata.target_agent_id == caller`).
-            (Some(cutoff), false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                     WHERE archived_at < $1 \
-                       AND ( \
-                         (metadata->>'agent_id') = $2 OR \
-                         (metadata->>'target_agent_id') = $2 \
-                       )",
-            )
-            .bind(cutoff)
-            .bind(caller)
-            .execute(&self.pool)
+    async fn archive_purge_all(&self, ctx: &CallerContext) -> StoreResult<usize> {
+        self.archive_purge_bounded(ctx, crate::validate::ArchivePurgeBound::AllRows)
             .await
-            .map_err(|e| to_store_err("archive_purge owner", e))?,
-            (None, false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                 WHERE \
-                   (metadata->>'agent_id') = $1 OR \
-                   (metadata->>'target_agent_id') = $1",
-            )
-            .bind(caller)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("archive_purge owner all", e))?,
-        };
-        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
     }
 
     /// # Errors
@@ -31720,13 +31672,21 @@ impl MemoryStore for PostgresStore {
                             });
                         }
                     };
-                    // Stamp fresh id + timestamps for idempotent replay.
-                    mem.id = uuid::Uuid::new_v4().to_string();
-                    let now = Utc::now().to_rfc3339();
-                    mem.created_at.clone_from(&now);
-                    mem.updated_at = now;
-                    mem.access_count = 0;
-                    Some(self.store(ctx, &mem).await?)
+                    // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                    // `created_at` verbatim for attested payloads (SQLite parity).
+                    let has_signed_attestation =
+                        crate::storage::prepare_pending_store_memory(&mut mem).map_err(|e| {
+                            StoreError::IntegrityFailed {
+                                detail: e.to_string(),
+                            }
+                        })?;
+                    let actual_id = if has_signed_attestation {
+                        self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
+                            .await?
+                    } else {
+                        self.store(ctx, &mem).await?
+                    };
+                    Some(actual_id)
                 }
             }
             "delete" => {

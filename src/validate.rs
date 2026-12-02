@@ -17,7 +17,7 @@ const MAX_SOURCE_LEN: usize = 64;
 const MAX_TAG_LEN: usize = 128;
 const MAX_TAGS_COUNT: usize = 50;
 const MAX_RELATION_LEN: usize = 64;
-const MAX_ID_LEN: usize = 128;
+pub(crate) const MAX_ID_LEN: usize = 128;
 const MAX_AGENT_ID_LEN: usize = 128;
 /// Max characters in a wire-supplied base64 Ed25519 public key. A raw
 /// 32-byte key is 44 chars padded / 43 unpadded; 128 leaves generous
@@ -29,6 +29,11 @@ const MAX_METADATA_DEPTH: usize = 32;
 /// Maximum caller-controlled relative time window (approximately 100 years).
 /// Keeps `chrono` duration construction and timestamp subtraction bounded.
 pub const MAX_DURATION_DAYS: i64 = 36_500;
+
+/// #9945 — the typed archive retention bound (`RetentionDays`) and the
+/// operator purge bound (`ArchivePurgeBound`).
+pub mod retention_days;
+pub use retention_days::{ArchivePurgeBound, RetentionDays, RetentionDaysError};
 
 /// Canonical role-categorical source values accepted by the substrate.
 ///
@@ -821,8 +826,9 @@ pub fn validate_ttl_secs(ttl: Option<i64>) -> Result<()> {
 /// Validate a caller-controlled day count and subtract it from `now` using
 /// checked `chrono` operations.
 ///
-/// `minimum` expresses the surface contract: calibration passes `1`, while
-/// archive purge passes `0`. The upper bound is always
+/// `minimum` expresses the surface contract: confidence calibration passes
+/// `0`, while the archive retention bound ([`RetentionDays`], #9945) passes
+/// `1`. The upper bound is always
 /// [`MAX_DURATION_DAYS`].
 ///
 /// # Errors

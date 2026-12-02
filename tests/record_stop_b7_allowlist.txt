@@ -171,3 +171,12 @@ src/storage/mod.rs	reown
 # `reown`; gate under `if !dry_run` (src/store/postgres/reown_3124.rs:52), dry-run return
 # at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
 src/store/postgres/reown_3124.rs	reown_pg
+# PR 9586 r1 Class B (reviewed): the federation anti-replay nonce cache
+# (#1255). B7 never saw these two: its old cut dropped every line after the
+# first `#[cfg(test)] mod tests {` of src/identity/replay.rs, and both sit
+# after it. They write only `federation_nonce_cache` (a peer id, a 32-byte
+# fingerprint, a touch time): security bookkeeping, never record-plane text.
+# Deliberately NOT behind the record-stop gate: refusing them during a stop
+# would drop replay protection for that window (fail-open on security).
+src/identity/replay.rs	prune_nonce_cache_to_per_peer_cap
+src/identity/replay.rs	persist_fingerprint_and_evict

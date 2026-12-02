@@ -896,6 +896,8 @@ pub use merge_inbound_authorized_4023::{
 mod federation_by_id_4447;
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
 mod title_slot_archive;
+// #10011 — the attested-update entry point the session-signer re-seal uses.
+pub mod row_attestation;
 // #9405 / #9273 — gated `update_with_expected_version` body: gate, then open or join the txn.
 mod versioned_update_txn;
 pub use federation_by_id_4447::{
@@ -957,7 +959,7 @@ pub mod model_attest;
 /// the sal-gated `crate::store`) so record-stop compiles + works in the
 /// default (non-`sal`) sqlite build. The sal surface wraps it.
 pub mod record_stop;
-mod snapshot_file;
+pub(crate) mod snapshot_file;
 // v1.0.0 #2445 — the schema DOWNGRADE guard (an OLDER binary must not
 // silently open and WRITE a NEWER database). Its own module so the pure
 // verdict is shared verbatim by the sqlite and postgres funnels.
@@ -1053,6 +1055,8 @@ pub use reflect::{
 // parity with pre-L0.5-3.
 #[allow(unused_imports)]
 pub(crate) use reflect::emit_reflection_depth_exceeded_audit;
+#[cfg(feature = "sal")]
+pub(crate) use reflect::reflect_with_hooks_internal;
 
 /// v1.0.0 #2383 (N1) — operator knob that reverts the read path to the
 /// pre-#2383 uniform fail-CLOSED posture: when truthy, an undecryptable
@@ -4364,231 +4368,221 @@ pub fn update_with_archive_on_supersede(
     expected_version: Option<i64>,
     edit_source: crate::models::EditSource,
 ) -> Result<SupersedeResult> {
-    // Read the existing row so we can compose the patched NEW row.
-    let mut stmt = conn.prepare_cached(SQL_SELECT_MEMORY_ROW_BY_ID)?;
-    let mut rows = stmt.query_map(params![id], row_to_memory)?;
-    let Some(Ok(existing)) = rows.next() else {
-        // #962 typed envelope — 404 NOT_FOUND through MemoryError mapping.
-        return Err(anyhow::Error::new(StorageError::MemoryNotFound {
-            id: id.to_string(),
-            role: None,
-        }));
-    };
-    drop(rows);
-    drop(stmt);
+    // #4034 — read the row we compose from INSIDE the write transaction.
+    connection::in_write_txn(conn, || -> Result<SupersedeResult> {
+        let mut stmt = conn.prepare_cached(SQL_SELECT_MEMORY_ROW_BY_ID)?;
+        let mut rows = stmt.query_map(params![id], row_to_memory)?;
+        let Some(Ok(existing)) = rows.next() else {
+            // #962 typed envelope — 404 NOT_FOUND through MemoryError mapping.
+            return Err(anyhow::Error::new(StorageError::MemoryNotFound {
+                id: id.to_string(),
+                role: None,
+            }));
+        };
+        drop(rows);
+        drop(stmt);
 
-    // #2060 — TRACT covenant clause 2: authorship-immutability gate.
-    // Same detection as `update_with_expected_version`; this append-and-
-    // archive supersede path composes its own new-row metadata below, so
-    // the caller's RAW patch metadata is checked here too.
-    consult_authorship_immutable_gate(
-        existing.metadata.get("agent_id").and_then(|v| v.as_str()),
-        metadata,
-    )?;
+        // #2060 — TRACT covenant clause 2: authorship-immutability gate.
+        // Same detection as `update_with_expected_version`; this append-and-
+        // archive supersede path composes its own new-row metadata below, so
+        // the caller's RAW patch metadata is checked here too.
+        consult_authorship_immutable_gate(
+            existing.metadata.get("agent_id").and_then(|v| v.as_str()),
+            metadata,
+        )?;
 
-    // v0.7.0 Provenance Gap 1 (#884) — optimistic-concurrency gate.
-    if let Some(expected) = expected_version
-        && existing.version != expected
-    {
-        return Err(VersionConflict {
-            id: existing.id.clone(),
-            expected,
-            current: existing.version,
-        }
-        .into());
-    }
-
-    // Compose the NEW memory row by overlaying the patch on the
-    // OLD row. Mirrors the in-place `update` patch semantics:
-    // unspecified fields inherit from the existing row.
-    let new_id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-    let new_title = title.unwrap_or(&existing.title).to_string();
-    let new_content = content.unwrap_or(&existing.content).to_string();
-    // Tier monotonicity preserved (long ≥ mid ≥ short).
-    let new_tier = match (tier, &existing.tier) {
-        (Some(requested), existing_tier) => match (existing_tier, requested) {
-            (Tier::Long, _) => Tier::Long,
-            (Tier::Mid, Tier::Short) => Tier::Mid,
-            (_, r) => r.clone(),
-        },
-        (None, existing_tier) => existing_tier.clone(),
-    };
-    let new_namespace = namespace.unwrap_or(&existing.namespace).to_string();
-    let new_tags = tags.cloned().unwrap_or_else(|| existing.tags.clone());
-    let new_priority = priority.unwrap_or(existing.priority);
-    let new_confidence = confidence.unwrap_or(existing.confidence);
-    let new_expires = match expires_at {
-        Some("" | "null") => None,
-        Some(v) => Some(v.to_string()),
-        None => existing.expires_at.clone(),
-    };
-    // v1.0.0 #2331 (FBL-01) — same #1626 tier→long ⇒ expires_at = NULL
-    // coupling as `update_with_expected_version`: the superseding row is a
-    // FRESH id (the insert ON CONFLICT long⇒NULL arm never fires for it),
-    // so a mid→long supersede would otherwise inherit the OLD row's live
-    // TTL and the tier-blind GC would reap the new "permanent" row.
-    let new_expires = if matches!(new_tier, Tier::Long) {
-        None
-    } else {
-        new_expires
-    };
-    // v0.7.0 Provenance Gap 2 (#906) — caller-supplied source_uri
-    // wins; otherwise inherit from the OLD row. Mirrors the pattern
-    // used for title/content/tier above.
-    let new_source_uri = match source_uri {
-        Some(uri) => Some(uri.to_string()),
-        None => existing.source_uri.clone(),
-    };
-    // Stamp the edit-source provenance into the new row's metadata so
-    // downstream observers can tell this row came from an
-    // append-and-archive supersede vs. a direct user write.
-    // #2106 review item 2 — preserve the immutable provenance keys
-    // (agent_id + derived_from / consolidated_from_agents) from the OLD row
-    // onto the superseding row so a full-object metadata patch that OMITS
-    // agent_id does not silently ERASE authorship (erasure being strictly
-    // worse than the rewrite the clause-2 gate already refuses). The
-    // superseding row is a fresh id, so `insert`'s ON CONFLICT preservation
-    // never fires — this is the equivalent guard on the mint-new-id path.
-    let patched_metadata = metadata
-        .cloned()
-        .unwrap_or_else(|| existing.metadata.clone());
-    let mut new_metadata =
-        crate::identity::preserve_update_provenance_keys(&existing.metadata, &patched_metadata);
-    if let serde_json::Value::Object(ref mut m) = new_metadata {
-        m.insert(
-            "edit_source".to_string(),
-            serde_json::Value::String(edit_source.as_str().to_string()),
-        );
-        m.insert(
-            field_names::SUPERSEDED_ID.to_string(),
-            serde_json::Value::String(existing.id.clone()),
-        );
-    }
-    // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
-    // `created_at` (= `now`). `created_at` is inside the signed
-    // `SignableWrite` envelope, so a carried `write_signature` can NEVER
-    // re-derive from it — the entitlement funnel therefore always drops the
-    // attestation to `claimed` here, and never mints one from a caller-supplied
-    // patch. Stated through the SAME shared decision as the in-place funnel so
-    // the two can never drift.
-    {
-        let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
-        let entitled = crate::identity::attest::entitled_update_attestation(
-            &existing.metadata,
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace: &existing.namespace,
-                title: &existing.title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &existing.created_at,
-                content: &existing.content,
-            },
-            crate::identity::attest::SignedEnvelopeFields {
-                agent_id: existing_agent_id,
-                namespace: &new_namespace,
-                title: &new_title,
-                kind: existing.memory_kind.as_str(),
-                created_at: &now,
-                content: &new_content,
-            },
-        );
-        if let Some(reconciled) =
-            crate::identity::attest::apply_entitled_attestation(&new_metadata, &entitled)
+        // v0.7.0 Provenance Gap 1 (#884) — optimistic-concurrency gate.
+        if let Some(expected) = expected_version
+            && existing.version != expected
         {
-            tracing::warn!(
-                target: "ai_memory::storage::update",
-                memory_id = %existing.id,
-                superseding_id = %new_id,
-                downgrade = entitled.is_downgrade_from(&existing.metadata),
-                "supersede reconciled the new row's attestation: a fresh created_at puts it \
-                 outside every signature the OLD row carried (#3420)"
-            );
-            new_metadata = reconciled;
+            return Err(VersionConflict {
+                id: existing.id.clone(),
+                expected,
+                current: existing.version,
+            }
+            .into());
         }
-    }
 
-    // #1638 — archive + insert run inside ONE BEGIN IMMEDIATE (below),
-    // honoring the documented atomicity contract: a failure mid-way
-    // (SQLITE_BUSY from a concurrent CLI-process writer, ENOSPC, FTS
-    // trigger I/O error on the insert) rolls back the archive too, so
-    // the OLD row stays live instead of vanishing into the archive
-    // with an error returned. Uses `archive_memory_no_tx` (the
-    // `append_signed_event_no_tx` idiom) because SQLite refuses
-    // nested transactions.
-    let archived_id = existing.id.clone();
+        // Compose the NEW memory row by overlaying the patch on the
+        // OLD row. Mirrors the in-place `update` patch semantics:
+        // unspecified fields inherit from the existing row.
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let new_title = title.unwrap_or(&existing.title).to_string();
+        let new_content = content.unwrap_or(&existing.content).to_string();
+        // Tier monotonicity preserved (long ≥ mid ≥ short).
+        let new_tier = match (tier, &existing.tier) {
+            (Some(requested), existing_tier) => match (existing_tier, requested) {
+                (Tier::Long, _) => Tier::Long,
+                (Tier::Mid, Tier::Short) => Tier::Mid,
+                (_, r) => r.clone(),
+            },
+            (None, existing_tier) => existing_tier.clone(),
+        };
+        let new_namespace = namespace.unwrap_or(&existing.namespace).to_string();
+        let new_tags = tags.cloned().unwrap_or_else(|| existing.tags.clone());
+        let new_priority = priority.unwrap_or(existing.priority);
+        let new_confidence = confidence.unwrap_or(existing.confidence);
+        let new_expires = match expires_at {
+            Some("" | "null") => None,
+            Some(v) => Some(v.to_string()),
+            None => existing.expires_at.clone(),
+        };
+        // v1.0.0 #2331 (FBL-01) — same #1626 tier→long ⇒ expires_at = NULL
+        // coupling as `update_with_expected_version`: the superseding row is a
+        // FRESH id (the insert ON CONFLICT long⇒NULL arm never fires for it),
+        // so a mid→long supersede would otherwise inherit the OLD row's live
+        // TTL and the tier-blind GC would reap the new "permanent" row.
+        let new_expires = if matches!(new_tier, Tier::Long) {
+            None
+        } else {
+            new_expires
+        };
+        // v0.7.0 Provenance Gap 2 (#906) — caller-supplied source_uri
+        // wins; otherwise inherit from the OLD row. Mirrors the pattern
+        // used for title/content/tier above.
+        let new_source_uri = match source_uri {
+            Some(uri) => Some(uri.to_string()),
+            None => existing.source_uri.clone(),
+        };
+        // Stamp the edit-source provenance into the new row's metadata so
+        // downstream observers can tell this row came from an
+        // append-and-archive supersede vs. a direct user write.
+        // #2106 review item 2 — preserve the immutable provenance keys
+        // (agent_id + derived_from / consolidated_from_agents) from the OLD row
+        // onto the superseding row so a full-object metadata patch that OMITS
+        // agent_id does not silently ERASE authorship (erasure being strictly
+        // worse than the rewrite the clause-2 gate already refuses). The
+        // superseding row is a fresh id, so `insert`'s ON CONFLICT preservation
+        // never fires — this is the equivalent guard on the mint-new-id path.
+        let patched_metadata = metadata
+            .cloned()
+            .unwrap_or_else(|| existing.metadata.clone());
+        let mut new_metadata =
+            crate::identity::preserve_update_provenance_keys(&existing.metadata, &patched_metadata);
+        if let serde_json::Value::Object(ref mut m) = new_metadata {
+            m.insert(
+                "edit_source".to_string(),
+                serde_json::Value::String(edit_source.as_str().to_string()),
+            );
+            m.insert(
+                field_names::SUPERSEDED_ID.to_string(),
+                serde_json::Value::String(existing.id.clone()),
+            );
+        }
+        // #3420 — the SUPERSEDING row is a FRESH row: new id and, below, a fresh
+        // `created_at` (= `now`). `created_at` is inside the signed
+        // `SignableWrite` envelope, so a carried `write_signature` can NEVER
+        // re-derive from it — the entitlement funnel therefore always drops the
+        // attestation to `claimed` here, and never mints one from a caller-supplied
+        // patch. Stated through the SAME shared decision as the in-place funnel so
+        // the two can never drift.
+        {
+            let existing_agent_id = metadata_agent_id_slot(&existing.metadata).unwrap_or("");
+            let entitled = crate::identity::attest::entitled_update_attestation(
+                &existing.metadata,
+                crate::identity::attest::SignedEnvelopeFields {
+                    agent_id: existing_agent_id,
+                    namespace: &existing.namespace,
+                    title: &existing.title,
+                    kind: existing.memory_kind.as_str(),
+                    created_at: &existing.created_at,
+                    content: &existing.content,
+                },
+                crate::identity::attest::SignedEnvelopeFields {
+                    agent_id: existing_agent_id,
+                    namespace: &new_namespace,
+                    title: &new_title,
+                    kind: existing.memory_kind.as_str(),
+                    created_at: &now,
+                    content: &new_content,
+                },
+            );
+            if let Some(reconciled) =
+                crate::identity::attest::apply_entitled_attestation(&new_metadata, &entitled)
+            {
+                tracing::warn!(
+                    target: "ai_memory::storage::update",
+                    memory_id = %existing.id,
+                    superseding_id = %new_id,
+                    downgrade = entitled.is_downgrade_from(&existing.metadata),
+                    "supersede reconciled the new row's attestation: a fresh created_at puts it \
+                     outside every signature the OLD row carried (#3420)"
+                );
+                new_metadata = reconciled;
+            }
+        }
 
-    // FX-C5 — compose the NEW row up front so the substrate
-    // pre-write governance hook (`GOVERNANCE_PRE_WRITE`) gets a
-    // chance to refuse BEFORE the archive step destroys the live
-    // OLD row. Pre-FX-C5 the hook was consulted transitively via
-    // `insert(..)` at the tail of this function; archive ran first
-    // so a refusal left the live table without the OLD row AND
-    // without the patched NEW row. Now the hook fires on a fully-
-    // composed candidate before any state mutation, mirroring the
-    // FX-2 pattern on the postgres adapter (see
-    // `consult_governance_pre_write_pg` in `src/store/postgres.rs`).
-    let mut new_mem = existing.clone();
-    new_mem.id = new_id.clone();
-    new_mem.title = new_title;
-    new_mem.content = new_content;
-    new_mem.tier = new_tier;
-    new_mem.namespace = new_namespace;
-    new_mem.tags = new_tags;
-    new_mem.priority = new_priority;
-    new_mem.confidence = new_confidence;
-    new_mem.expires_at = new_expires;
-    new_mem.metadata = new_metadata;
-    new_mem.source_uri = new_source_uri;
-    new_mem.created_at = now.clone();
-    new_mem.updated_at = now.clone();
-    new_mem.access_count = 0;
-    new_mem.last_accessed_at = None;
-    // The NEW row starts at version=1 — it is a fresh row, not a
-    // continuation of the OLD row's version chain (the chain is
-    // preserved via the supersede link stamped in metadata).
-    new_mem.version = crate::models::default_memory_version();
+        // #1638 — archive + insert run inside ONE BEGIN IMMEDIATE (#4034: top),
+        // honoring the documented atomicity contract: a failure mid-way
+        // (SQLITE_BUSY from a concurrent CLI-process writer, ENOSPC, FTS
+        // trigger I/O error on the insert) rolls back the archive too, so
+        // the OLD row stays live instead of vanishing into the archive
+        // with an error returned. Uses `archive_memory_no_tx` (the
+        // `append_signed_event_no_tx` idiom) because SQLite refuses
+        // nested transactions.
+        let archived_id = existing.id.clone();
 
-    // FX-C5 — consult the substrate governance pre-write hook on
-    // the composed NEW row BEFORE archiving the OLD row. A refusal
-    // returns cleanly with no state change.
-    consult_governance_pre_write(&new_mem)?;
+        // FX-C5 — compose the NEW row up front so the substrate
+        // pre-write governance hook (`GOVERNANCE_PRE_WRITE`) gets a
+        // chance to refuse BEFORE the archive step destroys the live
+        // OLD row. Pre-FX-C5 the hook was consulted transitively via
+        // `insert(..)` at the tail of this function; archive ran first
+        // so a refusal left the live table without the OLD row AND
+        // without the patched NEW row. Now the hook fires on a fully-
+        // composed candidate before any state mutation, mirroring the
+        // FX-2 pattern on the postgres adapter (see
+        // `consult_governance_pre_write_pg` in `src/store/postgres.rs`).
+        let mut new_mem = existing.clone();
+        new_mem.id = new_id.clone();
+        new_mem.title = new_title;
+        new_mem.content = new_content;
+        new_mem.tier = new_tier;
+        new_mem.namespace = new_namespace;
+        new_mem.tags = new_tags;
+        new_mem.priority = new_priority;
+        new_mem.confidence = new_confidence;
+        new_mem.expires_at = new_expires;
+        new_mem.metadata = new_metadata;
+        new_mem.source_uri = new_source_uri;
+        new_mem.created_at = now.clone();
+        new_mem.updated_at = now.clone();
+        new_mem.access_count = 0;
+        new_mem.last_accessed_at = None;
+        // The NEW row starts at version=1 — it is a fresh row, not a
+        // continuation of the OLD row's version chain (the chain is
+        // preserved via the supersede link stamped in metadata).
+        new_mem.version = crate::models::default_memory_version();
 
-    // Steps 1+2 (#1638): one transaction around archive + insert.
-    let write_txn = connection::WriteTxn::begin(conn)?;
-    let tx_result = (|| -> Result<()> {
-        // Step 1: archive the OLD row with reason='superseded'.
+        // FX-C5 — consult the substrate governance pre-write hook on
+        // the composed NEW row BEFORE archiving the OLD row. A refusal
+        // returns cleanly with no state change.
+        consult_governance_pre_write(&new_mem)?;
+
+        // Steps 1+2 (#1638): archive + insert in the transaction opened above;
+        // an Err rolls both back. Step 1: archive the OLD row as 'superseded'.
         let moved = archive_memory_no_tx(conn, &archived_id, Some("superseded"))?;
         if !moved {
-            // #962 typed envelope — substrate-internal fault (DB row
-            // vanished between read and write or row count drifted).
-            // Maps to 500.
+            // #962 typed envelope — substrate-internal fault (row count
+            // drifted under the lock). Maps to 500.
             return Err(anyhow::Error::new(StorageError::ArchiveSupersedeFailed {
                 archived_id: archived_id.clone(),
             }));
         }
         // Step 2: insert the NEW row carrying the patched content.
         insert(conn, &new_mem)?;
-        Ok(())
-    })();
-    match tx_result {
-        Ok(()) => write_txn.commit()?,
-        Err(e) => {
-            write_txn.rollback();
-            return Err(e);
-        }
-    }
 
-    // Step 3: the supersede edge from new→archived id is preserved
-    // in the new row's `metadata.superseded_id` (see above). A
-    // proper `memory_links` row would trip the FK CHECK on
-    // `target_id REFERENCES memories(id)` because the OLD row no
-    // longer lives in `memories`; the metadata pointer is the
-    // substrate-clean way to record the lineage until archive
-    // cross-references land (tracked separately).
-    Ok(SupersedeResult {
-        archived_id,
-        new_id,
+        // Step 3: the supersede edge from new→archived id is preserved
+        // in the new row's `metadata.superseded_id` (see above). A
+        // proper `memory_links` row would trip the FK CHECK on
+        // `target_id REFERENCES memories(id)` because the OLD row no
+        // longer lives in `memories`; the metadata pointer is the
+        // substrate-clean way to record the lineage until archive
+        // cross-references land (tracked separately).
+        Ok(SupersedeResult {
+            archived_id,
+            new_id,
+        })
     })
 }
 
@@ -6438,8 +6432,9 @@ pub fn verify_forget_receipt(
 ///
 /// # Errors
 ///
-/// Never errors on a missing row / NULL (those map to `Ok(None)`);
-/// reserved `Result` for a future hard-SQL surface.
+/// A missing row / NULL map to `Ok(None)`; a query or decode error is
+/// propagated (#9435), never folded into "no genesis". A schema older
+/// than v74 (no column) is a named `Err` carrying the remedy.
 pub fn read_cid_genesis(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
     use rusqlite::OptionalExtension;
     let genesis = conn
@@ -6449,7 +6444,7 @@ pub fn read_cid_genesis(conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> 
             |r| r.get::<_, Option<Vec<u8>>>(0),
         )
         .optional()
-        .unwrap_or(None)
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid_genesis"))?
         .flatten();
     Ok(genesis)
 }
@@ -8736,30 +8731,28 @@ pub fn promote_to_namespace(
     to_namespace: &str,
     promoted_by: Option<&str>,
 ) -> Result<String> {
-    let source = get(conn, source_id)?.ok_or_else(|| {
-        // #962 typed envelope. `Source` here labels the promotion source,
-        // not a link end, but the user-facing message ("source memory
-        // not found: …") is preserved via the LinkEnd::Source Display arm.
-        anyhow::Error::new(StorageError::MemoryNotFound {
-            id: source_id.to_string(),
-            role: Some(LinkEnd::Source),
-        })
-    })?;
-    // #3259 — validation + clone construction are SHARED (pure) helpers so the
-    // sqlite primitive here and the postgres `execute_pending_action` promote
-    // arm cannot drift on which promotions are legal or on the clone's shape.
-    validate_promotion_target(&source, to_namespace)?;
-    let clone = build_promotion_clone(&source, to_namespace, promoted_by);
-    let actual_id = insert(conn, &clone)?;
-    // Clone → source: derived_from. Safe to ignore if the link layer
-    // short-circuits on self-link (impossible here — distinct IDs).
-    create_link(
-        conn,
-        &actual_id,
-        source_id,
-        crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
-    )?;
-    Ok(actual_id)
+    // #8890 — the source read, the clone and its derived_from edge are ONE
+    // write transaction: a failed link rolls the clone back (no orphan).
+    connection::in_write_txn(conn, || {
+        let source = get(conn, source_id)?.ok_or_else(|| {
+            // #962 typed envelope. `Source` here labels the promotion source,
+            // not a link end, but the user-facing message ("source memory
+            // not found: …") is preserved via the LinkEnd::Source Display arm.
+            anyhow::Error::new(StorageError::MemoryNotFound {
+                id: source_id.to_string(),
+                role: Some(LinkEnd::Source),
+            })
+        })?;
+        // #3259 — validation + clone construction are SHARED (pure) helpers so the
+        // sqlite primitive here and the postgres `execute_pending_action` promote
+        // arm cannot drift on which promotions are legal or on the clone's shape.
+        validate_promotion_target(&source, to_namespace)?;
+        let clone = build_promotion_clone(&source, to_namespace, promoted_by);
+        let actual_id = insert(conn, &clone)?;
+        let derived_from = crate::models::MemoryLinkRelation::DerivedFrom.as_str();
+        create_link(conn, &actual_id, source_id, derived_from)?;
+        Ok(actual_id)
+    })
 }
 
 /// v0.6.3.1 P2 (G6) — quick existence check for `(title, namespace)`. Used by
@@ -9134,14 +9127,17 @@ pub fn find_synthesis_candidates(
 
 /// v0.9.0 G13-mem (#1859) — read a memory's schema-v74 content-id
 /// (`memories.cid`), or `None` when the row is absent or carries no cid
-/// (legacy / pre-v74). Used to stamp the lineage-DAG `source_cid` /
+/// (legacy NULL). A schema older than v74 is a named `Err` (#9435). Used to stamp the lineage-DAG `source_cid` /
 /// `target_cid` mirror columns on link write.
-pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
-    conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
+pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let cid = conn.query_row("SELECT cid FROM memories WHERE id = ?1", params![id], |r| {
         r.get::<_, Option<String>>(0)
-    })
-    .ok()
-    .flatten()
+    });
+    let cid = cid.optional();
+    Ok(cid
+        .map_err(|e| schema_guard::classify_provenance_read_error(conn, e, "cid"))?
+        .flatten())
 }
 
 /// v0.9.0 G13-mem (#1859) — is a would-be lineage edge FORWARD (i.e. does
@@ -9153,9 +9149,9 @@ pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
 /// COND 4 (#1859): the comparison parses both stamps into chrono
 /// `DateTime` and compares the instants (NOT an rfc3339 string `>=`), so
 /// mixed-offset / mixed-precision timestamps order correctly. An absent
-/// endpoint or an unparseable stamp returns `false`: the FK existence check
-/// downstream owns the missing-row error, and an unparseable legacy stamp
-/// cannot PROVE forwardness.
+/// endpoint returns `false`: the FK existence check downstream owns the
+/// missing-row error. An unparsable stamp is an `Err` (#9484): it cannot
+/// prove the edge is NOT forward, so the link is refused, never admitted.
 ///
 /// #3041 — EQUAL-instant tie-break. A same-batch pair minted under one
 /// `Utc::now()` shares an EXACT instant, so a strict `>` alone would admit
@@ -9169,27 +9165,38 @@ pub(crate) fn read_memory_cid(conn: &Connection, id: &str) -> Option<String> {
 /// check ([`lineage_would_close_cycle`]): the edge is "forward" (rejected) iff
 /// it would close a cycle, and a clean non-cycle same-instant edge is still
 /// admitted, so legitimate same-batch DAG construction is preserved.
-fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) -> bool {
-    let read_created_at = |id: &str| -> Option<String> {
-        conn.query_row(
-            "SELECT created_at FROM memories WHERE id = ?1",
-            params![id],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
+fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    // #9435 — a query / decode error is an `Err` (the link is stopped), never
+    // "not forward" (which would ADMIT the edge); only an absent row is `None`.
+    let read_created_at = |id: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT created_at FROM memories WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
     };
     let (Some(source_at), Some(target_at)) =
-        (read_created_at(source_id), read_created_at(target_id))
+        (read_created_at(source_id)?, read_created_at(target_id)?)
     else {
-        return false;
+        return Ok(false);
     };
-    let (Ok(source_t), Ok(target_t)) = (
-        chrono::DateTime::parse_from_rfc3339(&source_at),
-        chrono::DateTime::parse_from_rfc3339(&target_at),
-    ) else {
-        return false;
+    // #9484 — an unparsable stamp is an `Err` that stops the link: "cannot
+    // prove forwardness" must not ADMIT the edge (invariant A). The raw value
+    // is not echoed (it is caller-written text).
+    let parse = |id: &str, at: &str| {
+        chrono::DateTime::parse_from_rfc3339(at).with_context(|| {
+            format!(
+                "lineage guard: memory {id}: created_at is not an RFC 3339 timestamp, so the \
+                 edge direction cannot be established; the link is refused"
+            )
+        })
     };
-    match target_t.cmp(&source_t) {
+    let source_t = parse(source_id, &source_at)?;
+    let target_t = parse(target_id, &target_at)?;
+    Ok(match target_t.cmp(&source_t) {
         // Target genuinely newer than source: the forward (older -> newer)
         // direction that would let the graph cycle. Reject.
         std::cmp::Ordering::Greater => true,
@@ -9199,7 +9206,7 @@ fn lineage_edge_is_forward(conn: &Connection, source_id: &str, target_id: &str) 
         // strict `>` fast path would admit BOTH directions. Refuse only the
         // cycle-closing edge; a clean non-cycle same-instant edge is allowed.
         std::cmp::Ordering::Equal => lineage_would_close_cycle(conn, source_id, target_id),
-    }
+    })
 }
 
 /// #3041 — would adding the lineage edge `source_id` -> `target_id` (child ->
@@ -9367,7 +9374,7 @@ pub fn validate_link_pre_create(
         && crate::config::lineage_dag_enabled()
         && crate::models::MemoryLinkRelation::from_str(relation)
             .is_some_and(crate::models::MemoryLinkRelation::is_lineage)
-        && lineage_edge_is_forward(conn, source_id, target_id)
+        && lineage_edge_is_forward(conn, source_id, target_id)?
     {
         // Reuse the LINK_CYCLE_ERR_PREFIX envelope (HTTP 409 CONFLICT).
         return Err(anyhow::Error::new(StorageError::LinkReflectionCycle {
@@ -9772,8 +9779,8 @@ pub fn create_link_signed_with_window(
     let (source_cid, target_cid): (Option<String>, Option<String>) =
         if crate::config::lineage_dag_enabled() {
             (
-                read_memory_cid(conn, source_id),
-                read_memory_cid(conn, target_id),
+                read_memory_cid(conn, source_id)?,
+                read_memory_cid(conn, target_id)?,
             )
         } else {
             (None, None)
@@ -10390,7 +10397,15 @@ pub fn consolidate_with_expected_versions(
     // REFUSED (before any write). Substrate / curator consolidates
     // (`substrate_authored`, the SAL `for_admin` ConsolidationPass) are exempt,
     // exactly like the SAL `store()` surface (env #48).
-    if !substrate_authored && crate::identity::attest::global_strict_attestation_enabled() {
+    // #9926 — a consolidate by the stdio session agent is sealed (signed and
+    // verified) below, so it is not unsigned and is admitted here; a seal
+    // failure refuses it inside the write transaction.
+    let session_sealed =
+        !substrate_authored && crate::identity::session_signer::covers(consolidator_agent_id);
+    if !substrate_authored
+        && !session_sealed
+        && crate::identity::attest::global_strict_attestation_enabled()
+    {
         return Err(anyhow::anyhow!(
             "{}",
             crate::identity::attest::ATTESTATION_REFUSED_UNSIGNED_SURFACE
@@ -10653,16 +10668,46 @@ pub fn consolidate_with_expected_versions(
         consult_why_trace_gate(&candidate)?;
         // #8341 - the ledger projection, inside this write txn.
         let projected = agent_projection::projected(conn, &candidate)?;
-        let (summary, metadata_json) = match &projected {
-            Some(p) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
-            None => (summary, metadata_json),
+        // #9926 — seal the row exactly as it will be persisted (after the
+        // ledger projection), so the signed title and content are the
+        // inserted ones. The replay-ledger admission runs inside this write
+        // transaction and rolls back with it.
+        let session_row = if session_sealed {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            let mut row = projected.clone().unwrap_or_else(|| candidate.clone());
+            // The unsigned gate was skipped because the signer covers this
+            // agent, so anything but `Signed` refuses (fail closed).
+            match seal_sync(conn, &mut row, consolidator_agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => {
+                    return Err(crate::errors::refusal(
+                        crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                    ));
+                }
+                SealOutcome::Refused(reason) => {
+                    return Err(crate::errors::refusal(reason));
+                }
+            }
+            crate::validate::validate_metadata(&row.metadata)
+                .context("merged metadata exceeds size limit")?;
+            Some(row)
+        } else {
+            None
+        };
+        let title = session_row.as_ref().map_or(title, |row| row.title.as_str());
+        let (summary, metadata_json) = match (&session_row, &projected) {
+            (Some(row), _) => (row.content.as_str(), serde_json::to_string(&row.metadata)?),
+            (None, Some(p)) => (p.content.as_str(), serde_json::to_string(&p.metadata)?),
+            (None, None) => (summary, metadata_json),
         };
         // v0.9.0 G8 (#1825) — a consolidated memory is a fresh genesis, so
         // it mints its own content-id from the (plaintext) summary + the
         // candidate's genesis identity. Minted BEFORE the #228 seal swap
         // below so the cid always hashes the plaintext summary, never the
         // ciphertext placeholder (mirrors the `db::insert` ordering).
-        let cid_stamp = crate::identity::cid::stamp_memory_cid(&candidate);
+        // #9926 — a sealed row hashes the bytes it signed and persists.
+        let cid_stamp =
+            crate::identity::cid::stamp_memory_cid(session_row.as_ref().unwrap_or(&candidate));
         // #228/#2301 Commit B — at-rest content encryption on the consolidate
         // funnel. This raw INSERT bypasses the `db::insert` chokepoint (where
         // the SQLite seal normally lands), so without this call a curator
@@ -12176,10 +12221,19 @@ pub fn entity_register(
         // stamped `attest_level="claimed"` so an attestation census is truthful.
         // Refuses BEFORE the insert below, so no partial row is written.
         let mut metadata = serde_json::Value::Object(meta_map);
-        crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+        // #9926 — an entity registered by the stdio session agent is sealed
+        // (signed and verified) below instead of crossing the unsigned gate.
+        let session_agent = agent_id.filter(|a| crate::identity::session_signer::covers(a));
+        if session_agent.is_none() {
+            crate::identity::attest::gate_unsigned_surface_attestation(&mut metadata)?;
+        }
 
-        let now = Utc::now().to_rfc3339();
-        let mem = Memory {
+        let now = if session_agent.is_some() {
+            crate::identity::attest::now_attestable_rfc3339()
+        } else {
+            Utc::now().to_rfc3339()
+        };
+        let mut mem = Memory {
             cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
             valid_from: None,
             valid_until: None,
@@ -12211,6 +12265,20 @@ pub fn entity_register(
             version: 1,
             lifecycle_state: crate::models::LifecycleState::Open,
         };
+        if let Some(agent) = session_agent {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            // The unsigned gate was skipped because the signer covers this
+            // agent, so anything but `Signed` refuses (fail closed).
+            match seal_sync(conn, &mut mem, agent) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => {
+                    return Err(crate::errors::refusal(
+                        crate::identity::session_signer::SEAL_REFUSAL_PREFIX,
+                    ));
+                }
+                SealOutcome::Refused(reason) => return Err(crate::errors::refusal(reason)),
+            }
+        }
         let id = insert(conn, &mem).context("insert entity memory")?;
         (id, true)
     };
@@ -16100,12 +16168,17 @@ pub fn gc_if_needed(conn: &Connection, archive: bool) -> Result<usize> {
     }
 }
 
-/// Purge old archives if `archive_max_days` is configured.
-pub fn auto_purge_archive(conn: &Connection, max_days: Option<i64>) -> Result<usize> {
-    match max_days {
-        Some(days) if days > 0 => purge_archive(conn, Some(days)),
-        _ => Ok(0),
-    }
+/// The maintenance loop's archive retention pass (#9945): with a bound,
+/// delete only rows archived strictly more than that many days ago; with
+/// `None` (an unset or invalid `archive_max_days`, see
+/// [`crate::validate::RetentionDays::from_config`]) delete nothing.
+pub fn auto_purge_archive(
+    conn: &Connection,
+    max_days: Option<crate::validate::RetentionDays>,
+) -> Result<usize> {
+    max_days.map_or(Ok(0), |days| {
+        purge_archive(conn, crate::validate::ArchivePurgeBound::OlderThan(days))
+    })
 }
 
 /// #1579 B6 (F5.7) — expired rows reaped per GC transaction.
@@ -17536,22 +17609,18 @@ fn purge_archive_matching(
 ///
 /// # Errors
 ///
-/// Returns the #962 typed `InvalidArgument` envelope when `older_than_days`
-/// is outside `0..=36500` or checked cutoff construction fails.
+/// Returns the #962 typed `InvalidArgument` envelope when checked cutoff
+/// construction fails. The bound itself is already valid: an
+/// [`ArchivePurgeBound`](crate::validate::ArchivePurgeBound) cannot hold a
+/// zero, negative or too-large day count (#9945).
 fn archive_purge_predicate(
     namespace: Option<&str>,
-    older_than_days: Option<i64>,
+    bound: crate::validate::ArchivePurgeBound,
 ) -> Result<(String, Vec<String>)> {
     let mut clauses: Vec<String> = Vec::with_capacity(2);
     let mut binds: Vec<String> = Vec::with_capacity(2);
-    if let Some(days) = older_than_days {
-        let cutoff = crate::validate::checked_days_ago(Utc::now(), "older_than_days", days, 0)
-            .map_err(|error| {
-                anyhow::Error::new(StorageError::InvalidArgument {
-                    reason: error.to_string(),
-                })
-            })?;
-        binds.push(cutoff.to_rfc3339());
+    if let Some(cutoff) = archive_purge_cutoff(bound)? {
+        binds.push(cutoff);
         clauses.push(format!("archived_at < ?{}", binds.len()));
     }
     if let Some(ns) = namespace {
@@ -17566,6 +17635,22 @@ fn archive_purge_predicate(
     Ok((where_clause, binds))
 }
 
+/// #9945 — the RFC 3339 cutoff of a bounded purge, `None` for
+/// [`ArchivePurgeBound::AllRows`](crate::validate::ArchivePurgeBound::AllRows).
+fn archive_purge_cutoff(bound: crate::validate::ArchivePurgeBound) -> Result<Option<String>> {
+    match bound {
+        crate::validate::ArchivePurgeBound::OlderThan(days) => days
+            .cutoff(Utc::now())
+            .map(|cutoff| Some(cutoff.to_rfc3339()))
+            .map_err(|error| {
+                anyhow::Error::new(StorageError::InvalidArgument {
+                    reason: error.to_string(),
+                })
+            }),
+        crate::validate::ArchivePurgeBound::AllRows => Ok(None),
+    }
+}
+
 /// #3013 — how many archived rows the SAME predicate would destroy. Read-only;
 /// backs `ai-memory archive purge --dry-run`.
 ///
@@ -17576,9 +17661,9 @@ fn archive_purge_predicate(
 pub fn count_archive_purge_candidates(
     conn: &Connection,
     namespace: Option<&str>,
-    older_than_days: Option<i64>,
+    bound: crate::validate::ArchivePurgeBound,
 ) -> Result<usize> {
-    let (where_clause, binds) = archive_purge_predicate(namespace, older_than_days)?;
+    let (where_clause, binds) = archive_purge_predicate(namespace, bound)?;
     let sql = format!("SELECT COUNT(*) FROM archived_memories WHERE {where_clause}");
     let sql_params: Vec<&dyn rusqlite::types::ToSql> = binds
         .iter()
@@ -17600,10 +17685,10 @@ pub fn count_archive_purge_candidates(
 pub fn purge_archive_scoped(
     conn: &Connection,
     namespace: Option<&str>,
-    older_than_days: Option<i64>,
+    bound: crate::validate::ArchivePurgeBound,
 ) -> Result<usize> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let (where_clause, binds) = archive_purge_predicate(namespace, older_than_days)?;
+    let (where_clause, binds) = archive_purge_predicate(namespace, bound)?;
     let sql_params: Vec<&dyn rusqlite::types::ToSql> = binds
         .iter()
         .map(|b| b as &dyn rusqlite::types::ToSql)
@@ -17611,9 +17696,19 @@ pub fn purge_archive_scoped(
     purge_archive_matching(conn, &where_clause, sql_params.as_slice())
 }
 
-pub fn purge_archive(conn: &Connection, older_than_days: Option<i64>) -> Result<usize> {
+/// Cross-namespace archive purge. Purge-everything is the explicit
+/// [`ArchivePurgeBound::AllRows`](crate::validate::ArchivePurgeBound::AllRows)
+/// variant, never an unset bound (#9945).
+///
+/// # Errors
+///
+/// As [`purge_archive_scoped`].
+pub fn purge_archive(
+    conn: &Connection,
+    bound: crate::validate::ArchivePurgeBound,
+) -> Result<usize> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    purge_archive_scoped(conn, None, older_than_days)
+    purge_archive_scoped(conn, None, bound)
 }
 
 /// #936 (security-critical, 2026-05-20) — caller-scoped purge variant.
@@ -17640,28 +17735,19 @@ pub fn purge_archive(conn: &Connection, older_than_days: Option<i64>) -> Result<
 pub fn purge_archive_for_caller(
     conn: &Connection,
     caller: &str,
-    older_than_days: Option<i64>,
+    bound: crate::validate::ArchivePurgeBound,
 ) -> Result<usize> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    match older_than_days {
-        Some(days) => {
-            let cutoff = crate::validate::checked_days_ago(Utc::now(), "older_than_days", days, 0)
-                .map_err(|error| {
-                    anyhow::Error::new(StorageError::InvalidArgument {
-                        reason: error.to_string(),
-                    })
-                })?
-                .to_rfc3339();
-            purge_archive_matching(
-                conn,
-                "archived_at < ?1 \
+    match archive_purge_cutoff(bound)? {
+        Some(cutoff) => purge_archive_matching(
+            conn,
+            "archived_at < ?1 \
                    AND ( \
                      json_extract(metadata, '$.agent_id') = ?2 OR \
                      json_extract(metadata, '$.target_agent_id') = ?2 \
                    )",
-                &[&cutoff, &caller],
-            )
-        }
+            &[&cutoff, &caller],
+        ),
         None => purge_archive_matching(
             conn,
             "json_extract(metadata, '$.agent_id') = ?1 OR \
@@ -24224,13 +24310,16 @@ pub fn execute_pending_action_gated(
                         reason: format!("invalid store payload: {e}"),
                     })
                 })?;
-                // Stamp fresh id + timestamps so the execution is idempotent on replay.
-                mem.id = uuid::Uuid::new_v4().to_string();
-                let now = Utc::now().to_rfc3339();
-                mem.created_at.clone_from(&now);
-                mem.updated_at = now;
-                mem.access_count = 0;
-                let actual_id = insert(conn, &mem)?;
+                // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                // `created_at` verbatim for attested payloads and insert
+                // without silent upsert-overwrite so a pre-existing row's
+                // older `created_at` cannot invalidate `write_signature`.
+                let has_signed_attestation = prepare_pending_store_memory(&mut mem)?;
+                let actual_id = if has_signed_attestation {
+                    insert_no_overwrite(conn, &mem)?
+                } else {
+                    insert(conn, &mem)?
+                };
                 Some(actual_id)
             }
         }
@@ -24310,6 +24399,45 @@ pub fn execute_pending_action_gated(
         pa.decided_by.as_deref(),
     );
     Ok(memory_id)
+}
+
+/// #9953 F2 — prepare a deserialised `PendingAction` `"store"` payload for
+/// execution on either SQLite or PostgreSQL.
+///
+/// Stamps a fresh `id`, resets `access_count`, and updates `updated_at = now`.
+/// When the queued payload carries a persisted `write_signature` or
+/// `attest_level == "agent_attested"`, `created_at` MUST be preserved verbatim
+/// so the signature (which commits to `created_at`) stays verifiable; a signed
+/// payload missing a valid RFC3339 `created_at` fails closed rather than
+/// overwriting `created_at` and landing an `agent_attested` row with a forged
+/// signature. Returns `true` when the payload carries a signed attestation.
+pub(crate) fn prepare_pending_store_memory(mem: &mut Memory) -> Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let has_signed_attestation = mem
+        .metadata
+        .get(field_names::WRITE_SIGNATURE)
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+        || mem
+            .metadata
+            .get(field_names::ATTEST_LEVEL)
+            .and_then(|v| v.as_str())
+            == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    mem.id = uuid::Uuid::new_v4().to_string();
+    if has_signed_attestation {
+        if mem.created_at.trim().is_empty()
+            || chrono::DateTime::parse_from_rfc3339(&mem.created_at).is_err()
+        {
+            return Err(anyhow::Error::new(StorageError::InvalidArgument {
+                reason: "invalid store payload: signed memory missing valid created_at".into(),
+            }));
+        }
+    } else {
+        mem.created_at.clone_from(&now);
+    }
+    mem.updated_at = now;
+    mem.access_count = 0;
+    Ok(has_signed_attestation)
 }
 
 /// v0.7.0 S5-H1 — replay an approved reflect pending action through
@@ -24480,6 +24608,10 @@ mod forensic_ident_namespace_3774_tests;
 mod governance_read_fault_4043_tests;
 #[cfg(all(test, unix))]
 mod snapshot_mode_8679_tests;
+#[cfg(all(test, unix))]
+mod snapshot_nofollow_8950_r1_tests;
+#[cfg(test)]
+mod snapshot_nofollow_8950_tests;
 #[cfg(test)]
 pub(crate) mod txn_immediate_5084_tests;
 #[cfg(test)]
@@ -26695,17 +26827,20 @@ mod tests {
         insert(&conn, &mem).unwrap();
         gc(&conn, true).unwrap();
 
-        let purged = purge_archive(&conn, None).unwrap();
+        let purged = purge_archive(&conn, crate::validate::ArchivePurgeBound::AllRows).unwrap();
         assert_eq!(purged, 1);
         assert_eq!(list_archived(&conn, None, 10, 0).unwrap().len(), 0);
     }
 
+    /// #9945: a negative or zero day count has no `RetentionDays`, so it
+    /// can never reach the purge; the refusal text is exact.
     #[test]
     fn purge_archive_rejects_negative_days() {
-        let conn = test_db();
-        let result = purge_archive(&conn, Some(-1));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("non-negative"));
+        let err = crate::validate::ArchivePurgeBound::from_request(Some(-1)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "older_than_days must be at least 1 day (got -1)"
+        );
     }
 
     #[test]
@@ -29291,21 +29426,19 @@ mod tests {
         )
         .unwrap();
 
-        // Purge with None (disabled) — no-op
-        let purged = auto_purge_archive(&conn, None).unwrap();
-        assert_eq!(purged, 0);
+        let days = crate::validate::RetentionDays::from_config;
+        // Unset, 0 and negative (#9945): no bound, no purge.
+        for unset in [None, Some(0), Some(-1)] {
+            assert_eq!(auto_purge_archive(&conn, days(unset)).unwrap(), 0);
+        }
         assert_eq!(list_archived(&conn, None, 10, 0).unwrap().len(), 1);
 
-        // Purge with 0 days — should NOT purge (guard condition)
-        let purged = auto_purge_archive(&conn, Some(0)).unwrap();
-        assert_eq!(purged, 0);
-
         // Purge with 90 days — archive is only 30 days old, should NOT purge
-        let purged = auto_purge_archive(&conn, Some(90)).unwrap();
+        let purged = auto_purge_archive(&conn, days(Some(90))).unwrap();
         assert_eq!(purged, 0);
 
         // Purge with 7 days — archive is 30 days old, should be purged
-        let purged = auto_purge_archive(&conn, Some(7)).unwrap();
+        let purged = auto_purge_archive(&conn, days(Some(7))).unwrap();
         assert_eq!(purged, 1);
         assert!(list_archived(&conn, None, 10, 0).unwrap().is_empty());
     }

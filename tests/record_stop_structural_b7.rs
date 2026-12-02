@@ -33,10 +33,14 @@
 //!   macro-argument prefix, after no early exit in its block or an enclosing
 //!   one, and only when it DOMINATES every own write-SQL line: its block
 //!   encloses the write's block and it comes first ([`span_gate_credit`]).
-//!   A gate-only wrapper needs that gate at brace depth 1 of the body.
+//!   A gate-only wrapper needs that gate at brace depth 1 of the body with
+//!   a direct (`?` / `.await?` / one-adapter `map_err(..)?`), tail-expression,
+//!   or `return <gate>(..)` shape, and no earlier exit in any block.
 //!   Every other gate is a "conditional gate" and needs a reviewed fix or
-//!   ALLOWLIST row. Values are not evaluated: a callee that never returns or
-//!   a gate whose result is discarded still reads as gated.
+//!   ALLOWLIST row. Values are not evaluated: a callee that never returns
+//!   still reads as gated, whereas a gate whose result is discarded
+//!   (`let _ =`, `.ok()`, `.unwrap_or(..)`, bare `;`) is rejected as
+//!   [`GateCredit::Discarded`].
 //! - **Every byte is classified (#9414).** Comments and literals are read by
 //!   the one tokenizer in `tests/common/rust_tokens.rs`; a form it cannot
 //!   classify fails the scan naming `file:line`.
@@ -57,7 +61,7 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "common/cfg_test_modules.rs"]
 mod cfg_test_modules;
-use cfg_test_modules::cfg_test_declared_files;
+use cfg_test_modules::{cfg_test_declared_files, strip_cfg_test_inline_mods};
 #[path = "common/rust_tokens.rs"]
 mod rust_tokens;
 use std::fs;
@@ -400,15 +404,12 @@ fn walk_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn strip_test_mod(src: &str) -> &str {
-    // Only drop a trailing `#[cfg(test)] mod tests { … }` so in-file
-    // `#[cfg(test)]` helpers earlier in a large module are not mistaken
-    // for the end of production code (storage/mod.rs, postgres.rs).
-    let needle = "\n#[cfg(test)]\nmod tests {";
-    if let Some(idx) = src.rfind(needle) {
-        return &src[..idx];
-    }
-    src
+/// #9367 r1 Class B: the production text is the shared resolver's (#4198):
+/// every inline test-only module body removed, every other line kept, so
+/// production code after a test module is still scanned and a test helper
+/// earlier in a large module is never mistaken for the end of the file.
+fn strip_test_mod(src: &str) -> String {
+    strip_cfg_test_inline_mods(src)
 }
 
 fn skip_path(rel: &str) -> bool {
@@ -601,6 +602,10 @@ enum GateShape {
     /// A direct statement of its block: `<path>gate(..)?;` or
     /// `<path>gate(..).await?;`.
     Direct,
+    /// #9414 S1 — a wrapper body's tail expression (`<path>gate(..)[.await][.map_err(..)]`
+    /// before `}`) or explicit `return <path>gate(..)[.await][.map_err(..)];`.
+    /// Valid ONLY for gate-only wrappers, never for write functions.
+    WrapperReturn,
     /// The result is dropped: `let _ = ..`, `.ok()`, `unwrap_or..`.
     Discarded,
     /// Any other position (if / match / while condition, call or macro
@@ -638,6 +643,9 @@ fn prefix_words(prefix: &str) -> impl Iterator<Item = &str> {
 /// #9414 — does a `{` opened after statement prefix `prefix` start a
 /// deferred block (see [`DEFERRED_BLOCK_WORDS`])?
 fn block_is_deferred(prefix: &str) -> bool {
+    if prefix.trim_end().ends_with('!') {
+        return true;
+    }
     if prefix_words(prefix).any(|w| DEFERRED_BLOCK_WORDS.contains(&w)) {
         return true;
     }
@@ -706,11 +714,20 @@ fn gate_shape(
     if squeezed.starts_with("let_=") {
         return GateShape::Discarded;
     }
-    let direct_prefix = prefix
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '.' || c.is_whitespace())
-        && !prefix_words(prefix).any(|w| NOT_DIRECT_PREFIX_WORDS.contains(&w))
-        && (squeezed.is_empty() || squeezed.ends_with("::") || squeezed.ends_with('.'));
+    let direct_path = |p: &str| {
+        let sq: String = p.chars().filter(|c| !c.is_whitespace()).collect();
+        p.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '.' || c.is_whitespace())
+            && !prefix_words(p).any(|w| NOT_DIRECT_PREFIX_WORDS.contains(&w))
+            && (sq.is_empty() || sq.ends_with("::") || sq.ends_with('.'))
+    };
+    let direct_prefix = direct_path(prefix);
+    let return_prefix = prefix
+        .trim_start()
+        .strip_prefix("return")
+        .is_some_and(|rest| {
+            (rest.is_empty() || rest.starts_with(char::is_whitespace)) && direct_path(rest)
+        });
     // (masked, raw) char pairs; the read stops after GATE_SHAPE_SCAN_LIMIT
     // code chars (whitespace is not counted, as before).
     let mut chars = masked
@@ -784,6 +801,21 @@ fn gate_shape(
         .collect();
     if DISCARD_TAILS.iter().any(|t| squeezed_tail.contains(t)) {
         return GateShape::Discarded;
+    }
+    let wrapper_return_tail_ok = || {
+        if squeezed_tail.is_empty() || squeezed_tail == ".await" {
+            return true;
+        }
+        let mut with_q = tail.clone();
+        with_q.push(('?', '?'));
+        map_err_tail_shape(&with_q).is_ok()
+    };
+    if (direct_prefix && term == Some('}')) || (return_prefix && matches!(term, Some(';' | '}'))) {
+        return if wrapper_return_tail_ok() {
+            GateShape::WrapperReturn
+        } else {
+            GateShape::Conditional
+        };
     }
     if !(direct_prefix && term == Some(';')) {
         return GateShape::Conditional;
@@ -1036,6 +1068,12 @@ fn span_gate_credit(
     let mut next_id = 0usize;
     let mut paren = 0i64;
     let mut opened = false;
+    // #9414 S2 — function-wide early-exit tracker for wrapper credit: any
+    // early exit (`return`/`break`/`continue`/`?`/diverging macro) in ANY
+    // nested block before the gate sets this flag and block pop NEVER clears
+    // it.
+    let mut exit_seen_before_gate = false;
+    let mut stmt_has_try = false;
     'lines: for (k, row) in masked.iter().enumerate().take(e).skip(s) {
         if opened && writes.contains(&k) {
             write_blocks.push((k, stack.iter().map(|l| l.id).collect()));
@@ -1124,10 +1162,13 @@ fn span_gate_credit(
                     let unconditional = prefix_is_unconditional(&top.prefix);
                     first_gate.get_or_insert((k, shape));
                     let no_exit = !stack.iter().any(|l| l.exited);
-                    let for_wrapper = unconditional && no_exit;
-                    let for_write = shape == GateShape::Direct
+                    let not_deferred = !stack.iter().any(|l| l.deferred || l.broken);
+                    let for_wrapper = unconditional
+                        && matches!(shape, GateShape::Direct | GateShape::WrapperReturn)
                         && no_exit
-                        && !stack.iter().any(|l| l.deferred || l.broken);
+                        && !exit_seen_before_gate
+                        && not_deferred;
+                    let for_write = shape == GateShape::Direct && no_exit && not_deferred;
                     if for_wrapper || for_write {
                         valid_gates.push((
                             k,
@@ -1160,20 +1201,35 @@ fn span_gate_credit(
                     next_id += 1;
                 }
                 '}' => {
-                    stack.pop();
+                    let popped_exited = stack.pop().is_some_and(|l| l.exited || l.stmt_exits);
+                    if popped_exited || stmt_has_try {
+                        exit_seen_before_gate = true;
+                    }
+                    stmt_has_try = false;
                     let Some(top) = stack.last_mut() else {
                         break 'lines;
                     };
                     top.exited |= top.stmt_exits;
+                    if top.exited {
+                        exit_seen_before_gate = true;
+                    }
                     top.stmt_exits = false;
                     top.prefix.clear();
                     top.pending_label = None;
                 }
                 ';' => {
                     top.exited |= top.stmt_exits;
+                    if top.exited || stmt_has_try {
+                        exit_seen_before_gate = true;
+                    }
+                    stmt_has_try = false;
                     top.stmt_exits = false;
                     top.prefix.clear();
                     top.pending_label = None;
+                }
+                '?' => {
+                    stmt_has_try = true;
+                    top.prefix.push('?');
                 }
                 c if !c.is_whitespace() => top.prefix.push(c),
                 _ => {}
@@ -1237,7 +1293,7 @@ fn try_fn_gate_verdicts(
     fn_name: &str,
     start_of: impl Fn(&str) -> Option<(usize, String)>,
 ) -> Result<Vec<bool>, String> {
-    let text = join_string_continuations(strip_test_mod(src));
+    let text = join_string_continuations(&strip_test_mod(src));
     let mask = code_mask(&text)?;
     let lines: Vec<&str> = text.lines().collect();
     let masked: Vec<&str> = mask.lines().collect();
@@ -1715,6 +1771,11 @@ fn b7_gate_must_be_called_by_the_target_itself_r4_g2() {
     );
 }
 
+/// #9414 S7: 12 legacy pre-#9414 allowlist rows no longer surface as
+/// uncredited write-SQL functions under the #9414/#9367 scanner; pin the
+/// exact count so no new unmatched/phantom allowlist row can be added.
+const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 12;
+
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1739,6 +1800,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         })
         .collect();
 
+    let mut allow_hits: HashSet<(String, String)> = HashSet::new();
     let mut ungated: Vec<(String, String, usize)> = Vec::new();
     let mut findings: Vec<String> = Vec::new();
     let mut scanned_files = 0usize;
@@ -1757,7 +1819,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
-        let text = join_string_continuations(strip_test_mod(&raw));
+        let text = join_string_continuations(&strip_test_mod(&raw));
         let lines: Vec<&str> = text.lines().collect();
 
         // Pair every write-SQL line with the nearest preceding `fn`
@@ -1830,6 +1892,7 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
                 continue;
             }
             if allow.contains(&key) {
+                allow_hits.insert(key);
                 continue;
             }
             let why = b7_credit_reason(credit);
@@ -1853,6 +1916,19 @@ fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
         }
     }
     missing_required.sort();
+
+    let mut stale_allow: Vec<String> = allow
+        .difference(&allow_hits)
+        .map(|(f, n)| format!("{f}\t{n}"))
+        .collect();
+    stale_allow.sort();
+    assert_eq!(
+        stale_allow.len(),
+        B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414,
+        "#9414 S7: unmatched allowlist row count changed (got {}):\n  {}",
+        stale_allow.len(),
+        stale_allow.join("\n  ")
+    );
 
     let mut extra: Vec<String> = ungated
         .iter()
@@ -2216,7 +2292,7 @@ const B7_REASON_NO_GATE_9414: &str = "no gate";
 /// `; ` (or the tokenizer finding). `src` gets the same preprocessing as the
 /// main scan.
 fn b7_try_reason(src: &str, fn_name: &str) -> Result<String, String> {
-    let text = join_string_continuations(strip_test_mod(src));
+    let text = join_string_continuations(&strip_test_mod(src));
     let mask = code_mask(&text)?;
     let lines: Vec<&str> = text.lines().collect();
     let masked: Vec<&str> = mask.lines().collect();
@@ -3127,8 +3203,8 @@ fn b7_map_err_gate_conditions_9414() {
 }
 
 /// #9414 — the allowlist row count, pinned: a new row without a change here
-/// is red.
-const B7_ALLOWLIST_ROW_COUNT_9414: usize = 74;
+/// is red (74 on #9414 + 2 live #9586 replay rows = 76).
+const B7_ALLOWLIST_ROW_COUNT_9414: usize = 76;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
@@ -3148,6 +3224,12 @@ fn b7_allowlist_rows_are_counted_and_ruled_rows_cite_their_issue_9414() {
         rows.len(),
         B7_ALLOWLIST_ROW_COUNT_9414,
         "#9414 B7 allowlist row count changed; a row needs a reviewed count change"
+    );
+    let unique: HashSet<&str> = rows.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        rows.len(),
+        "#9414 S7: duplicate row(s) in record_stop_b7_allowlist.txt"
     );
     let lines: Vec<&str> = txt.lines().collect();
     for (file, name) in B7_RULED_ALLOWLIST_ROWS_9414 {
@@ -3440,5 +3522,143 @@ fn b7_map_err_real_sites_are_listed_9414() {
         B7_MAP_ERR_REAL_SITES_9414,
         "#9414 real map_err-shape gate sites changed:\n  {}",
         sites.join("\n  ")
+    );
+}
+
+/// #9414 S1 — wrapper gate credit MUST reject discarded and conditional gate
+/// shapes (no laundering `let _ =`, `.ok()`, `.unwrap_or(())`, bare `;`, or
+/// `if gate.is_err() {}` through a helper), while still crediting direct `?`,
+/// tail-expression, and explicit `return` wrappers.
+#[test]
+fn b7_wrapper_credit_rejects_discarded_and_conditional_shapes_9414() {
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "discarded let _ =",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    let _ = gate_storage_conn(c);\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            false,
+        ),
+        (
+            "discarded .ok()",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    gate_storage_conn(c).ok();\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            false,
+        ),
+        (
+            "discarded .unwrap_or(())",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    gate_storage_conn(c).unwrap_or(());\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            false,
+        ),
+        (
+            "discarded bare semicolon",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    gate_storage_conn(c);\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            false,
+        ),
+        (
+            "conditional if gate.is_err()",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    if gate_storage_conn(c).is_err() {}\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            false,
+        ),
+        (
+            "valid direct ?",
+            "fn gate_storage_conn_good(c: &Conn) -> Result<()> {\n    gate_storage_conn(c)?;\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_good(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            true,
+        ),
+        (
+            "valid tail expression",
+            "fn gate_storage_conn_good(c: &Conn) -> Result<()> {\n    gate_storage_conn(c)\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_good(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            true,
+        ),
+        (
+            "valid explicit return",
+            "fn gate_storage_conn_good(c: &Conn) -> Result<()> {\n    return gate_storage_conn(c);\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_good(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+            true,
+        ),
+    ];
+    for (label, src, want) in cases {
+        let verdicts = fn_gate_verdicts(src, "writer", is_fn_start);
+        assert_eq!(
+            verdicts,
+            vec![*want],
+            "#9414 S1 wrapper shape `{label}`: expected {want}, got {verdicts:?}"
+        );
+    }
+}
+
+/// #9414 S2 — wrapper credit MUST NOT be granted when ANY nested block before
+/// the gate contains an early exit (`if`, `match` arm, `let-else`, or `?`).
+#[test]
+fn b7_wrapper_credit_rejects_nested_early_exit_before_gate_9414() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "if block return Ok(())",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    if skip() { return Ok(()); }\n    gate_storage_conn(c)?;\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+        ),
+        (
+            "match arm return Ok(())",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    match mode() { Mode::Skip => return Ok(()), Mode::Run => {} }\n    gate_storage_conn(c)?;\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+        ),
+        (
+            "let-else return Ok(())",
+            "fn gate_storage_conn_bad(c: &Conn) -> Result<()> {\n    let Some(v) = maybe() else { return Ok(()); };\n    let _ = v;\n    gate_storage_conn(c)?;\n    Ok(())\n}\n\
+             fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_bad(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n",
+        ),
+    ];
+    for (label, src) in cases {
+        let verdicts = fn_gate_verdicts(src, "writer", is_fn_start);
+        assert_eq!(
+            verdicts,
+            vec![false],
+            "#9414 S2 wrapper early exit `{label}` must NOT be credited"
+        );
+    }
+}
+
+/// #9414 S3 (mutants M1/M5/M6) + S4 (brace-delimited macro body):
+/// - M1 (`gk < wk` vs `<=`): write SQL and gate on the SAME line must fail.
+/// - M5 (`writes.len() == write_blocks.len()`): write SQL before `{` must fail.
+/// - M6 (`ids.len() == 1`): wrapper gate inside nested `{ ... }` must fail.
+/// - S4 (`my_macro! { ... }`): brace-delimited macro body is deferred.
+#[test]
+fn b7_mutants_m1_m5_m6_and_brace_macro_body_9414() {
+    // M1: write and gate on the same line (gate after write on same line).
+    let m1 = "fn writer(c: &Conn) -> Result<()> {\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?; gate_storage_conn(c)?;\n    Ok(())\n}\n";
+    assert_eq!(
+        fn_gate_verdicts(m1, "writer", is_fn_start),
+        vec![false],
+        "#9414 S3/M1: same-line write + gate must NOT be credited"
+    );
+
+    // M5: write SQL appears on the signature/where line BEFORE `{`.
+    let m5 = "fn writer<const Q: &str = \"INSERT INTO memories VALUES (1)\">(c: &Conn) -> Result<()> {\n    gate_storage_conn(c)?;\n    Ok(())\n}\n";
+    assert_eq!(
+        fn_gate_verdicts(m5, "writer", is_fn_start),
+        vec![false],
+        "#9414 S3/M5: write SQL before function body `{{` must NOT be credited"
+    );
+
+    // M6: wrapper's gate sits inside a nested block (brace depth 2, ids.len() == 2).
+    let m6 = "fn gate_storage_conn_nested(c: &Conn) -> Result<()> {\n    {\n        gate_storage_conn(c)?;\n    }\n    Ok(())\n}\n\
+              fn writer(c: &Conn) -> Result<()> {\n    gate_storage_conn_nested(c)?;\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n";
+    assert_eq!(
+        fn_gate_verdicts(m6, "writer", is_fn_start),
+        vec![false],
+        "#9414 S3/M6: wrapper gate at brace depth 2 must NOT be credited"
+    );
+
+    // S4: gate inside a brace-delimited macro body `my_macro! { ... }`.
+    let s4 = "fn writer(c: &Conn) -> Result<()> {\n    my_macro! {\n        gate_storage_conn(c)?;\n    }\n    c.execute(\"INSERT INTO memories VALUES (1)\", [])?;\n    Ok(())\n}\n";
+    assert_eq!(
+        fn_gate_verdicts(s4, "writer", is_fn_start),
+        vec![false],
+        "#9414 S4: gate inside brace-delimited macro body must NOT be credited"
     );
 }
