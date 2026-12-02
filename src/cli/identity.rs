@@ -2441,12 +2441,13 @@ mod tests {
         }
 
         let marker = std::env::var_os(MARKER_ENV).expect("marker env");
-        crate::storage::snapshot_file::write_replacing(
+        let durability = crate::storage::snapshot_file::write_replacing(
             std::path::Path::new(&marker),
             "hermetic child marker",
             b"ran",
         )
         .expect("write marker");
+        crate::storage::snapshot_file::require_durable(durability).expect("durable marker");
     }
 
     const EXPECTED_NO_LINEAGE_SUFFIX_10118: &str = "run enroll-lineage first";
@@ -2508,12 +2509,14 @@ mod tests {
         if std::env::var_os(role_env).is_some() {
             body();
             let marker = std::env::var_os(marker_env).expect("hermetic child marker env");
-            crate::storage::snapshot_file::write_replacing(
+            let durability = crate::storage::snapshot_file::write_replacing(
                 std::path::Path::new(&marker),
                 "hermetic child marker",
                 b"ran",
             )
             .expect("write hermetic child marker");
+            crate::storage::snapshot_file::require_durable(durability)
+                .expect("durable hermetic child marker");
             return;
         }
         let scratch = crate::identity::test_key_dir::private_tempdir();

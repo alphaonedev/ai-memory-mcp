@@ -196,6 +196,7 @@ async fn federated_pending_cannot_resurrect_rejected_row_2529() {
             decided_by: None,
             decided_at: None,
             approvals: vec![],
+            decision_attestation: None,
         };
         ai_memory::db::upsert_pending_action(&guard.0, &pa).unwrap();
         guard
@@ -308,6 +309,7 @@ fn upsert_sql_does_not_clobber_decided_status_2529() {
         decided_by: None,
         decided_at: None,
         approvals: vec![],
+        decision_attestation: None,
     };
     ai_memory::db::upsert_pending_action(&conn, &pa).unwrap();
     conn.execute(

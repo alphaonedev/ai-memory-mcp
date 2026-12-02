@@ -131,6 +131,8 @@ mod consolidate_archive_9018;
 mod federation_by_id_4447; // #9018 archive-first consolidate source (qual_10 budget)
 // #9147 — the receiver lifecycle merge barrier (own module: qual_10 budget).
 mod merge_barrier_9147;
+// #8542 — v109 pending_actions at-rest decision signature (own module: qual_10 budget).
+mod pending_decision_sig_8542;
 // v1.0.0 #3124 R4 — the audited `reown` sweep. Own module for the same
 // qual_10 budget reason as `parity_3064` above.
 mod governance_corrupt_4285;
@@ -2322,8 +2324,11 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 // v108 — #9187: `federation_nonce_claims` (key_fp, nonce_fp) claim table,
 //       ladder-owned so the stamp proves the table on every database.
 //       Doc twin: migrations/postgres/0064_v108_federation_nonce_claims.sql.
+// v109 — #8542: `pending_actions.decision_sig` + `decision_sig_version`
+//       (at-rest daemon Ed25519 signature over stored approval decisions).
+//       Doc twin: migrations/postgres/0065_v109_pending_decision_sig.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 108;
+const CURRENT_SCHEMA_VERSION: i32 = 109;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -4626,8 +4631,11 @@ impl PostgresStore {
         if current_version < 107 {
             self.migrate_v107().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 108 {
             merge_barrier_9147::migrate_v108(&self.pool).await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            pending_decision_sig_8542::migrate_v109(&self.pool).await?;
         }
 
         Ok(())
@@ -19373,59 +19381,11 @@ fn pg_row_to_action(r: &sqlx::postgres::PgRow) -> StoreResult<crate::models::Act
 /// the governance audit hashes is projected by the SAME code the read
 /// surface returns.
 const PG_PENDING_ACTION_SELECT: &str = "SELECT id, action_type, memory_id, namespace, payload, \
-     requested_by, requested_at, status, decided_by, decided_at, approvals \
+     requested_by, requested_at, status, decided_by, decided_at, approvals, \
+     decision_sig, decision_sig_version \
      FROM pending_actions WHERE id = $1";
 
-/// v1.0.0 #3180 — map one `pending_actions` row to a
-/// [`crate::models::PendingAction`]. Lifted out of `get_pending` so the
-/// in-transaction re-read used by the deny-audit path shares the identical
-/// projection.
-///
-/// # Errors
-///
-/// Propagates a column read/decode error.
-fn pg_row_to_pending_action(
-    r: &sqlx::postgres::PgRow,
-) -> StoreResult<crate::models::PendingAction> {
-    let requested_at: DateTime<Utc> = r
-        .try_get(field_names::REQUESTED_AT)
-        .map_err(|e| to_store_err("read requested_at", e))?;
-    let decided_at: Option<DateTime<Utc>> = r
-        .try_get(field_names::DECIDED_AT)
-        .map_err(|e| to_store_err("read decided_at", e))?;
-    let approvals_v: serde_json::Value = r
-        .try_get("approvals")
-        .unwrap_or(serde_json::Value::Array(vec![]));
-    let approvals: Vec<crate::models::Approval> =
-        serde_json::from_value(approvals_v).unwrap_or_default();
-    Ok(crate::models::PendingAction {
-        id: r
-            .try_get::<String, _>("id")
-            .map_err(|e| to_store_err("read id", e))?,
-        action_type: r
-            .try_get::<String, _>(field_names::ACTION_TYPE)
-            .map_err(|e| to_store_err("read action_type", e))?,
-        memory_id: r.try_get::<Option<String>, _>("memory_id").unwrap_or(None),
-        namespace: r
-            .try_get::<String, _>("namespace")
-            .map_err(|e| to_store_err(READ_NAMESPACE, e))?,
-        payload: r
-            .try_get::<serde_json::Value, _>("payload")
-            .unwrap_or(serde_json::Value::Null),
-        requested_by: r
-            .try_get::<String, _>(field_names::REQUESTED_BY)
-            .map_err(|e| to_store_err("read requested_by", e))?,
-        requested_at: requested_at.to_rfc3339(),
-        status: r
-            .try_get::<String, _>("status")
-            .map_err(|e| to_store_err("read status", e))?,
-        decided_by: r
-            .try_get::<Option<String>, _>(field_names::DECIDED_BY)
-            .unwrap_or(None),
-        decided_at: decided_at.map(|d| d.to_rfc3339()),
-        approvals,
-    })
-}
+use pending_decision_sig_8542::pg_row_to_pending_action;
 
 /// v1.0.0 #3180 — read one pending action INSIDE the caller's transaction,
 /// so the deny-audit emit hashes the same snapshot the decision UPDATE just
@@ -28561,17 +28521,39 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("pending_decide begin tx", e))?;
+        let now = crate::storage::pending_decision_sig_8542::utc_now_micros();
+        let now_str = crate::storage::pending_decision_sig_8542::format_utc_micros(now);
+        let approvals_val: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT approvals FROM pending_actions WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("pending_decide read approvals", e))?;
+        let approvals: Vec<crate::models::Approval> = approvals_val
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+            id,
+            new_status,
+            Some(decided_by),
+            Some(&now_str),
+            &approvals,
+        );
         let rows_affected = sqlx::query(concat!(
             // #4345 — a REFUSAL never lands over an applied effect: a pending
             // row carrying the execution marker only moves forward.
-            "UPDATE pending_actions SET status = $1, decided_by = $2, decided_at = NOW()
-             WHERE id = $3 AND status = 'pending'
+            "UPDATE pending_actions SET status = $1, decided_by = $2, decided_at = $3,
+                    decision_sig = $4, decision_sig_version = $5
+             WHERE id = $6 AND status = 'pending'
                AND ($1 = 'approved' OR ",
             crate::storage::marker_absent_pg!("payload"),
             ")"
         ))
         .bind(new_status)
         .bind(decided_by)
+        .bind(now)
+        .bind(&sig)
+        .bind(sig_ver)
         .bind(id)
         .execute(&mut *tx)
         .await
@@ -33747,11 +33729,16 @@ impl MemoryStore for PostgresStore {
                     serde_json::to_value(&approvals).map_err(|e| StoreError::IntegrityFailed {
                         detail: format!("serialize approvals: {e}"),
                     })?;
+                let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+                    pending_id, "pending", None, None, &approvals,
+                );
                 sqlx::query(
-                    "UPDATE pending_actions SET approvals = $1 \
-                     WHERE id = $2 AND status = 'pending'",
+                    "UPDATE pending_actions SET approvals = $1, decision_sig = $2, decision_sig_version = $3 \
+                     WHERE id = $4 AND status = 'pending'",
                 )
                 .bind(&approvals_json)
+                .bind(&sig)
+                .bind(sig_ver)
                 .bind(pending_id)
                 .execute(&self.pool)
                 .await
@@ -34940,7 +34927,8 @@ impl MemoryStore for PostgresStore {
         let limit_i64: i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = sqlx::query(
             "SELECT id, action_type, memory_id, namespace, payload, requested_by,
-                    requested_at, status, decided_by, decided_at, approvals
+                    requested_at, status, decided_by, decided_at, approvals,
+                    decision_sig, decision_sig_version
              FROM pending_actions
              WHERE ($1::TEXT IS NULL OR status = $1)
              ORDER BY requested_at DESC
@@ -34952,48 +34940,7 @@ impl MemoryStore for PostgresStore {
         .await
         .map_err(|e| to_store_err(SITE_LIST_PENDING_ACTIONS, e))?;
 
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            let requested_at: DateTime<Utc> = r
-                .try_get(field_names::REQUESTED_AT)
-                .map_err(|e| to_store_err("read requested_at", e))?;
-            let decided_at: Option<DateTime<Utc>> = r
-                .try_get(field_names::DECIDED_AT)
-                .map_err(|e| to_store_err("read decided_at", e))?;
-            let approvals_v: serde_json::Value = r
-                .try_get("approvals")
-                .unwrap_or(serde_json::Value::Array(vec![]));
-            let approvals: Vec<crate::models::Approval> =
-                serde_json::from_value(approvals_v).unwrap_or_default();
-            out.push(crate::models::PendingAction {
-                id: r
-                    .try_get::<String, _>("id")
-                    .map_err(|e| to_store_err("read id", e))?,
-                action_type: r
-                    .try_get::<String, _>(field_names::ACTION_TYPE)
-                    .map_err(|e| to_store_err("read action_type", e))?,
-                memory_id: r.try_get::<Option<String>, _>("memory_id").unwrap_or(None),
-                namespace: r
-                    .try_get::<String, _>("namespace")
-                    .map_err(|e| to_store_err(READ_NAMESPACE, e))?,
-                payload: r
-                    .try_get::<serde_json::Value, _>("payload")
-                    .unwrap_or(serde_json::Value::Null),
-                requested_by: r
-                    .try_get::<String, _>(field_names::REQUESTED_BY)
-                    .map_err(|e| to_store_err("read requested_by", e))?,
-                requested_at: requested_at.to_rfc3339(),
-                status: r
-                    .try_get::<String, _>("status")
-                    .map_err(|e| to_store_err("read status", e))?,
-                decided_by: r
-                    .try_get::<Option<String>, _>(field_names::DECIDED_BY)
-                    .unwrap_or(None),
-                decided_at: decided_at.map(|d| d.to_rfc3339()),
-                approvals,
-            });
-        }
-        Ok(out)
+        rows.iter().map(pg_row_to_pending_action).collect()
     }
 
     async fn entity_get_by_alias(
@@ -37406,7 +37353,7 @@ impl PostgresStore {
         let rows = sqlx::query(
             "SELECT id, action_type, memory_id, namespace, payload, requested_by, \
                     requested_at, status, decided_by, decided_at, approvals, \
-                    default_timeout_seconds, expired_at \
+                    default_timeout_seconds, expired_at, decision_sig, decision_sig_version \
              FROM pending_actions \
              WHERE ($1::text IS NULL OR status = $1) \
                AND ($2::text IS NULL OR namespace = $2) \
@@ -37438,11 +37385,31 @@ impl PostgresStore {
             let approvals: serde_json::Value = r
                 .try_get("approvals")
                 .unwrap_or(serde_json::Value::Array(Vec::new()));
+            let parsed_approvals: Vec<crate::models::Approval> =
+                serde_json::from_value(approvals.clone()).unwrap_or_default();
+            let decided_at_str =
+                decided_at.map(crate::storage::pending_decision_sig_8542::format_utc_micros);
+            let decision_sig: Option<Vec<u8>> = r
+                .try_get(crate::storage::pending_decision_sig_8542::COL_DECISION_SIG)
+                .unwrap_or(None);
+            let decision_sig_version: Option<i32> = r
+                .try_get(crate::storage::pending_decision_sig_8542::COL_DECISION_SIG_VERSION)
+                .unwrap_or(None);
+            let decision_attestation =
+                crate::storage::pending_decision_sig_8542::attest_decision_row(
+                    &id,
+                    &status_v,
+                    decided_by.as_deref(),
+                    decided_at_str.as_deref(),
+                    &parsed_approvals,
+                    decision_sig.as_deref(),
+                    decision_sig_version,
+                );
             let default_timeout_seconds: Option<i64> =
                 r.try_get(field_names::DEFAULT_TIMEOUT_SECONDS).ok();
             let expired_at: Option<chrono::DateTime<chrono::Utc>> =
                 r.try_get(field_names::EXPIRED_AT).ok();
-            out.push(serde_json::json!({
+            let mut obj = serde_json::json!({
                 "id": id,
                 (field_names::ACTION_TYPE): action_type,
                 "memory_id": memory_id,
@@ -37452,11 +37419,15 @@ impl PostgresStore {
                 (field_names::REQUESTED_AT): requested_at.to_rfc3339(),
                 "status": status_v,
                 (field_names::DECIDED_BY): decided_by,
-                (field_names::DECIDED_AT): decided_at.map(|t| t.to_rfc3339()),
+                (field_names::DECIDED_AT): decided_at_str,
                 "approvals": approvals,
                 (field_names::DEFAULT_TIMEOUT_SECONDS): default_timeout_seconds,
                 (field_names::EXPIRED_AT): expired_at.map(|t| t.to_rfc3339()),
-            }));
+            });
+            if let Some(att) = decision_attestation {
+                obj["decision_attestation"] = serde_json::Value::String(att);
+            }
+            out.push(obj);
         }
         Ok(out)
     }

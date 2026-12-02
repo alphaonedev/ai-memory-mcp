@@ -465,7 +465,7 @@ pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'
         // this one takes the next numbered name.
         let original = std::fs::read(&config_path)
             .with_context(|| format!("reading {} to back it up", config_path.display()))?;
-        let written = crate::storage::snapshot_file::write_new_private_unique(
+        let (written, durability) = crate::storage::snapshot_file::write_new_private_unique(
             &backup,
             "install backup",
             &original,
@@ -477,6 +477,15 @@ pub fn run(args: &InstallArgs, cli_agent_id: Option<&str>, out: &mut CliOutput<'
                 backup.display()
             )
         })?;
+        // #10214: a backup not confirmed durable is no safety net, so the
+        // config is not rewritten (it is untouched); the backup stays.
+        match durability {
+            crate::storage::snapshot_file::Durability::Durable => {}
+            crate::storage::snapshot_file::Durability::NotDurable(not_durable) => anyhow::bail!(
+                "{not_durable}; refusing to write {} until its backup is durable (it is untouched)",
+                config_path.display()
+            ),
+        }
         Some(written)
     } else {
         None
@@ -687,8 +696,12 @@ fn write_system_prompt_snippet_to(target: Target, dir: &std::path::Path) -> Resu
     let path = dir.join(format!("system-prompt-{}.md", target.name()));
     let body = snippet_body(target);
     // v1.0.0 #8950 — replaced by a rename; a symlink at the name is refused.
-    crate::storage::snapshot_file::write_replacing(&path, "snippet", body.as_bytes())
-        .with_context(|| format!("writing snippet to {}", path.display()))?;
+    // #10214: a snippet not confirmed durable is reported as such (it is in
+    // place); an `Err` from the funnel means it was not written.
+    let durability =
+        crate::storage::snapshot_file::write_replacing(&path, "snippet", body.as_bytes())
+            .with_context(|| format!("writing snippet to {}", path.display()))?;
+    crate::storage::snapshot_file::require_durable(durability)?;
     Ok(path)
 }
 
@@ -1895,6 +1908,83 @@ mod tests {
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// The `settings.json.bak.*` siblings of `path`.
+    fn install_backups_10317(path: &Path) -> Vec<PathBuf> {
+        let parent = path.parent().expect("config parent");
+        let mut found: Vec<PathBuf> = fs::read_dir(parent)
+            .expect("read config dir")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("settings.json.bak."))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// #10317 — a backup written but not confirmed durable (its directory
+    /// fsync fails with a real `EIO` from the seam) refuses the install with
+    /// the exact report: the original is NOT rewritten over that backup, and
+    /// the backup holds the original bytes. A clean run rewrites.
+    #[test]
+    fn install_refuses_over_a_not_durable_backup_10317() {
+        use crate::storage::snapshot_file::{NotDurable, seam};
+        const ORIGINAL: &str = "{\"keep\": true}\n";
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                seam::reset();
+            }
+        }
+        let _reset = Reset;
+
+        let mut env = TestEnv::fresh();
+        let path = config_path(&env, "settings.json");
+        seed(&path, ORIGINAL);
+        let args = args_for_apply(Target::ClaudeCode, path.clone());
+        let mut out = env.output();
+        seam::reset();
+        seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+        let got = run(&args, &mut out);
+        seam::reset();
+        let err = got.expect_err("a backup not confirmed durable refuses the rewrite");
+        let backups = install_backups_10317(&path);
+        assert_eq!(backups.len(), 1, "one backup: {backups:?}");
+        let backup = &backups[0];
+        let expected = format!(
+            "{}; refusing to write {} until its backup is durable (it is untouched)",
+            NotDurable::new(
+                "install backup",
+                backup,
+                path.parent().expect("config parent"),
+                std::io::Error::from_raw_os_error(libc::EIO),
+            ),
+            path.display()
+        );
+        assert_eq!(format!("{err:#}"), expected);
+        assert_eq!(
+            fs::read_to_string(&path).expect("original"),
+            ORIGINAL,
+            "the original is not rewritten"
+        );
+        assert_eq!(
+            fs::read_to_string(backup).expect("backup"),
+            ORIGINAL,
+            "the backup holds the original bytes"
+        );
+
+        // A clean run over the same config rewrites it.
+        let mut out = env.output();
+        run(&args, &mut out).expect("a clean install");
+        assert_ne!(
+            fs::read_to_string(&path).expect("rewritten"),
+            ORIGINAL,
+            "a durable backup lets the rewrite proceed"
         );
     }
 

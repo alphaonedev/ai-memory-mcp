@@ -313,8 +313,10 @@ pub fn arm_epoch_reset(db: &std::path::Path) -> std::io::Result<()> {
     let marker = epoch_reset_marker_path(db);
     // #8950 / FINAL-9176 M2: route marker creation through the no-follow
     // atomic-replace helper instead of symlink-following `File::create`.
-    crate::storage::snapshot_file::write_replacing(&marker, "sync_seq epoch reset marker", b"")
-        .map_err(std::io::Error::other)?;
+    let durability =
+        crate::storage::snapshot_file::write_replacing(&marker, "sync_seq epoch reset marker", b"")
+            .map_err(std::io::Error::other)?;
+    crate::storage::snapshot_file::require_durable(durability).map_err(std::io::Error::other)?;
     Ok(())
 }
 

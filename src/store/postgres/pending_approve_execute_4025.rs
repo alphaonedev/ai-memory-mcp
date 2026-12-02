@@ -50,8 +50,9 @@ const STATUS_APPROVED: &str = "approved";
 /// requires the marker: stamped just before it (or already present).
 const SQL_COMMIT_APPROVAL: &str = concat!(
     "UPDATE pending_actions \
-     SET status = 'approved', decided_by = $1, decided_at = NOW(), approvals = $2 \
-     WHERE id = $3 AND status = 'pending' AND ",
+     SET status = 'approved', decided_by = $1, decided_at = $2, approvals = $3, \
+         decision_sig = $4, decision_sig_version = $5 \
+     WHERE id = $6 AND status = 'pending' AND ",
     crate::storage::marker_present_pg!("payload")
 );
 
@@ -138,12 +139,21 @@ impl PostgresStore {
                 });
                 let votes = approvals.len();
                 if u32::try_from(votes).unwrap_or(u32::MAX) < quorum {
-                    // Below threshold: record the vote only (nothing executes).
+                    // Below threshold: record the vote + signature only (nothing executes).
+                    let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+                        pending_id,
+                        STATUS_PENDING,
+                        None,
+                        None,
+                        &approvals,
+                    );
                     sqlx::query(
-                        "UPDATE pending_actions SET approvals = $1 \
-                         WHERE id = $2 AND status = 'pending'",
+                        "UPDATE pending_actions SET approvals = $1, decision_sig = $2, decision_sig_version = $3 \
+                         WHERE id = $4 AND status = 'pending'",
                     )
                     .bind(approvals_json(&approvals)?)
+                    .bind(&sig)
+                    .bind(sig_ver)
                     .bind(pending_id)
                     .execute(&mut *tx)
                     .await
@@ -159,11 +169,14 @@ impl PostgresStore {
 
         // Run the effect against the row AS-IF approved while the row lock is
         // held; the decision is not yet durable.
+        let decided_at = crate::storage::pending_decision_sig_8542::utc_now_micros();
+        let decided_at_str =
+            crate::storage::pending_decision_sig_8542::format_utc_micros(decided_at);
         let effect_already_applied = payload_has_effect_marker(&pa.payload);
         let mut as_approved = pa;
         as_approved.status = STATUS_APPROVED.to_string();
         as_approved.decided_by = Some(decider.clone());
-        as_approved.decided_at = Some(chrono::Utc::now().to_rfc3339());
+        as_approved.decided_at = Some(decided_at_str.clone());
         as_approved.approvals = approvals;
         // #4345 — a pending row WITH the marker has its effect applied: only
         // the approval is left to commit, never a second effect. (#4416: the
@@ -184,9 +197,19 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("approve_execute_pending stamp marker", e))?;
             id
         };
+        let (sig, sig_ver) = crate::storage::pending_decision_sig_8542::sign_decision(
+            pending_id,
+            STATUS_APPROVED,
+            Some(&decider),
+            Some(&decided_at_str),
+            &as_approved.approvals,
+        );
         let committed = sqlx::query(SQL_COMMIT_APPROVAL)
             .bind(&decider)
+            .bind(decided_at)
             .bind(approvals_json(&as_approved.approvals)?)
+            .bind(&sig)
+            .bind(sig_ver)
             .bind(pending_id)
             .execute(&mut *tx)
             .await

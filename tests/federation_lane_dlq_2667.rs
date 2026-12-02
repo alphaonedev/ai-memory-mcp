@@ -282,6 +282,7 @@ fn sample_pending() -> PendingAction {
         decided_by: None,
         decided_at: None,
         approvals: vec![],
+        decision_attestation: None,
     }
 }
 

@@ -231,11 +231,13 @@ pub fn count_approved_without_effect_marker(conn: &Connection) -> Result<u64> {
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
-/// #4025 — the approval-commit compare-and-set: lands the decision (and the
-/// final consensus vote) only if no other decision landed meanwhile.
+/// #4025 + #8542 — the approval-commit compare-and-set: lands the decision (and
+/// the final consensus vote + at-rest daemon signature) only if no other
+/// decision landed meanwhile.
 const SQL_COMMIT_APPROVAL: &str = "UPDATE pending_actions \
-     SET status = 'approved', decided_by = ?1, decided_at = ?2, approvals = ?3 \
-     WHERE id = ?4 AND status = 'pending'";
+     SET status = 'approved', decided_by = ?1, decided_at = ?2, approvals = ?3, \
+         decision_sig = ?4, decision_sig_version = ?5 \
+     WHERE id = ?6 AND status = 'pending'";
 
 /// Approve `pending_id` for the federation receive funnel, executing its
 /// effect BEFORE the approval becomes durable (module docs).
@@ -306,10 +308,17 @@ pub fn approve_execute_pending_action(
             });
             let votes = approvals.len();
             if u32::try_from(votes).unwrap_or(u32::MAX) < quorum {
-                // Below threshold: record the vote only (nothing executes).
+                // Below threshold: record the vote + signature only (nothing executes).
+                let (sig, sig_ver) = super::pending_decision_sig_8542::sign_decision(
+                    pending_id,
+                    STATUS_PENDING,
+                    None,
+                    None,
+                    &approvals,
+                );
                 conn.execute(
-                    "UPDATE pending_actions SET approvals = ?1 WHERE id = ?2 AND status = 'pending'",
-                    params![serde_json::to_string(&approvals)?, pending_id],
+                    "UPDATE pending_actions SET approvals = ?1, decision_sig = ?2, decision_sig_version = ?3 WHERE id = ?4 AND status = 'pending'",
+                    params![serde_json::to_string(&approvals)?, sig, sig_ver, pending_id],
                 )?;
                 return Ok(FederatedApproveOutcome::VotePending { votes, quorum });
             }
@@ -318,7 +327,9 @@ pub fn approve_execute_pending_action(
     };
 
     // Run the effect against the row AS-IF approved; nothing is durable yet.
-    let decided_at = chrono::Utc::now().to_rfc3339();
+    let decided_at = super::pending_decision_sig_8542::format_utc_micros(
+        super::pending_decision_sig_8542::utc_now_micros(),
+    );
     let effect_already_applied = payload_has_effect_marker(&pa.payload);
     let mut as_approved = pa;
     as_approved.status = STATUS_APPROVED.to_string();
@@ -338,13 +349,22 @@ pub fn approve_execute_pending_action(
         id
     };
 
-    // The effect landed: commit the decision that authorized it.
+    // The effect landed: commit the decision + at-rest daemon signature (#8542).
+    let (sig, sig_ver) = super::pending_decision_sig_8542::sign_decision(
+        pending_id,
+        STATUS_APPROVED,
+        Some(&decider),
+        Some(&decided_at),
+        &as_approved.approvals,
+    );
     let committed = conn.execute(
         SQL_COMMIT_APPROVAL,
         params![
             decider,
             decided_at,
             serde_json::to_string(&as_approved.approvals)?,
+            sig,
+            sig_ver,
             pending_id
         ],
     )?;
