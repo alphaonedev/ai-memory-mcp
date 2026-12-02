@@ -80,6 +80,10 @@ fn live_row(path: &Path, id: &str) -> Option<(String, String, String)> {
         .map(|m| (m.title, m.content, m.updated_at))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run_sync(local: &Path, remote: &Path, direction: &str) -> (i32, serde_json::Value, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
@@ -378,6 +382,10 @@ fn sync_8912_refused_row_is_counted_and_exits_incomplete() {
 /// row counted as applied (or under any other counter, or under a new wire
 /// key) fails. Text mode names the same zero.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
     let cases: [(&str, serde_json::Value, &str); 3] = [
         (
@@ -518,6 +526,10 @@ enum Concurrent {
 
 /// N-1 — start the blocker (`BEGIN IMMEDIATE` on `dest`), spawn a REAL
 /// `sync`, and prove it is waiting on the lock before returning both.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_blocked_sync(
     direction: &str,
     local: &Path,

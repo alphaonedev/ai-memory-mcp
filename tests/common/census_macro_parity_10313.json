@@ -1,0 +1,15 @@
+[
+  ["macro_rules! m {\n    ($m:ident) => { $m!(x) };\n}\n", [["$m!", 2]]],
+  ["macro_rules! m {\n    ($t:ty) => { Vec::<$t>::new() };\n}\n", [["<$t", 2]]],
+  ["macro_rules! m {\n    ($t:path) => { $t::new() };\n}\n", [["$t::", 2]]],
+  ["macro_rules! m {\n    ($t:ident) => { $t { a: 1 } };\n}\n", [["$t{", 2]]],
+  ["macro_rules! m {\n    ($($p:ident)::+) => { $($p)::+ };\n}\n", [["$(..)::", 2], ["$(..)::", 2]]],
+  ["#[proc_macro]\npub fn m(i: T) -> T { i }\n", [["proc-macro", 1]]],
+  ["macro mk() { 1 }\n", [["decl-macro", 1]]],
+  ["fn f() { foo!(Command); }\n", [["hot-arg", 1]]],
+  ["macro_rules! println { () => {} }\n", [["allow-redefined", 1]]],
+  ["use x::y as println;\n", [["allow-renamed", 1]]],
+  ["macro_rules! outer {\n    () => {\n        macro_rules! inner {\n            ($t:ident) => { $t { a: 1 } };\n        }\n        foo!(bar!(Command));\n    };\n}\n", [["$t{", 4], ["hot-arg", 6], ["hot-arg", 6]]],
+  ["fn f() {\n    let s = \"$t { a } foo!(Command) $m!\";\n    // $t { a } foo!(Command)\n    /* <$t $x::y */\n}\n", []],
+  ["fn f() { println!(\"{:?}\", Command); }\n", []]
+]

@@ -70,6 +70,10 @@ const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4370_CHILD";
 /// injected via `Command::env` / `Command::env_remove` (no in-process env
 /// mutation). Returns `true` inside the child process, or `false` after the
 /// parent has spawned and verified the child succeeded.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn run_in_posture_child(test_name: &str) -> bool {
     if std::env::var_os(CHILD_POSTURE_ENV).is_some() {
         return true;

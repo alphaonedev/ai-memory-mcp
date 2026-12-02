@@ -360,6 +360,10 @@ impl Sandbox {
     /// Build a command for the shipped binary with `--db <scratch> <args>`.
     /// `no_config` false removes `AI_MEMORY_NO_CONFIG` so the sandbox
     /// `config.toml` loads.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+    )]
     fn cmd(&self, args: &[&str], no_config: bool) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
         cmd.arg("--db")

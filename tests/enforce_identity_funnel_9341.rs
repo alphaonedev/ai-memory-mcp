@@ -1223,6 +1223,10 @@ fn b8_claimed_id_is_escaped_and_bounded_9341() {
 /// B-8 dedup: the WARN is due once per (key, claimed id); the counter counts
 /// every call; the set never grows past its cap.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn b8_dedup_per_key_and_claimed_id_is_bounded_9341() {
     use ai_memory::handlers::advisory_identity_report::{
         ADVISORY_UNPROVEN_DEDUP_CAP, advisory_unproven_total, observe_unproven_claim,

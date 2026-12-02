@@ -1051,13 +1051,8 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     let unkeyed_strict_agent = "ai:unkeyed-strict-10408";
     if std::env::var(CHILD_ROLE_ENV).as_deref() != Ok("child") {
         let _ = crate::identity::test_key_dir::install();
-        let scratch_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
-        std::fs::create_dir_all(&scratch_root).expect("create .local-runs scratch root");
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("p3_pending_10408_")
-            .tempdir_in(&scratch_root)
-            .expect("tmp dir in .local-runs");
-        let db_file = tmp_dir.path().join("p3_pending_10408.db");
+        let sandbox = crate::test_support::TestSandbox::new();
+        let db_file = sandbox.root().join("p3_pending_10408.db");
         {
             let conn = db::open(&db_file).expect("open seed db");
             db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
@@ -1065,17 +1060,21 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
             db::register_agent(&conn, unkeyed_strict_agent, "nhi", &[])
                 .expect("register unkeyed strict agent");
         }
-        let mut cmd = crate::spawn_audit::audited_command(
-            std::env::current_exe().expect("current_exe"),
+        let output = crate::test_support::SandboxedTestChild::new(
             "tests::pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408",
-        );
-        cmd.args(["--exact", EXACT_PATH, "--nocapture", "--test-threads=1"])
-            .env(CHILD_ROLE_ENV, "child")
-            .env(CHILD_DB_ENV, &db_file)
-            .env(db::REQUIRE_WHY_TRACE_ENV, "1")
-            .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact")
-            .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "1");
-        let output = cmd.output().expect("spawn isolated child");
+            &sandbox,
+        )
+        .args(["--exact", EXACT_PATH, "--nocapture", "--test-threads=1"])
+        .env(CHILD_ROLE_ENV, "child")
+        .env(CHILD_DB_ENV, &db_file)
+        .env(db::REQUIRE_WHY_TRACE_ENV, "1")
+        .env("AI_MEMORY_SECRET_SCREEN_MODE", "redact")
+        .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "1")
+        .run_bounded(
+            crate::test_support::TEST_CHILD_TIMEOUT,
+            "pending_store_collision_10408",
+        )
+        .expect("spawn isolated child");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(

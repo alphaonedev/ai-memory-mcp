@@ -83,6 +83,10 @@ impl Probe {
 
 const PROBES: [Probe; 2] = [Probe::Llm, Probe::Embeddings];
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn scratch(tag: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix(&format!("doctor-egress-4121-{tag}-"))
@@ -129,6 +133,10 @@ fn run_doctor(
 
 /// Run `doctor --json` with every inference lane variable cleared, then
 /// `lane` set, under `posture`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn spawn_doctor(dir: &Path, db: &Path, lane: &[(String, String)], posture: Option<&str>) -> Output {
     let home = dir.join("home");
     std::fs::create_dir_all(home.join(".config")).expect("scratch home");

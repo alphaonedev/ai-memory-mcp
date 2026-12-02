@@ -16,34 +16,16 @@ const CHILD_ROOT_ENV_10141: &str = "AI_MEMORY_TEST_10141_ROOT";
 fn run_10141_in_child(test_path: &str, body: impl FnOnce(std::path::PathBuf, std::path::PathBuf)) {
     if let Some(root_os) = std::env::var_os(CHILD_ROOT_ENV_10141) {
         let root = std::path::PathBuf::from(root_os);
-        let key_dir =
-            std::path::PathBuf::from(std::env::var_os("AI_MEMORY_KEY_DIR").expect("child key dir"));
+        let key_dir = crate::identity::keypair::default_key_dir().expect("child key dir");
         let db_path = root.join("store.db");
         body(key_dir, db_path);
         return;
     }
-    let root = crate::identity::test_key_dir::private_tempdir();
-    let key_dir = root.path().join("keys");
-    let witness_dir = root.path().join("witness");
-    let home_dir = root.path().join("home");
-    for d in [&key_dir, &witness_dir, &home_dir] {
-        std::fs::create_dir_all(d).expect("mkdir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
-                .expect("chmod 0700");
-        }
-    }
-    let exe = std::env::current_exe().expect("current test binary");
-    let out = std::process::Command::new(exe)
+    let sandbox = crate::test_support::TestSandbox::new();
+    let out = crate::test_support::SandboxedTestChild::new("succession_txn_10141_tests", &sandbox)
         .args(["--exact", test_path, "--nocapture"])
-        .env("HOME", &home_dir)
-        .env("AI_MEMORY_NO_CONFIG", "1")
-        .env("AI_MEMORY_KEY_DIR", &key_dir)
-        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-        .env(CHILD_ROOT_ENV_10141, root.path())
-        .output()
+        .env(CHILD_ROOT_ENV_10141, sandbox.root())
+        .run_bounded(std::time::Duration::from_secs(60), test_path)
         .expect("spawn 10141 child");
     assert!(
         out.status.success(),
@@ -205,6 +187,10 @@ fn check_arming_allowlist_10141(files: &[(String, String)]) -> Vec<String> {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn source_ratchet_no_unwrapped_arming_calls_10141() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = std::process::Command::new("git")

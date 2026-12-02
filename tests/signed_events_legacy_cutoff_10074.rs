@@ -762,6 +762,10 @@ fn s6_legacy_rows_above_cutoff_fail_exactly_10074() {
 /// signs nothing, the flag mints once (exit 0), a second order is refused
 /// (exit 1), and the walk is clean afterwards (exit 0).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn s8_cli_mint_once_on_explicit_flag_10074() {
     let root = home_sandbox::per_test_dir("cli-mint-10074-");
     let child_env = home_sandbox::child_env(root.path());
@@ -1554,6 +1558,10 @@ fn agent_signed_rows_alone_are_clean_and_linkage_checked_10105() {
 /// in text that they were NOT verified, and in JSON counts them apart and
 /// never reports the chain fully verified.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_reports_agent_signed_rows_not_verified_10105() {
     let root = home_sandbox::per_test_dir("cli-agent-10105-");
     let child_env = home_sandbox::child_env(root.path());
@@ -1636,6 +1644,10 @@ fn cli_reports_agent_signed_rows_not_verified_10105() {
 /// instead of reporting on the local sqlite file. The URL names a closed
 /// port, so nothing is ever connected to.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn chain_walk_refuses_a_postgres_store_10106() {
     const CLOSED_PG_URL: &str = "postgres://nobody@127.0.0.1:1/none";
     let root = home_sandbox::per_test_dir("cli-pgwalk-10106-");

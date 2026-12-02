@@ -7632,6 +7632,10 @@ mod tests {
     /// refused, which reads as a surviving anchor (fail closed).
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "runs the system tool mkfifo, a binary not built from this repo, so outside the #10176 isolation gate"
+    )]
     fn head_anchor_reader_refuses_a_fifo_and_links_promptly_4303() {
         let tmp = TempDir::new().unwrap();
         let fifo = tmp.path().join("fifo.log");
@@ -8524,7 +8528,6 @@ mod unsigned_ledger_3354_tests {
 #[cfg(test)]
 mod witness_key_dir_isolation_10421_tests {
     use super::*;
-    use std::process::Command;
 
     const PROBE_ENV: &str = "AI_MEMORY_WITNESS_LIB_PROBE_10421";
     const SCRATCH_HOME_ENV: &str = "AI_MEMORY_WITNESS_LIB_HOME_10421";
@@ -8546,6 +8549,10 @@ mod witness_key_dir_isolation_10421_tests {
             "#10421 cfg(test) witness_key_dir() fell back under HOME: {}",
             witness_dir.display()
         );
+
+        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
+            .expect("append_restore_sanction must target isolated sandbox, not HOME");
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -8573,40 +8580,38 @@ mod witness_key_dir_isolation_10421_tests {
                 role_dir.display()
             );
         }
-
-        append_restore_sanction(r#"{"probe":"10421-lib"}"#)
-            .expect("append_restore_sanction must target isolated sandbox, not HOME");
     }
 
     #[test]
     fn witness_key_dir_never_falls_back_to_home_config_under_cfg_test_10421() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".local-runs")
-            .join("witness-lib-10421");
-        std::fs::create_dir_all(&root).expect("create .local-runs scratch root");
-        let scratch_home = tempfile::Builder::new()
-            .prefix("home-")
-            .tempdir_in(&root)
-            .expect("create scratch home");
+        let sandbox = crate::test_support::TestSandbox::new();
+        let scratch_home = sandbox.root().join("scratch-home");
+        std::fs::create_dir_all(&scratch_home).expect("mkdir scratch home");
+        let sandbox_witness = sandbox.root().join("home").join("witness-keys");
+        std::fs::create_dir_all(&sandbox_witness).expect("mkdir sandbox witness dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&sandbox_witness, std::fs::Permissions::from_mode(0o700))
+                .expect("chmod 0700 sandbox witness dir");
+        }
 
-        let out = Command::new(std::env::current_exe().expect("current_exe"))
-            .args([
-                "--exact",
-                "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
-                "--nocapture",
-            ])
-            .env(PROBE_ENV, "1")
-            .env(SCRATCH_HOME_ENV, scratch_home.path())
-            .env("HOME", scratch_home.path())
-            .env("XDG_CONFIG_HOME", scratch_home.path().join(".config"))
-            .env("AI_MEMORY_NO_CONFIG", "1")
-            .env_remove(WITNESS_KEY_DIR_ENV)
-            .env_remove(WITNESS_PUBKEY_ENV)
-            .env_remove(RECORDER_KEY_DIR_ENV)
-            .env_remove(JUDGE_KEY_DIR_ENV)
-            .env_remove(STOPPER_KEY_DIR_ENV)
-            .output()
-            .expect("spawn lib witness probe");
+        let out = crate::test_support::SandboxedTestChild::new(
+            "governance::audit::witness_key_dir_isolation_10421",
+            &sandbox,
+        )
+        .args([
+            "--exact",
+            "governance::audit::witness_key_dir_isolation_10421_tests::witness_key_dir_lib_probe_10421",
+            "--nocapture",
+        ])
+        .env(PROBE_ENV, "1")
+        .env(SCRATCH_HOME_ENV, &scratch_home)
+        .run_bounded(
+            crate::test_support::TEST_CHILD_TIMEOUT,
+            "witness_key_dir_isolation_10421",
+        )
+        .expect("spawn lib witness probe");
 
         assert!(
             out.status.success(),
@@ -8616,7 +8621,6 @@ mod witness_key_dir_isolation_10421_tests {
         );
         assert!(
             !scratch_home
-                .path()
                 .join(".config")
                 .join("ai-memory")
                 .join("witness-keys")
@@ -8625,7 +8629,7 @@ mod witness_key_dir_isolation_10421_tests {
         );
         assert!(
             !scratch_home
-                .path()
+                .as_path()
                 .join("Library")
                 .join("Application Support")
                 .join("ai-memory")
@@ -8634,7 +8638,7 @@ mod witness_key_dir_isolation_10421_tests {
             "#10421 macOS Application Support witness-keys dir must stay absent under HOME"
         );
         assert_eq!(
-            std::fs::read_dir(scratch_home.path())
+            std::fs::read_dir(scratch_home.as_path())
                 .expect("read scratch home")
                 .count(),
             0,

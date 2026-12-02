@@ -139,6 +139,10 @@ fn publish(src: &Path, dest: &Path) -> Output {
     publish_with(src, dest, &[], &[])
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn publish_with(src: &Path, dest: &Path, extra_args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(bin());
     cmd.env_clear().env("AI_MEMORY_NO_CONFIG", "1");
@@ -377,6 +381,10 @@ fn w8_a_same_owner_hand_off_publishes_nothing_3971() {
 // ---- W-9: the mode is exclusive ------------------------------------------
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn w9_every_other_mode_or_serving_flag_is_refused_with_publish_3971() {
     let sb = Sandbox::new();
     write_mode(&sb.src(), &snapshot_json(), 0o600);
@@ -459,6 +467,10 @@ fn tree(root: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn w9_w3_every_accepted_combination_reads_no_config_db_or_key_and_binds_nothing_3971() {
     let sb = Sandbox::new();
     write_mode(&sb.src(), &snapshot_json(), 0o600);
@@ -513,6 +525,10 @@ fn w9_w3_every_accepted_combination_reads_no_config_db_or_key_and_binds_nothing_
 // ---- W-10: no environment variable changes the mode ------------------------
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn w10_no_environment_variable_changes_the_publish_mode_3971() {
     let sb = Sandbox::new();
     write_mode(&sb.src(), &snapshot_json(), 0o600);

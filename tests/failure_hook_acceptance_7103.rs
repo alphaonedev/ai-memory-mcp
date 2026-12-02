@@ -92,6 +92,10 @@ fn hooks_do_not_mutate_process_environment_7104() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn ordinary_clock_extrema_7106() {
     if std::env::var_os(CHILD_ENV).is_some() {
         scenarios::sqlite_clock(0);
@@ -137,6 +141,10 @@ fn ordinary_clock_extrema_7106() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn ordinary_artifact_inactive_7103() {
     if std::env::var_os(CHILD_ENV).is_some() {
         #[cfg(feature = "sal-postgres")]

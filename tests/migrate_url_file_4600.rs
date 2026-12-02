@@ -34,6 +34,10 @@ use std::process::Output;
 /// A password that must never reach stdout, stderr or a log line.
 const TEST_SECRET_4600: &str = "s3cr3t-4600-argv-leak";
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn run(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let home = dir.join("home");
     std::fs::create_dir_all(home.join(".config")).expect("scratch home");

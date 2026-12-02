@@ -4922,6 +4922,10 @@ mod scan {
     }
 
     /// The findings of every tracked file under `root`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+    )]
     pub fn check_tree(root: &Path, tables: &Tables) -> Vec<String> {
         let listing = match Command::new("git")
             .arg("-C")
@@ -5756,6 +5760,10 @@ fn tree_case(
 }
 
 /// Writes `files` under a fresh directory and tracks them in a new git repository.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn fixture_tree(name: &str, files: &[(&str, Vec<u8>)]) -> std::path::PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(FIXTURE_DIR)

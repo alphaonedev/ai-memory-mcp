@@ -1030,6 +1030,10 @@ async fn postgres_same_key_rebind_writes_nothing_10109() {
 /// wire body equal to `BIND_PROOF_REFUSED`. Runs in an isolated child process
 /// so the global tracing callsite cache cannot race sibling tests.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn bind_pubkey_route_existing_identity_refusal_logs_succession_without_secrets_10109() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
@@ -2198,6 +2202,10 @@ async fn sqlite_sal_lineage_refusal_preserves_typed_cause_10227() {
 /// non-canonical stored key refusals while keeping the HTTP 403 wire response
 /// identically opaque (`BIND_PROOF_REFUSED`).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn bind_pubkey_route_closed_history_logs_exact_recovery_reason_10109() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
@@ -2432,6 +2440,10 @@ async fn bind_pubkey_route_closed_history_log_child_10109() {
 /// identically opaque (`BIND_PROOF_REFUSED`).
 #[cfg(feature = "sal-postgres")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn postgres_bind_pubkey_route_refusal_causes_and_audit_10229() {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([

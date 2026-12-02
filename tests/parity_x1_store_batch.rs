@@ -137,6 +137,10 @@ async fn x1b_postgres_store_batch_atomic() {
 /// The reserved .invalid host ensures this negative control cannot reach a DB.
 #[cfg(feature = "sal-postgres")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn x1_pg_lane_guard_precedes_connect() {
     let url = format!(
         "postgres://parity.invalid:{}/{}",

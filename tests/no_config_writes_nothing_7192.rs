@@ -43,6 +43,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 /// fresh scratch layout and return the fake HOME plus every entry found below
 /// it. The DB, key directory, and audit directory are all pinned OUTSIDE the
 /// fake HOME, so the walk is identical on macOS and Linux.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn boot_in_fresh_home(no_config: bool) -> (tempfile::TempDir, PathBuf, Vec<PathBuf>) {
     let dir = tempfile::tempdir_in(scratch_root()).expect("tempdir under .local-runs");
     let home = dir.path().join("home");

@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+mod common;
+use common::child_stdin_report;
 #[path = "common/mcp_stdio_child.rs"]
 mod mcp_stdio_child;
 #[path = "common/mcp_wait.rs"]

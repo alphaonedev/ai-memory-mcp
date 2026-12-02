@@ -52,7 +52,6 @@ const SHARED_KEY: &str = "8535-shared-transport-key";
 const ADMIN_TOKEN: &str = "8535-per-agent-admin-token-0123456789abcdef";
 const ADMIN: &str = "ai:ops-admin-8535";
 const TARGET: &str = "ai:victim-8535";
-const DENY_REASON: &str = "claimed_admin_not_key_authenticated";
 const MINT_ACTION: &str = "agent_api_key_mint";
 const REVOKE_ACTION: &str = "agent_api_key_revoke";
 

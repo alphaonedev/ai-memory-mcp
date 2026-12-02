@@ -36,6 +36,10 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn auto_atomise_run_leaves_its_tmpdir_empty_8634() {
     let child_tmp = tempfile::Builder::new()
         .prefix(CHILD_TMPDIR_PREFIX)

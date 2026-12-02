@@ -208,6 +208,10 @@ impl ScratchCluster {
         ))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: runs PostgreSQL CLI tool for isolated test cluster (child env isolation: #10183)"
+    )]
     fn tool(&self, name: &str) -> Command {
         let mut cmd = Command::new(self.bindir.join(name));
         cmd.env("TMPDIR", &self.root);

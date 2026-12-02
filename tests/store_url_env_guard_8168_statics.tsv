@@ -332,6 +332,7 @@ src/subscriptions/webhook_ssrf_8203_tests.rs	DNS_ANSWER	thread-local: thread-loc
 src/subscriptions/webhook_tls_receiver_6401_tests.rs	RECEIVER_PORT	atomic: atomic value; single atomic operations, not a lock over the environment
 src/synthesis/mod.rs	SYNTHESIS_DEPTH	thread-local: thread-local state; orders nothing across threads (Per-thread counter tracking how deep into the synthesis-pass call stack the current `memory_store` invocation ...)
 src/synthesis/mod.rs	SYNTHESIS_PROMPT_MAX_CHARS	atomic: atomic value; single atomic operations, not a lock over the environment (v0.7.0 Cluster-B (issue #767, PERF-7) — running maximum prompt size (in characters) seen across all ...)
+src/test_support.rs	BASE	once: caches off-HOME isolated temp root for TestSandbox child directories
 src/test_support.rs	LOCK	lock: lib test lock in a file whose tests write env variables; a lock of its own, separate from the store-url env lock (Process-wide lock serialising every test that reads or writes the lineage-DAG atomics (`LINEAGE_DAG`, ...)
 src/test_support.rs	PRISTINE	once: value computed once; no lock is held after init
 src/test_support.rs	REGISTERED	once: value computed once; no lock is held after init (Copy `governance::audit::register_exit_drain` without adding a dependency.)
@@ -729,6 +730,7 @@ tests/sync_since_clock_authn_peer_9596.rs	LOCK	lock: shared state behind a lock;
 tests/sync_since_visibility_gate_948.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Process-global async mutex so the env-var manipulations don't race on parallel `cargo test`.)
 tests/synthesis_ownership_gate_3173.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
 tests/synthesis_ownership_gate_3173.rs	ONCE	once: value computed once; no lock is held after init
+tests/test_child_spawner_isolation_10176.rs	NEXT	atomic: unique suffix for temporary scan directories in test_child_spawner_isolation_10176
 tests/tls_import_daemon_3709.rs	SANDBOX_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Both cells write into the ONE process sandbox:)
 tests/transcript_extractor.rs	BIN	once: value computed once; no lock is held after init (Build the reference extractor binary and return the absolute path to it.)
 tests/transcript_extractor.rs	RUN_SEQ	atomic: atomic value; single atomic operations, not a lock over the environment (v1.0.0 #3140 — disambiguates the per-invocation capture files when several test threads run the extractor ...)

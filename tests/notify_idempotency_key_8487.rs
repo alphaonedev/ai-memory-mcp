@@ -349,6 +349,10 @@ fn mcp_schema_names_the_idempotency_key_field_8487() {
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli(root: &Path, sender: &str) -> Command {
     let keys = root.join("keys");
     std::fs::create_dir_all(&keys).unwrap();

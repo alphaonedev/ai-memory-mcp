@@ -385,6 +385,10 @@ fn missing_cutoff_refuses_every_payload_only_row_10074() {
 /// S-8 — the CLI verifier passes a verifier: with the audit pin enrolled it
 /// reports the forged row and exits non-zero.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
 fn cli_verify_signed_events_chain_convicts_forged_row_10074() {
     let (dir, path, conn) = open_db();
     for n in 1..=GENUINE_ROWS {

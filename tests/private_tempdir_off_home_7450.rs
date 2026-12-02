@@ -54,6 +54,10 @@ fn private_tempdir_probe() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn private_tempdir_is_off_home_when_tmpdir_is_under_home_7450() {
     let home = tempfile::tempdir().unwrap();
     let tmp = home.path().join("tmp");

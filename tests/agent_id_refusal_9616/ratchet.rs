@@ -1067,6 +1067,10 @@ fn open_source(root: &Path, rel: &str) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| NOT_UTF8)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: runs git to inspect tracked repo files (child env isolation: #10183)"
+)]
 fn tracked_rs(root: &Path) -> Vec<String> {
     let out = std::process::Command::new("git")
         .arg("-C")

@@ -69,6 +69,10 @@ fn leftovers(dir: &Path) -> Vec<String> {
 }
 
 /// Run the child fixture with a private `TMPDIR` and return what it left behind.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-runs this test binary as a child process (child env isolation: #10183)"
+)]
 fn run_child_and_list(forget: bool) -> Vec<String> {
     let private = tempfile::Builder::new()
         .prefix(if forget { "forget" } else { "retain" })

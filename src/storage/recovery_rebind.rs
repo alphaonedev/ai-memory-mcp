@@ -1203,21 +1203,10 @@ mod tests {
     use crate::storage::row_attest::Outcome;
     use crate::storage::row_attest::sqlite::{TxnArmed, verify_sqlite_with};
     use ed25519_dalek::Signer as _;
-    use tempfile::TempDir;
 
     const FAULT_CHILD_ROOT_ENV: &str = "AI_MEMORY_TEST_RECOVERY_FAULT_ROOT";
     const FAULT_CHILD_AGENT_ENV: &str = "AI_MEMORY_TEST_RECOVERY_FAULT_AGENT";
     const FAULT_CHILD_POINT_ENV: &str = "AI_MEMORY_TEST_RECOVERY_FAULT_POINT";
-
-    fn private_dir() -> TempDir {
-        let mut b = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            b.permissions(fs::Permissions::from_mode(0o700));
-        }
-        b.tempdir().expect("create 0700 tempdir")
-    }
 
     fn mkdir_0700(dir: &Path) {
         fs::create_dir_all(dir).expect("mkdir");
@@ -1229,12 +1218,10 @@ mod tests {
     }
 
     fn spawn_fault_child(test_path: &str, agent: &str, point_idx: Option<usize>) {
-        let root = private_dir();
-        let anchor_dir = root.path().join("keys");
-        let witness_dir = root.path().join("witness");
-        let home_dir = root.path().join("home");
-        let guardians_dir = root.path().join("guardians");
-        for d in [&anchor_dir, &witness_dir, &home_dir, &guardians_dir] {
+        let sandbox = crate::test_support::TestSandbox::new();
+        let anchor_dir = sandbox.root().join("keys");
+        let guardians_dir = sandbox.root().join("guardians");
+        for d in [&anchor_dir, &guardians_dir] {
             mkdir_0700(d);
         }
         let g0 = keypair::generate("g0").expect("g0");
@@ -1249,22 +1236,24 @@ mod tests {
             g1.public_base64(),
             g2.public_base64()
         );
-        let exe = std::env::current_exe().expect("current test binary");
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(["--exact", test_path, "--nocapture"])
-            .env("HOME", &home_dir)
-            .env("AI_MEMORY_NO_CONFIG", "1")
-            .env("AI_MEMORY_KEY_DIR", &anchor_dir)
-            .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_dir)
-            .env(RECOVERY_GUARDIAN_PUBKEYS_ENV, &gpubs)
-            .env(RECOVERY_THRESHOLD_ENV, "2")
-            .env_remove("AI_MEMORY_STORE_URL")
-            .env(FAULT_CHILD_ROOT_ENV, root.path())
-            .env(FAULT_CHILD_AGENT_ENV, agent);
+        let mut child = crate::test_support::SandboxedTestChild::new(
+            "storage::recovery_rebind::fault_child",
+            &sandbox,
+        )
+        .args(["--exact", test_path, "--nocapture"])
+        .env(RECOVERY_GUARDIAN_PUBKEYS_ENV, &gpubs)
+        .env(RECOVERY_THRESHOLD_ENV, "2")
+        .env(FAULT_CHILD_ROOT_ENV, sandbox.root())
+        .env(FAULT_CHILD_AGENT_ENV, agent);
         if let Some(idx) = point_idx {
-            cmd.env(FAULT_CHILD_POINT_ENV, idx.to_string());
+            child = child.env(FAULT_CHILD_POINT_ENV, idx.to_string());
         }
-        let out = cmd.output().expect("spawn hermetic recovery fault child");
+        let out = child
+            .run_bounded(
+                crate::test_support::TEST_CHILD_TIMEOUT,
+                "recovery_rebind_fault_child",
+            )
+            .expect("spawn hermetic recovery fault child");
         assert!(
             out.status.success(),
             "hermetic child {test_path} (agent={agent}) failed: status={:?}\nstdout:\n{}\nstderr:\n{}",

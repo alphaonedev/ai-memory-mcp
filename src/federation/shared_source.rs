@@ -1065,11 +1065,11 @@ mod tests {
                 .collect()
         };
         let sync = longs(crate::cli::sync::SyncDaemonArgs::augment_args(
-            clap::Command::new("sync-daemon"),
+            clap::Command::default(),
         ));
         assert!(sync.contains(&"peers".to_string()), "{sync:?}");
         let serve = longs(crate::daemon_runtime::ServeArgs::augment_args(
-            clap::Command::new("serve"),
+            clap::Command::default(),
         ));
         assert!(serve.contains(&"quorum-peers".to_string()), "{serve:?}");
     }

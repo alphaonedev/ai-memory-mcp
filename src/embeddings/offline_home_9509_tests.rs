@@ -182,25 +182,6 @@ const ROWS: [(Host, CellCache); 8] = [
     (Host::NoCache, CellCache::None),
 ];
 
-/// The directories the cell builds for its child, all under one root.
-struct CellDirs {
-    root: tempfile::TempDir,
-}
-
-impl CellDirs {
-    fn new() -> Self {
-        let root = tempfile::tempdir().expect("cell root");
-        for name in ["home", "config", "cache", "data", "state", "tmp"] {
-            std::fs::create_dir_all(root.path().join(name)).expect("mk cell dir");
-        }
-        Self { root }
-    }
-
-    fn dir(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-}
-
 /// Write the host state under `dir` and return the variables a process on
 /// that host inherits.
 fn host_env(host: Host, dir: &Path) -> Vec<(&'static str, OsString)> {
@@ -246,51 +227,22 @@ fn host_env(host: Host, dir: &Path) -> Vec<(&'static str, OsString)> {
     }
 }
 
-/// The only variable of the parent the child keeps: the coverage profile
-/// path, so a `cargo llvm-cov` run still counts the child (it names a file
-/// to write, never one the child reads).
-const PASS_THROUGH: [&str; 1] = ["LLVM_PROFILE_FILE"];
-
-/// The child: the leaker and the probe, one thread, with the cell's dirs.
-fn child_command(cell: &CellDirs, host: &[(&'static str, OsString)]) -> std::process::Command {
-    let mut cmd = crate::spawn_audit::audited_command(
-        std::env::current_exe().expect("current_exe"),
-        CELL_MODULE,
-    );
-    cmd.args(["--exact", LEAKER, PROBE, "--nocapture", "--test-threads=1"]);
-    // What the child would inherit on that host ...
-    cmd.envs(host.iter().map(|(k, v)| (*k, v)));
-    // ... and none of it reaches the child: the cell builds its environment
-    // complete (ruling b29 127a16a7 (1)).
-    cmd.env_clear();
-    for name in PASS_THROUGH {
-        if let Some(v) = std::env::var_os(name) {
-            cmd.env(name, v);
-        }
-    }
-    cmd.env("HOME", cell.dir("home"))
-        .env("XDG_CONFIG_HOME", cell.dir("config"))
-        .env("XDG_CACHE_HOME", cell.dir("cache"))
-        .env("XDG_DATA_HOME", cell.dir("data"))
-        .env("XDG_STATE_HOME", cell.dir("state"))
-        .env("TMPDIR", cell.dir("tmp"))
-        .env(CHILD_ROLE_ENV, "1");
-    cmd
-}
-
 /// Run one row; return its failures (empty = the row holds).
 fn run_row(host: Host, cache: CellCache) -> Vec<String> {
     let host_dir = tempfile::tempdir().expect("host dir");
-    let cell = CellDirs::new();
-    let cell_home = cell.dir("home");
+    let _host_env = host_env(host, host_dir.path());
+    let sandbox = crate::test_support::TestSandbox::new();
+    let cell_home = sandbox.root().join("home");
     let snapshot_main = model_repo(&home_hub(&cell_home))
         .join("snapshots")
         .join("main");
     if matches!(cache, CellCache::Staged) {
         stage_main_layout(&home_hub(&cell_home));
     }
-    let output = child_command(&cell, &host_env(host, host_dir.path()))
-        .output()
+    let output = crate::test_support::SandboxedTestChild::new(CELL_MODULE, &sandbox)
+        .args(["--exact", LEAKER, PROBE, "--nocapture", "--test-threads=1"])
+        .env(CHILD_ROLE_ENV, "1")
+        .run_bounded(crate::test_support::TEST_CHILD_TIMEOUT, CELL_MODULE)
         .expect("spawn child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -326,10 +278,10 @@ fn run_row(host: Host, cache: CellCache) -> Vec<String> {
     );
     for (name, path) in &paths {
         need(
-            Path::new(path).starts_with(cell.root.path()),
+            Path::new(path).starts_with(sandbox.root()),
             format!(
                 "child path {name}={path} is outside the cell root {}",
-                cell.root.path().display()
+                sandbox.root().display()
             ),
         );
     }
