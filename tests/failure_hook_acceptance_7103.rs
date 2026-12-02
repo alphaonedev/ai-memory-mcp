@@ -5,7 +5,7 @@
 use ai_memory as library;
 #[path = "../src/failure_hook_tests/scenarios.rs"]
 mod scenarios;
-use scenarios::{CLOCK_ENV, FAIL_ENV, TARGET_ID};
+use scenarios::{CLOCK_ENV, FAIL_ENV, HOOK_TARGET_ID_7029};
 
 const CHILD_ENV: &str = "AI_MEMORY_HOOK_ORDINARY_CHILD";
 
@@ -151,20 +151,20 @@ fn ordinary_artifact_inactive_7103() {
         for auto in [false, true] {
             let conn =
                 ai_memory::db::open(std::path::Path::new(":memory:")).expect("private sqlite");
-            scenarios::sqlite_capture(&conn, TARGET_ID, auto)
+            scenarios::sqlite_capture(&conn, HOOK_TARGET_ID_7029, auto)
                 .expect("ordinary capture must ignore armed fault");
             assert_eq!(scenarios::sqlite_counts(&conn), (1, 1, 1));
-            scenarios::sqlite_stamps(&conn, TARGET_ID);
+            scenarios::sqlite_stamps(&conn, HOOK_TARGET_ID_7029);
         }
         scenarios::sqlite_clock(0);
         return;
     }
     for (fail, clock) in [
         (None, None),
-        (Some(TARGET_ID), None),
+        (Some(HOOK_TARGET_ID_7029), None),
         (None, Some("86400")),
-        (Some(TARGET_ID), Some("-86400")),
-        (Some(TARGET_ID), Some("9223372036854775807")),
+        (Some(HOOK_TARGET_ID_7029), Some("-86400")),
+        (Some(HOOK_TARGET_ID_7029), Some("9223372036854775807")),
     ] {
         let mut cmd = std::process::Command::new(std::env::current_exe().expect("test executable"));
         cmd.args([
