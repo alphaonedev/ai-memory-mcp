@@ -294,7 +294,7 @@ ENV_KEYS_BY_WORKFLOW = {
             "CARGO_PROFILE_DEV_DEBUG",
             "CARGO_PROFILE_TEST_DEBUG",
         ),
-        (),
+        ("LOAD_GATE_MIN_SUITE_SECS",),
     ),
     "cert-postgres-age.yml": (
         (
@@ -343,6 +343,7 @@ EXPECTED_SKELETON_IGNORED = (
     '    runs-on: [self-hosted, fed]',
     "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
     '    timeout-minutes: 120',
+    '    env:',
     '    steps:',
 )
 EXPECTED_SKELETON_CERT = (
@@ -379,6 +380,8 @@ EXPECTED_SKELETON_CERT = (
 # LOW with precedent, no vote).
 # The step-list tuples are copied from the workflows, never built from them at test time.
 EXPECTED_STEPS_IGNORED = (
+    '      - name: Record job start (#7795)',
+    '        run: echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"',
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
     '        with:',
     '          persist-credentials: false',
@@ -392,6 +395,9 @@ EXPECTED_STEPS_IGNORED = (
     '          base-sha: ${{ github.event.pull_request.base.sha }}',
     '          event-name: ${{ github.event_name }}',
     '          base-ref: ${{ github.base_ref }}',
+    '      - name: Purge runner TMPDIR leftovers (#7748)',
+    "        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.docs.outputs.docs_only != 'true'",
+    '        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply',
     '      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)',
     "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
@@ -404,6 +410,9 @@ EXPECTED_STEPS_IGNORED = (
     '      - name: Point at the native enterprise-fed tier (per-job ephemeral db)',
     "        if: steps.docs.outputs.docs_only != 'true'",
     '        run: |',
+    '      - name: Load gate (#7795)',
+    "        if: steps.docs.outputs.docs_only != 'true'",
+    '        run: python3 -I scripts/ci/load_gate.py --label linux-fed/postgres-ignored --job-timeout-minutes 120 --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"',
     '      - name: cargo test --features sal-postgres -- --ignored',
     "        if: steps.docs.outputs.docs_only != 'true'",
     '        timeout-minutes: 100',
@@ -414,6 +423,9 @@ EXPECTED_STEPS_IGNORED = (
     '      - name: Sweep target/debug to the size cap (self-hosted)',
     "        if: always() && runner.environment == 'self-hosted'",
     '        run: python3 scripts/ci-sweep-target.py --target target --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}',
+    '      - name: Purge runner TMPDIR leftovers (#7748) (post-job)',
+    "        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)",
+    '        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply',
 )
 EXPECTED_STEPS_CERT = (
     '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
@@ -429,6 +441,9 @@ EXPECTED_STEPS_CERT = (
     '          base-sha: ${{ github.event.pull_request.base.sha }}',
     '          event-name: ${{ github.event_name }}',
     '          base-ref: ${{ github.base_ref }}',
+    '      - name: Purge runner TMPDIR leftovers (#7748)',
+    "        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.docs.outputs.docs_only != 'true'",
+    '        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply',
     '      - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)',
     "        if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'",
     '        shell: bash',
@@ -481,6 +496,9 @@ EXPECTED_STEPS_CERT = (
     '      - name: Sweep target/debug to the size cap (self-hosted)',
     "        if: always() && runner.environment == 'self-hosted'",
     '        run: python3 scripts/ci-sweep-target.py --target target --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}',
+    '      - name: Purge runner TMPDIR leftovers (#7748) (post-job)',
+    "        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)",
+    '        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply',
 )
 # decision: pin the run text of every step of the pinned job as a literal tuple over pinning only the steps
 # after the checkout, because the r12 step-list pin already proved the literal-tuple mechanism refuses every
@@ -507,6 +525,8 @@ EXPECTED_RUN_BODIES_IGNORED = (
     '          TEST_OUT=".local-runs/postgres-ignored-run.txt"',
     '          cargo test --features sal-postgres -- --ignored --list | tee "$LIST_OUT"',
     '          LISTED="$(grep -c \': test$\' "$LIST_OUT" || true)"',
+    '          # Listing prebuilds all binaries; charge that time before execution.',
+    '          python3 -I scripts/ci/load_gate.py --label linux-fed/postgres-ignored-pre-test --max-wait-secs 0 --job-timeout-minutes 120 --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"',
     '          set +e',
     '          cargo test --features sal-postgres -- --ignored --test-threads=1 2>&1 | tee "$TEST_OUT"',
     '          rc="${PIPESTATUS[0]}"',
@@ -891,17 +911,28 @@ def run_body_defects(lines, workflow):
     return pin_defects(run_bodies_of(lines), RUN_BODIES_BY_WORKFLOW[workflow], "run-body", len(lines))
 
 
-def deep_line_defects(lines):
-    """Every ``code_lines`` line at indent 6 or deeper above ``    steps:``: a plain-scalar continuation there
-    changes the value YAML reads while every skeleton line stays equal. Comments are never code lines."""
+DEEP_LINES_BY_WORKFLOW = {
+    "postgres-ignored.yml": ('      LOAD_GATE_MIN_SUITE_SECS: "400"',),
+    "cert-postgres-age.yml": (),
+}
+
+
+def deep_line_defects(lines, workflow=None):
+    """Every ``code_lines`` line at indent 6 or deeper above ``    steps:`` outside the pinned job-level env
+    entries: a plain-scalar continuation there changes the value YAML reads while every skeleton line stays
+    equal. Comments are never code lines."""
     first = steps_line(lines)
     if first is None:
         return [NO_STEPS_DEFECT]
-    return [
-        "deep line %d above steps: (indent %d): %s" % (number, indent, text.strip())
-        for number, indent, text in code_lines(lines)
-        if number < first and indent >= SKELETON_INDENT
-    ]
+    allowed = list(DEEP_LINES_BY_WORKFLOW.get(workflow, ()))
+    found = []
+    for number, indent, text in code_lines(lines):
+        if number < first and indent >= SKELETON_INDENT:
+            if text in allowed:
+                allowed.remove(text)
+                continue
+            found.append("deep line %d above steps: (indent %d): %s" % (number, indent, text.strip()))
+    return found
 
 
 def line_break_defects(lines):
@@ -1082,7 +1113,7 @@ def heal_defects(source, workflow="postgres-ignored.yml"):
     defects += skeleton_form_defects(lines)
     defects += step_list_defects(lines, name)
     defects += run_body_defects(lines, name)
-    defects += deep_line_defects(lines)
+    defects += deep_line_defects(lines, name)
     defects += line_break_defects(lines)
     if not any(ln.rstrip(PIN_WS) == "jobs:" for ln in lines):
         defects.append(NO_JOBS_DEFECT)
@@ -1688,16 +1719,24 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 job = {0: "postgres-ignored", 1: "cert-postgres-age"}[idx]
                 if level == "workflow":
                     old, new = "  CARGO_TERM_COLOR: always\n", "  CARGO_TERM_COLOR: always\n  %s: %s\n" % (key, value)
+                    has_job_env = False
+                elif idx == 0:
+                    old = '      LOAD_GATE_MIN_SUITE_SECS: "400"\n'
+                    new = old + "      %s: %s\n" % (key, value)
+                    has_job_env = True
                 else:
                     old = "\n  %s:\n" % job
                     new = old + "    env:\n      %s: %s\n" % (key, value)
+                    has_job_env = False
                 lines = self._text_defects_lines(idx, old, new)
                 if yaml is not None:
                     doc = yaml.safe_load("\n".join(lines))
                     env = doc["env"] if level == "workflow" else doc["jobs"][job]["env"]
                     self.assertIn(key, env)
-                skeleton_line = "  %s: %s" % (key, value) if level == "workflow" else "    env:"
-                want = ["%s-level env key added: %s" % (level, key), self._added(idx, old, new, skeleton_line)]
+                want = ["%s-level env key added: %s" % (level, key)]
+                if not has_job_env:
+                    skeleton_line = "  %s: %s" % (key, value) if level == "workflow" else "    env:"
+                    want.append(self._added(idx, old, new, skeleton_line))
                 if level == "job":  # the env entry sits at indent 6 above steps: a deep line
                     at = next(n for n, ln in enumerate(lines, 1) if ln.rstrip() == "      %s: %s" % (key, value))
                     want.append("deep line %d above steps: (indent 6): %s: %s" % (at, key, value))
@@ -1737,8 +1776,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
         if level == "workflow":
             old, new = "jobs:\n", snippet + "jobs:\n"
         else:
-            old = "\n  %s:\n" % self.JOB_BY_IDX[idx]
-            new = old + "".join("    " + x + "\n" for x in snippet.rstrip("\n").split("\n"))
+            old = "    steps:\n"
+            new = "".join("    " + x + "\n" for x in snippet.rstrip("\n").split("\n")) + old
         self.assertEqual(base.count(old), 1, "anchor drifted: " + old.strip())
         return base.replace(old, new, 1).split("\n")
 
@@ -2080,7 +2119,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 )
                 if yaml is not None:
                     steps = yaml.safe_load("\n".join(lines))["jobs"][self.JOB_BY_IDX[idx]]["steps"]
-                    self.assertIs(steps[0]["with"]["persist-credentials"], True)
+                    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+                    self.assertIs(checkout["with"]["persist-credentials"], True)
                 got = heal_defects(lines, WORKFLOWS[idx].name)
                 self.assertTrue(
                     any(

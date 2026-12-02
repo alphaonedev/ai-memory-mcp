@@ -56,7 +56,13 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # #8303: compile 24 min + soak 20 min on an idle host, 37+ min under load; 60 min had no headroom.
     timeout-minutes: 120
+    env:
+      # #7795 measured passing runtime floor; see CARRIER-BRANCH-GATES.md.
+      LOAD_GATE_MIN_SUITE_SECS: "400"
     steps:
+      - name: Record job start (#7795)
+        run: echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -71,6 +77,14 @@ jobs:
           base-sha: ${{ github.event.pull_request.base.sha }}
           event-name: ${{ github.event_name }}
           base-ref: ${{ github.base_ref }}
+
+      # #7748 - pre-job purge of the marked runner TMPDIR: one job runs per runner at a
+      # time, so anything left there is a leftover of a failed, killed or cancelled job.
+      # Opt-in by the .ai-memory-ci-purgeable marker the node operator writes; an unmarked
+      # or unset TMPDIR is a notice and exit 0. Same-repo only (fork code never runs here).
+      - name: Purge runner TMPDIR leftovers (#7748)
+        if: runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && steps.docs.outputs.docs_only != 'true'
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
 
       - name: Assert rustup is provisioned (self-hosted; fail-closed #3128)
         if: runner.environment != 'github-hosted' && steps.docs.outputs.docs_only != 'true'
@@ -138,6 +152,10 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "::notice::[#3274] ignored pg tests pointed at ephemeral db $CI_FED_DB on $RUNNER_NAME"
 
+      - name: Load gate (#7795)
+        if: steps.docs.outputs.docs_only != 'true'
+        run: python3 -I scripts/ci/load_gate.py --label linux-fed/postgres-ignored --job-timeout-minutes 120 --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"
+
       - name: cargo test --features sal-postgres -- --ignored
         if: steps.docs.outputs.docs_only != 'true'
         timeout-minutes: 100
@@ -152,6 +170,8 @@ jobs:
           TEST_OUT=".local-runs/postgres-ignored-run.txt"
           cargo test --features sal-postgres -- --ignored --list | tee "$LIST_OUT"
           LISTED="$(grep -c ': test$' "$LIST_OUT" || true)"
+          # Listing prebuilds all binaries; charge that time before execution.
+          python3 -I scripts/ci/load_gate.py --label linux-fed/postgres-ignored-pre-test --max-wait-secs 0 --job-timeout-minutes 120 --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"
           set +e
           cargo test --features sal-postgres -- --ignored --test-threads=1 2>&1 | tee "$TEST_OUT"
           rc="${PIPESTATUS[0]}"
@@ -190,3 +210,8 @@ jobs:
       - name: Sweep target/debug to the size cap (self-hosted)
         if: always() && runner.environment == 'self-hosted'
         run: python3 scripts/ci-sweep-target.py --target target --max-bytes ${{ env.SELF_HOSTED_TARGET_CAP_BYTES }}
+
+      # #7748 - post-job purge of the marked runner TMPDIR (see the pre-job step). Last step.
+      - name: Purge runner TMPDIR leftovers (#7748) (post-job)
+        if: always() && runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 -I scripts/ci/clean_job_tmpdir.py --apply
