@@ -1562,6 +1562,29 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        // #10393 — the gates `link` runs (record stop in the gated fn), then
+        // the ONE SQLite link write at the level this destination proves.
+        // #10414 N-2: the link gates check the caller's principal.
+        let conn = self.state.lock().await;
+        crate::portability::link_restore::restore_live_link_gated(
+            &conn,
+            link,
+            ctx.effective_principal(),
+            gates,
+            tally,
+            warnings,
+        )
+        .map_err(box_err)
+    }
+
     async fn lineage_ancestors(
         &self,
         id: &str,
@@ -1784,7 +1807,8 @@ impl MemoryStore for SqliteStore {
         let mut stmt = conn
             .prepare(
                 "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at,
-                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature
+                        ml.valid_from, ml.valid_until, ml.observed_by, ml.signature,
+                        ml.attest_level, ml.source_cid, ml.target_cid
                  FROM memory_links ml
                  WHERE ?1 IS NULL
                     OR EXISTS (SELECT 1 FROM memories m
@@ -1809,16 +1833,17 @@ impl MemoryStore for SqliteStore {
                     valid_until: row.get::<_, Option<String>>(5)?,
                     observed_by: row.get::<_, Option<String>>(6)?,
                     signature: row.get::<_, Option<Vec<u8>>>(7)?,
-                    // v0.7.0 #860 — SAL migrate path doesn't surface
-                    // attest_level (the federation wire shape stays
-                    // unchanged). `None` + skip_serializing_if keeps
-                    // pre-v0.7 receivers unaware of the new field.
-                    attest_level: None,
-                    // #2215 — the SAL migrate list projection does not
-                    // surface the lineage cid mirror (selective, like
-                    // `attest_level`); `None` keeps the wire unchanged.
-                    source_cid: None,
-                    target_cid: None,
+                    // #10414 F3 — the stored claim and the lineage cid
+                    // mirror, as the PostgreSQL projection already
+                    // returns (#860): migrate hands the claim to the ONE
+                    // restore rule, which stores only what the destination
+                    // proves, and the cids land verbatim. Before #10414
+                    // this projection returned `None` for all three, so a
+                    // migrated signed link always landed `unsigned` and its
+                    // cids were dropped.
+                    attest_level: row.get::<_, Option<String>>(8)?,
+                    source_cid: row.get::<_, Option<String>>(9)?,
+                    target_cid: row.get::<_, Option<String>>(10)?,
                 })
             })
             .map_err(box_err)?;

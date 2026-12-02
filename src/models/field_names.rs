@@ -625,3 +625,9 @@ pub const UPDATED_SINCE: &str = "updated_since";
 pub const VALID_FROM: &str = "valid_from";
 /// `valid_until` — wire/row field name.
 pub const VALID_UNTIL: &str = "valid_until";
+/// `links_applied` — link-restore / federation receipt count of applied edges.
+pub const LINKS_APPLIED: &str = "links_applied";
+/// `source_cid` — lineage-DAG source content-id mirror column/wire field.
+pub const SOURCE_CID: &str = "source_cid";
+/// `target_cid` — lineage-DAG target content-id mirror column/wire field.
+pub const TARGET_CID: &str = "target_cid";
