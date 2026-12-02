@@ -213,6 +213,7 @@
 1 tests/cov_store_default_arms_3521.rs
 3 tests/credential_to_sink_3711.rs
 1 tests/curator/compaction_test.rs
+23 tests/daemon_signer_ratchet_10074.rs
 1 tests/data_integrity_v17.rs
 22 tests/db_open_funnel_ceiling_2445.rs
 1 tests/decorrelation_probe_postgres_parity.rs
@@ -448,6 +449,8 @@
 2 tests/session_start_gated_caller_8947.rs
 1 tests/session_start_scope_private_1420.rs
 1 tests/signal_recipient_validation_4408.rs
+1 tests/signed_events_legacy_cutoff_10074.rs
+1 tests/signed_events_legacy_cutoff_10074_pg.rs
 3 tests/silent_discard_observability_2427_2596.rs
 5 tests/skill_cli_http_parity.rs
 2 tests/skill_compositional_context_visibility_4059.rs
