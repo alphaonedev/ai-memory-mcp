@@ -1991,6 +1991,37 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #4025 — the FEDERATED approval of a pending action, as ONE
+    /// approve-then-effect unit whose approval becomes durable only after the
+    /// effect landed (see `crate::storage::approve_execute_pending_action`).
+    ///
+    /// The separate [`approve_with_approver_type`](MemoryStore::approve_with_approver_type)
+    /// + [`execute_pending_action`](MemoryStore::execute_pending_action) pair
+    /// commits `approved` first, so a failed or interrupted execution left an
+    /// approved row with no effect that every redelivery then refused as
+    /// "already decided". Here a failed effect commits nothing (a redelivery
+    /// retries), and an `approved` row reports
+    /// [`AlreadyApproved`](crate::storage::FederatedApproveOutcome::AlreadyApproved)
+    /// so a lost-response redelivery acknowledges as a converged no-op. The
+    /// approver-eligibility gate is the same one the approve surface runs.
+    ///
+    /// Default: `UnsupportedCapability` (fail closed — never approve without
+    /// the completion guarantee).
+    ///
+    /// # Errors
+    ///
+    /// A storage failure, or the effect's own error (nothing committed).
+    async fn approve_execute_pending_action(
+        &self,
+        _ctx: &CallerContext,
+        _pending_id: &str,
+        _approver_agent_id: &str,
+    ) -> StoreResult<crate::storage::FederatedApproveOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "FEDERATED_APPROVE_EXECUTE".to_string(),
+        })
+    }
+
     /// Execute an approved pending governance action — mirrors
     /// `db::execute_pending_action` on the SQLite path. The pending
     /// row's `action_type` selects the operation (`store` / `delete`
@@ -2191,6 +2222,34 @@ pub trait MemoryStore: Send + Sync {
         let _ = keypair;
         self.link(ctx, link).await?;
         Ok(crate::models::AttestLevel::Unsigned.as_str())
+    }
+
+    /// #10388 / #10393 — restore one exported link: the ONE attestation rule
+    /// ([`crate::portability::link_restore::LinkAdmission::admit`]) decides
+    /// the level this destination proves, then the adapter's ONE link write
+    /// lands `valid_from`, `valid_until`, `observed_by`, `signature` and the
+    /// carried cids verbatim at that level, never re-signed. A forged link
+    /// writes nothing and is counted in `tally`; a lowered one is counted and
+    /// named in `warnings`. `gates` picks the admission gate set: an import
+    /// runs the gates [`MemoryStore::link`] runs; a migration runs the gates
+    /// the federation-inbound write ran before #10414 F3 (no lineage
+    /// wall-clock guard: a migrate copies an acyclic graph in any order,
+    /// #3435).
+    ///
+    /// The default refuses (fail closed): an adapter that has not wired the
+    /// byte-preserving write must not fall back to a re-stamped `link`.
+    async fn restore_link(
+        &self,
+        ctx: &CallerContext,
+        link: &MemoryLink,
+        gates: crate::portability::link_restore::LinkRestoreGates,
+        tally: &mut crate::portability::link_restore::LinkAdmission,
+        warnings: &mut Vec<String>,
+    ) -> StoreResult<crate::portability::link_restore::LinkRestoreOutcome> {
+        let _ = (ctx, link, gates, tally, warnings);
+        Err(StoreError::UnsupportedCapability {
+            capability: "RESTORE_LINK".to_string(),
+        })
     }
 
     /// Enumerate every link in the store, optionally narrowed to a
@@ -3917,6 +3976,7 @@ pub trait MemoryStore: Send + Sync {
     /// `UnsupportedCapability`.
     async fn list_recall_observations(
         &self,
+        _scope: crate::observations::ObservationScope<'_>,
         _recall_id: Option<&str>,
         _consumed: Option<bool>,
         _since: Option<&str>,
@@ -6826,9 +6886,16 @@ mod tests {
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
-            s.list_recall_observations(None, None, None, None, 10)
-                .await
-                .unwrap_err(),
+            s.list_recall_observations(
+                crate::observations::ObservationScope::All,
+                None,
+                None,
+                None,
+                None,
+                10
+            )
+            .await
+            .unwrap_err(),
             StoreError::UnsupportedCapability { .. }
         ));
         assert!(matches!(
@@ -8122,6 +8189,57 @@ mod tests {
             matches!(&anon, StoreError::UnsupportedCapability { capability }
                 if capability == "CHARGE_UPDATE_GROWTH"),
             "empty owner must not reach a silent Ok(0) on the default, got: {anon}"
+        );
+    }
+
+    /// #10388 / #10393 (3-agent vote (71472661) T-1) — an adapter that does
+    /// NOT override `restore_link` fails closed with `UnsupportedCapability`
+    /// naming RESTORE_LINK, never a silent fallback to a re-stamped `link`,
+    /// and its tally and warnings stay untouched.
+    #[test]
+    fn default_restore_link_returns_unsupported_capability_10388() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let store = DefaultImplProbeStore;
+        let ctx = CallerContext::for_agent("test-agent");
+        let link = MemoryLink {
+            source_id: "a".into(),
+            target_id: "b".into(),
+            relation: crate::models::MemoryLinkRelation::RelatedTo,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            valid_from: None,
+            valid_until: None,
+            observed_by: Some("ai:peer".into()),
+            signature: Some(vec![7; 64]),
+            attest_level: Some(
+                crate::models::AttestLevel::PeerAttested
+                    .as_str()
+                    .to_string(),
+            ),
+            source_cid: None,
+            target_cid: None,
+        };
+        let mut tally = crate::portability::link_restore::LinkAdmission::default();
+        let mut warnings = Vec::new();
+        let err = rt
+            .block_on(store.restore_link(
+                &ctx,
+                &link,
+                crate::portability::link_restore::LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            ))
+            .expect_err("default restore_link must refuse");
+        assert!(
+            matches!(&err, StoreError::UnsupportedCapability { capability }
+                if capability == "RESTORE_LINK"),
+            "expected UnsupportedCapability{{RESTORE_LINK}}, got: {err}"
+        );
+        assert_eq!((tally.lowered, tally.forged_skipped), (0, 0));
+        assert!(
+            warnings.is_empty(),
+            "the refusal writes no warning: {warnings:?}"
         );
     }
 

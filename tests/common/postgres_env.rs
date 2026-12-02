@@ -78,6 +78,22 @@
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+/// #7029 (H4) test-only environment variable naming a pre-created, quota-limited
+/// Postgres tablespace for disk-full failure cells. Classification `test-only`;
+/// CI does not set it, so those cells skip with a reason. The value is never
+/// logged.
+pub const ENV_PG_QUOTA_TABLESPACE: &str = "AI_MEMORY_TEST_PG_QUOTA_TABLESPACE";
+
+/// Read-through for [`ENV_PG_QUOTA_TABLESPACE`]: `Some(name)` when set to a
+/// non-blank value (trimmed), otherwise `None`.
+#[must_use]
+pub fn quota_tablespace() -> Option<String> {
+    std::env::var(ENV_PG_QUOTA_TABLESPACE)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// Longest the schema drop waits for a lock before it fails (#7031 N1). A
 /// connection of the test process that is still `idle in transaction` holds
 /// locks the `DROP SCHEMA` needs; without a ceiling the job hangs until its

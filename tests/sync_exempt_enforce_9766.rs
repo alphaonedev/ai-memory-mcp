@@ -465,6 +465,8 @@ fn build_federation_config(rx_url: &str, sender: &kp_mod::AgentKeypair) -> Feder
         peers: vec![PeerEndpoint {
             id: "peer-9766".to_string(),
             sync_push_url: format!("{rx_url}{}", ai_memory::handlers::routes::SYNC_PUSH),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: client(),
         sender_agent_id: PEER_ID.to_string(),
@@ -554,6 +556,7 @@ async fn daemon_runtime_family_sync_routes_are_exempt_9766() {
         &rx.url,
         None,
         100,
+        &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     )
     .await;
     let since = rows_for(&rx.rows, ai_memory::handlers::routes::SYNC_SINCE);
@@ -590,6 +593,7 @@ async fn daemon_runtime_family_sync_routes_are_exempt_9766() {
         &rx_ok.url,
         None,
         100,
+        &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     )
     .await;
     let push_ok = rows_for(&rx_ok.rows, ai_memory::handlers::routes::SYNC_PUSH);

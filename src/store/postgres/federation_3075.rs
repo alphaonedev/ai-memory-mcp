@@ -135,31 +135,18 @@ impl PostgresStore {
         self.apply_remote_restore_pg_with(ctx, id, None).await
     }
 
-    /// #4447 — [`Self::apply_remote_restore_pg`] with the optional in-transaction
-    /// peer-scope re-check (`Some` from the `*_authorized` trait arm).
+    /// #4447 + #4029 — [`Self::apply_remote_restore_pg`] with BOTH the
+    /// in-transaction peer-scope re-check (`Some` from the `*_authorized` trait
+    /// arm) AND the in-transaction G30 forget-tombstone gate (`federated=true`).
     pub(super) async fn apply_remote_restore_pg_with(
         &self,
         ctx: &CallerContext,
         id: &str,
         authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
-        let tombstoned: bool = sqlx::query_scalar(SQL_FORGET_TOMBSTONE_EXISTS)
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| to_store_err("apply_remote_restore tombstone check", e))?;
-        if tombstoned {
-            tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
-                memory_id = %id,
-                "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
-            );
-            return Ok(false);
-        }
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
-        self.archive_restore_inner(&op_ctx, id, authorize_stored)
+        self.archive_restore_inner(&op_ctx, id, authorize_stored, true)
             .await
     }
 }
@@ -360,7 +347,8 @@ const PG_UNIQUE_VIOLATION_SQLSTATE: &str = "23505";
 ///   so a peer replay cannot clobber a decision this node already made;
 /// * and only when `requested_by` matches, so one peer cannot rewrite another
 ///   requester's queued action by id.
-const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = "INSERT INTO pending_actions \
+const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = concat!(
+    "INSERT INTO pending_actions \
         (id, action_type, memory_id, namespace, payload, requested_by, \
          requested_at, status, decided_by, decided_at, approvals) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NULL, '[]'::jsonb) \
@@ -368,11 +356,17 @@ const SQL_UPSERT_REMOTE_PENDING_ACTION: &str = "INSERT INTO pending_actions \
         action_type  = EXCLUDED.action_type, \
         memory_id    = EXCLUDED.memory_id, \
         namespace    = EXCLUDED.namespace, \
-        payload      = EXCLUDED.payload, \
+        payload      = CASE WHEN ",
+    crate::storage::marker_present_pg!("pending_actions.payload"),
+    " \
+            THEN jsonb_set(EXCLUDED.payload, '{__effect_applied_at}', \
+                           pending_actions.payload -> '__effect_applied_at') \
+            ELSE EXCLUDED.payload END, \
         requested_by = EXCLUDED.requested_by, \
         requested_at = EXCLUDED.requested_at \
      WHERE pending_actions.status = 'pending' \
-       AND pending_actions.requested_by = EXCLUDED.requested_by";
+       AND pending_actions.requested_by = EXCLUDED.requested_by"
+);
 
 impl PostgresStore {
     /// #3075 — see [`crate::store::MemoryStore::apply_remote_pending_action`].
@@ -397,12 +391,15 @@ impl PostgresStore {
                     pa.id, pa.requested_at
                 ),
             })?;
+        // #4416 — the wire never carries the server-only execution marker.
+        let mut payload = pa.payload.clone();
+        crate::storage::strip_reserved_payload_keys(&mut payload);
         sqlx::query(SQL_UPSERT_REMOTE_PENDING_ACTION)
             .bind(&pa.id)
             .bind(&pa.action_type)
             .bind(&pa.memory_id)
             .bind(&pa.namespace)
-            .bind(&pa.payload)
+            .bind(&payload)
             .bind(&pa.requested_by)
             .bind(requested_at)
             .execute(&self.pool)

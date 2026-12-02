@@ -17,7 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// Set after the first `initialize` protocolVersion downgrade diagnostic is
+/// written, so the advisory stderr line is emitted once per process (#6157).
+static DOWNGRADE_DIAGNOSTIC_EMITTED: AtomicBool = AtomicBool::new(false);
 use std::time::Instant;
 
 use crate::config::{AppConfig, FeatureTier, ResolvedModels, TierConfig};
@@ -1172,8 +1177,8 @@ pub use routine::handle_routine_create;
 // v0.7.0 ARCH-3 / FX-12 — `handle_check_duplicate` is `pub use`-exported
 // above; dispatch resolves via the crate path.
 use consolidate::handle_consolidate;
-// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring.
-use atomise::handle_atomise;
+// v0.7.0 WT-1-C — `memory_atomise` MCP tool wiring: dispatch calls
+// `atomise::handle_atomise_for_caller` by path (#8753).
 // v0.7.0 Form 5 (issue #758) — `memory_calibrate_confidence` MCP tool wiring.
 // Note: `handle_calibrate_confidence` is `pub use`-exported above for the
 // #1111 HTTP-route closeout (src/handlers/calibrate_confidence.rs needs
@@ -1199,7 +1204,7 @@ use link::{handle_get_links, handle_link};
 use list::handle_list;
 use pending::handle_pending_list;
 // v0.7.0 #1111 — `handle_subscription_dlq_list` is `pub use`-exported above.
-use persona::{handle_persona, handle_persona_generate};
+use persona::handle_persona;
 // Issue #809 — re-export handle_persona_generate as a stable pub
 // symbol so the nhi-self-persona regression test
 // (tests/issue_809_nhi_self_persona_any_agent.rs) can drive the
@@ -1681,7 +1686,9 @@ fn dispatch_memory_recall(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 /// v0.7.0 Gap 3 (#886) — read-side dispatch for the
 /// `memory_recall_observations` tool.
 fn dispatch_memory_recall_observations(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_recall_observations(ctx.conn, ctx.arguments)
+    // #9366 — the caller's own rows unless admin / trust-all local operator.
+    let scope = crate::observations::ObservationScope::for_authority(ctx.authority);
+    handle_recall_observations(ctx.conn, ctx.arguments, scope)
 }
 
 /// v0.8.0 Pillar 1 (#1709) — dispatch for `memory_action_create`.
@@ -2608,13 +2615,16 @@ fn dispatch_memory_consolidate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, Strin
 }
 
 fn dispatch_memory_atomise(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_atomise(
+    // #8753 — the source row must pass memory_get's visibility + ownership.
+    atomise::handle_atomise_for_caller(
         ctx.conn,
         ctx.arguments,
         ctx.atomise_handler,
         ctx.tier_config.tier,
         ctx.mcp_client,
+        ctx.authority.read_caller(),
     )
+    .map_err(|e| e.to_string())
 }
 
 fn dispatch_memory_ingest_multistep(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -2962,13 +2972,16 @@ fn dispatch_memory_persona(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
 }
 
 fn dispatch_memory_persona_generate(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_persona_generate(
+    // #8754 — only reflections memory_get shows the caller are sources.
+    persona::handle_persona_generate_inner(
         ctx.conn,
         ctx.arguments,
         ctx.llm.map(|c| c as &dyn crate::autonomy::AutonomyLlm),
         ctx.tier_config.tier,
         ctx.active_keypair,
+        persona::ReaderSource::Bound(ctx.authority.read_caller()),
     )
+    .map_err(|e| e.to_string())
 }
 
 /// v1.0.0 #3507 — resolve the calibration audience for the MCP surface.
@@ -3583,10 +3596,29 @@ fn handle_request(
             // server→stdout frame + the emit contract at a GA compat freeze,
             // with zero in-tree consumer and a T1 ripple through `handle_request`,
             // is premature. Pinned by `initialize_advertises_no_streaming_capability_1868`.
+            // #6157 — negotiate `protocolVersion` against
+            // `SUPPORTED_PROTOCOL_REVISIONS` (echo a supported request,
+            // otherwise downgrade to the newest supported revision and say
+            // so on stderr; stdout stays response-only).
+            let (protocol_revision, downgraded) = jsonrpc::negotiate_protocol_revision(&req.params);
+            if downgraded && !DOWNGRADE_DIAGNOSTIC_EMITTED.swap(true, Ordering::Relaxed) {
+                // Once per process: the diagnostic is advisory, and a host
+                // that never drains stderr would otherwise fill the pipe and
+                // stall this single-threaded loop (#6157 S3; CONCURRENCY-06,
+                // an independent flag so Relaxed suffices). A closed or
+                // broken stderr must not panic the stdio loop (`eprintln!`
+                // panics on a write error); the response still goes out
+                // (ERRORS-19).
+                let _ = writeln!(
+                    io::stderr(),
+                    "{}",
+                    jsonrpc::protocol_downgrade_diagnostic(&req.params, protocol_revision)
+                );
+            }
             ok_response(
                 id,
                 json!({
-                    "protocolVersion": jsonrpc::PROTOCOL_REVISION,
+                    (jsonrpc::PROTOCOL_VERSION_FIELD): protocol_revision,
                     (field_names::CAPABILITIES): { "tools": {}, "prompts": {} },
                     "serverInfo": server_info,
                 }),
@@ -4554,6 +4586,8 @@ pub fn run_mcp_server(
 
     // #3356: configured-but-invalid identity aborts boot rather than becoming unresolved.
     let session_agent = crate::identity::resolve_mcp_read_visibility_caller()?;
+    // #9637: one fail-closed load; an existing hooks file that cannot be honoured refuses boot.
+    let startup_hooks = crate::hooks::config::HookConfig::load_for_boot()?;
 
     let mut conn = db::open(db_path)?;
 
@@ -4656,12 +4690,9 @@ pub fn run_mcp_server(
     // byte-identical to pre-#1714. `pre_signal_send` enforcement over MCP needs
     // a synchronous in-dispatch chain and is tracked separately.
     {
-        use crate::hooks::{HookChain, HookEvent, config::HookConfig, spawn_post_event_observer};
-        let all_hooks = HookConfig::default_path()
-            .filter(|p| p.exists())
-            .and_then(|p| HookConfig::load_from_file(&p).ok())
-            .unwrap_or_default();
-        let chain = HookChain::for_event(&all_hooks, HookEvent::PostSignalAck);
+        use crate::hooks::{HookChain, HookEvent, spawn_post_event_observer};
+        let all_hooks = &startup_hooks;
+        let chain = HookChain::for_event(all_hooks, HookEvent::PostSignalAck);
         if !chain.hooks().is_empty() {
             let registry = crate::hooks::ExecutorRegistry::from_hooks(chain.hooks());
             let sink = spawn_post_event_observer(
@@ -4688,12 +4719,8 @@ pub fn run_mcp_server(
     // `pre_signal_send` `[[hook]]` is configured; otherwise byte-identical to
     // pre-#1752. Design: 5-agent vote (memory `4d3ea1c5`).
     {
-        use crate::hooks::{HookChain, HookEvent, config::HookConfig};
-        let all_hooks = HookConfig::default_path()
-            .filter(|p| p.exists())
-            .and_then(|p| HookConfig::load_from_file(&p).ok())
-            .unwrap_or_default();
-        let chain = HookChain::for_event(&all_hooks, HookEvent::PreSignalSend);
+        use crate::hooks::{HookChain, HookEvent};
+        let chain = HookChain::for_event(&startup_hooks, HookEvent::PreSignalSend);
         if !chain.hooks().is_empty() {
             let registry = crate::hooks::ExecutorRegistry::from_hooks(chain.hooks());
             let n = chain.hooks().len();
@@ -4715,14 +4742,11 @@ pub fn run_mcp_server(
     // is active AND at least one required event is declared → default (off)
     // deployments are byte-identical to pre-#1885 (gate never installed).
     {
-        use crate::hooks::{HookEnforceMode, config::HookConfig};
+        use crate::hooks::HookEnforceMode;
         let mode = app_config.resolve_hooks_enforce_mode();
         let required = app_config.resolve_required_events();
         if mode != HookEnforceMode::Off && !required.is_empty() {
-            let all_hooks = HookConfig::default_path()
-                .filter(|p| p.exists())
-                .and_then(|p| HookConfig::load_from_file(&p).ok())
-                .unwrap_or_default();
+            let all_hooks = startup_hooks;
             let registry = crate::hooks::ExecutorRegistry::from_hooks(&all_hooks);
             eprintln!(
                 "ai-memory: #1885 — MCP pre-event enforcement gate installed \
@@ -8798,7 +8822,11 @@ mod tests {
         let resp = invoke_handle_request(&conn, &req);
         assert!(resp.error.is_none());
         let result = resp.result.unwrap();
-        assert_eq!(result["protocolVersion"], "2024-11-05");
+        // No `protocolVersion` requested: the newest supported (#6157).
+        assert_eq!(
+            result["protocolVersion"],
+            jsonrpc::SUPPORTED_PROTOCOL_REVISIONS[0]
+        );
         assert_eq!(result["serverInfo"]["name"], "ai-memory");
     }
 
