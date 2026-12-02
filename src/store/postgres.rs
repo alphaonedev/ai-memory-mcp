@@ -13857,10 +13857,12 @@ impl PostgresStore {
         let created_at_dt = match (link.created_at.is_empty(), write) {
             (true, PgLinkWrite::Restore(..)) => {
                 return Ok((
+                    tx,
                     crate::models::AttestLevel::Unsigned.as_str(),
                     crate::portability::link_restore::LinkWrite::Refused(
                         crate::portability::link_restore::LINK_NO_CREATED_AT,
                     ),
+                    crate::governance::audit::PendingAuditAnchor::none(),
                 ));
             }
             (true, PgLinkWrite::Sign(_)) => now_utc,
@@ -14048,7 +14050,7 @@ impl PostgresStore {
                     relation: link.relation.as_str(),
                     observed_by: observed_by_col.as_deref(),
                     created_at: &created_at_str,
-                    valid_from: &valid_from_str,
+                    valid_from: valid_from_str.as_deref().unwrap_or(""),
                     valid_until: valid_until_str.as_deref(),
                     attest_level,
                     signature: signature.as_deref(),
