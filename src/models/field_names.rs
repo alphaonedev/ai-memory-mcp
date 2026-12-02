@@ -49,6 +49,10 @@ pub const AGENT_PUBKEY: &str = "agent_pubkey";
 pub const PUBKEY_BOUND_AT: &str = "pubkey_bound_at";
 /// `pubkey_bindings_stripped` — import/sync report field name.
 pub const PUBKEY_BINDINGS_STRIPPED: &str = "pubkey_bindings_stripped";
+/// `skipped_by_covenant` — import/sync report field name: rows the
+/// destination kept out because the id is forgotten (tombstoned) or held
+/// under covenant.
+pub const SKIPPED_BY_COVENANT: &str = "skipped_by_covenant";
 /// `agent_type` — wire/row field name.
 pub const AGENT_TYPE: &str = "agent_type";
 /// `allowed_tools` — wire/row field name.
@@ -616,3 +620,9 @@ pub const UPDATED_SINCE: &str = "updated_since";
 pub const VALID_FROM: &str = "valid_from";
 /// `valid_until` — wire/row field name.
 pub const VALID_UNTIL: &str = "valid_until";
+/// `links_applied` — link-restore / federation receipt count of applied edges.
+pub const LINKS_APPLIED: &str = "links_applied";
+/// `source_cid` — lineage-DAG source content-id mirror column/wire field.
+pub const SOURCE_CID: &str = "source_cid";
+/// `target_cid` — lineage-DAG target content-id mirror column/wire field.
+pub const TARGET_CID: &str = "target_cid";

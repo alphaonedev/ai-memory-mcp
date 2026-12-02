@@ -20,6 +20,10 @@ fn scratch_root() -> String {
 
 fn run(db: &Path, sync: &str, args: &[&str], input: &str) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+    command.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     command
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_DB_SYNCHRONOUS", sync)

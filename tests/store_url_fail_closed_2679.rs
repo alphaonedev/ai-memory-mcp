@@ -48,6 +48,10 @@ const PG_PASSWORD: &str = "hunter2";
 fn serve_once(db: &Path, store_url: Option<&str>) -> std::process::Output {
     // Fixed high port: clap rejects 0; refuse path exits before bind races matter.
     let mut cmd = Command::new(cargo_bin("ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         // #4166: a boot that gets past the refusal never waits on an embedder.
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
@@ -165,6 +169,10 @@ fn serve_without_store_url_still_starts_sqlite_path_smoke() {
     let db = tmp.path().join("ok.db");
 
     let mut cmd = Command::new(cargo_bin("ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         // #4166: a boot that gets past the refusal never waits on an embedder.
         .env("AI_MEMORY_EMBED_OFFLINE", "1")

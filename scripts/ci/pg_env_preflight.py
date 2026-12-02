@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import re
 import subprocess
 import sys
 import time
@@ -69,7 +68,7 @@ EXIT_PG_ENV = 3
 # The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
 WA_PROG = "pg_env_preflight"
 WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "log_line")
+WA_REQUIRED = ("annotation", "log_line", "out")
 WA_EXIT_LOAD_REFUSED = EXIT_PG_ENV  # the gate's own refusal code, unchanged
 WA_ERROR_TO_STDERR = False
 
@@ -113,7 +112,9 @@ PROBES: tuple[tuple[str, str, str], ...] = (
     ("age", SQL_AGE, REASON_AGE),
 )
 
-_URL_WITH_CREDS = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+SECRET_REDACT_NAME = "secret_redact.py"
+DETAIL_WITHHELD = "<detail withheld: redaction funnel unavailable>"
+_SECRET: list = []
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 
@@ -138,10 +139,29 @@ def class_line(label: str, reason: str) -> str:
     return wa.annotation("error", f"[{label}] PG-ENV {reason}")
 
 
+def _secret_redact():
+    """The redaction funnel next to this file, by real path (#9750); None when it cannot be loaded."""
+    if not _SECRET:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), SECRET_REDACT_NAME)
+        try:
+            spec = importlib.util.spec_from_file_location("pg_secret_redact", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _SECRET.append(module if callable(getattr(module, "redact", None)) else None)
+        except (Exception, SystemExit):
+            _SECRET.append(None)
+    return _SECRET[0]
+
+
 def _detail(proc: subprocess.CompletedProcess) -> str:
+    """The first stderr line, every credential form redacted (#9750); withheld whole without the funnel."""
     text = (proc.stderr or "").strip().splitlines()
     first = text[0] if text else ""
-    return _URL_WITH_CREDS.sub("<redacted>", first)[:DETAIL_MAX_CHARS]
+    funnel = _secret_redact()
+    if funnel is None:
+        return DETAIL_WITHHELD
+    return funnel.redact(first, "<redacted>")[:DETAIL_MAX_CHARS]
 
 
 def run_psql(runner: Runner, psql: str, sql: str) -> tuple[bool, str, str]:
@@ -160,7 +180,7 @@ def run_psql(runner: Runner, psql: str, sql: str) -> tuple[bool, str, str]:
 
 def print_environment(runner: Runner, container: str | None, pkg_glob: str) -> None:
     """Print the runner image version and installed postgresql-16* versions."""
-    print(wa.log_line(f"runner {IMAGE_VERSION_ENV}={os.environ.get(IMAGE_VERSION_ENV, 'unset')}"))
+    wa.out(wa.log_line(f"runner {IMAGE_VERSION_ENV}={os.environ.get(IMAGE_VERSION_ENV, 'unset')}"))
     dpkg = ["dpkg-query", "-W", "-f", "${Package} ${Version}\\n", pkg_glob]
     argv = ["docker", "exec", container, *dpkg] if container else dpkg
     try:
@@ -171,10 +191,10 @@ def print_environment(runner: Runner, container: str | None, pkg_glob: str) -> N
         ok, out = False, ""
     where = f"container {container}" if container else "runner"
     if not ok or not out:
-        print(wa.log_line(f"pkg ({where}): unavailable"))
+        wa.out(wa.log_line(f"pkg ({where}): unavailable"))
         return
     for line in out.splitlines():
-        print(wa.log_line(f"pkg ({where}): {line}"))
+        wa.out(wa.log_line(f"pkg ({where}): {line}"))
 
 
 def restart_container(runner: Runner, container: str) -> bool:
@@ -219,8 +239,8 @@ def preflight(
 
     def fail(reason: str, detail: str = "") -> int:
         if detail:
-            print(wa.log_line(f"detail: {detail}"))
-        print(class_line(label, reason))
+            wa.out(wa.log_line(f"detail: {detail}"))
+        wa.out(class_line(label, reason))
         return EXIT_PG_ENV
 
     try:
@@ -234,12 +254,12 @@ def preflight(
             reachable, version, detail = run_psql(runner, psql, SQL_CONNECT)
         if not reachable:
             return fail(REASON_UNREACHABLE, detail)
-        print(wa.log_line(f"server_version={version}"))
+        wa.out(wa.log_line(f"server_version={version}"))
         for name, sql, reason in PROBES:
             ok, _out, detail = run_psql(runner, psql, sql)
             if not ok:
                 return fail(reason, detail)
-            print(wa.log_line(f"probe {name}: ok"))
+            wa.out(wa.log_line(f"probe {name}: ok"))
     except PsqlMissingError:
         return fail(REASON_PSQL_MISSING)
     return EXIT_OK

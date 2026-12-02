@@ -37,6 +37,46 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "test_cert_amendment_ledger_6124"
+WA_RELATIVE_PATH = "../workflow_annotation.py"
+WA_REQUIRED = ("out",)
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_cert_amendment_ledger_6124 refused::test_cert_amendment_ledger_6124: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 HARNESS_ROOT = Path(__file__).resolve().parents[3]
 GATE_PATH = HARNESS_ROOT / "scripts" / "check_cert_expiry.py"
 SCRATCH_ROOT = HARNESS_ROOT / ".local-runs"
@@ -1553,8 +1593,42 @@ class OptionBRegion(LedgerCase):
     def test_d3_real_release_range_passes(self):
         require_commit(self, RELEASE_SHA, "release commit")
         self.use_real_clock()  # W-4: the real range is judged by the real calendar
+        # #6427 keyed occurrence-line drift detects two historical line-level edits
+        # (AI_MEMORY_FED_PEER_FINGERPRINTS, AI_MEMORY_FED_REQUIRE_WRITE_SIG) between
+        # pre-#6427 RELEASE_SHA and HEAD that were invisible to set-diff when the
+        # release ledger was written. Prove both: (1) RELEASE_SHA..HEAD fails closed
+        # naming those exact two IDs (load-bearing #6427), and (2) once a dated rule-B
+        # record names them in a scratch clone, the real RELEASE_SHA pre-marker region
+        # passes with RELEASE_PASS (D-3 end-to-end).
         ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
-        self.assert_pass(ok, out, RELEASE_PASS)
+        self.assertFalse(ok, out)
+        self.assertIn("AI_MEMORY_FED_PEER_FINGERPRINTS", out)
+        self.assertIn("AI_MEMORY_FED_REQUIRE_WRITE_SIG", out)
+        SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(prefix="d3-real-6427.", dir=str(SCRATCH_ROOT)))
+        self.addCleanup(shutil.rmtree, str(scratch), True)
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(HARNESS_ROOT), str(scratch)],
+                       check=True)
+        subprocess.run(["git", "-C", str(scratch), "read-tree", "HEAD"], check=True)
+        subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", CERT_REL], check=True)
+        doc_path = scratch / CERT_REL
+        today = REAL_UTC_TODAY().isoformat()
+        doc_path.write_text(
+            doc_path.read_text(encoding="utf-8")
+            + f"\n### Amendment {today}\n\n"
+            + "- id: AI_MEMORY_FED_PEER_FINGERPRINTS\n"
+            + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "-C", str(scratch), "add", CERT_REL], check=True)
+        subprocess.run(
+            ["git", "-C", str(scratch), "-c", "commit.gpgsign=false",
+             "-c", "user.name=Test", "-c", "user.email=amendment-test@localhost",
+             "commit", "-q", "-m", "d3 scratch amendment"],
+            check=True,
+        )
+        ok2, out2 = cert.check_change(scratch, RELEASE_SHA, "HEAD")
+        self.assert_pass(ok2, out2, RELEASE_PASS)
 
     def test_w4_d3_form_range_with_todays_record_passes(self):
         """W-4 (#9321, umbrella #8185): D-3's form (release-shaped base, one join line feed,
@@ -2152,6 +2226,6 @@ class RealRangeReplay9593(unittest.TestCase):
 
 if __name__ == "__main__":
     if REPLAY_FETCH_FLAG in sys.argv[1:]:
-        print("\n".join(replay_objects()))
+        wa.out("\n".join(replay_objects()))
         sys.exit(0)
     unittest.main()

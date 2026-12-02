@@ -443,10 +443,10 @@ pub(crate) fn pg_export_link_from_row(r: &sqlx::postgres::PgRow) -> StoreResult<
         // keeps it byte for byte; a NULL mirror stays `None`, so
         // `skip_serializing_if` keeps the wire of a legacy row unchanged.
         source_cid: r
-            .try_get::<Option<String>, _>("source_cid")
+            .try_get::<Option<String>, _>(crate::models::field_names::SOURCE_CID)
             .map_err(|e| to_store_err("read source_cid", e))?,
         target_cid: r
-            .try_get::<Option<String>, _>("target_cid")
+            .try_get::<Option<String>, _>(crate::models::field_names::TARGET_CID)
             .map_err(|e| to_store_err("read target_cid", e))?,
     })
 }

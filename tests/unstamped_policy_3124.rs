@@ -564,6 +564,14 @@ fn mcp_call(path: &Path, home: &Path, mode: &str, tool: &str, args: &Value) -> V
         .env("AI_MEMORY_LOG_DIR", home.join("logs"))
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env("HOME", home)
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .args([
             "--db",
             path.to_str().expect("path"),
@@ -661,6 +669,14 @@ fn cli_consolidate_follows_the_posture() {
             .env("AI_MEMORY_AUDIT_DIR", dir.path().join("audit"))
             .env("AI_MEMORY_LOG_DIR", dir.path().join("logs"))
             .env("HOME", dir.path())
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .args([
                 "--db",
                 path.to_str().expect("path"),
@@ -729,6 +745,14 @@ fn boot_refuses_an_unrecognised_token_but_doctor_reports_it() {
             .env("AI_MEMORY_AUDIT_DIR", dir.path().join("audit"))
             .env("AI_MEMORY_LOG_DIR", dir.path().join("logs"))
             .env("HOME", dir.path())
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .arg("--db")
             .arg(&path)
             .args(args)

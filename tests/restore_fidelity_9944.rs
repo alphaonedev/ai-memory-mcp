@@ -58,6 +58,11 @@ mod key_dir_sandbox;
 mod restore_seed;
 #[path = "common/restore_snapshot.rs"]
 mod restore_snapshot;
+// #10382: a self-test for every check of the seed and the comparison.
+#[path = "common/restore_harness_selftest.rs"]
+mod restore_harness_selftest;
+#[path = "common/restore_seed_selftest.rs"]
+mod restore_seed_selftest;
 
 use restore_snapshot::{
     Carry, Classification, Row, SchemaBaseline, SchemaObject, SourceStore, SqlValue, StoreSnapshot,
@@ -93,6 +98,8 @@ const SINK_DIR: &str = "audit-sink";
 const OPERATOR_KEY_DIR: &str = "operator-keys";
 /// The isolated HOME every CLI child runs with (#10013).
 const CHILD_HOME_DIR: &str = "child-home";
+/// Per-test `0o700` witness key directory for CLI children (#10013).
+const WITNESS_KEY_DIR: &str = "witness-keys";
 /// Seconds-precision timestamps the corpus rows carry (fixed, so a path that
 /// rewrites a timestamp shows up as a difference rather than noise).
 const CREATED_AT: &str = "2031-04-01T10:00:00.000000+00:00";
@@ -668,16 +675,32 @@ fn ai_memory(db: &Path) -> Command {
     let mut cmd = Command::cargo_bin("ai-memory").expect("ai-memory binary");
     let parent = db.parent().expect("db has a parent");
     let sink = parent.join(SINK_DIR);
-    // #10013 - every child gets its own HOME, so no host config, key or
-    // cache directory can reach the outcome.
+    // #10013 - every child gets its own HOME, XDG dirs and 0o700 witness key
+    // dir, and clears ambient store URL / passphrase env vars so no host
+    // config, key, cache or store override can reach the outcome.
     let home = parent.join(CHILD_HOME_DIR);
-    std::fs::create_dir_all(&home).expect("child HOME");
+    let xdg_config = home.join(".config");
+    let xdg_data = home.join(".local").join("share");
+    let xdg_cache = home.join(".cache");
+    std::fs::create_dir_all(&xdg_config).expect("child XDG_CONFIG_HOME");
+    std::fs::create_dir_all(&xdg_data).expect("child XDG_DATA_HOME");
+    std::fs::create_dir_all(&xdg_cache).expect("child XDG_CACHE_HOME");
+    let witness_keys = parent.join(WITNESS_KEY_DIR);
+    key_dir_sandbox::mkdir_0700(&witness_keys);
     cmd.env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("XDG_CACHE_HOME", &xdg_cache)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env("AI_MEMORY_AUDIT_DIR", sink)
         .env("AI_MEMORY_KEY_DIR", key_dir_sandbox::pin())
+        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_keys)
         .env("AI_MEMORY_AGENT_ID", CORPUS_AGENT)
+        .env_remove("AI_MEMORY_STORE_URL")
+        .env_remove("AI_MEMORY_STORE_URL_FILE")
+        .env_remove("AI_MEMORY_DB_PASSPHRASE")
+        .env_remove("AI_MEMORY_DB_PASSPHRASE_FILE")
         .args(["--db", db.to_str().expect("utf-8 db path")]);
     cmd
 }
@@ -1199,12 +1222,19 @@ fn backup_restore(src: &Path, dir: &Path) -> PathBuf {
     restored
 }
 
+/// Which CLI export mode `export_import` invokes (per CBC-02 / `G#enum-vs-bool`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportMode {
+    Full,
+    Convenience,
+}
+
 /// Export `src`, import into a fresh store; returns the destination and the
 /// schema it held before the import (the [`SchemaBaseline::Destination`]).
-fn export_import(src: &Path, dir: &Path, full: bool) -> (PathBuf, Vec<SchemaObject>) {
+fn export_import(src: &Path, dir: &Path, mode: ExportMode) -> (PathBuf, Vec<SchemaObject>) {
     let mut exp = ai_memory(src);
     exp.arg("export");
-    if full {
+    if mode == ExportMode::Full {
         exp.arg("--full");
     }
     let out = exp.output().expect("export runs");
@@ -1214,10 +1244,9 @@ fn export_import(src: &Path, dir: &Path, full: bool) -> (PathBuf, Vec<SchemaObje
         "export must be complete; stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let dest = dir.join(if full {
-        "imported-full.db"
-    } else {
-        "imported.db"
+    let dest = dir.join(match mode {
+        ExportMode::Full => "imported-full.db",
+        ExportMode::Convenience => "imported.db",
     });
     ai_memory(&dest).args(["stats"]).assert().success();
     let fresh_schema = snapshot(&dest).schema;
@@ -1385,8 +1414,8 @@ fn run_raw_checked(
     refuse(&before);
     let (restored, destination_schema) = match path {
         RestorePath::BackupRestore => (backup_restore(&src, tmp.path()), Vec::new()),
-        RestorePath::ExportFullImport => export_import(&src, tmp.path(), true),
-        RestorePath::ExportImport => export_import(&src, tmp.path(), false),
+        RestorePath::ExportFullImport => export_import(&src, tmp.path(), ExportMode::Full),
+        RestorePath::ExportImport => export_import(&src, tmp.path(), ExportMode::Convenience),
     };
     // The source is never changed by taking the copy.
     assert_eq!(before, snapshot(&src), "{path:?} changed its SOURCE store");

@@ -81,6 +81,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
 // qual_10 budget reason as `parity_3064` above.
@@ -132,6 +133,10 @@ mod lifecycle_tx_3152;
 mod forensic_outage_4199;
 // v1.0.0 #4209/#4210 — one ascending-id lock order for multi-row `memories` locks.
 mod lock_order_4209;
+// #9945 — the archive purge funnel, typed bound (qual_10 budget).
+mod archive_purge_9945;
+// v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
+mod native_backup;
 
 use crate::models::field_names;
 use std::time::Duration;
@@ -147,6 +152,17 @@ use super::{
     StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
+pub use crate::store::embedding_dim_policy::EmbeddingDimIntent;
+use crate::store::embedding_dim_policy::{
+    AutoMigrateDecision, EmbeddingDimMismatch, ForceReembedOrder, decide_auto_migrate,
+};
+
+/// #9963 — declared dim of `memories.embedding` for the `memories` table the
+/// session `search_path` resolves (the same one every unqualified statement
+/// of the conversion names). One probe text for every reader.
+const SQL_MEMORIES_EMBEDDING_ATTTYPMOD: &str = "SELECT a.atttypmod FROM pg_attribute a \
+     WHERE a.attrelid = to_regclass('memories') AND a.attname = 'embedding' \
+     AND NOT a.attisdropped";
 
 /// Tracing target for postgres-SAL events. Pre-#1562 these were
 /// emitted as a FIELD (`target = `), which RUST_LOG target filtering
@@ -2510,6 +2526,39 @@ pub fn render_schema_sql(template: &str, dim: u32) -> String {
 /// chain) keep resolving.
 pub use crate::store::PoolConfig;
 
+/// #9933 — `memories.embedding` declared dim read on `conn` (a transaction
+/// holding the conversion lock, or a pooled connection).
+/// [`PostgresStore::current_embedding_dim`] delegates here.
+async fn current_embedding_dim_on(conn: &mut sqlx::PgConnection) -> StoreResult<Option<i32>> {
+    // #9963 — resolve `memories` through the session search_path, exactly
+    // as the unqualified LOCK / ALTER / COUNT of the conversion do, so the
+    // check and the use name one table. NULL (no such table) gives no row.
+    let row: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| to_store_err("read memories.embedding atttypmod", e))?;
+    Ok(row.map(|(t,)| t))
+}
+
+/// #9933 — stored embeddings (live plus archived) on `conn`. Checked add:
+/// two row counts cannot overflow `i64` in practice, but a wrap would turn a
+/// refusal into a conversion.
+async fn count_embeddings_at_risk_on(conn: &mut sqlx::PgConnection) -> StoreResult<i64> {
+    let live: i64 = sqlx::query_scalar(crate::SQL_COUNT_EMBEDDED_MEMORIES)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| to_store_err("count memories.embedding non-null", e))?;
+    let archived: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM archived_memories WHERE embedding IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| to_store_err("count archived_memories.embedding non-null", e))?;
+    live.checked_add(archived)
+        .ok_or_else(|| StoreError::InvalidInput {
+            detail: format!("stored embedding count overflows i64 ({live} + {archived})"),
+        })
+}
+
 /// v0.7.0 M4 — default connection-level `statement_timeout` (seconds)
 /// applied to every postgres connection in the pool. 30s bounds the
 /// outer envelope of any single query so a pathological `pg_sleep(60)`,
@@ -2679,7 +2728,7 @@ impl PostgresStore {
     ///
     /// For an existing schema, this call does NOT alter pre-declared
     /// `vector(M)` columns — the operator must invoke the explicit
-    /// `migrate_embedding_dim` helper (typically via
+    /// `migrate_embedding_dim_for` conversion (typically via
     /// `ai-memory schema-init --embedding-dim N`) to perform the
     /// destructive in-place conversion. Calling `connect_with_dim`
     /// against a mismatched schema emits a WARN and falls back to the
@@ -3196,13 +3245,7 @@ impl PostgresStore {
         // log a WARN here so the operator notices before writes start
         // failing on a dim-mismatch insert. (#304 nit; v0.7.0 L3 made
         // the comparand parameterisable.)
-        let typmod: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
+        let typmod: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
         .fetch_optional(&pool)
         .await
         .ok()
@@ -3379,127 +3422,103 @@ impl PostgresStore {
         bootstrap_result
     }
 
-    /// Issue #877 (HIGH-SEV): Connect with an explicit embedding dim and
-    /// auto-migrate the live `memories.embedding` (+ archive) column to
-    /// `vector(<dim>)` when the existing schema disagrees.
+    /// Issue #877 / #9933: connect with a requested embedding dim and
+    /// reconcile the live `memories.embedding` (+ archive) column with it
+    /// WITHOUT ever NULLing a stored vector.
     ///
-    /// This is the daemon-bootstrap entry point. The plain
-    /// [`Self::connect_with_dim`] would WARN and continue if the schema
-    /// was created with a different dim (e.g. a fresh container picked up
-    /// `DEFAULT_EMBEDDING_DIM` = 384 from a no-flag boot, then the
-    /// operator switched the configured embedder to `nomic_embed_v15`
-    /// (768)). The result was every HTTP POST `/api/v1/memories` rejected
-    /// at pgvector with `expected 384 dimensions, not 768` — a hard
-    /// production outage Plan-C retest surfaced.
+    /// This is the daemon-bootstrap entry point. #877 added it because a
+    /// column created at one dim (e.g. `DEFAULT_EMBEDDING_DIM` = 384) and an
+    /// embedder at another (768) rejected every write at pgvector. #9933:
+    /// the #877 fix converted a POPULATED column too, NULLing every stored
+    /// embedding whenever the requested dim (often only a tier preset or the
+    /// compiled default) disagreed with the live column.
     ///
-    /// Behaviour:
+    /// Behaviour (the table is [`decide_auto_migrate`], unit-tested there):
     /// - Connect + bootstrap exactly like [`Self::connect_with_dim_and_timeout`].
-    /// - Probe `current_embedding_dim()`. If it equals `dim`, return Ok.
-    /// - If it differs (or is missing) **AND `embedder_available` is
-    ///   `true`**, invoke [`Self::migrate_embedding_dim`] which is
-    ///   destructive on the embedding column (existing vectors are NULLed;
-    ///   rows themselves survive). Regeneration then backfills them from
-    ///   the durable text under the live embedder.
-    /// - If it differs **AND `embedder_available` is `false`** (keyword
-    ///   tier / egress-denied / the embedder failed to construct), the
-    ///   destructive migrate is SKIPPED: the stored embeddings are
-    ///   PRESERVED and a loud WARN names the mismatch. This is the #2567
-    ///   fix — NULLing every vector when no embedder can regenerate them is
-    ///   irreversible loss of derived state, leaving each row strictly
-    ///   worse. Recall degrades safely (the #2167 `embedding_space`
-    ///   predicate + the #114 dim-match gate already exclude a stored
-    ///   vector of a different dim/space from scoring, so the worst case is
-    ///   fewer semantic hits, never a wrong result), and no-embedder writes
-    ///   bind `embedding = NULL` so the stale column dim is never
-    ///   exercised. The state self-heals the next boot that DOES construct
-    ///   an embedder (which takes the normal migrate-then-backfill path).
-    /// - The migration is gated to the supported dim set (384, 768); any
-    ///   other value bubbles `StoreError::InvalidInput` from the
-    ///   sub-call.
-    ///
-    /// Existing callers ([`Self::connect`], CLI `schema-init`) keep the
-    /// non-auto-migrate semantics so a one-shot CLI tool can't silently
-    /// destroy embeddings.
+    /// - The live column already has `intent.dim()`: Ok.
+    /// - Mismatch and `embedder_available` is `false` (keyword tier /
+    ///   egress-denied / the embedder failed to construct): nothing changes,
+    ///   a WARN names both dims (#2567). Recall skips cross-dim vectors
+    ///   (#2167 `embedding_space` predicate + #114 dim-match) and
+    ///   no-embedder writes bind `embedding = NULL`.
+    /// - Mismatch on a column with no stored embeddings: converted in place
+    ///   (#877; nothing is lost). The conversion runs WITHOUT the force flag,
+    ///   so a vector written after the count makes it refuse instead.
+    /// - Mismatch on a populated column with an embedder: the boot REFUSES
+    ///   with [`EmbeddingDimMismatch`] (`StoreError::InvalidInput`), naming
+    ///   the live dim, the requested dim and its source, the number of
+    ///   embeddings at risk and the explicit opt-in
+    ///   (`ai-memory schema-init --embedding-dim <N> --force-reembed`).
+    ///   Booting an embedder whose dim the column cannot hold would fail every
+    ///   write, so a refusal is the only state that loses nothing.
     ///
     /// `embedder_available` MUST be the caller's TRUTHFUL runtime
     /// embedder-constructibility signal (in `serve` it is
-    /// `build_embedder(...).is_some()`), NOT a config-derived "a dim was
-    /// configured" proxy — the two diverge exactly under egress-deny /
-    /// model-load-failure, which is the #2567 defect class. It is the
-    /// destructive funnel's own defense-in-depth gate: no present or future
-    /// caller can NULL the stored embeddings without proving a regeneration
-    /// path.
+    /// `build_embedder(...).is_some()`), NOT a config-derived proxy (#2567).
     ///
     /// # Errors
     ///
-    /// Same as [`Self::connect_with_dim_and_timeout`], plus any error
-    /// from the in-place conversion.
+    /// Same as [`Self::connect_with_dim_and_timeout`]; the
+    /// [`EmbeddingDimMismatch`] refusal above; any error from reading the
+    /// column dim, counting the stored embeddings or the empty-column
+    /// conversion.
     pub async fn connect_with_dim_and_timeout_auto_migrate(
         url: &str,
-        dim: u32,
+        intent: EmbeddingDimIntent,
         statement_timeout_secs: u64,
         pool_config: PoolConfig,
         embedder_available: bool,
     ) -> StoreResult<Self> {
-        let store =
-            Self::connect_with_dim_and_timeout(url, dim, statement_timeout_secs, pool_config)
-                .await?;
+        let store = Self::connect_with_dim_and_timeout(
+            url,
+            intent.dim(),
+            statement_timeout_secs,
+            pool_config,
+        )
+        .await?;
 
         let current = store.current_embedding_dim().await?;
-        let target_i32 = i32::try_from(dim).unwrap_or(384);
-        match current {
-            Some(cur) if cur == target_i32 => Ok(store),
-            _ => {
-                if !embedder_available {
-                    // #2567 (5-agent vote 4d3ea1c5) — DEGRADE, never
-                    // destroy. No embedder is constructible (keyword tier /
-                    // egress-denied / the embedder failed to build), so
-                    // NULLing every stored vector would destroy derived
-                    // state that is regenerable ONLY with an embedder —
-                    // irreversible loss, `updated_at` untouched so invisible
-                    // to staleness checks. Preserve the vectors, refuse the
-                    // migrate, and WARN loudly with the REAL stored dim +
-                    // configured target. The durable vectors stay recoverable
-                    // the moment a matching embedder returns (the next boot
-                    // that constructs one takes the migrate-then-backfill
-                    // path). Recall meanwhile skips cross-dim/cross-space
-                    // vectors (#2167 embedding_space predicate + #114
-                    // dim-match), so it degrades to keyword / fewer results,
-                    // never a wrong result.
-                    tracing::warn!(
-                        target: TRACE_TARGET,
-                        current = ?current,
-                        target = target_i32,
-                        "issue #2567: stored memories.embedding column dim ({current:?}) disagrees \
-                         with the configured dim ({target_i32}) but NO embedder is constructible \
-                         (keyword tier / inference-egress denied / embedder build failed). \
-                         PRESERVING stored embeddings — the destructive auto-migrate is SKIPPED \
-                         because NULLing vectors that cannot be regenerated is unrecoverable data \
-                         loss. Semantic recall will skip cross-space vectors (degrading to keyword) \
-                         until a matching embedder is configured; the schema self-heals on the next \
-                         boot that constructs an embedder."
-                    );
-                    return Ok(store);
-                }
+        let at_risk = if intent.matches_live(current) {
+            0
+        } else {
+            store.count_embeddings_at_risk().await?
+        };
+        let requested = intent.dim();
+        match decide_auto_migrate(current, intent, at_risk, embedder_available) {
+            AutoMigrateDecision::Keep => Ok(store),
+            AutoMigrateDecision::PreserveNoEmbedder => {
+                // #2567 (5-agent vote 4d3ea1c5) — DEGRADE, never destroy.
                 tracing::warn!(
                     target: TRACE_TARGET,
                     current = ?current,
-                    target = target_i32,
-                    "issue #877 auto-migrate: existing memories.embedding column dim disagrees \
-                     with configured embedder dim ({target_i32}); converting in place. \
-                     Existing embeddings will be NULLed — re-embed required after this completes."
+                    target = requested,
+                    "issue #2567: stored memories.embedding column dim ({current:?}) disagrees \
+                     with the requested dim ({requested}) but NO embedder is constructible \
+                     (keyword tier / inference-egress denied / embedder build failed). \
+                     PRESERVING stored embeddings — the destructive auto-migrate is SKIPPED \
+                     because NULLing vectors that cannot be regenerated is unrecoverable data \
+                     loss. Semantic recall will skip cross-space vectors (degrading to keyword) \
+                     until an embedder whose dimension matches the column is configured."
                 );
-                // #1781 — force = true here: the #877 daemon auto-migrate
-                // is the operator's explicit opt-in (they configured the
-                // mismatched embedder dim + chose the auto-migrate boot
-                // path), so it must NOT refuse like the CLI default does.
-                // The CLI `schema-init` path defaults to refuse (force =
-                // args.force_reembed); auto-migrate preserves #877.
-                // #2567 — reached ONLY when `embedder_available` proves a
-                // regeneration path exists, so the NULL is recoverable.
-                store.migrate_embedding_dim(dim, true).await?;
                 Ok(store)
             }
+            AutoMigrateDecision::ConvertEmpty => {
+                tracing::warn!(
+                    target: TRACE_TARGET,
+                    current = ?current,
+                    target = requested,
+                    "issue #877 auto-migrate: memories.embedding column dim ({current:?}) \
+                     disagrees with the requested dim ({requested}) and holds no embeddings; \
+                     converting the empty column in place."
+                );
+                // #9933 / #9952 — no order: boot never holds an argv
+                // `ForceReembedOrder`, and the conversion re-counts under its
+                // table lock, so a row embedded in between makes it refuse
+                // rather than NULL it.
+                store.migrate_embedding_dim_for(intent, None).await?;
+                Ok(store)
+            }
+            AutoMigrateDecision::Refuse(mismatch) => Err(mismatch.into()),
         }
     }
 
@@ -8627,8 +8646,8 @@ impl PostgresStore {
                     let signatures: Vec<Option<Vec<u8>>> = deleted
                         .iter()
                         .map(|(id, ns, _)| {
-                            let signable = crate::storage::forget_tombstone_signable_bytes(id, ns, &now);
-                            crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s)
+                            let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now);
+                            crate::governance::daemon_signer::sign(crate::governance::daemon_signer::DaemonDomain::Tombstone, &signable).map(|(s, _)| s)
                         })
                         .collect();
                     sqlx::query(
@@ -8973,8 +8992,10 @@ impl PostgresStore {
             serde_json::Value,
             String,
         )> = sqlx::query_as(
+            // #4034 — FOR UPDATE: the merge below is composed from this read,
+            // so the row is held until commit (the owner gate may be bypassed).
             "SELECT version, namespace, tier, title, memory_kind, metadata, content \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -10488,7 +10509,7 @@ impl PostgresStore {
     /// implicitly on daemon startup. The connect-time pass here just
     /// records that we've reached v29 once the bookkeeping is in place;
     /// the explicit conversion lives at
-    /// [`Self::migrate_embedding_dim`].
+    /// [`Self::migrate_embedding_dim_for`].
     async fn migrate_v29_stamp(&self) -> StoreResult<()> {
         let mut tx = self
             .pool
@@ -10522,17 +10543,28 @@ impl PostgresStore {
     /// Returns `StoreError::BackendUnavailable` if the catalog probe
     /// fails (connection issue, etc.).
     pub async fn current_embedding_dim(&self) -> StoreResult<Option<i32>> {
-        let row: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| to_store_err("read memories.embedding atttypmod", e))?;
-        Ok(row.map(|(t,)| t))
+        let mut conn =
+            self.pool.acquire().await.map_err(|e| {
+                to_store_err("acquire connection to read memories.embedding dim", e)
+            })?;
+        current_embedding_dim_on(&mut conn).await
+    }
+
+    /// Stored embeddings (live plus archived) a `vector(N)` conversion
+    /// would NULL. Read on the pool: callers use it to decide, and the
+    /// conversion itself re-counts under its table lock
+    /// ([`Self::migrate_embedding_dim_for`]).
+    ///
+    /// # Errors
+    ///
+    /// `StoreError::BackendUnavailable` when either count fails.
+    pub async fn count_embeddings_at_risk(&self) -> StoreResult<i64> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| to_store_err("acquire connection to count stored embeddings", e))?;
+        count_embeddings_at_risk_on(&mut conn).await
     }
 
     /// Operator-initiated `vector(N)` conversion. Destructive on the
@@ -10550,28 +10582,42 @@ impl PostgresStore {
     /// The whole operation runs in a single transaction so a mid-way
     /// failure leaves the schema untouched.
     ///
-    /// # Refuse-destructive-by-default (#1781)
+    /// # Refuse-destructive-by-default (#1781, #9933)
     ///
     /// When the conversion is real (the live column dim differs from
-    /// `target_dim`) AND the corpus already holds stored embeddings,
-    /// the call REFUSES with `StoreError::InvalidInput` unless `force`
-    /// is set — re-running `ai-memory schema-init --embedding-dim` with
-    /// the wrong/default dim against a populated corpus would otherwise
-    /// silently NULL every embedding (semantic recall degrades to
-    /// keyword until a full re-embed). `force = true` is the explicit
-    /// `--force-reembed` escape hatch (CLI) or the operator-opted-in
-    /// #877 daemon auto-migrate path. Precedent: #1785 DROP-confirm.
+    /// the requested dim) AND the corpus holds stored embeddings, the call
+    /// REFUSES with [`EmbeddingDimMismatch`] (`StoreError::InvalidInput`,
+    /// naming both dims, the source of the requested one, the count and the
+    /// opt-in) unless `order` is a [`ForceReembedOrder`] that authorizes
+    /// `intent` (#9952). Only the `schema-init` argv parser builds one, from
+    /// `--embedding-dim <N> --force-reembed` together; no boot path holds
+    /// one, and an order for another dim or a non-explicit intent is ignored.
+    ///
+    /// #9961 — a column whose dim already matches is detected on a pooled
+    /// connection first and returns `Ok(false)` without the table lock, so a
+    /// no-op call never queues behind a writer. Otherwise the dim is read
+    /// again and the count runs INSIDE the conversion transaction after
+    /// `LOCK TABLE memories, archived_memories IN ACCESS EXCLUSIVE MODE`
+    /// (#9933), so a row embedded between a caller's decision and the
+    /// conversion is counted and refused, never NULLed unseen.
     ///
     /// # Errors
     ///
-    /// - `StoreError::InvalidInput` when `target_dim` is not one of the
-    ///   supported values (`SUPPORTED_EMBEDDING_DIMS`).
-    /// - `StoreError::InvalidInput` when stored embeddings exist and
-    ///   `force` is `false` (#1781 destructive-conversion refusal).
+    /// - `StoreError::InvalidInput` when the requested dim is not one of
+    ///   the supported values (`SUPPORTED_EMBEDDING_DIMS`).
+    /// - `StoreError::InvalidInput` (the [`EmbeddingDimMismatch`] text)
+    ///   when stored embeddings exist and `order` does not authorize `intent`.
     /// - `StoreError::BackendUnavailable` on any SQL failure during
     ///   the conversion.
-    pub async fn migrate_embedding_dim(&self, target_dim: u32, force: bool) -> StoreResult<bool> {
+    pub async fn migrate_embedding_dim_for(
+        &self,
+        intent: EmbeddingDimIntent,
+        order: Option<ForceReembedOrder>,
+    ) -> StoreResult<bool> {
         self.gate_record_stop().await?;
+        // #9952 — only the argv order for this explicit dim may NULL vectors.
+        let force = order.is_some_and(|o| o.authorizes(intent));
+        let target_dim = intent.dim();
         let target_i32 = i32::try_from(target_dim).map_err(|_| StoreError::InvalidInput {
             detail: format!("target_dim {target_dim} out of i32 range"),
         })?;
@@ -10583,10 +10629,10 @@ impl PostgresStore {
             });
         }
 
-        let current = self.current_embedding_dim().await?;
-        if let Some(cur) = current
-            && cur == target_i32
-        {
+        // #9961 — the no-op check needs no lock: a matching column returns
+        // here without queueing behind writers. A differing one is re-read
+        // under the lock below, so this read never authorizes a conversion.
+        if intent.matches_live(self.current_embedding_dim().await?) {
             tracing::info!(
                 target: TRACE_TARGET,
                 dim = target_i32,
@@ -10595,31 +10641,35 @@ impl PostgresStore {
             return Ok(false);
         }
 
-        // #1781 — refuse-destructive-by-default. The conversion below
-        // NULLs every stored embedding (cross-dim reprojection isn't
-        // well-defined). Probe how many rows would lose their vector
-        // BEFORE touching anything; if any exist and the caller didn't
-        // opt in via `force`, refuse without mutating a single row.
-        let embeddings_at_risk: i64 = {
-            let live: i64 = sqlx::query_scalar(crate::SQL_COUNT_EMBEDDED_MEMORIES)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| to_store_err("count memories.embedding non-null", e))?;
-            let archived: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM archived_memories WHERE embedding IS NOT NULL",
-            )
-            .fetch_one(&self.pool)
+        let mut tx = self
+            .pool
+            .begin()
             .await
-            .map_err(|e| to_store_err("count archived_memories.embedding non-null", e))?;
-            live + archived
-        };
+            .map_err(|e| to_store_err("begin v29 conversion tx", e))?;
 
+        // #9933 — check and use on the same object: take the lock the ALTER
+        // below needs anyway BEFORE reading the dim and counting, so no
+        // writer can embed a row between the refusal decision and the NULL.
+        // Dropping `tx` on any early return rolls the lock back.
+        sqlx::query("LOCK TABLE memories, archived_memories IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("lock memories + archived_memories for v29 conversion", e))?;
+
+        let current = current_embedding_dim_on(&mut tx).await?;
+        if intent.matches_live(current) {
+            tracing::info!(
+                target: TRACE_TARGET,
+                dim = target_i32,
+                "v29 embedding-dim migration: column already vector({target_i32}); no-op"
+            );
+            return Ok(false);
+        }
+
+        // #1781 — refuse-destructive-by-default, counted under the lock.
+        let embeddings_at_risk = count_embeddings_at_risk_on(&mut tx).await?;
         if embeddings_at_risk > 0 && !force {
-            return Err(StoreError::InvalidInput {
-                detail: format!(
-                    "refusing destructive embedding-dim conversion vector({current:?})→vector({target_dim}): {embeddings_at_risk} stored embeddings would be NULLed (semantic recall degrades to keyword until a full re-embed). Re-run `ai-memory schema-init --embedding-dim {target_dim} --force-reembed` to proceed."
-                ),
-            });
+            return Err(EmbeddingDimMismatch::new(current, intent, embeddings_at_risk).into());
         }
 
         tracing::warn!(
@@ -10629,12 +10679,6 @@ impl PostgresStore {
             embeddings_nulled = embeddings_at_risk,
             "{embeddings_at_risk} embeddings NULLed by vector({target_i32}) conversion — re-embed required (v29 embedding-dim migration: converting memories.embedding + archived_memories.embedding; operators MUST re-run embeddings after this conversion completes)"
         );
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| to_store_err("begin v29 conversion tx", e))?;
 
         // Drop the HNSW indexes that pin the column type. ALTER COLUMN
         // TYPE on a vector column fails while the HNSW index references
@@ -10778,7 +10822,7 @@ impl PostgresStore {
     /// cannot be handed back out and re-grabbed in place of one we have not
     /// cleared yet. Connections opened after this returns are born fresh and
     /// prepare post-`ALTER` plans on first use. Called on the
-    /// destructive-migrate path only (see [`Self::migrate_embedding_dim`]),
+    /// destructive-migrate path only (see [`Self::migrate_embedding_dim_for`]),
     /// which at daemon boot has no concurrent readers, so acquiring
     /// `pool.size()` connections deterministically reaches every open one
     /// without forcing new connections above the current open count.
@@ -11105,16 +11149,10 @@ impl PostgresStore {
         // exists with whatever dim the operator chose at connect time.
         // Falls back to DEFAULT_EMBEDDING_DIM if the probe comes back
         // empty (defensive — should never happen in practice).
-        let existing_dim: Option<(i32,)> = sqlx::query_as(
-            "SELECT atttypmod FROM pg_attribute a
-             JOIN pg_class c ON c.oid = a.attrelid
-             JOIN pg_namespace n ON c.relnamespace = n.oid
-             WHERE c.relname = 'memories' AND a.attname = 'embedding'
-             AND n.nspname = 'public'",
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| to_store_err("read memories.embedding dim in v18", e))?;
+        let existing_dim: Option<(i32,)> = sqlx::query_as(SQL_MEMORIES_EMBEDDING_ATTTYPMOD)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("read memories.embedding dim in v18", e))?;
         let dim_for_archive = existing_dim.map_or(DEFAULT_EMBEDDING_DIM, |(d,)| {
             u32::try_from(d).unwrap_or(DEFAULT_EMBEDDING_DIM)
         });
@@ -13009,7 +13047,12 @@ impl PostgresStore {
         // That is the #2511 follow-up regression; NULL means "no previous
         // valid_until", which is exactly `None`.
         let prior_raw = age_cell_text_opt(&prior_rows[0], "prior", "read prior valid_until")?;
-        let previous_valid_until = prior_raw.as_deref().and_then(agtype_optional_string);
+        // #10049 — the graph stores the AGE stamp form (`+00:00`); the wire
+        // value is the canonical `Z` form, as for `valid_until` below.
+        let previous_valid_until = prior_raw
+            .as_deref()
+            .and_then(agtype_optional_string)
+            .map(|p| crate::storage::canonicalize_valid_until_stamp(Some(&p)));
 
         // Step 2: SET r.valid_until = $now and count the affected
         // edge. We rely on AGE's identity to atomically rewrite the
@@ -13032,11 +13075,18 @@ impl PostgresStore {
         // rejected the statement and the dispatcher re-ran the whole
         // invalidation through `kg_invalidate_cte`, leaving the AGE-side
         // edge property un-invalidated while the relational mirror moved.
+        // #10049 — the AGE edge stores the instant in the one AGE stamp form
+        // ([`age_stamp`], `+00:00`) that every other AGE writer and a native
+        // restore's re-projection use; the canonical `Z` form `stamp` stays the
+        // relational value and the returned wire value. A stamp that does not
+        // parse is bound unchanged (the relational write below refuses it).
+        let age_now = chrono::DateTime::parse_from_rfc3339(&stamp)
+            .map_or_else(|_| stamp.clone(), |dt| age_stamp(dt.with_timezone(&Utc)));
         let write_params = age_params_jsonb(&[
             ("src", source_id),
             ("dst", target_id),
             ("rel", relation),
-            ("now", &stamp),
+            ("now", &age_now),
         ]);
         let write_sql = format!(
             "SELECT affected FROM cypher('memory_graph', $$ {write_cypher} $$, $1) AS \
@@ -13185,14 +13235,16 @@ impl PostgresStore {
         // `build_find_paths_current_view_cypher` (DELETED, #2613) emitted
         // an `ALL(e IN relationships(p) WHERE …)` guard. On AGE **1.7.0**
         // that was a PARSE rejection (`syntax error at or near "("`).
-        // The certified pin is now AGE **1.8.0** (`EXPECTED_AGE_VERSION`;
-        // `deploy/docker-1461/provision/lib.sh`). Re-verified #3297 on a
+        // #3297 re-verified this on the pin of that time, a
         // live 1.8.0 extversion: `ALL(x IN [1,2,3] WHERE …)` and
         // `ANY(…)` now PARSE and return; `filter(…)` still parse-rejects;
         // the find_paths `ALL(e IN relationships(p) WHERE e.valid_until
         // IS NULL)` still does NOT succeed — it fails at RUNTIME
         // (`ERROR: no relation entry for relid 2`) on a seeded
         // two-vertex graph. Capture: `docs/kg-find-paths-engine.md`.
+        // The certified pin is `EXPECTED_AGE_VERSION`
+        // (`deploy/docker-1461/provision/lib.sh`, #9927); the traversal
+        // below never relies on either list predicate, on any version.
         // Restoring an AGE `find_paths` reader is follow-up #3609, not
         // this path: the dispatcher stays the relational CTE on BOTH
         // `KgBackend` values because even a PARSEABLE AGE walk is a
@@ -13987,8 +14039,8 @@ impl PostgresStore {
                     &link.target_id,
                     link.relation.as_str(),
                     // #2377 (FIX #9) — the just-bound relational validity.
-                    valid_from_str.as_deref(),
-                    valid_until_str.as_deref(),
+                    valid_from_dt,
+                    valid_until_dt,
                 )
                 .await
                 {
@@ -14292,15 +14344,13 @@ impl PostgresStore {
                         .map_err(|e| to_store_err("commit drop deleted-link outbox row", e))?;
                     continue;
                 };
-                let valid_from_str = valid_from.map(|t| t.to_rfc3339());
-                let valid_until_str = valid_until.map(|t| t.to_rfc3339());
                 project_link_into_age(
                     &mut tx,
                     &source_id,
                     &target_id,
                     &relation,
-                    valid_from_str.as_deref(),
-                    valid_until_str.as_deref(),
+                    valid_from,
+                    valid_until,
                 )
                 .await
             };
@@ -16668,12 +16718,20 @@ impl PostgresStore {
         let in_process = crate::governance::audit::resolve_daemon_verifying_key();
         let daemon_verifier: Option<&ed25519_dalek::VerifyingKey> =
             audit_pubkey.or(in_process.as_ref());
+        // #10074 (S-2, S-7) — the whole-table cutoff, as on sqlite.
+        let cutoff = legacy_cutoff_10074::resolve_pg_legacy_cutoff(
+            &self.pool,
+            daemon_verifier,
+            watermark_db_id.as_deref(),
+        )
+        .await?;
         let recorder_verifier = crate::governance::audit::load_enrolled_recorder_pubkey()
             .ok()
             .flatten();
         let mut signature_failures: Vec<i64> = Vec::new();
         let mut role_separation_failures: Vec<i64> = Vec::new();
         let mut rows_positively_verified: u64 = 0;
+        let mut agent_signed_rows_not_verified: u64 = 0;
 
         let total_events = rows.len();
         let mut chain_intact = true;
@@ -16704,6 +16762,7 @@ impl PostgresStore {
                 &ev,
                 daemon_verifier,
                 recorder_verifier.as_ref(),
+                &cutoff,
             );
             if rv.is_verified() {
                 rows_positively_verified += 1;
@@ -16713,6 +16772,10 @@ impl PostgresStore {
             }
             if rv.role_separation_failure() {
                 role_separation_failures.push(seq);
+            }
+            // #10105 — K3 parity with the sqlite walk's agent-signed counter.
+            if rv.is_agent_signed_skip() {
+                agent_signed_rows_not_verified += 1;
             }
             let mut h = Sha256::new();
             h.update(canonical_chain_bytes(&ev));
@@ -16956,6 +17019,7 @@ impl PostgresStore {
             head_hash,
             cause_binding,
             signature_failures,
+            agent_signed_rows_not_verified,
             role_separation,
             lineage,
             rollback,
@@ -17264,9 +17328,12 @@ async fn pg_tombstone_and_erase_in_tx(
     let purge_victim = [id.to_owned()];
     pg_purge_dlq_dedup_in_tx(tx, &purge_victim).await?;
 
-    let signable = crate::storage::forget_tombstone_signable_bytes(id, &ns, &now_str);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s);
+    let signable = crate::storage::forget_tombstone_signing_body(id, &ns, &now_str);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(s, _)| s);
     sqlx::query(SQL_INSERT_FORGET_TOMBSTONE)
         .bind(id)
         .bind(&ns)
@@ -17366,7 +17433,7 @@ async fn pg_emit_revision_leaf_if_enabled(
     if !crate::config::append_only_enabled() {
         return Ok(());
     }
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17374,7 +17441,11 @@ async fn pg_emit_revision_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -17795,7 +17866,7 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         return Ok(());
     }
     let kind = crate::revisions::RecordKind::Consolidate;
-    let signable = crate::revisions::revision_leaf_signable_bytes(
+    let signable = crate::revisions::revision_leaf_signing_body(
         memory_id,
         kind,
         prior_version,
@@ -17803,7 +17874,11 @@ async fn pg_emit_consolidate_leaf_if_enabled(
         agent_id,
         created_at,
     );
-    let signature = crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signature = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::RevisionLeaf,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let id = uuid::Uuid::new_v4().to_string();
     pg_append_revision_leaf_in_tx(
         tx,
@@ -19907,8 +19982,8 @@ fn age_vertex_ids(entities: &[serde_json::Value]) -> Vec<String> {
 /// The comparison is a lexicographic string compare against an RFC3339
 /// `+00:00` stamp, which orders chronologically because the invalidate
 /// write path (`kg_invalidate_cypher`) and the projection
-/// (`project_link_into_age`, #2377) both store `valid_until` in the same
-/// `to_rfc3339()` form byte-for-byte.
+/// (`project_link_into_age`, #2377) both store `valid_until` through the one
+/// stamp SSOT [`age_stamp`] (#10049), byte-for-byte.
 ///
 /// Fail-CLOSED on a malformed stamp: a `valid_until` that is present but
 /// not a string is treated as INVALIDATING the path. A derived-graph read
@@ -20406,15 +20481,21 @@ async fn project_link_into_age(
     source_id: &str,
     target_id: &str,
     relation: &str,
-    // #2377 (FIX #9) — the relational row's temporal-validity, already in
-    // `to_rfc3339()` form so the agtype STRING comparison in the current-view
-    // Cypher filter (`e.valid_until IS NULL OR e.valid_until > $now`,
-    // `build_kg_query_current_view_cypher`) matches the dual-written mirror
-    // BYTE-for-byte. `None` => the property is not set on the MERGEd edge (so
-    // `e.valid_until IS NULL` keeps a never-invalidated edge visible).
-    valid_from: Option<&str>,
-    valid_until: Option<&str>,
+    // #2377 (FIX #9) — the relational row's temporal-validity. #10049: the
+    // instants are typed and rendered HERE through the one stamp SSOT
+    // [`age_stamp`] (microsecond-truncated `to_rfc3339()`, `+00:00`), so every
+    // writer (link, outbox drainer, consolidate, federation, archive restore,
+    // native restore) stores the byte-identical text the current-view Cypher
+    // filter (`e.valid_until IS NULL OR e.valid_until > $now`,
+    // `build_kg_query_current_view_cypher`) compares, and a native restore
+    // re-projects exactly the text the live writer stored. `None` => the
+    // property is not set on the MERGEd edge (so `e.valid_until IS NULL` keeps
+    // a never-invalidated edge visible).
+    valid_from: Option<DateTime<Utc>>,
+    valid_until: Option<DateTime<Utc>>,
 ) -> StoreResult<()> {
+    let valid_from = valid_from.map(age_stamp);
+    let valid_until = valid_until.map(age_stamp);
     // Defence-in-depth: confirm the relation is in the
     // validator's accepted shape before interpolating it into the
     // Cypher body. Upstream validators already gate this, but the
@@ -20554,11 +20635,11 @@ async fn project_link_into_age(
     let mut set_clauses: Vec<&str> = Vec::new();
     let mut edge_pairs: Vec<(&str, &str)> =
         vec![("src", source_id), ("dst", target_id), ("rel", relation)];
-    if let Some(vf) = valid_from {
+    if let Some(vf) = valid_from.as_deref() {
         set_clauses.push("r.valid_from = $valid_from");
         edge_pairs.push(("valid_from", vf));
     }
-    if let Some(vu) = valid_until {
+    if let Some(vu) = valid_until.as_deref() {
         set_clauses.push("r.valid_until = $valid_until");
         edge_pairs.push(("valid_until", vu));
     }
@@ -20858,6 +20939,16 @@ fn parse_rfc3339_required(s: &str) -> StoreResult<DateTime<Utc>> {
         .map_err(|e| StoreError::IntegrityFailed {
             detail: format!("invalid rfc3339 timestamp {s}: {e}"),
         })
+}
+
+/// #10049 — the one AGE edge stamp SSOT: the microsecond-truncated
+/// `to_rfc3339()` text (`...+00:00`) every AGE writer stores in an edge's
+/// `valid_from` / `valid_until` property and binds as the current-view `$now`.
+/// PostgreSQL `timestamptz` keeps microseconds, so a stamp re-rendered from
+/// the relational row (outbox drain, native restore) is byte-identical to the
+/// one the live writer stored.
+pub(crate) fn age_stamp(t: DateTime<Utc>) -> String {
+    truncate_to_microseconds(t).to_rfc3339()
 }
 
 /// v0.7.0.1 G3 — clamp a `DateTime<Utc>` to microsecond precision.
@@ -21632,6 +21723,20 @@ impl PostgresStore {
 
 #[async_trait]
 impl MemoryStore for PostgresStore {
+    async fn native_backup(
+        &self,
+        data: std::fs::File,
+    ) -> StoreResult<crate::store::native_backup::NativeDumpBody> {
+        native_backup::native_backup_pg(&self.pool, data).await
+    }
+
+    async fn native_restore(
+        &self,
+        backup: crate::store::native_backup::VerifiedPgBackup,
+    ) -> StoreResult<crate::store::native_backup::NativeRestoreReport> {
+        native_backup::native_restore_pg(&self.pool, backup).await
+    }
+
     async fn write_durability(&self) -> StoreResult<crate::write_receipt::WriteDurability> {
         let (fsync, synchronous_commit): (String, String) = sqlx::query_as(
             "SELECT current_setting('fsync'), current_setting('synchronous_commit')",
@@ -24354,8 +24459,9 @@ impl MemoryStore for PostgresStore {
         // `install_governance_pre_write_hook` in src/daemon_runtime.rs).
         let cur: Option<(String, String, serde_json::Value, String, String, String)> =
             sqlx::query_as(
+                // #4034 — FOR UPDATE: hold the row the merge reads until commit.
                 "SELECT title, content, metadata, namespace, tier, memory_kind \
-                 FROM memories WHERE id = $1",
+                 FROM memories WHERE id = $1 FOR UPDATE",
             )
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -28970,13 +29076,12 @@ impl MemoryStore for PostgresStore {
                         // #2377 (FIX #9) — the consolidate lineage edge is
                         // born at `now` with no `valid_until` (unbounded); pass
                         // the same validity the relational INSERT bound above.
-                        let consolidate_vf = now.to_rfc3339();
                         match project_link_into_age(
                             &mut tx,
                             &new_id,
                             id,
                             crate::models::MemoryLinkRelation::DerivedFrom.as_str(),
-                            Some(consolidate_vf.as_str()),
+                            Some(now),
                             None,
                         )
                         .await
@@ -31084,76 +31189,20 @@ impl MemoryStore for PostgresStore {
     async fn archive_purge(
         &self,
         ctx: &CallerContext,
-        older_than_days: Option<i64>,
+        older_than: crate::validate::RetentionDays,
     ) -> StoreResult<usize> {
-        self.gate_record_stop().await?;
-        let cutoff = older_than_days
-            .map(|days| {
-                crate::validate::checked_days_ago(chrono::Utc::now(), "older_than_days", days, 0)
-                    .map_err(|error| StoreError::InvalidInput {
-                        detail: error.to_string(),
-                    })
-            })
-            .transpose()?;
+        // #9945 — the body (and the #936 owner gate) lives in
+        // `postgres/archive_purge_9945.rs`.
+        self.archive_purge_bounded(
+            ctx,
+            crate::validate::ArchivePurgeBound::OlderThan(older_than),
+        )
+        .await
+    }
 
-        // #936 (security-critical, 2026-05-20) — owner-vs-caller gate.
-        // Pre-#936 the postgres branch issued an unconstrained DELETE so
-        // any authenticated HTTP caller could destroy every owner's
-        // archive corpus. We now constrain the DELETE to rows whose
-        // `metadata.agent_id` matches the caller (with the
-        // `_inbox/<target>` carve-out: rows where
-        // `metadata.target_agent_id == caller` are also purgeable by
-        // the inbox owner — mirrors the `is_visible_to_caller`
-        // visibility predicate). The operator/admin surface skips
-        // the gate by setting `ctx.bypass_visibility = true` via
-        // [`CallerContext::for_admin`], which the SHIP cluster admin
-        // role gate at `handlers::admin_role::require_admin`
-        // exclusively controls.
-        let caller = ctx.effective_principal();
-        let bypass = ctx.bypass_visibility;
-
-        let res = match (cutoff, bypass) {
-            // Admin path — full owner-blind purge. The route's role
-            // gate ensures only admin callers can reach this branch.
-            (Some(cutoff), true) => {
-                sqlx::query("DELETE FROM archived_memories WHERE archived_at < $1")
-                    .bind(cutoff)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|e| to_store_err("archive_purge admin", e))?
-            }
-            (None, true) => sqlx::query("DELETE FROM archived_memories")
-                .execute(&self.pool)
-                .await
-                .map_err(|e| to_store_err("archive_purge admin all", e))?,
-            // Owner-scoped path — narrow to rows the caller owns
-            // (`metadata.agent_id == caller` OR the inbox-target
-            // carve-out `metadata.target_agent_id == caller`).
-            (Some(cutoff), false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                     WHERE archived_at < $1 \
-                       AND ( \
-                         (metadata->>'agent_id') = $2 OR \
-                         (metadata->>'target_agent_id') = $2 \
-                       )",
-            )
-            .bind(cutoff)
-            .bind(caller)
-            .execute(&self.pool)
+    async fn archive_purge_all(&self, ctx: &CallerContext) -> StoreResult<usize> {
+        self.archive_purge_bounded(ctx, crate::validate::ArchivePurgeBound::AllRows)
             .await
-            .map_err(|e| to_store_err("archive_purge owner", e))?,
-            (None, false) => sqlx::query(
-                "DELETE FROM archived_memories \
-                 WHERE \
-                   (metadata->>'agent_id') = $1 OR \
-                   (metadata->>'target_agent_id') = $1",
-            )
-            .bind(caller)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| to_store_err("archive_purge owner all", e))?,
-        };
-        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
     }
 
     /// # Errors
@@ -31899,13 +31948,21 @@ impl MemoryStore for PostgresStore {
                             });
                         }
                     };
-                    // Stamp fresh id + timestamps for idempotent replay.
-                    mem.id = uuid::Uuid::new_v4().to_string();
-                    let now = Utc::now().to_rfc3339();
-                    mem.created_at.clone_from(&now);
-                    mem.updated_at = now;
-                    mem.access_count = 0;
-                    Some(self.store(ctx, &mem).await?)
+                    // #9953 F2 — stamp fresh id + updated_at; preserve the signed
+                    // `created_at` verbatim for attested payloads (SQLite parity).
+                    let has_signed_attestation =
+                        crate::storage::prepare_pending_store_memory(&mut mem).map_err(|e| {
+                            StoreError::IntegrityFailed {
+                                detail: e.to_string(),
+                            }
+                        })?;
+                    let actual_id = if has_signed_attestation {
+                        self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
+                            .await?
+                    } else {
+                        self.store(ctx, &mem).await?
+                    };
+                    Some(actual_id)
                 }
             }
             "delete" => {
@@ -36234,7 +36291,7 @@ mod tests {
     #[test]
     fn render_schema_sql_handles_arbitrary_dim() {
         // The rendering helper itself doesn't gate on supported dims —
-        // the gate lives in `connect_with_dim` / `migrate_embedding_dim`.
+        // the gate lives in `connect_with_dim` / `migrate_embedding_dim_for`.
         // This test just verifies the substitution is purely textual.
         let rendered = render_schema_sql("vector({EMBEDDING_DIM})", 1024);
         assert_eq!(rendered, "vector(1024)");

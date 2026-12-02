@@ -35,6 +35,8 @@ use crate::portability::dto::ArchivedMemoryLinkDto;
 pub const LINK_FORGED_PHRASE: &str = "signature does not verify";
 /// The fixed phrase every lowered-link warning carries.
 pub const LINK_LOWERED_PHRASE: &str = "lowered to unsigned";
+/// Structured tracing target for link-import warnings and refusals.
+const IMPORT_LOG_TARGET: &str = "ai_memory::import";
 
 /// Which link table a restored row lands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,7 +231,7 @@ impl LinkAdmission {
                      key for its observed_by",
                     row.label(table)
                 );
-                tracing::warn!(target: "ai_memory::import", "{message}");
+                tracing::warn!(target: IMPORT_LOG_TARGET, "{message}");
                 warnings.push(message);
                 None
             }
@@ -267,7 +269,7 @@ impl LinkAdmission {
                     "{} NOT applied: {LINK_CONFLICT_PHRASE}{detail}",
                     row.label(table)
                 );
-                tracing::warn!(target: "ai_memory::import", "{message}");
+                tracing::warn!(target: IMPORT_LOG_TARGET, "{message}");
                 warnings.push(message);
                 return LinkRestoreOutcome::ConflictKept;
             }
@@ -284,7 +286,7 @@ impl LinkAdmission {
                     row.label(table),
                     row.claim.attest_level.unwrap_or_default()
                 );
-                tracing::warn!(target: "ai_memory::import", "{message}");
+                tracing::warn!(target: IMPORT_LOG_TARGET, "{message}");
                 warnings.push(message);
             }
             AdmittedKind::Relabeled { claimed } => {
@@ -295,7 +297,7 @@ impl LinkAdmission {
                     claimed.as_str(),
                     admitted.level.as_str()
                 );
-                tracing::warn!(target: "ai_memory::import", "{message}");
+                tracing::warn!(target: IMPORT_LOG_TARGET, "{message}");
                 warnings.push(message);
             }
         }
@@ -818,7 +820,7 @@ pub struct LinkReceipt {
 /// #10414 keys are additive (T-7): the five earlier keys keep their names,
 /// types and meaning.
 pub const LINK_RECEIPT_KEYS: [&str; 7] = [
-    "links_applied",
+    crate::models::field_names::LINKS_APPLIED,
     "links_attest_lowered",
     "links_attest_forged_skipped",
     "links_refused",
@@ -969,7 +971,7 @@ pub fn restore_links_on_conn(
             &mut receipt.warnings,
         );
         let result = result.map_err(|e| {
-            tracing::warn!(target: "ai_memory::import", "link restore refused: {e}");
+            tracing::warn!(target: IMPORT_LOG_TARGET, "link restore refused: {e}");
             sanitize(&format!("{e:#}"))
         });
         if receipt.settle(&link, result) {
@@ -1066,7 +1068,7 @@ pub async fn restore_links_via_store(
                 let left = total - index;
                 receipt.refused = receipt.refused.saturating_add(left);
                 tracing::warn!(
-                    target: "ai_memory::import",
+                    target: IMPORT_LOG_TARGET,
                     "link restore refused: store lacks {capability}; {left} links not restored"
                 );
                 receipt.warnings.push(format!(
@@ -1077,7 +1079,7 @@ pub async fn restore_links_via_store(
             }
             other => {
                 let result = other.map_err(|e| {
-                    tracing::warn!(target: "ai_memory::import", "link restore refused: {e}");
+                    tracing::warn!(target: IMPORT_LOG_TARGET, "link restore refused: {e}");
                     sanitize(&e.to_string())
                 });
                 if receipt.settle(&link, result) {
