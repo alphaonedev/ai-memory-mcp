@@ -61,6 +61,10 @@ fn fxc3_all_new_subcommands_help_exits_ok() {
     for name in NEW_SUBCOMMANDS {
         Command::cargo_bin("ai-memory")
             .unwrap()
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
             .env("AI_MEMORY_NO_CONFIG", "1")
             .args([name, "--help"])
             .assert()
@@ -74,6 +78,10 @@ fn fxc3_all_new_subcommands_help_exits_ok() {
 fn fxc3_top_level_help_lists_all_new_subcommands() {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--help"])
         .assert()
@@ -93,6 +101,10 @@ fn fxc3_top_level_help_lists_all_new_subcommands() {
 fn fxc3_reflect_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["reflect"])
         .assert()
@@ -103,6 +115,10 @@ fn fxc3_reflect_missing_required_args_fails() {
 fn fxc3_subscribe_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["subscribe"])
         .assert()
@@ -113,6 +129,10 @@ fn fxc3_subscribe_missing_required_args_fails() {
 fn fxc3_unsubscribe_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["unsubscribe"])
         .assert()
@@ -123,6 +143,10 @@ fn fxc3_unsubscribe_missing_required_args_fails() {
 fn fxc3_subscription_replay_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["subscription-replay"])
         .assert()
@@ -133,6 +157,10 @@ fn fxc3_subscription_replay_missing_required_args_fails() {
 fn fxc3_notify_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["notify"])
         .assert()
@@ -143,6 +171,10 @@ fn fxc3_notify_missing_required_args_fails() {
 fn fxc3_ingest_multistep_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["ingest-multistep"])
         .assert()
@@ -153,6 +185,10 @@ fn fxc3_ingest_multistep_missing_required_args_fails() {
 fn fxc3_kg_invalidate_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["kg-invalidate"])
         .assert()
@@ -163,6 +199,10 @@ fn fxc3_kg_invalidate_missing_required_args_fails() {
 fn fxc3_kg_timeline_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["kg-timeline"])
         .assert()
@@ -173,6 +213,10 @@ fn fxc3_kg_timeline_missing_required_args_fails() {
 fn fxc3_entity_register_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["entity-register"])
         .assert()
@@ -183,6 +227,10 @@ fn fxc3_entity_register_missing_required_args_fails() {
 fn fxc3_entity_get_by_alias_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["entity-get-by-alias"])
         .assert()
@@ -193,6 +241,10 @@ fn fxc3_entity_get_by_alias_missing_required_args_fails() {
 fn fxc3_dependents_of_invalidated_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["dependents-of-invalidated"])
         .assert()
@@ -203,6 +255,10 @@ fn fxc3_dependents_of_invalidated_missing_required_args_fails() {
 fn fxc3_reflection_origin_missing_required_args_fails() {
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["reflection-origin"])
         .assert()
@@ -217,6 +273,10 @@ fn fxc3_list_subscriptions_empty_db_json_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db.to_str().unwrap(), "list-subscriptions", "--json"])
         .assert()
@@ -232,6 +292,10 @@ fn fxc3_subscription_dlq_list_empty_db_json_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -252,6 +316,10 @@ fn fxc3_inbox_empty_db_json_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -274,6 +342,10 @@ fn fxc3_quota_status_empty_db_json_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args(["--db", db.to_str().unwrap(), "quota-status", "--json"])
         .assert()
@@ -290,6 +362,10 @@ fn fxc3_subscription_replay_unknown_id_returns_empty_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -314,6 +390,10 @@ fn fxc3_entity_register_then_get_by_alias_roundtrip() {
     let (_dir, db) = fresh_db();
     Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -332,6 +412,10 @@ fn fxc3_entity_register_then_get_by_alias_roundtrip() {
 
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -357,6 +441,10 @@ fn fxc3_dependents_of_invalidated_unknown_id_returns_empty() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",
@@ -380,6 +468,10 @@ fn fxc3_ingest_multistep_tier_locked_returns_envelope() {
     let (_dir, db) = fresh_db();
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .args([
             "--db",

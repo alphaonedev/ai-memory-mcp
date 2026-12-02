@@ -13,13 +13,17 @@
 //!   the consolidate transaction, and an audit-append failure must abort the
 //!   whole cluster (fail closed) instead of committing an unaudited edge.
 //!
-//! The postgres cells connect to the shared test database named by
-//! `AI_MEMORY_TEST_POSTGRES_URL` and skip cleanly without it. Every cell in
-//! this binary takes `SERIAL` so the shared `signed_events` table is only
-//! written by one cell at a time (the fault cell installs a trigger that
-//! would refuse another cell's audit row).
+//! The postgres cells isolate each test in its own scratch database via
+//! `pg_barrier::ScratchDb::create` (so the fault trigger on `signed_events`
+//! never touches a shared database), failing closed when `CI`,
+//! `AI_MEMORY_TEST_PG_ISOLATE`, or `AI_MEMORY_TEST_POSTGRES_REQUIRE` is set
+//! and `AI_MEMORY_TEST_POSTGRES_URL` is absent.
 
 #![cfg(feature = "sal")]
+
+#[cfg(feature = "sal-postgres")]
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
 
 use std::path::Path;
 
@@ -376,27 +380,54 @@ impl AuditProbe for PgProbe {
 }
 
 #[cfg(feature = "sal-postgres")]
-async fn pg_parts() -> Option<(ai_memory::store::postgres::PostgresStore, PgProbe)> {
-    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
-        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return None;
-    };
-    let store = ai_memory::store::postgres::PostgresStore::connect(&url)
+fn pg_url_or_skip() -> Option<String> {
+    if let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        && !url.trim().is_empty()
+    {
+        return Some(url);
+    }
+    let required = [
+        "CI",
+        "AI_MEMORY_TEST_PG_ISOLATE",
+        "AI_MEMORY_TEST_POSTGRES_REQUIRE",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0"));
+    assert!(
+        !required,
+        "AI_MEMORY_TEST_POSTGRES_URL must be set when CI / AI_MEMORY_TEST_PG_ISOLATE / AI_MEMORY_TEST_POSTGRES_REQUIRE is active"
+    );
+    eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+    None
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn pg_parts() -> Option<(
+    pg_barrier::ScratchDb,
+    ai_memory::store::postgres::PostgresStore,
+    PgProbe,
+)> {
+    let url = pg_url_or_skip()?;
+    let scratch = pg_barrier::ScratchDb::create(&url, "x2_audit_7468")
         .await
-        .expect("connect postgres");
+        .expect("create scratch postgres db");
+    let scratch_url = scratch.url();
+    let store = ai_memory::store::postgres::PostgresStore::connect(&scratch_url)
+        .await
+        .expect("connect scratch postgres");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
-        .connect(&url)
+        .connect(&scratch_url)
         .await
-        .expect("connect probe pool");
-    Some((store, PgProbe { pool }))
+        .expect("connect scratch probe pool");
+    Some((scratch, store, PgProbe { pool }))
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_audits_every_edge_7092() {
     let _serial = SERIAL.lock().await;
-    let Some((store, probe)) = pg_parts().await else {
+    let Some((_scratch, store, probe)) = pg_parts().await else {
         return;
     };
     consolidate_audits_every_edge(&store, &probe).await;
@@ -406,7 +437,7 @@ async fn postgres_consolidate_audits_every_edge_7092() {
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_audit_failure_aborts_cluster_7092() {
     let _serial = SERIAL.lock().await;
-    let Some((store, probe)) = pg_parts().await else {
+    let Some((_scratch, store, probe)) = pg_parts().await else {
         return;
     };
     audit_failure_aborts_cluster(&store, &probe).await;
@@ -416,7 +447,7 @@ async fn postgres_consolidate_audit_failure_aborts_cluster_7092() {
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_audit_pre_image_rederives_7565() {
     let _serial = SERIAL.lock().await;
-    let Some((store, probe)) = pg_parts().await else {
+    let Some((_scratch, store, probe)) = pg_parts().await else {
         return;
     };
     audit_pre_image_rederives_from_stored_edge(&store, &probe).await;

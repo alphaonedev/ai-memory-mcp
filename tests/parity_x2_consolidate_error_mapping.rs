@@ -11,12 +11,16 @@
 //!   must return the same variant, and the refused cluster must leave every
 //!   source and the destination slot untouched.
 //!
-//! The postgres cells connect to the shared test database named by
-//! `AI_MEMORY_TEST_POSTGRES_URL` (the tombstone path writes `memory_links`,
-//! whose foreign keys the per-test `search_path` schema does not carry) and use
-//! a unique namespace per cell. They skip cleanly without the variable.
+//! The postgres cells isolate each test in its own scratch database via
+//! `pg_barrier::ScratchDb::create`, failing closed when `CI`,
+//! `AI_MEMORY_TEST_PG_ISOLATE`, or `AI_MEMORY_TEST_POSTGRES_REQUIRE` is set
+//! and `AI_MEMORY_TEST_POSTGRES_URL` is absent.
 
 #![cfg(feature = "sal")]
+
+#[cfg(feature = "sal-postgres")]
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
 
 use ai_memory::models::{LifecycleState, Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;
@@ -93,7 +97,7 @@ async fn visible_cluster_consolidates(store: &dyn MemoryStore) {
         )
         .await
         .expect("a visible cluster consolidates");
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
     assert_eq!(
         titles_in_ns(store, &ctx, &ns).await,
         vec!["summary control".to_string()],
@@ -197,22 +201,46 @@ async fn sqlite_consolidate_hidden_source_is_invalid_transition_7091() {
 }
 
 #[cfg(feature = "sal-postgres")]
-async fn pg_store() -> Option<ai_memory::store::postgres::PostgresStore> {
-    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
-        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return None;
-    };
-    Some(
-        ai_memory::store::postgres::PostgresStore::connect(&url)
-            .await
-            .expect("connect postgres"),
-    )
+fn pg_url_or_skip() -> Option<String> {
+    if let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        && !url.trim().is_empty()
+    {
+        return Some(url);
+    }
+    let required = [
+        "CI",
+        "AI_MEMORY_TEST_PG_ISOLATE",
+        "AI_MEMORY_TEST_POSTGRES_REQUIRE",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0"));
+    assert!(
+        !required,
+        "AI_MEMORY_TEST_POSTGRES_URL must be set when CI / AI_MEMORY_TEST_PG_ISOLATE / AI_MEMORY_TEST_POSTGRES_REQUIRE is active"
+    );
+    eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+    None
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn pg_store() -> Option<(
+    pg_barrier::ScratchDb,
+    ai_memory::store::postgres::PostgresStore,
+)> {
+    let url = pg_url_or_skip()?;
+    let scratch = pg_barrier::ScratchDb::create(&url, "x2_err_7468")
+        .await
+        .expect("create scratch postgres db");
+    let store = ai_memory::store::postgres::PostgresStore::connect(&scratch.url())
+        .await
+        .expect("connect scratch postgres");
+    Some((scratch, store))
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_visible_cluster_control() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     visible_cluster_consolidates(&store).await;
@@ -221,7 +249,7 @@ async fn postgres_consolidate_visible_cluster_control() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_missing_source_is_not_found_7091() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     missing_source_is_not_found(&store).await;
@@ -230,7 +258,7 @@ async fn postgres_consolidate_missing_source_is_not_found_7091() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_hidden_source_is_invalid_transition_7091() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     hidden_source_is_invalid_transition(&store).await;

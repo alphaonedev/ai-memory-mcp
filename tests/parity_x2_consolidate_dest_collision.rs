@@ -11,12 +11,17 @@
 //!   sqlite ran a plain `INSERT` and failed with a raw UNIQUE violation
 //!   flattened to `StoreError::Backend`. Both backends must agree.
 //!
-//! The postgres cells connect to the shared test database named by
-//! `AI_MEMORY_TEST_POSTGRES_URL` (the tombstone path writes `memory_links`,
-//! whose foreign keys the per-test schema does not carry) and use a unique
-//! namespace per cell. They skip cleanly without the variable.
+//! The postgres cells isolate each test in its own scratch database via
+//! `pg_barrier::ScratchDb::create` (full DB isolation so `memory_links`
+//! foreign keys and schema stay self-contained), failing closed when `CI`,
+//! `AI_MEMORY_TEST_PG_ISOLATE`, or `AI_MEMORY_TEST_POSTGRES_REQUIRE` is set
+//! and `AI_MEMORY_TEST_POSTGRES_URL` is absent.
 
 #![cfg(feature = "sal")]
+
+#[cfg(feature = "sal-postgres")]
+#[path = "common/pg_barrier.rs"]
+mod pg_barrier;
 
 use ai_memory::models::{LifecycleState, Memory, Tier};
 use ai_memory::store::sqlite::SqliteStore;
@@ -405,22 +410,46 @@ async fn sqlite_consolidate_promotion_bumps_version_and_clears_expiry_7557() {
 }
 
 #[cfg(feature = "sal-postgres")]
-async fn pg_store() -> Option<ai_memory::store::postgres::PostgresStore> {
-    let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
-        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return None;
-    };
-    Some(
-        ai_memory::store::postgres::PostgresStore::connect(&url)
-            .await
-            .expect("connect postgres"),
-    )
+fn pg_url_or_skip() -> Option<String> {
+    if let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        && !url.trim().is_empty()
+    {
+        return Some(url);
+    }
+    let required = [
+        "CI",
+        "AI_MEMORY_TEST_PG_ISOLATE",
+        "AI_MEMORY_TEST_POSTGRES_REQUIRE",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty() && v != "0"));
+    assert!(
+        !required,
+        "AI_MEMORY_TEST_POSTGRES_URL must be set when CI / AI_MEMORY_TEST_PG_ISOLATE / AI_MEMORY_TEST_POSTGRES_REQUIRE is active"
+    );
+    eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
+    None
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn pg_store() -> Option<(
+    pg_barrier::ScratchDb,
+    ai_memory::store::postgres::PostgresStore,
+)> {
+    let url = pg_url_or_skip()?;
+    let scratch = pg_barrier::ScratchDb::create(&url, "x2_dest_7468")
+        .await
+        .expect("create scratch postgres db");
+    let store = ai_memory::store::postgres::PostgresStore::connect(&scratch.url())
+        .await
+        .expect("connect scratch postgres");
+    Some((scratch, store))
 }
 
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_fresh_destination_control() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     fresh_destination_control(&store).await;
@@ -429,7 +458,7 @@ async fn postgres_consolidate_fresh_destination_control() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_existing_destination_is_upserted_7111() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     existing_destination_is_upserted(&store).await;
@@ -438,7 +467,7 @@ async fn postgres_consolidate_existing_destination_is_upserted_7111() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_hidden_destination_is_conflict_7111() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     hidden_destination_holder_is_conflict(&store).await;
@@ -447,7 +476,7 @@ async fn postgres_consolidate_hidden_destination_is_conflict_7111() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_destination_held_by_another_agent_7560() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     destination_held_by_another_agent(&store).await;
@@ -456,7 +485,7 @@ async fn postgres_consolidate_destination_held_by_another_agent_7560() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consolidate_promotion_bumps_version_and_clears_expiry_7557() {
-    let Some(store) = pg_store().await else {
+    let Some((_scratch, store)) = pg_store().await else {
         return;
     };
     promotion_to_long_bumps_version_and_clears_expiry(&store).await;
