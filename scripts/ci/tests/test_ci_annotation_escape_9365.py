@@ -1156,6 +1156,7 @@ SIBLING_SCRIPTS = {
     "scripts/ci/pathpin.py": (),  # #7260 fail-closed pathpin helper
     "scripts/ci/check_src_path_literals.py": ("scripts/ci/pathpin.py",),  # #7260 source path-literal ratchet
     "scripts/qc-codegraph-precheck.py": ("scripts/ci/pathpin.py",),  # #7260 C8 precheck ported to Python
+    "scripts/ci/hf_home_private.py": (),  # #9509 job-private HF_HOME
 }
 SHARED_MODULE_PATH = "scripts/ci/" + SHARED_MODULE_NAME
 # Files a script outside SIBLING_SCRIPTS loads by its real path at import (#9750: the wrapper refuses without the
@@ -1423,9 +1424,9 @@ class OsPlantNeverRuns(unittest.TestCase):
                     self.assertEqual(planted, clean)
 
     def test_sibling_scripts_os_plant_table_9365(self):
-        """Table over the 25 sibling scripts (13 of 0f1ec1b7 + suite_budget #9229 + red_cause_summary #9709 + check_external_pr_approval #8004 + watchdog_margin #7343 + clean_job_tmpdir #7748 + check_shared_test_db_refs #7031 + build_lock #9511 + check_legs #8174 + check-npm-audit-sdk #7084 + test_impact #8077 + tier_credential/check-tier-password #8187): ``--help`` with an os.py plant equals the clean run."""
+        """Table over the 32 sibling scripts (31 on release/v1.0.0 + hf_home_private #9509): ``--help`` with an os.py plant equals the clean run."""
         scripts = (*SIBLING_SCRIPTS, "scripts/test/pg_isolated_binary.py")
-        self.assertEqual(len(scripts), 31)
+        self.assertEqual(len(scripts), 32)
         layout = SiblingLoadInvariant.layout
         for rel in scripts:
             for where in OS_PLANT_PLACES:
@@ -1539,7 +1540,7 @@ class GateLoadFailsClosed(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The 8 non-gate siblings (conductor ruling bcd0a15c): a failed load of ANY kind ends the process non-zero with one
+# The 9 non-gate siblings (conductor ruling bcd0a15c): a failed load of ANY kind ends the process non-zero with one
 # fixed ::error literal built without the module, and the script does none of its work. Each code is the script's
 # WA_EXIT_LOAD_REFUSED; the comment says what the other codes mean to the calling step, so the new one collides with
 # none of them. "at 55b6a5d2" is what the same cell gave on the base of this lane (plain python3, every kind).
@@ -1593,6 +1594,9 @@ NON_GATE_LOAD_EXIT_CODES = {
     "scripts/ci/manifest_owned_paths.py": 3,
     # 0 ok, 65 refused, 70 tool failure, 2 argparse usage. Not BASE: the script wrote fd 1/2 with print and had no shared-module load (#9365 lane b)
     "scripts/ci/pr_retarget_check.py": 3,
+    # 0 ok, 2 usage or a refused root. New in #9509 (no BASE row): the load runs before argparse and before any
+    # directory or $GITHUB_ENV write
+    "scripts/ci/hf_home_private.py": 3,
 }
 # The 3 scripts that load the shared module through the #9399 sibling loader (one checked loader per file): a failed
 # load of any kind ends the process with the same exit code as before and ONE fixed line on stderr, nothing on stdout
@@ -1680,6 +1684,8 @@ def sibling_work_argv(rel, fx):
         "scripts/ci/prune_runner_artifacts.py": ["--work-root", str(work), "--workspace", str(work / "ws"),
                                                  "--protected-root", str(fx / "protected"), "--dry-run"],
         "scripts/test/pg_isolated_binary.py": ["setup", "--emit-env", "--db", "ai_memory_9365"],
+        "scripts/ci/hf_home_private.py": ["--runner-temp", str(target), "--workspace", str(work / "ws"),
+                                          "--github-env", out],
     }.get(rel, ["--help"])
 
 
@@ -1730,7 +1736,7 @@ def sibling_load_run(base, rel, source, flags, script_root=None):
 
 
 class SiblingLoadFailsClosed(unittest.TestCase):
-    """Table: 8 non-gate siblings x 7 failure kinds x (plain, -I, -S) on fixture copies (ruling bcd0a15c)."""
+    """Table: 9 non-gate siblings x 7 failure kinds x (plain, -I, -S) on fixture copies (ruling bcd0a15c)."""
 
     def cell(self, rel, kind, flags):
         base = scratch_dir("sibling-fail-closed")
@@ -1750,7 +1756,7 @@ class SiblingLoadFailsClosed(unittest.TestCase):
     def test_failed_load_of_any_kind_fails_each_sibling_closed_9365(self):
         if os.geteuid() == 0:
             self.skipTest("root reads a mode-0 file")
-        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 19)
+        self.assertEqual(len(NON_GATE_LOAD_EXIT_CODES), 20)
         for rel in NON_GATE_LOAD_EXIT_CODES:
             for kind in SIBLING_LOAD_BREAKS:
                 for label, flags in PYTHON_FLAG_SETS:
@@ -2469,14 +2475,15 @@ STREAM_SCRIPTS = tuple(sorted(set(GATE_LOAD_EXIT_CODES) | set(NON_GATE_LOAD_EXIT
 STREAM_SHARED_CALLS = SHARED_FIELD_FUNCTIONS | {"safe_value", "render", "join", "end_group_line", "mask_line"}
 STREAM_NUMBER_CALLS = frozenset({"len", "int", "float", "round", "abs"})  # return a number for any argument
 STREAM_TRACE_DEPTH = 6
-STREAM_SCRIPT_COUNT = 46  # 43 on release/v1.0.0 (incl. #7259) + pathpin, check_src_path_literals, qc-codegraph-precheck (#7260)
+STREAM_SCRIPT_COUNT = 47  # 46 on release/v1.0.0 + hf_home_private (#9509)
 STREAM_MODULE_VARS = frozenset({"wa"})  # the name every script binds the loaded module to
 # Runs before the shared module exists, so it cannot use it; each output is fixed text pinned by its own test:
 # prune_runner_tmp's floor check (VERSION_REFUSAL_AT_0F1EC1B7 cells) and load refusal (SiblingLoadFailsClosed, P1).
 STREAM_PRELOAD_FUNCTIONS = {"scripts/ci/prune_runner_tmp.py": frozenset({"load_refused"}),
                             "scripts/ci/partition_test_binaries.py": frozenset({"require_workflow_annotation"}),
                             "scripts/ci/shared_cargo_target.py": frozenset({"require_workflow_annotation"}),
-                            "scripts/ci/ensure-age-extension.py": frozenset({"require_workflow_annotation"})}
+                            "scripts/ci/ensure-age-extension.py": frozenset({"require_workflow_annotation"}),
+                            "scripts/ci/hf_home_private.py": frozenset({"require_workflow_annotation"})}
 STREAM_PRELOAD_GUARD_CALL = "python_refusal"  # a module-level ``if`` that calls it is the floor check
 SIBLING_REFUSAL_FUNCTION = "_sibling_refusal"  # the one print of the #9399 loader block (see StreamTracer)
 

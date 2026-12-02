@@ -965,6 +965,7 @@ CENSUS_ALLOWLIST = {
     'ci/test_impact.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/check_shared_test_db_refs.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/clean_job_tmpdir.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
+    'ci/hf_home_private.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/suite_budget.py': (('spec_from_file_location',), REASON_LEFT_TO_9857),
     'ci/tests/cf_cdp_7313.py': (('import cf_headers_7313',), REASON_TEST_HELPER),
     'ci/tests/cf_csp_allowlist_7313.py': (('import cf_headers_7313', 'import cf_origin_7313'), REASON_TEST_HELPER),
