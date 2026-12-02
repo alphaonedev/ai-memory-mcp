@@ -675,6 +675,7 @@ fn register_signed(conn: &rusqlite::Connection, key_dir: &Path, name: &str) -> S
         conn,
         &json!({ "inline_skill": inline_skill(name) }),
         Some(&kp),
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("register signed");
     assert_eq!(v["signed"], json!(true));
@@ -836,6 +837,7 @@ fn a_signer_named_without_a_signature_is_refused_on_every_funnel_8834() {
             &conn,
             &json!({ "inline_skill": inline_skill("unsigned-claims") }),
             None,
+            &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .expect("register unsigned");
         assert_eq!(v["signed"], json!(false));
@@ -908,6 +910,7 @@ fn register_without_a_private_key_stores_no_signer_8834() {
         &conn,
         &json!({ "inline_skill": inline_skill("public-only") }),
         Some(&public_only),
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("register");
     assert_eq!(v["signed"], json!(false));
@@ -1175,7 +1178,12 @@ fn register_metadata_forms_over_mcp_8832() {
     let mut accepted = 0_i64;
     for (n, (form, extra, expected)) in register_forms().into_iter().enumerate() {
         let skill = skill_with(&format!("form-{n}"), &extra);
-        let got = mcp::handle_skill_register(&conn, &json!({ "inline_skill": skill }), None);
+        let got = mcp::handle_skill_register(
+            &conn,
+            &json!({ "inline_skill": skill }),
+            None,
+            &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
+        );
         match expected {
             None => {
                 got.unwrap_or_else(|e| panic!("{form}: must register: {e}"));
@@ -1249,6 +1257,7 @@ fn register_checks_the_stored_metadata_8832() {
         &conn,
         &json!({ "inline_skill": skill_with("schema-8832", ""), "parameters_schema": schema }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     );
     assert_eq!(got.expect_err("a reserved schema key"), RESERVED_KEY);
     let (status, payload) = http_register_as(
@@ -1263,6 +1272,7 @@ fn register_checks_the_stored_metadata_8832() {
         &conn,
         &json!({ "inline_skill": skill_with("stored-8832", &flow) }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("a self binding registers");
     let stored: String = conn
@@ -1305,6 +1315,7 @@ fn reregister(folder: &Path) -> Result<Value, String> {
         &conn,
         &json!({ "folder_path": folder.to_string_lossy() }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
 }
 
@@ -1358,6 +1369,7 @@ fn exported_promoted_skill_is_principal_bound_on_reregister_8832() {
         &conn,
         &json!({ "inline_skill": skill_with("unbound-8832", "") }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("unbound register");
     let unbound_id = unbound["id"].as_str().expect("id").to_string();
@@ -1610,6 +1622,7 @@ fn unresolved_principal_binds_nothing_on_every_surface_8832() {
                 &conn,
                 &json!({ "inline_skill": skill_with(&format!("mcp-u-{n}"), &extra) }),
                 None,
+                &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
             );
             let run = cli_register(&db_path, skill_with(&format!("cli-u-{n}"), &extra));
             match expected {
@@ -1658,6 +1671,7 @@ fn a_self_binding_grants_nothing_a_plain_register_does_not_8832() {
         &conn,
         &json!({ "inline_skill": skill_in(OTHER_NS, "team-out-8832", &binding("team", TEAM_OWNER)) }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     );
     assert_eq!(outside.expect_err("non-member team"), SCOPE_NOT_MEMBER);
     let run = cli_register(
@@ -1680,6 +1694,7 @@ fn a_self_binding_grants_nothing_a_plain_register_does_not_8832() {
                 &conn,
                 &json!({ "inline_skill": skill_in(ns, &format!("grant-{n}-{}", ids.len()), &extra) }),
                 None,
+                &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
             )
             .unwrap_or_else(|e| panic!("{registrant} {scope}: must register: {e}"));
             ids.push(v["id"].as_str().expect("id").to_string());
@@ -1719,6 +1734,7 @@ fn bound_register_cannot_shadow_another_principals_skill_8832() {
             &conn,
             &json!({ "inline_skill": skill_with(name, extra) }),
             None,
+            &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
         )
     };
     let current = |name: &str| -> Vec<String> {
@@ -1741,9 +1757,30 @@ fn bound_register_cannot_shadow_another_principals_skill_8832() {
 
         env.act_as(Some(OWNER));
         let got = register(&name, &binding("private", OWNER));
-        assert_eq!(got.expect_err("shadow over MCP"), SHADOWS_EXISTING);
+        assert_eq!(
+            got.expect_err("shadow over MCP (caller owner gate)"),
+            "caller does not own this object"
+        );
+        let got_granted = mcp::handle_skill_register(
+            &conn,
+            &json!({ "inline_skill": skill_with(&name, &binding("private", OWNER)) }),
+            None,
+            &ai_memory::identity::object_owner::MutationPrincipal::Granted,
+        );
+        assert_eq!(
+            got_granted.expect_err("shadow over MCP (Granted)"),
+            SHADOWS_EXISTING
+        );
         let run = cli_register(&db_path, skill_with(&name, &binding("collective", OWNER)));
-        assert_cli_refusal("shadow over the CLI", &run, SHADOWS_EXISTING);
+        assert_eq!(
+            run.code, 2,
+            "shadow over the CLI (caller owner gate): {}",
+            run.stdout
+        );
+        assert_eq!(
+            run.stderr, "ai-memory skill register: caller does not own this object\n",
+            "shadow over the CLI (caller owner gate)"
+        );
         let (status, payload) = http_register_as(
             app_state(&db_path, StorageBackend::Sqlite),
             OWNER,
@@ -1837,6 +1874,7 @@ fn list_is_bounded_on_a_large_store_8834() {
         &conn,
         &json!({ "inline_skill": inline_skill("seed-bound") }),
         None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .expect("seed");
     let id = seed["id"].as_str().expect("id").to_string();

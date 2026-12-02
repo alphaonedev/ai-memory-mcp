@@ -50,7 +50,7 @@ use common::postgres_url;
 /// built the only way a caller outside the crate can: from parsed args.
 fn argv_order_768() -> Option<ai_memory::store::embedding_dim_policy::ForceReembedOrder> {
     ai_memory::cli::schema_init::SchemaInitArgs {
-        store_url: String::new(),
+        store_url: None,
         json: false,
         embedding_dim: Some(768),
         force_reembed: true,

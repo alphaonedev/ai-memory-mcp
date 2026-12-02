@@ -21,6 +21,8 @@ use tower::ServiceExt as _;
 
 #[path = "common/tls.rs"]
 mod tls_helper;
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 const MONITOR: &str = "ai:monitor-3646";
 const TOKEN: &str = "SECRET_KEY_MATERIAL_3646";
 const CONTENT: &str = "TENANT_CONTENT_CANARY_3646";

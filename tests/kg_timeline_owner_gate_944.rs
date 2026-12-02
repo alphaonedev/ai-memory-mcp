@@ -247,7 +247,7 @@ async fn bob_cannot_read_alice_timeline_944() {
 async fn bob_cannot_read_alice_collective_timeline_keeps_403_8994() {
     let tmp_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp");
     std::fs::create_dir_all(&tmp_root).expect("create .local-runs/tmp");
-    let f = NamedTempFile::new_in(&tmp_root).expect("tempfile");
+    let f = tempfile::NamedTempFile::new_in(&tmp_root).expect("tempfile");
     let db_path = f.path();
     let alice_src = seed_memory(
         db_path,

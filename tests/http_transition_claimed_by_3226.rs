@@ -539,7 +539,7 @@ async fn run_8759_table(router: axum::Router, store: Arc<dyn MemoryStore>) {
 /// exact replay (B drives A's leased action naming A).
 #[tokio::test]
 async fn http_transition_acting_identity_table_sqlite_8759() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = tempfile::NamedTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("init schema");
     let router = build_sqlite_router(&db_path);
@@ -681,7 +681,7 @@ async fn run_8773_checkpoint_table(router: axum::Router, store: Arc<dyn MemorySt
 /// #8773 sqlite cell, including the audit's exact HTTP replay.
 #[tokio::test]
 async fn http_checkpoint_resolve_acting_identity_table_sqlite_8773() {
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = tempfile::NamedTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("init schema");
     let router = build_sqlite_router(&db_path);

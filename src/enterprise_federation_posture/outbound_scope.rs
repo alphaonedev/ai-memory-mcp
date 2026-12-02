@@ -157,19 +157,6 @@ pub(super) fn check_outbound_scope() -> PostureCheck {
 pub(super) mod tests {
     use super::*;
 
-    /// The peer the passing form of check #23 configures.
-    const NARROWED_PEER_URL: &str = "https://peer-1.example.org:9077";
-
-    /// Records one peer's narrowed boot scope row, the passing form of check
-    /// #23 (a daemon that configured the peer). Because `check_outbound_scope`
-    /// judges boot rows directly when recorded (`boot_scope_rows().is_some()`),
-    /// no process-wide env mutation is needed here (#10026 M2).
-    pub(in crate::enterprise_federation_posture) fn set_narrowed_scope_env() {
-        let narrowed = PeerOutboundScope::Namespaces(vec!["public/*".to_string()]);
-        let id = crate::federation::peer::stable_peer_id(NARROWED_PEER_URL);
-        scope::record_boot_scopes([(id.as_str(), NARROWED_PEER_URL, &narrowed)]);
-    }
-
     fn row(posture: ScopePosture) -> PeerScopeRow {
         PeerScopeRow {
             peer_id: "peer-x".into(),
