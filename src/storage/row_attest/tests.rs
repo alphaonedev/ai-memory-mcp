@@ -2221,6 +2221,7 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
         "src/storage/row_attest/seal_cost_10116_tests.rs",
         [1, 0, 0, 4],
     ),
+    ("src/storage/row_attest/seal_tests.rs", [0, 0, 0, 1]),
     // The two readers (their definitions) and the one caller left outside
     // the verifier: the cutover baseline (#10114). #10116 lane 2 streams
     // live_acc, the arm seal marks and check_snapshot.
@@ -2230,7 +2231,8 @@ const VERIFY_COLLECT_SITES_10116: &[(&str, [usize; 4])] = &[
     // This file names the two readers in the ratchet itself.
     ("src/storage/row_attest/tests.rs", [1, 1, 2, 0]),
     ("tests/agent_key_stale_refresh_4066.rs", [0, 6, 0, 0]),
-    ("tests/row_attestations_10040.rs", [7, 2, 5, 0]),
+    ("tests/issue_1539_bind_pubkey_route.rs", [0, 0, 1, 0]),
+    ("tests/row_attestations_10040.rs", [8, 2, 6, 0]),
 ];
 
 /// Directories never scanned by the #10116 ratchet (not source).

@@ -511,7 +511,16 @@ fn seal_advance_writes_only_when_a_mark_moves_j3_10116() {
             0,
         ),
     ];
-    std::fs::create_dir_all(dir.path().join(seal::SEAL_DIR)).expect("seal dir");
+    let seal_dir = dir.path().join(seal::SEAL_DIR);
+    std::fs::create_dir_all(&seal_dir).expect("seal dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("0700 anchor dir");
+        std::fs::set_permissions(&seal_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("0700 seal dir");
+    }
     for (i, (name, stored, want, writes)) in cases.into_iter().enumerate() {
         let path = dir.path().join(seal::SEAL_DIR).join(format!("advance-{i}"));
         match &stored {
