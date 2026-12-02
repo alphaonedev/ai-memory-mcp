@@ -2725,6 +2725,22 @@ mod tests {
             ) -> crate::store::StoreResult<crate::models::Memory> {
                 self.inner.get(ctx, id).await
             }
+            async fn read_atom_columns(
+                &self,
+                ctx: &CallerContext,
+                ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                self.inner.read_atom_columns(ctx, ids).await
+            }
+            async fn apply_atom_columns(
+                &self,
+                ctx: &CallerContext,
+                entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                self.inner.apply_atom_columns(ctx, entries).await
+            }
             async fn update(
                 &self,
                 ctx: &CallerContext,

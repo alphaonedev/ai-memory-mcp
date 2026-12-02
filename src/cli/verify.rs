@@ -1953,6 +1953,8 @@ mod tests {
             }],
             max_reflection_depth_per_namespace: std::collections::HashMap::new(),
             bounded_status: "within_cap".to_string(),
+            root_cid: None,
+            cid_sweep: None,
             signed_events: vec![],
             generated_at: "2026-11-11T00:00:00Z".to_string(),
         };
@@ -1961,7 +1963,7 @@ mod tests {
         let mut out = crate::cli::CliOutput::from_std(&mut stdout, &mut stderr);
         render_text(&report, &mut out).expect("render");
         let s = String::from_utf8(stdout).expect("utf8");
-        let prefix = format!("a{}", "\u{e9}".repeat(3));
+        let prefix = format!("a{}", "\u{e9}".repeat(EDGE_ID_PREFIX_CHARS - 1));
         assert!(
             s.contains(&format!("{prefix} -> {prefix}")),
             "whole-char prefix: {s}"
