@@ -3270,7 +3270,7 @@ fn seal_file_id_10116(sb: &Sandbox) -> (Vec<u8>, u64, std::time::SystemTime) {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&seals).expect("seal dir") {
         let path = entry.expect("seal entry").path();
-        if path.is_file() {
+        if path.is_file() && path.extension().and_then(std::ffi::OsStr::to_str) != Some("lock") {
             files.push(path);
         }
     }
