@@ -508,7 +508,7 @@ without a login is the system domain, which needs root.
 
 **The tool.** `scripts/ci/tier_daemon_installer.py` prepares that system daemon. Every host value is an argument:
 `--postgres-bin`, `--data-dir`, `--account`, `--label` and `--port`. Each is checked before use. A text value is refused
-when it holds a control character (C0, DEL or C1), a format character (category Cf, the bidi controls among them), a
+when it holds a C0, DEL or C1 control code, a format character (category Cf, the bidi controls among them), a
 line or paragraph separator, or a noncharacter (U+FDD0 to U+FDEF and every U+xxFFFE / U+xxFFFF), and when it is not valid
 UTF-8. A path must be absolute, in normal form, exist and not be a symlink. Every parent folder of the binary and of the
 data directory must be a directory, not a symlink, owned by root or `--account` and not writable by group or others.
