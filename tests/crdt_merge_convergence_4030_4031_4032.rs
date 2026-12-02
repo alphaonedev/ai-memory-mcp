@@ -63,15 +63,16 @@ fn posture_child(
     peer_prefix: &str,
     ns_prefix: &str,
 ) -> Option<(String, String)> {
+    use ai_memory::federation::peer_attestation::{PEER_ATTESTATION_ENV, TRUST_BODY_AGENT_ID_ENV};
+    use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
+    use ai_memory::federation::signing::REQUIRE_SIG_ENV;
+    const REQUIRE_ATTEST_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
+
     if std::env::var_os(CRDT_CHILD_FLAG_4030).is_some() {
         let peer = std::env::var(CRDT_CHILD_PEER_4030).expect("child peer env");
         let ns = std::env::var(CRDT_CHILD_NS_4030).expect("child ns env");
         return Some((peer, ns));
     }
-    use ai_memory::federation::peer_attestation::{PEER_ATTESTATION_ENV, TRUST_BODY_AGENT_ID_ENV};
-    use ai_memory::federation::receive_auth::REQUIRE_PUSH_NAMESPACE_SCOPE_ENV;
-    use ai_memory::federation::signing::REQUIRE_SIG_ENV;
-    const REQUIRE_ATTEST_ENV: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTATION";
 
     let peer = uniq(peer_prefix);
     let ns = uniq(ns_prefix);

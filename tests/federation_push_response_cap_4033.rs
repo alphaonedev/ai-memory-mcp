@@ -343,10 +343,10 @@ async fn bulk_catchup_oversize_2xx_is_a_failed_push_4033() {
     }
     let url = spawn_peer(Arc::new(AtomicU8::new(MODE_OK_SMALL))).await;
     let cfg = config(&url, None, Duration::from_secs(3));
-    assert!(
-        bulk_catchup_push(&cfg, &[memory("cap-4033-bulk-ok")])
-            .await
-            .is_empty()
+    assert_eq!(
+        bulk_catchup_push(&cfg, &[memory("cap-4033-bulk-ok")]).await,
+        Vec::new(),
+        "#4033: small 2xx bulk push must succeed with no errors"
     );
 }
 
