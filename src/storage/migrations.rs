@@ -6824,6 +6824,82 @@ mod tests {
             "migrate must propagate err when terminal INSERT fails"
         );
     }
+
+    #[test]
+    fn v98_aliases_live_and_archived_legacy_messages_3401() {
+        // #3517 — this test asserts an EXPLICIT-caller path, but the handler
+        // resolves the caller from `AI_MEMORY_AGENT_ID` FIRST. A sibling test
+        // installing a principal concurrently silently overrides the caller
+        // passed here (`subscription_dlq_list_cross_tenant_refused_1118`
+        // reproduced at 4/10 under `--test-threads=4`). Pin the unset posture
+        // this test depends on — the #1874 fixture exists for exactly this.
+        let _envg = crate::identity::agent_id_env_unset_guard();
+        let conn = fresh_db_via_migrate();
+        for (id, namespace) in [
+            ("legacy-live", "_messages/ai:bob"),
+            ("ordinary-live", "project/notes"),
+            ("legacy-archive", "_messages/ai:carol"),
+        ] {
+            conn.execute(
+                "INSERT INTO memories
+                 (id, tier, namespace, title, content, tags, priority, confidence,
+                  source, access_count, created_at, updated_at, metadata)
+                 VALUES (?1, 'short', ?2, ?1, 'payload', '[]', 5, 1.0,
+                         'test', 0, '2026-09-02T00:00:00Z',
+                         '2026-09-02T00:00:00Z', '{}')",
+                params![id, namespace],
+            )
+            .unwrap();
+        }
+        crate::storage::archive_memory(&conn, "legacy-archive", Some("test")).unwrap();
+
+        let snapshot = |table: &str| {
+            let mut statement = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+                .unwrap();
+            let columns = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let live_before = snapshot("memories");
+        let archived_before = snapshot("archived_memories");
+        conn.execute("DELETE FROM schema_version", []).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (97)", [])
+            .unwrap();
+        migrate_v98(&conn).unwrap();
+
+        migrate_v98(&conn).unwrap();
+        assert_eq!(snapshot("memories"), live_before);
+        assert_eq!(snapshot("archived_memories"), archived_before);
+        let aliases: i64 = conn
+            .query_row("SELECT COUNT(*) FROM inbox_namespace_aliases", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(aliases, 1);
+        let inbox = crate::mcp::handle_inbox(
+            &conn,
+            &serde_json::json!({"agent_id": "ai:bob"}),
+            None,
+            Some("ai:bob"),
+        )
+        .unwrap();
+        assert_eq!(inbox["messages"][0]["id"], "legacy-live");
+        assert_eq!(inbox["messages"][0]["namespace"], "_inbox/ai:bob");
+        let archives =
+            crate::storage::list_archived(&conn, Some("_inbox/ai:carol"), 10, 0).unwrap();
+        assert_eq!(archives[0]["id"], "legacy-archive");
+        // v99 (#3655) moved the tip: this test exercises the v98 rung, whose
+        // stamp is the literal 98 (the ladder continues to the tip on open).
+        assert_eq!(current_version(&conn), 98);
+    }
 }
 
 #[cfg(test)]
