@@ -220,13 +220,9 @@ mod pg {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
             return;
         };
-        let store = match PostgresStore::connect(&url).await {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("skip: PostgresStore::connect failed: {e}");
-                return;
-            }
-        };
+        let store = PostgresStore::connect(&url)
+            .await
+            .expect("connect postgres");
         let ctx = CallerContext::for_agent(AGENT);
         let ns = format!("kg-stamp-{}", uuid::Uuid::new_v4());
         let src = format!("{ns}-src");
@@ -237,7 +233,8 @@ mod pg {
                 .await
                 .expect("store memory");
         }
-        let valid_from = chrono::Utc::now() - chrono::Duration::seconds(1000);
+        use chrono::SubsecRound as _;
+        let valid_from = (chrono::Utc::now() - chrono::Duration::seconds(1000)).trunc_subsecs(0);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
             .connect(&url)
@@ -319,13 +316,9 @@ mod pg {
             eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
             return;
         };
-        let store = match PostgresStore::connect(&url).await {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("skip: PostgresStore::connect failed: {e}");
-                return;
-            }
-        };
+        let store = PostgresStore::connect(&url)
+            .await
+            .expect("connect postgres");
         let ctx = CallerContext::for_agent(AGENT);
         let ns = format!("kg-stamp-{}", uuid::Uuid::new_v4());
         let src = format!("{ns}-src");
@@ -338,7 +331,8 @@ mod pg {
             .store(&ctx, &make_memory(&dst, &ns, "dst"))
             .await
             .expect("store dst");
-        let valid_from = chrono::Utc::now() - chrono::Duration::seconds(1000);
+        use chrono::SubsecRound as _;
+        let valid_from = (chrono::Utc::now() - chrono::Duration::seconds(1000)).trunc_subsecs(0);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
             .connect(&url)

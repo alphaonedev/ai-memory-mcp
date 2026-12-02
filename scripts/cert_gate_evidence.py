@@ -100,7 +100,13 @@ GIT_SHA = re.compile(r"[0-9a-f]{40}")
 # or 64+ hex, is masked); a segment with an uppercase letter, ``+`` or ``=`` is joined with
 # its neighbours. The root needs a boundary (``/run<token>`` is not a path). Any other slash
 # run (URL path, bare ``a/b/c``) gets no exemption. ``KEY=/abs/path`` is a path too.
-PATH_ROOTS = "home|srv|usr|var|opt|mnt|etc|tmp|root|run|lib|bin|sbin|github|runner|workspace|ai-scratch"
+# macOS roots (#8174): ``Volumes``, ``Users`` and ``Library`` start uppercase, ``private`` does not.
+# Only the ROOT segment may be uppercase: _mask_path lowercases it for pass 1 (the floor still
+# spans the whole path) and slices it off before pass 2, so a std-base64 secret under a root is masked.
+PATH_ROOTS = (
+    "home|srv|usr|var|opt|mnt|etc|tmp|root|run|lib|bin|sbin|github|runner|workspace|ai-scratch"
+    "|Volumes|Users|Library|private"
+)
 ROOT_BOUNDARY = r"(?=/|[^A-Za-z0-9+_=-]|$)"
 SEG_LOWER = re.compile(r"[a-z0-9._-]*")
 PATH_LIKE = re.compile(r"[a-z0-9._/-]*")
@@ -175,7 +181,16 @@ def _path_run_sub(m: "re.Match") -> str:
 
 def _mask_path(path: str) -> str:
     """Mask an absolute path: the whole-path floor first, then every segment on its own."""
-    path = LONG_B64.sub(_path_run_sub, LONG_HEX.sub(REDACTED, path))
+    root, sep, rest = path[1:].partition("/")
+    head = "/" + root
+    if not sep:
+        return head
+    # Pass 1 over the WHOLE path with the root lowercased, so a run spanning the root is masked
+    # exactly as before the peel; the root itself is then sliced off and re-attached.
+    whole = LONG_B64.sub(_path_run_sub, LONG_HEX.sub(REDACTED, "/" + root.lower() + sep + rest))
+    if not whole.startswith("/" + root.lower() + "/"):
+        return REDACTED
+    path = whole[len("/" + root) :]
     segs = path.split("/")
     odd = [SEG_LOWER.fullmatch(s) is None for s in segs]
     n = len(segs)
@@ -188,7 +203,7 @@ def _mask_path(path: str) -> str:
             j += 1
         out.append(_mask_segment("/".join(segs[i:j])))
         i = j
-    return "/".join(out)
+    return head + "/".join(out)
 
 
 def _path_sub(found: List[str]):
@@ -336,6 +351,22 @@ def _safe_remove(raw: str) -> None:
         target.unlink()
 
 
+def _note_unavailable(stream: IO[str], exc: OSError) -> None:
+    """Best-effort ``LEG B evidence unavailable`` line; a broken stream cannot raise (#7893)."""
+    try:
+        stream.write("\n== LEG B evidence unavailable: %s ==\n" % (exc.strerror or exc.__class__.__name__))
+    except (OSError, ValueError):
+        return  # the stream itself is gone: the trap must still keep the gate's exit status
+
+
+def _stderr_note(text: str) -> None:
+    """Best-effort stderr line for the EXIT trap: a closed stderr cannot raise (#7894)."""
+    try:
+        sys.stderr.write(text)
+    except (OSError, ValueError):
+        return
+
+
 def finalize(state_dir: Path, evidence_dir: Path, tail_lines: int, stream: IO[str]) -> int:
     """EXIT-trap body of the gate: report LEG B evidence on a LEG B failure, then clean up.
 
@@ -352,18 +383,22 @@ def finalize(state_dir: Path, evidence_dir: Path, tail_lines: int, stream: IO[st
         if leg_b and evidence_dir.is_dir():
             stream.write("\n== LEG B evidence (redacted, last %d lines per file; #7181) ==\n" % tail_lines)
             print_evidence(evidence_dir, evidence_names(evidence_dir, DEFAULT_NAMES), tail_lines, stream)
-    except OSError:
-        pass
+    except OSError as exc:
+        # The failure artifact must say its LEG B section is missing (#7893).
+        _note_unavailable(stream, exc)
     listing = state_dir / "cleanup-list"
     try:
         paths = listing.read_text(encoding="utf-8", errors="replace").splitlines() if listing.is_file() else []
     except OSError:
         paths = []
+    failed: List[str] = []
     for raw in paths:
         try:
             _safe_remove(raw.strip())
         except OSError:
-            pass
+            failed.append(raw.strip())
+    if failed:  # residue on the runner must be detectable (#7894)
+        _stderr_note("could not remove %d cleanup paths (first: %s)\n" % (len(failed), failed[0]))
     shutil.rmtree(str(state_dir), ignore_errors=True)
     return 0
 

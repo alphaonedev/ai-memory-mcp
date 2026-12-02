@@ -362,6 +362,24 @@ every peer uses. There is no privileged side channel and no second admission
 path — the hub applies its peer-credential gate, its identity verifier, its
 token buckets and its queue bounds to the daemon exactly as it does to an agent.
 
+**The hub process needs no signing key and writes no ledger row**
+([#9562](https://github.com/alphaonedev/ai-memory-mcp/issues/9562)). Every
+`ai-memory wake-hub` mode is classified per mode for the #3354 unsigned-ledger
+refusal by one exhaustive match (`WakeHubMode::writes_ledger`), and every mode
+is read-only: serve binds and unlinks its socket and routes frames in memory,
+`--posture` (also `--json`, `--require-admits`) reads the configuration, the
+allowlist snapshot and the socket's mode, and `--health` (also `--json`) only
+connects and reads the challenge. The boot skips the signing-key setup for
+every mode: no key is loaded, ensured or generated, even under a writable home,
+and the forensic sink starts without a key, creating only its directory and no
+forensic file. So the packaged unit's three command lines
+(the serve `ExecStart`, the `--health` and the `--posture --require-admits`
+`ExecStartPost` gates) start for the `ai-memory-hub` user, whose home cannot be
+written, and a key problem is never reported as the admit gate's exit `3`. When
+the forensic sink cannot start, the hub prints the one
+`Continuing WITHOUT the forensic audit sink` warning and records no outage row,
+since it writes no ledger rows at all.
+
 ## Identity, and why it fails closed
 
 A substrate wake is stamped with the reserved `wake-hub-producer` identity, NOT
@@ -965,6 +983,22 @@ written against a documented contract:
 | `drops.*` | WHY a delivery was refused: `recipient_queue_full` (one slow reader), `global_egress_full` (the hub is saturated), `channel_full` (a burst deeper than the queue), `write_failed` (accepted then unwritable), `offline_unknown` |
 | `denied.*` | peer credential, connection ceiling, hello, malformed, forged `from`, rate limit |
 | `fanout_latency_us`, `wake_latency_us` | `count` / `mean` / `max` / `p50` / `p99` — fan-out is the hub-internal hand-off span, wake latency is mint-to-delivery |
+
+Every frame the hub sends a peer, whether an `error` reply or a non-error hub
+frame such as a `welcome` or `pong`, goes through the same enqueue as a routed
+wake and is charged to that peer's own egress queue. If any of the three bounds
+(the peer's per-recipient byte cap, the hub-wide egress budget, or the depth of
+the peer's frame channel) refuses the `welcome`, a `pong`, a
+`subscribe`/`unsubscribe` acknowledgement or an `error` reply, the hub closes
+that peer's session rather than continue to speak to a peer that is not
+listening. The wakes the hub replays right after the `welcome` for the ids that
+coalesced while the peer was offline are best-effort: the `welcome` already carries the
+authoritative pending count and the `lagged` marker, so when one of those replay
+wakes is refused the hub stops the replay and keeps the session. A refused
+routed wake is answered with a per-message `error/507`, which on its own keeps
+the session open (Rule s), but a sender that floods refused wakes and never
+reads those replies fills its own queue until a reply no longer fits, and is
+then disconnected (#7951).
 
 Two properties are load-bearing. The histograms are **fixed-bucket and
 allocation-free** — an observability surface the hub can be made to allocate
