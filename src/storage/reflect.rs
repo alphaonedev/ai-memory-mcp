@@ -688,44 +688,51 @@ fn reflect_with_hooks_inner(
         lifecycle_state: crate::models::LifecycleState::Open,
     };
 
-    // #9926 / #9953 F2 — the stdio session signer seals a reflection of its
-    // own agent (sign, verify against the bound key, stamp `agent_attested`,
-    // admit to the replay ledger, persist the signature). A refusal refuses
-    // the reflection; there is no fallback to `claimed`. When no signer covers
-    // the agent (including an approved `pending_actions` replay on CLI/HTTP),
-    // enforce `gate_unsigned_surface_attestation` unless the caller is an
-    // exempt internal substrate pass (`BypassInternal`), so an unsigned
-    // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
-    {
-        use crate::identity::session_signer::{SealOutcome, seal_sync};
-        match seal_sync(conn, &mut new_mem, &input.agent_id) {
-            SealOutcome::Signed => {}
-            SealOutcome::UnsignedOtherAgent => match attestation_policy {
-                ReflectAttestationPolicy::Enforce => {
-                    crate::identity::attest::gate_unsigned_surface_attestation(
-                        &mut new_mem.metadata,
-                    )
-                    .map_err(|e| ReflectError::Validation(e.to_string()))?;
-                }
-                #[cfg(feature = "sal")]
-                ReflectAttestationPolicy::BypassInternal => {}
-            },
-            SealOutcome::Refused(reason) => return Err(ReflectError::Validation(reason)),
-        }
-    }
-    // Re-validate the merged metadata so an oversized splice surfaces
-    // here (vs. a confusing DB constraint error later).
-    validate::validate_metadata(&new_mem.metadata)
-        .map_err(|e| ReflectError::Validation(e.to_string()))?;
-
-    // Atomic boundary: insert the reflection row + N `reflects_on`
-    // links inside a single BEGIN IMMEDIATE ... COMMIT block. If any
-    // link insert fails, ROLLBACK undoes the reflection row too.
+    // Atomic boundary: seal (admitting to `attested_write_ledger`), enforce
+    // unsigned attestation policy when no signer covers the agent (#9953 F2),
+    // re-validate the merged metadata, and insert the reflection row + N
+    // `reflects_on` links inside a single BEGIN IMMEDIATE ... COMMIT block.
+    // If any post-seal validation, title conflict, link insert, or commit
+    // fails, ROLLBACK undoes the replay-ledger admission and the reflection
+    // row together (#10408).
     // Matches the `consolidate` pattern earlier in this file.
     let write_txn = super::connection::WriteTxn::begin(conn)
         .map_err(|e| ReflectError::Database(e.to_string()))?;
 
     let txn_result = (|| -> std::result::Result<String, ReflectError> {
+        // #9926 / #9953 F2 / #10408 — the stdio session signer seals a
+        // reflection of its own agent INSIDE this write transaction (sign,
+        // verify against the bound key, stamp `agent_attested`, admit to the
+        // replay ledger, persist the signature), so any post-seal validation,
+        // conflict, link, or commit failure rolls back the ledger admission
+        // atomically. A refusal refuses the reflection; there is no fallback
+        // to `claimed`. When no signer covers the agent (including an approved
+        // `pending_actions` replay on CLI/HTTP), enforce
+        // `gate_unsigned_surface_attestation` unless the caller is an exempt
+        // internal substrate pass (`BypassInternal`), so an unsigned
+        // reflection can never slip past `AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1`.
+        {
+            use crate::identity::session_signer::{SealOutcome, seal_sync};
+            match seal_sync(conn, &mut new_mem, &input.agent_id) {
+                SealOutcome::Signed => {}
+                SealOutcome::UnsignedOtherAgent => match attestation_policy {
+                    ReflectAttestationPolicy::Enforce => {
+                        crate::identity::attest::gate_unsigned_surface_attestation(
+                            &mut new_mem.metadata,
+                        )
+                        .map_err(|e| ReflectError::Validation(e.to_string()))?;
+                    }
+                    #[cfg(feature = "sal")]
+                    ReflectAttestationPolicy::BypassInternal => {}
+                },
+                SealOutcome::Refused(reason) => return Err(ReflectError::Validation(reason)),
+            }
+        }
+        // Re-validate the merged metadata so an oversized splice surfaces
+        // here (vs. a confusing DB constraint error later) and rolls back any
+        // replay-ledger admission from `seal_sync` above.
+        validate::validate_metadata(&new_mem.metadata)
+            .map_err(|e| ReflectError::Validation(e.to_string()))?;
         // v0.7.0 fix campaign R1-M3 (#690) — substrate-side reflections
         // must NOT silently merge into an existing (title, namespace).
         // If a row with the same title is already present in the
@@ -1381,3 +1388,7 @@ mod l2_2_audit_tests {
         assert_eq!(no_peer, no_peer2);
     }
 }
+
+#[cfg(test)]
+#[path = "reflect_seal_txn_10408_tests.rs"]
+mod seal_txn_10408_tests;

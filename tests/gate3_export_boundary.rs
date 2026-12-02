@@ -58,6 +58,8 @@ mod tests {
             tier: Tier::Long,
             expires_at: None,
             metadata,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
             ..Memory::default()
         }
     }

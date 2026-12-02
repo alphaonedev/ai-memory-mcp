@@ -37,6 +37,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 
 use crate::identity::keypair::{AgentKeypair, canonical_public_base64, encode_public_base64};
+use crate::identity::verify::AttestLevel;
 use crate::models::Memory;
 
 /// The environment variable that names the session signing-key file.
@@ -352,13 +353,63 @@ pub fn seal_sync(conn: &rusqlite::Connection, mem: &mut Memory, agent_id: &str) 
 #[must_use]
 struct Sealed;
 
+/// Which seal path an attestation outcome belongs to; each refuses with its
+/// own reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SealSite {
+    /// [`seal_with`]: a row about to be inserted.
+    Seal,
+    /// [`reseal_with`]: a stored row re-sealed after a merge.
+    Reseal,
+}
+
+/// Refusal of [`SealSite::Seal`] when the outcome is not `agent_attested`.
+const SEAL_NOT_ATTESTED: &str = "the signed write did not verify as agent_attested";
+/// Refusal of [`SealSite::Reseal`] when the outcome is not `agent_attested`.
+const RESEAL_NOT_ATTESTED: &str = "the re-signed row did not verify as agent_attested";
+
+/// The ONE rule both seal paths apply to the attestation outcome (#10379): a
+/// row is sealed only when the outcome is exactly
+/// [`AttestLevel::AgentAttested`]; every other variant refuses with the
+/// site's exact reason. No wildcard arm (CBC-04), so a new variant fails to
+/// compile here until it is decided.
+#[must_use = "a refused outcome must stop the seal"]
+const fn require_attested(level: AttestLevel, site: SealSite) -> Result<(), &'static str> {
+    match level {
+        AttestLevel::AgentAttested => Ok(()),
+        AttestLevel::Claimed => Err(match site {
+            SealSite::Seal => SEAL_NOT_ATTESTED,
+            SealSite::Reseal => RESEAL_NOT_ATTESTED,
+        }),
+    }
+}
+
+/// The stamp step of a seal path: the shape of
+/// [`crate::identity::attest::stamp_attestation`]. A parameter so tests can
+/// drive the outcome check with an outcome `attest_write` cannot produce.
+type StampStep =
+    fn(&mut Memory, &str, Option<&str>, Option<&[u8]>, bool) -> anyhow::Result<AttestLevel>;
+
 fn seal_with(
     conn: &rusqlite::Connection,
     mem: &mut Memory,
     signer: &SessionSigner,
 ) -> std::result::Result<Sealed, String> {
+    seal_with_stamp(
+        conn,
+        mem,
+        signer,
+        crate::identity::attest::stamp_attestation,
+    )
+}
+
+fn seal_with_stamp(
+    conn: &rusqlite::Connection,
+    mem: &mut Memory,
+    signer: &SessionSigner,
+    stamp: StampStep,
+) -> std::result::Result<Sealed, String> {
     use crate::identity::attest;
-    use crate::identity::verify::AttestLevel;
 
     if !attest::created_at_is_storage_stable(&mem.created_at) {
         mem.created_at = attest::now_attestable_rfc3339();
@@ -381,7 +432,7 @@ fn seal_with(
         );
         REFUSE_SEAL_BOUND_LOOKUP.to_string()
     })?;
-    let level = attest::stamp_attestation(
+    let level = stamp(
         mem,
         &signer.agent_id,
         bound.as_deref(),
@@ -389,12 +440,7 @@ fn seal_with(
         true,
     )
     .map_err(|e| e.to_string())?;
-    match level {
-        AttestLevel::AgentAttested => {}
-        AttestLevel::Claimed => {
-            return Err("the signed write did not verify as agent_attested".to_string());
-        }
-    }
+    require_attested(level, SealSite::Seal).map_err(str::to_string)?;
     match attest::admit_attested_write_sync(conn, &signer.agent_id, &mem.created_at, &signature)? {
         attest::AttestedWriteAdmission::Fresh => {}
         attest::AttestedWriteAdmission::Replay => {
@@ -464,8 +510,16 @@ fn reseal_with(
     id: &str,
     signer: &SessionSigner,
 ) -> std::result::Result<Resealed, String> {
+    reseal_with_stamp(conn, id, signer, crate::identity::attest::stamp_attestation)
+}
+
+fn reseal_with_stamp(
+    conn: &rusqlite::Connection,
+    id: &str,
+    signer: &SessionSigner,
+    stamp: StampStep,
+) -> std::result::Result<Resealed, String> {
     use crate::identity::attest;
-    use crate::identity::verify::AttestLevel;
     use base64::Engine as _;
 
     let mut row = crate::db::get(conn, id)
@@ -515,7 +569,7 @@ fn reseal_with(
         );
         REFUSE_SEAL_BOUND_LOOKUP.to_string()
     })?;
-    let level = attest::stamp_attestation(
+    let level = stamp(
         &mut row,
         &signer.agent_id,
         bound.as_deref(),
@@ -523,16 +577,19 @@ fn reseal_with(
         true,
     )
     .map_err(|e| e.to_string())?;
-    match level {
-        AttestLevel::AgentAttested => {}
-        AttestLevel::Claimed => {
-            return Err("the re-signed row did not verify as agent_attested".to_string());
-        }
-    }
+    require_attested(level, SealSite::Reseal).map_err(str::to_string)?;
     match attest::admit_attested_write_sync(conn, &signer.agent_id, &row.created_at, &signature)? {
         attest::AttestedWriteAdmission::Fresh | attest::AttestedWriteAdmission::Replay => {}
     }
     let signature_b64 = base64::engine::general_purpose::STANDARD.encode(signature);
+    if let Some(obj) = row.metadata.as_object_mut() {
+        obj.insert(
+            crate::models::field_names::WRITE_SIGNATURE.to_string(),
+            serde_json::Value::String(signature_b64.clone()),
+        );
+    }
+    crate::validate::validate_metadata(&row.metadata)
+        .map_err(|e| format!("persisting the seal failed: {e}"))?;
     crate::storage::row_attestation::set_row_attestation(
         conn,
         id,
@@ -554,6 +611,10 @@ fn reseal_with(
 #[cfg(test)]
 #[path = "session_signer_reseal_10379_tests.rs"]
 mod reseal_10379_tests;
+
+#[cfg(test)]
+#[path = "session_signer_attested_10379_tests.rs"]
+mod attested_10379_tests;
 
 #[cfg(test)]
 #[path = "session_signer_tests.rs"]

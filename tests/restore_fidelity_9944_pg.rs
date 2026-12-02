@@ -164,7 +164,8 @@ const CLAIM_VALID_UNTIL: &str = "2099-12-31T23:59:59.000000Z";
 const LINK_VALID_UNTIL: &str = "2097-02-01T00:00:00.000000+00:00";
 /// A `ConfidenceSignals` envelope in its serialised field order.
 const CONFIDENCE_SIGNALS: &str = r#"{"source_age_days":12.5,"atom_derivation":false,"prior_corroboration_count":2,"freshness_factor":0.75,"baseline_per_source":0.5}"#;
-const CONFIDENCE_DECAYED_AT: &str = "2031-04-04T00:00:00.000000+00:00";
+/// Canonical `WriteClock` rendering every write funnel stores (#10403).
+const CONFIDENCE_DECAYED_AT: &str = "2031-04-04T00:00:00+00:00";
 const PERSONA_VERSION: i32 = 4;
 const ENTITY_ID: &str = "entity-fidelity-9944";
 const SOURCE_URI: &str = "file:///fidelity-9944/source.md";
@@ -184,6 +185,8 @@ const ARCHIVE_NOT_EXPORTED: &str =
     "by design: the admin export walks live memories; the archive is node-local";
 const VECTOR_NOT_EXPORTED: &str =
     "by design: memory vectors are regenerable artifacts the destination re-embeds from the text";
+/// The lone atom column of the one-column row (vote A-6).
+const ONE_COLUMN_ENTITY: &str = "entity-one-column-10034";
 /// The admin import lands every edge through the unsigned `link()` funnel
 /// (`src/handlers/admin.rs` postgres branch), so the signed spine is not carried.
 const CONVENIENCE_LINK_UNSIGNED: &str =
@@ -204,10 +207,6 @@ const SEALED_ROW_UNSEALED: &str = "the admin export page has no at-rest envelope
 /// The main export cells seed no sealed row (#10033); the dedicated cell
 /// seeds one and asserts the refusal.
 const MAIN_CELL_SEALED: Sealed = Sealed::Absent;
-/// `models::Memory` has no field for the atomisation and entity-mention
-/// columns, so the admin page never carries them (#10034). The dedicated red
-/// cell `pg_router_export_keeps_every_atomisation_column_10034` checks them.
-const ATOM_COLUMNS_DROPPED: &str = "the admin export page has no field for this memories column, so the import lands NULL (#10034)";
 /// The admin import re-creates each edge through `link()`, which does not write
 /// the carried endpoint cid mirrors (#10035). The dedicated red cell
 /// `pg_router_export_keeps_every_link_cid_mirror_10035` checks them.
@@ -216,8 +215,17 @@ const LINK_CID_DROPPED: &str =
 /// The declared vector dimension describes the vector the export does not
 /// carry, so it goes with it.
 const VECTOR_DIM_NOT_EXPORTED: &str = "by design: embedding_dim declares the vector the export does not carry; the destination re-embeds";
-/// The atomisation and entity-mention columns the admin pair drops (#10034).
-const ATOM_COLUMNS: &[&str] = &["atomised_into", "atom_of", "mentioned_entity_id"];
+/// The four restore-only atomisation columns the `memory_atom_columns`
+/// sidecar carries (#10034; 3-agent vote 71472661).
+const ATOM_COLUMNS: &[&str] = &[
+    "atomised_into",
+    "atom_of",
+    "kind_provenance",
+    "mentioned_entity_id",
+];
+/// The top-level key of the atom-column sidecar, written out here rather
+/// than taken from the code under test.
+const SIDECAR_KEY: &str = "memory_atom_columns";
 /// The edge cid mirrors the admin pair drops (#10035).
 const LINK_CID_COLUMNS: &[&str] = &["source_cid", "target_cid"];
 
@@ -303,9 +311,6 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_dim", VECTOR_DIM_NOT_EXPORTED),
-        ("memories", "atomised_into", ATOM_COLUMNS_DROPPED),
-        ("memories", "atom_of", ATOM_COLUMNS_DROPPED),
-        ("memories", "mentioned_entity_id", ATOM_COLUMNS_DROPPED),
         ("memory_links", "signature", CONVENIENCE_LINK_UNSIGNED),
         ("memory_links", "observed_by", CONVENIENCE_LINK_UNSIGNED),
         ("memory_links", "source_cid", LINK_CID_DROPPED),
@@ -576,6 +581,21 @@ async fn set_raw_columns(store: &PostgresStore, live: &[String]) {
         1,
     )
     .await;
+    // Vote A-6 (3-agent vote 71472661): one live row sets exactly ONE of the
+    // four atom columns, with no metadata mirror, so only the sidecar can
+    // carry it.
+    raw_update(
+        pool,
+        sqlx::query(
+            "UPDATE memories SET atomised_into = NULL, atom_of = NULL, \
+             kind_provenance = NULL, mentioned_entity_id = $1 WHERE id = $2",
+        )
+        .bind(ONE_COLUMN_ENTITY)
+        .bind(&live[2]),
+        "memories one atom column",
+        1,
+    )
+    .await;
     raw_update(
         pool,
         sqlx::query(
@@ -797,13 +817,22 @@ fn assert_corpus_is_rich(s: &StoreSnapshot) {
 async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     let as_of = chrono::Utc::now();
     let mut cursor = None;
-    let (mut memories, mut links) = (Vec::new(), Vec::new());
+    let (mut memories, mut links, mut atoms) = (Vec::new(), Vec::new(), Vec::new());
+    let admin = CallerContext::for_admin(CORPUS_AGENT);
     for _ in 0..EXPORT_PAGE_CAP {
         let page = src
             .export_memories_page(cursor.as_ref(), EXPORT_PAGE_LIMIT, as_of, None)
             .await
             .expect("export page");
         assert_eq!(page.undecryptable, 0, "the corpus has no undecryptable row");
+        // #10034 — the page's atomisation columns, read exactly as the admin
+        // export handler reads them for the rows it carries.
+        let carried: Vec<String> = page.memories.iter().map(|m| m.id.clone()).collect();
+        atoms.extend(
+            src.read_atom_columns(&admin, &carried)
+                .await
+                .expect("read the page's atom columns"),
+        );
         let survivors: HashSet<String> = page.memories.iter().map(|m| m.id.clone()).collect();
         let page_links = src
             .export_links_page(&page.scope, &survivors)
@@ -824,14 +853,18 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     for mem in &memories {
         dst.store(&ctx, mem).await.expect("import row");
     }
+    // #10034 — after the live inserts, in one call, as the admin import does.
+    dst.apply_atom_columns(&admin, &atoms)
+        .await
+        .expect("apply the atom columns");
     for link in &links {
         dst.link(&ctx, link).await.expect("import link");
     }
 }
 
-/// Red until defect #9949 lands: `store_with_embedding` writes no local
-/// `metadata.version_vector`, the import's `store()` does, so every vector
-/// row comes back with a clock its source never had. No column entry hides it.
+/// #9949: `store_with_embedding` and the import's `store()` stamp the local
+/// `metadata.version_vector` by the same rule, so every vector row comes
+/// back with exactly the clock its source had. No column entry hides it.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
@@ -962,6 +995,9 @@ async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
     let first = format!("{EXPORT_ROUTE}?limit={EXPORT_PAGE_LIMIT}");
     let mut uri = first.clone();
     let (mut memories, mut links) = (Vec::new(), Vec::new());
+    // Each page carries the sidecar for its own rows (#10034); the key is
+    // absent on a page with no atom state.
+    let mut atom_columns: Vec<Value> = Vec::new();
     let mut finished = false;
     for _ in 0..EXPORT_PAGE_CAP {
         let (status, page) = send(
@@ -978,6 +1014,9 @@ async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
                 .unwrap_or_else(|| panic!("export {uri}: no {key} array: {page}"));
             sink.extend(rows.iter().cloned());
         }
+        if let Some(rows) = page.get(SIDECAR_KEY).and_then(Value::as_array) {
+            atom_columns.extend(rows.iter().cloned());
+        }
         let Some(c) = page["next_cursor"].as_str() else {
             finished = true;
             break;
@@ -988,7 +1027,10 @@ async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
         finished,
         "the router export walk did not finish in {EXPORT_PAGE_CAP} pages"
     );
-    let body = json!({ "memories": memories, "links": links });
+    let mut body = json!({ "memories": memories, "links": links });
+    if !atom_columns.is_empty() {
+        body[SIDECAR_KEY] = Value::Array(atom_columns);
+    }
     let (status, receipt) = send(
         &dst_router,
         admin_request("POST", IMPORT_ROUTE)
@@ -1171,14 +1213,32 @@ async fn pg_router_export_keeps_a_sealed_row_sealed_10033() {
     );
 }
 
-/// Defect #10034, red until it lands: the admin export then import must keep
-/// every atomisation and entity-mention column. The fix removes the
-/// `ATOM_COLUMNS_DROPPED` lossy entries above.
+/// Defect #10034: the admin export then import must keep every atomisation,
+/// kind-provenance and entity-mention column through the `memory_atom_columns`
+/// sidecar (3-agent vote 71472661, A-5 and A-6). The export walk pages
+/// (`EXPORT_PAGE_LIMIT` is below the corpus size), so this is also the
+/// `export_memories_page` keyset-walk cell: every page must carry the sidecar
+/// for its own rows.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_router_export_keeps_every_atomisation_column_10034() {
-    let Some((_, before, restored)) = router_run(MAIN_CELL_SEALED).await else {
+    let Some((corpus, before, restored)) = router_run(MAIN_CELL_SEALED).await else {
         return;
     };
+    assert!(
+        corpus.live.len() > EXPORT_PAGE_LIMIT,
+        "the corpus must span more than one export page (vote A-5)"
+    );
+    let rows = keyed_columns(&before, "memories", &["id"], ATOM_COLUMNS);
+    let has_one_col = rows.values().any(|v| {
+        v.iter()
+            .filter(|c| c.as_ref().is_some_and(|c| !c.is_null()))
+            .count()
+            == 1
+    });
+    assert!(
+        has_one_col,
+        "no corpus row sets exactly one atom column (vote A-6)"
+    );
     assert_columns_kept(
         &before,
         &restored,

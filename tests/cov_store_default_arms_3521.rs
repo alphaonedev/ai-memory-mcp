@@ -70,6 +70,27 @@ fn probe_memory() -> Memory {
 
 #[async_trait::async_trait]
 impl MemoryStore for DefaultsOnlyStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _ids: &[String],
+    ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>> {
+        Err(ai_memory::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _entries: &[ai_memory::portability::dto::AtomColumnsDto],
+    ) -> ai_memory::store::StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied>
+    {
+        Err(ai_memory::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities::empty()
     }
@@ -437,6 +458,15 @@ async fn benign_default_arms_degrade_without_refusing() {
         !s.dequarantine("m-3521")
             .await
             .expect("dequarantine default")
+    );
+    // #4208 — the evidence-bound release default is FAIL-CLOSED: an adapter that
+    // cannot prove the stored surface never releases a quarantine.
+    let mut verified = probe_memory();
+    verified.metadata = serde_json::json!({"agent_id": "a", "attest_level": "agent_attested"});
+    assert!(
+        !s.dequarantine_verified("m-3521", &verified)
+            .await
+            .expect("dequarantine_verified default")
     );
     // No watermark → the federation catch-up never short-circuits.
     assert!(

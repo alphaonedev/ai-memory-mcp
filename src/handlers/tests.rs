@@ -1428,6 +1428,9 @@ async fn http_bulk_create_uses_appstate_and_persists() {
 
 #[tokio::test]
 async fn http_bulk_create_fans_out_with_federation() {
+    // #7259 — the governance pre-action hook is a process-wide one-shot; a fresh process
+    // (nextest) has none and the fan-out fails closed. Install the test hook (#3515).
+    crate::governance::wire_check::ensure_installed_for_test();
     // S40 — with federation configured, each successfully-inserted row
     // in a bulk call must fan out to every peer. We spin up an axum
     // mock peer that records sync_push POSTs and bulk-create N rows;
@@ -1474,47 +1477,12 @@ async fn http_bulk_create_fans_out_with_federation() {
     .unwrap()
     .expect("federation must be built");
 
+    // #7259 — `test_app_state` carries the lib-test attestation opt-out (#1751) and the shared
+    // fixture fields; only the federation handle and the closed admin allowlist differ here.
     let app_state = AppState {
-        db: state.clone(),
-        embedder: Arc::new(None),
-        vector_index: Arc::new(Mutex::new(None)),
         federation: Arc::new(Some(fed)),
-        tier_config: Arc::new(crate::config::FeatureTier::Keyword.config()),
-        scoring: Arc::new(crate::config::ResolvedScoring::default()),
-        profile: Arc::new(crate::profile::Profile::core()),
-        mcp_config: Arc::new(None),
-        active_keypair: Arc::new(None),
-        family_embeddings: Arc::new(RwLock::new(Some(Vec::new()))),
-        storage_backend: StorageBackend::Sqlite,
-        #[cfg(feature = "sal")]
-        store: test_sqlite_store_handle(),
-        llm: Arc::new(crate::reload::SwappableLlm::new(None)),
-        auto_tag_model: Arc::new(None),
-        llm_call_timeout: std::time::Duration::from_secs(
-            crate::config::DEFAULT_LLM_CALL_TIMEOUT_SECS,
-        ),
-        replay_cache: std::sync::Arc::new(crate::identity::replay::ReplayCache::default()),
-
-        verify_require_nonce: false,
-        federation_nonce_cache: std::sync::Arc::new(
-            crate::identity::replay::FederationNonceCache::default(),
-        ),
-        autonomous_hooks: false,
-        auto_tag_queue: None,
-        atomise_queue: None,
-        recall_scope: Arc::new(None),
-        deferred_audit_queue: Arc::new(None),
         admin_agent_ids: Arc::new(Vec::new()),
-        rule_cache: std::sync::Arc::new(crate::governance::rule_cache::RuleCache::new()),
-        resolved_models: std::sync::Arc::new(crate::reload::Swappable::new(
-            crate::config::ResolvedModels::default(),
-        )),
-        runtime: crate::runtime_context::RuntimeContext::global_arc(),
-        max_page_size: crate::handlers::MAX_BULK_SIZE,
-        enrolled_agent_keys: std::sync::Arc::new(
-            crate::handlers::identity_binding::EnrolledAgentKeys::empty(),
-        ),
-        http_identity_mode: crate::config::HttpIdentityMode::default(),
+        ..test_app_state(state.clone())
     };
     let router = Router::new()
         .route("/api/v1/memories/bulk", axum_post(bulk_create))
@@ -4745,8 +4713,10 @@ async fn http_sync_since_empty_since_string_treated_as_full_snapshot() {
 async fn http_sync_since_records_peer_via_observe() {
     // #1789 — downstream-intent test; opt back to permissive enrollment.
     let _fed = PermissiveFedEnv::new();
-    // Hitting sync_since with a `peer=` param and an X-Agent-Id header
-    // exercises the side-effect sync_state_observe write path.
+    // Hitting sync_since with a `peer=` param and an X-Agent-Id header but
+    // no signature and no cert binding: the pull is served, and (#9596)
+    // the side-effect sync_state_observe write is skipped because no
+    // authenticated peer exists to key the clock row on.
     let state = test_state();
     let _id = insert_test_memory(&state, "sync-peer", "row").await;
     let app = Router::new()
@@ -4763,6 +4733,15 @@ async fn http_sync_since_records_peer_via_observe() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    let lock = state.lock().await;
+    let rows: i64 = lock
+        .0
+        .query_row("SELECT COUNT(*) FROM sync_state", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 0,
+        "#9596: an unauthenticated pull records no clock row"
+    );
 }
 
 // ---- Capabilities + session_start + taxonomy ----
@@ -12767,6 +12746,8 @@ async fn http_delete_reports_archived_for_inbox_rows_and_erased_otherwise_3730()
                 title: "row".into(),
                 content: "content".into(),
                 metadata: meta,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
                 ..Memory::default()
             };
             db::insert(&lock.0, &mem).unwrap();
@@ -16732,6 +16713,26 @@ impl B17B2FaultStore {
 #[cfg(feature = "sal")]
 #[async_trait::async_trait]
 impl crate::store::MemoryStore for B17B2FaultStore {
+    async fn read_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _ids: &[String],
+    ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "READ_ATOM_COLUMNS".to_string(),
+        })
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &crate::store::CallerContext,
+        _entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        Err(crate::store::StoreError::UnsupportedCapability {
+            capability: "APPLY_ATOM_COLUMNS".to_string(),
+        })
+    }
+
     fn capabilities(&self) -> crate::store::Capabilities {
         crate::store::Capabilities::empty()
     }

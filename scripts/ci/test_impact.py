@@ -182,7 +182,7 @@ FOUNDATIONAL_PATTERNS = (
     "src/federation/*",
     # CI + gate scripts (changes to CI itself need full validation)
     ".github/workflows/ci.yml", ".github/workflows/c8-precheck.yml",
-    "scripts/check-vendor-literals.sh", "scripts/qc-codegraph-precheck.sh",
+    "scripts/check-vendor-literals.sh", "scripts/qc-codegraph-precheck.py",
     "scripts/ci/test_impact.py",
     # #8077 S2: the owned-paths gate decides which pin tests run; a change to
     # it must not be able to drop its own pins.
