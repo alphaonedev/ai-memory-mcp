@@ -44,7 +44,7 @@ fn pg_skip_or_fail_closed(label: &str) {
             && std::env::var_os("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_none(),
         "{label}: AI_MEMORY_TEST_POSTGRES_URL must be set under CI / PG_ISOLATE / POSTGRES_REQUIRE"
     );
-    pg_skip_or_fail_closed(label);
+    eprintln!("skip {label}: AI_MEMORY_TEST_POSTGRES_URL unset");
 }
 
 use std::path::{Path, PathBuf};
