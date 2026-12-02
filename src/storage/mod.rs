@@ -986,6 +986,8 @@ pub mod lineage_import;
 pub mod lockout;
 pub mod migration_meta;
 pub mod migrations;
+#[cfg(test)]
+mod migrations_attested_fixture_tests;
 pub mod model_attest;
 // #4025 — federated approval committed only after its effect landed.
 mod pending_approve_execute_4025;
