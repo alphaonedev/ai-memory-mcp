@@ -1069,8 +1069,11 @@ class OneConstant(unittest.TestCase):
                              (85, [refused('--max-wait-secs is above the 300 s idle seat ceiling')]))
             done = subprocess.run([sys.executable, '-I', str(repo / 'scripts' / 'ci' / 'host_slots_check.py')],
                                   capture_output=True, text=True, timeout=60)
-            # #9851: the literal call value and the env definition are both checked against the one ceiling
+            # #9851 / #9592: both literal call values (Run tests + Serial shard isolated binaries) and the env definition
+            # are checked against the one ceiling
             self.assertEqual((done.returncode, done.stdout.splitlines()), (1, [
+                'host_slots_check: workflows/ci.yml: a host_semaphore.py call whose --max-wait-secs is above the 300 s '
+                'idle seat ceiling',
                 'host_slots_check: workflows/ci.yml: a host_semaphore.py call whose --max-wait-secs is above the 300 s '
                 'idle seat ceiling',
                 'host_slots_check: workflows/ci.yml: HOST_SEMAPHORE_MAX_WAIT_SECS 600 is above the 300 s idle seat ceiling']))
@@ -1448,9 +1451,13 @@ class ScanSegmentAndFlags(unittest.TestCase):
 
     def test_the_shipped_ci_call_is_clean(self):
         call = [line.strip() for line in CI_YML.read_text().splitlines() if 'scripts/ci/host_semaphore.py' in line]
-        self.assertEqual(call, ['exec python3 -I scripts/ci/host_semaphore.py '
-                                + CI_CALL_ARGS.replace('--name g --slots 1', '--name linux-fed-tests --slots 2')
-                                + CI_CALL_TAIL])
+        self.assertEqual(call, [
+            'exec python3 -I scripts/ci/host_semaphore.py '
+            + CI_CALL_ARGS.replace('--name g --slots 1', '--name linux-fed-tests --slots 2')
+            + CI_CALL_TAIL,
+            'python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 --max-wait-secs 600 '
+            '--label linux-fed/enterprise-fed/iso -- python3 scripts/ci/pg_isolate_serial_step.py run',
+        ])
         self.assertEqual(hsc.call_site_violations(hsc.load_config(), hsc.github_all_texts()), [])
 
     def test_a_long_call_line_is_linear(self):
@@ -1577,6 +1584,7 @@ class NoTestPathInProduction(unittest.TestCase):
         'scripts/ci/impact/read_set.py': 'defines the skippable test directory',
         'scripts/ci/impact/rules.json': 'impact rules for the test directory',
         'scripts/qc-allowlists/cert-expiry-corpus-manifest.txt': 'allowlist data that lists test paths',
+        'scripts/ci/pg_isolate_serial_residual.txt': 'residual binary allowlist naming test paths',
         'scripts/qc-allowlists/docs-shell-paste-baseline-8311.txt': 'allowlist data that lists test paths',
         'scripts/test/test-ci-workflow-invariants.sh': 'a test script, not production',
     }
