@@ -439,14 +439,23 @@ fn symlink_at_config_path_is_refused_and_left_unchanged_9620() {
         std::os::unix::fs::symlink(&target, sb.config_path()).expect("plant symlink");
         let out = sb.run(&["store", "--title", "t", "--content", "c"]);
         let stderr = stderr_of(&out);
-        let expected = format!(
-            "{REFUSED_WRITE_WARN_PREFIX}{}: {SYMLINK_REFUSAL}",
-            sb.config_path().display()
-        );
-        assert!(
-            stderr.lines().any(|l| l == expected),
-            "#9620 outside={outside}: expected the line {expected:?}; stderr={stderr}"
-        );
+        if outside {
+            // L2 (#9620): a valid dotfiles symlink to an existing regular file
+            // is accepted silently without warning and left untouched.
+            assert!(
+                !stderr.contains(REFUSED_WRITE_WARN_PREFIX),
+                "#9620 outside=true: valid dotfiles symlink must not emit WARN; stderr={stderr}"
+            );
+        } else {
+            let expected = format!(
+                "{REFUSED_WRITE_WARN_PREFIX}{}: {SYMLINK_REFUSAL}",
+                sb.config_path().display()
+            );
+            assert!(
+                stderr.lines().any(|l| l == expected),
+                "#9620 outside={outside}: expected the line {expected:?}; stderr={stderr}"
+            );
+        }
         assert_eq!(
             fs::read_link(sb.config_path()).ok(),
             Some(target.clone()),
@@ -491,4 +500,52 @@ fn config_check_on_an_empty_root_exits_zero_9620() {
         "#9620: expected the line {expected:?}; stderr={stderr}"
     );
     assert_eq!(tree(&sb.xdg), Vec::<String>::new());
+}
+
+/// (h) L1 (#9620) — `config check` on a dangling symlink at the default config
+/// path must exit 4 naming the stat error rather than pretending no config file
+/// exists (exit 0).
+#[cfg(unix)]
+#[test]
+fn config_check_on_dangling_symlink_exits_four_9620() {
+    let sb = Sandbox::new();
+    fs::create_dir_all(sb.config_dir()).expect("mkdir config dir");
+    let target = sb.home.join("missing-target-9620.toml");
+    std::os::unix::fs::symlink(&target, sb.config_path()).expect("plant dangling symlink");
+    let out = sb.run(&["config", "check"]);
+    let stderr = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "#9620 L1: dangling symlink must exit 4; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("dangling symbolic link"),
+        "#9620 L1: expected dangling-symlink diagnostic; stderr={stderr}"
+    );
+}
+
+/// (i) L1 (#9620) — `config check` with an unsearchable parent directory must
+/// exit 4 naming the OS error rather than collapsing EACCES into exit 0.
+#[cfg(unix)]
+#[test]
+fn config_check_on_unsearchable_parent_exits_four_9620() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let dir = sb.config_dir();
+    fs::create_dir_all(&dir).expect("mkdir config dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let out = sb.run(&["config", "check"]);
+    // Restore permissions before asserting so TempDir cleanup always succeeds.
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let stderr = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "#9620 L1: unsearchable parent must exit 4; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("ERROR: could not stat"),
+        "#9620 L1: expected stat error naming OS cause; stderr={stderr}"
+    );
 }

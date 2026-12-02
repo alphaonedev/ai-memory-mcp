@@ -10,29 +10,22 @@
 //!
 //! How: the path is examined with `symlink_metadata` (lstat: it never follows
 //! a symlink and never opens the entry, so a FIFO is never opened). A regular
-//! file is left alone; any other entry is refused with
+//! file, or a valid symlink resolving to a regular file (dotfiles layout), is
+//! left alone silently; any other entry (dangling symlink, symlink to a
+//! non-regular target, directory, FIFO, socket, device) is refused with
 //! [`ErrorKind::AlreadyExists`] and a message naming its kind. A missing path
-//! is filled through a temp file in the same directory, created exclusive
-//! (`create_new`), filled and synced, then published with
-//! [`std::fs::hard_link`], which refuses an existing path, so the path only
-//! ever holds the complete file. The temp file is removed on every outcome.
+//! is staged and published through [`crate::storage::snapshot_file::stage_beside`]
+//! and [`crate::storage::snapshot_file::NoFollowStage::publish`] (#8950), so
+//! the destination only ever holds the complete file and staging artifacts are
+//! removed on every outcome.
 
-use std::fs::{self, File, FileType, OpenOptions};
+use std::fs::{self, File, FileType};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
-/// Name prefix of the temp file beside the config path. The leading dot
-/// keeps it out of a plain `ls`; the pid and a per-process counter follow.
-const TEMP_PREFIX: &str = ".config.toml.tmp-";
-
-/// Exclusive-create attempts for a free temp name before the write gives up.
-/// A taken name means a leftover file or another writer; both are rare, so a
-/// small bound keeps the loop finite without failing a normal run.
-const TEMP_NAME_ATTEMPTS: u32 = 16;
-
-/// Per-process counter for temp names (two threads never share a name).
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Retry budget if two concurrent threads in the same process collide on the
+/// nanosecond staging-directory name inside `stage_beside`.
+const STAGE_COLLISION_ATTEMPTS: u32 = 16;
 
 /// The default config template a writing command seeds on a host with none.
 pub(super) const DEFAULT_CONFIG_TOML: &str = r#"# ai-memory configuration
@@ -186,10 +179,22 @@ pub(super) fn write_default_at(path: &Path) -> io::Result<()> {
 /// (`false`), or a non-regular entry (the named refusal).
 fn existing_entry(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(meta) => match non_regular_kind(meta.file_type()) {
-            None => Ok(true),
-            Some(kind) => Err(refusal(kind)),
-        },
+        Ok(meta) => {
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                // Valid dotfiles symlink resolving to a regular file: leave it
+                // untouched silently. Dangling or non-regular targets stay
+                // refused with the named symbolic-link error.
+                return match fs::metadata(path) {
+                    Ok(target) if target.file_type().is_file() => Ok(true),
+                    _ => Err(refusal("symbolic link")),
+                };
+            }
+            match non_regular_kind(ft) {
+                None => Ok(true),
+                Some(kind) => Err(refusal(kind)),
+            }
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
@@ -233,361 +238,75 @@ fn refusal(kind: &str) -> io::Error {
     )
 }
 
-/// Create a fresh temp file in `dir` with `create_new` (which never follows
-/// or reuses an existing entry).
-fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
-    let pid = std::process::id();
-    for _ in 0..TEMP_NAME_ATTEMPTS {
-        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!("{TEMP_PREFIX}{pid}-{n}"));
-        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(file) => return Ok((tmp, file)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+/// Publish `bytes` at `path` as a new regular file via the #8950 no-follow
+/// staging helper, or leave the path as it was. `fill` writes the bytes into
+/// the staged handle (a seam for the injected failure test).
+fn publish_new_file_with<F>(path: &Path, bytes: &[u8], fill: F) -> io::Result<()>
+where
+    F: FnOnce(&mut &File, &[u8]) -> io::Result<()>,
+{
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    if existing_entry(path)? {
+        return Ok(());
+    }
+    let stage = stage_with_retry(path)?;
+    let Some(stage) = stage else {
+        // Another writer published a valid config while we were staging.
+        return Ok(());
+    };
+    let mut handle = stage.file();
+    fill(&mut handle, bytes)?;
+    stage.file().sync_all()?;
+    match stage.publish() {
+        Ok(file) => {
+            drop(file);
+            Ok(())
+        }
+        Err(e) => match existing_entry(path) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::other(e)),
+            Err(refused) => Err(refused),
+        },
+    }
+}
+
+/// Stage a private file beside `path`, handling concurrent first-run races
+/// where either another writer already published `path` (`Ok(None)`) or two
+/// threads in the same process collided on the nanosecond stage-dir name.
+fn stage_with_retry(
+    path: &Path,
+) -> io::Result<Option<crate::storage::snapshot_file::NoFollowStage>> {
+    for attempt in 0..STAGE_COLLISION_ATTEMPTS {
+        match crate::storage::snapshot_file::stage_beside(path, "default config") {
+            Ok(stage) => return Ok(Some(stage)),
+            Err(e) => match existing_entry(path) {
+                Ok(true) => return Ok(None),
+                Err(refused) => return Err(refused),
+                Ok(false) => {
+                    let is_stage_dir_collision = e.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|io_e| io_e.kind() == ErrorKind::AlreadyExists)
+                    });
+                    if is_stage_dir_collision && attempt + 1 < STAGE_COLLISION_ATTEMPTS {
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    return Err(io::Error::other(e));
+                }
+            },
         }
     }
     Err(io::Error::new(
         ErrorKind::AlreadyExists,
-        format!(
-            "no free temp file name beside the config path after {TEMP_NAME_ATTEMPTS} attempts \
-             (prefix {TEMP_PREFIX})"
-        ),
+        format!("could not stage default config beside {}", path.display()),
     ))
 }
 
-/// Remove the temp file; a removal failure is added to `err` (and names the
-/// temp file) rather than dropped (rust-1-98 ERRORS-19).
-fn discard_temp(tmp: &Path, err: io::Error) -> io::Error {
-    match fs::remove_file(tmp) {
-        Ok(()) => err,
-        Err(rm) => io::Error::new(
-            err.kind(),
-            format!(
-                "{err}; the temp file {} could not be removed: {rm}",
-                tmp.display()
-            ),
-        ),
-    }
-}
-
-/// Publish `bytes` at `path` as a new regular file, or leave the path as it
-/// was. `fill` writes the bytes into the temp file (a seam for the injected
-/// failure test).
-fn publish_new_file_with<F>(path: &Path, bytes: &[u8], fill: F) -> io::Result<()>
-where
-    F: FnOnce(&mut File, &[u8]) -> io::Result<()>,
-{
-    let dir = match path.parent() {
-        Some(parent) => {
-            fs::create_dir_all(parent)?;
-            parent
-        }
-        None => Path::new(""),
-    };
-    if existing_entry(path)? {
-        return Ok(());
-    }
-    let (tmp, mut file) = create_temp(dir)?;
-    let filled = fill(&mut file, bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = filled {
-        return Err(discard_temp(&tmp, e));
-    }
-    match fs::hard_link(&tmp, path) {
-        Ok(()) => fs::remove_file(&tmp).map_err(|rm| {
-            io::Error::new(
-                rm.kind(),
-                format!(
-                    "the default config was written but its temp file {} could not be removed: {rm}",
-                    tmp.display()
-                ),
-            )
-        }),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            // Another writer published first, or an entry appeared since the
-            // check: judge what is there now, exactly as before the write.
-            let e = discard_temp(&tmp, e);
-            match existing_entry(path) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(e),
-                Err(refused) => Err(refused),
-            }
-        }
-        Err(e) => Err(discard_temp(&tmp, e)),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::publish_new_file_with;
-    use crate::config::AppConfig;
-    use std::io::ErrorKind;
-    use std::path::Path;
-    #[cfg(unix)]
-    use std::path::PathBuf;
-    #[cfg(unix)]
-    use std::time::Duration;
-
-    /// A hang longer than this means the call opened a FIFO (an open for
-    /// writing blocks until a reader arrives), which the invariant forbids.
-    #[cfg(unix)]
-    const FIFO_DEADLINE: Duration = Duration::from_secs(20);
-
-    /// Rounds of the concurrent first-run pair; each round is a fresh path.
-    const CONCURRENT_ROUNDS: usize = 40;
-
-    /// Body of the file an outside symlink points at; must survive unchanged.
-    #[cfg(unix)]
-    const OUTSIDE_BODY: &str = "# outside 9620 - must survive byte for byte\n";
-
-    /// Error text the injected fill failure returns.
-    const INJECTED_FAILURE: &str = "injected fill failure 9620";
-
-    /// Entry names directly under `dir`, sorted (a temp file left behind
-    /// shows up here).
-    fn entries(dir: &Path) -> Vec<String> {
-        let mut out: Vec<String> = std::fs::read_dir(dir)
-            .expect("read dir")
-            .map(|e| {
-                e.expect("dir entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        out.sort();
-        out
-    }
-
-    /// The complete default template, as a fresh write produces it.
-    fn complete_template() -> String {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.toml");
-        AppConfig::write_default_at(&path).expect("fresh write");
-        std::fs::read_to_string(&path).expect("read fresh write")
-    }
-
-    /// How a row plants a non-regular entry at the config path.
-    #[cfg(unix)]
-    #[derive(Clone, Copy, Debug)]
-    enum Plant {
-        DanglingSymlink,
-        SymlinkToOutsideFile,
-        Directory,
-        Fifo,
-    }
-
-    #[cfg(unix)]
-    impl Plant {
-        const ALL: [Self; 4] = [
-            Self::DanglingSymlink,
-            Self::SymlinkToOutsideFile,
-            Self::Directory,
-            Self::Fifo,
-        ];
-    }
-
-    /// Expected error text per row, written out by hand (not derived from the
-    /// code under test).
-    #[cfg(unix)]
-    fn expected_message(plant: Plant) -> &'static str {
-        match plant {
-            Plant::DanglingSymlink | Plant::SymlinkToOutsideFile => {
-                "config path exists and is a symbolic link, not a regular file; it was left unchanged"
-            }
-            Plant::Directory => {
-                "config path exists and is a directory, not a regular file; it was left unchanged"
-            }
-            Plant::Fifo => {
-                "config path exists and is a FIFO, not a regular file; it was left unchanged"
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    fn mkfifo(path: &Path) {
-        use std::os::unix::ffi::OsStrExt;
-        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in path");
-        // SAFETY: `c` is a valid NUL-terminated C string that outlives the call.
-        let rc = unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
-        assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
-    }
-
-    /// Plant the row's entry; returns the outside target (symlink rows).
-    #[cfg(unix)]
-    fn plant(plant: Plant, root: &Path, path: &Path) -> Option<PathBuf> {
-        match plant {
-            Plant::DanglingSymlink => {
-                let target = root.join("no-such-target-9620.toml");
-                std::os::unix::fs::symlink(&target, path).unwrap();
-                Some(target)
-            }
-            Plant::SymlinkToOutsideFile => {
-                let target = root.join("outside").join("dotfile.toml");
-                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                std::fs::write(&target, OUTSIDE_BODY).unwrap();
-                std::os::unix::fs::symlink(&target, path).unwrap();
-                Some(target)
-            }
-            Plant::Directory => {
-                std::fs::create_dir(path).unwrap();
-                None
-            }
-            Plant::Fifo => {
-                mkfifo(path);
-                None
-            }
-        }
-    }
-
-    /// Run the write on another thread so a call that opens a FIFO (and
-    /// blocks) is a red row, not a hung suite.
-    #[cfg(unix)]
-    fn write_with_deadline(path: &Path) -> Option<std::io::Result<()>> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(AppConfig::write_default_at(&p));
-        });
-        rx.recv_timeout(FIFO_DEADLINE).ok()
-    }
-
-    /// #9620 finding 2 — every non-regular entry at the config path is
-    /// refused with the one named error, and the path is left as it was: a
-    /// symlink keeps its target and the target is unchanged (or still
-    /// absent), a directory stays an empty directory, a FIFO is never opened,
-    /// and no temp file is left beside it.
-    #[cfg(unix)]
-    #[test]
-    fn write_default_at_refuses_every_non_regular_path_9620() {
-        use std::os::unix::fs::FileTypeExt;
-        let mut bad = Vec::new();
-        for row in Plant::ALL {
-            let tmp = tempfile::tempdir().unwrap();
-            let dir = tmp.path().join("ai-memory");
-            std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join("config.toml");
-            let target = plant(row, tmp.path(), &path);
-            let link_before = std::fs::read_link(&path).ok();
-            let Some(result) = write_with_deadline(&path) else {
-                bad.push(format!(
-                    "{row:?}: no answer in {FIFO_DEADLINE:?} (the path was opened)"
-                ));
-                continue;
-            };
-            match result {
-                Ok(()) => bad.push(format!("{row:?}: Ok(()), expected the named error")),
-                Err(e) => {
-                    if e.kind() != ErrorKind::AlreadyExists
-                        || e.to_string() != expected_message(row)
-                    {
-                        bad.push(format!("{row:?}: got {:?} {e:?}", e.kind()));
-                    }
-                }
-            }
-            let ft = std::fs::symlink_metadata(&path)
-                .expect("entry still there")
-                .file_type();
-            let same_kind = match row {
-                Plant::DanglingSymlink | Plant::SymlinkToOutsideFile => ft.is_symlink(),
-                Plant::Directory => ft.is_dir() && entries(&path).is_empty(),
-                Plant::Fifo => ft.is_fifo(),
-            };
-            if !same_kind || std::fs::read_link(&path).ok() != link_before {
-                bad.push(format!("{row:?}: the entry at the path changed"));
-            }
-            match (row, &target) {
-                (Plant::DanglingSymlink, Some(t)) if t.exists() => {
-                    bad.push(format!("{row:?}: the dangling target was created"));
-                }
-                (Plant::SymlinkToOutsideFile, Some(t))
-                    if std::fs::read_to_string(t).ok().as_deref() != Some(OUTSIDE_BODY) =>
-                {
-                    bad.push(format!("{row:?}: the outside target was changed"));
-                }
-                _ => {}
-            }
-            if entries(&dir) != vec!["config.toml".to_string()] {
-                bad.push(format!("{row:?}: left {:?} beside the path", entries(&dir)));
-            }
-        }
-        assert!(
-            bad.is_empty(),
-            "#9620 non-regular config path rows: {bad:#?}"
-        );
-    }
-
-    /// #9620 finding 1 — a concurrent pair of first runs ends with one
-    /// complete file, and each caller that returns `Ok` already sees the
-    /// complete file (never a partial one another writer is still filling).
-    #[test]
-    fn write_default_at_concurrent_first_runs_end_with_one_complete_file_9620() {
-        let expected = complete_template();
-        for round in 0..CONCURRENT_ROUNDS {
-            let tmp = tempfile::tempdir().unwrap();
-            let dir = tmp.path().join("ai-memory");
-            let path = dir.join("config.toml");
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let handles: Vec<_> = (0..2)
-                .map(|_| {
-                    let (p, b) = (path.clone(), std::sync::Arc::clone(&barrier));
-                    std::thread::spawn(move || {
-                        b.wait();
-                        let r = AppConfig::write_default_at(&p).map_err(|e| e.to_string());
-                        (r, std::fs::read_to_string(&p).map_err(|e| e.to_string()))
-                    })
-                })
-                .collect();
-            for h in handles {
-                let (r, seen) = h.join().expect("writer thread");
-                assert_eq!(r, Ok(()), "round {round}: a first run must succeed");
-                assert_eq!(
-                    seen.as_deref(),
-                    Ok(expected.as_str()),
-                    "round {round}: a caller saw a partial default config"
-                );
-            }
-            assert_eq!(
-                entries(&dir),
-                vec!["config.toml".to_string()],
-                "round {round}: exactly one file, no temp file"
-            );
-        }
-    }
-
-    /// #9620 finding 1 — a fill that fails part way returns its own error
-    /// and leaves neither the path nor a temp file; a second failing run
-    /// behaves the same, and a good run then publishes the complete bytes.
-    #[test]
-    fn write_default_at_failed_fill_leaves_no_file_and_no_temp_9620() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("ai-memory");
-        let path = dir.join("config.toml");
-        let bytes = b"complete body 9620\n";
-        for attempt in 1..=2 {
-            let err = publish_new_file_with(&path, bytes, |file, b| {
-                std::io::Write::write_all(file, &b[..b.len() / 2])?;
-                Err(std::io::Error::other(INJECTED_FAILURE))
-            })
-            .expect_err("an injected fill failure must be returned");
-            assert_eq!(
-                (err.kind(), err.to_string()),
-                (ErrorKind::Other, INJECTED_FAILURE.to_string()),
-                "attempt {attempt}"
-            );
-            assert!(
-                !path.exists(),
-                "attempt {attempt}: a partial file was published"
-            );
-            assert_eq!(
-                entries(&dir),
-                Vec::<String>::new(),
-                "attempt {attempt}: temp left"
-            );
-        }
-        publish_new_file_with(&path, bytes, |file, b| std::io::Write::write_all(file, b))
-            .expect("a good fill publishes");
-        assert_eq!(std::fs::read(&path).expect("read"), bytes);
-        assert_eq!(entries(&dir), vec!["config.toml".to_string()]);
-    }
-}
+#[path = "default_config_write_tests.rs"]
+mod tests;

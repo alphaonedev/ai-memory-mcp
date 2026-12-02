@@ -405,25 +405,49 @@ fn check_toml(file: Option<&Path>, out: &mut CliOutput) -> Result<i32> {
         resolved = p;
         &resolved
     };
-    if !path.exists() {
-        // #9620: a missing file at the resolved default path is the state
-        // the daemon boots from (compiled defaults), so there is nothing
-        // wrong to report: exit 0, as before read-only verbs stopped
-        // seeding the file. A missing explicit `--file` stays exit 2.
-        if file.is_none() {
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A dangling symlink reports NotFound on `metadata` while
+            // `symlink_metadata` succeeds; surface that as exit 4 rather than
+            // pretending no config file exists.
+            if std::fs::symlink_metadata(path).is_ok() {
+                let _ = writeln!(
+                    out.stderr,
+                    "ERROR: could not stat {} (dangling symbolic link): {}",
+                    path.display(),
+                    e
+                );
+                return Ok(4);
+            }
+            // #9620: a missing file at the resolved default path is the state
+            // the daemon boots from (compiled defaults), so there is nothing
+            // wrong to report: exit 0, as before read-only verbs stopped
+            // seeding the file. A missing explicit `--file` stays exit 2.
+            if file.is_none() {
+                let _ = writeln!(
+                    out.stderr,
+                    "OK: no config file at {}; the daemon starts on compiled defaults (nothing to check)",
+                    path.display()
+                );
+                return Ok(0);
+            }
             let _ = writeln!(
                 out.stderr,
-                "OK: no config file at {}; the daemon starts on compiled defaults (nothing to check)",
+                "ERROR: no config file at {} — nothing to check.",
                 path.display()
             );
-            return Ok(0);
+            return Ok(2);
         }
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: no config file at {} — nothing to check.",
-            path.display()
-        );
-        return Ok(2);
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not stat {}: {}",
+                path.display(),
+                e
+            );
+            return Ok(4);
+        }
     }
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
@@ -499,13 +523,34 @@ fn migrate(dry_run: bool, also_clean_claude_json: bool, out: &mut CliOutput) -> 
         return Ok(2);
     };
 
-    if !path.exists() {
-        let _ = writeln!(
-            out.stderr,
-            "ERROR: no config file at {} — nothing to migrate.",
-            path.display()
-        );
-        return Ok(2);
+    match std::fs::metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&path).is_ok() {
+                let _ = writeln!(
+                    out.stderr,
+                    "ERROR: could not stat {} (dangling symbolic link): {}",
+                    path.display(),
+                    e
+                );
+                return Ok(4);
+            }
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: no config file at {} — nothing to migrate.",
+                path.display()
+            );
+            return Ok(2);
+        }
+        Err(e) => {
+            let _ = writeln!(
+                out.stderr,
+                "ERROR: could not stat {}: {}",
+                path.display(),
+                e
+            );
+            return Ok(4);
+        }
     }
 
     let contents = match std::fs::read_to_string(&path) {
@@ -874,8 +919,20 @@ fn build_migrated_table(
 fn clean_claude_json(timestamp: &str) -> Result<Option<String>> {
     let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("$HOME not set"))?;
     let path = PathBuf::from(&home).join(".claude.json");
-    if !path.exists() {
-        return Ok(None);
+    match std::fs::metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(&path).is_ok() {
+                anyhow::bail!(
+                    "could not stat {} (dangling symbolic link): {e}",
+                    path.display()
+                );
+            }
+            return Ok(None);
+        }
+        Err(e) => {
+            anyhow::bail!("could not stat {}: {e}", path.display());
+        }
     }
 
     let contents = std::fs::read_to_string(&path)?;
