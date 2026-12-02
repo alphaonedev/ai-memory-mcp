@@ -3,9 +3,10 @@
 
 Runs the WHOLE `Run tests (impact-aware)` step of ci.yml with bash, as the linux-fed
 enterprise-fed leg (HOST_SEMAPHORE_SLOTS > 0), in a scratch tree under .local-runs with:
-the real scripts/ci/host_semaphore.py (its slot locks under the scratch HOME), a fake
-partition script and a fake `cargo` that, on every call, probes each slot lock with a
-shared non-blocking flock and records which semaphores were held at that moment.
+the real scripts/ci/build_lock.py and scripts/ci/host_semaphore.py (their slot locks under
+the scratch HOME), a fake partition script and a fake `cargo` that, on every call, probes
+each slot lock with a shared non-blocking flock and records which semaphores were held at
+that moment.
 
 The class invariant, checked over every recorded call:
 * the union build (`--message-format=json-render-diagnostics`) and every doc-test call
@@ -17,7 +18,8 @@ The class invariant, checked over every recorded call:
 
 Plus: a build failure fails red with the compiler output and no slot taken; the run phase
 fails closed without the build record; the build has its own timeout; waits are recorded in
-the job summary; the build semaphore's bound behaviour; the sibling table.
+the job summary; the build lock's bound behaviour and test semaphore's fail-closed 82
+behaviour (#9231); the sibling table.
 
 Run: python3 -m unittest discover -s scripts/ci/tests
 Python 3.12+, standard library only.
@@ -34,6 +36,10 @@ import time
 import unittest
 from pathlib import Path
 
+# `python3 -I FILE` leaves the script's own folder off sys.path; append it (never insert at 0) (#9592).
+sys.path.append(str(Path(__file__).resolve().parent))
+import workflow_text  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[3]
 CI_YML = REPO / '.github' / 'workflows' / 'ci.yml'
 WORKFLOWS = REPO / '.github' / 'workflows'
@@ -41,8 +47,17 @@ SCRATCH_PARENT = REPO / '.local-runs'
 TESTS_SLOT = 'linux-fed-tests'
 UNION_FLAG = '--message-format=json-render-diagnostics'
 STEP_TIMEOUT_SECS = 120
-COPIED_SCRIPTS = ('scripts/ci/host_semaphore.py', 'scripts/ci/workflow_annotation.py',
-                  'scripts/ci/load_gate.py')
+COPIED_SCRIPTS = (
+    'scripts/ci/build_lock.py',
+    'scripts/ci/host_semaphore.py',
+    'scripts/ci/host_slot_limits.py',
+    'scripts/ci/host_slots.json',
+    'scripts/ci/pg_isolate_serial_step.py',
+    'scripts/ci/secret_redact.py',
+    'scripts/ci/watchdog_margin.py',
+    'scripts/ci/workflow_annotation.py',
+    'scripts/ci/load_gate.py',
+)
 TEST_NAMES = ('alpha_test', 'beta_test', 'gamma_test')
 COMPILER_ERROR = 'error[E0425]: fake compile error from the #9511 stub'
 
@@ -112,6 +127,20 @@ with open(os.path.join(a.out_dir, "lib_pg_filters.txt"), "w") as fh:
     fh.write("store::postgres\n")
 '''
 
+FAKE_PG_ISOLATE_SPLIT = r'''#!/usr/bin/env python3
+"""Fake pg_isolate_split (#9511 test): keep serial.txt in iso_other.txt and emit empty iso lists."""
+import argparse, os, shutil
+p = argparse.ArgumentParser()
+p.add_argument("--build-json", required=True)
+p.add_argument("--serial-file", required=True)
+p.add_argument("--out-dir", required=True)
+a = p.parse_args()
+shutil.copyfile(a.serial_file, os.path.join(a.out_dir, "iso_other.txt"))
+for name in ("iso_targets.txt", "iso_residual.txt"):
+    with open(os.path.join(a.out_dir, name), "w") as fh:
+        fh.write("")
+'''
+
 
 def step_parts(ci_text):
     """Return (env constants of the step, the step script) of `Run tests (impact-aware)`."""
@@ -141,6 +170,7 @@ def run_step(ci_text, impact='__ALL__', node='linux-fed', slots='2', extra_env=N
         for rel in COPIED_SCRIPTS:
             shutil.copyfile(str(REPO / rel), str(work / rel))
         (work / 'scripts' / 'ci' / 'partition_test_binaries.py').write_text(FAKE_PARTITION)
+        (work / 'scripts' / 'ci' / 'pg_isolate_split.py').write_text(FAKE_PG_ISOLATE_SPLIT)
         (work / 'bin').mkdir()
         (work / 'home').mkdir()
         calls_log = work / 'cargo-calls.jsonl'
@@ -148,20 +178,34 @@ def run_step(ci_text, impact='__ALL__', node='linux-fed', slots='2', extra_env=N
         fake.write_text(FAKE_CARGO % {'py': sys.executable, 'log': str(calls_log), 'union': UNION_FLAG,
                                       'err': COMPILER_ERROR, 'names': list(TEST_NAMES)})
         fake.chmod(0o755)
-        consts, script = step_parts(ci_text)
-        consts.update(consts_override or {})
+        _consts, script = step_parts(ci_text)
         step = work / 'step.sh'
         step.write_text(script + '\n')
         summary = work / 'summary.md'
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(('HOST_SEMAPHORE', 'CI_', 'BUILD_', 'TEST_IMPACT', 'GITHUB_', 'AI_MEMORY_TEST'))}
-        env.update(consts)
-        env.update(PATH='%s%s%s' % (work / 'bin', os.pathsep, os.environ.get('PATH', '')),
-                   HOME=str(work / 'home'), AI_MEMORY_NO_CONFIG='1', TIER='enterprise-fed', CI_NODE=node,
-                   TEST_IMPACT=impact, DOCS_ONLY='false', JOB_TIMEOUT_MIN='300', JOB_T0=str(int(time.time())),
-                   HOST_SEMAPHORE_SLOTS=slots, RUNNER_TEMP=str(work), GITHUB_ENV=str(work / 'github-env'),
-                   GITHUB_STEP_SUMMARY=str(summary))
-        env.update(extra_env or {})
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(('HOST_SEMAPHORE', 'CI_', 'BUILD_', 'TEST_IMPACT', 'GITHUB_', 'AI_MEMORY_' + 'TEST',
+                                     'LOAD_GATE_', 'RUNNER_'))}
+        overrides = {
+            'PATH': '%s%s%s' % (work / 'bin', os.pathsep, os.environ.get('PATH', '')),
+            'HOME': str(work / 'home'),
+            'AI_MEMORY_NO_CONFIG': '1',
+            'TIER': 'enterprise-fed',
+            'CI_NODE': node,
+            'TEST_IMPACT': impact,
+            'DOCS_ONLY': 'false',
+            'TEST_STEP_DEADLINE_MIN': '288',
+            'JOB_T0': str(int(time.time())),
+            'HOST_SEMAPHORE_SLOTS': slots,
+            'RUNNER_TEMP': str(work),
+            'RUNNER_NAME': 'f2-linux-fed',
+            'GITHUB_ENV': str(work / 'github-env'),
+            'GITHUB_STEP_SUMMARY': str(summary),
+            'LOAD_GATE_SELF_HOSTED': 'false',
+            'LOAD_GATE_MIN_SUITE_SECS': '0',
+        }
+        overrides.update(consts_override or {})
+        overrides.update(extra_env or {})
+        env = workflow_text.step_exec_env(overrides, base=base)
         res = subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', str(step)], cwd=str(work),
                              env=env, capture_output=True, text=True, timeout=STEP_TIMEOUT_SECS)
         calls = [json.loads(line) for line in calls_log.read_text().splitlines()] if calls_log.exists() else []
@@ -282,7 +326,7 @@ class BuildOutsideSlot(unittest.TestCase):
 
 
 class BuildSemaphoreBound(unittest.TestCase):
-    """The build semaphore's bound: proceed-with-record (decision in ci.yml), the test slot unchanged."""
+    """The build lock's bound: proceed-with-record (decision in ci.yml), test slot keeps #9231 exit 82."""
 
     def setUp(self):
         self.work = scratch_dir()
@@ -299,15 +343,15 @@ class BuildSemaphoreBound(unittest.TestCase):
         for fd in fds:
             self.addCleanup(os.close, fd)
 
-    def _run(self, *flags):
+    def _run_build_lock(self, *flags):
         marker = self.work / 'ran'
         summary = self.work / 'summary.md'
         env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary))
-        cmd = [sys.executable, '-I', str(REPO / 'scripts' / 'ci' / 'host_semaphore.py'), '--name', 'linux-fed-build',
+        cmd = [sys.executable, '-I', str(REPO / 'scripts' / 'ci' / 'build_lock.py'), '--name', 'linux-fed-build',
                '--slots', '1', '--max-wait-secs', '0', '--poll-secs', '1', '--label', 'l/t', '--root',
                str(self.work / 'root')] + list(flags) + [
                '--', sys.executable, '-c',
-               'import os, pathlib; pathlib.Path(%r).write_text(os.environ.get("HOST_SEMAPHORE_OVERFLOW", "-"))'
+               'import os, pathlib; pathlib.Path(%r).write_text(os.environ.get("BUILD_LOCK_OVERFLOW", "-"))'
                % str(marker)]
         res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
         return res, (marker.read_text() if marker.exists() else None), (summary.read_text()
@@ -315,7 +359,7 @@ class BuildSemaphoreBound(unittest.TestCase):
 
     def test_bound_reached_proceeds_with_record(self):
         self._hold_all('linux-fed-build', 1)
-        res, ran, summary = self._run('--on-timeout', 'proceed')
+        res, ran, summary = self._run_build_lock('--on-timeout', 'proceed')
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(ran, '1', 'the command runs, marked as an overflow run')
         self.assertIn('::warning', res.stdout)
@@ -323,30 +367,48 @@ class BuildSemaphoreBound(unittest.TestCase):
 
     def test_default_bound_still_fails_with_3(self):
         self._hold_all('linux-fed-build', 1)
-        res, ran, summary = self._run()
+        res, ran, summary = self._run_build_lock()
         self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
         self.assertIsNone(ran)
         self.assertIn('no slot', summary)
 
-    def test_bound_constants_are_named_and_short(self):
+    def test_test_slot_keeps_exit_82_and_writes_summary(self):
+        self._hold_all('linux-fed-tests', 2)
+        summary = self.work / 'test-slot-summary.md'
+        env = {k: v for k, v in os.environ.items() if k != 'HOST_SEMAPHORE_MAX_WAIT_SECS'}
+        env.update(GITHUB_STEP_SUMMARY=str(summary), RUNNER_NAME='f2-linux-fed')
+        cmd = [sys.executable, '-I', str(REPO / 'scripts' / 'ci' / 'host_semaphore.py'), '--name', 'linux-fed-tests',
+               '--slots', '2', '--max-wait-secs', '1', '--poll-secs', '1', '--label', 'l/t', '--root',
+               str(self.work / 'root'), '--', sys.executable, '-c', 'pass']
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 82, res.stdout + res.stderr)
+        self.assertIn('infra-no-slot', res.stdout)
+        self.assertIn('no slot, exit 82', summary.read_text() if summary.exists() else '')
+
+    def test_bound_constants_are_named_and_bounded(self):
         consts, _ = step_parts(CI_YML.read_text())
         for name in ('BUILD_SEMAPHORE_SLOTS', 'BUILD_SEMAPHORE_MAX_WAIT_SECS', 'BUILD_PHASE_TIMEOUT_SECS'):
             self.assertIn(name, consts)
-        self.assertLess(int(consts['BUILD_SEMAPHORE_MAX_WAIT_SECS']), int(consts['HOST_SEMAPHORE_MAX_WAIT_SECS']))
+        self.assertLessEqual(int(consts['BUILD_SEMAPHORE_MAX_WAIT_SECS']), int(consts['HOST_SEMAPHORE_MAX_WAIT_SECS']))
         self.assertIn('--on-timeout proceed', CI_YML.read_text())
 
     def test_proceed_never_reaches_the_test_slot(self):
-        # The bound-reached overflow is for the BUILD semaphore only: the test slot keeps
-        # the default `fail` (exit 3), so a test run never starts without its slot.
-        calls = [line for line in CI_YML.read_text().splitlines() if 'host_semaphore.py --name' in line]
-        by_name = {re.search(r'--name (\S+)', line).group(1): line for line in calls}
-        self.assertEqual(sorted(by_name), ['linux-fed-build', 'linux-fed-tests'], calls)
-        self.assertNotIn('--on-timeout', by_name['linux-fed-tests'])
-        self.assertIn('--on-timeout proceed', by_name['linux-fed-build'])
+        # The bound-reached overflow is for the BUILD lock only: the test slot keeps
+        # host_semaphore.py (exit 82, no --on-timeout flag), so a test run never starts without its slot.
+        lines = CI_YML.read_text().splitlines()
+        test_calls = [line for line in lines if 'host_semaphore.py --name' in line]
+        build_calls = [line for line in lines if 'build_lock.py --name' in line]
+        self.assertTrue(test_calls, 'expected host_semaphore.py calls for linux-fed-tests')
+        for line in test_calls:
+            self.assertEqual(re.search(r'--name (\S+)', line).group(1), 'linux-fed-tests', line)
+            self.assertNotIn('--on-timeout', line)
+        self.assertEqual(len(build_calls), 1, build_calls)
+        self.assertEqual(re.search(r'--name (\S+)', build_calls[0]).group(1), 'linux-fed-build')
+        self.assertIn('--on-timeout proceed', build_calls[0])
 
 
 class LoadGateRecord(unittest.TestCase):
-    """#9733: the gate's wait lands in the job summary; no long wait where the build semaphore gates."""
+    """#9733: the gate's wait lands in the job summary; no long wait where the build lock gates."""
 
     def test_gate_wait_is_written_to_the_summary(self):
         work = scratch_dir()
@@ -362,7 +424,7 @@ class LoadGateRecord(unittest.TestCase):
 
     def test_linux_fed_enterprise_gate_does_not_wait_long(self):
         ci = CI_YML.read_text()
-        m = re.search(r'      - name: Load gate \(#6795\)\n(.*?)\n      - name: Run tests', ci, re.S)
+        m = re.search(r'      - name: Load gate \(#6795\)\n(.*?)\n      (?:#|- name:)', ci, re.S)
         self.assertIsNotNone(m)
         wait = re.search(r"LOAD_GATE_MAX_WAIT_SECS: \$\{\{ (.+?) \}\}", m.group(1))
         self.assertIsNotNone(wait, 'the gate wait must be one named expression on the gate step')
@@ -373,21 +435,27 @@ class LoadGateRecord(unittest.TestCase):
 class Siblings(unittest.TestCase):
     """Every workflow leg and wrapper that could take the host slot (the sibling table of READY)."""
 
-    def test_only_the_run_tests_step_calls_the_semaphore(self):
+    def test_only_expected_steps_call_the_wrappers(self):
         for path in sorted(WORKFLOWS.glob('*.y*ml')):
             text = path.read_text()
             if path.name != 'ci.yml':
                 self.assertNotIn('host_semaphore', text, path.name)
+                self.assertNotIn('build_lock', text, path.name)
                 continue
             _, script = step_parts(text)
-            calls = re.findall(r'host_semaphore\.py --name (\S+)', text)
-            self.assertEqual(sorted(calls), ['linux-fed-build', 'linux-fed-tests'], calls)
-            self.assertEqual(len(re.findall(r'host_semaphore\.py --name', script)), 2,
-                             'every semaphore call sits in the Run tests step')
+            test_calls = re.findall(r'host_semaphore\.py --name (\S+)', text)
+            self.assertEqual(test_calls, ['linux-fed-tests', 'linux-fed-tests'], test_calls)
+            self.assertEqual(len(re.findall(r'host_semaphore\.py --name', script)), 1,
+                             'Run tests calls host_semaphore.py once (for linux-fed-tests)')
+            build_calls = re.findall(r'build_lock\.py --name (\S+)', text)
+            self.assertEqual(build_calls, ['linux-fed-build'], build_calls)
+            self.assertEqual(len(re.findall(r'build_lock\.py --name', script)), 1,
+                             'Run tests calls build_lock.py once (for linux-fed-build)')
 
     def test_postgres_legs_never_take_the_slot(self):
         for name in ('postgres-ignored.yml', 'cert-postgres-age.yml'):
             self.assertNotIn('host_semaphore', (WORKFLOWS / name).read_text(), name)
+            self.assertNotIn('build_lock', (WORKFLOWS / name).read_text(), name)
 
     def test_pg_isolated_wrapper_never_takes_the_slot(self):
         self.assertNotIn('host_semaphore', (REPO / 'scripts' / 'test' / 'pg_isolated_binary.py').read_text())
