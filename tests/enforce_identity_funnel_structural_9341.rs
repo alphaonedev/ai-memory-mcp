@@ -47,22 +47,15 @@ const FUNNEL_FN: &str = "refuse_unproven_named_principal(";
 
 /// Handler modules serving the exempt routes, with every resolver call they
 /// make and why it is not a funnel bypass.
-const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[
-    (
-        "src/handlers/federation_sync_since.rs",
-        "resolve_http_agent_id(",
-        1,
-        "sync/since: the PEER is authenticated by key + signature (#8357 cert-peer); \
-         the header names the local reader for visibility only",
-    ),
-    (
-        "src/handlers/federation_receive.rs",
-        "resolve_http_agent_id(",
-        1,
-        "sync/push: the PEER is authenticated by key + signature; the header names \
-         the local receiving agent, never the write principal",
-    ),
-];
+/// (`src/handlers/federation_sync_since.rs` removed its `resolve_http_agent_id`
+/// call in #9651/#9596, so only `federation_receive.rs` remains.)
+const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[(
+    "src/handlers/federation_receive.rs",
+    "resolve_http_agent_id(",
+    1,
+    "sync/push: the PEER is authenticated by key + signature; the header names \
+     the local receiving agent, never the write principal",
+)];
 /// The exempt-route modules scanned for resolver calls.
 const EXEMPT_MODULES: &[&str] = &[
     "src/handlers/federation_sync_since.rs",
