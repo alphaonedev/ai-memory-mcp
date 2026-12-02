@@ -1222,7 +1222,6 @@ fn autonomy_hook_confirmed_contradictions_only_no_auto_tags_persists_to_metadata
             "title": "contra-only canonical title",
             "content": BASE_CONTENT,
             "namespace": ns,
-            "agent_id": "ai:seed",
             "on_conflict": "version",
         }),
     )
