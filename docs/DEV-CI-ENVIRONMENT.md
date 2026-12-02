@@ -106,10 +106,40 @@ therefore runs the composite action `.github/actions/prune-runner-tmp` as the
 step right after checkout (guarded by `runner.environment == 'self-hosted'`),
 which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 
-- Only DIRECT entries of the resolved `TMPDIR` whose own mtime (lstat, never a
-  symlink target) is older than one day (`MAX_AGE_SECS`) are removed. An old
-  directory goes whole, whatever its children's mtimes. A symlink is unlinked
-  and never followed, so a sibling `runner-N` directory is never touched.
+- Only DIRECT entries of the resolved `TMPDIR` are removed (#9820). The script
+  has two modes. `--mode job-start` is the default and the only mode a workflow
+  runs today (the step right after checkout passes no `--mode`): it keeps an
+  entry whose own mtime (lstat, never a symlink target) is within
+  `JOB_START_GRACE_SECS` (30) as owned by a live writer and removes the rest.
+  `--mode job-end` removes every entry; it is bound to the job boundary,
+  never to polling for an idle runner (f1 runners go from one job to the next
+  in 2 s). No workflow invokes `--mode job-end` yet: the job-end step in the
+  workflows, the action input that passes the mode and the checkout guard of
+  the `ci.yml` check job land with issues #9876 and #9875. Until then the
+  action's own description still states the one-day age of #8634.
+- In mode job-end a TMPDIR that is not cleared fails the step: a refusal or any
+  entry it could not remove prints one `::error` annotation and the script
+  exits 3 (`EXIT_NOT_CLEARED`). In mode job-start the same outcome is a
+  `::warning` with exit 0. An internal error exits 1 in both modes.
+- An entry with an append-only or immutable flag (EPERM or EACCES) has the flag
+  cleared through its open descriptor, never through a symlink, and is then
+  removed; a file with more than one hard link is never unflagged (its inode is
+  shared with a file that may be outside TMPDIR) and stays a counted failure. A
+  directory the job owns that lacks owner rwx (a `chmod -R a-w` tree) gets owner
+  rwx through its descriptor and its entries are removed. A removed directory
+  goes whole, whatever its children's mtimes. A symlink is unlinked and never
+  followed, so a sibling `runner-N` directory is never touched. A socket or FIFO
+  named as a .NET runner endpoint (`dotnet-diagnostic-<pid>-…`,
+  `clr-debug-pipe-<pid>-…`) whose pid is a live process is kept; one of a dead
+  process is removed.
+- On the macOS node TMPDIR is `<runner folder>/_tmp` under the volume runner
+  root named by `F1_VOLUME_RUNNER_ROOT` (folders `fed`, `fed<digits>`), the
+  one runner-folder layout in `RUNNER_FOLDER_LAYOUTS`; it is proven by identity the same way (the
+  folder's name, read from the open root, must match the layout and its parent
+  must be that root). The folder must also be the folder of the job's runner:
+  `RUNNER_NAME` is looked up in `RUNNER_FOLDER_BY_NAME`, written out from the
+  live runner `.env` files, and an unset name or a folder of another runner is
+  a refusal.
 - TMPDIR is proven, by file identity (device and inode of the opened
   directory, never by path text), to be `<runner root>/runner-<digits>`: the
   last component must match `runner-<digits>` and the directory's parent must be
@@ -160,10 +190,9 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
   when that is set, escaped the same way; a summary it cannot write is named on
   stderr and changes no exit code.
 - Every input it cannot prove ends in a named refusal with nothing deleted. A
-  refusal prints a `::warning` annotation with the escaped reason (and the same
-  line on stderr) and the step still exits 0: it does not fail the job and does
-  not skip the steps after it, because a housekeeping step must never take down
-  the required checks. The reasons, each pinned by a test against the code:
+  refusal prints one annotation with the escaped reason (and the same line on
+  stderr): in mode job-start a `::warning` and exit 0, in mode job-end an
+  `::error` and exit 3. The reasons, each pinned by a test against the code:
 
 - refusal: `python <found> is older than <wanted>`
 - refusal: `this platform lacks a working descriptor-relative call: <call> raised <error> (<why>)`
@@ -184,13 +213,18 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 - refusal: `TMPDIR is a forbidden path: <path>`
 - refusal: `TMPDIR is not owned by the current user: <path>`
 - refusal: `TMPDIR is not named runner-<digits>: <name>`
+- refusal: `TMPDIR is not <root>/<runner folder>/_tmp of an allowed layout: <path>`
+- refusal: `RUNNER_NAME is unset or empty; the runner folder cannot be bound: <path>`
+- refusal: `TMPDIR folder <folder> is not the folder of runner <runner>: <path>`
+- refusal: `TMPDIR carries an immutable or append-only flag: <path>`
 - refusal: `TMPDIR is outside the allowed roots <roots>: <path>`
 - refusal: `TMPDIR contains the home directory or the workspace: <path>`
 
 - A failure on one entry (permission, vanished, busy, over a bound) is counted
-  and printed but does not fail the job: the step exits 0 with
+  and printed; at job start it does not fail the job (at job end it exits 3,
+  above): the step exits 0 with
   `pruned=<n> kept=<n> failed=<n> freed_bytes=<n> skipped=<n>` and one
-  `::warning` annotation `failed=<n> not removed: <first 5 names, sorted>`
+  `::warning` annotation `failed=<n> layout=<row> not removed: <first 5 names, sorted>`
   (`(list cut at 5 of <n>)` when more failed; names escaped, line bounded at
   1000 characters). An unexpected
   internal error (a defect, not a misconfiguration) names the error, prints
@@ -464,6 +498,84 @@ file (mode 0600) as the source of truth and set the role from it, with no value 
 3. Re-check with step 1. Any other copy of an old tier URL on the node is a stale credential: keep it 0600 or
    remove it.
 Rotating the password itself means writing the new URL file first (0600), then step 2.
+
+### macOS tier supervision (#9853)
+**Why.** The macOS native tier above is one `postgres -D <pg-age-stack>/pgdata` process on port 5445. When its
+supervisor is a launchd agent of the GUI login domain, it stops with the login session: on 2026-11-21 a WindowServer
+crash ended the session, launchd terminated the agent, and every macOS enterprise-fed leg failed or hung. Without a login
+session neither the `gui/<uid>` nor the `user/<uid>` domain accepts a bootstrap. The only launchd domain that exists
+without a login is the system domain, which needs root.
+
+**The tool.** `scripts/ci/tier_daemon_installer.py` prepares that system daemon. Every host value is an argument:
+`--postgres-bin`, `--data-dir`, `--account`, `--label` and `--port`. Each is checked before use. A text value is refused
+when it holds a control character (C0, DEL or C1), a format character (category Cf, the bidi controls among them), a
+line or paragraph separator, or a noncharacter (U+FDD0 to U+FDEF and every U+xxFFFE / U+xxFFFF), and when it is not valid
+UTF-8. A path must be absolute, in normal form, exist and not be a symlink. Every parent folder of the binary and of the
+data directory must be a directory, not a symlink, owned by root or `--account` and not writable by group or others.
+The binary must be an executable regular file owned by root or `--account` and not writable by group or others. The
+data directory must be owned by `--account` and not group or world writable; it and its `postmaster.pid` are read
+through one opened directory, never re-read by path. `/Library/LaunchDaemons` and each of its parents must be root-owned
+directories closed to group and others (exit 9 otherwise). The account must not be `root`, uid 0 or primary gid 0. Each
+refusal prints one `tier-daemon-installer: refused: ...` line and exits non-zero. The plist runs the binary as an
+argument list (`postgres -D <data dir> -p <port>`, no shell) under `UserName`/`GroupName` of that account, with
+`WorkingDirectory` set to the data directory, `RunAtLoad`, `KeepAlive`, and `ExitTimeOut` 60. `StandardOutPath` and
+`StandardErrorPath` are intentionally omitted because launchd opens both as root and follows symlinks before dropping
+to `UserName`; PostgreSQL's own `logging_collector` writes logs inside the data directory as the non-root account. The
+tool refuses a plist that does not read back as written. Every printed command is quoted with `shlex`, and the printed
+root command is `<python> -I <absolute path of the script> ...`.
+
+**Dry run (the default).** With no `--install` and no `--remove`, the tool changes nothing. The only commands it runs
+are the read-only `launchctl print system/<label>` and `ps -p <pid>` for the pid in `postmaster.pid`. It prints:
+- the account;
+- the plist target state (absent, identical bytes, or different bytes with sizes and digests, never the content);
+- whether the service is loaded and the postmaster state;
+- the full plist;
+- the install commands in order, the hand-over order and the removal commands, each rendered from the same plan the
+  real run executes;
+- the verdict install and remove would reach now.
+
+**Install needs the operator's word.** `--install` and `--remove` refuse unless the effective uid is 0, and print the
+`sudo` command to run; the tool never calls sudo. `--install` behaves as follows:
+- different bytes at `/Library/LaunchDaemons/<label>.plist` refuse and change nothing;
+- identical bytes with the service loaded are a no-op, exit 0;
+- a postmaster alive on the data directory refuses (exit 5) unless `--handover` is given. `--handover` needs
+  `--agent-label`, the label of the interim login agent. With it, the tool waits up to 300 s for that pid to exit (it
+  never signals a process; exit 8 at the deadline), refuses if a new postmaster holds the directory, and refuses (exit
+  12) unless `launchctl print-disabled user/<uid>` lists that agent as disabled, so only one supervisor can start the
+  tier;
+- 127.0.0.1:`<port>` must not answer before the bootstrap; if it does, another process holds the port and the tool
+  refuses (exit 11) before any change;
+- it writes the plist atomically (temp file in the same directory, fchown, fchmod, fsync, then a link that fails if the
+  target appeared, then a directory fsync), mode 0644, owner root:wheel. A failed step removes the temp file, trying
+  the unlink twice; a temp file is left only when both unlinks fail, and the report then names it by its full path
+  with a `changed: left temp file <path>` line and an `undo: sudo rm <path>` line. A failure after the link (temp
+  unlink, directory fsync or directory close) reports `changed: wrote <plist>`, the state line and the
+  `--remove` undo. If the target appears during the install the tool stops (exit 4) and leaves that file alone.
+  Then it runs `launchctl bootstrap system <plist>` and checks that 127.0.0.1:`<port>` answers within 60 s;
+- it prints `installed` only when, after the port answered, `postmaster.pid` has exactly 8 lines, line 1 is the pid
+  launchd reports for the service, line 2 is the data directory, line 4 is the port, line 8 with blanks stripped is
+  exactly `ready`, and launchd still reports the same pid when asked again after the read. Every other state (no
+  launchd pid, an unreadable, missing, oversized, short or long pid file, a pid, data directory or port mismatch, a
+  non-numeric port, a status other than `ready`, a pid that changed or went away during the read) is its own
+  failure line with exit 7; a pid-file line in a report is cut to 64 characters and escaped;
+- a failure after the first change prints what changed, the state it re-read and the undo step true for that state.
+  It undoes nothing on its own. A failure before any change says `nothing changed`.
+
+The hand-over order is:
+1. disable the interim login agent persistently (`launchctl disable gui/<uid>/<agent label>`) and stop it
+   (`launchctl bootout gui/<uid>/<agent label>`);
+2. stop the running postmaster cleanly with `pg_ctl -D <data dir> stop -m fast` as the account;
+3. run `--install --handover --agent-label <agent label>`.
+
+**Removal.** `--remove` is the inverse: `launchctl bootout system/<label>`, then removes the plist. The bootout makes
+launchd stop postgres with SIGTERM (a smart shutdown that waits for clients to disconnect) and then SIGKILL after
+`ExitTimeOut`, 60 s. It refuses a plist whose bytes it would not have written and is a no-op when the plist is absent and
+the service is not loaded.
+
+**Exit codes.** 0 done or no-op; 2 a refused argument or plist; 3 not root; 4 a plist target conflict; 5 a postmaster
+holds the data directory; 6 a command or write failed; 7 the probe or the ownership check failed; 8 the hand-over wait
+timed out; 9 a host probe failed before any change; 10 not macOS; 11 the port answers before the bootstrap; 12 the
+interim login agent is not disabled.
 
 ### Self-hosted runners
 ```bash
