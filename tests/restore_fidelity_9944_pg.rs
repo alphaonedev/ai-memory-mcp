@@ -44,6 +44,11 @@ use sqlx::Row as _;
 mod common;
 use common::pg_barrier;
 
+// #7232 - the shared keystore sandbox: arm before any `get_or_create_keypair`
+// so sealed-row tests never touch the host's live `~/.config/ai-memory/keys/`.
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 #[path = "common/restore_snapshot.rs"]
 mod restore_snapshot;
 // #10382: a self-test for every check of the comparison (no server needed).
@@ -193,11 +198,11 @@ const UNSIGNED_ATTEST_LEVEL: &str = "unsigned";
 /// import lands memories and links only, so the tasks are dropped (#10024).
 const A2A_NOT_IMPORTED: &str = "the admin import drops the a2a_tasks the export carries (#10024)";
 
-/// The admin export opens a sealed row and the import writes the plaintext
-/// back with no envelope (#10033).
-const SEALED_ROW_UNSEALED: &str = "the postgres admin export/import writes a sealed row back as plaintext with no envelope (#10033)";
-/// The main export cells seed no sealed row (#10033); the dedicated red
-/// cell seeds one and stays red until the fix lands.
+/// The admin export page has no at-rest envelope field, so it refuses a
+/// sealed row (#10033); the main cells seed none.
+const SEALED_ROW_UNSEALED: &str = "the admin export page has no at-rest envelope field, so it refuses a sealed row and the main cell seeds none (#10033)";
+/// The main export cells seed no sealed row (#10033); the dedicated cell
+/// seeds one and asserts the refusal.
 const MAIN_CELL_SEALED: Sealed = Sealed::Absent;
 /// `models::Memory` has no field for the atomisation and entity-mention
 /// columns, so the admin page never carries them (#10034). The dedicated red
@@ -335,6 +340,7 @@ fn admin_url() -> Option<String> {
 
 /// A scratch database with `age` then `vector`, and a store on it.
 async fn scratch_store(admin: &str) -> (pg_barrier::ScratchDb, PostgresStore) {
+    let _ = key_dir_sandbox::pin();
     let db = pg_barrier::ScratchDb::create(admin, SCRATCH_PREFIX)
         .await
         .expect("create scratch database");
@@ -502,6 +508,7 @@ async fn raw_update(
 /// One live row whose content is sealed (#10015): empty content and the
 /// envelope in `encrypted_envelope`, as the at-rest seal funnel leaves it.
 async fn seed_sealed_row(store: &PostgresStore) -> String {
+    let _ = key_dir_sandbox::pin();
     let mem = corpus_memory(SEALED_TITLE, NAMESPACE_A, Tier::Long, "", &["sealed"]);
     let id = store.store(&ctx(), &mem).await.expect("store sealed row");
     let kp = ai_memory::encryption::get_or_create_keypair(CORPUS_AGENT).expect("x25519 keypair");
@@ -600,7 +607,12 @@ fn value_from_json(v: &serde_json::Value) -> SqlValue {
         // Integer, Real and Text stay distinct (#10019): `1`, `1.0` and `"1"`
         // are three different cells.
         serde_json::Value::Number(n) => n.as_i64().map_or_else(
-            || SqlValue::real(n.as_f64().unwrap_or(f64::NAN)),
+            || {
+                SqlValue::real(
+                    n.as_f64()
+                        .unwrap_or_else(|| panic!("json number {n} does not fit f64")),
+                )
+            },
             SqlValue::Integer,
         ),
         other @ (serde_json::Value::Array(_) | serde_json::Value::Object(_)) => {
@@ -674,7 +686,8 @@ async fn snapshot(store: &PostgresStore) -> StoreSnapshot {
 }
 
 /// The schema of the current schema (#10017): every column with its type,
-/// default and nullability, and every index with its definition.
+/// default and nullability, every index, every non-internal trigger, and every
+/// view with its definition.
 async fn schema_objects(pool: &sqlx::PgPool, current: &str) -> Vec<SchemaObject> {
     let mut schema = Vec::new();
     let columns = sqlx::query(
@@ -711,6 +724,45 @@ async fn schema_objects(pool: &sqlx::PgPool, current: &str) -> Vec<SchemaObject>
             kind: "index".to_string(),
             name,
             table,
+            sql: SqlValue::text(&def),
+        });
+    }
+    let triggers = sqlx::query(
+        "SELECT c.relname::text AS tbl, t.tgname::text AS name, \
+         pg_get_triggerdef(t.oid)::text AS def \
+         FROM pg_trigger t \
+         JOIN pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND NOT t.tgisinternal",
+    )
+    .bind(current)
+    .fetch_all(pool)
+    .await
+    .expect("schema triggers");
+    for r in triggers {
+        let (table, tgname, def): (String, String, String) =
+            (r.get("tbl"), r.get("name"), r.get("def"));
+        schema.push(SchemaObject {
+            kind: "trigger".to_string(),
+            name: format!("{table}.{tgname}"),
+            table,
+            sql: SqlValue::text(&def),
+        });
+    }
+    let views = sqlx::query(
+        "SELECT viewname::text AS v, definition::text AS d \
+         FROM pg_views WHERE schemaname = $1",
+    )
+    .bind(current)
+    .fetch_all(pool)
+    .await
+    .expect("schema views");
+    for r in views {
+        let (view, def): (String, String) = (r.get("v"), r.get("d"));
+        schema.push(SchemaObject {
+            kind: "view".to_string(),
+            name: view.clone(),
+            table: view,
             sql: SqlValue::text(&def),
         });
     }
@@ -777,9 +829,9 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     }
 }
 
-/// Red until defect #9949 lands: `store_with_embedding` writes no local
-/// `metadata.version_vector`, the import's `store()` does, so every vector
-/// row comes back with a clock its source never had. No column entry hides it.
+/// #9949: `store_with_embedding` and the import's `store()` stamp the local
+/// `metadata.version_vector` by the same rule, so every vector row comes
+/// back with exactly the clock its source had. No column entry hides it.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
@@ -824,20 +876,6 @@ fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::Enrol
         )]);
     });
     registry
-}
-
-/// The #1570 header-trust posture, so the allowlisted admin header resolves
-/// to admin on this keyless router. Set once; it only loosens admin gating.
-fn enable_admin_header_trust() {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: set once before any reader, never cleared for the life of
-        // the test binary.
-        unsafe {
-            std::env::set_var(ai_memory::handlers::admin_role::ENV_ADMIN_HEADER_TRUST, "1");
-        }
-    });
 }
 
 /// The production router (`ai_memory::build_router`) over `store` with
@@ -919,7 +957,7 @@ fn admin_request(method: &str, uri: &str) -> axum::http::request::Builder {
 /// memory and link to `POST /api/v1/import` on the destination router: the
 /// shipped handlers end to end, not a copy of their bodies.
 async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
-    enable_admin_header_trust();
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     let (src_router, dst_router) = (router_for(src.clone()), router_for(dst.clone()));
     let first = format!("{EXPORT_ROUTE}?limit={EXPORT_PAGE_LIMIT}");
     let mut uri = first.clone();
@@ -1040,47 +1078,97 @@ fn assert_columns_kept(
     assert_eq!(got, want, "{table} {columns:?} not kept ({defect})");
 }
 
-/// Defect #10033, red until it lands: the admin export then import must keep
-/// a sealed row sealed (empty content, the envelope byte for byte, and it
-/// still opens to the written plaintext). The fix removes the
-/// `SEALED_ROW_UNSEALED` null-column entry and sets `MAIN_CELL_SEALED` Present.
+/// The exact refusal code the admin export answers for a store with a sealed
+/// row (#10033), written out here rather than taken from the code under test.
+const SEALED_REFUSAL_CODE: &str = "SEALED_EXPORT_REFUSED";
+
+/// Fail when the sealed-payload marker is in `bytes` (C-3).
+fn assert_no_sealed_plaintext(bytes: &[u8], what: &str) {
+    let m = SEALED_PLAINTEXT.as_bytes();
+    assert!(
+        !bytes.windows(m.len()).any(|w| w == m),
+        "{what} holds the plaintext of a sealed payload"
+    );
+}
+
+/// Every TEXT and BLOB byte of a store image, concatenated, for the marker
+/// scan.
+fn image_bytes(s: &StoreSnapshot) -> Vec<u8> {
+    let mut out = Vec::new();
+    for table in s.tables.values() {
+        for row in &table.rows {
+            for v in row.values() {
+                if let SqlValue::Text(b) | SqlValue::Blob(b) = v {
+                    out.extend_from_slice(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Defect #10033 (3-agent vote 71472661 V3-STD4-SCOPE C-3): the admin export
+/// page carries `models::Memory`, which has no field for the at-rest
+/// envelope, so `GET /api/v1/export` of a store that holds a sealed row
+/// answers 409 `SEALED_EXPORT_REFUSED` before any page is built. The response,
+/// the source and the destination hold no plaintext of the sealed payload,
+/// and the destination is never written.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_router_export_keeps_a_sealed_row_sealed_10033() {
-    let Some((corpus, before, restored)) = router_run(Sealed::Present).await else {
-        return;
-    };
+    let Some(admin) = admin_url() else { return };
+    let (_src_db, src) = scratch_store(&admin).await;
+    let (_dst_db, dst) = scratch_store(&admin).await;
+    let corpus = seed(&src, Sealed::Present).await;
     let id = corpus.sealed.expect("the shape seeds a sealed row");
-    let image = |s: &StoreSnapshot| {
-        s.rows_where("memories", "id", &id).first().map(|r| {
-            (
-                r.get("content").cloned(),
-                r.get("encrypted_envelope").cloned(),
-            )
-        })
-    };
-    let want = image(&before);
+    let before = snapshot(&src).await;
     assert!(
-        matches!(&want, Some((_, Some(v))) if !v.is_null()),
+        before
+            .rows_where("memories", "id", &id)
+            .first()
+            .and_then(|r| r.get("encrypted_envelope"))
+            .is_some_and(|v| !v.is_null()),
         "the corpus sealed row holds no envelope"
     );
-    assert_eq!(
-        image(&restored),
-        want,
-        "the admin export/import unsealed a sealed row (defect #10033)"
+    let dst_before = snapshot(&dst).await;
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
+    let src_router = router_for(src.clone());
+    let uri = format!("{EXPORT_ROUTE}?limit={EXPORT_PAGE_LIMIT}");
+    let (status, page) = send(
+        &src_router,
+        admin_request("GET", &uri)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_no_sealed_plaintext(
+        &serde_json::to_vec(&page).expect("response json"),
+        "the export response",
     );
-    let Some((_, Some(SqlValue::Text(hex)))) = image(&restored) else {
-        panic!("the restored sealed row holds no envelope (defect #10033)");
-    };
-    let hex = std::str::from_utf8(&hex).expect("bytea text");
-    let hex = hex.strip_prefix("\\x").expect("bytea hex rendering");
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
-        .collect();
-    let kp = ai_memory::encryption::get_or_create_keypair(CORPUS_AGENT).expect("x25519 keypair");
-    let parsed = ai_memory::encryption::Envelope::from_bytes(&bytes).expect("parse envelope");
-    let plain = ai_memory::encryption::decrypt(&parsed, &kp.secret).expect("decrypt envelope");
-    assert_eq!(plain, SEALED_PLAINTEXT, "the restored envelope decrypts");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the admin export of a sealed row must refuse: {page}"
+    );
+    assert_eq!(
+        page["code"].as_str(),
+        Some(SEALED_REFUSAL_CODE),
+        "not the sealed-export refusal: {page}"
+    );
+    assert!(
+        page["memories"].is_null() && page["links"].is_null(),
+        "a refused export carried rows: {page}"
+    );
+    let dst_after = snapshot(&dst).await;
+    assert_no_sealed_plaintext(&image_bytes(&dst_after), "the destination store");
+    assert_eq!(
+        dst_after, dst_before,
+        "a refused export wrote the destination"
+    );
+    assert_eq!(
+        before,
+        snapshot(&src).await,
+        "the refused export changed its SOURCE store"
+    );
 }
 
 /// Defect #10034, red until it lands: the admin export then import must keep
@@ -1121,8 +1209,10 @@ async fn pg_router_export_keeps_every_link_cid_mirror_10035() {
 
 // ── the archive → restore path ──────────────────────────────────────────────
 
+/// The one `memories` column an archive restore rewrites.
+const RESTAMPED_COLUMN: &str = "updated_at";
 /// Columns `archive_restore` rewrites on the restored row, and why.
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["updated_at"];
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[RESTAMPED_COLUMN];
 
 /// The `memories` row and the `memory_links` rows touching `id`.
 fn row_image(s: &StoreSnapshot, id: &str) -> (Vec<Row>, Vec<Row>) {
@@ -1183,6 +1273,18 @@ async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_
         "the restored row differs from its pre-archive image in {differing:?}\n before {:?}\n after  {:?}",
         before.0[0], after.0[0]
     );
+    let stamp = |rows: &[Row]| match rows[0].get(RESTAMPED_COLUMN) {
+        Some(v) if v.as_str().is_some() => v.as_str().unwrap_or_default().to_string(),
+        other => panic!("{RESTAMPED_COLUMN} is not UTF-8 text: {other:?}"),
+    };
+    let restamped = stamp(&after.0);
+    assert_ne!(
+        restamped,
+        stamp(&before.0),
+        "the restore rewrites {RESTAMPED_COLUMN}"
+    );
+    chrono::DateTime::parse_from_rfc3339(&restamped)
+        .unwrap_or_else(|e| panic!("{RESTAMPED_COLUMN} {restamped:?} is not RFC 3339: {e}"));
     assert_eq!(
         before.1, after.1,
         "the restored row's links differ from their pre-archive image"

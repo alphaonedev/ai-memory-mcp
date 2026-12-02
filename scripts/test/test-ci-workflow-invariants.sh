@@ -26,7 +26,7 @@
 # WHAT THIS TEST DOES. It EXTRACTS the classifier shell block verbatim from
 # `.github/workflows/ci.yml` and executes it against throwaway git fixtures, so
 # the assertions cannot drift from the workflow the way a hand-copied snippet
-# would. `scripts/ci-test-impact.sh` is stubbed with a passthrough that records
+# would. `scripts/ci/test_impact.py` is stubbed with a passthrough that records
 # the base it was handed — that is what lets scenario 1 assert BOTH halves of
 # the fix at once: classification widened to the PR base WHILE selection stayed
 # incremental.
@@ -104,7 +104,8 @@ build_fixture() {
         # is the thing under test).
         mkdir -p scripts/ci/impact scripts/ci/tests
         cp "$ROOT/scripts/ci/impact/__init__.py" "$ROOT/scripts/ci/impact/common.py" \
-           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/rules.json" \
+           "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/answer_shape.py" \
+           "$ROOT/scripts/ci/impact/rules.json" \
            scripts/ci/impact/
         echo "# ci test" > scripts/ci/tests/test_fixture.py
         # Passthrough stub: records the base it was handed, then emits the
@@ -116,24 +117,20 @@ build_fixture() {
         # script did exactly this on the live run and no-op'd `cargo test` on a
         # 9-non-docs-file PR. It also records the base it was handed, which is
         # how we prove SELECTION stayed incremental while CLASSIFICATION widened.
-        cat > scripts/ci-test-impact.sh <<'STUB'
-#!/usr/bin/env bash
-echo "impact_base_received=$1"
-echo "$1" > .impact_base_received
-inc="$(git diff --name-only "$1" HEAD)"
-if [ -n "$inc" ] && ! printf '%s\n' "$inc" | grep -qvE '^(docs/|.*\.md$)'; then
-  echo "test_impact=__SKIP__" >> "$GITHUB_OUTPUT"
-  echo "test_impact_count=0" >> "$GITHUB_OUTPUT"
-  echo "test_impact_total=0" >> "$GITHUB_OUTPUT"
-  echo "test_impact_reason=docs-only" >> "$GITHUB_OUTPUT"
-else
-  echo "test_impact=__STUB__" >> "$GITHUB_OUTPUT"
-  echo "test_impact_count=1" >> "$GITHUB_OUTPUT"
-  echo "test_impact_total=1" >> "$GITHUB_OUTPUT"
-  echo "test_impact_reason=stub" >> "$GITHUB_OUTPUT"
-fi
+        mkdir -p scripts/ci
+        cat > scripts/ci/test_impact.py <<'STUB'
+import os, re, subprocess, sys
+base = sys.argv[1]
+print("impact_base_received=" + base)
+with open(".impact_base_received", "w", encoding="utf-8") as marker:
+    marker.write(base + "\n")
+inc = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], capture_output=True, text=True).stdout.split()
+with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+    if inc and all(re.match(r"(docs/|.*\.md$)", p) for p in inc):
+        out.write("test_impact=__SKIP__\ntest_impact_count=0\ntest_impact_total=0\ntest_impact_reason=docs-only\n")
+    else:
+        out.write("test_impact=__STUB__\ntest_impact_count=1\ntest_impact_total=1\ntest_impact_reason=stub\n")
 STUB
-        chmod +x scripts/ci-test-impact.sh
         git add -A && git commit -qm base
 
         case "$c1_kind" in
@@ -439,9 +436,10 @@ OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BA
 # selector output degrades to the full selection.
 F="$SCRATCH/s18"; build_fixture "$F" docs citests
 B="$(git -C "$F" rev-parse HEAD~2)"; C1="$(git -C "$F" rev-parse HEAD~1)"
-printf '%s\n' '#!/usr/bin/env bash' \
-    'printf "%s\n" "x<""<EOF" >> "$GITHUB_OUTPUT"' \
-    'printf "%s\n" "docs_only=true" "cargo_skip=true" >> "$GITHUB_OUTPUT"' > "$F/scripts/ci-test-impact.sh"
+mkdir -p "$F/scripts/ci"
+printf '%s\n' 'import os, pathlib' \
+    'with pathlib.Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:' \
+    '    fh.write("x<" "<EOF\ndocs_only=true\ncargo_skip=true\n")' > "$F/scripts/ci/test_impact.py"
 git -C "$F" add -A >/dev/null 2>&1
 git -C "$F" commit -q -m "s18 selector edit" >/dev/null 2>&1
 OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1")"
@@ -452,10 +450,11 @@ OUT="$(run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BA
     || bad "s18 hostile selector output must leave the verdicts and degrade" \
            "docs_only=$(getout "$OUT" docs_only) cargo_skip=$(getout "$OUT" cargo_skip) impact=$(getout "$OUT" test_impact) reason=$(getout "$OUT" test_impact_reason)"
 CLS_ONLY="$(IMPACT_BLOCK= run_cls "$F" "$BLOCK" EVENT_NAME=pull_request PR_ACTION=synchronize PR_BASE_SHA="$B" PR_BEFORE="$C1")"
-case "$CLS_ONLY" in
-    *test_impact*) bad "s18 the cls step must not emit test_impact keys" "$(printf '%s' "$CLS_ONLY" | grep test_impact | head -1)" ;;
-    *) ok "s18 the cls step output carries no test_impact key (they come from the impact step)" ;;
-esac
+if printf '%s\n' "$CLS_ONLY" | grep -qE '^test_impact[^=]*='; then
+    bad "s18 the cls step must not emit test_impact keys" "$(printf '%s\n' "$CLS_ONLY" | grep -E '^test_impact[^=]*=' | head -1)"
+else
+    ok "s18 the cls step output carries no test_impact key (they come from the impact step)"
+fi
 
 # s19 (#8338 class; REVIEW-8328-*-r3 F1, REVIEW-8328-*-r4 F1/F2): the consumer
 # is the boundary, and it is tested as the WHOLE step, not an extracted block.
@@ -478,9 +477,12 @@ S19_CLEAN="$(printf '%s\n' "$S19_OUT" | grep -cE '^consumer-check rows=[1-9][0-9
 # s20 (REVIEW-8328-code-r3 F2, REVIEW-8328-security-r3 F2/INFO-a): the impact
 # step defuses workflow commands in the selector's STDOUT, and a long selector
 # log (the `head` SIGPIPE under pipefail) does not fail the step.
-F="$SCRATCH/s20"; mkdir -p "$F/scripts"
-printf '%s\n' '#!/usr/bin/env bash' 'echo "::set-output name=x::y"' 'for i in $(seq 1 20000); do echo "noise $i"; done' \
-    'printf "%s\n" "test_impact=a_test" "test_impact_count=1" "test_impact_total=2" "test_impact_reason=r" >> "$GITHUB_OUTPUT"' > "$F/scripts/ci-test-impact.sh"
+F="$SCRATCH/s20"; mkdir -p "$F/scripts/ci"
+printf '%s\n' 'import os, pathlib' \
+    'print("::set-output name=x::y")' \
+    'for i in range(1, 20001): print(f"noise {i}")' \
+    'with pathlib.Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:' \
+    '    fh.write("test_impact=a_test\ntest_impact_count=1\ntest_impact_total=2\ntest_impact_reason=r\n")' > "$F/scripts/ci/test_impact.py"
 S20_RC=0
 S20_STDOUT="$(cd "$F" && : > out && env GITHUB_OUTPUT="$F/out" RUNNER_TEMP="$F" CLS_BASE=b IMPACT_BASE=b DOCS_ONLY=false IMPACT_FORCED_REASON= \
     bash --noprofile --norc -eo pipefail "$IMPACT_BLOCK" 2>&1)" || S20_RC=$?
@@ -542,7 +544,39 @@ echo "  --- Section B: #2500 test-invocation completeness ---"
 # Every `cargo test` that is wrapped by the #1492 watchdog runs a MULTI-binary
 # selection and must not fail fast. Single-target invocations (`--lib`,
 # `--test <one>`) are unaffected by the flag and are not required to carry it.
-watchdog_lines="$(grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$CI_YML" || true)"
+#
+# #9511: the build phase of the linux-fed leg bounds its compile-only prebuild
+# with its own timeout (BUILD_PHASE_TIMEOUT_SECS). That is not a test-run
+# watchdog: it runs no test (`--no-run`) and its ::error:: names the build
+# timeout. Exactly ONE form is classified as such (BUILD_TIMEOUT_RE: the
+# `"$build_t"` duration AND `--no-run`); every other wrapped `cargo test`,
+# a `--no-run` one with any other duration included, stays under B and D.
+BUILD_TIMEOUT_RE='"\$TIMEOUT_BIN" --signal=TERM --kill-after=60 "\$build_t" cargo test (--locked )?--no-run '
+# test_run_watchdogs <file> — the grep -n lines of every watchdog-wrapped
+# `cargo test` / `cargo nextest run` that is a test RUN (all of them except the build-timeout form).
+test_run_watchdogs() {
+    grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo (test|nextest run)' "$1" | grep -vE "$BUILD_TIMEOUT_RE" || true
+}
+build_timeout_lines="$(grep -nE "$BUILD_TIMEOUT_RE" "$CI_YML" || true)"
+if [ -n "$build_timeout_lines" ]; then
+    n_bt="$(printf '%s\n' "$build_timeout_lines" | grep -c .)"
+    bt_fail=""
+    [ "$n_bt" -eq 1 ] || bt_fail="expected exactly 1 build-timeout invocation, found $n_bt"
+    grep -qE 'build_t="\$\(cap_to_job_left "\$BUILD_PHASE_TIMEOUT_SECS"\)"' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }build_t is not cap_to_job_left \"\$BUILD_PHASE_TIMEOUT_SECS\""
+    case "$build_timeout_lines" in
+        *'> "$sd/build.jsonl" || build_rc=$?') ;;
+        *) bt_fail="${bt_fail:+$bt_fail; }the build-timeout invocation does not record its code in build_rc" ;;
+    esac
+    grep -qE '^\s+\[ "\$build_rc" -eq 0 \] \|\| return "\$build_rc"$' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }no short-circuiting '[ \"\$build_rc\" -eq 0 ] || return \"\$build_rc\"' after the build timeout"
+    grep -qF '::error::[#9511] build phase exceeded the ${build_t}s build timeout (BUILD_PHASE_TIMEOUT_SECS)' "$CI_YML" \
+        || bt_fail="${bt_fail:+$bt_fail; }the build-timeout ::error:: does not name the build timeout"
+    [ -z "$bt_fail" ] \
+        && ok "B/D #9511: the one build-phase timeout is compile-only, capped by BUILD_PHASE_TIMEOUT_SECS, short-circuits and names itself" \
+        || bad "B/D #9511: build-phase timeout shape" "$bt_fail"
+fi
+watchdog_lines="$(test_run_watchdogs "$CI_YML")"
 if [ -z "$watchdog_lines" ]; then
     bad "B: found no watchdog-wrapped 'cargo test' invocation in $CI_YML" \
         "the #1492 watchdog wrapper was removed or renamed — this guard has gone blind"
@@ -562,7 +596,8 @@ else
                "a single transient flake would discard every later binary's result (#2500)"
     # The un-wrapped fallback arm of each wrapper must match its wrapped twin,
     # or a runner without GNU timeout silently reverts to fail-fast.
-    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)"
+    # #7259: the nextest fallback arm must carry the flag too.
+    fallback_bad="$(grep -nE '^\s+cargo test "\$@"' "$CI_YML" || true)$(grep -nE '^\s+cargo nextest run' "$CI_YML" | grep -v -e '--no-fail-fast' || true)"
     [ -z "$fallback_bad" ] \
         && ok "B: no watchdog-fallback 'cargo test \"\$@\"' arm reverts to fail-fast" \
         || bad "B: a watchdog-fallback arm lacks --no-fail-fast" "$fallback_bad"
@@ -837,14 +872,14 @@ d_scan() {
             continue
         fi
         prebuild="$(awk -v a="$opener" -v b="$w" '
-            NR > a && NR < b && /cargo test --no-run "\$@"( "\$\{sel\[@\]\}")? \|\| return "\$\?"/ { n = NR }
+            NR > a && NR < b && /cargo test( --locked)? --no-run "\$@"( "\$\{sel\[@\]\}")? \|\| return "\$\?"/ { n = NR }
             END { print n + 0 }' "$file")"
         if [ "$prebuild" -eq 0 ]; then
             bad=$((bad + 1))
             printf '         no short-circuiting `cargo test --no-run "$@" || return "$?"` between the function opener (line %s) and the timed invocation (line %s)\n' \
                 "$opener" "$w" >&2
         fi
-    done <<< "$(grep -nE '(TIMEOUT_BIN|--kill-after=60)[^|]*cargo test' "$file" || true)"
+    done <<< "$(test_run_watchdogs "$file")"
     printf '%s/%s' "$bad" "$total"
 }
 
@@ -868,7 +903,7 @@ fi
 # the repo (never system /tmp), trap-cleaned by the SCRATCH dir above.
 if [ "$d_total" -gt 0 ]; then
     D_MUT="$SCRATCH/ci-2657-mutant.yml"
-    grep -vE 'cargo test --no-run "\$@"( "\$\{sel\[@\]\}")? \|\| return "\$\?"' "$CI_YML" > "$D_MUT"
+    grep -vE 'cargo test( --locked)? --no-run "\$@"( "\$\{sel\[@\]\}")? \|\| return "\$\?"' "$CI_YML" > "$D_MUT"
     d_mut_result="$(d_scan "$D_MUT" 2>/dev/null)"
     d_mut_bad="${d_mut_result%%/*}"
     if [ "$d_mut_bad" -eq "$d_total" ]; then
@@ -876,6 +911,22 @@ if [ "$d_total" -gt 0 ]; then
     else
         bad "D regression: the prebuild-stripped mutant did not fail the scan ($d_mut_result)" \
             "the scan has gone blind — every assertion above is vacuous"
+    fi
+fi
+
+# #9511 regression leg: the build-timeout classification is exact. The same
+# line with any other duration (here the test watchdog's) is a test-run
+# watchdog again, and B and D must both catch it.
+if [ -n "$build_timeout_lines" ]; then
+    BT_MUT="$SCRATCH/ci-9511-mutant.yml"
+    sed 's/"\$build_t" cargo test --no-run /"$WATCHDOG_SECS" cargo test --no-run /' "$CI_YML" > "$BT_MUT"
+    bt_mut_result="$(d_scan "$BT_MUT" 2>/dev/null)"
+    bt_mut_b="$(test_run_watchdogs "$BT_MUT" | grep -vc -- '--no-fail-fast' || true)"
+    if [ "$bt_mut_result" = "$((d_bad + 1))/$((d_total + 1))" ] && [ "$bt_mut_b" -eq "$((n_bad + 1))" ]; then
+        ok "B/D #9511 regression: a --no-run prebuild under any other duration is a test-run watchdog and fails both B and D"
+    else
+        bad "B/D #9511 regression: the duration-swapped mutant was not caught (D $bt_mut_result, B bad $bt_mut_b)" \
+            "the build-timeout exemption is wider than its one exact form"
     fi
 fi
 
@@ -1005,7 +1056,7 @@ fi
 # SECTION F (#5447): pull_request / push branch-filter pins across every
 # workflow. rehearsal/** must gate PRs (pull_request.branches) and must never
 # overlap push.branches (#2506, #2523, #2508). Closed-world, stdlib-only reader.
-if python3 "$ROOT/scripts/test/test_workflow_pr_triggers_5447.py" >"$SCRATCH/f-5447.out" 2>&1; then
+if python3 -I "$ROOT/scripts/test/test_workflow_pr_triggers_5447.py" >"$SCRATCH/f-5447.out" 2>&1; then
     ok "F: every workflow pins rehearsal/** in pull_request.branches and never in push.branches (#5447)"
 else
     bad "F: workflow trigger pin failed (#5447)" \
@@ -1017,7 +1068,10 @@ fi
 # The checks live in Python (review r1 L1): scripts/ci/check_pg_isolate_invariants.py,
 # unit-tested with one mutant per check in scripts/ci/tests/.
 # ===========================================================================
-if python3 "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
+if python3 -I "$ROOT/scripts/ci/check_pg_isolate_invariants.py" --root "$ROOT" --ci-yml "$CI_YML"; then ok "G: #6383 pg-isolation invariants (opt-in, run-scoped, no URL argv, selected prebuild, watchdog, logs)"; else bad "G: #6383 pg-isolation invariants failed" "see output above"; fi
+
+# H4 (#7031): no new shared-database references; the gate is wired into the classify job.
+if python3 -I "$ROOT/scripts/ci/check_shared_test_db_refs.py" --root "$ROOT" && grep -q 'check_shared_test_db_refs.py --root' "$CI_YML"; then ok "G: #7031 shared test database reference gate (clean, wired in ci.yml)"; else bad "G: #7031 shared test database reference gate failed" "see output above"; fi
 
 # ===========================================================================
 # SECTION H — #8332: a body-only PR edit never cancels or restarts the required
@@ -1069,6 +1123,21 @@ if [ "$(grep -Fxc '    name: Coverage classify (docs-only short-circuit)' "$COVE
 else
     bad "I: coverage required context names or the job-level gate drifted (#9263)" \
         "expect one classify name, one Per-Module name and one cargo_skip job-level if"
+fi
+
+# ===========================================================================
+# SECTION J — #8473 round 3: the OSV dependency floor gate is its own job
+# `dependency-floors` (needs classify, if: !cancelled() && classify not
+# skipped, python 3.12 and 3.x legs), and the Security audit step of Check carries
+# !cancelled() as well, so a skipped Check leg or a red earlier step can never
+# hide either. The check lives in Python (exact `&&` terms):
+# scripts/test/check_ci_floor_gate_step_8473.py.
+# ===========================================================================
+if python3 -I "$ROOT/scripts/test/check_ci_floor_gate_step_8473.py" --ci-yml "$CI_YML" >"$SCRATCH/i-8473.out" 2>&1; then
+    ok "J: dependency-floors is its own job under !cancelled() and the audit step carries !cancelled() (#8473)"
+else
+    bad "J: the OSV floor gate job or the Security audit condition can be skipped (#8473)" \
+        "$(grep -E 'ci-floor-gate-step' "$SCRATCH/i-8473.out" | head -12)"
 fi
 
 echo ""

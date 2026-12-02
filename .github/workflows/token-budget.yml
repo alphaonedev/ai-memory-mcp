@@ -102,17 +102,17 @@ jobs:
         if: steps.docs.outputs.docs_only != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact
+        run: cargo test --locked --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact
       - name: full-profile honest range (5K–8K cl100k_base)
         if: steps.docs.outputs.docs_only != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --lib sizes::tests::full_profile_total_in_honest_measured_range -- --exact
+        run: cargo test --locked --lib sizes::tests::full_profile_total_in_honest_measured_range -- --exact
       - name: doctor --tokens default-profile-is-core
         if: steps.docs.outputs.docs_only != 'true'
         env:
           AI_MEMORY_NO_CONFIG: "1"
-        run: cargo test --lib cli::doctor::tests::run_tokens_human_default_profile_is_core -- --exact
+        run: cargo test --locked --lib cli::doctor::tests::run_tokens_human_default_profile_is_core -- --exact
       # v0.7 C5 — hard ceiling on the full-profile tools/list payload.
       # Pre-D1.6 baseline: 3500 cl100k tokens (post-C2-C4 schema compaction).
       # Post-D1.6 (#987): schemars derives added per-property descriptions
@@ -159,7 +159,7 @@ jobs:
         env:
           AI_MEMORY_NO_CONFIG: "1"
         run: |
-          cargo test --test budget_tokens \
+          cargo test --locked --test budget_tokens \
             full_profile_tools_list_under_post_859_ceiling \
             -- --exact --ignored
       # Belt-and-braces: also drive the assertion through the operator-
@@ -177,10 +177,10 @@ jobs:
           AI_MEMORY_NO_CONFIG: "1"
         run: |
           set -euo pipefail
-          cargo build --release --bin ai-memory
+          cargo build --locked --release --bin ai-memory
           PAYLOAD="$(./target/release/ai-memory doctor --tokens --json)"
           TOTAL="$(printf '%s' "$PAYLOAD" \
-            | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["trimmed_full_profile_total_tokens"])')"
+            | python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["trimmed_full_profile_total_tokens"])')"
           echo "doctor --tokens --json: trimmed_full_profile_total_tokens=$TOTAL (ceiling 8110, post-D1.6 + #1067 + #1709 + #2037 skill tools + #2059 covenant params + #2204 claim-bitemporal params + #3171 schema-vs-handler + #3266/#3322 swarm_rewind)"
           if [ "$TOTAL" -gt 8110 ]; then
             echo "::error::v0.7 C5 CI gate FAILED: trimmed full-profile tools/list payload is $TOTAL cl100k_base tokens (ceiling: 8110, post-D1.6 + #1067 + #1709 + #2037 + #2059 + #2204 + #3171 + #3266/#3322)."

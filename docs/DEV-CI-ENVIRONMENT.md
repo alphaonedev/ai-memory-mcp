@@ -33,9 +33,11 @@ Every enterprise-fed test tier runs the identical certified stack:
 
 | Component | Version |
 |---|---|
-| PostgreSQL | **18.6** |
-| Apache AGE | **1.8.0** |
+| PostgreSQL | **19.0** |
+| Apache AGE | **1.7.0** |
 | pgvector | **0.8.7** |
+
+Apache AGE 1.7.0, built from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581) (not a tagged Apache release; upstream has no 1.7.0 release for PostgreSQL 19). The pins live in `deploy/docker-1461/provision/lib.sh` (`EXPECTED_PG_VERSION`, `AGE_SOURCE_COMMIT`, `EXPECTED_AGE_VERSION`, `PGVECTOR_APT_VERSION`; #9927, operator directives c4f4d408 and 111f59db). Both nodes carry this one triple (operator 618908f7); the macos-fed rebuild is #9929. PG 16 + AGE 1.6.0 remains the tested alternate (`infra/lan-parity-test/`).
 
 **TLS is mandatory on every tier, both nodes** — no customer permits unencrypted
 traffic to/from PostgreSQL. Each tier enforces:
@@ -63,22 +65,31 @@ the cert SANs, catching a misrouted/MITM'd connection, not merely an untrusted o
 ### 3.1 Linux node (self-hosted `linux-fed`)
 
 - **OS:** Linux x86_64 (Ubuntu/Pop!_OS noble-class)
-- **Data tier:** **native** (pgdg apt pg18.6 + pgvector 0.8.7; **AGE 1.8.0 built
-  from source** — AGE is not packaged in pgdg apt)
+- **Data tier:** **native** (pgdg apt PostgreSQL 19.0 + pgvector 0.8.7; **AGE 1.7.0 built
+  from upstream PG19 branch commit c6b043d plus upstream fix commit 06ce678d** (#9965) — not a tagged Apache release, and AGE is
+  not packaged in pgdg apt)
   - Cluster listens on `127.0.0.1:5445`
   - TLS certs operator-local (postgres-owned; CA reused from `pg-age-stack/certs`)
   - Boot-managed via the distro postgresql systemd template
-- **Self-hosted runner labels:** `self-hosted,Linux,X64,linux-fed`
+- **Self-hosted runner labels:** `self-hosted,Linux,X64,linux-fed,fed`
+  (the shared `fed` label is on every runner of both nodes, #8174)
 - **sqlite tier:** local ai-memory default (no service needed)
 
 ### 3.2 macOS node (self-hosted `macos-fed`)
 
 - **OS:** macOS arm64 (Apple Silicon)
-- **Data tier:** **native** (Homebrew `postgresql@18` 18.6 + pgvector 0.8.7 built
-  from source; **AGE 1.8.0 built from source**, branch `release/PG18/1.8.0`)
+- **Data tier:** **native**, the same certified triple as the Linux node (PostgreSQL 19.0 +
+  AGE 1.7.0 from commit c6b043d + pgvector 0.8.7, operator 618908f7); the rebuild is #9929.
+<!-- tier-history: begin (macos-fed build before the #9929 rebuild) -->
+  Until #9929 lands the node runs its earlier build: Homebrew `postgresql@18` 18.6 +
+  pgvector 0.8.7 built from source; AGE 1.8.0 built from source, branch `release/PG18/1.8.0`.
+<!-- tier-history: end -->
   - Cluster listens on `127.0.0.1:5445`
   - Certs / env / init script live under the operator-local `pg-age-stack/` tree
-- **Self-hosted runner labels:** `self-hosted,macOS,ARM64,macos-fed`
+- **Self-hosted runner labels:** `self-hosted,macOS,ARM64,macos-fed,fed`
+  (the shared `fed` label is on every runner of both nodes, #8174; the two
+  Postgres workflows `postgres-ignored.yml` and `cert-postgres-age.yml` use
+  `runs-on: [self-hosted, fed]`, so one run lands on whichever node is free)
 - **Trusted triggers stay off this runner (#9455).** Every event except `pull_request`
   is a trusted trigger: `push`, `schedule`, `workflow_dispatch`, `release`,
   `repository_dispatch`, `merge_group`, `pull_request_target` and `workflow_call`
@@ -106,10 +117,40 @@ therefore runs the composite action `.github/actions/prune-runner-tmp` as the
 step right after checkout (guarded by `runner.environment == 'self-hosted'`),
 which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 
-- Only DIRECT entries of the resolved `TMPDIR` whose own mtime (lstat, never a
-  symlink target) is older than one day (`MAX_AGE_SECS`) are removed. An old
-  directory goes whole, whatever its children's mtimes. A symlink is unlinked
-  and never followed, so a sibling `runner-N` directory is never touched.
+- Only DIRECT entries of the resolved `TMPDIR` are removed (#9820). The script
+  has two modes. `--mode job-start` is the default and the only mode a workflow
+  runs today (the step right after checkout passes no `--mode`): it keeps an
+  entry whose own mtime (lstat, never a symlink target) is within
+  `JOB_START_GRACE_SECS` (30) as owned by a live writer and removes the rest.
+  `--mode job-end` removes every entry; it is bound to the job boundary,
+  never to polling for an idle runner (f1 runners go from one job to the next
+  in 2 s). No workflow invokes `--mode job-end` yet: the job-end step in the
+  workflows, the action input that passes the mode and the checkout guard of
+  the `ci.yml` check job land with issues #9876 and #9875. Until then the
+  action's own description still states the one-day age of #8634.
+- In mode job-end a TMPDIR that is not cleared fails the step: a refusal or any
+  entry it could not remove prints one `::error` annotation and the script
+  exits 3 (`EXIT_NOT_CLEARED`). In mode job-start the same outcome is a
+  `::warning` with exit 0. An internal error exits 1 in both modes.
+- An entry with an append-only or immutable flag (EPERM or EACCES) has the flag
+  cleared through its open descriptor, never through a symlink, and is then
+  removed; a file with more than one hard link is never unflagged (its inode is
+  shared with a file that may be outside TMPDIR) and stays a counted failure. A
+  directory the job owns that lacks owner rwx (a `chmod -R a-w` tree) gets owner
+  rwx through its descriptor and its entries are removed. A removed directory
+  goes whole, whatever its children's mtimes. A symlink is unlinked and never
+  followed, so a sibling `runner-N` directory is never touched. A socket or FIFO
+  named as a .NET runner endpoint (`dotnet-diagnostic-<pid>-…`,
+  `clr-debug-pipe-<pid>-…`) whose pid is a live process is kept; one of a dead
+  process is removed.
+- On the macOS node TMPDIR is `<runner folder>/_tmp` under the volume runner
+  root named by `F1_VOLUME_RUNNER_ROOT` (folders `fed`, `fed<digits>`), the
+  one runner-folder layout in `RUNNER_FOLDER_LAYOUTS`; it is proven by identity the same way (the
+  folder's name, read from the open root, must match the layout and its parent
+  must be that root). The folder must also be the folder of the job's runner:
+  `RUNNER_NAME` is looked up in `RUNNER_FOLDER_BY_NAME`, written out from the
+  live runner `.env` files, and an unset name or a folder of another runner is
+  a refusal.
 - TMPDIR is proven, by file identity (device and inode of the opened
   directory, never by path text), to be `<runner root>/runner-<digits>`: the
   last component must match `runner-<digits>` and the directory's parent must be
@@ -160,10 +201,9 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
   when that is set, escaped the same way; a summary it cannot write is named on
   stderr and changes no exit code.
 - Every input it cannot prove ends in a named refusal with nothing deleted. A
-  refusal prints a `::warning` annotation with the escaped reason (and the same
-  line on stderr) and the step still exits 0: it does not fail the job and does
-  not skip the steps after it, because a housekeeping step must never take down
-  the required checks. The reasons, each pinned by a test against the code:
+  refusal prints one annotation with the escaped reason (and the same line on
+  stderr): in mode job-start a `::warning` and exit 0, in mode job-end an
+  `::error` and exit 3. The reasons, each pinned by a test against the code:
 
 - refusal: `python <found> is older than <wanted>`
 - refusal: `this platform lacks a working descriptor-relative call: <call> raised <error> (<why>)`
@@ -184,13 +224,18 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 - refusal: `TMPDIR is a forbidden path: <path>`
 - refusal: `TMPDIR is not owned by the current user: <path>`
 - refusal: `TMPDIR is not named runner-<digits>: <name>`
+- refusal: `TMPDIR is not <root>/<runner folder>/_tmp of an allowed layout: <path>`
+- refusal: `RUNNER_NAME is unset or empty; the runner folder cannot be bound: <path>`
+- refusal: `TMPDIR folder <folder> is not the folder of runner <runner>: <path>`
+- refusal: `TMPDIR carries an immutable or append-only flag: <path>`
 - refusal: `TMPDIR is outside the allowed roots <roots>: <path>`
 - refusal: `TMPDIR contains the home directory or the workspace: <path>`
 
 - A failure on one entry (permission, vanished, busy, over a bound) is counted
-  and printed but does not fail the job: the step exits 0 with
+  and printed; at job start it does not fail the job (at job end it exits 3,
+  above): the step exits 0 with
   `pruned=<n> kept=<n> failed=<n> freed_bytes=<n> skipped=<n>` and one
-  `::warning` annotation `failed=<n> not removed: <first 5 names, sorted>`
+  `::warning` annotation `failed=<n> layout=<row> not removed: <first 5 names, sorted>`
   (`(list cut at 5 of <n>)` when more failed; names escaped, line bounded at
   1000 characters). An unexpected
   internal error (a defect, not a misconfiguration) names the error, prints
@@ -237,7 +282,7 @@ which runs `scripts/ci/prune_runner_tmp.py` with these rules:
 
 **Test matrix — self-hosted 2×2:**
 
-|                     | sqlite (local/default) | enterprise-fed (pg18.6+AGE1.8.0+pgvector0.8.7, TLS) |
+|                     | sqlite (local/default) | enterprise-fed (pg19.0+AGE1.7.0+pgvector0.8.7, TLS) |
 |---------------------|:----------------------:|:---------------------------------------------------:|
 | **Linux** (f2)      | ✓ self-hosted          | ✓ self-hosted (native `:5445`)                      |
 | **macOS** (f1)      | ✓ self-hosted          | ✓ self-hosted (native `:5445`)                      |
@@ -311,7 +356,11 @@ The containerized certified stack is retained as a **dormant reproduction
 artifact** so a reviewer can spin up an equivalent enterprise-fed environment:
 
 - Compose: `pg-age-stack/docker-compose.yml` + `pg-age-stack/Dockerfile`
-- Image (kept): `ai-memory-cert-pg:pg18.6-age1.8.0-pgv0.8.7`
+- Image: `pg-age-vector:PG19.0-1.7.0-pgvector0.8.7`, built from
+  `deploy/docker-1461/Dockerfile.pg-age-vector` with the `lib.sh` pins
+<!-- tier-history: begin (image of the PG 18.6 tier, retired by #9927) -->
+- Retired image of the earlier tier: `ai-memory-cert-pg:pg18.6-age1.8.0-pgv0.8.7`
+<!-- tier-history: end -->
 - Deploy recipe (SSOT for the triple): `deploy/docker-1461/`
 
 A reviewer reproduces the enterprise-fed tier via docker; this brings up the certified pg+AGE+pgvector stack:
@@ -328,20 +377,28 @@ cd pg-age-stack && docker compose up -d
 Start, stop or restart the native pg cluster (operator-local cluster name), list the clusters, then connect over the local socket (trust auth). A from-scratch rebuild uses the operator-local `linux-native-tier.sh`.
 
 ```bash
-sudo pg_ctlcluster 18 <cluster> start|stop|restart
+sudo pg_ctlcluster 19 <cluster> start|stop|restart
 pg_lsclusters
 sudo -u postgres psql -p 5445 -d <test-db>
 ```
 
 ### macOS native tier
 ```bash
-# PATH: keg-only postgresql@18, then:
+# PATH: the node's keg-only Homebrew PostgreSQL, then:
 pg_ctl -D <pg-age-stack>/pgdata start|stop
 # env file on the node exports AI_MEMORY_TEST_POSTGRES_URL (never committed)
 # rebuild: operator-local f1-tier-init.sh equivalent
 ```
 
-**AGE self-heal (#6161).** The hand-built AGE 1.8.0 files originally lived inside
+**AGE self-heal (#6161).** Since #9927 the helper restores AGE only when its
+`MANIFEST_SOURCE_COMMIT` equals the SSOT `AGE_SOURCE_COMMIT`; any other pairing exits 2
+with nothing written. Its pins still name the node's earlier build until #9929 rebuilds
+AGE 1.7.0 at c6b043d on the node and re-pins `MANIFEST` and `MANIFEST_SOURCE_COMMIT`, so
+the macos-fed `Check (macos-fed,enterprise-fed)` row is red until then. The record of that
+earlier build follows.
+
+<!-- tier-history: begin (macos-fed AGE 1.8.0 self-heal record, superseded by #9929) -->
+The hand-built AGE 1.8.0 files originally lived inside
 Homebrew's `postgresql@18` share/lib trees, which `brew upgrade` relinks, dropping
 them (CI then fails with `extension "age" is not available`). A brew-independent
 copy now lives in `<pg-age-stack>/age-1.8.0-06ce678d/{share,lib}` (the suffix is the
@@ -380,6 +437,7 @@ macos-fed node the "Configure enterprise-fed tier" step runs
   re-runs of older workflow runs keep their old merge sha and stay red by
   design. Before and after any tier restart the installed `age.dylib` sha must
   equal the pin (`DEVELOPER_SETUP_NOTES.md`, "macos-fed AGE build").
+<!-- tier-history: end -->
 - **Health check.** AGE counts as present only when `pg_available_extensions`
   lists `age` (that view reflects `age.control` alone) AND all five files are at
   their destinations as regular files with the pinned hashes, none of them group-
@@ -446,7 +504,7 @@ macos-fed node the "Configure enterprise-fed tier" step runs
 
 It is a no-op when AGE is healthy. `--age-dir` exists for the unit tests only;
 CI always uses the default node path, and there is no environment override.
-Keep `postgresql@18` and `pgvector` brew-pinned on the node regardless.
+Keep the node's Homebrew PostgreSQL and `pgvector` brew-pinned regardless.
 
 ### Tier credential pre-flight and re-alignment (#8686)
 Every enterprise-fed leg runs `python3 -I scripts/ci/tier_cred_preflight.py --url-file "$url_file"` before its
@@ -465,6 +523,84 @@ file (mode 0600) as the source of truth and set the role from it, with no value 
    remove it.
 Rotating the password itself means writing the new URL file first (0600), then step 2.
 
+### macOS tier supervision (#9853)
+**Why.** The macOS native tier above is one `postgres -D <pg-age-stack>/pgdata` process on port 5445. When its
+supervisor is a launchd agent of the GUI login domain, it stops with the login session: on 2026-11-21 a WindowServer
+crash ended the session, launchd terminated the agent, and every macOS enterprise-fed leg failed or hung. Without a login
+session neither the `gui/<uid>` nor the `user/<uid>` domain accepts a bootstrap. The only launchd domain that exists
+without a login is the system domain, which needs root.
+
+**The tool.** `scripts/ci/tier_daemon_installer.py` prepares that system daemon. Every host value is an argument:
+`--postgres-bin`, `--data-dir`, `--account`, `--label` and `--port`. Each is checked before use. A text value is refused
+when it holds a C0, DEL or C1 control code, a format character (category Cf, the bidi controls among them), a
+line or paragraph separator, or a noncharacter (U+FDD0 to U+FDEF and every U+xxFFFE / U+xxFFFF), and when it is not valid
+UTF-8. A path must be absolute, in normal form, exist and not be a symlink. Every parent folder of the binary and of the
+data directory must be a directory, not a symlink, owned by root or `--account` and not writable by group or others.
+The binary must be an executable regular file owned by root or `--account` and not writable by group or others. The
+data directory must be owned by `--account` and not group or world writable; it and its `postmaster.pid` are read
+through one opened directory, never re-read by path. `/Library/LaunchDaemons` and each of its parents must be root-owned
+directories closed to group and others (exit 9 otherwise). The account must not be `root`, uid 0 or primary gid 0. Each
+refusal prints one `tier-daemon-installer: refused: ...` line and exits non-zero. The plist runs the binary as an
+argument list (`postgres -D <data dir> -p <port>`, no shell) under `UserName`/`GroupName` of that account, with
+`WorkingDirectory` set to the data directory, `RunAtLoad`, `KeepAlive`, and `ExitTimeOut` 60. `StandardOutPath` and
+`StandardErrorPath` are intentionally omitted because launchd opens both as root and follows symlinks before dropping
+to `UserName`; PostgreSQL's own `logging_collector` writes logs inside the data directory as the non-root account. The
+tool refuses a plist that does not read back as written. Every printed command is quoted with `shlex`, and the printed
+root command is `<python> -I <absolute path of the script> ...`.
+
+**Dry run (the default).** With no `--install` and no `--remove`, the tool changes nothing. The only commands it runs
+are the read-only `launchctl print system/<label>` and `ps -p <pid>` for the pid in `postmaster.pid`. It prints:
+- the account;
+- the plist target state (absent, identical bytes, or different bytes with sizes and digests, never the content);
+- whether the service is loaded and the postmaster state;
+- the full plist;
+- the install commands in order, the hand-over order and the removal commands, each rendered from the same plan the
+  real run executes;
+- the verdict install and remove would reach now.
+
+**Install needs the operator's word.** `--install` and `--remove` refuse unless the effective uid is 0, and print the
+`sudo` command to run; the tool never calls sudo. `--install` behaves as follows:
+- different bytes at `/Library/LaunchDaemons/<label>.plist` refuse and change nothing;
+- identical bytes with the service loaded are a no-op, exit 0;
+- a postmaster alive on the data directory refuses (exit 5) unless `--handover` is given. `--handover` needs
+  `--agent-label`, the label of the interim login agent. With it, the tool waits up to 300 s for that pid to exit (it
+  never signals a process; exit 8 at the deadline), refuses if a new postmaster holds the directory, and refuses (exit
+  12) unless `launchctl print-disabled user/<uid>` lists that agent as disabled, so only one supervisor can start the
+  tier;
+- 127.0.0.1:`<port>` must not answer before the bootstrap; if it does, another process holds the port and the tool
+  refuses (exit 11) before any change;
+- it writes the plist atomically (temp file in the same directory, fchown, fchmod, fsync, then a link that fails if the
+  target appeared, then a directory fsync), mode 0644, owner root:wheel. A failed step removes the temp file, trying
+  the unlink twice; a temp file is left only when both unlinks fail, and the report then names it by its full path
+  with a `changed: left temp file <path>` line and an `undo: sudo rm <path>` line. A failure after the link (temp
+  unlink, directory fsync or directory close) reports `changed: wrote <plist>`, the state line and the
+  `--remove` undo. If the target appears during the install the tool stops (exit 4) and leaves that file alone.
+  Then it runs `launchctl bootstrap system <plist>` and checks that 127.0.0.1:`<port>` answers within 60 s;
+- it prints `installed` only when, after the port answered, `postmaster.pid` has exactly 8 lines, line 1 is the pid
+  launchd reports for the service, line 2 is the data directory, line 4 is the port, line 8 with blanks stripped is
+  exactly `ready`, and launchd still reports the same pid when asked again after the read. Every other state (no
+  launchd pid, an unreadable, missing, oversized, short or long pid file, a pid, data directory or port mismatch, a
+  non-numeric port, a status other than `ready`, a pid that changed or went away during the read) is its own
+  failure line with exit 7; a pid-file line in a report is cut to 64 characters and escaped;
+- a failure after the first change prints what changed, the state it re-read and the undo step true for that state.
+  It undoes nothing on its own. A failure before any change says `nothing changed`.
+
+The hand-over order is:
+1. disable the interim login agent persistently (`launchctl disable gui/<uid>/<agent label>`) and stop it
+   (`launchctl bootout gui/<uid>/<agent label>`);
+2. stop the running postmaster cleanly with `pg_ctl -D <data dir> stop -m fast` as the account;
+3. run `--install --handover --agent-label <agent label>`.
+
+**Removal.** `--remove` is the inverse: `launchctl bootout system/<label>`, then removes the plist. The bootout makes
+launchd stop postgres with SIGTERM (a smart shutdown that waits for clients to disconnect) and then SIGKILL after
+`ExitTimeOut`, 60 s. It refuses a plist whose bytes it would not have written and is a no-op when the plist is absent and
+the service is not loaded.
+
+**Exit codes.** 0 done or no-op; 2 a refused argument or plist; 3 not root; 4 a plist target conflict; 5 a postmaster
+holds the data directory; 6 a command or write failed; 7 the probe or the ownership check failed; 8 the hand-over wait
+timed out; 9 a host probe failed before any change; 10 not macOS; 11 the port answers before the bootstrap; 12 the
+interim login agent is not disabled.
+
 ### Self-hosted runners
 ```bash
 gh api repos/alphaonedev/ai-memory-mcp/actions/runners --jq '.runners[]|"\(.name) [\(.status)]"'
@@ -476,20 +612,26 @@ The command lists runner status (names and ids are not published here). Service 
 
 ## 9. Build gotchas (recorded for future rebuilds)
 
-**Apache AGE from source (both OSes):** bison ≥ 3.8 makes the deprecated
-`%pure-parser` directive fatal under AGE's `-Werror`. Patch the AGE `Makefile`
-BISONFLAGS: replace `-Werror` with `-Wno-error=deprecated -Wno-error=other`.
+**Apache AGE from source (both OSes):** the certified build is upstream PG19 branch
+commit c6b043d plus upstream fix commit 06ce678d (apache/age#2581), checked with
+`git rev-parse HEAD` and patched by `deploy/docker-1461/provision/apply_age_patch.py`
+(run with `--ssot deploy/docker-1461/provision/lib.sh --src <age checkout>` before `make`
+and again with `--verify` after it), exactly as `deploy/docker-1461/Dockerfile.pg-age-vector`
+does (#9965). The applier refuses any other source commit, patch bytes or patched result.
+Older AGE branches failed under bison ≥ 3.8 (the deprecated `%pure-parser` directive is fatal
+under AGE's `-Werror`); that Makefile patch is never applied to the certified commit.
 
-**macOS Homebrew `postgresql@18` is keg-only:** `pg_config` reports `@18`-suffixed
-paths (`/opt/homebrew/{share,include,lib}/postgresql@18`) that are incomplete
-stubs. Fix by symlinking each to the keg subdir
-(`/opt/homebrew/opt/postgresql@18/{share/postgresql,include/postgresql,lib/postgresql}`)
+**macOS Homebrew `postgresql@N` is keg-only** (N is the major, `PG_MAJOR`): `pg_config`
+reports `@N`-suffixed paths (`/opt/homebrew/{share,include,lib}/postgresql@N`) that are
+incomplete stubs. Fix by symlinking each to the keg subdir
+(`/opt/homebrew/opt/postgresql@N/{share/postgresql,include/postgresql,lib/postgresql}`)
 **before** building AGE/pgvector, then build both from source with
-`PG_CONFIG=/opt/homebrew/opt/postgresql@18/bin/pg_config`. Also install brew
+`PG_CONFIG=/opt/homebrew/opt/postgresql@N/bin/pg_config`. Also install brew
 `bison`+`flex` (Apple's bison 2.3 is too old).
 
-**Linux:** pgdg apt provides pg18.6 + pgvector 0.8.7 (`noble-pgdg`); AGE must be
-built from source (`release/PG18/1.8.0`) with the same BISONFLAGS patch.
+**Linux:** pgdg apt provides PostgreSQL 19.0 + pgvector 0.8.7; AGE is built from
+source at `AGE_SOURCE_COMMIT` (upstream PG19 branch commit c6b043d) plus the one pinned
+upstream fix, applied by `apply_age_patch.py` as above.
 
 **Rust on a CI node must be rustup-managed, never Homebrew (2026-08-22):**
 Homebrew's `rustup` formula installs proxies in `~/.cargo/bin` (`cargo -> rustup`,

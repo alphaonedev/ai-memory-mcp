@@ -153,6 +153,10 @@ impl Drop for McpChild {
 /// failure rather than a CI hang.
 fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // `--tier keyword` is the cheapest tier that doesn't try to
         // load embedder / reranker models; `--profile full` exposes

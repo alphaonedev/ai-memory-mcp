@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use rusqlite::Connection;
 
 use crate::restore_harness_selftest::panic_message;
-use crate::restore_seed::{NODE_LOCAL_TABLES, SEED_ROWS, seed_node_local};
+use crate::restore_seed::{NODE_LOCAL_TABLES, SEED_ROWS, generated_value, seed_node_local};
 
 /// The two live memory ids the seed points its `memories` foreign keys at.
 const LIVE: [&str; 2] = ["mem-0", "mem-1"];
@@ -133,4 +133,14 @@ fn the_seed_refuses_a_row_the_schema_rejects_10382() {
         panic_message(|| seed_node_local(&conn, &live())).as_deref(),
         Some("seed a2a_tasks row 0: CHECK constraint failed: n < 0")
     );
+}
+
+#[test]
+fn generated_value_formats_double_digit_timestamps_as_rfc3339_10382() {
+    let rusqlite::types::Value::Text(ts) = generated_value("t", "created_at", "TEXT", 9) else {
+        panic!("created_at must generate TEXT");
+    };
+    assert_eq!(ts, "2031-05-10T09:00:00.000000+00:00");
+    chrono::DateTime::parse_from_rfc3339(&ts)
+        .unwrap_or_else(|e| panic!("generated timestamp {ts:?} is not RFC 3339: {e}"));
 }

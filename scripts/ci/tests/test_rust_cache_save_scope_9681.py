@@ -71,6 +71,7 @@ RUST_CACHE_SITES: dict[str, dict[str, int]] = {
     "cert-postgres-age.yml": {"cert-postgres-age": 1},
     "mobile-runtime.yml": {"ios-simulator": 1, "android-emulator": 1},
     "release-shape.yml": {"release-shape": 1},
+    "session-boot-lifetime.yml": {"lifetime-tests": 1},
     "token-budget.yml": {"budget": 1},
 }
 
@@ -84,6 +85,7 @@ PUSH_BRANCHES: dict[str, tuple[str, ...]] = {
     "cert-postgres-age.yml": ("release/**",),
     "mobile-runtime.yml": ("release/**",),
     "release-shape.yml": ("release/**",),
+    "session-boot-lifetime.yml": ("main", "release/**"),
     "token-budget.yml": ("main", "develop", "release/**"),
     WARM: ("chain/**",),
 }
@@ -96,6 +98,7 @@ JOBS: dict[str, dict[str, str]] = {
         "lint": "Lint (fmt + clippy)",
         "build-script-vetting": "Build-script custom-build ledger gate (#2635)",
         "actionlint": "actionlint (workflow-injection guard)",
+        "dependency-floors": "Dependency floors (OSV)",
         "msrv": "MSRV (Rust 1.98)",
         "check": "Check (${{ matrix.leg }})",
         "postgres-feature": "Postgres feature gate",
@@ -103,6 +106,8 @@ JOBS: dict[str, dict[str, str]] = {
         "sal-feature": "SAL-only feature gate",
         "vectorlite-feature": "vectorlite feature gate",
         "dockerfile-validate": "Dockerfile build (no push)",
+        "tier-credential-pins": "Tier credential pins (#8187)",
+        "tier-credential-canary": "Tier credential canary (#8187)",
         "ci-gate": "ci-gate",
     },
     "coverage.yml": {
@@ -128,6 +133,9 @@ JOBS: dict[str, dict[str, str]] = {
     "release-shape.yml": {
         "release-shape": "Release-shaped build + PG TLS proof",
     },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": "Lifetime suite (${{ matrix.os }})",
+    },
     "token-budget.yml": {
         "budget": "token-budget gates",
     },
@@ -140,10 +148,12 @@ JOBS: dict[str, dict[str, str]] = {
 
 # ci-gate folds these jobs (the others are required contexts by their own names); a step moved
 # into a job outside this list and outside the required contexts stops failing a required context.
-CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "check", "mobile-cross-compile")
+CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "dependency-floors", "check", "mobile-cross-compile")
 
 # Job -> ordered labels of its test and gate steps (run text matching TEST_RUN_RE). A plain YAML
 # step name ends at ` #`, so some labels below stop mid-parenthesis exactly as GitHub shows them.
+# #9709 (PR 9759) adds `Red cause summary (#9709)` directly after the last test step of the four
+# jobs it covers (its run line calls python3, so it is a test or gate step label).
 TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     "ci.yml": {
         "select": ("Materialise the base selector (#8240)",),
@@ -152,43 +162,68 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "classify": ("run: # TWO SEPARATE BASES (#2496). Sharing one was the defect.",
                      "run: emit_all() {",
                      "Test impact selector security fallbacks",
+                     "Workflow Python isolation (#8202)",
+                     "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",
-                     "Target sweep unit tests (#7160)"),
+                     "Shared test database reference gate unit tests (#7031)",
+                     "Refuse shared test database references (#7031)",
+                     "Runner TMPDIR purge workflow pin (#7748)",
+                     "Target sweep unit tests (#7160)",
+                     "Patch applier and generator tests (#9965/#9982/#9983)",
+                     "Decide the Check tiers (#8174)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
+                                 "Shard partition and wiring unit tests (#6344)",
                                  "Fetch the corpus replay objects (#7988)",
                                  "Fetch the amendment ledger replay objects (#9303)",
-                                 "Shard partition and wiring unit tests (#6344)"),
+                                 "All scripts/ci unit tests (#9734)",
+                                 "Dashboard in a real browser, Trusted Types enforced (#7634"),
         "actionlint": (),
         "msrv": (),
-        "check": ("Per-runner cargo target (#7188)",
+        "check": ("Purge runner TMPDIR leftovers (#7748)",
+                  "Enterprise-fed leg inactive on this run (#8174)",
+                  "Per-runner cargo target (#7188)",
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
                   "Load gate (#6795)",
+                  # #9852: the test step's timeout-minutes is the output of this step.
+                  "Test step bound (#9852)",
+                  "Install cargo-nextest (#7259)",
                   "Run tests (impact-aware)",
+                  # #9592 runs the deferred serial set per binary on isolated clones, then redacts
+                  # the per-binary logs before upload.
+                  "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
+                  "Red cause summary (#9709)",
+                  "Redact isolated-lane per-binary logs (issue 9592)",
                   "Cleanup enterprise-fed ephemeral db",
                   "sccache hit-rate summary (#7199)",
                   "sccache stop CI server (#7199)",
                   "Prune stale runner artifacts (#7188)",
                   "Sweep target/debug to the size cap (self-hosted)",
-                  "Sweep per-runner cargo target to the size cap (self-hosted,"),
+                  "Sweep per-runner cargo target to the size cap (self-hosted,",
+                  "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         "postgres-feature": ("Clippy (sal-postgres feature, lib + tests)",),
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
-                        "Run lib tests (sal feature)"),
+                        "Install cargo-nextest (#7259)",
+                        "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+                               "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
-                               "Run config-precedence under vectorlite (#2256 feature-gated pin)"),
+                               "Run config-precedence under vectorlite (#2256 feature-gated pin)",
+                               "Red cause summary (#9709)"),
         "dockerfile-validate": (),
+        "tier-credential-pins": ("Run the tier credential pin tests",),
+        "tier-credential-canary": ("Run the tier credential runtime canary",),
         "ci-gate": ("Materialise the base gate (#8240)",
                     "Fold job results (bootstrap, PR-tree gate)",
                     "Fold job results (branch tip gate)"),
@@ -196,7 +231,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
         "per-module-thresholds": ("PostgreSQL package repair + preflight (#9235)",
-                                  "Generate coverage JSON"),
+                                  "Generate coverage JSON", "Red cause summary (#9709)"),
     },
     "batman-mode-acceptance.yml": {
         "rust-integration": ("Build release binary", "Compose stack boot smoke (#3838)",
@@ -212,9 +247,16 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "regenerate-baseline": ("Build release binary", "Capture median-of-3 baseline"),
     },
     "cert-postgres-age.yml": {
-        "cert-postgres-age": ("Run", "Cluster-A cert-posture armability gate (#3061",
+        "cert-postgres-age": ("Purge runner TMPDIR leftovers (#7748)",
+                              "Point at the native enterprise-fed tier (per-job ephemeral db)",
+                              "Wait for native tier readiness",
+                              "Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)",
+                              "Assert certified stack versions (cert evidence, hard-fail on drift)",
+                              "Run", "Cluster-A cert-posture armability gate (#3061",
                               "Redact cert-bootstrap evidence on failure",
-                              "Sweep target/debug to the size cap (self-hosted)"),
+                              "Cleanup enterprise-fed ephemeral db",
+                              "Sweep target/debug to the size cap (self-hosted)",
+                              "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "mobile-runtime.yml": {
         "ios-simulator": ("Build mobile_runtime test binary for iOS Simulator",),
@@ -224,8 +266,13 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "release-shape": ("Release feature declaration guard",
                           "Build release binary (exactly as release.yml)",
                           "No OpenSSL / libpq / native-tls in the shipped dependency graph",
-                          "Prove the shipped binary reports sal-postgres and uses the tier over "
-                          "verify-full"),
+                          ("Prove the shipped binary reports sal-postgres and uses the tier over "
+                          "verify-full")),
+    },
+    "session-boot-lifetime.yml": {
+        "lifetime-tests": ("Purge runner TMPDIR leftovers (#7748)",
+                           "Run lifetime suite",
+                           "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "token-budget.yml": {
         "budget": ("per-tool ceiling (1500 tokens cl100k_base)",
@@ -466,9 +513,12 @@ class SourceStr(str):
         return obj
 
 
-def _nested_line(rest: list[str], indent: int) -> str:
-    """The first non-blank, non-comment line of `rest` when it is deeper than `indent`, else ""."""
-    for line in rest:
+def _nested_line(lines: list[str], start: int, indent: int) -> str:
+    """The first non-blank, non-comment line at or after index `start` when it is deeper than
+    `indent`, else "". It looks ahead by index (no copy of the tail): the scan of one key stops at
+    the next significant line, so the scans of all keys together are linear (#9771 r1)."""
+    for index in range(start, len(lines)):
+        line = lines[index]
         if _is_comment_or_blank(line):
             continue
         return line.strip() if _indent(line) > indent else ""
@@ -481,7 +531,8 @@ def _mapping(lines: list[str], indent: int) -> dict[str, str]:
         if _is_comment_or_blank(line) or _indent(line) != indent:
             continue
         name, _, value = line.strip().partition(":")
-        out[name] = SourceStr(_scalar(value), value.strip(), _nested_line(lines[index + 1:], indent))
+        nested = _nested_line(lines, index + 1, indent)
+        out[name] = SourceStr(_scalar(value), value.strip(), nested)
     return out
 
 
@@ -749,6 +800,26 @@ def _effective_key_env(env: dict[str, str], leg: dict[str, object]) -> dict[str,
     return out
 
 
+DEBUG_NAMES = ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")
+
+
+def _debug_pair_problems(warm_key_env: dict[str, str], pr_key_env: dict[str, str], leg: str) -> list[str]:
+    """#8216: the two debuginfo variables read the same in the key env of a warm job and of the
+    hosted PR leg it serves (an absent name counts as a value), and DEV equals TEST on each side
+    that declares both. A pair that declares neither (coverage's TEST) is equal and passes here;
+    the 9593 pin owns the self-hosted declaration rule."""
+    out: list[str] = []
+    for name in DEBUG_NAMES:
+        warm_value, leg_value = warm_key_env.get(name), pr_key_env.get(name)
+        if warm_value != leg_value:
+            out.append(f"{leg}: warm {name} {warm_value!r} differs from the leg's {leg_value!r}")
+    for side, env in (("warm", warm_key_env), ("leg", pr_key_env)):
+        dev, test = (env.get(n) for n in DEBUG_NAMES)
+        if dev is not None and test is not None and dev != test:
+            out.append(f"{leg}: {side} DEV {dev!r} differs from TEST {test!r}")
+    return out
+
+
 def _leg_id(leg: dict[str, object]) -> str:
     """A leg's name: the first key of its matrix entry (`leg`, `target`), or "" without a matrix."""
     if not leg:
@@ -978,6 +1049,9 @@ class RustCacheSaveScope9681(unittest.TestCase):
                 with self.subTest(pair=warm_job_id, part="key-env", leg=_leg_id(leg)):
                     self.assertEqual(_effective_key_env(warm_env, {}),
                                      _effective_key_env(pr_env, leg))
+                    self.assertEqual(
+                        _debug_pair_problems(_effective_key_env(warm_env, {}),
+                                             _effective_key_env(pr_env, leg), _leg_id(leg)), [])
                     other = sorted(k for k in warm_env if not k.startswith(KEY_ENV_PREFIXES))
                     self.assertEqual([k for k in other if k not in pr_env], [])
                     self.assertEqual(
@@ -1004,6 +1078,27 @@ class RustCacheSaveScope9681(unittest.TestCase):
                 with self.subTest(pair=warm_job_id, part="pair-mirror", leg=_leg_id(leg)):
                     self.assertEqual(
                         pair_mirror_problems(pr_wf, pr_job_id, warm, warm_job_id, leg), [])
+
+    def test_debug_pair_problems_names_each_broken_shape(self) -> None:
+        good = {"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+        lto = {"CARGO_PROFILE_DEV_DEBUG": "line-tables-only", "CARGO_PROFILE_TEST_DEBUG": "line-tables-only"}
+        dev_only = {"CARGO_PROFILE_DEV_DEBUG": "0"}
+        cases = (
+            (good, good, []),
+            (dev_only, dev_only, []),
+            ({}, {}, []),
+            (good, lto,
+             ["x: warm CARGO_PROFILE_DEV_DEBUG '0' differs from the leg's 'line-tables-only'",
+              "x: warm CARGO_PROFILE_TEST_DEBUG '0' differs from the leg's 'line-tables-only'"]),
+            (dev_only, good, ["x: warm CARGO_PROFILE_TEST_DEBUG None differs from the leg's '0'"]),
+            (good, dev_only, ["x: warm CARGO_PROFILE_TEST_DEBUG '0' differs from the leg's None"]),
+            ({"CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "1"}, good,
+             ["x: warm CARGO_PROFILE_TEST_DEBUG '1' differs from the leg's '0'",
+              "x: warm DEV '0' differs from TEST '1'"]),
+        )
+        for warm_env, leg_env, expected in cases:
+            with self.subTest(warm=warm_env, leg=leg_env):
+                self.assertEqual(_debug_pair_problems(warm_env, leg_env, "x"), expected)
 
     def test_taint_boundary_knows_the_split_cache_actions(self) -> None:
         sys.path.insert(0, str(REPO / "scripts" / "ci"))
@@ -1401,8 +1496,11 @@ REPO_SLUG = "alphaonedev/ai-memory-mcp"
 # PRs are same-repository; a fork PR never reaches the chain cache). Any other name fails closed.
 HOSTED_PR_CONTEXT: dict[str, object] = {
     "needs.classify.outputs.cargo_skip": "false",
+    "needs.classify.outputs.check_tiers": "sqlite,enterprise-fed",
     "runner.environment": "github-hosted",
     "runner.os": "Linux",
+    # #9821 (I5): the hosted leg is never skipped (the skip condition needs a self-hosted runner).
+    "env.LEG_SKIP": "false",
     "github.event_name": "pull_request",
     "github.repository": REPO_SLUG,
     "github.event.pull_request.head.repo.full_name": REPO_SLUG,
@@ -1420,29 +1518,27 @@ NON_PRODUCING_SUBCOMMANDS: dict[str, str] = {
 # PR-leg cargo lines a static read cannot resolve (shell variables, or a second call over the
 # same build): (workflow, job, exact line) -> (the warm command it needs, or None, reason).
 RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
-    ("ci.yml", "check", 'cargo test --no-run "$@"'): (
-        "cargo test --no-run",
-        "run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
+    ("ci.yml", "check", 'cargo test --locked --no-run "$@"'): (
+        "cargo test --locked --no-run",
+        ("run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
         "full suite passes no argument and the impact path passes --lib / --test names, a subset "
-        "of the same build"),
-    ("ci.yml", "check", 'cargo test --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+        "of the same build")),
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"}'): (
+        "cargo test --locked --no-run",
         "runs the binaries the prebuild line above it built, with the same arguments"),
-    ("ci.yml", "check", 'cargo test --doc --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --doc --no-fail-fast "$@"'): (
+        "cargo test --locked --no-run",
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
-    ("ci.yml", "check", 'cargo test --no-run "$@" "${sel[@]}"'): (
-        None, "run_isolated_lane: enterprise-fed tier only, never the hosted sqlite leg"),
-    ("ci.yml", "check", 'cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
+    ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
-     "cargo llvm-cov --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
+     ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
-     "--test-threads=1"): (
-        "cargo llvm-cov --no-report --features sal,sal-postgres --lib --tests --workspace -- "
-        "--test-threads=1",
-        "report call: --no-clean reuses the first call's instrumented build, and --lib with the "
-        "same features is a subset of --lib --tests"),
+     "--test-threads=1")): (
+        ("cargo llvm-cov --locked --no-report --features sal,sal-postgres --lib --tests --workspace -- "
+        "--test-threads=1"),
+        ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
+        "same features is a subset of --lib --tests")),
 }
 # Test-runner arguments (after `--`) a warm command may append: they reach the test binary, not
 # the compiler, so the build is the PR command's build.
@@ -1516,6 +1612,33 @@ def _subcommand(command: str) -> str:
     return rest[0]
 
 
+def _gh_number(value: object) -> float:
+    """GitHub's number coercion (null 0, false 0, true 1, "" 0, a numeric string its value, any
+    other string NaN)."""
+    if value is None:
+        return 0.0
+    if isinstance(value, (bool, int)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    try:
+        return float(int(text, 0)) if text[:2].lower() in ("0x", "0o") else float(text)
+    except ValueError:
+        return float("nan")
+
+
+def _gh_equal(left: object, right: object) -> bool:
+    """`==` of the workflow expression language: two strings compare case-insensitively, two values
+    of one type compare directly, any other pair compares as numbers (#9771 r1: a typed leg value
+    such as 1, true or null meets `matrix.x == 1` the way the runner reads it)."""
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if type(left) is type(right):
+        return left == right
+    return _gh_number(left) == _gh_number(right)
+
+
 def _eval_if(expr: str, matrix: dict[str, object]) -> bool:
     """Evaluate a step `if:` for a hosted PR leg; an unknown name or form fails closed."""
     text = expr.strip()
@@ -1580,8 +1703,7 @@ def _eval_if(expr: str, matrix: dict[str, object]) -> bool:
         if peek() in ("==", "!="):
             op = take()
             right = atom()
-            same = (str(left).lower() == str(right).lower()
-                    if isinstance(left, str) and isinstance(right, str) else left == right)
+            same = _gh_equal(left, right)
             return same if op == "==" else not same
         return left
 
@@ -1617,7 +1739,38 @@ STRATEGY_KEYS = ("fail-fast", "max-parallel", "matrix")
 MATRIX_INCLUDE_KEY = "include"
 KEY_LINE_RE = re.compile(r"^([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$")
 DASH_LINE_RE = re.compile(r"^-( +)(\S.*)$")
-PLAIN_BOOLEANS = {"true": True, "false": False}
+LegValue = str | bool | int | None
+
+
+def _leg_value(raw: str, where: str) -> LegValue:
+    """The value a plain or quoted matrix leg scalar has for the runner (#9771 r1, finding 1).
+
+    ONE typing for every consumer of a leg: a quoted scalar is a QuotedStr, a plain true/false in
+    any YAML 1.2 case is a bool, null/~/empty is None, a canonical integer (and 0) is an int, and a
+    plain yes/no/on/off or other text is a str (YAML 1.2 core schema). An unquoted hex, octal,
+    signed, zero-padded or float number has no single reading here, so it is refused by name
+    (UnreadForm), never returned as text that a consumer could read as a different type."""
+    decoded = _decode_scalar(raw, where, False)
+    if isinstance(decoded, QuotedStr):
+        return decoded
+    if decoded == "" or YAML_NULL_RE.match(decoded):
+        return None
+    if YAML_BOOL_RE.match(decoded):
+        return decoded.lower() == "true"
+    if decoded == "0" or CANONICAL_INT_RE.match(decoded):
+        return int(decoded)
+    form = _yaml_typed_form(decoded)
+    if form:
+        raise UnreadForm(where, UNREAD_UNQUOTED_FORM.format(form=form), decoded)
+    return decoded
+
+
+def _leg_text(value: object) -> str:
+    """A leg value as the runner renders it in a label or a command: true/false lowercase, a number
+    in decimal; None has no text and is refused by the caller."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def _inline_value(job: Job, key: str) -> str:
@@ -1645,6 +1798,7 @@ def _key_sections(lines: list[str], indent: int, where: str
                   ) -> list[tuple[str, str, list[str], str]]:
     """Split block-mapping `lines` at `indent` into (key, inline text, deeper lines, key line)."""
     sections: list[tuple[str, str, list[str], str]] = []
+    seen: set[str] = set()  # a set, not a scan of `sections` per key: linear in the keys (#9771 r1)
     for line in lines:
         stripped = line.strip()
         if _indent(line) < indent:
@@ -1653,8 +1807,9 @@ def _key_sections(lines: list[str], indent: int, where: str
             sections[-1][2].append(line)
             continue
         key, value = _key_line(stripped, where)
-        if any(key == seen[0] for seen in sections):
+        if key in seen:
             raise UnreadForm(where, UNREAD_DUPLICATE, stripped)
+        seen.add(key)
         sections.append((key, _inline_text(value), [], stripped))
     return sections
 
@@ -1694,9 +1849,7 @@ def _include_entries(children: list[str], where: str) -> list[dict[str, object]]
         key, value = _key_line(content, item_where)
         if key in entries[-1]:
             raise UnreadForm(f"{item_where}.{key}", UNREAD_DUPLICATE, value)
-        decoded = _decode_scalar(value, f"{item_where}.{key}", False)
-        entries[-1][key] = decoded if isinstance(decoded, QuotedStr) \
-            else PLAIN_BOOLEANS.get(decoded, decoded)
+        entries[-1][key] = _leg_value(value, f"{item_where}.{key}")
         last_key = key
     return entries
 
@@ -1946,6 +2099,27 @@ LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
 CALL_DEPTH_MAX = 8
 
 
+JOB_ID_RE = re.compile(r"[A-Za-z_][\w-]*")
+JOB_USES_RE = re.compile(r"""^(?:uses|'uses'|"uses"):(?:\s+(.*))?$""")
+
+
+def _job_uses(job: Job, where: str) -> str | None:
+    """The decoded job-level `uses` value, or None when the job has no `uses` key (#9771 r1).
+
+    The key is read at the indent of the job body's first significant line (a body indented deeper
+    than four spaces is still a call) and may be quoted; the value goes through the strict decoder,
+    so an anchor, tag, flow form or other unread spelling raises UnreadForm."""
+    body = [line for line in job.lines if not _is_comment_or_blank(line)]
+    if not body:
+        return None
+    indent = _indent(body[0])
+    for line in body:
+        match = JOB_USES_RE.match(line.strip()) if _indent(line) == indent else None
+        if match:
+            return str(_decode_scalar(match.group(1) or "", f"{where}.uses", True))
+    return None
+
+
 def _reachable_jobs(wf: Workflow, prefix: str = "", trail: tuple[str, ...] = ()
                     ) -> tuple[list[tuple[str, Workflow, Job]], list[str]]:
     """(every job a run of `wf` reaches as (job id, its workflow, job), the problems).
@@ -1961,12 +2135,19 @@ def _reachable_jobs(wf: Workflow, prefix: str = "", trail: tuple[str, ...] = ()
     jobs: list[tuple[str, Workflow, Job]] = []
     problems: list[str] = []
     for job_id, job in wf.jobs().items():
-        uses = job.scalar("uses")
+        where = f"{prefix}{job_id}"
+        try:
+            uses = _job_uses(job, where)
+        except UnreadForm as exc:
+            problems.append(str(exc))
+            continue
         if uses is None:
+            if job.scalar("runs-on") is None:
+                problems.append(f"{where}: job has neither a readable runs-on nor a readable uses")
+                continue
             jobs.append((prefix + job_id, wf, job))
             continue
         called = uses[len(LOCAL_WORKFLOW_PREFIX):]
-        where = f"{prefix}{job_id}"
         if (not uses.startswith(LOCAL_WORKFLOW_PREFIX) or "@" in called or "/" in called
                 or not called.endswith((".yml", ".yaml"))):
             problems.append(f"{where}: job-level uses of a reusable workflow that is not a "
@@ -1979,7 +2160,11 @@ def _reachable_jobs(wf: Workflow, prefix: str = "", trail: tuple[str, ...] = ()
         elif called not in _all_workflow_names():
             problems.append(f"{where}: reusable workflow {uses!r} is not a file")
         else:
-            inner, found = _reachable_jobs(Workflow.load(called), f"{where}/", (*trail, wf.name))
+            callee = Workflow.load(called)
+            if not any(JOB_ID_RE.fullmatch(inner_id) for inner_id in callee.jobs()):
+                problems.append(f"{where}: reusable workflow {uses!r} has no readable jobs")
+                continue
+            inner, found = _reachable_jobs(callee, f"{where}/", (*trail, wf.name))
             jobs.extend(inner)
             problems.extend(found)
     return jobs, problems
@@ -2092,11 +2277,11 @@ KEY_ENV_EVAL_FAIL: tuple[tuple[str, str, dict[str, object], str], ...] = (
     ("two-defaults", "${{ matrix.a || matrix.b || 'c' }}", {},
      "K: unrecognised expression form in an env value: \"${{ matrix.a || matrix.b || 'c' }}\""),
     ("zero-is-ambiguous", KEY_ENV_MATRIX_FORM, {"cargo_debug": "0"},
-     "K: matrix.cargo_debug = '0' is truthy when quoted and falsy when not, and this parser "
-     "drops the quotes: \"${{ matrix.cargo_debug || 'line-tables-only' }}\""),
+     ("K: matrix.cargo_debug = '0' is truthy when quoted and falsy when not, and this parser "
+     "drops the quotes: \"${{ matrix.cargo_debug || 'line-tables-only' }}\"")),
     ("boolean-is-ambiguous", KEY_ENV_MATRIX_FORM, {"cargo_debug": False},
-     "K: matrix.cargo_debug = False is truthy when quoted and falsy when not, and this parser "
-     "drops the quotes: \"${{ matrix.cargo_debug || 'line-tables-only' }}\""),
+     ("K: matrix.cargo_debug = False is truthy when quoted and falsy when not, and this parser "
+     "drops the quotes: \"${{ matrix.cargo_debug || 'line-tables-only' }}\"")),
 )
 
 
@@ -2135,11 +2320,26 @@ UNPAIRED_RUST_CACHE_SITES: dict[tuple[str, str, str], UnpairedSite] = {
     ("mobile-runtime.yml", "ios-simulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("mobile-runtime.yml", "android-emulator", ""): UnpairedSite(V12_ISSUES, V12_COLD),
     ("release-shape.yml", "release-shape", ""): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=macos-fed"): UnpairedSite(V12_ISSUES, V12_COLD),
+    ("session-boot-lifetime.yml", "lifetime-tests", "os=ubuntu-latest"): UnpairedSite(V12_ISSUES, V12_COLD),
     ("token-budget.yml", "budget", ""): UnpairedSite(V12_ISSUES, V12_COLD),
 }
 
 RUNS_ON_MATRIX_RE = re.compile(
     r"^\$\{\{\s*(?:fromJSON\(\s*matrix\.([A-Za-z_][\w-]*)\s*\)|matrix\.([A-Za-z_][\w-]*))\s*\}\}$")
+# #9821 (I5): the one flip condition `runs-on` may carry, written out by hand (the same text as
+# LEG_SKIP in ci.yml); a changed or looser condition is an unrecognised runs-on form.
+DRAFT_FLIP_CONDITION = (
+    "github.event_name == 'pull_request' && github.event.pull_request.draft == true "
+    "&& contains(matrix.runner, 'self-hosted') "
+    "&& !contains(github.event.pull_request.labels.*.name, 'ci-fix')")
+# #8174: an inactive tier (`!contains(needs.classify.outputs.check_tiers, matrix.tier)`)
+# also reroutes to `["ubuntu-latest"]` (work steps are skipped by the tier guard); exact
+# combined condition only so any looser `||` tail is still refused fail-closed.
+DRAFT_OR_TIER_FLIP_CONDITION = (
+    f"(({DRAFT_FLIP_CONDITION}) || !contains(needs.classify.outputs.check_tiers, matrix.tier))")
+RUNS_ON_DRAFT_FLIP_RE = re.compile(
+    r"""^\$\{\{\s*fromJSON\((.+) && '\["ubuntu-latest"\]' \|\| matrix\.(runner)\)\s*\}\}$""")
 MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
 SELF_HOSTED = "self-hosted"
 SiteKey = tuple[str, str, str]
@@ -2158,13 +2358,26 @@ def _runs_on(job: Job, leg: dict[str, object]) -> str:
     if EXPRESSION_OPEN not in raw:
         return raw
     match = RUNS_ON_MATRIX_RE.match(raw.strip())
+    is_flip = False
+    if not match:
+        # #9821 (I5): a draft PR flips a SELF-HOSTED leg to a hosted runner. The flip is
+        # accepted only when its condition is exactly DRAFT_FLIP_CONDITION (which names
+        # `contains(matrix.runner, 'self-hosted')`), so a hosted leg never changes; the leg's
+        # own runner is the else branch.
+        flip = RUNS_ON_DRAFT_FLIP_RE.match(raw.strip())
+        if flip and flip.group(1) in (DRAFT_FLIP_CONDITION, DRAFT_OR_TIER_FLIP_CONDITION):
+            match = flip
+            is_flip = True
     if not match:
         raise AssertionError(f"{job.job_id}: unrecognised runs-on form: {raw!r}")
-    field_name = match.group(1) or match.group(2)
+    field_name = match.group(2) if is_flip else match.group(1) or match.group(2)
     if field_name not in leg:
         raise AssertionError(f"{job.job_id}: runs-on reads matrix.{field_name}, which leg "
                              f"{_leg_id(leg)!r} does not set")
-    return str(leg[field_name])
+    if leg[field_name] is None:
+        raise AssertionError(f"{job.job_id}: runs-on reads matrix.{field_name}, which is null on "
+                             f"leg {_leg_id(leg)!r}")
+    return _leg_text(leg[field_name])
 
 
 def _maybe_reached(expr: str | None, leg: dict[str, object]) -> bool:
@@ -2178,10 +2391,13 @@ def _maybe_reached(expr: str | None, leg: dict[str, object]) -> bool:
 
 
 def _expand_matrix(command: str, leg: dict[str, object]) -> str:
-    """Replace `${{ matrix.<name> }}` with a string value the leg sets; anything else stays."""
+    """Replace `${{ matrix.<name> }}` with the text of a non-empty string, boolean or number value
+    the leg sets; a null, an empty value and anything else stays (and reads as a dynamic command)."""
     def sub(match: re.Match[str]) -> str:
         value = leg.get(match.group(1))
-        return value if isinstance(value, str) and value else match.group(0)
+        if value is None or value == "":
+            return match.group(0)
+        return _leg_text(value)
     return MATRIX_REF_RE.sub(sub, command)
 
 
@@ -2347,8 +2563,8 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             ("site-in-both", frozenset({site_p}), {site_p: cold},
              ["rust-cache site in both PAIRS and UNPAIRED_RUST_CACHE_SITES: w.yml:p"]),
             ("stale-row", frozenset({site_p}), {site_a: cold},
-             ["stale UNPAIRED_RUST_CACHE_SITES row (no hosted pull_request rust-cache site): "
-              "w.yml:a"]),
+             [("stale UNPAIRED_RUST_CACHE_SITES row (no hosted pull_request rust-cache site): "
+              "w.yml:a")]),
             ("row-without-issue", frozenset({site_a, site_p}), {site_a: UnpairedSite((), "r")},
              ["UNPAIRED_RUST_CACHE_SITES row without an issue number: w.yml:a"]),
             ("row-with-zero-issue", frozenset({site_a, site_p}), {site_a: UnpairedSite((0,), "r")},
@@ -2369,26 +2585,31 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
                 self.assertEqual(
                     _unpaired_site_problems(frozenset({site_b, site_p}), paired,
                                             {site_b: pinned}, commands_of),
-                    [f"cold cargo commands of w.yml:b[target=t] differ from its row: only on the "
-                     f"site {only_site}, only in the row {only_row}"])
+                    [(f"cold cargo commands of w.yml:b[target=t] differ from its row: only on the "
+                     f"site {only_site}, only in the row {only_row}")])
         cmds[site_b] = ((), ["s: unnamed dynamic cargo command: cargo build $X"])
         self.assertEqual(
             _unpaired_site_problems(frozenset({site_b, site_p}), paired, {site_b: pinned},
                                     commands_of),
             ["w.yml:b[target=t]: s: unnamed dynamic cargo command: cargo build $X",
-             "cold cargo commands of w.yml:b[target=t] differ from its row: only on the site [], "
-             "only in the row ['cargo build --release']"])
+             ("cold cargo commands of w.yml:b[target=t] differ from its row: only on the site [], "
+             "only in the row ['cargo build --release']")])
 
     def test_runs_on_reader_table_and_fail_closed(self) -> None:
         def job(runs_on: str) -> Job:
             return Job("j", [f"    runs-on: {runs_on}"])
 
         leg = {"os": "ubuntu-latest", "runner": '["self-hosted","linux-fed"]'}
+        flip_text = "${{ fromJSON(%s && '[\"ubuntu-latest\"]' || matrix.runner) }}"
+        draft_flip_form = flip_text % DRAFT_FLIP_CONDITION
+        draft_or_tier_flip_form = flip_text % DRAFT_OR_TIER_FLIP_CONDITION
         cases = {
             "ubuntu-latest": "ubuntu-latest",
             "[self-hosted, linux-fed]": "[self-hosted, linux-fed]",
             "${{ matrix.os }}": "ubuntu-latest",
             "${{ fromJSON(matrix.runner) }}": '["self-hosted","linux-fed"]',
+            draft_flip_form: '["self-hosted","linux-fed"]',
+            draft_or_tier_flip_form: '["self-hosted","linux-fed"]',
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -2398,6 +2619,20 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             "${{ matrix.missing }}": "j: runs-on reads matrix.missing, which leg "
                                      "'os=ubuntu-latest' does not set",
         }
+        # A flip whose condition is not exactly the pinned one is refused: a dropped
+        # self-hosted test, a dropped ci-fix exemption, an `||` tail, or a changed event.
+        for changed in (
+            DRAFT_FLIP_CONDITION.replace(" && contains(matrix.runner, 'self-hosted')", ""),
+            DRAFT_FLIP_CONDITION.replace(
+                " && !contains(github.event.pull_request.labels.*.name, 'ci-fix')", ""),
+            DRAFT_FLIP_CONDITION + " || true",
+            DRAFT_FLIP_CONDITION.replace("'pull_request'", "'push'"),
+            "contains(matrix.runner, 'self-hosted')",
+            DRAFT_OR_TIER_FLIP_CONDITION.replace("!contains(", "contains("),
+            DRAFT_OR_TIER_FLIP_CONDITION + " || true",
+        ):
+            failures[flip_text % changed] = (
+                "j: unrecognised runs-on form: " + repr(flip_text % changed))
         for raw, reason in failures.items():
             with self.subTest(raw=raw), self.assertRaises(AssertionError) as caught:
                 _runs_on(job(raw), leg)
@@ -2537,24 +2772,29 @@ class ReachableWorkflowSites9681R3(unittest.TestCase):
                     self.assertEqual(_effective_env_value("K", KEY_ENV_MATRIX_FORM, leg), value)
 
     def test_unquoted_matrix_spelling_is_refused_end_to_end(self) -> None:
-        for value, form in (("null", "null"), ("0x0", "integer"), ("1.0", "float")):
+        # #9771 r1: the reader refuses an unquoted hex or float at read time (one place, every
+        # consumer), and types a plain null as null (the env expression takes its literal)
+        for value, form in (("0x0", "integer"), ("1.0", "float")):
             with self.subTest(value=value):
                 job = Job("j", ["    runs-on: x", "    strategy:", "      matrix:",
                                 "        include:", f"          - cargo_debug: {value}"])
-                (leg,) = _matrix_include(job)
                 with self.assertRaises(AssertionError) as caught:
-                    _effective_env_value("K", KEY_ENV_MATRIX_FORM, leg)
-                self.assertEqual(str(caught.exception),
-                                 UNQUOTED_FORM_MESSAGE.format(value=value, form=form))
+                    _matrix_include(job)
+                self.assertEqual(str(caught.exception), _unread(
+                    "j: strategy.matrix.include[0].cargo_debug", f"unquoted YAML {form}", value))
+        job = Job("j", ["    runs-on: x", "    strategy:", "      matrix:",
+                        "        include:", "          - cargo_debug: null"])
+        (leg,) = _matrix_include(job)
+        self.assertEqual(_effective_env_value("K", KEY_ENV_MATRIX_FORM, leg), EXPRESSION_DEFAULT)
 
     def test_two_hosted_legs_with_one_first_key_are_a_problem(self) -> None:
         legs = _stub_matrix("target: t", "target: t\n            os: other")
         sites, problems = self._sites({"w.yml": _stub_workflow(
             "pull_request", _stub_job("m", legs))})
         self.assertEqual(sorted(sites), [("w.yml", "m", "target=t")])
-        self.assertEqual(problems, ["two hosted legs of one job share the site key "
+        self.assertEqual(problems, [("two hosted legs of one job share the site key "
                                     "w.yml:m[target=t]: the second would overwrite the first; "
-                                    "give them different first keys"])
+                                    "give them different first keys")])
         legs = _stub_matrix("target: t", "target: u")
         sites, problems = self._sites({"w.yml": _stub_workflow(
             "pull_request", _stub_job("m", legs))})
@@ -2580,17 +2820,17 @@ class ReachableWorkflowSites9681R3(unittest.TestCase):
     def test_unreadable_reusable_workflow_calls_fail_closed(self) -> None:
         forms = {
             "remote": ("owner/repo/.github/workflows/r.yml@v1",
-                       "job-level uses of a reusable workflow that is not a local "
-                       "./.github/workflows/<name>.yml: 'owner/repo/.github/workflows/r.yml@v1'"),
+                       ("job-level uses of a reusable workflow that is not a local "
+                       "./.github/workflows/<name>.yml: 'owner/repo/.github/workflows/r.yml@v1'")),
             "local-with-ref": ("./.github/workflows/called.yml@main",
-                               "job-level uses of a reusable workflow that is not a local "
-                               "./.github/workflows/<name>.yml: './.github/workflows/called.yml@main'"),
+                               ("job-level uses of a reusable workflow that is not a local "
+                               "./.github/workflows/<name>.yml: './.github/workflows/called.yml@main'")),
             "outside-tree": ("./other/called.yml",
-                             "job-level uses of a reusable workflow that is not a local "
-                             "./.github/workflows/<name>.yml: './other/called.yml'"),
+                             ("job-level uses of a reusable workflow that is not a local "
+                             "./.github/workflows/<name>.yml: './other/called.yml'")),
             "subdirectory": ("./.github/workflows/sub/called.yml",
-                             "job-level uses of a reusable workflow that is not a local "
-                             "./.github/workflows/<name>.yml: './.github/workflows/sub/called.yml'"),
+                             ("job-level uses of a reusable workflow that is not a local "
+                             "./.github/workflows/<name>.yml: './.github/workflows/sub/called.yml'")),
             "missing": ("./.github/workflows/nothere.yml",
                         "reusable workflow './.github/workflows/nothere.yml' is not a file"),
         }
@@ -2623,8 +2863,8 @@ class ReachableWorkflowSites9681R3(unittest.TestCase):
         sites, problems = self._sites(self._chain(9))
         self.assertEqual(sites, {})
         self.assertEqual(problems, [
-            "w0.yml: c/c/c/c/c/c/c/c/c: reusable workflow call chain deeper than 8: "
-            "'./.github/workflows/w9.yml'"])
+            ("w0.yml: c/c/c/c/c/c/c/c/c: reusable workflow call chain deeper than 8: "
+            "'./.github/workflows/w9.yml'")])
         self.assertEqual(self._writers(self._chain(9))[1], problems)
 
     def test_call_chain_at_the_limit_is_followed(self) -> None:
@@ -2648,8 +2888,8 @@ class ReachableWorkflowSites9681R3(unittest.TestCase):
         texts = {"caller.yml": _stub_workflow("pull_request", call),
                  "called.yml": _stub_workflow("workflow_call", _stub_job("inner", steps=writer))}
         reached, problems = self._writers(texts)
-        self.assertEqual(problems, ["('caller.yml', 'call/inner', 'Docker layers'): actions/cache "
-                                    "saves in its post step on every event"])
+        self.assertEqual(problems, [("('caller.yml', 'call/inner', 'Docker layers'): actions/cache "
+                                    "saves in its post step on every event")])
         texts["caller.yml"] = _stub_workflow("push", call)
         self.assertEqual(self._writers(texts), ([], []))
 
@@ -2692,15 +2932,15 @@ class CalledWorkflowSaveScope9745R1(unittest.TestCase):
     def test_pin_and_on_failure_checks_follow_a_called_workflow(self) -> None:
         texts = _caller_and_inner(FOREIGN_RUST_CACHE_STEP)
         self.assertEqual(_under_stubs(texts, _rust_cache_step_failures, ["caller.yml"]), [
-            f"caller.yml:call/inner: rust-cache sha {FOREIGN_SHA!r} is not the pinned "
-            f"{RUST_CACHE_SHA}",
+            (f"caller.yml:call/inner: rust-cache sha {FOREIGN_SHA!r} is not the pinned "
+            f"{RUST_CACHE_SHA}"),
             "caller.yml:call/inner: cache-on-failure is set"])
 
     def test_pr_cache_action_check_follows_a_called_workflow(self) -> None:
         texts = _caller_and_inner(UNGATED_CACHE_STEPS)
         self.assertEqual(_under_stubs(texts, _pr_cache_action_failures), [
-            "caller.yml:call/inner: Docker layers: actions/cache saves in its post step on every "
-            "event",
+            ("caller.yml:call/inner: Docker layers: actions/cache saves in its post step on every "
+            "event"),
             "caller.yml:call/inner: Save it: cache save is not gated on a push: 'always()'"])
         texts = _caller_and_inner(UNGATED_CACHE_STEPS, event="push")
         self.assertEqual(_under_stubs(texts, _pr_cache_action_failures), [])
@@ -2779,9 +3019,9 @@ class AddSiteFirstWins9746R1(unittest.TestCase):
         self.assertEqual((sites, problems), ({key: first}, []))
         _add_site(sites, problems, key, second)
         self.assertIs(sites[key], first)
-        self.assertEqual(problems, ["two hosted legs of one job share the site key "
+        self.assertEqual(problems, [("two hosted legs of one job share the site key "
                                     "w.yml:m[target=t]: the second would overwrite the first; "
-                                    "give them different first keys"])
+                                    "give them different first keys")])
         other = ("w.yml", "m", "target=u")
         _add_site(sites, problems, other, third)
         self.assertEqual((sites, len(problems)), ({key: first, other: third}, 1))
@@ -2791,7 +3031,7 @@ class AddSiteFirstWins9746R1(unittest.TestCase):
 EXPRESSION_DEFAULT = "line-tables-only"
 LEG_HEAD = ["    runs-on: x", "    strategy:", "      matrix:", "        include:"]
 LEG_WHERE = "j: strategy.matrix.include[0].cargo_debug"
-TRUTHY_ZERO_MESSAGE = ("K: matrix.cargo_debug = '0' is truthy when quoted and falsy when not, and "
+TRUTHY_ZERO_MESSAGE = ("K: matrix.cargo_debug = 0 is truthy when quoted and falsy when not, and "
                        "this parser drops the quotes: " + repr(KEY_ENV_MATRIX_FORM))
 # Reason strings, written out here (the code under test must produce exactly these).
 R_FLOW_MAPPING, R_FLOW_SEQUENCE = "flow mapping", "flow sequence"
@@ -2923,10 +3163,11 @@ class UnreadFormRefusals9745R1(unittest.TestCase):
                     "refused", _unread(LEG_WHERE, reason, text)))
 
     def test_unquoted_typed_leg_values_keep_their_refusals(self) -> None:
-        self.assertEqual(_leg_outcome("1.5"), ("refused", UNQUOTED_FORM_MESSAGE.format(
-            value="1.5", form="float")))
-        self.assertEqual(_leg_outcome("null"), ("refused", UNQUOTED_FORM_MESSAGE.format(
-            value="null", form="null")))
+        # #9771 r1: the reader refuses a number it cannot type, and reads a plain null as null
+        # (the env expression then takes its literal, as the runner does)
+        self.assertEqual(_leg_outcome("1.5"), (
+            "refused", _unread(LEG_WHERE, "unquoted YAML float", "1.5")))
+        self.assertEqual(_leg_outcome("null"), ("value", EXPRESSION_DEFAULT))
         # every YAML form of the refusal list is still read as itself when written quoted
         self.assertEqual(_leg_outcome("'1.5'"), ("value", "1.5"))
         self.assertEqual(_leg_outcome("pre-x"), ("value", "pre-x"))
@@ -2981,9 +3222,9 @@ class UnreadFormRefusals9745R1(unittest.TestCase):
                         "            runner: '[\"self-hosted\",\"linux-fed\"]'"])
         legs = _matrix_include(job)
         self.assertEqual(legs, [{"leg": "ubuntu-latest,sqlite", "node": "n",
-                                 "shared_target": True, "cargo_debug": "0", "timeout": "95"},
+                                 "shared_target": True, "cargo_debug": "0", "timeout": 95},
                                 {"target": "t", "runner": '["self-hosted","linux-fed"]'}])
-        self.assertEqual([type(v) for v in legs[0].values()], [str, str, bool, QuotedStr, str])
+        self.assertEqual([type(v) for v in legs[0].values()], [str, str, bool, QuotedStr, int])
         self.assertEqual(_matrix_include(Job("j", ["    runs-on: x"])), [])
 
     def test_leg_structure_refusals(self) -> None:
@@ -3017,18 +3258,18 @@ class UnreadFormRefusals9745R1(unittest.TestCase):
     def test_every_refusal_is_reported_naming_workflow_and_job(self) -> None:
         sites_of = ReachableWorkflowSites9681R3()._sites
         cases = (
-            ("      matrix:\n        cargo_debug: [0, 1]\n", "w.yml: m: strategy.matrix: unread "
-             "YAML form, matrix axis: 'cargo_debug: [0, 1]'"),
-            ("      matrix:\n        include:\n          - {t: 1}\n", "w.yml: m: "
-             "strategy.matrix.include[0]: unread YAML form, flow mapping: '{t: 1}'"),
-            ("      matrix: ${{ fromJSON(x) }}\n", "w.yml: m: strategy.matrix: unread YAML form, "
-             "matrix is not a block mapping: '${{ fromJSON(x) }}'"),
-            ("      matrix:\n        include: ${{ fromJSON(x) }}\n", "w.yml: m: "
+            ("      matrix:\n        cargo_debug: [0, 1]\n", ("w.yml: m: strategy.matrix: unread "
+             "YAML form, matrix axis: 'cargo_debug: [0, 1]'")),
+            ("      matrix:\n        include:\n          - {t: 1}\n", ("w.yml: m: "
+             "strategy.matrix.include[0]: unread YAML form, flow mapping: '{t: 1}'")),
+            ("      matrix: ${{ fromJSON(x) }}\n", ("w.yml: m: strategy.matrix: unread YAML form, "
+             "matrix is not a block mapping: '${{ fromJSON(x) }}'")),
+            ("      matrix:\n        include: ${{ fromJSON(x) }}\n", ("w.yml: m: "
              "strategy.matrix.include: unread YAML form, include is not a block list: "
-             "'${{ fromJSON(x) }}'"),
-            ("      matrix:\n        include:\n          - target: t\n"
-             "            cargo_debug: '0' # c\n            os: *d\n", "w.yml: m: "
-             "strategy.matrix.include[0].os: unread YAML form, alias: '*d'"),
+             "'${{ fromJSON(x) }}'")),
+            (("      matrix:\n        include:\n          - target: t\n"
+             "            cargo_debug: '0' # c\n            os: *d\n"), ("w.yml: m: "
+             "strategy.matrix.include[0].os: unread YAML form, alias: '*d'")),
         )
         for strategy, problem in cases:
             with self.subTest(problem=problem):
@@ -3125,6 +3366,206 @@ class UnreadEnvForms9745R1(unittest.TestCase):
         self.assertEqual(_effective_key_env({ENV_NAME: ENV_EXPRESSION}, leg), {ENV_NAME: "it's"})
 
 
+# --- #9771 r1 (finding 1): every plain leg scalar is typed or refused ------------------------------
+# The expected column is written out by hand from the YAML 1.2 core schema and the runner's rules
+# (a plain `false` is a boolean, `null`/`~`/empty is null, a canonical integer is a number).
+SKIP_IF_STEP = (f"      - name: Cache\n        uses: {RUST_CACHE}@{STUB_SHA}\n"
+                "        if: ${{ !matrix.skip }}\n"
+                "        with:\n          save-if: ${{ github.event_name == 'push' }}\n")
+EQ_ONE_IF_STEP = SKIP_IF_STEP.replace("${{ !matrix.skip }}", "${{ matrix.skip == 1 }}")
+SKIP_WHERE = "w.yml: j: strategy.matrix.include[0].skip: unread YAML form, "
+SITE_PREFIX = ("w.yml", "j")
+RAN = "ran"          # the step runs on the leg: the site is listed
+SKIPPED = "skipped"  # the step does not run on the leg: no site, no problem
+# (written after `skip:`, step `if:` form, outcome); outcome is RAN, SKIPPED or the exact problem.
+LEG_SCALAR_ROWS: tuple[tuple[str, str, str], ...] = (
+    ("False", "!", RAN), ("false", "!", RAN), ("FALSE", "!", RAN),
+    ("True", "!", SKIPPED), ("true", "!", SKIPPED), ("TRUE", "!", SKIPPED),
+    ("null", "!", RAN), ("Null", "!", RAN), ("NULL", "!", RAN), ("~", "!", RAN),
+    ("", "!", RAN),
+    ("0", "!", RAN), ("1", "!", SKIPPED), ("12", "!", SKIPPED),
+    ("1.0", "!", SKIP_WHERE + "unquoted YAML float: '1.0'"),
+    ("0x10", "!", SKIP_WHERE + "unquoted YAML integer: '0x10'"),
+    ("0o7", "!", SKIP_WHERE + "unquoted YAML integer: '0o7'"),
+    ("+1", "!", SKIP_WHERE + "unquoted YAML integer: '+1'"),
+    ("01", "!", SKIP_WHERE + "unquoted YAML integer: '01'"),
+    ("-0", "!", SKIP_WHERE + "unquoted YAML integer: '-0'"),
+    (".5", "!", SKIP_WHERE + "unquoted YAML float: '.5'"),
+    (".nan", "!", SKIP_WHERE + "unquoted YAML float: '.nan'"),
+    ("yes", "!", SKIPPED), ("no", "!", SKIPPED), ("on", "!", SKIPPED), ("off", "!", SKIPPED),
+    ("abc", "!", SKIPPED),
+    ("'false'", "!", SKIPPED), ('"false"', "!", SKIPPED), ("''", "!", RAN), ('""', "!", RAN),
+    ("'0'", "!", SKIPPED), ("'null'", "!", SKIPPED),
+    ("1", "== 1", RAN), ("0", "== 1", SKIPPED), ("'1'", "== 1", RAN), ("true", "== 1", RAN),
+    ("1.0", "== 1", SKIP_WHERE + "unquoted YAML float: '1.0'"),
+    ("0x10", "== 1", SKIP_WHERE + "unquoted YAML integer: '0x10'"),
+    ("null", "== 1", SKIPPED),
+)
+
+
+def _leg_scalar_sites(written: str, condition: str):
+    step = SKIP_IF_STEP if condition == "!" else EQ_ONE_IF_STEP
+    job = _stub_job("j", _stub_matrix(f"skip: {written}"), step)
+    names_patch, load_patch = _with_stub_workflows(
+        {"w.yml": _stub_workflow("pull_request", job)})
+    with names_patch, load_patch:
+        sites, problems = _hosted_pr_rust_cache_sites()
+    return sorted(sites), problems
+
+
+class LegScalarForms9771R1(unittest.TestCase):
+    """#9771 r1 finding 1: for every plain scalar a matrix leg can carry, a consumer of the leg
+    reader gets the typed value or the reader reports a problem; a running rust-cache site is never
+    returned as no site without a problem."""
+
+    def test_every_scalar_form_gives_the_exact_site_set_or_problem(self) -> None:
+        for written, condition, want in LEG_SCALAR_ROWS:
+            with self.subTest(written=written, condition=condition):
+                sites, problems = _leg_scalar_sites(written, condition)
+                if want == RAN:
+                    self.assertEqual((len(sites), problems), (1, []))
+                    self.assertEqual(sites[0][:2], SITE_PREFIX)
+                elif want == SKIPPED:
+                    self.assertEqual((sites, problems), ([], []))
+                else:
+                    self.assertEqual((sites, problems), ([], [want]))
+
+    def test_exact_site_keys_for_the_typed_rows(self) -> None:
+        self.assertEqual(_leg_scalar_sites("False", "!"), ([("w.yml", "j", "skip=False")], []))
+        self.assertEqual(_leg_scalar_sites("false", "!"), ([("w.yml", "j", "skip=False")], []))
+        self.assertEqual(_leg_scalar_sites("0", "!"), ([("w.yml", "j", "skip=0")], []))
+        self.assertEqual(_leg_scalar_sites("null", "!"), ([("w.yml", "j", "skip=None")], []))
+
+    def test_typed_values_reach_every_consumer(self) -> None:
+        def leg_of(written: str) -> dict[str, object]:
+            (leg,) = _matrix_include(_leg_job("          - skip: " + written))
+            return leg
+        self.assertEqual(leg_of("False"), {"skip": False})
+        self.assertEqual(leg_of("null"), {"skip": None})
+        self.assertEqual(leg_of("~"), {"skip": None})
+        self.assertEqual(leg_of(""), {"skip": None})
+        self.assertEqual(leg_of("0"), {"skip": 0})
+        self.assertEqual(leg_of("12"), {"skip": 12})
+        self.assertEqual(leg_of("no"), {"skip": "no"})
+        self.assertEqual(leg_of("'false'"), {"skip": "false"})
+        self.assertIsInstance(leg_of("'false'")["skip"], QuotedStr)
+        self.assertIs(_eval_if("!matrix.skip", {"skip": False}), True)
+        self.assertIs(_eval_if("matrix.skip == 1", {"skip": 1}), True)
+
+    def test_a_typed_value_in_runs_on_and_commands_renders_as_the_runner_text(self) -> None:
+        self.assertEqual(_runs_on(Job("j", ["    runs-on: ${{ matrix.os }}"]), {"os": 12}), "12")
+        self.assertEqual(_expand_matrix("cargo build -j ${{ matrix.n }}", {"n": 4}),
+                         "cargo build -j 4")
+        with self.assertRaises(AssertionError) as caught:
+            _runs_on(Job("j", ["    runs-on: ${{ matrix.os }}"]), {"os": None})
+        self.assertEqual(str(caught.exception),
+                         "j: runs-on reads matrix.os, which is null on leg 'os=None'")
+
+
+# --- #9771 r1 (finding 2): a called workflow that reads as nothing is a problem --------------------
+NO_JOBS_PROBLEM = ("caller.yml: call: reusable workflow './.github/workflows/inner.yml' has no "
+                   "readable jobs")
+NEITHER_PROBLEM = "caller.yml: call: job has neither a readable runs-on nor a readable uses"
+CALLEE_ROWS: tuple[tuple[str, str], ...] = (
+    ("", NO_JOBS_PROBLEM),
+    ("   \n\n", NO_JOBS_PROBLEM),
+    ("this is not a workflow\njust text\n", NO_JOBS_PROBLEM),
+    ("name: x\non:\n  workflow_call:\njobs: {}\n", NO_JOBS_PROBLEM),
+    ("name: x\non:\n  workflow_call:\njobs:\n", NO_JOBS_PROBLEM),
+    ("name: x\non:\n  workflow_call:\n", NO_JOBS_PROBLEM),
+)
+CALLER_FORMS: tuple[tuple[str, str], ...] = (
+    ("  call:\n    uses: ./.github/workflows/inner.yml\n", ""),
+    ("  call:\n    'uses': ./.github/workflows/inner.yml\n", ""),
+    ('  call:\n    "uses": ./.github/workflows/inner.yml\n', ""),
+    ("  call:\n    uses: './.github/workflows/inner.yml'\n", ""),
+    ("  call:\n    uses: ./.github/workflows/inner.yml # c\n", ""),
+    ("  call:\n      uses: ./.github/workflows/inner.yml\n", ""),
+    ("  call:\n      'uses': ./.github/workflows/inner.yml\n", ""),
+    ("  call:\n    name: x\n", NEITHER_PROBLEM),
+    ("  call:\n      name: x\n", NEITHER_PROBLEM),
+    ("  call:\n    'runs-on': ubuntu-latest\n", NEITHER_PROBLEM),
+)
+
+
+class UnreadableCallee9771R1(unittest.TestCase):
+    """#9771 r1 finding 2: a called workflow with zero readable jobs, or a job with neither a
+    readable runs-on nor a readable uses, is a problem with an exact reason, never a pass."""
+
+    def test_a_callee_with_no_readable_jobs_is_a_problem(self) -> None:
+        for text, problem in CALLEE_ROWS:
+            with self.subTest(callee=text):
+                texts = {"caller.yml": _stub_workflow("pull_request", CALLER_CALLS_INNER),
+                         "inner.yml": text}
+                self.assertEqual(_under_stubs(texts, _hosted_pr_rust_cache_sites), ({}, [problem]))
+
+    def test_every_caller_spelling_is_read_as_a_call_or_a_problem(self) -> None:
+        inner = _stub_workflow("workflow_call", _stub_job("inner"))
+        for call, problem in CALLER_FORMS:
+            with self.subTest(call=call):
+                texts = {"caller.yml": _stub_workflow("pull_request", call), "inner.yml": inner}
+                sites, problems = _under_stubs(texts, _hosted_pr_rust_cache_sites)
+                if problem:
+                    self.assertEqual((sorted(sites), problems), ([], [problem]))
+                else:
+                    self.assertEqual((sorted(sites), problems),
+                                     ([("caller.yml", "call/inner", "")], []))
+
+    def test_an_unreadable_uses_value_is_refused_by_name(self) -> None:
+        inner = _stub_workflow("workflow_call", _stub_job("inner"))
+        call = "  call:\n    uses: &a ./.github/workflows/inner.yml\n"
+        texts = {"caller.yml": _stub_workflow("pull_request", call), "inner.yml": inner}
+        self.assertEqual(_under_stubs(texts, _hosted_pr_rust_cache_sites), ({}, [
+            "caller.yml: call.uses: unread YAML form, anchor: '&a ./.github/workflows/inner.yml'"]))
+
+
+# --- #9771 r1 (finding 3): the line readers are linear ----------------------------------------------
+LINEAR_COST_CEILING_SECONDS = 2.0  # measured at the reviewed head: 21.50 s and 7.76 s
+ENV_KEYS_LARGE = 100_000
+AXIS_KEYS_LARGE = 20_000
+
+
+class LinearCost9771R1(unittest.TestCase):
+    """#9771 r1 finding 3: Job.env() and the matrix key reader take linear time in the number of
+    keys (an index look-ahead and a set of seen keys, no list copy or scan per key)."""
+
+    def test_job_env_with_100k_keys_is_linear(self) -> None:
+        lines = ["    env:", *(f"      K{i}: v{i}" for i in range(ENV_KEYS_LARGE))]
+        start = time.monotonic()
+        env = Job("j", lines).env()
+        elapsed = time.monotonic() - start
+        self.assertEqual((len(env), env["K0"], env[f"K{ENV_KEYS_LARGE - 1}"]),
+                         (ENV_KEYS_LARGE, "v0", f"v{ENV_KEYS_LARGE - 1}"))
+        self.assertLess(elapsed, LINEAR_COST_CEILING_SECONDS)
+
+    def test_job_env_nested_lookahead_is_exact(self) -> None:
+        lines = ["    env:", "      A: x", "        deeper", "      B:", "        c: 1", "      D: z"]
+        env = Job("j", lines).env()
+        self.assertEqual([(k, v.nested) for k, v in env.items()],
+                         [("A", "deeper"), ("B", "c: 1"), ("D", "")])
+
+    def test_matrix_with_20k_axis_keys_is_refused_fast_with_the_first_axis(self) -> None:
+        axes = [f"        axis{i}: x" for i in range(AXIS_KEYS_LARGE)]
+        job = Job("j", ["    runs-on: x", "    strategy:", "      matrix:", *axes])
+        start = time.monotonic()
+        with self.assertRaises(AssertionError) as caught:
+            _matrix_include(job)
+        elapsed = time.monotonic() - start
+        self.assertEqual(str(caught.exception), _unread("j: strategy.matrix", R_AXIS, "axis0: x"))
+        self.assertLess(elapsed, LINEAR_COST_CEILING_SECONDS)
+
+    def test_a_duplicate_key_at_the_end_of_20k_keys_is_found_fast(self) -> None:
+        axes = [f"        axis{i}: x" for i in range(AXIS_KEYS_LARGE)] + ["        axis0: y"]
+        job = Job("j", ["    runs-on: x", "    strategy:", "      matrix:", *axes])
+        start = time.monotonic()
+        with self.assertRaises(AssertionError) as caught:
+            _matrix_include(job)
+        elapsed = time.monotonic() - start
+        self.assertEqual(str(caught.exception),
+                         _unread("j: strategy.matrix", R_DUPLICATE, "axis0: y"))
+        self.assertLess(elapsed, LINEAR_COST_CEILING_SECONDS)
+
+
 # ---------------------------------------------------------------------------------------------
 # #9770: whole-step and job-level mirror comparison of every PAIRS row.
 # For every PAIRS row the whole rust-cache step and each mirrored cargo step on both sides are
@@ -3176,9 +3617,15 @@ class PairTable:
         raise KeyError(pr_id)
 
 
-CI_IF_NOT_SKIPPED = "needs.classify.outputs.cargo_skip != 'true'"
-CI_IF_HOSTED = CI_IF_NOT_SKIPPED + " && runner.environment == 'github-hosted'"
-CI_IF_LOW_MEM = CI_IF_NOT_SKIPPED + " && matrix.leg == 'ubuntu-latest,sqlite'"
+# #9821 (I5) & #8174: every PR-side work step also carries the LEG_SKIP and check_tiers guards; the rows are written out.
+CI_IF_RUNS = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+              "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
+                "'github-hosted' && env.LEG_SKIP != 'true' "
+                "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
+                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                 "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
 WARM_CACHE_ID = "rust-cache"
 WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
@@ -3191,11 +3638,14 @@ CI_CARGO_ENV = "\n".join((
     "TEST_IMPACT_REASON: ${{ needs.classify.outputs.test_impact_reason }}",
     "TEST_IMPACT_COUNT: ${{ needs.classify.outputs.test_impact_count }}",
     "TEST_IMPACT_TOTAL: ${{ needs.classify.outputs.test_impact_total }}",
-    "JOB_TIMEOUT_MIN: 95",
+    "TEST_STEP_DEADLINE_MIN: ${{ steps.test_step_bound.outputs.deadline_min }}",
     "CI_PG_ISOLATE_OFF: ${{ vars.CI_PG_ISOLATE_OFF }}",
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
-    "HOST_SEMAPHORE_MAX_WAIT_SECS: '3600'",
+    "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 CI_RUST_CACHE_ALLOWED = {"if": (CI_IF_HOSTED, None), "id": (None, WARM_CACHE_ID),
                          "name": (None, WARM_CACHE_NAME)}
@@ -3211,20 +3661,26 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("actions/setup-node", "actions/setup-node", {"if": (CI_IF_HOSTED, None)}),
             Row("Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
                 "Install Rust 1.99.1 (matches rust-toolchain.toml pin)",
-                {"if": (CI_IF_NOT_SKIPPED, None)}),
+                {"if": (CI_IF_RUNS, None)}),
             Row(RUST_CACHE, RUST_CACHE, CI_RUST_CACHE_ALLOWED),
             Row("Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 "Low-mem hosted sqlite link (debuginfo=0, system ld — mold isolation)",
                 {"if": (CI_IF_LOW_MEM, None)}),
             Row("Run tests (impact-aware)", "Build the test targets (no run)", {
                 "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
-                "if": (CI_IF_NOT_SKIPPED, WARM_IF_CACHE_MISS), "env": (CI_CARGO_ENV, None)}),
+                "id": ("run-tests", None),
+                "if": (CI_IF_RUNS, WARM_IF_CACHE_MISS), "env": (CI_CARGO_ENV, None),
+                "timeout-minutes": ("${{ fromJSON(steps.test_step_bound.outputs.minutes) }}", None)}),
         ),
         pr_only=(
             "Record job start (#6795)",
+            "Install cargo-nextest (#7259)",
             "Fork-PR refusal (self-hosted legs never run fork code)",
+            "Draft skip (#9821)",
             "Prune stale runner TMPDIR (#8634)",
+            "Purge runner TMPDIR leftovers (#7748)",
             "cargo_skip short-circuit",
+            "Enterprise-fed leg inactive on this run (#8174)",
             "Per-runner cargo target (#7188)",
             "sccache build cache (#7199)",
             "Ensure python3 + node present (self-hosted;",
@@ -3234,9 +3690,13 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
             "Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)",
             "Load gate (#6795)",
+            "Test step bound (#9852)",
             "Upload test results (durable audit history)",
             "Upload shard logs (#6344)",
             "Upload isolated-lane per-binary logs (#6383)",
+            "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
+            "Red cause summary (#9709)",
+            "Redact isolated-lane per-binary logs (issue 9592)",
             "Trim target/debug before the cache save (hosted)",
             "Cleanup enterprise-fed ephemeral db",
             "sccache hit-rate summary (#7199)",
@@ -3244,12 +3704,16 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Prune stale runner artifacts (#7188)",
             "Sweep target/debug to the size cap (self-hosted)",
             "Sweep per-runner cargo target to the size cap (self-hosted,",
+            "Purge runner TMPDIR leftovers (#7748) (post-job)",
         ),
         job_allowed={
             "name": (ANY, ANY), "needs": ("classify", None), "strategy": (ANY, None),
             "runs-on": ('["ubuntu-latest"]', "ubuntu-latest"),
         },
-        env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR},
+        env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR,
+                       "LEG_SKIP": ONE_SIDED_PR,
+                       "LOAD_GATE_SELF_HOSTED": ONE_SIDED_PR,
+                       "LOAD_GATE_MIN_SUITE_SECS": ONE_SIDED_PR},
     ),
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
@@ -3281,6 +3745,7 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Record the coverage sweep start (#9263)",
             "Record the coverage sweep end (#9263)",
             "Name the coverage sweep end (#9263)",
+            "Red cause summary (#9709)",
             "Enforce per-module thresholds",
             "Render coverage comment body (#1993)",
             "Post coverage to PR (sticky) (#1993)",
@@ -3491,7 +3956,12 @@ PAIR_STEP_NAMES_9770 = {
                      "Free disk + add swap (#1148 belt-and-suspenders, aggressive)",
                      "Install Rust 1.99.1"),
 }
+# Keys that neither cargo step of a pair may carry. ci.yml's PR cargo step carries
+# `timeout-minutes` since #9852 (pinned by its Row), so that one pair is exempt for that key
+# only; `test_the_ci_test_step_timeout_is_pinned_9852` proves the pin and the warm-side absence.
 UNPINNED_ABSENT_STEP_KEYS = ("working-directory", "continue-on-error", "timeout-minutes")
+PINNED_PR_STEP_KEY_9852 = {"ci.yml": "timeout-minutes"}
+CI_TEST_STEP_TIMEOUT_9852 = "${{ fromJSON(steps.test_step_bound.outputs.minutes) }}"
 UNPINNED_ABSENT_JOB_KEYS = ("services", "concurrency", "outputs", "environment", "continue-on-error")
 SIDES_9770 = ("pr", "warm")
 # Hand-written per PR workflow: the "<workflow>:<job>" label of its PR side and of its warm side.
@@ -3524,11 +3994,14 @@ CI_CARGO_ENV_9770 = "\n".join((
     "TEST_IMPACT_REASON: ${{ needs.classify.outputs.test_impact_reason }}",
     "TEST_IMPACT_COUNT: ${{ needs.classify.outputs.test_impact_count }}",
     "TEST_IMPACT_TOTAL: ${{ needs.classify.outputs.test_impact_total }}",
-    "JOB_TIMEOUT_MIN: 95",
+    "TEST_STEP_DEADLINE_MIN: ${{ steps.test_step_bound.outputs.deadline_min }}",
     "CI_PG_ISOLATE_OFF: ${{ vars.CI_PG_ISOLATE_OFF }}",
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
-    "HOST_SEMAPHORE_MAX_WAIT_SECS: '3600'",
+    "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 
 
@@ -3806,14 +4279,43 @@ class PairMirrorFixtures9770(unittest.TestCase):
             for side in SIDES_9770:
                 ident = pr_cargo if side == "pr" else warm_cargo
                 for key, value, seen in added:
-                    if key == "id" and pair[0] == "coverage.yml":
-                        continue  # pinned by the hand table (id: sweep, #9263); see the test below
+                    if key == "id" and pair[0] in ("ci.yml", "coverage.yml"):
+                        continue  # pinned by the hand table (ci.yml id: run-tests, #9592; coverage.yml id: sweep, #9263); see tests below
+                    if PINNED_PR_STEP_KEY_9852.get(pair[0]) == key:
+                        continue  # pinned on the PR cargo step (#9852); see the test below
                     with self.subTest(pair=pair[2], side=side, key=key):
                         problems = _mutated_9770(pair, side, lambda wf, job: _on_step_9770(
                             wf, job, ident, _add_step_key_9770(key, value)))
                         pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
                         self.assertEqual(problems, [_differs_9770(
                             pair, pr_cargo, warm_cargo, key, pr_value, warm_value)])
+
+    def test_the_run_tests_id_is_pinned_on_the_pr_cargo_step_9592(self) -> None:
+        """#9592 gave `Run tests (impact-aware)` the id `run-tests` that its isolated-binaries step reads."""
+        pair = PAIRS[0]
+        pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+        renamed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _sub_in_lines_9770("id: run-tests", "id: zz")))
+        self.assertEqual(renamed, [_table_9770(pair, "pr", pr_cargo, "id", "zz", "run-tests")])
+        warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+            wf, job, warm_cargo, _add_step_key_9770("id", "run-tests")))
+        self.assertEqual(warm_added, [_table_9770(pair, "warm", warm_cargo, "id", "run-tests", None)])
+
+    def test_the_ci_test_step_timeout_is_pinned_9852(self) -> None:
+        """#9852 gave `Run tests (impact-aware)` a computed `timeout-minutes`; the warm step has none."""
+        pair = PAIRS[0]
+        pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+        changed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _sub_in_lines_9770(
+                f"timeout-minutes: {CI_TEST_STEP_TIMEOUT_9852}", "timeout-minutes: x")))
+        self.assertEqual(changed, [_table_9770(
+            pair, "pr", pr_cargo, "timeout-minutes", "x", CI_TEST_STEP_TIMEOUT_9852)])
+        for added in ("x", CI_TEST_STEP_TIMEOUT_9852):
+            with self.subTest(added=added):
+                warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+                    wf, job, warm_cargo, _add_step_key_9770("timeout-minutes", added)))
+                self.assertEqual(warm_added, [_table_9770(
+                    pair, "warm", warm_cargo, "timeout-minutes", added, None)])
 
     def test_the_coverage_sweep_id_is_pinned_on_the_pr_cargo_step_9263(self) -> None:
         """#9263 gave `Generate coverage JSON` the id `sweep` that its end-of-sweep step reads."""
@@ -3901,20 +4403,31 @@ class PairMirrorFixtures9770(unittest.TestCase):
                                                 "appears 3 times"])
 
     def test_the_hand_table_pins_the_allowed_differences(self) -> None:
-        ci_if_hosted = "needs.classify.outputs.cargo_skip != 'true' && runner.environment == 'github-hosted'"
+        ci_if_hosted = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
+                        "'github-hosted' && env.LEG_SKIP != 'true' "
+                        "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+        ci_if_runs = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+                      "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
         ci = PAIR_TABLES[("ci.yml", "check")]
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["if"], (ci_if_hosted, None))
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["id"], (None, "rust-cache"))
         self.assertEqual(ci.row_for("Install Rust 1.99.1 (matches rust-toolchain.toml pin)")
-                         .allowed["if"], ("needs.classify.outputs.cargo_skip != 'true'", None))
+                         .allowed["if"], (ci_if_runs, None))
         self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["shell"], ("bash", None))
         self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["if"],
-                         ("needs.classify.outputs.cargo_skip != 'true'",
-                          "steps.rust-cache.outputs.cache-hit != 'true'"))
+                         (ci_if_runs, "steps.rust-cache.outputs.cache-hit != 'true'"))
         self.assertEqual(ci.row_for("Run tests (impact-aware)").allowed["env"][1], None)
         self.assertEqual(ci.job_allowed["needs"], ("classify", None))
         self.assertEqual(ci.job_allowed["runs-on"], ('["ubuntu-latest"]', "ubuntu-latest"))
-        self.assertEqual(ci.env_one_sided, {"SELF_HOSTED_TARGET_CAP_BYTES": "pr"})
+        self.assertEqual(ci.row_for("Low-mem hosted sqlite link (debuginfo=0, system ld "
+                                    "— mold isolation)").allowed["if"],
+                         ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
+                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                          "&& contains(needs.classify.outputs.check_tiers, matrix.tier)", None))
+        self.assertIn("Draft skip (#9821)", ci.pr_only)
+        self.assertEqual(ci.env_one_sided,
+                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",
+                          "LOAD_GATE_SELF_HOSTED": "pr", "LOAD_GATE_MIN_SUITE_SECS": "pr"})
         cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
         self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))

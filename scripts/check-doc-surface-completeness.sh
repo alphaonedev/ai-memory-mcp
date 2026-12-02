@@ -8,7 +8,7 @@
 # register `.local-runs/3x7-2026-08-09/lane2-api-netnew-register.md` §E).
 #
 # THE DEFECT THIS CLOSES. `scripts/check-docs-vs-ssot.sh` (gate 4) and
-# `scripts/check-doc-symbol-anchors.sh` (gate 9) both answer "is this
+# `scripts/check-doc-symbol-anchors.py` (gate 9) both answer "is this
 # CITED value / symbol RIGHT?" — an ACCURACY axis. NEITHER answers "is
 # anything MISSING?" — a COMPLETENESS axis. #2831 found, by three trivial
 # diffs, that a reference doc can be a full release behind while every
@@ -256,7 +256,7 @@ MDEOF
 
     # ---- fail CLOSED on an analysis-engine error (#2713 shape) -------
     write_clean
-    prefix_shape="$(v="$(python3 -c 'import sys; sys.exit(3)')" || true; [[ -z "$v" ]] && echo "WOULD-PRINT-PASS")"
+    prefix_shape="$(v="$(python3 -I -c 'import sys; sys.exit(3)')" || true; [[ -z "$v" ]] && echo "WOULD-PRINT-PASS")"
     [[ "$prefix_shape" == "WOULD-PRINT-PASS" ]] || {
         echo "FAIL: self-test R-203 — the pre-fix \`|| true\` shape did not reproduce the false-PASS fail-open" >&2; exit 1; }
     fault_rc=0
@@ -291,7 +291,7 @@ cd "$REPO_ROOT"
 ALLOWLIST="$REPO_ROOT/scripts/qc-allowlists/doc-surface-completeness-allow.txt"
 
 if ! violations="$(
-    REPO_ROOT="$REPO_ROOT" python3 - <<'PY'
+    REPO_ROOT="$REPO_ROOT" python3 -I - <<'PY'
 import glob
 import os
 import re
