@@ -298,11 +298,12 @@ pub(crate) fn handle_atomise_for_caller(
     mcp_client: Option<&str>,
     read_caller: Option<&str>,
 ) -> anyhow::Result<Value> {
-    let args =
-        match atomise_precheck(params, tier, handler.is_some()).map_err(anyhow::Error::msg)? {
-            AtomisePrecheck::TierLocked(envelope) => return Ok(envelope),
-            AtomisePrecheck::EngineRequired(args) => args,
-        };
+    let args = match atomise_precheck(params, tier, handler.is_some())
+        .map_err(crate::errors::invalid_input)?
+    {
+        AtomisePrecheck::TierLocked(envelope) => return Ok(envelope),
+        AtomisePrecheck::EngineRequired(args) => args,
+    };
     let Some(handler) = handler else {
         // UNREACHABLE by construction: `atomise_precheck` returns
         // `EngineRequired` only when `handler_present` is true. Fail CLOSED to
@@ -341,7 +342,9 @@ pub(crate) fn handle_atomise_for_caller(
             (field_names::ATOM_COUNT): result.atom_count,
             (field_names::ARCHIVED_AT): result.archived_at,
         })),
-        Err(AtomiseError::NotFound) => Err(anyhow::anyhow!("MEMORY_NOT_FOUND: {memory_id}")),
+        Err(AtomiseError::NotFound) => Err(crate::errors::refusal(format!(
+            "MEMORY_NOT_FOUND: {memory_id}"
+        ))),
         Err(AtomiseError::AlreadyAtomised {
             source_id,
             existing_atom_ids,
@@ -359,13 +362,13 @@ pub(crate) fn handle_atomise_for_caller(
         // #3713 — the stable slug stays (the CLI / HTTP twins key on it); the
         // detail behind it is the curator's own text and goes to the operator
         // log through the ONE funnel, which renders the class to the caller.
-        Err(AtomiseError::CuratorFailed(detail)) => Err(anyhow::anyhow!(
+        Err(AtomiseError::CuratorFailed(detail)) => Err(crate::errors::refusal(format!(
             "CURATOR_FAILED: {}",
             crate::mcp::error_text::mcp_foreign_err(
                 "atomise curator",
                 crate::mcp::error_text::llm(detail)
             )
-        )),
+        ))),
         Err(AtomiseError::SourceTooSmall) => Ok(json!({
             "source_too_small": true,
             "source_id": memory_id,
@@ -377,7 +380,9 @@ pub(crate) fn handle_atomise_for_caller(
             // `Atomiser::atomise_sync` step 8). We surface it
             // verbatim so the operator's log analyser sees the
             // index without a second roundtrip.
-            Err(anyhow::anyhow!("GOVERNANCE_REFUSED: {detail}"))
+            Err(crate::errors::refusal(format!(
+                "GOVERNANCE_REFUSED: {detail}"
+            )))
         }
         Err(AtomiseError::SignerError(detail)) => {
             tracing::error!(
@@ -390,22 +395,24 @@ pub(crate) fn handle_atomise_for_caller(
                 "SIGNER_ERROR: signing the atomisation record failed",
             ))
         }
-        Err(AtomiseError::DbError(detail)) => Err(anyhow::anyhow!(
+        Err(AtomiseError::DbError(detail)) => Err(crate::errors::refusal(format!(
             "DB_ERROR: {}",
             crate::mcp::error_text::mcp_foreign_err(
                 "atomise store",
                 crate::errors::MemoryError::DatabaseError(detail)
             )
-        )),
+        ))),
         // ARCH-5 (FX-6) — recursive-primitive refusal mirroring the
         // `REFLECTION_DEPTH_EXCEEDED` / `SYNTHESIS_DEPTH_EXCEEDED` wire
         // shape on the MCP surface (Err string prefixed with the stable
         // slug). Downstream MCP clients can switch on the slug without
         // parsing the prose.
-        Err(AtomiseError::DepthExceeded { attempted, cap }) => Err(anyhow::anyhow!(
-            "ATOMISATION_DEPTH_EXCEEDED: atomisation depth {attempted} would exceed \
-             compiled max_atomisation_depth {cap}"
-        )),
+        Err(AtomiseError::DepthExceeded { attempted, cap }) => {
+            Err(crate::errors::refusal(format!(
+                "ATOMISATION_DEPTH_EXCEEDED: atomisation depth {attempted} would exceed \
+                 compiled max_atomisation_depth {cap}"
+            )))
+        }
     }
 }
 

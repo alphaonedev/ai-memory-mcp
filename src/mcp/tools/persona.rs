@@ -152,9 +152,9 @@ pub(crate) fn handle_persona_generate_inner(
     // Tier gate — refuse below smart so we never blow the budget by
     // accidentally firing curator synthesis on a keyword-only daemon.
     if !matches!(tier, FeatureTier::Smart | FeatureTier::Autonomous) {
-        return Err(anyhow::anyhow!(
+        return Err(crate::errors::refusal(format!(
             "memory_persona_generate requires smart tier or higher (current: {tier:?})"
-        ));
+        )));
     }
     let llm = llm.ok_or_else(|| {
         anyhow::Error::msg(
