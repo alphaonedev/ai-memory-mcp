@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test-impact selection honours manifest-owned qual_* pins (#8077)."""
 
-import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +11,9 @@ import tempfile
 import unittest.mock
 
 REPO = Path(__file__).resolve().parents[3]
+# `python3 -I FILE` leaves scripts/ci off sys.path; append it (never insert at 0) (#9399).
+sys.path.append(str(REPO / "scripts" / "ci"))
+import test_impact as TEST_IMPACT_MOD  # noqa: E402
 SCRATCH = REPO / ".local-runs"
 SELECTOR = REPO / "scripts/ci/test_impact.py"
 GATE = REPO / "scripts/ci/manifest_owned_paths.py"
@@ -256,9 +258,7 @@ class OwnedPathsSelectionTest(unittest.TestCase):
         self.assertNotIn("listing defect", three["test_impact_reason"])
 
     def test_parse_path_listing_defects_8077_o1(self):
-        spec = importlib.util.spec_from_file_location("test_impact_under_test", str(SELECTOR))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = TEST_IMPACT_MOD
         self.assertEqual(mod.parse_path_listing(b""), ([], None))
         self.assertEqual(mod.parse_path_listing(b"a/b.rs\0c.md\0"), (["a/b.rs", "c.md"], None))
         for raw in (b"a\0\0", b"\xff\0", b"a\nb\0", b"a\rb\0", b"a"):
@@ -300,9 +300,7 @@ class GateRunnerBranchTest(unittest.TestCase):
         SCRATCH.mkdir(exist_ok=True)
         self.repo = Path(tempfile.mkdtemp(dir=str(SCRATCH)))
         self.addCleanup(shutil.rmtree, str(self.repo), True)
-        spec = importlib.util.spec_from_file_location("test_impact_under_test", str(SELECTOR))
-        self.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.module)
+        self.module = TEST_IMPACT_MOD
         (self.repo / GATE_REL).parent.mkdir(parents=True)
 
     def test_timeout_fails_closed(self):

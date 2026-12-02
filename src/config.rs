@@ -973,7 +973,7 @@ pub struct CapabilityModels {
 /// - `llm` — `"none"` when no LLM is configured; bare `model` for
 ///   Ollama backends (legacy banner shape); `backend:model` for
 ///   every OpenAI-compatible vendor (xAI, OpenAI, Anthropic,
-///   Gemini, Kimi, Qwen, Mistral, Groq, Together,
+///   Gemini, Mistral, Groq, Together,
 ///   Cerebras, OpenRouter, Fireworks, LMStudio, vLLM, llama.cpp).
 /// - `embedding` — `"none"` when the tier preset disables the
 ///   embedder (`keyword` tier); otherwise the resolver's canonical
@@ -3864,9 +3864,9 @@ pub struct LlmSection {
     /// Backend selector. One of: `ollama` (native `/api/chat` +
     /// `/api/embed`, no auth), `openai-compatible` (generic; requires
     /// explicit `base_url`), or an alias that pre-fills `base_url`
-    /// (`openai`, `xai`, `anthropic`, `gemini`, `kimi`,
-    /// `qwen`, `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
-    /// `fireworks`, `lmstudio`). Unset = inherit legacy resolution
+    /// (`openai`, `xai`, `anthropic`, `gemini`,
+    /// `mistral`, `groq`, `together`, `cerebras`, `openrouter`,
+    /// `fireworks`, `lmstudio`, `vllm`). Unset = inherit legacy resolution
     /// (treated as `ollama`).
     pub backend: Option<String>,
 
@@ -7763,8 +7763,6 @@ fn backend_default_model(backend: &str) -> &'static str {
         "openai" => "gpt-5",
         "anthropic" => "claude-opus-4.7",
         "gemini" => "gemini-2.0-flash",
-        "kimi" | "moonshot" => "moonshot-v1-8k",
-        "qwen" | "dashscope" => "qwen-max",
         "mistral" => "mistral-large-latest",
         "groq" => "llama-3.3-70b-versatile",
         "together" => "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -7802,8 +7800,7 @@ fn backend_default_base_url(backend: &str) -> &'static str {
 /// its arm in `crate::llm::default_base_url_for_alias` — which stays
 /// the alias SSOT — AND its name here.
 pub(crate) const RECOGNIZED_LLM_BACKENDS: &str = "ollama, openai-compatible, openai, xai, \
-     anthropic, gemini, kimi, moonshot, qwen, dashscope, mistral, groq, together, cerebras, \
-     openrouter, fireworks, lmstudio, vllm";
+     anthropic, gemini, mistral, groq, together, cerebras, openrouter, fireworks, lmstudio, vllm";
 
 /// #3627 — true when `backend` names a selector the substrate can
 /// actually build a wire shape for.
@@ -7848,8 +7845,6 @@ fn alias_api_key_env_vars_for_resolver(alias: &str) -> &'static [&'static str] {
         "xai" => &["XAI_API_KEY"],
         "anthropic" => &["ANTHROPIC_API_KEY"],
         "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        "kimi" | "moonshot" => &["MOONSHOT_API_KEY", "KIMI_API_KEY"],
-        "qwen" | "dashscope" => &["DASHSCOPE_API_KEY", "QWEN_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
@@ -10606,71 +10601,12 @@ pub(crate) fn test_env_mutex() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// Role env marker for [`run_env_isolated_child_or_spawn`] (#2905).
+/// The env-isolation child-spawn helpers live in `test_support` so this file
+/// stays under its QUAL-10 ceiling (#2967 r5); callers keep this path.
 #[cfg(test)]
-pub(crate) const TEST_ENV_ISOLATION_ROLE_ENV: &str = "AI_MEMORY_TEST_ENV_ISOLATION_ROLE";
-
-/// #2905 test-isolation: run an env-MUTATING posture / security-profile
-/// test in an ISOLATED CHILD process so its process-global
-/// `std::env::set_var`s cannot leak to concurrent handler tests in the
-/// same `--lib` binary.
-///
-/// The class this closes (a `lib-test-blind-spots` process-global
-/// interference): `security_profile::enforce_at_boot` writes
-/// `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` (and the rest of the `asi-hard`
-/// KNOBS) into the process env, and the HTTP create handler tests read
-/// that env WITHOUT taking [`test_env_lock`], so during a posture test's
-/// set→remove window a concurrent create test fail-closes with `403`
-/// instead of `201`. `enforce_at_boot`'s `set_var` is only safe in the
-/// synchronous pre-runtime phase (its own module doc) — never on the
-/// parallel libtest harness. Precedent for this fix:
-/// `governance::deferred_audit` + `recover::durability` `current_exe()`
-/// role-env subprocess isolation.
-///
-/// Returns `true` in the PARENT role — the caller MUST `return` immediately,
-/// because the real assertions already ran (and passed) in the spawned
-/// child. Returns `false` in the CHILD role — the caller runs its body,
-/// alone in a fresh process where its `set_var`s cannot race any other test.
-///
-/// `exact_path` MUST be the test's full `module::tests::fn_name` path. A
-/// mistyped path would run ZERO tests and libtest would STILL exit 0 — a
-/// silent false-green (the #2444 shape) — so the parent additionally
-/// asserts the child stdout reports `1 passed` and never `0 passed`.
-#[cfg(test)]
-pub(crate) fn run_env_isolated_child_or_spawn(exact_path: &str) -> bool {
-    let _ = crate::identity::test_key_dir::install();
-    if std::env::var(TEST_ENV_ISOLATION_ROLE_ENV).as_deref() == Ok("child") {
-        return false; // caller runs the real body in this isolated child
-    }
-    // The child inherits the parent's environment (incl. AI_MEMORY_NO_CONFIG
-    // and TMPDIR), so we only add the role marker.
-    // Route the spawn through the #1937 audited chokepoint (never a raw
-    // process-constructor, which the `spawn_audit_gate_1937` guard bans
-    // outside `src/spawn_audit.rs`). The best-effort audit emit is a no-op
-    // here because no spawn-audit DB is seeded in a unit-test process.
-    let output = crate::spawn_audit::audited_command(
-        std::env::current_exe().expect("current_exe for env-isolated test spawn"),
-        "config::run_env_isolated_child_or_spawn",
-    )
-    .args(["--exact", exact_path, "--nocapture", "--test-threads=1"])
-    .env(TEST_ENV_ISOLATION_ROLE_ENV, "child")
-    .output()
-    .expect("spawn env-isolated child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "env-isolated child test {exact_path} FAILED:\n--- child stdout ---\n{stdout}\n--- child stderr ---\n{stderr}"
-    );
-    // False-green guard: a mistyped `exact_path` runs zero tests and still
-    // exits 0. Require proof exactly one test actually RAN.
-    assert!(
-        stdout.contains("1 passed") && !stdout.contains("0 passed"),
-        "env-isolated child test {exact_path} did NOT run (expected `1 passed`); \
-         a mistyped path silently runs zero tests. child stdout:\n{stdout}"
-    );
-    true // caller must `return`
-}
+pub(crate) use crate::test_support::{
+    run_env_isolated_child_or_spawn, run_env_isolated_child_or_spawn_scrubbing,
+};
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -13954,8 +13890,7 @@ max_page_size = 1000000
     /// (`crate::llm::default_base_url_for_alias`), but
     /// [`RECOGNIZED_LLM_BACKENDS`] — the list the refusal prints — is a
     /// hand-maintained fourth copy of that vocabulary, and it had already
-    /// drifted: it omitted the documented synonyms `moonshot` and
-    /// `dashscope`, which the predicate accepts. A refusal that
+    /// drifted: it omitted documented synonyms that the predicate accepts. A refusal that
     /// under-advertises the accepted set sends an operator to the wrong
     /// remedy, so the two are pinned to agree.
     ///
@@ -13974,10 +13909,6 @@ max_page_size = 1000000
             "xai",
             "anthropic",
             "gemini",
-            "kimi",
-            "moonshot",
-            "qwen",
-            "dashscope",
             "mistral",
             "groq",
             "together",
@@ -14267,7 +14198,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-key"));
         match &resolved.api_key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "XAI_API_KEY"),
-            other => panic!("expected AliasFallback(XAI_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(XAI_API_KEY)", other),
         }
         scrub_llm_env();
     }
@@ -14394,7 +14325,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-config-env-var"));
         match &resolved.api_key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_LLM_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_LLM_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_LLM_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_LLM_KEY");
@@ -14428,10 +14359,10 @@ max_page_size = 1000000
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("lax permissions") && reason.contains("0400"),
-                    "error must name the perm policy: {reason}"
+                    "error must name the perm policy"
                 );
             }
-            other => panic!("expected KeySource::Error(lax perms), got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error(lax perms)", other),
         }
         // Cleanup.
         let _ = std::fs::remove_file(&key_path);
@@ -14747,7 +14678,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("alias-fallback-embed-key"));
         match &resolved.key_source {
             KeySource::AliasFallback(name) => assert_eq!(name, "OPENROUTER_API_KEY"),
-            other => panic!("expected AliasFallback(OPENROUTER_API_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("AliasFallback(OPENROUTER_API_KEY)", other),
         }
         scrub_embed_env();
     }
@@ -14770,7 +14701,7 @@ max_page_size = 1000000
         assert_eq!(resolved.api_key(), Some("via-embed-config-env-var"));
         match &resolved.key_source {
             KeySource::ConfigEnvVar(name) => assert_eq!(name, "MY_CUSTOM_EMBED_KEY"),
-            other => panic!("expected ConfigEnvVar(MY_CUSTOM_EMBED_KEY), got {other:?}"),
+            other => crate::test_support::key_panic("ConfigEnvVar(MY_CUSTOM_EMBED_KEY)", other),
         }
         unsafe {
             std::env::remove_var("MY_CUSTOM_EMBED_KEY");
@@ -14799,15 +14730,18 @@ max_page_size = 1000000
             ..EmbeddingsSection::default()
         });
         let resolved = cfg.resolve_embeddings();
-        assert_eq!(resolved.api_key(), None, "lax-perm file must be refused");
+        assert!(
+            resolved.api_key().is_none(),
+            "lax-perm file must be refused"
+        );
         match &resolved.key_source {
             KeySource::Error(reason) => {
                 assert!(
                     reason.contains("[embeddings].api_key_file") && reason.contains("lax"),
-                    "error must attribute the embeddings field: {reason}"
+                    "error must attribute the embeddings field"
                 );
             }
-            other => panic!("expected KeySource::Error, got {other:?}"),
+            other => crate::test_support::key_panic("KeySource::Error", other),
         }
 
         let _ = std::fs::remove_file(&key_path);

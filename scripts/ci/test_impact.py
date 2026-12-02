@@ -62,6 +62,45 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "test_impact"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "env_file_value", "log_line")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_impact refused::test_impact: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 import tempfile
 
 KEY_IMPACT = "test_impact"
@@ -182,17 +221,15 @@ def emit(key, value):
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
         with open(github_output, "a", encoding="utf-8") as handle:
-            handle.write("%s=%s\n" % (key, value))
-    sys.stdout.write("%s=%s\n" % (key, value))
-    sys.stdout.flush()
+            handle.write("%s=%s\n" % (key, wa.env_file_value(value)))
+    print(wa.log_line("%s=%s" % (key, value)), flush=True)
 
 
 def note(message):
     if os.environ.get("GITHUB_OUTPUT"):
-        sys.stdout.write("::notice::%s\n" % message)
-        sys.stdout.flush()
+        print(wa.annotation("notice", message), flush=True)
     else:
-        sys.stderr.write("[note] %s\n" % message)
+        print(wa.log_line("[note] %s" % message), file=sys.stderr)
 
 
 def emit_all(reason, total=COUNT_ALL):
@@ -367,10 +404,12 @@ def run_self_test():
 
     def check(name, expected, got):
         if expected == got:
-            print("  PASS  %s" % name)
+            print(wa.log_line("  PASS  %s" % name))
             counts["pass"] += 1
         else:
-            print("  FAIL  %s\n        expected: %s\n        got:      %s" % (name, expected, got))
+            print(wa.log_line("  FAIL  %s" % name))
+            print(wa.log_line("        expected: %s" % expected))
+            print(wa.log_line("        got:      %s" % got))
             counts["fail"] += 1
 
     def yes_no(value):
@@ -410,7 +449,7 @@ def run_self_test():
     check("parse_gate_stems rejects an embedded vertical tab", "yes",
           yes_no(parse_gate_stems("p  m  run: cargo test --test qual_a\x0bqual_b\n")[1]))
 
-    print("\n[self-test] %d passed / %d failed" % (counts["pass"], counts["fail"]))
+    print(wa.log_line("[self-test] %d passed / %d failed" % (counts["pass"], counts["fail"])))
     return EXIT_OK if counts["fail"] == 0 else EXIT_FAIL
 
 

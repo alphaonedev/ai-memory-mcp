@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pin the #7160 target-cap sweep wiring in the CI workflows.
 
-Read from the workflow text (stdlib only, Python 3.9+; PyYAML is not
+Read from the workflow text (stdlib only, Python 3.12+; PyYAML is not
 guaranteed on every node). Properties:
 
   (a) every self-hosted leg of the ``check`` matrix runs exactly one sweep
@@ -41,6 +41,9 @@ SWEEP_SCRIPT = "scripts/ci-sweep-target.py"
 CAP_ENV = "SELF_HOSTED_TARGET_CAP_BYTES"
 CAP_VALUE = "42949672960"
 CAP_ARG = "--max-bytes ${{ env.%s }}" % CAP_ENV
+# #9879: the check job is gated by the host semaphore, so its run text holds no ${{ expression; its sweeps read the
+# cap as the workflow env variable it already is.
+CHECK_CAP_ARG = '--max-bytes "${%s:?size cap not set}"' % CAP_ENV
 WORKSPACE_TARGET_ARG = "--target target "
 SHARED_TARGET_ARG = '--target "${CARGO_TARGET_DIR:?'
 ALLOW_ROOT = "--allow-root"
@@ -49,7 +52,7 @@ LOCK_ARG = '--lock "${AI_MEMORY_CI_TARGET_ROOT:?per-runner cache root not set}/.
 SHARED_FLAG = "matrix.shared_target"
 NOT_SHARED_FLAG = "!matrix.shared_target"
 SELF_HOSTED_GUARD = "runner.environment == 'self-hosted'"
-DOCS_ONLY_GUARD = "needs.classify.outputs.docs_only != 'true'"
+DOCS_ONLY_GUARD = "needs.classify.outputs.cargo_skip != 'true'"  # #8322
 ROOT_ENV = "AI_MEMORY_CI_TARGET_ROOT"
 
 
@@ -195,7 +198,9 @@ class CheckJobSweep(unittest.TestCase):
             for idx in range(4):
                 (deps / ("lib%d.rlib" % idx)).write_bytes(b"x" * 600)
             step = [s for s in self.sweeps if runs_on_leg(s, True)][0]
-            run = field(step, "run").replace("${{ env.%s }}" % CAP_ENV, "1000")
+            run = field(step, "run")
+            self.assertIn(CHECK_CAP_ARG, run)
+            env[CAP_ENV] = "1000"
             result = subprocess.run(["bash", "-e", "-c", run], cwd=str(REPO), env=env,
                                     capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -219,7 +224,8 @@ class CheckJobSweep(unittest.TestCase):
             self.assertIn(DOCS_ONLY_GUARD, cond)
             self.assertIn(SELF_HOSTED_GUARD, cond)
             self.assertEqual(field(step, "continue-on-error"), "")
-            self.assertIn(CAP_ARG, field(step, "run"))
+            self.assertIn(CHECK_CAP_ARG, field(step, "run"))
+            self.assertNotIn("${{", field(step, "run"))
 
     def test_sweep_steps_come_after_the_prune_step_7160_s10(self):
         all_steps = steps(self.job)
@@ -228,7 +234,13 @@ class CheckJobSweep(unittest.TestCase):
         self.assertEqual(len(prune), 1)
         self.assertEqual(len(sweep), 2)
         self.assertGreater(min(sweep), prune[0])
-        self.assertEqual(max(sweep), len(all_steps) - 1, "the sweep steps are the last steps")
+        # #7748: the post-job TMPDIR purge is the only step allowed after the sweeps.
+        trailing = [s for s in all_steps[max(sweep) + 1:]]
+        self.assertEqual(
+            [field(s, "name") for s in trailing],
+            ["Purge runner TMPDIR leftovers (#7748) (post-job)"],
+            "the sweep steps are the last steps except the #7748 post-job purge",
+        )
 
 
 class CapLiteral(unittest.TestCase):
@@ -257,7 +269,7 @@ class SweepTestsRunInCi(unittest.TestCase):
 
     SWEEP_TEST_FILE = "scripts/test/test_ci_sweep_target.py"
     PIN_TEST_FILE = "scripts/test/test_workflow_sweep_7160.py"
-    DISCOVERY = "python3 -m unittest discover -s scripts/ci/tests"
+    DISCOVERY = "python3 scripts/ci/run_unit_modules.py"
 
     def setUp(self):
         self.classify = steps(job_lines(read(CI_YML), "classify"))
@@ -277,9 +289,18 @@ class SweepTestsRunInCi(unittest.TestCase):
     def test_classify_job_runs_the_sweep_workflow_pin_7160_f3(self):
         self.assertEqual(len(self.runs(self.PIN_TEST_FILE)), 1)
 
+    # #9593 moved the scripts/ci discovery step out of classify into this job (off the
+    # Check legs' critical path); the pin follows it and proves classify no longer runs it.
+    DISCOVERY_JOB = "build-script-vetting"
+
     def test_existing_discovery_step_is_intact_7160_f3(self):
+        host = steps(job_lines(read(CI_YML), self.DISCOVERY_JOB))
+        found = [s for s in host if field(s, "run") == self.DISCOVERY]
+        self.assertEqual(len(found), 1, "the %s job must run %r exactly once" % (self.DISCOVERY_JOB, self.DISCOVERY))
+
+    def test_classify_no_longer_runs_the_discovery_step_9593(self):
         found = [s for s in self.classify if field(s, "run") == self.DISCOVERY]
-        self.assertEqual(len(found), 1)
+        self.assertEqual(found, [], "classify must not run %r (#9593 moved it)" % self.DISCOVERY)
 
     def test_classify_job_runs_on_linux_so_o_path_exists_7160_f3(self):
         self.assertIn("    runs-on: ubuntu-latest", job_lines(read(CI_YML), "classify"))
