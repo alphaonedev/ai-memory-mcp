@@ -235,9 +235,31 @@ pub fn verify_header_with_nonce(
         .map_err(|_| VerifyError::BadSignature)
 }
 
+/// Test-only in-process override for [`require_sig`] (#9661 M1): lets
+/// integration tests disable signature enforcement without calling
+/// `unsafe { std::env::set_var }` inside multi-threaded Tokio runtimes.
+/// Tri-state: 0 = read env (production default), 1 = force false, 2 = force true.
+static REQUIRE_SIG_TEST_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Test-only in-process override for federation signature enforcement (#9661 M1).
+#[doc(hidden)]
+pub fn set_require_sig_for_test(forced: Option<bool>) {
+    let v = match forced {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    REQUIRE_SIG_TEST_OVERRIDE.store(v, std::sync::atomic::Ordering::Release);
+}
+
 /// Whether the receiver enforces signature verification.
 #[must_use]
 pub fn require_sig() -> bool {
+    match REQUIRE_SIG_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     crate::federation::receive_auth::env_flag_default_on(REQUIRE_SIG_ENV)
 }
 
