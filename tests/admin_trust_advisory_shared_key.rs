@@ -148,11 +148,14 @@ fn build_with_shared_key(
     (router, app_state, f)
 }
 
-fn headers_with_key(api_key: &str, agent_id: &str) -> HeaderMap {
+fn headers_with_key(
+    api_key: &str,
+    agent_id: &str,
+) -> ai_memory::handlers::identity_binding::IdentityHeaders {
     let mut h = HeaderMap::new();
     h.insert("x-api-key", api_key.parse().unwrap());
     h.insert("x-agent-id", agent_id.parse().unwrap());
-    h
+    h.into()
 }
 
 /// `POST /api/v1/gc` — a `require_admin` site. `agent_id` is `None` to let the

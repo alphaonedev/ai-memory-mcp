@@ -1,10 +1,10 @@
 -- Copyright 2026 AlphaOne LLC
 -- SPDX-License-Identifier: Apache-2.0
--- v103 (#4024, v1.0.0, security / data-integrity): durable operation identity
+-- v104 (#4024, v1.0.0, security / data-integrity): durable operation identity
 -- for federated action transitions, recorded in the SAME transaction as the
 -- compare-and-swap that applies the transition. Doc twin of
--- `PostgresStore::migrate_v103` in `src/store/postgres.rs` and the parity twin
--- of migrations/sqlite/0087_v103_action_transition_nonces.sql — see that file
+-- `PostgresStore::migrate_v104` in `src/store/postgres.rs` and the parity twin
+-- of migrations/sqlite/0087_v104_action_transition_nonces.sql — see that file
 -- for the defect and the invariant (a row means "this op WAS applied here").
 -- Additive, idempotent, reversible (DROP TABLE action_transition_nonces).
 CREATE TABLE IF NOT EXISTS action_transition_nonces (

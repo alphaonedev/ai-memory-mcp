@@ -7,7 +7,7 @@
 //! constant, and the `migrate` function out of `src/db.rs` into
 //! this sub-module. Pure refactor — semantics unchanged. The
 //! `MAX_SUPPORTED_SCHEMA` constant in `cli::boot` must still bump
-//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 103).
+//! in lockstep with [`CURRENT_SCHEMA_VERSION`] (current value: 104).
 //! Versions 45/46 are reserved for sibling provenance-write landings
 //! (Gaps 1+2, #884/#885); this crate jumps 44 → 47 for Gap 3 (#886).
 //! v48 (Track D #933) adds the `federation_push_dlq` table so quorum-
@@ -1002,7 +1002,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_api_keys_agent ON agent_api_keys(agent_id);
 /// for schema reporting and compatibility checks. Settled ladder arms still
 /// gate on their own literal rung so adding v98 cannot make a v96 database
 /// skip v97.
-const CURRENT_SCHEMA_VERSION: i64 = 103;
+const CURRENT_SCHEMA_VERSION: i64 = 104;
 
 /// v1.0.0 #2555 — the ABSOLUTE upper ceiling for a `schema_version` stamp,
 /// the single source of truth shared by the SQL-side `CHECK` constraint (the
@@ -1854,19 +1854,29 @@ pub(super) fn repair_under_writer_lock(conn: &Connection) -> Result<bool> {
     Ok(true)
 }
 
-// v103 (#4024, security / data-integrity): durable operation identity for
+// v103 (#4371): clamp `version` counters a peer pinned above the replicated
+// ceiling before the #4218 bound. Data-only; the postgres twin is
+// `PostgresStore::migrate_v103`.
+fn migrate_v103(conn: &Connection) -> Result<()> {
+    super::version_repair_4371::repair_poisoned_versions(conn)?;
+    conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (103)", [])?;
+    Ok(())
+}
+
+// v104 (#4024, security / data-integrity): durable operation identity for
 // federated action transitions — `action_transition_nonces`, written by
 // `actions::transition_cas_once` in the SAME transaction as the CAS, so an
 // op's identity is recorded iff the op was applied. Additive
 // `CREATE TABLE IF NOT EXISTS`, idempotent, reversible (NoLoss). The postgres
-// twin is `PostgresStore::migrate_v103`.
-const MIGRATION_V103_SQLITE: &str =
-    include_str!("../../migrations/sqlite/0087_v103_action_transition_nonces.sql");
+// twin is `PostgresStore::migrate_v104`.
+const MIGRATION_V104_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0087_v104_action_transition_nonces.sql");
 
-fn migrate_v103(conn: &Connection) -> Result<()> {
-    conn.execute_batch(MIGRATION_V103_SQLITE)?;
+fn migrate_v104(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V104_SQLITE)?;
     conn.execute(SQL_CLEAR_SCHEMA_VERSION, [])?;
-    conn.execute("INSERT INTO schema_version (version) VALUES (103)", [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (104)", [])?;
     Ok(())
 }
 
@@ -4604,9 +4614,14 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
             super::agent_projection::migrate_v102(conn)?;
         }
 
-        if version < CURRENT_SCHEMA_VERSION {
-            // v103 (#4024): federated transition identity, atomic with the CAS.
+        if version < 103 {
+            // v103 (#4371): repair counters pinned above the replicated ceiling.
             migrate_v103(conn)?;
+        }
+
+        if version < CURRENT_SCHEMA_VERSION {
+            // v104 (#4024): federated transition identity, atomic with the CAS.
+            migrate_v104(conn)?;
         }
 
         // v88 (#2578, v1.0.0: composite list/archive ordering indexes on

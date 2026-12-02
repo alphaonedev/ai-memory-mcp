@@ -153,6 +153,8 @@ pub(crate) mod tombstone_serial_4029;
 // v1.0.0 #4208 — the evidence-bound route-OUT dequarantine. Own module for the
 // same qual_10 budget reason as `parity_3064` above.
 mod dequarantine_verified_4208;
+mod merge_version_4216;
+mod version_repair_4371;
 
 use crate::models::field_names;
 use crate::models::write_clock::{WriteClock, WriteClockError};
@@ -1794,8 +1796,8 @@ const MIGRATION_V101_A2A_TASKS: &str =
 /// v103 (#4024): durable operation identity for federated action transitions,
 /// recorded in the same transaction as the CAS. The sqlite twin is
 /// `MIGRATION_V103_SQLITE` (`migrations/sqlite/0087_v103_action_transition_nonces.sql`).
-const MIGRATION_V103_ACTION_TRANSITION_NONCES: &str =
-    include_str!("../../migrations/postgres/0060_v103_action_transition_nonces.sql");
+const MIGRATION_V104_ACTION_TRANSITION_NONCES: &str =
+    include_str!("../../migrations/postgres/0060_v104_action_transition_nonces.sql");
 
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
@@ -2189,10 +2191,11 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
 // v102: #8341 SQLite FTS projection guard; postgres version-stamp only
 //       (doc twin migrations/postgres/0059_v102_fts_projection_guard_noop.sql).
-// v103 — #4024: `action_transition_nonces` (additive), the durable operation
+// v103: #4371 clamp poisoned `version` counters above the replicated ceiling.
+// v104 — #4024: `action_transition_nonces` (additive), the durable operation
 //       identity of a federated action transition, written in the CAS
 //       transaction. CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 103;
+const CURRENT_SCHEMA_VERSION: i32 = 104;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -7618,31 +7621,54 @@ impl PostgresStore {
         Ok(())
     }
 
-    /// v103 (#4024): additive `action_transition_nonces` — the durable
-    /// operation identity of a federated action transition, written by
-    /// `action_transition_cas_once` in the CAS transaction. Stamps literal 103.
+    /// v103 (#4371) — clamp `version` counters a peer pinned above the
+    /// replicated ceiling before the #4218 bound, in one transaction with the
+    /// stamp. Data-only, idempotent; twin of the sqlite `migrate_v103`.
     async fn migrate_v103(&self) -> StoreResult<()> {
-        debug_assert!(
-            MIGRATION_V103_ACTION_TRANSITION_NONCES
-                .contains("CREATE TABLE IF NOT EXISTS action_transition_nonces"),
-            "#4024: the v103 DDL doc twin must create the identity table"
-        );
         let mut tx = self
             .pool
             .begin()
             .await
-            .map_err(|e| to_store_err("begin v103 action-transition-nonces migration tx", e))?;
-        sqlx::raw_sql(MIGRATION_V103_ACTION_TRANSITION_NONCES)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("apply v103 action-transition-nonces migration", e))?;
+            .map_err(|e| to_store_err("begin v103 version-repair migration tx", e))?;
+        let (memories, archived) = version_repair_4371::repair_poisoned_versions(&mut tx).await?;
         record_schema_version(&mut tx, 103).await?;
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit v103 migration", e))?;
         tracing::info!(
             target: TRACE_TARGET,
-            "schema migration v103 applied (#4024: federated transition identity is \
+            memories,
+            archived,
+            "schema migration v103 applied (#4371: version counters above the replicated ceiling clamped)"
+        );
+        Ok(())
+    }
+
+    /// v104 (#4024): additive `action_transition_nonces` — the durable
+    /// operation identity of a federated action transition, written by
+    /// `action_transition_cas_once` in the CAS transaction. Stamps literal 104.
+    async fn migrate_v104(&self) -> StoreResult<()> {
+        debug_assert!(
+            MIGRATION_V104_ACTION_TRANSITION_NONCES
+                .contains("CREATE TABLE IF NOT EXISTS action_transition_nonces"),
+            "#4024: the v104 DDL doc twin must create the identity table"
+        );
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v104 action-transition-nonces migration tx", e))?;
+        sqlx::raw_sql(MIGRATION_V104_ACTION_TRANSITION_NONCES)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v104 action-transition-nonces migration", e))?;
+        record_schema_version(&mut tx, 104).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v104 migration", e))?;
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v104 applied (#4024: federated transition identity is \
              recorded atomically with the CAS)"
         );
         Ok(())
@@ -9248,7 +9274,14 @@ impl PostgresStore {
                 .map_err(|e| to_store_err("archive prior content in_place_edit", e))?;
         }
 
-        let new_version = current + 1;
+        // #4218 — checked: a counter at the i64 edge fails the update cleanly
+        // (the tx rolls back on drop) instead of panicking in debug / wrapping
+        // to a negative version in release.
+        let new_version = current
+            .checked_add(1)
+            .ok_or_else(|| StoreError::IntegrityFailed {
+                detail: format!("version counter exhausted for memory {id} (#4218)"),
+            })?;
         // v0.7.0 Provenance Gap 2 (#906) — source_uri ($10) follows
         // COALESCE semantics so a patch that omits source_uri leaves
         // the stored value alone. The expected_version gate is shifted
@@ -26618,6 +26651,15 @@ impl MemoryStore for PostgresStore {
         {
             return Ok(memory.id.clone());
         }
+        // #4216 / #4218 — the slot row's user data + version (locked), and the
+        // inbound version bounded against it.
+        let slot_pre =
+            merge_version_4216::read_slot_preimage(&mut tx, &memory.title, &memory.namespace)
+                .await?;
+        let bounded_version = crate::models::replicated_version::bounded_inbound_version(
+            memory.version,
+            slot_pre.as_ref().map(|p| p.version),
+        );
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite, `SELECT … FOR UPDATE` inside this tx so the probe, the
         // pre-merge snapshot and the newer-wins upsert are atomic under READ
@@ -26938,7 +26980,7 @@ impl MemoryStore for PostgresStore {
         .bind(confidence_decayed_at)
         .bind(memory.entity_id.as_ref())
         .bind(memory.persona_version)
-        .bind(memory.version)
+        .bind(bounded_version)
         .bind(mentioned_entity_id.as_deref())
         .bind(memory.lifecycle_state.as_str())
         .bind(&remote_cid.cid)
@@ -26992,6 +27034,8 @@ impl MemoryStore for PostgresStore {
         // `encrypted_envelope` MUST open under the row's persisted
         // `metadata.agent_id`.
         reconcile_envelope_owner(&mut *tx, &applied_id, &memory.content, &remote_seal).await?;
+        merge_version_4216::bump_if_user_data_changed(&mut tx, slot_pre.as_ref(), &applied_id)
+            .await?;
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2954) — COW SUPERSEDE: the
         // federation newer-wins upsert above rewrote an existing `(title,
         // namespace)` row's durable `content` in place ONLY when the inbound
@@ -27849,7 +27893,7 @@ impl MemoryStore for PostgresStore {
         // mirrors what the original ordered sequence saw.
         sqlx::query(
             "UPDATE memories SET
-                access_count = LEAST(access_count + 1, 1000000),
+                access_count = LEAST(LEAST(access_count, 1000000) + 1, 1000000),
                 last_accessed_at = NOW(),
                 expires_at = CASE
                     WHEN tier = 'long' THEN expires_at
@@ -30229,7 +30273,7 @@ impl MemoryStore for PostgresStore {
                      GROUP BY memory_id
                 )
                 UPDATE memories m SET
-                    access_count = LEAST(m.access_count + a.n, 1000000),
+                    access_count = LEAST(LEAST(m.access_count, 1000000) + a.n, 1000000),
                     last_accessed_at = GREATEST(
                         COALESCE(m.last_accessed_at, a.t_max), a.t_max),
                     expires_at = CASE

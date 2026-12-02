@@ -331,8 +331,9 @@ fn migration_v82_applies_and_is_idempotent() {
     // Fresh open reaches the ladder tip (v102, #8341 FTS projection guard) with the
     // v82 retire columns present.
     let conn = db::open(&path).unwrap();
-    // #8341: tip pin moved 101 -> 102 with the FTS projection guard.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 103);
+    // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
+    // #4024: tip pin moved 103 -> 104 with action_transition_nonces.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 104);
     assert!(
         conn.prepare("SELECT retired_at, retired_by, retire_reason FROM skills LIMIT 0")
             .is_ok(),
