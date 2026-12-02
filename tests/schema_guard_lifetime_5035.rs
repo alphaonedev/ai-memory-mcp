@@ -241,7 +241,7 @@ mod sal {
 
 #[test]
 fn exact_version_hatch_still_admits_and_steady_state_is_untouched_5035() {
-    let _g = common::EnvVarGuard::remove(ENV_ALLOW_SCHEMA_AHEAD);
+    let g = common::EnvVarGuard::remove(ENV_ALLOW_SCHEMA_AHEAD);
     let dir = scratch_tempdir();
     let path = fresh_db(dir.path());
     let conn = ai_memory::db::open(&path).expect("daemon open at tip");
@@ -254,7 +254,7 @@ fn exact_version_hatch_still_admits_and_steady_state_is_untouched_5035() {
     stamp_from_another_connection(&path, ahead);
 
     // A hatch naming a DIFFERENT version must not widen.
-    drop(_g);
+    drop(g);
     let wrong = {
         let _wrong = common::EnvVarGuard::set(ENV_ALLOW_SCHEMA_AHEAD, (ahead + 1).to_string());
         ai_memory::db::insert(&conn, &mk_memory("wrong-hatch"))
