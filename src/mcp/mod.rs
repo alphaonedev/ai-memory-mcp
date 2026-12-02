@@ -8173,6 +8173,8 @@ mod tests {
                         title: title.into(),
                         content: "source observation".into(),
                         metadata: json!({"scope": "collective"}),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
                         ..Memory::default()
                     },
                 )
