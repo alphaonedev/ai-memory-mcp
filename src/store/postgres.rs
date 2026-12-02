@@ -38333,11 +38333,11 @@ mod tests {
     //   cargo test --features sal-postgres store::postgres -- --nocapture
     // ------------------------------------------------------------------
 
-    fn postgres_url() -> Option<String> {
+    pub(super) fn postgres_url() -> Option<String> {
         std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()
     }
 
-    fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
+    pub(super) fn sample_memory(id: &str, ns: &str, title: &str, content: &str) -> Memory {
         let now = chrono::Utc::now().to_rfc3339();
         Memory {
             id: id.to_string(),
@@ -42551,12 +42551,11 @@ mod tests {
                 .execute(&store.pool)
                 .await;
     }
-
-    #[path = "sal_tail_tests_qual10.rs"]
-    mod sal_tail_tests_qual10;
 }
 
 // Test module declarations live at EOF (the literal gate treats code after the
 // first `#[cfg(test)]` as test code).
 #[cfg(test)]
 mod pgvector_preflight_tests_3264;
+#[cfg(test)]
+mod sal_tail_qual10_tests;
