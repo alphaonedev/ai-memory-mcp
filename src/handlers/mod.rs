@@ -103,6 +103,7 @@ pub(crate) fn fed_env_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 pub mod a2a;
 pub mod accept_provenance;
+pub mod ack_barrier;
 pub mod admin;
 pub mod admin_role;
 pub mod agent_api_key;
@@ -119,6 +120,7 @@ pub mod coordination;
 pub mod create;
 pub mod embed_offload;
 pub mod errors;
+pub(crate) mod fed_fanout;
 pub mod federation_receive;
 pub mod federation_signing_check;
 pub mod federation_sync_since;

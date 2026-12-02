@@ -954,8 +954,10 @@ rather than parking a forever-un-approvable pending — then **20 → 21 when
 #3553 landed check #21**, the `PRAGMA synchronous` durability posture, and
 **21 → 22 when #3199 landed check #22 backup-manifest-signing**: the operator public key
 `restore` verifies backup manifests against resolves, and any local operator
-signing key matches it; `N/A` PASS on a postgres backend, where `ai-memory
-backup` is SQLite-only). The four-leg capture
+signing key matches it; in a `sal-postgres` build a postgres backend is checked
+the same way, because its PostgreSQL-native backups are signed with the same
+keys (#10021); in any other build a postgres backend is `N/A` PASS, where
+`ai-memory backup` is SQLite-only). The four-leg capture
 below was taken 2026-08-13 on the release-built binary at the
 post-remediation tree (the merged cert wave: #2915-#2920, #2925-#2927,
 #2929); raw output in `docs/compliance/evidence/cert-54/` (see that
@@ -2206,3 +2208,13 @@ ruling, ratified under adversarial review.
 | F8 — boot-refusal opt-in / unattested; doctor attests its own process; `FED_REQUIRE_POLICY_CURRENT=0` escapes | **PARTIALLY CLOSED 2026-08-13** — #2911 items 1-2 (PR #2918): posture checks #17/#18 self-attest the boot gate and pin FED-RQ-03, and `posture-hardened-boot-refusal.out` demonstrates the armed refusal. Items 3-4 (pin-file parse; doctor attests its own process) remain OPEN in #2911. |
 | F9 — campaign docs on PG16/AGE1.6.0/pgvector0.8.4 vs certified PG18.4/AGE1.7.0/pgvector0.8.5 | §3 stack-evidence note. Campaign-doc refresh: [#2913](https://github.com/alphaonedev/ai-memory-mcp/issues/2913). |
 | F10 LOWs — landing SHA, signer wording, omitted lanes, encryption-gate conflation, §4→§6 numbering | This re-issue. `docs/at-a-glance.html` v0.9-era copy: #2913 item 1 (out of this document's file set). |
+
+## Amendment ledger (rule B, append-only)
+
+### Amendment 2026-11-14
+
+- path: src/federation/sync.rs
+
+### Amendment 2026-11-21
+
+- path: src/federation/mod.rs

@@ -1,4 +1,5 @@
 """Shared constants and helpers for the impact-selection scripts (#8240)."""
+import functools
 import json
 import re
 import sqlite3
@@ -9,6 +10,7 @@ from typing import Dict, List, Optional, Pattern
 IMPACT_DIR = Path(__file__).resolve().parent
 RULES_PATH = IMPACT_DIR / "rules.json"
 SCHEMA_VERSION = 1
+LINE_BREAK_CHARS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 ALL_KEY = "ALL"
 EVENT_PULL_REQUEST = "pull_request"
 EXIT_OK = 0
@@ -56,16 +58,22 @@ create table if not exists symbol_edges (
 """
 
 
+GLOB_CACHE_SIZE = 4096
+
+
 def log(message: str) -> None:
     """Write one diagnostic line to stderr (never to a GitHub output file)."""
     print(message, file=sys.stderr)
 
 
+@functools.lru_cache(maxsize=GLOB_CACHE_SIZE)
 def glob_to_regex(glob: str) -> Pattern:
-    """Translate a path glob to a full-match regex.
+    """Translate a path glob to a full-match regex (compiled once per glob).
 
     `**/` matches zero or more directories, `**` matches anything, `*`
     matches within one path segment and `?` matches one non-slash character.
+    Cached (#9683): the globs come from rules.json, so the set is small, and a
+    100K-path diff otherwise re-translates every glob for every path.
     """
     out: List[str] = []
     i = 0
@@ -132,3 +140,50 @@ def open_existing_db(path: Path) -> sqlite3.Connection:
 def load_settings(con: sqlite3.Connection) -> Dict[str, object]:
     """Return the settings table decoded from JSON."""
     return {k: json.loads(v) for k, v in con.execute("select key, value from settings")}
+
+
+def single_line(value) -> str:
+    """A ``KEY=value`` output-file value on one line (#9365).
+
+    The selector is materialised from the base commit as a closed set of files, so it cannot import
+    ``scripts/ci/workflow_annotation.py`` from the PR tree; this mirrors that module's ``env_file_value``
+    (a parity cell in the #9365 annotation-escape test module pins the two together; the module is named
+    here without its file name so the impact read-set scanner never takes this text for a read of it).
+    """
+    return "".join(" " if char in LINE_BREAK_CHARS
+                   else "\\u%04x" % ord(char) if 0xD800 <= ord(char) <= 0xDFFF else char
+                   for char in str(value))
+
+
+def safe_text(text) -> str:
+    """A value that cannot start or end a workflow command inside a notice or annotation (#9683, #9365).
+
+    The docs-only gate runs from the base commit as a closed set of files, so it cannot import the shared
+    annotation module from the PR tree; this mirrors that module's ``safe_text`` character for character
+    (a parity cell in the #9683 test module compares the two over every code point). A ``:`` followed by
+    ``:`` becomes ``\\x3a``; a ``#`` before ``#`` or ``[`` becomes ``\\x23`` and a ``[`` after ``#``
+    becomes ``\\x5b``; ``\\`` is doubled; ``%`` becomes ``\\x25``; a C0 or C1 control becomes ``\\xNN``;
+    a surrogate, U+2028 or U+2029 becomes ``\\uNNNN``.
+    """
+    text = str(text)
+    last = len(text) - 1
+    pieces = []
+    for index, char in enumerate(text):
+        code = ord(char)
+        if char == ":" and index < last and text[index + 1] == ":":
+            pieces.append("\\x3a")
+        elif char == "#" and index < last and text[index + 1] in "#[":
+            pieces.append("\\x23")
+        elif char == "[" and index > 0 and text[index - 1] == "#":
+            pieces.append("\\x5b")
+        elif char == "\\":
+            pieces.append("\\\\")
+        elif char == "%":
+            pieces.append("\\x25")
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            pieces.append("\\x%02x" % code)
+        elif 0xD800 <= code <= 0xDFFF or code in (0x2028, 0x2029):
+            pieces.append("\\u%04x" % code)
+        else:
+            pieces.append(char)
+    return "".join(pieces)

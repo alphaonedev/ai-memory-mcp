@@ -43,6 +43,26 @@ pub fn command(sandbox: &Path, db: &Path) -> Command {
         .env("HOME", sandbox.join("home"))
         .env("XDG_CONFIG_HOME", sandbox.join("config"))
         .env("AI_MEMORY_KEY_DIR", sandbox.join("keys"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env(
+            ai_memory::governance::audit::WITNESS_KEY_DIR_ENV,
+            sandbox.join("witness-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::RECORDER_KEY_DIR_ENV,
+            sandbox.join("recorder-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::JUDGE_KEY_DIR_ENV,
+            sandbox.join("judge-keys"),
+        )
+        .env(
+            ai_memory::governance::audit::STOPPER_KEY_DIR_ENV,
+            sandbox.join("stopper-keys"),
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
@@ -60,6 +80,7 @@ pub struct Fixture {
 impl Fixture {
     #[must_use]
     pub fn new() -> Self {
+        let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
         let dir = tempfile::tempdir().expect("fixture directory");
         let db = dir.path().join("memory.db");
         drop(ai_memory::db::open(&db).expect("fixture database"));

@@ -55,10 +55,12 @@ const ADMIN_TOKEN: &str = "cov-ga2-admin-token-0123456789abcdef";
 /// #8494 — live registry holding `admin-caller`'s enrolled per-agent key.
 fn admin_enrolled_registry() -> Arc<ai_memory::handlers::identity_binding::EnrolledAgentKeys> {
     let registry = Arc::new(ai_memory::handlers::identity_binding::EnrolledAgentKeys::empty());
-    registry.install(std::collections::HashMap::from([(
-        ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
-        "admin-caller".to_string(),
-    )]));
+    registry.mutate(|m| {
+        *m = std::collections::HashMap::from([(
+            ai_memory::handlers::identity_binding::api_key_sha256_hex(ADMIN_TOKEN),
+            "admin-caller".to_string(),
+        )]);
+    });
     registry
 }
 
@@ -222,6 +224,8 @@ async fn seed_owned_memory(db: &Db, namespace: &str, agent_id: &str) -> String {
         confidence: 1.0,
         priority: 5,
         metadata: json!({ "agent_id": agent_id }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     ai_memory::db::insert(&lock.0, &mem).expect("insert seed memory")
@@ -721,6 +725,8 @@ async fn seed_pending(db: &Db, namespace: &str, requested_by: &str) -> String {
         source: "test".into(),
         confidence: 1.0,
         priority: 5,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
         ..ai_memory::models::Memory::default()
     };
     let mem_id = ai_memory::db::insert(&lock.0, &mem).expect("insert");

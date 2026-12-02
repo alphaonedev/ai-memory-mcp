@@ -329,6 +329,10 @@ fn cli_one_shot_does_not_install_hook() {
     let output = std::process::Command::new(bin)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .args([
             "--db",
             db_path.to_str().unwrap(),

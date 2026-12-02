@@ -168,9 +168,12 @@ fn delete_recording_unheld(conn: &Connection, id: &str) -> Result<bool> {
         return Ok(false);
     }
     let now = Utc::now().to_rfc3339();
-    let signable = forget_tombstone_signable_bytes(id, UNHELD_DELETE_TOMBSTONE_NAMESPACE, &now);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(sig, _)| sig);
+    let signable = forget_tombstone_signing_body(id, UNHELD_DELETE_TOMBSTONE_NAMESPACE, &now);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(sig, _)| sig);
     let recorded = conn.execute(
         "INSERT OR IGNORE INTO forget_tombstones \
              (memory_id, namespace, forgotten_at, agent_id, signature) \

@@ -55,9 +55,12 @@ async fn pg_record_unheld_delete_in_tx(
     }
     let ns = crate::storage::UNHELD_DELETE_TOMBSTONE_NAMESPACE;
     let now_str = chrono::Utc::now().to_rfc3339();
-    let signable = crate::storage::forget_tombstone_signable_bytes(id, ns, &now_str);
-    let signature: Option<Vec<u8>> =
-        crate::governance::audit::try_sign_audit_payload(&signable).map(|(s, _)| s);
+    let signable = crate::storage::forget_tombstone_signing_body(id, ns, &now_str);
+    let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
+        crate::governance::daemon_signer::DaemonDomain::Tombstone,
+        &signable,
+    )
+    .map(|(s, _)| s);
     let recorded = sqlx::query(SQL_INSERT_FORGET_TOMBSTONE)
         .bind(id)
         .bind(ns)
@@ -188,15 +191,13 @@ impl PostgresStore {
             // edge carries `valid_until`; project it onto the AGE edge so the
             // receiver's current-view Cypher reads exclude it exactly as the
             // relational reads do (else the relayed retraction is lost graph-side).
-            let vf_str = valid_from.map(|t| t.to_rfc3339());
-            let vu_str = valid_until.map(|t| t.to_rfc3339());
             match project_link_into_age(
                 &mut tx,
                 &link.source_id,
                 &link.target_id,
                 link.relation.as_str(),
-                vf_str.as_deref(),
-                vu_str.as_deref(),
+                valid_from,
+                valid_until,
             )
             .await
             {
@@ -996,15 +997,13 @@ impl PostgresStore {
                                 .await
                                 .map_err(|e| to_store_err("savepoint age_restore_projection", e))?;
                             // #2377 (FIX #9) — carry the restored edge's validity.
-                            let vf_str = valid_from.map(|t| t.to_rfc3339());
-                            let vu_str = valid_until.map(|t| t.to_rfc3339());
                             match project_link_into_age(
                                 &mut tx,
                                 src,
                                 dst,
                                 rel,
-                                vf_str.as_deref(),
-                                vu_str.as_deref(),
+                                *valid_from,
+                                *valid_until,
                             )
                             .await
                             {

@@ -279,6 +279,14 @@ pub struct ImportReport {
     pub committed: bool,
     /// Human-readable non-fatal notes (dropped governance rules).
     pub warnings: Vec<String>,
+    /// #10411 F1 (3-agent vote (71472661) A-2) — the exact number of atoms
+    /// restored with `atom_of` NULL because their parent was absent from the
+    /// bundle and the destination (or quarantined or tombstoned there).
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    pub atom_parents_absent_warnings: Vec<String>,
 }
 
 /// Import the full v2 envelope into `conn`, FAIL-CLOSED and ALL-OR-NOTHING.
@@ -374,7 +382,20 @@ pub fn import_full_envelope(
     // acquires the reservation before any trust read or returns retriable busy
     // without applying any rows.
     let tx = begin_atomic_import(conn)?;
+    // #10031 — the `memory_atom_columns[]` sidecar is checked against the
+    // bundle before any write, and the rows it names that the destination
+    // already holds are noted so the apply touches only the rows THIS
+    // import writes.
+    let atom_present = check_atom_columns(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
+    // #10031 — after every live insert, inside the same transaction: any
+    // refusal here rolls the whole import back. #10411 F1 — an atom whose
+    // parent is absent is restored with atom_of NULL and counted.
+    let atoms = crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
+        !atom_present.contains(id)
+    })?;
+    report.atom_parents_absent = atoms.parents_absent.total();
+    report.atom_parents_absent_warnings = atoms.parents_absent.warnings();
 
     // ── FAIL-CLOSED spine gate ──
     // Re-verify the STAGED audit spine with the substrate's own authoritative
@@ -444,6 +465,24 @@ pub fn import_full_envelope(
         .context("portability import: transaction commit failed")?;
     report.committed = true;
     Ok(report)
+}
+
+/// #10031 — refuse a sidecar entry whose id is not a row of the bundle's
+/// `memories[]` (vote A-3), and return the sidecar ids the destination
+/// already holds (read inside the import transaction, before the inserts).
+fn check_atom_columns(
+    conn: &Connection,
+    env: &ExportEnvelope,
+) -> Result<std::collections::HashSet<String>> {
+    let bundle_ids: std::collections::HashSet<&str> =
+        env.memories.iter().map(|m| m.id.as_str()).collect();
+    crate::portability::atom_columns::check_bundle(&env.memory_atom_columns, &bundle_ids)?;
+    let bundle_rows: std::collections::HashMap<&str, (&str, &str)> = env
+        .memories
+        .iter()
+        .map(|m| (m.id.as_str(), (m.title.as_str(), m.content.as_str())))
+        .collect();
+    crate::portability::atom_columns::keeps_own_ids(conn, &env.memory_atom_columns, &bundle_rows)
 }
 
 fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {
@@ -846,12 +885,20 @@ fn apply_all_classes(
         let (source_cid, target_cid): (Option<String>, Option<String>) =
             if crate::config::lineage_dag_enabled() {
                 (
-                    link.source_cid
-                        .clone()
-                        .or_else(|| crate::storage::read_memory_cid(conn, &link.source_id)),
-                    link.target_cid
-                        .clone()
-                        .or_else(|| crate::storage::read_memory_cid(conn, &link.target_id)),
+                    link.source_cid.clone().map_or_else(
+                        || {
+                            crate::storage::read_memory_cid(conn, &link.source_id)
+                                .with_context(|| link_read_context(link, LINK_END_SOURCE))
+                        },
+                        |c| Ok(Some(c)),
+                    )?,
+                    link.target_cid.clone().map_or_else(
+                        || {
+                            crate::storage::read_memory_cid(conn, &link.target_id)
+                                .with_context(|| link_read_context(link, LINK_END_TARGET))
+                        },
+                        |c| Ok(Some(c)),
+                    )?,
                 )
             } else {
                 (None, None)
@@ -1351,6 +1398,26 @@ fn apply_all_classes(
     // (3) signed_events — RAW (byte-preserve prev_hash/sequence/cause_hash).
     for dto in &env.signed_events {
         let ev: crate::signed_events::SignedEvent = dto.clone().into();
+        // #10074 (S-2) — a restore carries its one cutoff row byte-for-byte
+        // (standard 4), but never a SECOND cutoff row next to a different one.
+        if ev.event_type == crate::signed_events::LEGACY_CUTOFF_EVENT_TYPE {
+            let other: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM signed_events \
+                     WHERE event_type = ?1 AND id <> ?2)",
+                    params![crate::signed_events::LEGACY_CUTOFF_EVENT_TYPE, ev.id],
+                    |r| r.get(0),
+                )
+                .with_context(|| format!("import: cutoff probe for signed_event {}", ev.id))?;
+            if other {
+                anyhow::bail!(
+                    "import signed_event {} (sequence {}): a different legacy cutoff row \
+                     already exists; refusing a second cutoff",
+                    ev.id,
+                    ev.sequence
+                );
+            }
+        }
         let n = conn
             .execute(
                 "INSERT OR IGNORE INTO signed_events \
@@ -1778,6 +1845,22 @@ fn memory_row_exists(conn: &Connection, id: &str) -> Result<bool> {
         |r| r.get(0),
     )
     .with_context(|| format!("import: endpoint-presence probe for memory {id}"))
+}
+
+/// Which endpoint of a bundle link a backfill cid read was for.
+const LINK_END_SOURCE: &str = "source";
+const LINK_END_TARGET: &str = "target";
+
+/// #9435 code r1 — the context of a failed backfill cid read names the link
+/// (source id, target id, relation) and the endpoint, so the operator can
+/// find the row that stopped the import.
+fn link_read_context(link: &crate::models::MemoryLink, end: &str) -> String {
+    format!(
+        "import link {}->{} ({}): read {end} cid",
+        link.source_id,
+        link.target_id,
+        link.relation.as_str()
+    )
 }
 
 /// Pre-ship 3x7 HIGH-1 — re-derive a staged memory's attestation from what
@@ -3065,6 +3148,65 @@ mod tests {
             serde_json::from_str(&got.content).expect("registration content JSON");
         assert!(mirrored.get(field_names::AGENT_PUBKEY).is_none());
         assert!(mirrored.get(field_names::PUBKEY_BOUND_AT).is_none());
+    }
+
+    /// #8341 (voter condition 5): a `--trust-source` restore of a bundle whose
+    /// `_agents` registration row disagrees with the DESTINATION's ledger (the
+    /// agent is bound to another key there) neither aborts the whole restore
+    /// nor rewrites the destination binding: the ledger stays authoritative,
+    /// the destination row still carries its projection and `memories_fts`
+    /// stays in step.
+    #[test]
+    fn trust_source_restore_of_mismatched_registration_keeps_ledger_8341() {
+        use crate::models::field_names;
+        let agent = "ai:trusted-restore-mismatch-8341";
+        let bind = |conn: &Connection| {
+            crate::db::register_agent(conn, agent, "test", &[]).expect("register");
+            let kp = crate::identity::keypair::generate(agent).expect("keypair");
+            crate::db::bind_agent_pubkey_with_keypair(conn, agent, &kp).expect("bind");
+        };
+        let src = fresh_conn("restore-mismatch-src-8341");
+        bind(&src);
+        let env = build_full_envelope(&src, "src", "2026-07-14T00:00:00Z").expect("export");
+        let dst = fresh_conn("restore-mismatch-dst-8341");
+        bind(&dst);
+        let ledger_before = crate::storage::agent_pubkey_versions(&dst, agent).expect("history");
+
+        let report =
+            import_full_envelope(&dst, &env, &opts_trusted()).expect("trusted restore commits");
+        assert!(report.committed, "no silent whole-restore rollback");
+        assert_eq!(
+            crate::storage::agent_pubkey_versions(&dst, agent).expect("history"),
+            ledger_before,
+            "a restore never moves the destination binding"
+        );
+        let (key, bound_at): (String, String) = dst
+            .query_row(
+                "SELECT pubkey_b64, bound_at FROM agent_pubkey_history
+                  WHERE agent_id = ?1 AND superseded_at IS NULL",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("open history row");
+        let (meta, content): (String, String) = dst
+            .query_row(
+                "SELECT metadata, content FROM memories WHERE namespace = ?1 AND title = ?2",
+                rusqlite::params![
+                    crate::models::AGENTS_NAMESPACE,
+                    crate::models::agent_registration_title(agent)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("one registration row");
+        for mirror in [meta, content] {
+            let v: serde_json::Value = serde_json::from_str(&mirror).expect("JSON mirror");
+            assert_eq!(v[field_names::AGENT_PUBKEY], serde_json::json!(key));
+            assert_eq!(v[field_names::PUBKEY_BOUND_AT], serde_json::json!(bound_at));
+        }
+        dst.execute_batch(
+            "INSERT INTO memories_fts(memories_fts, rank) VALUES('integrity-check', 1)",
+        )
+        .expect("memories_fts in step after a trusted restore");
     }
 
     /// ★ HIGH-2: rows violating the write invariants (over-MAX_CONTENT_SIZE,
