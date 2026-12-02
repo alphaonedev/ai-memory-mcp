@@ -55,6 +55,19 @@ use ai_memory::tls;
 // invariant actually true. The async daemon body then runs under a manually
 // built runtime that mirrors the previous `#[tokio::main]` default
 // (multi-thread + all drivers enabled).
+/// #3971 W-3 / W-10 — the packaging-internal snapshot hand-off runs as
+/// root, so it is the FIRST action after parsing: before the config,
+/// logging, audit, key material or any store is touched, and with no
+/// environment variable read. clap has already refused it beside any other
+/// wake-hub mode or serving flag.
+fn maybe_run_publish_snapshot(command: &daemon_runtime::Command) {
+    if let daemon_runtime::Command::WakeHub(args) = command
+        && let (Some(source), Some(dest)) = (&args.publish_snapshot, &args.allowlist)
+    {
+        std::process::exit(ai_memory::cli::wake_hub::run_publish_snapshot(source, dest));
+    }
+}
+
 fn main() -> Result<()> {
     // #10421 / #3516 — identify this process as the shipped CLI binary before
     // any config or witness resolution runs so the `test-support` feature
@@ -73,6 +86,8 @@ fn main() -> Result<()> {
     // asked for. It also still runs up front so `apply_startup_env` can read
     // `--db-passphrase-file`.
     let cli = Cli::parse();
+
+    maybe_run_publish_snapshot(&cli.command);
 
     // #3329 / TASK-01 — config-path advisories are emitted before tracing is
     // initialised, so an explicitly quiet boot seeds the one-way suppression
