@@ -80,6 +80,31 @@ def encode_path_segment(value: str) -> str:
     return quote(value, safe="")
 
 
+def _require_https(base_url: object) -> str:
+    """Refuse every non-https base URL before anything is sent (#3824, #8195).
+
+    Parses with ``httpx.URL`` (the same parser the client sends with) on a plain
+    ``str`` copy (``str.__str__``) so ``str`` subclasses cannot lie between check
+    and send. Every parser failure (including IDNA-invalid hosts and non-``str``
+    values) maps to one fixed refusal that echoes no part of the URL.
+    """
+    admitted = False
+    plain = ""
+    if isinstance(base_url, str):
+        try:
+            plain = str.__str__(base_url)
+            parsed = httpx.URL(plain)
+            admitted = parsed.scheme == "https" and bool(parsed.host) and not parsed.userinfo
+        except (httpx.InvalidURL, ValueError, TypeError):
+            admitted = False
+    if not admitted:
+        raise ValueError(
+            "base_url refused: it must be an absolute https:// URL with a host and no userinfo; "
+            "the SDK sends the API key only over https, loopback included (#3824)."
+        )
+    return plain
+
+
 def build_httpx_kwargs(
     *,
     base_url: str,
@@ -110,6 +135,7 @@ def build_httpx_kwargs(
     ``agent_id`` is sent as ``X-Agent-Id`` — the HTTP daemon's default
     agent resolution precedence is body → header → per-request anonymous.
     """
+    plain_base_url = _require_https(base_url)
     headers: dict[str, str] = {
         "User-Agent": f"ai-memory-python/{SDK_VERSION}",
         "Accept": "application/json",
@@ -122,7 +148,7 @@ def build_httpx_kwargs(
         headers.update(extra_headers)
 
     kwargs: dict[str, Any] = {
-        "base_url": base_url.rstrip("/"),
+        "base_url": plain_base_url.rstrip("/"),
         "headers": headers,
         "timeout": timeout,
         "verify": build_owned_context(verify, cert),

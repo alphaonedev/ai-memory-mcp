@@ -56,10 +56,54 @@ import tempfile
 import unittest
 from pathlib import Path
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "test_impact_cargo_skip_8328"
+WA_RELATIVE_PATH = "../workflow_annotation.py"
+WA_REQUIRED = ("out",)
+WA_EXIT_LOAD_REFUSED = 3  # a failed shared-module load; no other meaning in this script
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=test_impact_cargo_skip_8328 refused::test_impact_cargo_skip_8328: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.append(str(REPO / "scripts" / "ci"))
+# The s19 gate runs this file as `python3 -I FILE consumer-check`; isolated mode leaves the
+# script's own folder off sys.path, so append it (never insert at 0) for workflow_text (#9592).
+sys.path.append(str(Path(__file__).resolve().parent))
 
 from impact import cargo_skip, read_set  # noqa: E402
+import workflow_text  # noqa: E402  (scripts/ci/tests, appended above)
 
 CI_YML = REPO / ".github" / "workflows" / "ci.yml"
 COVERAGE_YML = REPO / ".github" / "workflows" / "coverage.yml"
@@ -85,7 +129,8 @@ DISPATCH_CASE = 'case "${TEST_IMPACT:-__ALL__}" in'
 DISPATCH_ARM = re.compile(r"^ {12}([^ #][^)\n]*\))", re.M)
 DISPATCH_ARMS = ('__ALL__|"")', "*)")
 STEP_IF = re.compile(r"^        if:\s*(.*)$")
-CONSUMER_IF = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"  # LEG_SKIP: #9821
+CONSUMER_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+               " && contains(needs.classify.outputs.check_tiers, matrix.tier)")  # LEG_SKIP: #9821, check_tiers: #8174
 EXPECTED_READER = ("ci.yml", "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}")
 REJECTED = "impact-selection-rejected-at-consumer"
 WHOLE_STEP_NAMES = ("alpha_test", "beta_test")
@@ -474,7 +519,7 @@ class ClsStepRunsNoWorkspaceCommand(unittest.TestCase):
         steps, cls_pos, _ = cls_step(CI_YML)
         _, impact_pos, body = step_by_id(CI_YML, "impact")
         self.assertEqual(impact_pos, cls_pos + 1)
-        self.assertIn("scripts/ci-test-impact.sh", body)
+        self.assertIn("scripts/ci/test_impact.py", body)
         text = CI_YML.read_text()
         for key in ("test_impact", "test_impact_count", "test_impact_total", "test_impact_reason"):
             self.assertIn("      %s: ${{ steps.impact.outputs.%s }}" % (key, key), text)
@@ -505,16 +550,23 @@ class ImpactStepOutputAllowList(unittest.TestCase):
         """
         work = scratch_dir()
         try:
-            (work / "scripts").mkdir()
-            script = work / "scripts" / "ci-test-impact.sh"
+            (work / "scripts" / "ci").mkdir(parents=True)
+            script = work / "scripts" / "ci" / "test_impact.py"
             ran = work / "selector-ran"
-            body = ['#!/usr/bin/env bash', 'touch "%s"' % ran]
-            body += ["printf '%%s\\n' '%s' >> \"$GITHUB_OUTPUT\"" % line for line in selector_lines]
-            body += ["printf '%%s\\n' '%s'" % line for line in stdout_lines]
-            if stdout_repeat:
-                body += ['for i in $(seq 1 %d); do echo "selector noise line $i"; done' % stdout_repeat]
-            body += ['exit %d' % rc]
-            script.write_text("\n".join(body) + "\n")
+            body = [
+                "import os, pathlib, sys",
+                f"pathlib.Path({str(ran)!r}).write_text('', encoding='utf-8')",
+                f"out_lines = {list(selector_lines)!r}",
+                "with pathlib.Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as fh:",
+                "    for line in out_lines:",
+                "        fh.write(line + '\\n')",
+                f"for line in {list(stdout_lines)!r}:",
+                "    print(line)",
+                f"for i in range(1, {int(stdout_repeat) + 1}):",
+                "    print(f'selector noise line {i}')",
+                f"sys.exit({int(rc)})",
+            ]
+            script.write_text("\n".join(body) + "\n", encoding="utf-8")
             out = work / "step-output"
             out.write_text("")
             env = dict(os.environ, GITHUB_OUTPUT=str(out), RUNNER_TEMP=str(work),
@@ -884,6 +936,14 @@ def consumer_shape_problems():
 
 FAKE_CARGO = "#!%s -I\nimport json, sys\nwith open(%r, 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
 MARGIN_GATE_SCRIPTS = ("scripts/ci/suite_budget.py", "scripts/ci/workflow_annotation.py")
+# #9592: the step reads the kill switch through scripts/ci/pg_isolate_serial_step.py, which fails closed
+# when CI_PG_ISOLATE_OFF is absent; the step env always carries it (ci.yml `CI_PG_ISOLATE_OFF: ${{ vars... }}`).
+# #9750: the serial step loads its redaction funnel by path at import and refuses without it.
+STEP_HELPER_SCRIPTS = MARGIN_GATE_SCRIPTS + (
+    "scripts/ci/pg_isolate_serial_step.py",
+    "scripts/ci/secret_redact.py",
+    "scripts/ci/nextest_args.py",
+)
 STEP_ENV_DROP = ("TEST_IMPACT", "TEST_IMPACT_REASON", "TEST_IMPACT_COUNT", "TEST_IMPACT_TOTAL",
                  "DOCS_ONLY", "TIER", "CI_NODE", "JOB_T0", "HOST_SEMAPHORE_HELD",
                  "CI_PG_ISOLATE_OFF", "AI_MEMORY_TEST_PG_ISOLATE", "TEST_RESULT_LOG")
@@ -903,7 +963,7 @@ def run_whole_step(impact, docs_only="false", tier="sqlite"):
         # #9229: the step's margin gate runs scripts/ci/suite_budget.py (and its shared module)
         # from the working directory; a missing gate script fails the step closed.
         (work / "scripts" / "ci").mkdir(parents=True)
-        for rel in MARGIN_GATE_SCRIPTS:
+        for rel in STEP_HELPER_SCRIPTS:
             shutil.copyfile(str(REPO / rel), str(work / rel))
         # #9229 cdfe800f: the full suite's whole-suite plan reads the job timeout of the running
         # leg from ci.yml in the working directory, so the scratch tree carries it and a real leg.
@@ -914,11 +974,13 @@ def run_whole_step(impact, docs_only="false", tier="sqlite"):
         fake = work / "bin" / "cargo"
         fake.write_text(FAKE_CARGO % (sys.executable, str(argv_log)))
         fake.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in STEP_ENV_DROP}
-        env.update(PATH="%s%s%s" % (work / "bin", os.pathsep, os.environ.get("PATH", "")),
-                   TEST_IMPACT=impact, DOCS_ONLY=docs_only, TIER=tier, CI_NODE="ubuntu-latest",
-                   HOST_SEMAPHORE_SLOTS="0", TEST_STEP_DEADLINE_MIN="60", AI_MEMORY_NO_CONFIG="1",
-                   RUNNER_TEMP=str(work), GITHUB_ENV=str(work / "github-env"))
+        # #9769: the step env of ci.yml (every key, unset expressions empty) under the fixture keys.
+        env = workflow_text.step_exec_env(
+            dict(PATH="%s%s%s" % (work / "bin", os.pathsep, os.environ.get("PATH", "")),
+                 TEST_IMPACT=impact, DOCS_ONLY=docs_only, TIER=tier, CI_NODE="ubuntu-latest",
+                 HOST_SEMAPHORE_SLOTS="0", TEST_STEP_DEADLINE_MIN="60", AI_MEMORY_NO_CONFIG="1",
+                 RUNNER_TEMP=str(work), GITHUB_ENV=str(work / "github-env")),
+            base={k: v for k, v in os.environ.items() if k not in STEP_ENV_DROP})
         res = subprocess.run(RUNNER_BASH + [consumer_step_body()], cwd=str(work), env=env,
                              capture_output=True, text=True, timeout=TIMEOUT_S)
         argv = []
@@ -950,14 +1012,16 @@ WHOLE_STEP_ROWS = (
     ("spaces-only", "   ", "false", "sqlite", "full", REJECTED),
 )
 NAME_ARGS = ["--test", "alpha_test", "--test", "beta_test"]
-SHARD_BUILD = ["test", "--no-run", "--message-format=json-render-diagnostics", "--features", "sal-postgres"]
+SHARD_BUILD = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", "--features", "sal-postgres"]
 EXPECTED_ARGV = {
     # #9229: the full suite first asks cargo metadata for its shard list; the fake cargo prints
     # none, so the step warns and runs the one unsharded invocation (the fail-closed fallback).
-    ("sqlite", "full"): [["metadata", "--no-deps", "--format-version", "1"], ["test", "--no-run"],
-                         ["test", "--no-fail-fast"]],
-    ("sqlite", "names"): [["test", "--no-run", "--lib"], ["test", "--no-fail-fast", "--lib"],
-                          ["test", "--no-run"] + NAME_ARGS, ["test", "--no-fail-fast"] + NAME_ARGS],
+    ("sqlite", "full"): [["metadata", "--no-deps", "--format-version", "1"], ["test", "--locked", "--no-run"],
+                         ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"]],
+    ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"],
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast", "--lib"],
+                          ["test", "--locked", "--no-run"] + NAME_ARGS,
+                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"] + NAME_ARGS],
     # enterprise-fed shards after one build; the scratch tree has no
     # partition script, so only the build argv (the selection) is compared.
     ("enterprise-fed", "full"): [SHARD_BUILD],
@@ -989,12 +1053,12 @@ def consumer_check_main():
     problems = consumer_shape_problems()
     for row in WHOLE_STEP_ROWS:
         problem = whole_step_problem(row)
-        print("row %s: %s" % (row[0], problem or "ok"))
+        wa.out("row %s: %s" % (row[0], problem or "ok"))
         if problem:
             problems.append(problem)
     for problem in problems:
-        print("problem: %s" % problem)
-    print("consumer-check rows=%d problems=%d" % (len(WHOLE_STEP_ROWS), len(problems)))
+        wa.out("problem: %s" % problem)
+    wa.out("consumer-check rows=%d problems=%d" % (len(WHOLE_STEP_ROWS), len(problems)))
     return 1 if problems else 0
 
 
@@ -1014,7 +1078,8 @@ class ConsumerBoundary(unittest.TestCase):
             for name in WHOLE_STEP_NAMES:
                 (work / "tests" / ("%s.rs" % name)).write_text("")
             script = "set -u\n%s\necho \"RESULT=$TEST_IMPACT\"\n" % self.boundary_block()
-            env = dict(os.environ, TEST_IMPACT=impact, DOCS_ONLY=docs_only)
+            # #9769: the step env of ci.yml under the two fixture keys.
+            env = workflow_text.step_exec_env({"TEST_IMPACT": impact, "DOCS_ONLY": docs_only})
             res = subprocess.run(RUNNER_BASH + [script], cwd=str(work), env=env,
                                  capture_output=True, text=True, timeout=TIMEOUT_S)
         finally:
@@ -1086,8 +1151,18 @@ def run_cls_with_stub(stub_lines):
         for name in ("__init__.py", "common.py"):
             (impact / name).write_text("")
         (impact / "rules.json").write_text("{}\n")
+        # The step judges the answer with the trusted answer_shape.py (#9263), reached through
+        # the decider script's --judge-answer flag; the stub hands that flag to the real file.
+        shutil.copy(str(REPO / "scripts" / "ci" / "impact" / "answer_shape.py"),
+                    str(impact / "answer_shape.py"))
         (impact / "cargo_skip.py").write_text(
-            "import sys\nsys.stdin.read()\nsys.stdout.write(%r)\n" % "".join(l + "\n" for l in stub_lines))
+            "import sys\n"
+            "from pathlib import Path\n"
+            "if '--judge-answer' in sys.argv:\n"
+            "    sys.path.append(str(Path(__file__).resolve().parents[1]))\n"
+            "    from impact import answer_shape\n"
+            "    sys.exit(answer_shape.main(['answer_shape', sys.argv[-1]]))\n"
+            "sys.stdin.read()\nsys.stdout.write(%r)\n" % "".join(l + "\n" for l in stub_lines))
         (repo / "docs").mkdir()
         (repo / "docs" / "a.md").write_text("a\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

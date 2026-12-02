@@ -5,14 +5,15 @@ Reads ``serial.txt`` (one cargo selector per line, written by
 ``partition_test_binaries.py``) and the same build JSON, then writes to
 ``--out-dir``:
 
-* ``iso_targets.txt``   every ``--test NAME`` / ``--bin NAME`` line of the
-                        serial shard, for ``scripts/test/pg_isolated_binary.py run``.
+* ``iso_targets.txt``   every ``--test NAME`` line of the serial shard, for the
+                        serial shard isolated binaries step (#9592), which runs
+                        them through ``scripts/test/pg_isolated_binary.py run``.
 * ``iso_residual.txt``  the names among them that must stay serial on the
                         shared database: unknown source, a fixed loopback port,
                         a shared filesystem path (cross-process state a
                         per-binary database cannot isolate), or named in
                         ``scripts/ci/pg_isolate_serial_residual.txt``.
-* ``iso_other.txt``     the remaining selectors (``--example``, ``--bench``;
+* ``iso_other.txt``     the remaining selectors (``--bin``, ``--example``, ``--bench``;
                         ``--lib`` is left to the existing lib run), which keep
                         the existing single-process path.
 
@@ -119,7 +120,7 @@ def _sibling_refusal(prog, filename, exc):
 SIBLING_PROG = "pg_isolate_split"
 SIBLING_EXIT_LOAD_REFUSED = 3
 
-WA_REQUIRED = ("annotation",)  # each must be a callable of workflow_annotation.py (#9365)
+WA_REQUIRED = ("annotation", "err", "out")  # each must be a callable of workflow_annotation.py (#9365)
 
 try:
     wa = _load_sibling("workflow_annotation.py", "workflow_annotation")
@@ -176,7 +177,10 @@ def split(serial_lines, exes, static):
         exe = by_selector.get(line)
         if exe is None:
             raise SplitError('serial selector %r is not a built executable' % line)
-        if exe.kind in ('test', 'bin'):
+        # #9592: only integration test binaries are deferred to the isolated
+        # step (its targets file takes `--test NAME` lines only); a --bin
+        # target's unit tests stay in the serial shard, run in-line.
+        if exe.kind == 'test':
             targets.append(line)
             if residual_reason(exe, static) is not None:
                 residual.append(exe.name)
@@ -198,14 +202,14 @@ def main(argv=None):
         static = load_static_residual(args.static_residual)
         targets, residual, other = split(serial, exes, static)
     except (OSError, ptb.PartitionError, SplitError) as exc:
-        print(wa.annotation("error", "pg_isolate_split: %s" % exc), file=sys.stderr)
+        wa.err(wa.annotation("error", "pg_isolate_split: %s" % exc))
         return 2
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'iso_targets.txt').write_text(''.join(l + '\n' for l in targets))
     (out / 'iso_residual.txt').write_text(''.join(n + '\n' for n in residual))
     (out / 'iso_other.txt').write_text(''.join(l + '\n' for l in other))
-    print('pg_isolate_split: %d pooled, %d residual-serial, %d other' % (len(targets) - len(residual), len(residual), len(other)))
+    wa.out('pg_isolate_split: %d pooled, %d residual-serial, %d other' % (len(targets) - len(residual), len(residual), len(other)))
     return 0
 
 

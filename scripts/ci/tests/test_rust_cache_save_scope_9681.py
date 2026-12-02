@@ -98,6 +98,7 @@ JOBS: dict[str, dict[str, str]] = {
         "lint": "Lint (fmt + clippy)",
         "build-script-vetting": "Build-script custom-build ledger gate (#2635)",
         "actionlint": "actionlint (workflow-injection guard)",
+        "dependency-floors": "Dependency floors (OSV)",
         "msrv": "MSRV (Rust 1.98)",
         "check": "Check (${{ matrix.leg }})",
         "postgres-feature": "Postgres feature gate",
@@ -105,6 +106,8 @@ JOBS: dict[str, dict[str, str]] = {
         "sal-feature": "SAL-only feature gate",
         "vectorlite-feature": "vectorlite feature gate",
         "dockerfile-validate": "Dockerfile build (no push)",
+        "tier-credential-pins": "Tier credential pins (#8187)",
+        "tier-credential-canary": "Tier credential canary (#8187)",
         "ci-gate": "ci-gate",
     },
     "coverage.yml": {
@@ -145,7 +148,7 @@ JOBS: dict[str, dict[str, str]] = {
 
 # ci-gate folds these jobs (the others are required contexts by their own names); a step moved
 # into a job outside this list and outside the required contexts stops failing a required context.
-CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "check", "mobile-cross-compile")
+CI_GATE_NEEDS = ("select", "classify", "build-script-vetting", "dependency-floors", "check", "mobile-cross-compile")
 
 # Job -> ordered labels of its test and gate steps (run text matching TEST_RUN_RE). A plain YAML
 # step name ends at ` #`, so some labels below stop mid-parenthesis exactly as GitHub shows them.
@@ -159,10 +162,16 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "classify": ("run: # TWO SEPARATE BASES (#2496). Sharing one was the defect.",
                      "run: emit_all() {",
                      "Test impact selector security fallbacks",
+                     "Workflow Python isolation (#8202)",
                      "Cert gate evidence and hermetic config tests (#7181/#7182)",
                      "Workflow concurrency invariants (#6340)",
                      "AGE self-heal helper unit test (#6161)",
-                     "Target sweep unit tests (#7160)"),
+                     "Shared test database reference gate unit tests (#7031)",
+                     "Refuse shared test database references (#7031)",
+                     "Runner TMPDIR purge workflow pin (#7748)",
+                     "Target sweep unit tests (#7160)",
+                     "Patch applier and generator tests (#9965/#9982/#9983)",
+                     "Decide the Check tiers (#8174)"),
         "lint": ("Check formatting", "Clippy",
                  "Clippy (all targets, sal — cfg-stripped doc-lint class)"),
         "build-script-vetting": ("Verify every custom-build package is ledgered",
@@ -170,10 +179,13 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                                  "Shard partition and wiring unit tests (#6344)",
                                  "Fetch the corpus replay objects (#7988)",
                                  "Fetch the amendment ledger replay objects (#9303)",
-                                 "All scripts/ci unit tests (#9734)"),
+                                 "All scripts/ci unit tests (#9734)",
+                                 "Dashboard in a real browser, Trusted Types enforced (#7634"),
         "actionlint": (),
         "msrv": (),
-        "check": ("Per-runner cargo target (#7188)",
+        "check": ("Purge runner TMPDIR leftovers (#7748)",
+                  "Enterprise-fed leg inactive on this run (#8174)",
+                  "Per-runner cargo target (#7188)",
                   "sccache build cache (#7199)",
                   "Free disk before tests (hosted image only,",
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
@@ -182,26 +194,36 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Load gate (#6795)",
                   # #9852: the test step's timeout-minutes is the output of this step.
                   "Test step bound (#9852)",
+                  "Install cargo-nextest (#7259)",
                   "Run tests (impact-aware)",
+                  # #9592 runs the deferred serial set per binary on isolated clones, then redacts
+                  # the per-binary logs before upload.
+                  "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
                   "Red cause summary (#9709)",
+                  "Redact isolated-lane per-binary logs (issue 9592)",
                   "Cleanup enterprise-fed ephemeral db",
                   "sccache hit-rate summary (#7199)",
                   "sccache stop CI server (#7199)",
                   "Prune stale runner artifacts (#7188)",
                   "Sweep target/debug to the size cap (self-hosted)",
-                  "Sweep per-runner cargo target to the size cap (self-hosted,"),
+                  "Sweep per-runner cargo target to the size cap (self-hosted,",
+                  "Purge runner TMPDIR leftovers (#7748) (post-job)"),
         "postgres-feature": ("Clippy (sal-postgres feature, lib + tests)",),
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
                                  "Security audit",
                                  "Build release (once leg — release-profile smoke)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
+                        "Install cargo-nextest (#7259)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
+                               "Install cargo-nextest (#7259)",
                                "Run vectorlite no-native-lib seam tests (#1860)",
                                "Run config-precedence under vectorlite (#2256 feature-gated pin)",
                                "Red cause summary (#9709)"),
         "dockerfile-validate": (),
+        "tier-credential-pins": ("Run the tier credential pin tests",),
+        "tier-credential-canary": ("Run the tier credential runtime canary",),
         "ci-gate": ("Materialise the base gate (#8240)",
                     "Fold job results (bootstrap, PR-tree gate)",
                     "Fold job results (branch tip gate)"),
@@ -225,9 +247,16 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "regenerate-baseline": ("Build release binary", "Capture median-of-3 baseline"),
     },
     "cert-postgres-age.yml": {
-        "cert-postgres-age": ("Run", "Cluster-A cert-posture armability gate (#3061",
+        "cert-postgres-age": ("Purge runner TMPDIR leftovers (#7748)",
+                              "Point at the native enterprise-fed tier (per-job ephemeral db)",
+                              "Wait for native tier readiness",
+                              "Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)",
+                              "Assert certified stack versions (cert evidence, hard-fail on drift)",
+                              "Run", "Cluster-A cert-posture armability gate (#3061",
                               "Redact cert-bootstrap evidence on failure",
-                              "Sweep target/debug to the size cap (self-hosted)"),
+                              "Cleanup enterprise-fed ephemeral db",
+                              "Sweep target/debug to the size cap (self-hosted)",
+                              "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "mobile-runtime.yml": {
         "ios-simulator": ("Build mobile_runtime test binary for iOS Simulator",),
@@ -241,7 +270,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                           "verify-full")),
     },
     "session-boot-lifetime.yml": {
-        "lifetime-tests": ("Run lifetime suite",),
+        "lifetime-tests": ("Purge runner TMPDIR leftovers (#7748)",
+                           "Run lifetime suite",
+                           "Purge runner TMPDIR leftovers (#7748) (post-job)"),
     },
     "token-budget.yml": {
         "budget": ("per-tool ceiling (1500 tokens cl100k_base)",
@@ -1465,6 +1496,7 @@ REPO_SLUG = "alphaonedev/ai-memory-mcp"
 # PRs are same-repository; a fork PR never reaches the chain cache). Any other name fails closed.
 HOSTED_PR_CONTEXT: dict[str, object] = {
     "needs.classify.outputs.cargo_skip": "false",
+    "needs.classify.outputs.check_tiers": "sqlite,enterprise-fed",
     "runner.environment": "github-hosted",
     "runner.os": "Linux",
     # #9821 (I5): the hosted leg is never skipped (the skip condition needs a self-hosted runner).
@@ -1486,26 +1518,24 @@ NON_PRODUCING_SUBCOMMANDS: dict[str, str] = {
 # PR-leg cargo lines a static read cannot resolve (shell variables, or a second call over the
 # same build): (workflow, job, exact line) -> (the warm command it needs, or None, reason).
 RESOLVED_PR_COMMANDS: dict[tuple[str, str, str], tuple[str | None, str]] = {
-    ("ci.yml", "check", 'cargo test --no-run "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --no-run "$@"'): (
+        "cargo test --locked --no-run",
         ("run_tests / run_doc_tests prebuild: on the hosted sqlite leg FEAT and TAIL are empty, the "
         "full suite passes no argument and the impact path passes --lib / --test names, a subset "
         "of the same build")),
-    ("ci.yml", "check", 'cargo test --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"}'): (
+        "cargo test --locked --no-run",
         "runs the binaries the prebuild line above it built, with the same arguments"),
-    ("ci.yml", "check", 'cargo test --doc --no-fail-fast "$@"'): (
-        "cargo test --no-run",
+    ("ci.yml", "check", 'cargo test --locked --doc --no-fail-fast "$@"'): (
+        "cargo test --locked --no-run",
         "doctests link the library the prebuild built; rustdoc's doctest binaries are not in target/"),
-    ("ci.yml", "check", 'cargo test --no-run "$@" "${sel[@]}"'): (
-        None, "run_isolated_lane: enterprise-fed tier only, never the hosted sqlite leg"),
-    ("ci.yml", "check", 'cargo test --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
+    ("ci.yml", "check", 'cargo test --locked --no-run --message-format=json-render-diagnostics $FEAT "$@"'): (
         None, "run_sharded: enterprise-fed tier only, never the hosted sqlite leg"),
     ("coverage.yml", "per-module-thresholds",
-     ("cargo llvm-cov --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
+     ("cargo llvm-cov --locked --no-clean --features sal,sal-postgres --lib --workspace --json --output-path "
      "coverage/current.json -- schema_init_postgres_embedding_dim_conversion --ignored "
      "--test-threads=1")): (
-        ("cargo llvm-cov --no-report --features sal,sal-postgres --lib --tests --workspace -- "
+        ("cargo llvm-cov --locked --no-report --features sal,sal-postgres --lib --tests --workspace -- "
         "--test-threads=1"),
         ("report call: --no-clean reuses the first call's instrumented build, and --lib with the "
         "same features is a subset of --lib --tests")),
@@ -2303,6 +2333,11 @@ DRAFT_FLIP_CONDITION = (
     "github.event_name == 'pull_request' && github.event.pull_request.draft == true "
     "&& contains(matrix.runner, 'self-hosted') "
     "&& !contains(github.event.pull_request.labels.*.name, 'ci-fix')")
+# #8174: an inactive tier (`!contains(needs.classify.outputs.check_tiers, matrix.tier)`)
+# also reroutes to `["ubuntu-latest"]` (work steps are skipped by the tier guard); exact
+# combined condition only so any looser `||` tail is still refused fail-closed.
+DRAFT_OR_TIER_FLIP_CONDITION = (
+    f"(({DRAFT_FLIP_CONDITION}) || !contains(needs.classify.outputs.check_tiers, matrix.tier))")
 RUNS_ON_DRAFT_FLIP_RE = re.compile(
     r"""^\$\{\{\s*fromJSON\((.+) && '\["ubuntu-latest"\]' \|\| matrix\.(runner)\)\s*\}\}$""")
 MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}")
@@ -2330,7 +2365,7 @@ def _runs_on(job: Job, leg: dict[str, object]) -> str:
         # `contains(matrix.runner, 'self-hosted')`), so a hosted leg never changes; the leg's
         # own runner is the else branch.
         flip = RUNS_ON_DRAFT_FLIP_RE.match(raw.strip())
-        if flip and flip.group(1) == DRAFT_FLIP_CONDITION:
+        if flip and flip.group(1) in (DRAFT_FLIP_CONDITION, DRAFT_OR_TIER_FLIP_CONDITION):
             match = flip
             is_flip = True
     if not match:
@@ -2567,12 +2602,14 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
         leg = {"os": "ubuntu-latest", "runner": '["self-hosted","linux-fed"]'}
         flip_text = "${{ fromJSON(%s && '[\"ubuntu-latest\"]' || matrix.runner) }}"
         draft_flip_form = flip_text % DRAFT_FLIP_CONDITION
+        draft_or_tier_flip_form = flip_text % DRAFT_OR_TIER_FLIP_CONDITION
         cases = {
             "ubuntu-latest": "ubuntu-latest",
             "[self-hosted, linux-fed]": "[self-hosted, linux-fed]",
             "${{ matrix.os }}": "ubuntu-latest",
             "${{ fromJSON(matrix.runner) }}": '["self-hosted","linux-fed"]',
             draft_flip_form: '["self-hosted","linux-fed"]',
+            draft_or_tier_flip_form: '["self-hosted","linux-fed"]',
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -2591,6 +2628,8 @@ class UnpairedRustCacheSites9681(unittest.TestCase):
             DRAFT_FLIP_CONDITION + " || true",
             DRAFT_FLIP_CONDITION.replace("'pull_request'", "'push'"),
             "contains(matrix.runner, 'self-hosted')",
+            DRAFT_OR_TIER_FLIP_CONDITION.replace("!contains(", "contains("),
+            DRAFT_OR_TIER_FLIP_CONDITION + " || true",
         ):
             failures[flip_text % changed] = (
                 "j: unrecognised runs-on form: " + repr(flip_text % changed))
@@ -3578,12 +3617,15 @@ class PairTable:
         raise KeyError(pr_id)
 
 
-# #9821 (I5): every PR-side work step also carries the LEG_SKIP guard; the rows are written out.
-CI_IF_RUNS = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+# #9821 (I5) & #8174: every PR-side work step also carries the LEG_SKIP and check_tiers guards; the rows are written out.
+CI_IF_RUNS = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+              "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 CI_IF_HOSTED = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
-                "'github-hosted' && env.LEG_SKIP != 'true'")
+                "'github-hosted' && env.LEG_SKIP != 'true' "
+                "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 CI_IF_LOW_MEM = ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
-                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'")
+                 "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                 "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
 WARM_IF_CACHE_MISS = "steps.rust-cache.outputs.cache-hit != 'true'"
 WARM_CACHE_ID = "rust-cache"
 WARM_CACHE_NAME = "Rust cache (write the key the PR job restores)"
@@ -3601,6 +3643,9 @@ CI_CARGO_ENV = "\n".join((
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
     "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 CI_RUST_CACHE_ALLOWED = {"if": (CI_IF_HOSTED, None), "id": (None, WARM_CACHE_ID),
                          "name": (None, WARM_CACHE_NAME)}
@@ -3623,15 +3668,19 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
                 {"if": (CI_IF_LOW_MEM, None)}),
             Row("Run tests (impact-aware)", "Build the test targets (no run)", {
                 "name": (ANY, ANY), "run": (ANY, ANY), "shell": ("bash", None),
+                "id": ("run-tests", None),
                 "if": (CI_IF_RUNS, WARM_IF_CACHE_MISS), "env": (CI_CARGO_ENV, None),
                 "timeout-minutes": ("${{ fromJSON(steps.test_step_bound.outputs.minutes) }}", None)}),
         ),
         pr_only=(
             "Record job start (#6795)",
+            "Install cargo-nextest (#7259)",
             "Fork-PR refusal (self-hosted legs never run fork code)",
             "Draft skip (#9821)",
             "Prune stale runner TMPDIR (#8634)",
+            "Purge runner TMPDIR leftovers (#7748)",
             "cargo_skip short-circuit",
+            "Enterprise-fed leg inactive on this run (#8174)",
             "Per-runner cargo target (#7188)",
             "sccache build cache (#7199)",
             "Ensure python3 + node present (self-hosted;",
@@ -3645,7 +3694,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Upload test results (durable audit history)",
             "Upload shard logs (#6344)",
             "Upload isolated-lane per-binary logs (#6383)",
+            "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)",
             "Red cause summary (#9709)",
+            "Redact isolated-lane per-binary logs (issue 9592)",
             "Trim target/debug before the cache save (hosted)",
             "Cleanup enterprise-fed ephemeral db",
             "sccache hit-rate summary (#7199)",
@@ -3653,13 +3704,16 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Prune stale runner artifacts (#7188)",
             "Sweep target/debug to the size cap (self-hosted)",
             "Sweep per-runner cargo target to the size cap (self-hosted,",
+            "Purge runner TMPDIR leftovers (#7748) (post-job)",
         ),
         job_allowed={
             "name": (ANY, ANY), "needs": ("classify", None), "strategy": (ANY, None),
             "runs-on": ('["ubuntu-latest"]', "ubuntu-latest"),
         },
         env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR,
-                       "LEG_SKIP": ONE_SIDED_PR},
+                       "LEG_SKIP": ONE_SIDED_PR,
+                       "LOAD_GATE_SELF_HOSTED": ONE_SIDED_PR,
+                       "LOAD_GATE_MIN_SUITE_SECS": ONE_SIDED_PR},
     ),
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
@@ -3945,6 +3999,9 @@ CI_CARGO_ENV_9770 = "\n".join((
     "HOST_SEMAPHORE_SLOTS: ${{ matrix.node == 'linux-fed' && matrix.tier == 'enterprise-fed' "
     "&& '2' || '0' }}",
     "HOST_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_SEMAPHORE_SLOTS: '1'",
+    "BUILD_SEMAPHORE_MAX_WAIT_SECS: '600'",
+    "BUILD_PHASE_TIMEOUT_SECS: '7200'",
 ))
 
 
@@ -4222,8 +4279,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
             for side in SIDES_9770:
                 ident = pr_cargo if side == "pr" else warm_cargo
                 for key, value, seen in added:
-                    if key == "id" and pair[0] == "coverage.yml":
-                        continue  # pinned by the hand table (id: sweep, #9263); see the test below
+                    if key == "id" and pair[0] in ("ci.yml", "coverage.yml"):
+                        continue  # pinned by the hand table (ci.yml id: run-tests, #9592; coverage.yml id: sweep, #9263); see tests below
                     if PINNED_PR_STEP_KEY_9852.get(pair[0]) == key:
                         continue  # pinned on the PR cargo step (#9852); see the test below
                     with self.subTest(pair=pair[2], side=side, key=key):
@@ -4232,6 +4289,17 @@ class PairMirrorFixtures9770(unittest.TestCase):
                         pr_value, warm_value = (seen, None) if side == "pr" else (None, seen)
                         self.assertEqual(problems, [_differs_9770(
                             pair, pr_cargo, warm_cargo, key, pr_value, warm_value)])
+
+    def test_the_run_tests_id_is_pinned_on_the_pr_cargo_step_9592(self) -> None:
+        """#9592 gave `Run tests (impact-aware)` the id `run-tests` that its isolated-binaries step reads."""
+        pair = PAIRS[0]
+        pr_cargo, warm_cargo = PAIR_STEP_NAMES_9770[pair[0]][:2]
+        renamed = _mutated_9770(pair, "pr", lambda wf, job: _on_step_9770(
+            wf, job, pr_cargo, _sub_in_lines_9770("id: run-tests", "id: zz")))
+        self.assertEqual(renamed, [_table_9770(pair, "pr", pr_cargo, "id", "zz", "run-tests")])
+        warm_added = _mutated_9770(pair, "warm", lambda wf, job: _on_step_9770(
+            wf, job, warm_cargo, _add_step_key_9770("id", "run-tests")))
+        self.assertEqual(warm_added, [_table_9770(pair, "warm", warm_cargo, "id", "run-tests", None)])
 
     def test_the_ci_test_step_timeout_is_pinned_9852(self) -> None:
         """#9852 gave `Run tests (impact-aware)` a computed `timeout-minutes`; the warm step has none."""
@@ -4336,8 +4404,10 @@ class PairMirrorFixtures9770(unittest.TestCase):
 
     def test_the_hand_table_pins_the_allowed_differences(self) -> None:
         ci_if_hosted = ("needs.classify.outputs.cargo_skip != 'true' && runner.environment == "
-                        "'github-hosted' && env.LEG_SKIP != 'true'")
-        ci_if_runs = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+                        "'github-hosted' && env.LEG_SKIP != 'true' "
+                        "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
+        ci_if_runs = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' "
+                      "&& contains(needs.classify.outputs.check_tiers, matrix.tier)")
         ci = PAIR_TABLES[("ci.yml", "check")]
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["if"], (ci_if_hosted, None))
         self.assertEqual(ci.row_for(RUST_CACHE).allowed["id"], (None, "rust-cache"))
@@ -4352,10 +4422,12 @@ class PairMirrorFixtures9770(unittest.TestCase):
         self.assertEqual(ci.row_for("Low-mem hosted sqlite link (debuginfo=0, system ld "
                                     "— mold isolation)").allowed["if"],
                          ("needs.classify.outputs.cargo_skip != 'true' && matrix.leg == "
-                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'", None))
+                          "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true' "
+                          "&& contains(needs.classify.outputs.check_tiers, matrix.tier)", None))
         self.assertIn("Draft skip (#9821)", ci.pr_only)
         self.assertEqual(ci.env_one_sided,
-                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr"})
+                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",
+                          "LOAD_GATE_SELF_HOSTED": "pr", "LOAD_GATE_MIN_SUITE_SECS": "pr"})
         cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
         self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))

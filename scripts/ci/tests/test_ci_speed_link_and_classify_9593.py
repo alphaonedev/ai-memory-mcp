@@ -722,8 +722,8 @@ RUSTFLAGS_STEP = 'run: echo "RUSTFLAGS=-C debuginfo=2" >> "$GITHUB_ENV"'
 SITE_MUTANTS = (
     ("M12_step_env_on_the_check_job",
      CI,
-     "      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'\n        env:\n",
-     ("      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'\n        env:\n"
+     "      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)\n        env:\n",
+     ("      - name: Run tests (impact-aware)\n        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)\n        env:\n"
       "          CARGO_PROFILE_DEV_DEBUG: line-tables-only\n          CARGO_PROFILE_TEST_DEBUG: line-tables-only\n"),
      [_BAD_SITE % (CI, "check", 10, "CARGO_PROFILE_DEV_DEBUG: line-tables-only", 1, 0),
       _BAD_SITE % (CI, "check", 10, "CARGO_PROFILE_TEST_DEBUG: line-tables-only", 1, 0)]),

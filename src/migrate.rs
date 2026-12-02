@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! ai-memory migrate --from sqlite:///var/lib/ai-memory/ai-memory.db \
-//!                   --to postgres://user:pass@pg:5432/ai_memory \
+//!                   --to-url-file /etc/ai-memory/store-url \
 //!                   [--batch 1000] [--dry-run] [--namespace foo]
 //! ```
 //!
@@ -45,6 +45,107 @@ use std::collections::HashSet;
 use anyhow::{Context, Result};
 
 use crate::store::{CallerContext, Filter, MemoryStore, sqlite::SqliteStore};
+
+/// Default `--batch` page-size hint for `ai-memory migrate`. Currently
+/// an API-compatibility hint only — see the `MAX_ROWS` note in
+/// [`migrate`].
+pub const MIGRATE_BATCH_DEFAULT: usize = 1000;
+
+/// Arguments of `ai-memory migrate` (moved here from `daemon_runtime`, #4600).
+#[derive(clap::Args)]
+pub struct MigrateArgs {
+    /// Source URL. `sqlite:///path/to/file.db` or
+    /// `postgres://user:pass@host:port/dbname`. A password here is readable
+    /// through `ps`; prefer `--from-url-file`. Exactly one of `--from` /
+    /// `--from-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "from_url_file",
+        required_unless_present = "from_url_file"
+    )]
+    pub from: Option<String>,
+    /// Read the source URL from this file (mode 0600, owner-only), keeping the
+    /// credential off argv (#4600). Same URL shape as `--from`.
+    #[arg(long)]
+    pub from_url_file: Option<std::path::PathBuf>,
+    /// Destination URL. Same URL shape as `--from`. Prefer `--to-url-file`.
+    /// Exactly one of `--to` / `--to-url-file` is required.
+    #[arg(
+        long,
+        conflicts_with = "to_url_file",
+        required_unless_present = "to_url_file"
+    )]
+    pub to: Option<String>,
+    /// Read the destination URL from this file (mode 0600, owner-only),
+    /// keeping the credential off argv (#4600). Same URL shape as `--to`.
+    #[arg(long)]
+    pub to_url_file: Option<std::path::PathBuf>,
+    /// Page-size hint. Default 1000. Retained for API compatibility —
+    /// the current migrator reads one page capped at `MAX_ROWS`
+    /// (1,000,000) and refuses loudly past it; see `src/migrate.rs`.
+    #[arg(long, default_value_t = MIGRATE_BATCH_DEFAULT)]
+    pub batch: usize,
+    /// Only migrate memories in this namespace.
+    #[arg(long)]
+    pub namespace: Option<String>,
+    /// Emit the report but do NOT write to the destination.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit the report as JSON rather than human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// #4600 (CWE-214) — resolve one endpoint of `ai-memory migrate` from its
+/// plain URL flag or its `*-url-file` twin (5-agent vote (4d3ea1c5), memory
+/// 6ceaee9a).
+///
+/// `inline_flag` / `file_flag` are the flag names (`--from` / `--from-url-file`),
+/// used only in messages. Exactly one of `url` / `file` must be set (clap
+/// enforces that at parse time; this re-checks so a programmatic caller
+/// cannot reach the connect path with an ambiguous or empty endpoint, failing
+/// closed per ERRORS-01).
+///
+/// * `file` is read through [`crate::store_url::store_url_from_file`] (one
+///   open, `fstat` on that handle, group/world-readable modes refused).
+/// * `url` is accepted verbatim; when it carries a credential a warning names
+///   the file flag, because argv is world-readable through `/proc/<pid>/cmdline`.
+/// * `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` are never consulted:
+///   a stale exported destination would send a bulk upsert to the wrong store.
+///
+/// # Errors
+///
+/// Returns an error when both or neither source is given, or when the file
+/// cannot be read, has lax permissions, or is empty.
+pub fn resolve_endpoint(
+    inline_flag: &str,
+    file_flag: &str,
+    url: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<String> {
+    match (url, file) {
+        (Some(_), Some(_)) => {
+            anyhow::bail!("{inline_flag} and {file_flag} are mutually exclusive (#4600)")
+        }
+        (None, None) => anyhow::bail!("one of {inline_flag} or {file_flag} is required (#4600)"),
+        (None, Some(path)) => crate::store_url::store_url_from_file(path)
+            .with_context(|| format!("resolving {file_flag}")),
+        (Some(url), None) => {
+            if crate::store_url::url_carries_credentials(url) {
+                // `migrate` is a one-shot CLI verb that installs no tracing
+                // subscriber (`command_installs_console_subscriber`), so a
+                // `tracing::warn!` here would be dropped. Write the warning
+                // to stderr directly; it names the flag, never the URL.
+                eprintln!(
+                    "warning: {inline_flag} carries a password in argv, which is exposed via \
+                     world-readable /proc/<pid>/cmdline and `ps auxww` to any local UID \
+                     (#4600). Prefer {file_flag} (a 0600 file holding the URL) instead."
+                );
+            }
+            Ok(url.to_string())
+        }
+    }
+}
 
 /// One migration batch. Exposed for external callers that want to
 /// run a migration programmatically (e.g. a test harness or a
@@ -103,9 +204,33 @@ pub struct MigrationReport {
     /// than inferring it from a silent success.
     #[serde(default)]
     pub embeddings_unattributed: usize,
+    /// #10411 F1 (3-agent vote (71472661)) — the exact number of atoms
+    /// written with `atom_of` NULL because their parent is not recall-visible
+    /// at the destination (absent, quarantined or tombstoned there).
+    #[serde(default)]
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    #[serde(default)]
+    pub atom_parents_absent_warnings: Vec<String>,
     pub batches: usize,
     pub errors: Vec<String>,
     pub dry_run: bool,
+}
+
+impl MigrationReport {
+    /// #10411 F1 — the text-report rows for the atoms written with
+    /// `atom_of` NULL: the exact count, then one indented row per warning.
+    #[must_use]
+    pub fn atom_parents_absent_text(&self) -> String {
+        let mut text = format!("  atom_parents_absent: {}", self.atom_parents_absent);
+        for w in &self.atom_parents_absent_warnings {
+            text.push_str("\n    - ");
+            text.push_str(w);
+        }
+        text
+    }
 }
 
 /// Build a `Box<dyn MemoryStore>` from a URL. Feature-gated — the
@@ -266,6 +391,9 @@ async fn run(
     batch_size: usize,
     namespace_filter: Option<String>,
 ) -> MigrationReport {
+    fn format_probe_error(id: &str, err: &dyn std::fmt::Display) -> String {
+        format!("probe {id} failed: {err}")
+    }
     let dry_run = to.is_none();
     // #910 — migrate is an admin/operator surface that must round-
     // trip every row regardless of metadata.scope; use the admin
@@ -310,6 +438,13 @@ async fn run(
     // #3060 F4 — ids that actually landed on the destination (or, under
     // `dry_run`, every unique source id). Phase 3 copies their embeddings.
     let mut migrated_ids: Vec<String> = Vec::new();
+    // #10411 F2 — source id to the existing destination row a title/namespace
+    // merge landed it on; its atomisation columns cannot follow it.
+    let mut merged_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    // #10411 F3a — destination rows already present under their own id that
+    // keep their own atomisation columns.
+    let mut kept_own_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     // ─────────────────────────────────────────────────────────────────
     // Phase 0 — the ORDER-INDEPENDENT lineage-DAG verdict (v1.0.0 #3435).
     //
@@ -405,9 +540,55 @@ async fn run(
                 migrated_ids.push(mem.id.clone());
                 continue;
             };
+            // #10411 F3a — a destination row already present under this id
+            // takes its atomisation entry only under the shared
+            // `written_row_takes_entry` rule (the admin import decides from
+            // the same `get` reads, before and after the upsert); otherwise
+            // it keeps its own columns.
+            let before = match to.get(&ctx, &mem.id).await {
+                Ok(existing) => match to
+                    .read_atom_columns(&ctx, std::slice::from_ref(&mem.id))
+                    .await
+                {
+                    Ok(cols) => Some((
+                        !crate::storage::imported_row_diverges(&existing, mem),
+                        cols.is_empty(),
+                    )),
+                    Err(e) => {
+                        report.errors.push(format_probe_error(&mem.id, &e));
+                        continue;
+                    }
+                },
+                Err(crate::store::StoreError::NotFound { .. }) => None,
+                Err(e) => {
+                    report.errors.push(format_probe_error(&mem.id, &e));
+                    continue;
+                }
+            };
             match to.store(&ctx, mem).await {
-                Ok(_) => {
+                Ok(stored_id) => {
                     report.memories_written += 1;
+                    if stored_id != mem.id {
+                        merged_ids.insert(mem.id.clone(), stored_id);
+                    } else if let Some((before_same, before_all_null)) = before {
+                        // A probe failure after the write keeps the row's own
+                        // columns and is reported, so the migrate refuses
+                        // success (`written < read` never hides it).
+                        let after_same = match to.get(&ctx, &mem.id).await {
+                            Ok(after) => !crate::storage::imported_row_diverges(&after, mem),
+                            Err(e) => {
+                                report.errors.push(format_probe_error(&mem.id, &e));
+                                false
+                            }
+                        };
+                        if !crate::portability::atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        ) {
+                            kept_own_ids.insert(stored_id);
+                        }
+                    }
                     // Only a row that actually landed can receive its
                     // embedding in Phase 3 (a failed write leaves no
                     // destination row to stamp).
@@ -440,6 +621,55 @@ async fn run(
              recorded error — refusing to report success",
             report.memories_read, report.memories_written
         ));
+    }
+
+    // Phase 2b — the restore-only atomisation columns (#10031 / #10034).
+    // `Memory` does not carry `atomised_into` / `atom_of` /
+    // `mentioned_entity_id` / `kind_provenance`, so `store()` above landed
+    // every row with them NULL. Read them for the rows that landed and apply
+    // them on the destination in ONE destination transaction, after every
+    // row (an `atom_of` parent is a row). A refusal is a recorded error, so
+    // the migrate never reports success with the columns dropped.
+    //
+    // decision: a second trait read (`read_atom_columns`) over carrying the
+    // columns on the `list()` page, because `list()` returns `Memory`, and
+    // widening `Memory` is the option the 3-agent vote (71472661) rejected.
+    if let Some(to) = to
+        && !migrated_ids.is_empty()
+    {
+        match from.read_atom_columns(&ctx, &migrated_ids).await {
+            Ok(mut entries) => {
+                entries.retain(|e| !kept_own_ids.contains(&e.id));
+                // #10411 F2 — a merged row refuses the whole apply with the
+                // exact reason, and nothing is applied.
+                if entries.is_empty() {
+                    // Nothing to apply: no landed row carries a column, or
+                    // each one that does keeps its own (F3a).
+                } else if let Err(refused) =
+                    crate::portability::atom_columns::check_merged(&entries, &merged_ids)
+                {
+                    report.errors.push(format!(
+                        "atomisation columns not applied: {}",
+                        refused.reason
+                    ));
+                } else {
+                    match to.apply_atom_columns(&ctx, &entries).await {
+                        // #10411 F1 — an absent parent is a counted, named
+                        // loss, not a refusal.
+                        Ok(applied) => {
+                            report.atom_parents_absent = applied.parents_absent.total();
+                            report.atom_parents_absent_warnings = applied.parents_absent.warnings();
+                        }
+                        Err(e) => report
+                            .errors
+                            .push(format!("atomisation columns not applied: {e}")),
+                    }
+                }
+            }
+            Err(e) => report
+                .errors
+                .push(format!("atomisation columns not read: {e}")),
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -1236,6 +1466,23 @@ mod tests {
 
     #[async_trait::async_trait]
     impl MemoryStore for FailingListStore {
+        async fn read_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            ids: &[String],
+        ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+            self.inner.read_atom_columns(ctx, ids).await
+        }
+
+        async fn apply_atom_columns(
+            &self,
+            ctx: &crate::store::CallerContext,
+            entries: &[crate::portability::dto::AtomColumnsDto],
+        ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+        {
+            self.inner.apply_atom_columns(ctx, entries).await
+        }
+
         fn capabilities(&self) -> crate::store::Capabilities {
             self.inner.capabilities()
         }

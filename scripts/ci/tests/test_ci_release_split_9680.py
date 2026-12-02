@@ -29,7 +29,8 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# `python3 -I FILE` leaves the script's own folder off sys.path; append it (never insert at 0) (#9592).
+sys.path.append(str(Path(__file__).resolve().parent))
 
 import workflow_text  # noqa: E402
 
@@ -159,8 +160,9 @@ EXPECTED_GATE_STEPS = {
 }
 # Exact guards of the steps this change moves or depends on.
 EXPECTED_STEP_IFS = {
-    # #9821 (I5): a skipped self-hosted draft leg also runs no tests (decided behaviour).
-    ("check", RUN_TESTS): CARGO_SKIP_GUARD + " && env.LEG_SKIP != 'true'",
+    # #9821 (I5) + #8174: a skipped draft leg or inactive tier runs no tests (decided behaviour).
+    ("check", RUN_TESTS): (CARGO_SKIP_GUARD + " && env.LEG_SKIP != 'true'"
+                           " && contains(needs.classify.outputs.check_tiers, matrix.tier)"),
     ("mobile-cross-compile", "cargo check (--lib --features sqlite-bundled)"): CARGO_SKIP_GUARD,
     ("mobile-cross-compile", SECURITY_AUDIT): ONCE_GUARD,
     ("mobile-cross-compile", RELEASE_SMOKE): ONCE_GUARD,

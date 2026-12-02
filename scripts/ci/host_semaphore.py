@@ -78,7 +78,7 @@ EXIT_LOAD_REFUSED = 4  # a shared module cannot be loaded (2 = bad arguments, 82
 # The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
 WA_PROG = "host_semaphore"
 WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "log_line")
+WA_REQUIRED = ("annotation", "err", "log_line", "out")
 WA_EXIT_LOAD_REFUSED = EXIT_LOAD_REFUSED  # the gate's own refusal code, unchanged
 WA_ERROR_TO_STDERR = False
 
@@ -169,10 +169,10 @@ def _limits_load_cause(exc):
 try:
     _limits = _load_host_slot_limits()
 except (Exception, SystemExit) as exc:  # any failed load: one fixed line, then exit before any slot or command
-    print("host_semaphore: refused: host_slot_limits.py next to the script cannot be loaded (%s)"
-          % _limits_load_cause(exc), file=sys.stderr, flush=True)
-    print("::error title=host_semaphore refused::host_semaphore: refused: host_slot_limits.py next to the script"
-          " cannot be loaded", file=sys.stdout, flush=True)
+    wa.err("host_semaphore: refused: host_slot_limits.py next to the script cannot be loaded (%s)"
+           % _limits_load_cause(exc), flush=True)
+    wa.out(wa.annotation("error", "host_semaphore: refused: host_slot_limits.py next to the script"
+                         " cannot be loaded", title="host_semaphore refused"), flush=True)
     sys.exit(EXIT_LOAD_REFUSED)
 
 IDLE_SEAT_CEILING_SECS = _limits.IDLE_SEAT_CEILING_SECS  # the longest wait the wrapper accepts, from any source
@@ -218,6 +218,8 @@ NAME_REFUSED_REASON = '--name is not a plain gate name'  # fixed text: a refused
 ENV_RUNNER_NAME = 'RUNNER_NAME'  # set by the GitHub runner for every step
 KILL_GRACE_SECS = 20
 TAG = '[#7914 semaphore]'
+SUMMARY_HEADER = '| semaphore | label | waited s | outcome |\n|---|---|---|---|\n'
+SUMMARY_LABEL_MAX = 80
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
 
@@ -258,12 +260,34 @@ def acquire(slot_dir, slots, label, max_wait, poll, sleep_fn=time.sleep):
         step = min(poll, max_wait - waited)
         sleep_fn(step)
         waited += step
-        print(wa.log_line('%s %r: waiting for a slot of %d, waited=%ds' % (TAG, label, slots, waited)), flush=True)
+        wa.out(wa.log_line('%s %r: waiting for a slot of %d, waited=%ds' % (TAG, label, slots, waited)), flush=True)
 
 
 def _note(message):
     """Record a tolerated condition on stderr (#7929), never silently."""
-    print(wa.log_line('%s note: %s' % (TAG, message)), file=sys.stderr, flush=True)
+    wa.err(wa.log_line('%s note: %s' % (TAG, message)), flush=True)
+
+
+def summary_cell(text):
+    """One table cell: printable ASCII only, no pipe, at most SUMMARY_LABEL_MAX chars."""
+    return ''.join(c if ' ' <= c <= '~' and c != '|' else '?' for c in text)[:SUMMARY_LABEL_MAX]
+
+
+def record_summary(name, label, waited, outcome, environ=None):
+    """Append one row to $GITHUB_STEP_SUMMARY (#9733). Unset: nothing. A failed write is noted."""
+    path = (os.environ if environ is None else environ).get('GITHUB_STEP_SUMMARY', '')
+    if not path:
+        return
+    try:
+        with open(path, 'a+', encoding='utf-8') as fh:
+            fh.seek(0)
+            has_header = SUMMARY_HEADER.splitlines()[0] in fh.read()
+            fh.seek(0, os.SEEK_END)
+            if not has_header:
+                fh.write('\n' + SUMMARY_HEADER)
+            fh.write('| %s | %s | %d | %s |\n' % (summary_cell(name), summary_cell(label), waited, outcome))
+    except OSError as exc:
+        _note('job summary row not written (%s); the result is unchanged' % type(exc).__name__)
 
 
 def gate_runners(names, config_path=None):
@@ -477,49 +501,51 @@ def main(argv=None):
     # The wait is refused before the command check, the runner check, the slot directory and any wait.
     max_wait, refusal = effective_wait(args.max_wait_secs, os.environ)
     if refusal is not None:
-        print(wait_refused_annotation(args.label, refusal), flush=True)
+        wa.out(wait_refused_annotation(args.label, refusal), flush=True)
         return EXIT_WAIT_REFUSED
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         p.error('a command is required after --')
     if not all(NAME_RE.fullmatch(name) for name in args.name):
         # a malformed --name is an unknown gate: exit 83 with a fixed reason, the name never echoed (#9851 L4)
-        print(unknown_gate_annotation(args.label, NAME_REFUSED_REASON), flush=True)
+        wa.out(unknown_gate_annotation(args.label, NAME_REFUSED_REASON), flush=True)
         return EXIT_UNKNOWN_RUNNER
     # The gate is refused after the wait and before the runner check, the slot directory and any wait (#9846).
     runners, problem = gate_runners(args.name, args.config)
     if problem is not None:
-        print(unknown_gate_annotation(args.label, problem), flush=True)
+        wa.out(unknown_gate_annotation(args.label, problem), flush=True)
         return EXIT_UNKNOWN_RUNNER
     name = args.name[0]
     runner = os.environ.get(ENV_RUNNER_NAME)
     if runner and runner not in runners:
         # decision: refuse an unlisted runner over a hand-kept list nothing reads, because the list is the
         # slot count's only source: a runner outside it is not covered by the slots (#9231).
-        print(unknown_runner_annotation(args.label, name, runner), flush=True)
+        wa.out(unknown_runner_annotation(args.label, name, runner), flush=True)
         return EXIT_UNKNOWN_RUNNER
     root = Path(args.root) if args.root else default_root()
     slot_dir = root / name
     slot_dir.mkdir(parents=True, exist_ok=True)
     got = acquire(slot_dir, args.slots, args.label, max_wait, args.poll_secs)
     if got is None:
-        print(no_slot_annotation(args.label, max_wait, args.slots, runners), flush=True)
+        wa.out(no_slot_annotation(args.label, max_wait, args.slots, runners), flush=True)
+        record_summary(name, args.label, max_wait, 'no slot, exit %d' % EXIT_NO_SLOT)
         return EXIT_NO_SLOT
     index, fd, waited = got
     try:
         load, cores = load_and_cores()
-        print(wa.annotation("notice", "%s '%s': slot %d of %d acquired after %ds (load=%.2f cores=%d)"
+        wa.out(wa.annotation("notice", "%s '%s': slot %d of %d acquired after %ds (load=%.2f cores=%d)"
                             % (TAG, args.label, index, args.slots, waited, load, cores)), flush=True)
+        record_summary(name, args.label, waited, 'slot %d of %d' % (index, args.slots))
         # One fixed line before the child starts: a log with the no-slot line and this line is not a no-slot job.
-        print(wa.log_line("%s '%s': %s" % (TAG, args.label, SLOT_ACQUIRED_MARKER)), flush=True)
+        wa.out(wa.log_line("%s '%s': %s" % (TAG, args.label, SLOT_ACQUIRED_MARKER)), flush=True)
         child_rc = run_child(command)
         if child_rc in RESERVED_EXIT_CODES:
-            print(reserved_code_annotation(args.label, child_rc), flush=True)
+            wa.out(reserved_code_annotation(args.label, child_rc), flush=True)
             return EXIT_CHILD_RESERVED
         return child_rc
     finally:
         os.close(fd)
-        print(wa.log_line("%s '%s': slot %d of %d released" % (TAG, args.label, index, args.slots)), flush=True)
+        wa.out(wa.log_line("%s '%s': slot %d of %d released" % (TAG, args.label, index, args.slots)), flush=True)
 
 
 if __name__ == '__main__':

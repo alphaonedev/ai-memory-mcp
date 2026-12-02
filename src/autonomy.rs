@@ -828,7 +828,10 @@ fn forget_if_superseded(
         let Some(other) = by_id.get(other_id) else {
             continue;
         };
-        if other.updated_at > mem.updated_at && other.confidence >= mem.confidence {
+        // #10403 — newer by INSTANT, never by text form.
+        if crate::models::write_clock::clock_newer(&other.updated_at, &mem.updated_at)
+            && other.confidence >= mem.confidence
+        {
             pair = Some((mem, other));
             break;
         }
@@ -838,7 +841,7 @@ fn forget_if_superseded(
             .and_then(serde_json::Value::as_bool)
             == Some(true);
         if !other_conserved
-            && mem.updated_at > other.updated_at
+            && crate::models::write_clock::clock_newer(&mem.updated_at, &other.updated_at)
             && mem.confidence >= other.confidence
         {
             pair = Some((other, mem));

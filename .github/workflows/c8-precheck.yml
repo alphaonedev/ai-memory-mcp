@@ -30,9 +30,9 @@
 # `[self-hosted, linux-fed]`; on a 2-node fleet that put 22 zero-cargo gates
 # into contention with the four required `Check (…)` legs and starved them.
 #
-# Mirrors the local-developer flow: both `scripts/qc-codegraph-precheck.sh`
+# Mirrors the local-developer flow: both `scripts/qc-codegraph-precheck.py`
 # and `scripts/check-vendor-literals.sh` are the same scripts CI uses.
-# Run `scripts/qc-codegraph-precheck.sh --update` locally to regenerate
+# Run `scripts/qc-codegraph-precheck.py --update` locally to regenerate
 # the C8 allowlist when you deliberately add a new exception; run
 # `scripts/check-vendor-literals.sh --self-test` locally to confirm the
 # vendor gate still catches a contrived violation.
@@ -104,7 +104,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run C8 precheck
-        run: bash scripts/qc-codegraph-precheck.sh
+        run: python3 -I scripts/qc-codegraph-precheck.py
 
   vendor-literal-gate:
     name: Vendor-monoculture + SECS_PER_* lint-gate (#1174 PR10)
@@ -267,9 +267,9 @@ jobs:
       - name: Run docs-vs-SSOT drift gate
         run: bash scripts/check-docs-vs-ssot.sh
       - name: Reject private home paths in documentation (#8493)
-        run: python3 scripts/ci/check_docs_private_paths.py
+        run: python3 -I scripts/ci/check_docs_private_paths.py
       - name: Vendor-neutral provider wording in documentation
-        run: python3 scripts/ci/check_no_cn_ai_vendor.py
+        run: python3 -I scripts/ci/check_no_cn_ai_vendor.py
       - name: Self-test the vendor-neutral wording gate
         run: python3 -I scripts/ci/tests/test_check_no_cn_ai_vendor.py
       - name: Self-test the gate (regression evidence)
@@ -279,9 +279,9 @@ jobs:
         # = tmpdir; the gate must catch the drift.
         run: bash scripts/check-docs-vs-ssot.sh --self-test
       - name: CLAUDE.md size ceiling (#4507)
-        run: python3 scripts/check-claude-md-size.py
+        run: python3 -I scripts/check-claude-md-size.py
       - name: Self-test the CLAUDE.md size guard
-        run: python3 scripts/check-claude-md-size.py --self-test
+        run: python3 -I scripts/check-claude-md-size.py --self-test
       - name: Settings deny-rule guard (#6165)
         run: python3 -I scripts/check-settings-deny-rules.py
       - name: Self-test the settings deny-rule guard
@@ -308,9 +308,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run doc symbol-anchor gate
-        run: bash scripts/check-doc-symbol-anchors.sh
+        run: python3 -I scripts/check-doc-symbol-anchors.py
       - name: Check maintained debt-register anchors (#8599)
-        run: python3 scripts/ci/check_debt_doc_anchors.py
+        run: python3 -I scripts/ci/check_debt_doc_anchors.py
       - name: Test maintained debt-register anchors (#8599)
         run: python3 -I scripts/ci/tests/test_debt_doc_anchors_8599.py
       - name: Self-test the gate (regression evidence)
@@ -324,7 +324,7 @@ jobs:
         # so the rule is proven to fire on the defect and not on its
         # neighbourhood. Both allowlist directions are exercised, and an
         # empty src/ tree must fail CLOSED rather than green a no-op.
-        run: bash scripts/check-doc-symbol-anchors.sh --self-test
+        run: python3 -I scripts/check-doc-symbol-anchors.py --self-test
 
   sdk-route-path-gate:
     # 3x7 claims register 3.3.2 — C-19 and C-20. NOTHING pinned the SDK
@@ -389,6 +389,34 @@ jobs:
         # empty sdk scan set both fail CLOSED.
         run: bash scripts/check-sdk-tls-scheme.sh --self-test
 
+  sdk-npm-audit-gate:
+    # #7084. `cargo audit` gates the Rust tree; nothing gated the npm
+    # lockfile under `sdk/typescript`, so a new advisory surfaced as GitHub's
+    # Dependabot banner instead of a CI signal. The gate runs
+    # `npm audit --audit-level=high` and exits 1 on any high/critical finding.
+    # Under CI (CI/GITHUB_ACTIONS set) missing `npm` fails closed (exit 2);
+    # locally it prints an escaped `::notice::` and exits 0. The unit tests
+    # feed canned audit JSON / inert local registry, so they need no network.
+    name: SDK npm audit gate (#7084)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test npm audit reports and real npm coverage (inert local registry)
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          python3 -I scripts/test/test_check_npm_audit_sdk.py
+          python3 -I scripts/test/test_npm_audit_report_integrity_7108.py
+          python3 -I scripts/test/test_npm_audit_coverage_7118.py
+          python3 -I scripts/test/test_npm_audit_duplicate_members_7119.py
+      - name: Run npm audit gate over sdk/typescript (runtime and development dependencies)
+        run: python3 -I scripts/check-npm-audit-sdk.py --dir sdk/typescript
+
   mcp-transport-isolation-gate:
     # #3829 — MCP transport is stdio-only. The src/mcp stdio JSON-RPC loop
     # owns stdin/stdout and MUST bind no server socket and construct no
@@ -409,13 +437,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Run MCP transport-isolation gate
-        run: python3 scripts/check-mcp-transport-isolation.py
+        run: python3 -I scripts/check-mcp-transport-isolation.py
       - name: Self-test the gate (regression evidence)
         # Plants a TcpListener::bind, an axum::serve, and an
         # out-of-allowlist reqwest client in mcp files (each must RED);
         # near-miss controls that must PASS: the allowlisted transport.rs
         # reqwest client, and a rusqlite `.bind(` SQL parameter.
-        run: python3 scripts/check-mcp-transport-isolation.py --self-test
+        run: python3 -I scripts/check-mcp-transport-isolation.py --self-test
 
   ci-job-claims-gate:
     # 3x7 claims register 3.3.3 — C-21 / C-23 / C-24 / C-31, all one
@@ -449,9 +477,9 @@ jobs:
         # The release build, the assert pin, the release-shaped proof job and
         # the INSTALL "pre-built binaries" claim all follow the one declaration
         # in scripts/release-features.sh (sal-postgres ships).
-        run: python3 scripts/check_release_features.py
+        run: python3 -I scripts/check_release_features.py
       - name: Release feature-set guard self-test (a broken declaration must fail the build, #4480)
-        run: python3 scripts/check_release_features.py --self-test
+        run: python3 -I scripts/check_release_features.py --self-test
       - name: Self-test the gate (regression evidence)
         # Plants all four historical claims. The C-31 leg is the
         # load-bearing one: the workflow EXISTS and its job EXISTS, so
@@ -597,7 +625,7 @@ jobs:
     # declaration's SHA-256 (scripts/qc-allowlists/declaration.sha256), refuses
     # a change without a `revision:` bump and a dated "revised after miss"
     # line, refuses a re-pin that does not raise the revision (D1b, against
-    # the PR base), refuses placeholders, and checks that every N-id the
+    # the base of the helper's range), refuses placeholders, and checks that every N-id the
     # standard's §6 cites is indexed to a filed issue (§7.4). No toolchain.
     name: "Declaration hash gate (#3557)"
     runs-on: ubuntu-latest
@@ -609,10 +637,16 @@ jobs:
           fetch-depth: 0
       - name: Run declaration hash gate
         env:
-          # D1b compares the pin against its content at the PR base (a push
-          # compares against the previous head); an absent ref is tolerated
-          # only by SKIPPING D1b, never the hash check itself.
-          DECLARATION_GATE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # D1b compares the pin against its content at the base of the range,
+          # which the script takes only from scripts/ci-commit-range.py (#5604):
+          # an undecidable base (creation push, force-push, merge_group without
+          # base_sha, unknown event) is a red job, never a skipped D1b.
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: bash scripts/check-declaration-hash.sh
       - name: Self-test the gate (regression evidence)
         # Plants a softened target without a re-pin (D1), a re-pin without a
@@ -825,14 +859,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Run test-env-lock gate
-        run: python3 scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py census --gate scripts/check-test-env-lock.sh
       - name: Self-test the gate (regression evidence)
         # --self-test stages a $HOME-mutating fixture with no
         # test_env_lock reference (the plain-omission shape) and a
         # second fixture that hand-rolls its own local lock instead of
         # the shared one (the #1998/#2115/#2127 recurrent shape); the
         # gate must reject both and spare a compliant control fixture.
-        run: python3 scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py selftest --gate scripts/check-test-env-lock.sh
       - name: Interrupted gate self-tests leave no probe behind (#4292)
         # This gate's self-test, like five others, must plant probe files
         # INSIDE the tree (the gate scans src/ and tests/). One interrupted
@@ -844,13 +878,13 @@ jobs:
         # appears; git status must be unchanged and the run must not exit 0.
         # A file already at any declared probe path must make the self-test
         # refuse (exit 2) and survive byte-identical.
-        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt
       - name: The interrupt harness itself never deletes or strands (#4292 r9)
         # The harness must hold itself to the same rule: a file someone
         # else creates in the tree mid-run is reported, never deleted, and
         # a harness killed by SIGTERM in its sentinel phase removes the
         # sentinel it planted instead of stranding it at a real probe path.
-        run: python3 scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
+        run: python3 -I scripts/ci/check_test_env_lock_harness.py interrupt --harness-self-test
 
   required-contexts-gate:
     # Issues #2494 / #2496 — required-status-check SOUNDNESS. The required set
@@ -1174,7 +1208,7 @@ jobs:
       - name: Self-test the gate (#2486 regression evidence)
         # --self-test constructs a throwaway repo with TWO ephemeral SSH
         # keypairs and TWO ephemeral OpenPGP keys (no network, no dependency
-        # on the real enrolled keys) and asserts FIFTEEN shapes, printing
+        # on the real enrolled keys) and asserts FORTY-FOUR shapes, printing
         # each case's observed and expected exit code so the evidence is
         # readable straight out of this job's log:
         #
@@ -1228,6 +1262,106 @@ jobs:
         #       exit 2 (inoperative — a CI-wiring fault), never 0 and never 1.
         #       Sibling precedent: check-cert-expiry.sh case (k).
         #
+        #
+        #   --- #5065 merge-evaluation cases, per 5-agent vote (4d3ea1c5) ---
+        #   The scan no longer passes `--no-merges`. A merge is EXEMPT only
+        #   when all three terms hold: committer is the web-flow identity
+        #   `noreply@github.com`, AND `%P` is exactly two parents, AND the
+        #   recorded tree equals `git merge-tree --write-tree p1 p2`. Every
+        #   other merge is evaluated under the normal rule. The identity term
+        #   alone is NOT sufficient: `GIT_COMMITTER_NAME`/`EMAIL` are plain
+        #   environment variables, so `git commit-tree <any-tree> -p p1 -p p2`
+        #   mints a two-parent merge with the web-flow identity pointing at a
+        #   tree containing content that is in NEITHER parent and in no
+        #   scanned commit. The tree term is the only term an attacker with no
+        #   key cannot set, and it is what substitutes for the GitHub key pin
+        #   that was refused 5-0 (pinning `B5690EEEBB952194` would make a
+        #   third-party key a standing trust root this repo cannot revoke, and
+        #   the key id is forgeable without the keyring import anyway).
+        #   (7a) a two-parent web-flow-identity merge that is UNSIGNED
+        #       (`%G? = N`) with a tree that is NOT the clean automerge is
+        #       REJECTED naming `signature-not-verified`.
+        #   (7b) the same shape carrying a signature that does NOT verify
+        #       (`%G? = E`, populated `%GK`) is REJECTED the same way. This is
+        #       the REALISTIC shape — the real web-flow cohort reads `E` — so
+        #       (7a) alone would be left green by any future `%G? != N` filter
+        #       while the hole stayed open. Both ship; neither may be deleted.
+        #   (7c) LOAD-BEARING POSITIVE, NEVER DELETE. A two-parent web-flow
+        #       merge whose tree EQUALS the automerge stays EXEMPT and is
+        #       counted as exempted. This pins the measured zero-false-refusal
+        #       property (382/382 web-flow merges in reachable history
+        #       reproduce their tree) and records the NAMED RESIDUAL: a forged
+        #       noreply merge whose tree equals the automerge is still exempt.
+        #       It is content-harmless (every byte derives from two parents
+        #       that are themselves scanned; 0 of 202 in-range merge parents
+        #       fall outside the scanned set) and is recorded, not "fixed".
+        #   (5065-octopus) a web-flow merge with THREE parents whose tree
+        #       EQUALS the clean automerge of its first two is EVALUATED, not
+        #       exempted. Terms (1) and (3) both hold on that fixture, so the
+        #       parent-count term alone refuses it: deleting the term, or
+        #       weakening `-ne 2` to `-lt 2`, turns this case red (#5271).
+        #   (5065-local) a NON-web-flow unsigned two-parent merge is REJECTED
+        #       naming `signature-not-verified` and no email violation. This
+        #       is the red-first merge cell: it is impossible to satisfy while
+        #       merges are dropped before evaluation.
+        #   (5065-unpinned-key) a merge whose OpenPGP signature FULLY VERIFIES
+        #       (`%G? = G`) from a key in the same keyring that is NOT pinned
+        #       is REJECTED as `signing-key-not-pinned` — case (i) extended
+        #       across the merge boundary, which `--no-merges` had voided.
+        #   (5065-conflict) an enrolled, SSH-signed, CONFLICT-RESOLVING merge
+        #       whose tree necessarily differs from the automerge PASSES, and
+        #       the case asserts it was counted as EVALUATED. This is the
+        #       false-refusal guard for the operator's own merges (10 such
+        #       merges measured in `4fff967ce..6e3f6066b`, all `%G? = G`, all
+        #       `merge-tree` rc=1 true conflicts) and it also proves a PASS
+        #       cannot be manufactured by an exemption.
+        #   (5065-floor) a range whose only commits are EXEMPTED web-flow
+        #       merges fails CLOSED with exit 2. The #5047 floor at case (j)
+        #       counted NON-MERGE commits, which said nothing about merges
+        #       once merges are evaluated; it now counts EVALUATED commits and
+        #       prints `SCANNED: N commits (M merges evaluated, X merges
+        #       exempted content-neutral web-flow)`, so an all-exempt range
+        #       can never report PASS (#2444 shape).
+        #   (5065-merge-author-email-pipe) a two-parent merge whose AUTHOR
+        #       email is `evil|noreply@github.com` and whose real committer
+        #       is enrolled is REFUSED, counted as EVALUATED, quoted whole as
+        #       an unbound author email, and raises NO committer violation:
+        #       no author-written text can reach exemption term (1).
+        #   (5138-nonmerge-*-email-shift) three UNSIGNED single-parent
+        #       commits whose email fields carry `|` and copy the pinned
+        #       fingerprint are REFUSED as `signature-not-verified (%G?=N)`.
+        #       The walk record is NUL-delimited (`log -z`, `%x00`), so no
+        #       email text can occupy the signature fields. Under the earlier
+        #       `|`-split record these PASSED at bdc0723ae (rc=0) and were
+        #       refused at df880a3f5 (rc=1).
+        #   (5272-walk-*) a walk that exits non-zero, ends short with rc 0,
+        #       tears its last record, carries a value git never emits, ends
+        #       inside an unterminated field, or whose producer dies before
+        #       recording git's exit status is INOPERATIVE (exit 2) with a
+        #       named reason; a two-commit control range through the same seam
+        #       PASSES. The walk's exit status is checked and its record count
+        #       must equal `rev-list --count`.
+        #   (5065-probe-merge-tree-absent / -lies / -probe-git-binary-missing)
+        #       the MANDATORY capability probe exits 2 (INOPERATIVE) when
+        #       `merge-tree --write-tree` is missing (rc=129 + usage on bare
+        #       `ubuntu-latest`, where git is not version-pinned), when it
+        #       returns a well-formed and resolvable but WRONG tree oid, and
+        #       when the git binary cannot be executed at all. The probe
+        #       asserts rc=0, exactly one 40-hex line, that the oid resolves
+        #       as a tree, AND that the tree carries BOTH sides' content. One
+        #       cell reaches each assertion (`-lies` the content check;
+        #       `5277-two-lines`, `-non-hex`, `-ghost-oid` the shape checks)
+        #       and greps that assertion's refusal text, after a pass-through
+        #       call proves the shim executes (#5277).
+        #   (5276-merge-only-range-*) a range whose only commit is one
+        #       evaluated local merge is JUDGED (0 signed, 1 unsigned), never
+        #       INOPERATIVE: the floor counts evaluated commits.
+        #   (5278-webflow-conflict-merge-*) an unsigned web-flow merge of
+        #       CONFLICTING parents that records the conflicted tree is
+        #       EVALUATED and refused, through real git and through a
+        #       merge-tree that prints only the conflicted oid at rc=1.
+        #       There is no `|| true` and no `2>/dev/null` on that call: the
+        #       gate must never degrade to cannot-compute-therefore-exempt.
         # `gpg(1)` is required: if it is unavailable the self-test fails
         # CLOSED (exit 2) rather than silently skipping the OpenPGP half.
         run: bash scripts/check-commit-signing-posture.sh --self-test
@@ -1280,6 +1414,10 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: python3 -I scripts/check_cert_expiry.py
+      - name: Compliance documents name only existing scripts (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py
+      - name: Self-test the compliance script-name gate (#6141)
+        run: python3 -I scripts/check_compliance_script_names.py --self-test
       # #7988: case_7988_prefix_replay reads the PR 7393 commits the probes were verified against.
       - name: Fetch the corpus replay objects (#7988)
         run: python3 -I scripts/ci/tests/test_check_cert_expiry_corpus.py --print-replay-shas | xargs git fetch --no-tags --depth=1 origin
@@ -1484,17 +1622,13 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 -I scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-stale-contract-assertions.sh --range "$range"
       - name: Self-test the gate (regression evidence)
@@ -1519,21 +1653,19 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")"
-            range="$base..$PR_HEAD_SHA"
-          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "$GITHUB_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] \
-               && git rev-parse --verify --quiet "$GITHUB_EVENT_BEFORE^{commit}" >/dev/null; then
-            range="$GITHUB_EVENT_BEFORE..$GITHUB_SHA"
-          else
-            range="HEAD~1..HEAD"
-          fi
+          # The range is chosen ONLY by scripts/ci-commit-range.py (#5579): it
+          # refuses what it cannot decide; there is no fallback range here.
+          range="$(python3 -I scripts/ci-commit-range.py)"
           echo "range=$range"
           bash scripts/check-count-assertion-declared.sh --range "$range"
       - name: Self-test the gate (regression evidence)
         run: bash scripts/check-count-assertion-declared.sh --self-test
+      - name: Self-test the range helper (#5579 regression evidence)
+        run: python3 -I scripts/ci-commit-range.py --self-test
 
   claude-plugin-gate:
     # The `.claude-plugin/` manifest structural check; existed, ran nowhere.
@@ -1563,12 +1695,25 @@ jobs:
         with:
           persist-credentials: false
       - name: Run no-credentials-on-argv gate
-        run: python3 scripts/check-docs-no-argv-secrets.py
+        run: python3 -I scripts/check-docs-no-argv-secrets.py
       - name: Self-test the gate (regression evidence)
         # Red probes: inline, =, quoted, continuation and curator forms.
         # Green near-misses: file form, no password, redaction tokens,
         # shell expansion, the schema-init allowlist.
-        run: python3 scripts/check-docs-no-argv-secrets.py --self-test
+        run: python3 -I scripts/check-docs-no-argv-secrets.py --self-test
+      - name: Reinit script against stubbed binaries (#5143, #5402, #5600)
+        # Runs scripts/postgres-droplet-reinit.sh with stub ssh, psql, pg_dump,
+        # sudo and ai-memory on PATH: the dry-run store URL pins verify-full and
+        # hides the password, pg_dump pins verify-full and the CA, an ssh-host
+        # run proves a remote verify-full psql connection first, and a refusal
+        # (exit 7) comes before any pg_dump or DROP DATABASE.
+        run: python3 -I scripts/test/test_postgres_droplet_reinit.py
+      - name: hive-1461 pg-age docker build context holds no secret (#5401)
+        # Runs the real docker build line of deploy/hive-1461/provision/20_pg_age.sh
+        # against a fixture /opt/hive/pg-age holding tls-ca/ca.key and .secrets/,
+        # with a stub docker that lists the build context: the context is empty,
+        # and a context directory that is not empty is refused before docker runs.
+        run: python3 -I scripts/test/test_hive_pg_age_build_context.py
 
   sqlite-write-txn-immediate-gate:
     # #5084 / #5241: a rusqlite DEFERRED transaction that reads then writes
@@ -1583,6 +1728,24 @@ jobs:
         with:
           persist-credentials: false
       - name: Run SQLite write-transaction IMMEDIATE gate
-        run: python3 scripts/check-sqlite-write-txn-immediate.py
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py
       - name: Self-test the gate (regression evidence)
-        run: python3 scripts/check-sqlite-write-txn-immediate.py --self-test
+        run: python3 -I scripts/check-sqlite-write-txn-immediate.py --self-test
+
+  cloud-init-serve-flags-gate:
+    # #4616/#4657/#4654 - the cloud-init memory templates, as a fail-closed token
+    # allowlist (5-agent vote (4d3ea1c5)), plus do-hive argv-secret and image-pin
+    # regression probes (#4604, #4866, #4678).
+    name: Cloud-init serve-flags gate (#4616)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run cloud-init serve-flags gate
+        run: python3 -I scripts/check-cloud-init-serve-flags.py
+      - name: Self-test the gate (regression evidence)
+        run: python3 -I scripts/check-cloud-init-serve-flags.py --self-test
+      - name: do-hive argv-secret and image-pin regression probes (#4604, #4866, #4678)
+        run: python3 -I scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py

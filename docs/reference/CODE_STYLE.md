@@ -112,7 +112,7 @@ gated by #2; a general numeric gate is too noisy). Burn the baseline down
 over time.
 
 **1. C8 caller-context allowlist** —
-`scripts/qc-codegraph-precheck.sh`. Blocks any new
+`scripts/qc-codegraph-precheck.py`. Blocks any new
 `CallerContext::for_agent("<literal>")` or
 `CallerContext::for_admin("<literal>")` site outside
 `scripts/qc-codegraph-allowlists/*.txt`. See the §"Enforceable
@@ -187,7 +187,7 @@ this section. Operator-approved review before merge.
   occurrence in each file
 - Comment lines (`//`, `///`) and block-comment continuations (`*`)
 
-The heuristic mirrors `scripts/qc-codegraph-precheck.sh` so the
+The heuristic mirrors `scripts/qc-codegraph-precheck.py` so the
 two gates have the same production-vs-test boundary across the
 codebase.
 
@@ -618,7 +618,7 @@ supply-chain gate was switchable off by a classifier verdict about
 markdown.
 
 **9. Doc symbol/path anchor gate** (#2629, CERT GATE 2) —
-`scripts/check-doc-symbol-anchors.sh`. Gate 4 pins VALUES; **nothing
+`scripts/check-doc-symbol-anchors.py`. Gate 4 pins VALUES; **nothing
 pinned SYMBOLS**. Documents cite `file:line` anchors, `path.rs::symbol`
 qualifications and ``[`sym`](../src/path.rs)`` links that rot silently
 on every rename and module split. The 3x7 audit sampled SIX anchors and
@@ -802,4 +802,3 @@ step**, with no `needs: classify`, no `paths:` filter and no job-level
 definitions that can disagree teach reviewers to ignore both. Run it as
 `( umask 022; cargo test --test doc_claims_integrity )` — the bare
 `cargo test` umask trap is #2628.
-

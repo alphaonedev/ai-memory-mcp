@@ -53,7 +53,7 @@ class Run(unittest.TestCase):
             try:
                 last[0] = next(it)
             except StopIteration:
-                pass
+                pass  # the scripted loads ran out: the fake keeps returning the last one
             return last[0]
 
         out = io.StringIO()
@@ -62,6 +62,7 @@ class Run(unittest.TestCase):
                 label=kw.get('label', 'x'), max_ratio=1.5,
                 max_wait_secs=kw.get('max_wait', 120), poll_secs=30,
                 cores=10, load_fn=fake_load, sleep_fn=sleeps.append,
+                clock_fn=lambda: sum(sleeps),
             )
         return rc, out.getvalue(), sleeps
 

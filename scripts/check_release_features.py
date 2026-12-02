@@ -173,6 +173,7 @@ ASSERT_WORKFLOW = 'bash scripts/assert-compiled-features.sh "$bin" --strict $REQ
 ASSERT_DOCKER = "bash scripts/assert-compiled-features.sh target/release/ai-memory --strict $REQUIRE_FLAGS"
 BUILD_CMD = 'cargo build --locked --release --target ${{ matrix.target }} --features "$FEATURES"'
 SHAPE_BUILD_CMD = 'cargo build --locked --release --features "$FEATURES"'
+SBOM_LOCK_CMD = "cargo metadata --locked --format-version 1 >/dev/null"  # #8473: cargo-cyclonedx 0.5.9 has no --locked
 SBOM_CMD = 'cargo cyclonedx --format json --features "$FEATURES"'
 
 # The exact statements (after normalisation) of each unit that decides what ships.
@@ -184,6 +185,7 @@ WF_SBOM = (
     "export SOURCE_DATE_EPOCH",
     ALLOWED_FEATURES,
     'test -n "$FEATURES"',
+    SBOM_LOCK_CMD,
     SBOM_CMD,
     "mkdir -p dist",
     "cp ai-memory.cdx.json dist/",
@@ -373,7 +375,7 @@ SHAPE_STEPS: List[Spec] = [
      "with": {"toolchain": "1.99.1"}},
     {"uses": "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6",
      "with": {"save-if": "${{ github.event_name == 'push' }}"}},
-    {"name": "Release feature declaration guard", "run": "python3 scripts/check_release_features.py"},
+    {"name": "Release feature declaration guard", "run": "python3 -I scripts/check_release_features.py"},
     Unit("build"),
     {"name": "No OpenSSL / libpq / native-tls in the shipped dependency graph", "shell": "bash",
      "run": Block((
@@ -406,9 +408,10 @@ SHAPE_STEPS: List[Spec] = [
          'echo "::add-mask::$pw"',
          'echo "PGTLS_DIR=$d" >> "$GITHUB_ENV"',
          'echo "PGTLS_PW=$pw" >> "$GITHUB_ENV"',
-         '# Image: pgvector/pgvector 0.8.7-pg18 (canonical PostgreSQL 18.6 + pgvector 0.8.7',
-         '# stack of the repo SSOT), pinned by digest; no Apache AGE in this image.',
-         'docker run -d --name release-shape-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=proof -v "$d:/certs:ro" pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c hba_file=/certs/pg_hba.conf',
+         '# Image: pgvector/pgvector 0.8.7-pg19-trixie (PostgreSQL 19.0 + pgvector 0.8.7, the',
+         '# certified major and pgvector of the repo SSOT), pinned by digest; no Apache AGE',
+         '# in this image.',
+         'docker run -d --name release-shape-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=proof -v "$d:/certs:ro" pgvector/pgvector@sha256:ace863afa68a13560603dc7366fad0adb4f5ddd0a21c8f06418195f32e03fa08 -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c hba_file=/certs/pg_hba.conf',
          'for _ in $(seq 1 60); do',
          '  if docker exec release-shape-pg pg_isready -U postgres -d proof >/dev/null 2>&1; then',
          '    ready=1; break',
@@ -1125,12 +1128,15 @@ def check_docker_job(jobs: Node, rep: Report) -> None:
                 "the pinned `docker:` job)")
         return
     want_keys = set(DOCKER_JOB) | {"steps"}
-    if set(job.keys()) != want_keys:
-        extra, lost = sorted(set(job.keys()) - want_keys), sorted(want_keys - set(job.keys()))
+    present = set(job.keys())
+    if present != want_keys:
+        extra, lost = sorted(present - want_keys), sorted(want_keys - present)
         rep.bad(pin_message("release.yml", f"`jobs.docker` keys differ from the pinned set (extra {extra}, missing "
                             f"{lost}; a job `env:`, `container:`, `defaults:`, `services:` or `strategy:` changes what is "
                             "built or pushed)", "DOCKER_JOB"))
     for key, spec in DOCKER_JOB.items():
+        if key not in present:
+            continue  # #4984: a missing key is already reported (and refused) by the key-set message above
         why = pin_problem(job.get(key), spec, f"jobs.docker.{key}")
         if why:
             rep.bad(pin_message("release.yml", why, "DOCKER_JOB"))
@@ -1190,6 +1196,10 @@ def check_release_permissions(doc: Node, jobs: Node, rep: Report) -> None:
             if perms is not None:
                 rep.bad(pin_message("release.yml", f"`jobs.{name}.permissions` is declared; the pinned job inherits the "
                                     "top-level `contents: read` and declares none", "RELEASE_JOB_PERMISSIONS"))
+            continue
+        if name == "docker":
+            # #4941 F1: the docker job's permissions are DOCKER_JOB's (RELEASE_JOB_PERMISSIONS["docker"]
+            # is derived from it) and check_docker_job pins them: one drift, one message.
             continue
         why = pin_problem(perms, want, f"jobs.{name}.permissions")
         if why:
@@ -1329,7 +1339,7 @@ ON_PINS: Dict[str, str] = {
     'c8-precheck.yml':
         '{"merge_group":{"types":"checks_requested"},"pull_request":{"branches":"main, develop, \\"release/**\\", \\"rehearsal/**\\", \\"chain/**\\""},"push":{"branches":"main, develop, \\"release/**\\""}}',
     'publish-ci-image.yml':
-        '{"push":{"branches":"\\"release/**\\"","paths":[".github/Dockerfile.ci",".github/workflows/publish-ci-image.yml","deploy/docker-1461/provision/lib.sh"]},"workflow_dispatch":null}',
+        '{"push":{"branches":"\\"release/**\\"","paths":[".github/Dockerfile.ci",".github/workflows/publish-ci-image.yml","deploy/docker-1461/provision/lib.sh","deploy/docker-1461/provision/apply_age_patch.py","deploy/docker-1461/provision/patches/**"]},"workflow_dispatch":null}',
 }
 
 
@@ -4114,6 +4124,9 @@ def check_dockerfile(text: str, rep: Report) -> None:
             if tuple(raw[first - 1:last]) == DOCKER_RUN_LINES:
                 canon_lines.update(range(first, last + 1))
             else:
+                # #4946: the RUN is the canonical instruction written differently (a trailing
+                # space after a backslash, a re-indent): its own lines are not stray continuations.
+                canon_lines.update(set(range(first, last + 1)))
                 rep.bad(pin_message("Dockerfile", f"line {first}: the build RUN is not written exactly as the pinned "
                                     "physical lines (compared line by line, no comment or blank line inside)",
                                     "DOCKER_RUN_LINES"))
@@ -4393,6 +4406,10 @@ BUILD_HDR = "      - name: Build release binary\n"
 BUILD_SHELL = "        shell: bash\n        run: |\n          set -euo pipefail\n"
 SBOM_HDR = "      - name: Generate CycloneDX SBOM (JSON)\n"
 SBOM_LINE = IND + SBOM_CMD
+SBOM_LOCK_LINE = (
+    IND + "# cargo-cyclonedx 0.5.9 has no --locked option; a locked metadata call first\n"
+    + IND + "# fails the step when Cargo.lock would change, so the SBOM lists the reviewed lock.\n"
+    + IND + SBOM_LOCK_CMD + "\n")
 PKG_HDR = "      - name: Package binary\n"
 JOB_NAME = "    name: Release (${{ matrix.target }})\n"
 DOCKER_BUILD = SHAPE_BUILD_CMD + "; \\"
@@ -4552,6 +4569,9 @@ CRATES_STEPS = ("    # CARGO_REGISTRY_TOKEN is scoped to the `release` Environme
 COPR_HDR = "  copr:\n    name: Fedora COPR\n"
 LOGIN_PW = "          password: ${{ secrets.GITHUB_TOKEN }}\n"
 SHAPE_NAME = '    name: "Release-shaped build + PG TLS proof"\n'
+DOCKER_PERMS = ("    permissions:\n      contents: read\n      packages: write\n      # #2487 \u2014 OIDC-bound Sigstore "
+                "provenance for the GHCR image, the\n      # container-registry form of the same mechanism the SDK OIDC "
+                "jobs use.\n      id-token: write\n      attestations: write\n")
 REL_PERMS = "      id-token: write\n      attestations: write\n    strategy:\n"
 
 
@@ -4657,8 +4677,8 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
         IND + "cargo build --locked --release --target ${{ matrix.target }}",
         IND + "FEATURES=sal cargo build --locked --release --target ${{ matrix.target }}")]),
     "bypass (a) FEATURES reassigned in the SBOM step": ("fail", [_rel(
-        IND + ALLOWED_FEATURES + "\n" + IND + 'test -n "$FEATURES"\n' + SBOM_LINE,
-        IND + ALLOWED_FEATURES + "\n" + IND + "FEATURES=sal\n" + IND + 'test -n "$FEATURES"\n' + SBOM_LINE)]),
+        IND + ALLOWED_FEATURES + "\n" + IND + 'test -n "$FEATURES"\n' + SBOM_LOCK_LINE + SBOM_LINE,
+        IND + ALLOWED_FEATURES + "\n" + IND + "FEATURES=sal\n" + IND + 'test -n "$FEATURES"\n' + SBOM_LOCK_LINE + SBOM_LINE)]),
     "bypass (b) FEATURES reassigned inside the Dockerfile RUN": ("fail", [(
         DOCKER, '    test -n "$FEATURES"; \\', '    FEATURES=sal; \\\n    test -n "$FEATURES"; \\', False)]),
     "bypass (b) FEATURES appended inside the Dockerfile RUN": ("fail", [(
@@ -5084,10 +5104,23 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "SR8 crates-io declares permissions": ("fail", [_rel(CRATES_STEPS, CRATES_STEPS.replace(
         "    environment:", "    permissions:\n      packages: write\n    environment:"))]),
     "SR8 release job permissions changed": ("fail", [_rel(REL_PERMS, "      id-token: write\n    strategy:\n")]),
+    "SR8 docker job permissions write-all (#4987)": ("fail", [_rel(DOCKER_PERMS, "    permissions: write-all\n")]),
+    "SR8 docker job adds actions: write (#4987)": ("fail", [_rel(DOCKER_PERMS, DOCKER_PERMS + "      actions: write\n")]),
     "SR8 copr job calls a reusable workflow": ("fail", [_rel(COPR_HDR, COPR_HDR + "    uses: ./.github/workflows/x.yml\n")]),
     "SR8 an extra job": ("fail", [_rel(COPR_HDR, _append_job("      - run: echo\n"))]),
     "SR8 unpinned secret": ("fail", _step_before_pkg("        env:\n          T: ${{ secrets.NPM_TOKEN }}\n        run: echo\n")),
     "SR8 secrets dotted with spaces": ("fail", _step_before_pkg("        env:\n          T: ${{ secrets . GITHUB_TOKEN }}\n        run: echo\n")),
+    "4942 SECRETS upper-case unpinned name": ("fail", _step_before_pkg(
+        "        env:\n          T: ${{ SECRETS.NPM_TOKEN }}\n        run: echo\n")),
+    "4942 Secrets mixed-case unpinned name": ("fail", _step_before_pkg(
+        "        env:\n          T: ${{ Secrets.NPM_TOKEN }}\n        run: echo\n")),
+    "4942 SECRETS upper-case with a pinned name": ("fail", _step_before_pkg(
+        "        env:\n          T: ${{ SECRETS.GITHUB_TOKEN }}\n        run: echo\n")),
+    "4942 Secrets: mixed-case key passes secrets on": ("fail", [_rel(COPR_HDR, COPR_HDR + "    Secrets: inherit\n")]),
+    "4942 valid: secrets only as the tail of another name": ("pass", _step_before_pkg(
+        "        run: echo not-secrets.X mysecrets.Y github.secrets.Z\n")),
+    "4944 run line ending in a backslash and a space (release.yml)": ("fail", _step_before_pkg(
+        "        run: |\n          echo a \\ \n          echo b\n")),
     "SR8 all secrets as JSON": ("fail", _step_before_pkg("        env:\n          T: ${{ toJSON(secrets) }}\n        run: echo\n")),
     "SR8 secrets: inherit": ("fail", [_rel(COPR_HDR, COPR_HDR + "    secrets: inherit\n")]),
     "valid: pinned secret in a release step": ("pass", _step_before_pkg(
@@ -5119,6 +5152,21 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "SR10 an extra job": ("fail", [_shape(SHAPE_NAME, lambda t: t.rstrip("\n") + "\n\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n")]),
     "SR10 permissions changed": ("fail", [_shape("permissions:\n  contents: read\n", "permissions:\n  contents: write\n")]),
     "SR10/P25 last path filter dropped": ("fail", [_shape('      - "migrations/**"\n', "")]),
+    "4941 SR10 middle path filter changed": ("fail", [_shape('      - "src/**"\n', '      - "docs/**"\n')]),
+    "4941 SR10 last path filter changed": ("fail", [_shape('      - "migrations/**"\n', '      - "other/**"\n')]),
+    "4941 SR10 later pull_request branch changed": ("fail", [_shape('"chain/**", "main"]', '"chain/**", "mainx"]')]),
+    "4943 SR10 BASH_ENV in the env of an unpinned shape step": ("fail", [_shape(
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: python3 -I scripts/check_release_features.py\n        env:\n          BASH_ENV: x\n")]),
+    "4943 SR10 BASH_ENV written to GITHUB_ENV by an unpinned shape step": ("fail", [_shape(
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: |\n          echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n          python3 -I scripts/check_release_features.py\n")]),
+    "4944 SR10 run line ending in a backslash and a space": ("fail", [_shape(
+        "        run: python3 -I scripts/check_release_features.py\n",
+        "        run: |\n          echo a \\ \n          echo b\n")]),
+    "4945 SR10 top-level keys reordered": ("fail", [
+        _shape("\npermissions:\n  contents: read\n", ""),
+        _shape("  cancel-in-progress: true\n", "  cancel-in-progress: true\n\npermissions:\n  contents: read\n")]),
     "SR10 push branches widened": ("fail", [_shape('branches: ["release/**"]\n', 'branches: ["release/**", "x"]\n')]),
     "SR10 workflow_dispatch given a value": ("fail", [_shape("  workflow_dispatch:\n", "  workflow_dispatch: x\n")]),
     "SR10 run continuation in the proof": ("fail", [_shape(SHAPE_PROOF_CMD, SHAPE_PROOF_CMD.replace(
@@ -5131,6 +5179,8 @@ CASES: Dict[str, Tuple[str, List[Edit]]] = {
     "C1 canonical build RUN joined onto one line": ("fail", [_d("\n".join(DOCKER_RUN_LINES), DOCKER_RUN)]),
     "builder ends with another single-line RUN": ("fail", [_d("\n".join(DOCKER_RUN_LINES), "RUN true")]),
     "C1 continuation in another instruction": ("fail", [_d(D_BIN, D_BIN + "LABEL a=1 \\\n b=2\n")]),
+    "4944 continuation with a trailing space in another instruction": ("fail", [_d(D_BIN, D_BIN + "LABEL a=1 \\ \n b=2\n")]),
+    "4944 continuation with a trailing tab in another instruction": ("fail", [_d(D_BIN, D_BIN + "LABEL a=1 \\\t\n b=2\n")]),
     "SR11/B05 quoted cargo in the final stage": ("fail", [_d(D_BIN, D_BIN + "RUN c''argo --version\n")]),
     "X11 --mount after another flag": ("fail", [_d(D_BIN, D_BIN + "RUN --network=none --mount=type=cache,target=/m true\n")]),
     "X00 FROM image with an embedded $VAR": ("fail", [_d(D_FINAL, "FROM debian:bookworm-slim$SUFFIX\n")]),
@@ -5174,6 +5224,33 @@ MESSAGE_CASES: Dict[str, Tuple[List[Edit], int, str]] = {
                                                         "job `publish-ci-image` step 1"),
     "message: build unit drift names WF_BUILD": ([_rel(REL_BUILD_CMD, REL_BUILD_CMD + " --verbose")], 2,
                                                  "update WF_BUILD in scripts/check_release_features.py"),
+    "message: 4945 SHA bump plus a changed input is one message naming both": (
+        [_rel(IMAGE_BUILD_USES, IMAGE_BUILD_USES[:-1] + "0"), _rel("          context: .\n", "          context: ./evil\n")], 1,
+        "update IMAGE_BUILD_USES in scripts/check_release_features.py to the new SHA in the same commit; also "
+        "`jobs.docker.steps.5.with.context`"),
+    "message: 4945 a quoted uses is not a SHA bump": (
+        [_rel("uses: " + IMAGE_BUILD_USES, 'uses: "' + IMAGE_BUILD_USES[:-1] + '0"')], 1,
+        "update DOCKER_STEPS in scripts/check_release_features.py"),
+    "message: 4945 an extra docker step is one message": (_docker_extra_step("        run: echo\n"), 1,
+                                                          "the docker job has 7 steps"),
+    "message: 4942 a spaced dotted secret is named whole": (
+        _step_before_pkg("        env:\n          T: ${{ secrets . GITHUB_TOKEN }}\n        run: echo\n"), 1,
+        "`secrets . GITHUB_TOKEN` is not `secrets.<NAME>`"),
+    "message: 4946 a trailing space in the canonical build RUN is one message": (
+        [_d("    strip target/release/ai-memory; \\", "    strip target/release/ai-memory; \\ ")], 1,
+        "update DOCKER_RUN_LINES in scripts/check_release_features.py"),
+    "message: 4946 a re-indented canonical build RUN is one message": (
+        [_d("    strip target/release/ai-memory; \\", "  strip target/release/ai-memory; \\")], 1,
+        "update DOCKER_RUN_LINES in scripts/check_release_features.py"),
+    "message: 4946 the whitelist covers only the canonical RUN's own lines": (
+        [_d("    strip target/release/ai-memory; \\", "    strip target/release/ai-memory; \\ "),
+         _d(D_BIN, D_BIN + "LABEL a=1 \\\n b=2\n")], 2,
+        "update DOCKER_RUN_LINES in scripts/check_release_features.py"),
+    "message: 4984 removing the docker permissions block is one message naming DOCKER_JOB": (
+        [_rel(DOCKER_PERMS, "")], 1, "update DOCKER_JOB in scripts/check_release_features.py"),
+    "message: 4941 a docker permissions drift is one message naming DOCKER_JOB": (
+        [_rel("      packages: write\n      # #2487", "      packages: read\n      # #2487")], 1,
+        "update DOCKER_JOB in scripts/check_release_features.py"),
 }
 
 # Round 5 (#8003): the new job-shape checks refuse these inputs too, so the older, more specific refusals are
@@ -5206,6 +5283,16 @@ JOINED_CASES: Dict[str, Tuple[List[Edit], str]] = {
         [_rel(COPR_HDR, COPR_HDR + "    uses: ./.github/workflows/x.yml\n")],
         "calls a reusable workflow"),
 }
+
+
+# #4944: a tab never reaches the run-line check through the whole guard (the YAML parser refuses every
+# tab, the text scan deliberately does not, and a decoded `\\t` escape is refused as a backslash in a
+# double-quoted scalar), so the tab half of its `rstrip(" \\t")` is pinned on hand-built nodes (#4985).
+RUN_LINE_UNITS: Tuple[Tuple[str, Tuple[str, ...], int], ...] = (
+    ("a run line ending in a backslash and a tab", ("echo a \\\t", "echo b"), 1),
+    ("a run line ending in a backslash and a space", ("echo a \\ ", "echo b"), 1),
+    ("a run line with a backslash inside, not last", ("echo a\\b\t", "echo b"), 0),
+)
 
 
 def _entry_dir(rel: str) -> Callable[[Path], None]:
@@ -6469,6 +6556,16 @@ def self_test(root: Path) -> int:
             print("self-test FAIL: RUN_ALLOWED is not sorted", file=sys.stderr)
             failures += 1
 
+        # --- the run-line check on its own (a tab cannot reach it through the whole guard).
+        for name, lines, want_n in RUN_LINE_UNITS:
+            rep_u = Report()
+            doc_u = Node("map", 0, {"run": Node("block", 0, list(lines), "|")})
+            check_run_continuations(doc_u, "unit.yml", rep_u)
+            if len(rep_u.errors) != want_n:
+                print(f"self-test FAIL: run-line unit '{name}' wanted {want_n} message(s): {rep_u.errors[:2]}",
+                      file=sys.stderr)
+                failures += 1
+
         # --- through the real entry point: exit codes for unreadable input.
         for name, (setup, want_rc) in ENTRY_CASES.items():
             case_root = tmp / "entry"
@@ -6484,7 +6581,7 @@ def self_test(root: Path) -> int:
         "check_release_features: self-test OK "
         f"(a failing or empty declaration fails the build step and the Dockerfile RUN; "
         f"{len(CASES)} guard cases, {len(ADVISORY_CASES)} advisory cases, {len(MESSAGE_CASES)} message cases, "
-        f"{len(PARITY)} parity cases, {len(SCALARS)} scalar cases, {len(ENTRY_CASES)} entry-point cases, "
+        f"{len(PARITY)} parity cases, {len(SCALARS)} scalar cases, {len(RUN_LINE_UNITS)} run-line unit cases, {len(ENTRY_CASES)} entry-point cases, "
         f"{len(R5_CASES)} round-5/6 cases, {len(R7_CASES)} round-7 cases, {len(R8_CASES)} round-8 cases, {len(R9_CASES)} round-9 cases, {len(R11_CASES)} round-11 cases, {len(R12_CASES)} round-12 cases, {len(JOINED_CASES)} joined cases)"
     )
     return 0
@@ -6814,6 +6911,24 @@ CONDITION_MUTANTS: Tuple[Tuple[str, str, str], ...] = (
     ('download directory on GITHUB_PATH allowed', 'if fetch_dir_of(str(arg) + "/_") in ctx.fetch_dirs:', 'if False:'),
     ('download directory not remembered', 'ctx.fetch_dirs.add(fetch_dir_of(str(out)))', 'pass'),
     ('self-made names not carried to later steps', 'ctx.made.update(facts.get("env_names", ()))  # type: ignore[arg-type]', 'pass'),
+    ('SHA-bump branch accepts quoted uses', 'uses.kind == "scalar" and uses.style == "plain"\n', 'uses.kind == "scalar"\n'),
+    ('SHA-bump branch does not compare the rest of the step', '        why = pin_problem(step, rest, at)\n', '        why = ""\n'),
+    ('SECRET_REF_RE case-sensitive', 'A-Za-z0-9_]*))?", re.I)', 'A-Za-z0-9_]*))?")'),
+    ('SECRET_REF_RE no lookbehind', 'r"(?<![\\w.-])secrets(?![\\w-])', 'r"secrets(?![\\w-])'),
+    ('SECRET_REF_RE spaces not allowed around dot', '(?P<ref>\\s*\\.\\s*(?P<name>', '(?P<ref>\\.(?P<name>'),
+    ('secrets key case-sensitive', 'if path and path[-1].lower() == "secrets":', 'if path and path[-1] == "secrets":'),
+    ('shape BASH_ENV text check removed', '    check_no_bash_env("release-shape.yml", text, rep)\n', ''),
+    ('shape top keys compared as a set', '    if doc.keys() != list(SHAPE_TOP_KEYS):', '    if set(doc.keys()) != set(SHAPE_TOP_KEYS):'),
+    ('continued_lines ignores trailing tabs/spaces', 'if raw.rstrip(" \\t").endswith("\\\\")]', 'if raw.endswith("\\\\")]'),
+    ('run continuation ignores trailing spaces', 'if text.rstrip(" \\t").endswith("\\\\"):', 'if text.endswith("\\\\"):'),
+    ('pin_problem sequence compares only the first item', '            why = pin_problem(item, sub, f"{path}.{n + 1}")\n            if why:\n                return why\n', '            why = pin_problem(item, sub, f"{path}.{n + 1}")\n            return why\n'),
+    ('docker step count mismatch: no early return (more messages)', '                            f"first difference is step {first + 1}", "DOCKER_STEPS"))\n        return\n', '                            f"first difference is step {first + 1}", "DOCKER_STEPS"))\n'),
+    ("workflow run continuation strips spaces only (#4944)", 'if text.rstrip(" \\t").endswith("\\\\"):', 'if text.rstrip(" ").endswith("\\\\"):'),
+    ("#4946 whitelist widened to the whole file", "                canon_lines.update(set(range(first, last + 1)))\n", "                canon_lines.update(set(range(1, len(raw) + 1)))\n"),
+    ("docker permissions pinned twice: RELEASE_JOB_PERMISSIONS again (#4941 F1)", '        if name == "docker":\n', '        if False:\n'),
+    ("docker permissions not pinned: DOCKER_JOB loop skips `permissions` (#4987)", '    for key, spec in DOCKER_JOB.items():\n', '    for key, spec in [kv for kv in DOCKER_JOB.items() if kv[0] != "permissions"]:\n'),
+    ("docker missing key reported twice: the key-set skip never fires (#4984)", '        if key not in present:\n', '        if False:\n'),
+    ("canonical RUN written differently: its lines not whitelisted (#4946)", "                canon_lines.update(set(range(first, last + 1)))\n", "                pass\n"),
 )
 
 

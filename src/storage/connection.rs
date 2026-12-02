@@ -82,11 +82,9 @@ fn register_valid_time_functions(conn: &Connection) -> rusqlite::Result<()> {
         FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
         |ctx| {
             let raw = ctx.get::<Option<String>>(0)?;
-            Ok(raw.and_then(|value| {
-                chrono::DateTime::parse_from_rfc3339(&value)
-                    .ok()
-                    .map(|instant| instant.timestamp_micros())
-            }))
+            // #10403: the ONE ordering key every newer-wins comparison
+            // uses, shared with the Rust side.
+            Ok(raw.and_then(|value| crate::models::write_clock::clock_key(&value)))
         },
     )
 }
@@ -1116,6 +1114,44 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// #6106 — rusqlite appends the raw path to a `CannotOpen` failure message
+/// (`unable to open database file: <path>`), carries it in `InvalidPath`,
+/// and keeps the path bytes of a NUL-bearing path in `NulError`, so a `db =`
+/// value that holds a credential would reach every `{e:#}` / `{e:?}` sink
+/// through the error chain. When the db-path funnel redacts the path, EVERY
+/// variant is scrubbed (security LOW-4, ERRORS-09): a `SqliteFailure`
+/// message has the raw text swapped for the funnel's rendering (a message
+/// that does not carry it verbatim is dropped, fail closed); `InvalidPath`
+/// and `NulError` become `InvalidPath(<rendering>)`; any other variant whose
+/// `Display` or `Debug` names the raw path becomes `InvalidPath(<rendering>)`
+/// too, so a variant this match does not list cannot carry the path out.
+fn scrub_open_error(err: rusqlite::Error, path: &Path) -> rusqlite::Error {
+    let raw = path.to_string_lossy();
+    let shown = crate::url_display::db_path_display(path);
+    if shown == raw {
+        return err;
+    }
+    match err {
+        rusqlite::Error::SqliteFailure(code, Some(msg)) => {
+            let scrubbed =
+                (!raw.is_empty() && msg.contains(&*raw)).then(|| msg.replace(&*raw, &shown));
+            rusqlite::Error::SqliteFailure(code, scrubbed)
+        }
+        rusqlite::Error::SqliteFailure(code, None) => rusqlite::Error::SqliteFailure(code, None),
+        rusqlite::Error::InvalidPath(_) | rusqlite::Error::NulError(_) => {
+            rusqlite::Error::InvalidPath(shown.into())
+        }
+        other if names_raw_path(&other, &raw) => rusqlite::Error::InvalidPath(shown.into()),
+        other => other,
+    }
+}
+
+/// Does the `Display` or `Debug` form of `err` contain `raw`? An empty
+/// `raw` names nothing.
+fn names_raw_path(err: &rusqlite::Error, raw: &str) -> bool {
+    !raw.is_empty() && (err.to_string().contains(raw) || format!("{err:?}").contains(raw))
+}
+
 /// v1.0.0 #2445 — open an EXISTING database WITHOUT applying the bootstrap
 /// schema, the migration ladder, the CHECK triggers, or the downgrade guard.
 ///
@@ -1141,7 +1177,9 @@ fn apply_writer_pragmas(conn: &Connection) -> Result<()> {
 /// Propagates connection-open failures, the SQLCipher unlock failure, or any
 /// PRAGMA failure.
 pub fn open_unmigrated(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path)
+        .map_err(|e| scrub_open_error(e, path))
+        .context("failed to open database")?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1172,7 +1210,9 @@ fn test_trace_on_open(conn: Connection) -> Connection {
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("failed to open database")?;
+    let conn = Connection::open(path)
+        .map_err(|e| scrub_open_error(e, path))
+        .context("failed to open database")?;
     apply_sqlcipher_key(&conn)?;
     register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     apply_writer_pragmas(&conn)?;
@@ -1184,7 +1224,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     // EXISTS` bootstrap set replaying over a NEWER database first, which can
     // resurrect a table or index the newer ladder deliberately removed. #2424
     // proved bootstrap-vs-ladder shape disagreement is a live class here.
-    if resolve_schema_posture(&conn, &path.display().to_string())?
+    if resolve_schema_posture(&conn, &crate::url_display::db_path_display(path))?
         == SchemaPosture::AheadButAuthorised
     {
         // The operator hatch authorised THIS database. Hand it back exactly as
@@ -1268,10 +1308,7 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)
-        .context("failed to open read-only database connection")?;
-    apply_sqlcipher_key(&conn)?;
-    register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
+    let conn = open_keyed(path, flags, "failed to open read-only database connection")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     // #1579 B7 — mirror the writer's memory-mapped I/O budget so the
     // read-pool shares the OS page cache reservation.
@@ -1301,7 +1338,8 @@ pub const MISSING_DATABASE_REFUSAL: &str =
 
 /// Open an **existing** database read-only. A missing path is a
 /// typed refusal — never a create-and-migrate (the `boot` / `doctor`
-/// contract: ERRORS-01, the advertised "never mutates" clap docs).
+/// contract: ERRORS-01, the clap docs' "never changes a memory, the
+/// schema or the file set").
 ///
 /// # Errors
 ///
@@ -1311,16 +1349,100 @@ pub const MISSING_DATABASE_REFUSAL: &str =
 /// must not), plus every error [`open_read_only`] / the #2445/#2555/#2564
 /// guards can produce.
 pub fn open_existing_read_only(path: &Path) -> Result<Connection> {
+    open_existing_guarded(path, ExistingAccess::ReadOnly)
+}
+
+/// #9175 — open an **existing** database read-write for ONE caller-owned row
+/// append, never creating, migrating or re-stamping it: the writable twin of
+/// [`open_existing_read_only`], through the same guard
+/// ([`open_existing_guarded`]). Its one caller is the audited
+/// inference-egress refusal that `doctor` records
+/// (`crate::egress::refuse_inference_egress_audited_existing`).
+///
+/// It opens without `SQLITE_OPEN_CREATE`, so a missing path stays missing (no
+/// file, no `-wal`/`-shm` sidecar), applies no bootstrap DDL, no ladder, no
+/// trigger install and no writer pragma (`journal_mode` is left as found), and
+/// writes no lineage watermark or rollback evidence. The only write on the
+/// returned connection is the one the caller makes.
+///
+/// # Errors
+///
+/// [`MISSING_DATABASE_REFUSAL`] when `path` does not exist;
+/// [`super::schema_guard::SchemaAheadOfBinary`] when the stamp is ahead of
+/// this binary, with or without the operator hatch (an append under the hatch
+/// would not hand the database back exactly as found);
+/// [`super::schema_guard::SchemaBehindReadOnly`] when the stamp is behind (the
+/// row shape belongs to the current schema); plus the #2555 / #2564 guard
+/// refusals, the SQLCipher unlock failure and any open failure.
+pub(crate) fn open_existing_unmigrated(path: &Path) -> Result<Connection> {
+    open_existing_guarded(path, ExistingAccess::Append)
+}
+
+/// #9175 — what [`open_existing_guarded`] hands back once the guard passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExistingAccess {
+    /// [`open_read_only`]: `query_only`, the `boot` / `doctor` read posture.
+    ReadOnly,
+    /// Read-write without create, for one caller-owned row append.
+    Append,
+}
+
+/// Busy wait for the one-row append on [`open_existing_unmigrated`].
+const EXISTING_APPEND_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// #3411 / #3434 / #9175 — the ONE guard for an existing database that a verb
+/// must not create or migrate, shared by [`open_existing_read_only`] and
+/// [`open_existing_unmigrated`]. In order: the missing-file refusal, the open,
+/// the #2445 / #2555 / #2564 stamp guards, and the schema-behind refusal. It
+/// writes nothing.
+///
+/// # Errors
+///
+/// See [`open_existing_read_only`] and [`open_existing_unmigrated`].
+fn open_existing_guarded(path: &Path, access: ExistingAccess) -> Result<Connection> {
     match path.try_exists() {
-        Ok(false) => anyhow::bail!("{}: {}", MISSING_DATABASE_REFUSAL, path.display()),
+        Ok(false) => anyhow::bail!(
+            "{}: {}",
+            MISSING_DATABASE_REFUSAL,
+            crate::url_display::db_path_display(path)
+        ),
         Ok(true) => {}
-        Err(e) => anyhow::bail!("cannot stat {}: {e}", path.display()),
+        Err(e) => anyhow::bail!(
+            "cannot stat {}: {e}",
+            crate::url_display::db_path_display(path)
+        ),
     }
-    let conn = open_read_only(path)?;
-    let target = path.display().to_string();
+    let conn = match access {
+        ExistingAccess::ReadOnly => open_read_only(path)?,
+        ExistingAccess::Append => {
+            use rusqlite::OpenFlags;
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let conn = open_keyed(path, flags, "failed to open existing database for append")?;
+            conn.busy_timeout(EXISTING_APPEND_BUSY_TIMEOUT)?;
+            conn
+        }
+    };
+    let target = crate::url_display::db_path_display(path);
     // Diagnose schema-ahead / poisoned / zeroed WITHOUT migrating so
     // boot/doctor keep the #2445/#2555/#2564 typed refusals.
-    assert_schema_not_ahead(&conn, &target)?;
+    let posture = resolve_schema_posture(&conn, &target)?;
+    let supported = super::migrations::current_schema_version();
+    // #9175 — the hatch admits a newer database on the promise that it is
+    // handed back EXACTLY as found; a read keeps that promise, an append does
+    // not. Refuse with the same typed verdict the unhatched guard returns.
+    if access == ExistingAccess::Append && posture == SchemaPosture::AheadButAuthorised {
+        let observed = probe_schema_stamp(&conn)?.version();
+        return Err(super::schema_guard::SchemaAheadOfBinary {
+            observed,
+            supported,
+            backend: BACKEND_SQLITE,
+            target: target.clone(),
+            detail: super::schema_guard::render(observed, supported, BACKEND_SQLITE, &target),
+        }
+        .into());
+    }
     // #3411 / #3434 — a stamp strictly BEHIND this binary used to be a
     // silent migrate (`db::open`). After the read-only funnel, the first
     // query against a missing column failed as raw rusqlite. Probe the
@@ -1328,10 +1450,26 @@ pub fn open_existing_read_only(path: &Path) -> Result<Connection> {
     // repair (the clause of `schema_behind_repair_clause`).
     let stamp = probe_schema_stamp(&conn)?;
     let observed = stamp.version();
-    let supported = super::migrations::current_schema_version();
     if observed < supported {
         return Err(SchemaBehindReadOnly::new(observed, BACKEND_SQLITE, &target).into());
     }
+    Ok(conn)
+}
+
+/// #9175 — the ONE raw open behind [`open_read_only`] and
+/// [`open_existing_unmigrated`]: open `path` with `flags` (these callers never
+/// pass `SQLITE_OPEN_CREATE`), key it as the first operation, and register
+/// the valid-time SQL functions.
+fn open_keyed(
+    path: &Path,
+    flags: rusqlite::OpenFlags,
+    context: &'static str,
+) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| scrub_open_error(e, path))
+        .context(context)?;
+    apply_sqlcipher_key(&conn)?;
+    register_valid_time_functions(&conn).context(MSG_REGISTER_VALID_TIME_FNS)?;
     Ok(conn)
 }
 
@@ -1476,6 +1614,88 @@ pub(crate) fn apply_sqlcipher_key(_conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Security LOW-4 (#6106): one row per `rusqlite::Error` shape an open
+    /// can produce, plus a variant the match does not list. A credential-
+    /// bearing path never survives in `Display` or `Debug`.
+    #[test]
+    fn scrub_open_error_scrubs_every_variant_6106() {
+        const CANARY: &str = "SCRUBX6106pw";
+        const SHOWN: &str = "<redacted-db-path: '@' or '=' may delimit a credential>";
+        /// The Display of a `SqliteFailure` whose message was dropped.
+        const NO_MESSAGE: &str = "Error code 14: Unable to open the database file";
+        let path_text = format!("/srv/svc:{CANARY}@db.example/mem.db");
+        let path = Path::new(&path_text);
+        let cant_open = || rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN);
+        let nul = std::ffi::CString::new(format!("{path_text}\0x").into_bytes())
+            .expect_err("an interior NUL is refused");
+        let rows: Vec<(&str, rusqlite::Error, String)> = vec![
+            (
+                "SqliteFailure with the raw path",
+                rusqlite::Error::SqliteFailure(
+                    cant_open(),
+                    Some(format!("unable to open database file: {path_text}")),
+                ),
+                format!("unable to open database file: {SHOWN}"),
+            ),
+            (
+                "SqliteFailure with a message that only partly names it",
+                rusqlite::Error::SqliteFailure(cant_open(), Some(format!("x {CANARY} y"))),
+                NO_MESSAGE.to_string(),
+            ),
+            (
+                "SqliteFailure without a message",
+                rusqlite::Error::SqliteFailure(cant_open(), None),
+                NO_MESSAGE.to_string(),
+            ),
+            (
+                "InvalidPath",
+                rusqlite::Error::InvalidPath(path.to_path_buf()),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "NulError",
+                rusqlite::Error::NulError(nul),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "an unlisted variant that names the path",
+                rusqlite::Error::InvalidParameterName(path_text.clone()),
+                format!("Invalid path: {SHOWN}"),
+            ),
+            (
+                "an unlisted variant that does not name the path",
+                rusqlite::Error::QueryReturnedNoRows,
+                "Query returned no rows".to_string(),
+            ),
+        ];
+        for (name, err, want) in rows {
+            let scrubbed = scrub_open_error(err, path);
+            assert_eq!(scrubbed.to_string(), want, "{name}: Display");
+            assert!(
+                !format!("{scrubbed:?}").contains(CANARY),
+                "{name}: Debug {scrubbed:?}"
+            );
+        }
+        // A path the funnel shows as written keeps the error unchanged.
+        let plain = Path::new("/var/lib/ai-memory/plain.db");
+        let kept = scrub_open_error(rusqlite::Error::InvalidPath(plain.to_path_buf()), plain);
+        assert_eq!(
+            kept.to_string(),
+            "Invalid path: /var/lib/ai-memory/plain.db"
+        );
+    }
+
+    /// End to end through [`open`]: a NUL-bearing credential path is refused
+    /// without its bytes in the error chain.
+    #[test]
+    fn open_refusal_of_a_nul_path_carries_no_credential_6106() {
+        const CANARY: &str = "NULX6106pw";
+        let path_text = format!("svc:{CANARY}@db.example/mem\0.db");
+        let err = open(Path::new(&path_text)).expect_err("a NUL path cannot open");
+        assert!(!format!("{err:#}").contains(CANARY), "{err:#}");
+        assert!(!format!("{err:?}").contains(CANARY), "{err:?}");
+    }
+
     #[test]
     fn valid_time_projection_accepts_sql_null_2266() {
         let conn = Connection::open_in_memory().expect("open in-memory database");
@@ -1579,6 +1799,165 @@ mod tests {
             )
             .expect("stamp readable");
         assert_eq!(still, behind, "read-only refusal must not migrate");
+    }
+
+    // ─── #9175 D-M1: open_existing_unmigrated, the writable twin ────────────
+
+    /// The sorted file names in `dir` (sidecars included).
+    fn listing_9175(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| {
+                e.expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A migrated database in a fresh directory, re-stamped to `stamp` when
+    /// given, closed.
+    fn stamped_db_9175(stamp: Option<i64>) -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("append.db");
+        drop(open(&path).expect("create"));
+        if let Some(version) = stamp {
+            let conn = Connection::open(&path).expect("raw reopen");
+            conn.execute("DELETE FROM schema_version", [])
+                .expect("clear stamp");
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                rusqlite::params![version],
+            )
+            .expect("plant stamp");
+        }
+        (tmp, path)
+    }
+
+    /// Assert the refused open left the directory and the file bytes as found.
+    fn assert_untouched_9175(dir: &Path, path: &Path, bytes: &[u8], files: &[String]) {
+        assert_eq!(
+            std::fs::read(path).expect("re-read"),
+            bytes,
+            "bytes unchanged"
+        );
+        assert_eq!(
+            listing_9175(dir),
+            files,
+            "no file or -wal/-shm sidecar created"
+        );
+    }
+
+    #[test]
+    fn open_existing_unmigrated_refuses_missing_path_without_a_file_9175() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("no-such.db");
+        let err = open_existing_unmigrated(&missing).expect_err("missing path must refuse");
+        assert_eq!(
+            format!("{err:#}"),
+            format!("{MISSING_DATABASE_REFUSAL}: {}", missing.display())
+        );
+        assert!(
+            listing_9175(tmp.path()).is_empty(),
+            "no database file and no -wal/-shm sidecar: {:?}",
+            listing_9175(tmp.path())
+        );
+    }
+
+    #[test]
+    fn open_existing_unmigrated_refuses_schema_ahead_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let ahead = crate::storage::migrations::current_schema_version() + 1;
+            let (tmp, path) = stamped_db_9175(Some(ahead));
+            let (bytes, files) = (
+                std::fs::read(&path).expect("read"),
+                listing_9175(tmp.path()),
+            );
+            let err = open_existing_unmigrated(&path).expect_err("ahead stamp must refuse");
+            let typed = crate::storage::schema_guard::schema_ahead_of(&err)
+                .expect("typed SchemaAheadOfBinary");
+            assert_eq!(typed.observed, ahead);
+            assert_eq!(
+                format!("{err:#}"),
+                crate::storage::schema_guard::render(
+                    ahead,
+                    crate::storage::migrations::current_schema_version(),
+                    BACKEND_SQLITE,
+                    &path.display().to_string()
+                )
+            );
+            assert_untouched_9175(tmp.path(), &path, &bytes, &files);
+        });
+    }
+
+    #[test]
+    fn open_existing_unmigrated_refuses_schema_ahead_under_the_hatch_9175() {
+        let ahead = crate::storage::migrations::current_schema_version() + 1;
+        let hatch = ahead.to_string();
+        crate::storage::schema_guard::with_hatch(Some(&hatch), || {
+            let (tmp, path) = stamped_db_9175(Some(ahead));
+            let (bytes, files) = (
+                std::fs::read(&path).expect("read"),
+                listing_9175(tmp.path()),
+            );
+            // The read twin admits the hatched database; the append twin does not.
+            drop(open_existing_read_only(&path).expect("hatch admits the read-only open"));
+            let err = open_existing_unmigrated(&path).expect_err("hatched ahead must refuse");
+            let typed = crate::storage::schema_guard::schema_ahead_of(&err)
+                .expect("typed SchemaAheadOfBinary");
+            assert_eq!(typed.observed, ahead);
+            assert_eq!(
+                format!("{err:#}"),
+                crate::storage::schema_guard::render(
+                    ahead,
+                    crate::storage::migrations::current_schema_version(),
+                    BACKEND_SQLITE,
+                    &path.display().to_string()
+                )
+            );
+            assert_untouched_9175(tmp.path(), &path, &bytes, &files);
+        });
+    }
+
+    #[test]
+    fn open_existing_unmigrated_refuses_schema_behind_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let behind = crate::storage::migrations::current_schema_version() - 1;
+            let (tmp, path) = stamped_db_9175(Some(behind));
+            let (bytes, files) = (
+                std::fs::read(&path).expect("read"),
+                listing_9175(tmp.path()),
+            );
+            let err = open_existing_unmigrated(&path).expect_err("behind stamp must refuse");
+            let typed = crate::storage::schema_guard::schema_behind_read_only(&err)
+                .expect("typed SchemaBehindReadOnly");
+            assert_eq!(typed.observed, behind);
+            assert_eq!(
+                format!("{err:#}"),
+                SchemaBehindReadOnly::new(behind, BACKEND_SQLITE, &path.display().to_string())
+                    .detail
+            );
+            assert_untouched_9175(tmp.path(), &path, &bytes, &files);
+        });
+    }
+
+    #[test]
+    fn open_existing_unmigrated_opens_a_current_file_writable_9175() {
+        crate::storage::schema_guard::with_hatch(None, || {
+            let (_tmp, path) = stamped_db_9175(None);
+            let conn = open_existing_unmigrated(&path).expect("current stamp opens");
+            let query_only: i64 = conn
+                .pragma_query_value(None, "query_only", |row| row.get(0))
+                .expect("query_only");
+            assert_eq!(query_only, 0, "the append twin is writable");
+            let stamp: i64 = conn
+                .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+                .expect("stamp");
+            assert_eq!(stamp, crate::storage::migrations::current_schema_version());
+        });
     }
 
     #[test]
