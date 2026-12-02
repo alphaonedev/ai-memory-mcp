@@ -707,6 +707,15 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
         .iter()
         .map(|f| (rel(f), fs::read_to_string(f).expect("read")))
         .collect();
+    // #8753/#8754: `src/visibility.rs::admit_derived_source` is the single
+    // read/derived visibility SSOT delegating to `is_readable_on_query`;
+    // verify the delegator itself still calls `is_readable_on_query`.
+    let visibility_src = strip_line_comments(&production_part(&read("src/visibility.rs")));
+    assert!(
+        visibility_src.contains("fn admit_derived_source")
+            && visibility_src.contains("is_readable_on_query"),
+        "#3549: src/visibility.rs::admit_derived_source must delegate to is_readable_on_query"
+    );
     let read_allow = allow_keys("read");
     let mut missing = Vec::new();
     let mut funnelled = 0usize;
@@ -717,7 +726,8 @@ fn every_read_only_tool_calls_the_read_funnel_or_is_allowlisted_3549() {
                 .iter()
                 .find(|(q, _)| q == p)
                 .map_or("", |(_, s)| s.as_str());
-            strip_line_comments(&production_part(src)).contains("is_readable_on_query")
+            let body = strip_line_comments(&production_part(src));
+            body.contains("is_readable_on_query") || body.contains("admit_derived_source")
         });
         if calls_funnel {
             funnelled += 1;

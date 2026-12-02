@@ -35,6 +35,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT_NAME = 'recapture-cert-3607-posture.py'
+GATE_NAME = 'check-posture-ladder.py'
 SCRATCH = REPO / '.local-runs'
 OUT_REL = Path('docs') / 'compliance' / 'evidence' / 'cert-3607'
 DOCTOR_STDERR_LINE = ('ai-memory doctor --posture: live PRAGMA synchronous not observed on '
@@ -43,7 +44,9 @@ HEADER_RE = re.compile(
     r'^# posture-legs transcript — recorded exit codes '
     r'\((\d{4}-\d{2}-\d{2}) #3607 re-issue recapture \(22 checks\) @ ([0-9a-f]+)\)$')
 TEMPLATE_DATE = '2026-09-11'
-SANITIZED_FIXTURE_LABEL = '<repo-root>/.local-runs/cert-3607-fixtures'
+# #5039 part B (vote 6def5ab6, memory 94ac022e): the label is generic, not derived from the
+# fixture directory name, so the fixture directory can be renamed without changing bundle bytes.
+SANITIZED_FIXTURE_LABEL = '<repo-root>/.local-runs/<cert-fixtures>'
 
 # A stub `ai-memory`: `rules keygen` writes the operator key pair, `stats` is a
 # no-op, `doctor --posture ...` prints check rows that embed the repo and fixture
@@ -52,6 +55,13 @@ STUB = '''#!%(python)s
 import os, sys
 args = sys.argv[1:]
 env = os.environ
+# Log each start: the argv, and the passphrase env (#4829: never on an argv).
+with open(sys.argv[0] + '.log', 'a') as log:
+    log.write('ARGV ' + repr(args) + '\\n')
+    if 'AI_MEMORY_DB_PASSPHRASE' in env:
+        log.write('PASSENV ' + env['AI_MEMORY_DB_PASSPHRASE'] + '\\n')
+    log.write('ENVSEEN sync=' + env.get('AI_MEMORY_DB_SYNCHRONOUS', '-')
+              + ' db=' + env.get('AI_MEMORY_DB', '-') + '\\n')
 if args[:2] == ['rules', 'keygen']:
     kd = env['AI_MEMORY_KEY_DIR']
     open(os.path.join(kd, 'operator.key'), 'w').write('k\\n')
@@ -63,10 +73,27 @@ if args[:1] == ['stats']:
 hard = env.get('AI_MEMORY_SECURITY_PROFILE') == 'asi-hard'
 armed = env.get('AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE') == '1'
 sqlcipher = 'sqlcipher' in sys.argv[0]
+# The certified ladder (#5036): bare 12 PASS / 10 FAIL, hardened 20/2, sqlcipher 22/0.
+# A `<stub>.mode` file beside the binary switches the stub to a posture regression.
+try:
+    mode = open(sys.argv[0] + '.mode').read().strip()
+except OSError:
+    mode = 'healthy'
 if args[:1] == ['doctor'] and '--posture' not in args:
-    print('refusing boot: control missing in ' + env['AI_MEMORY_KEY_DIR'])
+    if mode == 'bypass':
+        print('[PASS] boot gate never refuses')
+        sys.exit(0)
+    print('Error: certified posture refuses to boot - 1 required control(s) missing or below floor:')
+    print('  - AI_MEMORY_ENCRYPT_AT_REST: needs sqlcipher, key dir ' + env['AI_MEMORY_KEY_DIR'])
     sys.exit(1)
-fails = 10 if not hard else (0 if sqlcipher else 2)
+if mode == 'bypass':
+    passes, fails = 22, 0
+elif not hard:
+    passes, fails = 12, 10
+elif sqlcipher:
+    passes, fails = 22, 0
+else:
+    passes, fails = (19, 3) if mode == 'drift' else (20, 2)
 print('[PASS] sample ' + env['AI_MEMORY_KEY_DIR'] + ' HOME=' + env['HOME'])
 # like the real doctor: any ai-memory.db in the cwd is "observed" (#7648); without one the real
 # source-derived diagnostic composes src/cli/doctor.rs with the refusal and path from
@@ -78,6 +105,8 @@ else:
                      'ai-memory.db: database does not exist; refusing to create (read-only): ai-memory.db\\n')
     sys.stderr.flush()
     print('live pragma not observed')
+for i in range(passes - 1):
+    print('[PASS] check %%d' %% i)
 for i in range(fails):
     print('[FAIL] check %%d' %% i)
 tail = 'overall: ' + ('FAIL' if fails else 'PASS')
@@ -126,7 +155,8 @@ class RecaptureBase(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix='recapture-5038-', dir=str(SCRATCH)))
         self.addCleanup(shutil.rmtree, str(self.root), True)
         (self.root / 'scripts').mkdir()
-        shutil.copy2(str(REPO / 'scripts' / SCRIPT_NAME), str(self.root / 'scripts' / SCRIPT_NAME))
+        for name in (SCRIPT_NAME, GATE_NAME):
+            shutil.copy2(str(REPO / 'scripts' / name), str(self.root / 'scripts' / name))
         self.git('init', '-q')
         (self.root / 'seed.txt').write_text('seed\n')
         self.git('add', 'seed.txt')
@@ -193,7 +223,8 @@ class RecaptureBase(unittest.TestCase):
 
     def make_stub(self, name):
         path = self.root / name
-        path.write_text(STUB)
+        # Distinct bytes per build: the ladder gate requires distinct binaries (#5036).
+        path.write_text(STUB + '# build: ' + name + '\n')
         path.chmod(0o755)
         return path
 
@@ -202,7 +233,7 @@ class RecaptureBase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         head, rest = STUB.split('\n', 1)
         path.write_text(head + '\nimport sys as _s\nopen(%r, "a").write(_s.argv[0] + "\\n")\n' % str(log)
-                        + rest)
+                        + rest + '# build: ' + str(path) + '\n')
         path.chmod(0o755)
         return path
 
@@ -232,14 +263,14 @@ class RecaptureBase(unittest.TestCase):
                                 cwd=str(cwd or self.root), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
 
-    def run_recapture(self, sqlcipher_bin=None, args=None, extra_env=None, default_bin=None,
-                      cwd=None, script_root=None, commit=True):
+    def run_recapture(self, sqlcipher_bin=None, args=None, extra_args=(), extra_env=None,
+                      default_bin=None, cwd=None, script_root=None, commit=True):
         env = self.base_env(sqlcipher_bin, extra_env, default_bin)
         if commit:
             self.commit_evidence()
         script = (script_root or self.root) / 'scripts' / SCRIPT_NAME
         cmd = ['bash', str(script)] if script.suffix == '.sh' else [sys.executable, str(script)]
-        cmd += list(args or [])
+        cmd += list(args or []) + list(extra_args or ())
         before = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
         done = subprocess.run(cmd, env=env, cwd=str(cwd or script_root or self.root),
                               capture_output=True, text=True)
@@ -275,12 +306,113 @@ class HeaderDate5038(RecaptureBase):
         self.assertEqual(re.findall(r'^exit: (\S+)$', text, re.M), ['2', '2', '1', '0'])
         self.assertIn('exits e1=2 e2=2 e3=1 e4=0', done.stdout)
 
-    def test_missing_sqlcipher_binary_records_missing(self):
+    def test_missing_sqlcipher_binary_records_missing_and_fails_closed(self):
+        # #5036: a skipped leg 4 is still recorded, but the ladder cannot be
+        # asserted, so the run exits non-zero (it used to exit 0).
         done, _ = self.run_recapture(sqlcipher_bin=self.root / 'no-such-binary')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         text = self.out('posture-legs-exit-codes.txt')
         self.assertEqual(re.findall(r'^exit: (\S+)$', text, re.M), ['2', '2', '1', 'missing'])
         self.assertIn('leg4 skipped', done.stdout)
+        self.assertIn('SKIPPED', done.stdout)
+
+
+class PostureLadder5036(RecaptureBase):
+    """The recapture asserts the ladder: a wrong shape must not exit 0 (#5036)."""
+
+    def set_mode(self, mode, *binaries):
+        for binary in binaries:
+            Path(str(binary) + '.mode').write_text(mode + '\n')
+
+    def test_healthy_ladder_is_asserted_green(self):
+        done, _ = self.run_recapture()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('LADDER ASSERTED GREEN', done.stdout)
+
+    def test_posture_bypassed_ladder_exits_nonzero(self):
+        self.set_mode('bypass', self.default_bin, self.sqlcipher_bin)
+        done, _ = self.run_recapture()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('LADDER VIOLATED', done.stdout)
+        self.assertEqual(re.findall(r'^exit: (\S+)$', self.out('posture-legs-exit-codes.txt'), re.M),
+                         ['0', '0', '0', '0'])
+
+    def test_drifted_counts_exit_nonzero(self):
+        self.set_mode('drift', self.default_bin, self.sqlcipher_bin)
+        done, _ = self.run_recapture()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('posture-hardened-env.out PASS=19 FAIL=3', done.stdout)
+
+    def test_identical_default_and_sqlcipher_binaries_exit_nonzero(self):
+        # leg 4's exit 0 must come from a distinct sqlcipher build.
+        same = self.root / 'ai-memory-sqlcipher-copy'
+        same.write_bytes(self.default_bin.read_bytes())
+        same.chmod(0o755)
+        done, _ = self.run_recapture(sqlcipher_bin=same)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('share sha256', done.stdout)
+
+    def test_evidence_is_kept_when_the_ladder_is_violated(self):
+        self.set_mode('bypass', self.default_bin, self.sqlcipher_bin)
+        self.run_recapture()
+        self.assertTrue((self.root / OUT_REL / 'posture-legs-exit-codes.txt').is_file())
+
+    def test_gate_self_test_rejects_every_mutant(self):
+        done, _ = self.run_recapture()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        gate = self.root / 'scripts' / GATE_NAME
+        scratch = self.root / 'selftest'
+        scratch.mkdir()
+        shutil.copytree(str(self.root / OUT_REL), str(scratch / 'evidence'))
+        result = subprocess.run([sys.executable, str(gate), str(scratch / 'evidence'), '--self-test'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('6/6 mutants rejected', result.stdout)
+
+
+class FixtureLabel5039B(unittest.TestCase):
+    """#5039 part B: the fixture label is a generic constant; the swap is a pure function."""
+
+    def setUp(self):
+        self.module = load_script_module()
+
+    def test_the_label_is_the_pinned_generic_constant(self):
+        self.assertEqual(self.module.SANITIZED_FIXTURE_LABEL, SANITIZED_FIXTURE_LABEL)
+
+    def test_the_label_is_not_derived_from_any_cert_directory(self):
+        for cert_id in sorted(self.module.CERT_PROFILES):
+            with self.subTest(cert=cert_id):
+                run = self.module.CertRun(cert_id)
+                self.assertNotIn(run.fix.name, self.module.SANITIZED_FIXTURE_LABEL)
+                self.assertNotIn(run.fix.name.replace('-fixtures', ''), self.module.SANITIZED_FIXTURE_LABEL)
+
+    def test_the_previous_label_of_a_cert_is_named_by_its_directory(self):
+        self.assertEqual(self.module.previous_fixture_label('cert-3607'),
+                         '<repo-root>/.local-runs/cert-3607-fixtures')
+
+    def test_sanitize_collapses_the_fixture_dir_before_the_repo_root(self):
+        run = self.module.CertRun('3607')
+        raw = (str(run.fix) + '/keys and ' + str(self.module.ROOT) + '/x\n').encode()
+        self.assertEqual(self.module.sanitize(raw, run),
+                         (SANITIZED_FIXTURE_LABEL + '/keys and <repo-root>/x\n').encode())
+
+    def test_relabel_swaps_every_occurrence_and_only_the_label(self):
+        data = (SANITIZED_FIXTURE_LABEL + '/keys\n' + SANITIZED_FIXTURE_LABEL
+                + '/p\n<repo-root>/z\n').encode()
+        old = self.module.previous_fixture_label('cert-3607')
+        swapped = self.module.relabel_fixture_label(data, SANITIZED_FIXTURE_LABEL, old)
+        self.assertEqual(swapped, (old + '/keys\n' + old + '/p\n<repo-root>/z\n').encode())
+        self.assertEqual(self.module.relabel_fixture_label(swapped, old, SANITIZED_FIXTURE_LABEL), data)
+
+    def test_new_output_equals_the_old_label_output_after_the_swap(self):
+        run = self.module.CertRun('3607')
+        raw = (str(run.fix) + '/keys HOME=x\n').encode()
+        old_label = self.module.previous_fixture_label('cert-3607')
+        old_style = (old_label + '/keys HOME=x\n').encode()
+        new_style = self.module.sanitize(raw, run)
+        self.assertNotEqual(new_style, old_style)
+        self.assertEqual(
+            self.module.relabel_fixture_label(new_style, SANITIZED_FIXTURE_LABEL, old_label), old_style)
 
 
 def load_script_module():
@@ -351,7 +483,7 @@ class SanitizerBytes5038(RecaptureBase):
         self.assertIn('posture-sqlcipher-pass.out', names)
 
 
-SED_SCRIPT = ['-e', 's|%(root)s|<repo-root>|g', '-e', 's|%(fix)s|%(label)s|g']
+SED_SCRIPT = ['-e', 's|%(fix)s|%(label)s|g', '-e', 's|%(root)s|<repo-root>|g']
 
 
 class FixtureMode7394(RecaptureBase):
@@ -585,7 +717,7 @@ class ExecFailure7432(RecaptureBase):
     def test_unstartable_sqlcipher_leg_records_127_and_finishes(self):
         broken = self.make_broken_stub(self.root / 'broken-sqlcipher')
         done, _ = self.run_recapture(sqlcipher_bin=broken)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertNotIn('Traceback', done.stderr)
         self.assertEqual(self.exits(), ['2', '2', '1', '127'])
         self.assertEqual(list((self.root / OUT_REL).glob('*.raw')), [])
@@ -595,7 +727,7 @@ class ExecFailure7432(RecaptureBase):
         self.assertEqual(done.returncode, 0, done.stderr)
         broken = self.make_broken_stub(self.root / 'broken-default')
         done, _ = self.run_recapture(default_bin=broken)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertNotIn('Traceback', done.stderr)
         self.assertEqual(self.exits(), ['127', '127', '127', '0'])
         self.assertIn('broken-default', self.out('posture-bare-env.out'))
@@ -695,8 +827,8 @@ class SedLiteral7436(RecaptureBase):
     @unittest.skipUnless(shutil.which('sed'), 'sed not available')
     def test_dotted_root_matches_sed_with_the_dot_escaped(self):
         module = self.dotted()
-        sed_args = ['-e', r's|/x\.y/repo|<repo-root>|g',
-                    '-e', r's|/x\.y/repo/\.local-runs/cert-3607-fixtures|%s|g' % SANITIZED_FIXTURE_LABEL]
+        sed_args = ['-e', r's|/x\.y/repo/\.local-runs/cert-3607-fixtures|%s|g' % SANITIZED_FIXTURE_LABEL,
+                    '-e', r's|/x\.y/repo|<repo-root>|g']
         for raw in (b'/x.y/repo/a\r\n', b'/x.y/repo/.local-runs/cert-3607-fixtures/k', b'plain\r\n'):
             done = subprocess.run(['sed'] + sed_args, input=raw, capture_output=True, check=True)
             self.assertEqual(module.sanitize(raw), done.stdout, raw)
@@ -714,7 +846,7 @@ class SqlcipherMissing7459(RecaptureBase):
         log = self.root / 'ran.log'
         self.make_logging_stub(self.root / 'ai-memory-sqlcipher-r5probe', log)
         done, _ = self.run_recapture(sqlcipher_bin='ai-memory-sqlcipher-r5probe')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertEqual(re.findall(r'^exit: (\S+)$', self.out('posture-legs-exit-codes.txt'), re.M),
                          ['2', '2', '1', 'missing'])
         self.assertFalse(log.exists())
@@ -820,7 +952,7 @@ class StaleLeg4Capture7463(RecaptureBase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue((self.root / OUT_REL / 'posture-sqlcipher-pass.out').exists())
         done, _ = self.run_recapture(sqlcipher_bin=self.root / 'no-such-binary')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertFalse((self.root / OUT_REL / 'posture-sqlcipher-pass.out').exists())
         self.assertIn('posture-sqlcipher-pass.out MISSING', done.stdout)
         self.assertEqual(re.findall(r'^exit: (\S+)$', self.out('posture-legs-exit-codes.txt'), re.M),
@@ -838,7 +970,7 @@ class Enoexec7464(RecaptureBase):
 
     def test_no_shebang_sqlcipher_records_126(self):
         done, _ = self.run_recapture(sqlcipher_bin=self.make_no_shebang('no-shebang-sqlcipher'))
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertEqual(re.findall(r'^exit: (\S+)$', self.out('posture-legs-exit-codes.txt'), re.M),
                          ['2', '2', '1', '126'])
 
@@ -1085,7 +1217,7 @@ class SanitizerEveryOccurrence7651(RecaptureBase):
         ('home', '/home/probeuser', '<home>'),
         ('root', '/mnt/x/repo', '<repo-root>'),
         ('fix', '/mnt/x/repo/.local-runs/cert-3607-fixtures',
-         '<repo-root>/.local-runs/cert-3607-fixtures'),
+         SANITIZED_FIXTURE_LABEL),
     )
     # 68 forms: the r9 probe shapes plus pipe, backslash, quotes, brackets and escapes.
     PROBE_FORMS = (
@@ -1169,7 +1301,7 @@ class SanitizerEveryOccurrence7651(RecaptureBase):
         self.assertEqual(module.sanitize(b'/mnt/x/repo/a /mnt/x/b'), b'<repo-root>/a <home>/b')
         self.assertEqual(
             module.sanitize(b'/mnt/x/repo/.local-runs/cert-3607-fixtures/k'),
-            b'<repo-root>/.local-runs/cert-3607-fixtures/k')
+            (SANITIZED_FIXTURE_LABEL + '/k').encode())
 
     def test_child_homes_are_rewritten_to_home(self):
         module = self.patched()
@@ -1511,7 +1643,7 @@ class ChildCwd7608(SymlinkBase):
     def make_cwd_stub(self, name, log):
         head, rest = STUB.split('\n', 1)
         path = self.root / name
-        path.write_text(head + CWD_HOOK % {'log': str(log)} + rest)
+        path.write_text(head + CWD_HOOK % {'log': str(log)} + rest + '# build: ' + str(path) + '\n')
         path.chmod(0o755)
         return path
 
@@ -1619,7 +1751,7 @@ class WorkDirs7609(SymlinkBase):
             '    open(%r, "a").write(_j.dumps({"docs": _docs, "raws": _raws}) + "\\n")\n'
             % str(log))
         path = self.root / name
-        path.write_text(head + hook + rest)
+        path.write_text(head + hook + rest + '# build: ' + str(path) + '\n')
         path.chmod(0o755)
         return path
 
@@ -2137,7 +2269,7 @@ class ChildCwd7648(SymlinkBase):
     def make_cwd_stub(self, name, log):
         head, rest = STUB.split('\n', 1)
         path = self.root / name
-        path.write_text(head + CWD_HOOK % {'log': str(log)} + rest)
+        path.write_text(head + CWD_HOOK % {'log': str(log)} + rest + '# build: ' + str(path) + '\n')
         path.chmod(0o755)
         return path
 
@@ -2407,7 +2539,7 @@ class ManifestVerify7649(RecaptureBase):
     def test_the_manifest_after_a_missing_leg_lists_no_stale_capture(self):
         self.seed()
         done, _ = self.run_recapture(sqlcipher_bin=self.root / 'no-such-binary')
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertNotIn('posture-sqlcipher-pass.out', self.lines())
         self.assertEqual(manifest_problems(self.evidence()), [])
         self.assertIn('test-results.txt', self.lines())
