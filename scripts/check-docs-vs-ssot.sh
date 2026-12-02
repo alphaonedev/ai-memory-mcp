@@ -183,7 +183,7 @@ fi
 # Certified pgvector PATCH — the single fleet-wide provisioning pin. It
 # lives ONCE, in the docker-1461 lane's `DOCKER_1461_PGVECTOR_APT_VERSION`
 # default in deploy/docker-1461/provision/lib.sh, reduced to its bare
-# upstream x.y.z (`0.8.6-1.pgdg13+1` -> `0.8.6`). This is the SAME SSOT
+# upstream x.y.z (`0.8.7-1.pgdg13+1` -> `0.8.7`). This is the SAME SSOT
 # default tests/provisioning_pgvector_pin_parity.rs reads (and asserts the
 # do-1461 lane agrees on), so the gate introduces NO third source of
 # truth — it reuses the parity test's extraction shape (first live
@@ -865,7 +865,7 @@ HIST = [
 #      `PRIOR RELEASE` and `What's New in v0.7.0` in the two divs ABOVE
 #      the card body carrying the numbers. So the two card markers are
 #      evaluated over a SMALL PRECEDING WINDOW — the same shape
-#      scripts/check-doc-symbol-anchors.sh uses for its hard-wrapped
+#      scripts/check-doc-symbol-anchors.py uses for its hard-wrapped
 #      absent-path disclaimers. Three lines: enough for eyebrow + title,
 #      too short to reach into an unrelated block.
 TAG = re.compile(r"<[^>]+>")
@@ -1487,7 +1487,7 @@ def is_historical(line, heading=True):
 #      divs ABOVE the card body that carries the numbers, so nothing on
 #      the number-bearing line says which release it describes. The two
 #      card markers are therefore evaluated over a SMALL PRECEDING WINDOW
-#      — the same shape scripts/check-doc-symbol-anchors.sh uses for its
+#      — the same shape scripts/check-doc-symbol-anchors.py uses for its
 #      hard-wrapped absent-path disclaimers. THREE lines: enough for
 #      eyebrow + title, too short to reach into an unrelated block.
 #
@@ -1685,10 +1685,72 @@ PY
     fi
 }
 
+# READ_PATH_SIDE_EFFECTS (#3566) - the recall purity kill-test
+# (tests/recall_purity_p01.rs) cites the doc section that declares the
+# read-path side-effect set in its assertion message. The citation must
+# resolve: the cited heading must exist in the cited doc, and the section
+# body must name every member of the declared set, so the test message
+# cannot point at a heading that was renamed or emptied. Only the --self-test
+# fixture tree (AI_MEMORY_DOCS_GATE_ROOT set) may lack the test file and skip;
+# a real checkout without it FAILS, so a renamed or deleted test cannot switch
+# the rule off (#3566 r2).
+check_read_path_side_effects_rule() {
+    local rule_name="READ_PATH_SIDE_EFFECTS"
+    local test_rs="$REPO_ROOT/tests/recall_purity_p01.rs"
+    if [[ ! -f "$test_rs" ]]; then
+        [[ -n "${AI_MEMORY_DOCS_GATE_ROOT:-}" ]] && return 0
+        printf 'FAIL: %s: tests/recall_purity_p01.rs missing: READ_PATH_SIDE_EFFECTS cannot resolve its citation\n' "$rule_name" >&2
+        fail_count=$((fail_count + 1))
+        return 0
+    fi
+    local out rc=0
+    out="$(python3 - "$REPO_ROOT" <<'RPSEPY'
+import re
+import sys
+
+root = sys.argv[1]
+test_src = open(f"{root}/tests/recall_purity_p01.rs", encoding="utf-8").read()
+cite = re.search(r"docs/[A-Za-z0-9_./-]+\.md, section '([^']+)'", test_src)
+if not cite:
+    print("tests/recall_purity_p01.rs cites no \"<doc>, section '<heading>'\" for the read-path side-effect set")
+    sys.exit(1)
+doc = re.search(r"(docs/[A-Za-z0-9_./-]+\.md), section '", cite.group(0)).group(1)
+heading = cite.group(1)
+try:
+    lines = open(f"{root}/{doc}", encoding="utf-8").read().splitlines()
+except OSError as exc:
+    print(f"cannot read {doc}: {exc}")
+    sys.exit(1)
+body, found, level = [], False, 0
+for line in lines:
+    m = re.match(r"^(#{1,6})\s+(.*?)\s*$", line)
+    if found:
+        if m and len(m.group(1)) <= level:
+            break
+        body.append(line)
+    elif m and m.group(2) == heading:
+        found, level = True, len(m.group(1))
+if not found:
+    print(f"{doc} has no heading '{heading}' that tests/recall_purity_p01.rs cites")
+    sys.exit(1)
+text = "\n".join(body)
+missing = [t for t in ("gc_if_needed", "record_recall_observations", "fold_recall_accesses", "EXPECTED_REFUSAL") if t not in text]
+if missing:
+    print(f"{doc} section '{heading}' does not name: {', '.join(missing)}")
+    sys.exit(1)
+RPSEPY
+)" || rc=$?
+    if [[ "$rc" != 0 ]]; then
+        printf 'FAIL: %s: %s\n' "$rule_name" "$out" >&2
+        fail_count=$((fail_count + 1))
+    fi
+}
+
 run_all_rules() {
     fail_count=0
     check_schema_version_rule
     check_env_var_census_rule
+    check_read_path_side_effects_rule
     # asi-hard pinned-knob count (#3113). The count is quoted in PROSE across
     # six files that cannot derive it; the module doc table sat two rows behind
     # `KNOBS` for a full release with nothing failing. Set equality of the
@@ -2369,15 +2431,15 @@ HOOKHISTPD
     # pinned ONCE in deploy/docker-1461/provision/lib.sh's
     # DOCKER_1461_PGVECTOR_APT_VERSION default (the SAME default
     # tests/provisioning_pgvector_pin_parity.rs reads); ~15 current-cert
-    # doc citations must agree. Plant the SSOT at 0.8.6, then plant a doc
+    # doc citations must agree. Plant the SSOT at 0.8.7, then plant a doc
     # citing a STALE 0.8.5 across all three anchor forms and assert the
-    # gate REJECTS it; the correct 0.8.6 must PASS. Clean the leftover
+    # gate REJECTS it; the correct 0.8.7 must PASS. Clean the leftover
     # HookEvent fixtures first so this leg isolates exactly the planted
     # pgvector doc.
     rm -f "$led" "$tmpdir/docs/production-deployment.md"
     mkdir -p "$tmpdir/deploy/docker-1461/provision"
     cat > "$tmpdir/deploy/docker-1461/provision/lib.sh" <<'PGVECSSOT'
-PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.6-1.pgdg13+1}"
+PGVECTOR_APT_VERSION="${DOCKER_1461_PGVECTOR_APT_VERSION:-0.8.7-1.pgdg13+1}"
 PGVECSSOT
     cat > CLAUDE.md <<'PGVECCLEANCLAUDE'
 Fixture CLAUDE.md — deliberately carries no narrative counts.
@@ -2385,7 +2447,7 @@ PGVECCLEANCLAUDE
     cat > README.md <<'PGVECCLEANREADME'
 Fixture README — deliberately carries no narrative counts.
 PGVECCLEANREADME
-    # Fixture SSOT patch = 0.8.6; plant a stale 0.8.5 across all three
+    # Fixture SSOT patch = 0.8.7; plant a stale 0.8.5 across all three
     # anchors (table cell, prose, apt literal).
     cat > "$tmpdir/docs/CONFIG_SCHEMA.md" <<'PGVECSTALE'
 | pgvector (server extension) | **0.8.5** | `PGVECTOR_APT_VERSION=0.8.5-1.pgdg13+1` |
@@ -2394,7 +2456,7 @@ The image layers pgvector 0.8.5 onto the AGE base.
 > Alternate tested matrix: PG 16 + AGE 1.6.0 + pgvector 0.8.2 is a second tested combination.
 PGVECSTALE
     if pgv_out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1); then
-        echo "FAIL: self-test — gate did NOT catch the stale pgvector patch (0.8.5 vs SSOT 0.8.6)" >&2
+        echo "FAIL: self-test — gate did NOT catch the stale pgvector patch (0.8.5 vs SSOT 0.8.7)" >&2
         printf '%s\n' "$pgv_out" >&2
         cd "$REPO_ROOT"; exit 1
     fi
@@ -2414,18 +2476,18 @@ PGVECSTALE
     fi
     echo "PASS: self-test — pgvector rule REJECTS a stale patch across all three anchors, spares the Rust-crate + alternate-matrix figures"
 
-    # ---- PGVECTOR CONTROL: the correct patch (matching SSOT 0.8.6) PASSES.
+    # ---- PGVECTOR CONTROL: the correct patch (matching SSOT 0.8.7) PASSES.
     cat > "$tmpdir/docs/CONFIG_SCHEMA.md" <<'PGVECGOOD'
-| pgvector (server extension) | **0.8.6** | `PGVECTOR_APT_VERSION=0.8.6-1.pgdg13+1` |
-The image layers pgvector 0.8.6 onto the AGE base.
+| pgvector (server extension) | **0.8.7** | `PGVECTOR_APT_VERSION=0.8.7-1.pgdg13+1` |
+The image layers pgvector 0.8.7 onto the AGE base.
 > Alternate tested matrix: PG 16 + AGE 1.6.0 + pgvector 0.8.2 is a second tested combination.
 PGVECGOOD
     if ! AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" >/dev/null 2>&1; then
-        echo "FAIL: self-test — pgvector rule fired on the CORRECT patch (0.8.6)" >&2
+        echo "FAIL: self-test — pgvector rule fired on the CORRECT patch (0.8.7)" >&2
         AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1 >/dev/null | sed 's/^/       /' >&2
         cd "$REPO_ROOT"; exit 1
     fi
-    echo "PASS: self-test — the certified pgvector patch (0.8.6) still PASSES"
+    echo "PASS: self-test — the certified pgvector patch (0.8.7) still PASSES"
 
     # ---- ASI-HARD PINNED-KNOB COUNT + THE MARKDOWN-HEADING SCOPING (#3113).
     # Two directions in one leg, because the SECOND is what makes the first
@@ -3268,6 +3330,26 @@ HTMLSTAMPFROZEN
     echo "PASS: self-test #4507 R3-F7 — a symlinked docs/reference FAILS CLOSED (rc=$_rc)"
     rm -f "$tmpdir/docs/reference"
     mv "$tmpdir/docs/reference.aside" "$tmpdir/docs/reference"
+
+    # ---- #3566 r2: READ_PATH_SIDE_EFFECTS resolves the purity test's doc citation.
+    mkdir -p "$tmpdir/tests"
+    printf '%s\n' "const D: &str = \"docs/RPSE_FIXTURE.md, section 'Read-path side effects'\";" \
+        > "$tmpdir/tests/recall_purity_p01.rs"
+    printf '# Doc\n\n## Other heading\n\ngc_if_needed record_recall_observations fold_recall_accesses EXPECTED_REFUSAL\n' \
+        > "$tmpdir/docs/RPSE_FIXTURE.md"
+    rpse_out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1 || true)
+    grep -q "READ_PATH_SIDE_EFFECTS: docs/RPSE_FIXTURE.md has no heading 'Read-path side effects'" <<<"$rpse_out" || {
+        echo "FAIL: self-test #3566 r2 - a cited heading missing from the doc was not REJECTED" >&2
+        cd "$REPO_ROOT"; exit 1; }
+    printf '# Doc\n\n## Read-path side effects\n\ngc_if_needed record_recall_observations fold_recall_accesses EXPECTED_REFUSAL\n' \
+        > "$tmpdir/docs/RPSE_FIXTURE.md"
+    rpse_out=$(AI_MEMORY_DOCS_GATE_ROOT="$tmpdir" "$GATE_SELF" 2>&1 || true)
+    if grep -q "READ_PATH_SIDE_EFFECTS" <<<"$rpse_out"; then
+        echo "FAIL: self-test #3566 r2 - the cited heading with all member tokens was still REJECTED" >&2
+        cd "$REPO_ROOT"; exit 1
+    fi
+    rm -rf "$tmpdir/tests" "$tmpdir/docs/RPSE_FIXTURE.md"
+    echo "PASS: self-test #3566 r2 - READ_PATH_SIDE_EFFECTS: a cited heading missing from the doc is REJECTED; the heading with all member tokens is ACCEPTED"
 
     cd "$REPO_ROOT"
 }

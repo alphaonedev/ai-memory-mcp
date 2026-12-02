@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import os
 import subprocess
@@ -29,8 +30,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-sys.path.insert(0, str(REPO / "infra" / "cf-dashboard"))
-import hostscrub  # noqa: E402  (internal hostnames and local paths must never reach the public dashboard, #7518)
+
+
+def _load_hostscrub():
+    """Load infra/cf-dashboard/hostscrub.py by explicit path without mutating sys.path (#9399, #7518)."""
+    path = REPO / "infra" / "cf-dashboard" / "hostscrub.py"
+    spec = importlib.util.spec_from_file_location("hostscrub", str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load hostscrub.py from %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+hostscrub = _load_hostscrub()
 
 
 def git(*args: str) -> str:

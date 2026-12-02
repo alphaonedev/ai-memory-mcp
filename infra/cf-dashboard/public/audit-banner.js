@@ -1,6 +1,6 @@
 /* audit-banner.js - renders the "GA audit #8741" block from the "audit" key of /state.json (issue #8741).
  *
- * The key is merged into the dashboard state by /ai-scratch/conductor/audit_telemetry_push.py from the audit telemetry
+ * The key is merged into the dashboard state by the dashboard telemetry publisher from the audit telemetry
  * file; this script only draws it.
  * Safe under the shipped CSP (script-src 'self', Trusted Types enforced): it builds nodes with createElement and
  * textContent only, never assigns markup, sets no inline style, and loads its stylesheet from this origin.
