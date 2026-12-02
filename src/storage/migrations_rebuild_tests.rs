@@ -4,6 +4,7 @@
 //! Extracted `#3160` full-table-rebuild & `#3401` v98 migration unit tests
 //! (kept in a dedicated `#[cfg(test)]` submodule for QUAL-10 headroom).
 
+use super::tests::{current_version, fresh_db_via_migrate, replay_from_v1};
 use super::*;
 use rusqlite::Connection;
 
@@ -43,7 +44,7 @@ const MEMORY_LINKS_REBUILD_INDEXES: &[&str] = &[
 ];
 
 /// Trigger names attached to `table`, sorted.
-fn triggers_on(conn: &Connection, table: &str) -> Vec<String> {
+pub(super) fn triggers_on(conn: &Connection, table: &str) -> Vec<String> {
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master \
@@ -80,7 +81,7 @@ fn indexes_on(conn: &Connection, table: &str) -> Vec<String> {
 
 /// Assert `memory_links` carries its full tip trigger + rebuild-index
 /// set. `ctx` names the path under test in the failure message.
-fn assert_memory_links_tip_shape(conn: &Connection, ctx: &str) {
+pub(super) fn assert_memory_links_tip_shape(conn: &Connection, ctx: &str) {
     let triggers = triggers_on(conn, "memory_links");
     for want in MEMORY_LINKS_TIP_TRIGGERS {
         assert!(
@@ -112,7 +113,7 @@ fn assert_memory_links_tip_shape(conn: &Connection, ctx: &str) {
 #[test]
 fn v63_rebuild_leaves_memory_links_with_its_full_trigger_and_index_set_3160() {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+    crate::storage::migrations_attested_fixture_tests::apply_schema(&conn);
     conn.execute_batch(
         "DROP TABLE memory_links;
          CREATE TABLE memory_links (
@@ -184,7 +185,7 @@ fn v63_rebuild_leaves_memory_links_with_its_full_trigger_and_index_set_3160() {
 #[test]
 fn v50_rebuild_preserves_agent_quotas_and_recreates_indexes_3160() {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+    crate::storage::migrations_attested_fixture_tests::apply_schema(&conn);
 
     // The pre-v50 shape: PRIMARY KEY (agent_id), no `namespace` column.
     conn.execute_batch(
@@ -315,7 +316,7 @@ fn v50_rebuild_preserves_agent_quotas_and_recreates_indexes_3160() {
 #[test]
 fn v80_rebuild_preserves_agent_lineage_and_widens_reason_check_3160() {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+    crate::storage::migrations_attested_fixture_tests::apply_schema(&conn);
 
     // The pre-v80 shape (v76's table, before the custody widening).
     conn.execute_batch(

@@ -141,6 +141,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/storage/migrations.rs", 0, 25, WHY_TEST_FIXTURE),
     (
+        "src/storage/migrations_attested_fixture_tests.rs",
+        3,
+        3,
+        WHY_TEST_FILE,
+    ),
+    (
         "src/storage/migrations_rebuild_tests.rs",
         3,
         3,
@@ -170,6 +176,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         "src/storage/snapshot_nofollow_8950_r1_tests.rs",
         1,
         1,
+        WHY_TEST_FILE,
+    ),
+    (
+        "src/store/sqlite/delete_link_owner_9466.rs",
+        2,
+        2,
         WHY_TEST_FILE,
     ),
     (
@@ -552,6 +564,12 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         "tests/schema_stamp_zeroed_guard_2564.rs",
         9,
         9,
+        WHY_TEST_FIXTURE,
+    ),
+    (
+        "tests/secret_screen_detectors_8855.rs",
+        1,
+        1,
         WHY_TEST_FIXTURE,
     ),
     ("tests/serve_integration.rs", 1, 1, WHY_TEST_FIXTURE),

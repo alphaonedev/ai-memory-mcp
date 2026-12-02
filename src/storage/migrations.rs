@@ -5005,6 +5005,7 @@ pub fn migrate_v34_backfill_chain(conn: &Connection) -> Result<()> {
 mod rollback_tests;
 #[cfg(test)]
 mod tests {
+    use super::rebuild_tests::{assert_memory_links_tip_shape, triggers_on};
     use super::*;
     use rusqlite::Connection;
 
@@ -5071,7 +5072,7 @@ mod tests {
     /// migration. Mirrors `crate::db::open(":memory:")` without going
     /// through the connection pragma setter — keeps the test focused
     /// on the migration ladder.
-    fn fresh_db_via_migrate() -> Connection {
+    pub(super) fn fresh_db_via_migrate() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.execute_batch(SCHEMA).expect("apply SCHEMA");
         // Force a fresh DB to claim it's at version 0 so the migrate
@@ -5085,7 +5086,7 @@ mod tests {
         conn
     }
 
-    fn current_version(conn: &Connection) -> i64 {
+    pub(super) fn current_version(conn: &Connection) -> i64 {
         conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap_or(0)
     }
@@ -5205,7 +5206,7 @@ mod tests {
         // The full SCHEMA already ships the v63 (9-relation) memory_links
         // shape, so drop it and recreate the pre-v63 form to exercise the
         // rebuild rather than the idempotent skip path.
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute_batch(
             "DROP TABLE memory_links;
              CREATE TABLE memory_links (
@@ -5318,7 +5319,7 @@ mod tests {
         //   (c) post-v66 an 'escalate' row inserts cleanly,
         //   (d) both indexes were recreated.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
 
         // The pre-v66 governance_rules shape (3-value severity CHECK).
         conn.execute_batch(
@@ -5556,7 +5557,7 @@ mod tests {
         // lands at CURRENT and the EXCLUSIVE transaction wraps the single
         // arm cleanly.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute(
             "INSERT INTO schema_version (version) VALUES (?1)",
@@ -5577,7 +5578,7 @@ mod tests {
         // and re-run migrate so the v54 backfill arm executes (the
         // terminal v55 index arm also runs but does not touch expiry).
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         let created = "2026-01-01T00:00:00+00:00";
         for (id, tier) in [("mid1", "mid"), ("short1", "short"), ("long1", "long")] {
             conn.execute(
@@ -5627,7 +5628,7 @@ mod tests {
         // (which lands the backfill), capture the value, rewind + re-run,
         // and assert the expiry is unchanged.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         let created = "2026-01-01T00:00:00+00:00";
         conn.execute(
             "INSERT INTO memories (id, tier, namespace, title, content, created_at, updated_at, expires_at) \
@@ -5682,7 +5683,7 @@ mod tests {
         const UPDATED_AT_INDEX: &str = "idx_memories_updated_at";
 
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         // SCHEMA carries the index inline (fresh-bootstrap parity), so
         // drop it to simulate a DB that predates the index migration.
         conn.execute(&format!("DROP INDEX IF EXISTS {UPDATED_AT_INDEX}"), [])
@@ -5737,7 +5738,7 @@ mod tests {
         const LIST_INDEXES: [&str; 2] = ["idx_memories_list_order", "idx_memories_ns_list_order"];
 
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         for idx in LIST_INDEXES {
             conn.execute(&format!("DROP INDEX IF EXISTS {idx}"), [])
                 .expect("drop index to simulate a pre-index DB");
@@ -5879,7 +5880,7 @@ mod tests {
         // a pre-v29 DB by stamping version=28 on the full schema, then
         // re-add the row, then check the column value (which would be
         // 0 because the SCHEMA default already populates it).
-        conn.execute_batch(SCHEMA).unwrap();
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute("INSERT INTO schema_version VALUES (28)", [])
             .unwrap();
@@ -6049,7 +6050,7 @@ mod tests {
 
     /// Build a legacy v1 database and walk the full migrate() ladder.
     /// Returns the migrated connection.
-    fn replay_from_v1() -> Connection {
+    pub(super) fn replay_from_v1() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.execute_batch(LEGACY_V1_SCHEMA)
             .expect("apply legacy v1 schema");
@@ -6535,7 +6536,7 @@ mod tests {
         // correlation_id must migrate cleanly to CURRENT_SCHEMA_VERSION
         // with the column + index both present.
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).unwrap();
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("DELETE FROM schema_version", []).unwrap();
         conn.execute("DROP TABLE IF EXISTS subscription_events", [])
             .unwrap();
@@ -6599,7 +6600,7 @@ mod tests {
     #[test]
     fn historical_replay_v26_shaped_db_installs_v96_embed_skip_triggers_3344() {
         let conn = Connection::open_in_memory().expect("in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply SCHEMA");
+        super::super::migrations_attested_fixture_tests::apply_schema(&conn);
         conn.execute("ALTER TABLE memories ADD COLUMN embedding BLOB", [])
             .expect("v3 embedding column on v26-shaped memories");
         conn.execute("DELETE FROM schema_version", [])
