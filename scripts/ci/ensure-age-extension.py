@@ -7,7 +7,8 @@ AGE on the macos-fed node is a hand-built install whose files live inside the
 Homebrew-managed ``postgresql@18`` share/lib trees.  A ``brew upgrade`` relinks
 those trees and drops the AGE files, so ``CREATE EXTENSION age`` fails.  A
 brew-independent copy lives in a node-local directory (default
-``~/pg-age-stack/age-1.8.0`` with ``share/`` and ``lib/``).
+``~/pg-age-stack/age-1.8.0-06ce678d`` with ``share/`` and ``lib/``; the suffix
+is the upstream apache/age commit the build carries, see ``MANIFEST``).
 
 The files installed are fixed by ``MANIFEST``: exactly five names, each pinned
 to a sha256.  Nothing else in the source directory is ever read or copied.
@@ -144,7 +145,7 @@ EXIT_UNAVAILABLE = 1
 EXIT_BAD_INPUT = 2
 
 DEFAULT_URL_FILE = Path.home() / ".ai-memory-ci-fed-url"
-DEFAULT_AGE_DIR = Path.home() / "pg-age-stack" / "age-1.8.0"
+DEFAULT_AGE_DIR = Path.home() / "pg-age-stack" / "age-1.8.0-06ce678d"
 DEFAULT_PG_CONFIG = "/opt/homebrew/opt/postgresql@18/bin/pg_config"
 DEFAULT_PSQL = "/opt/homebrew/opt/postgresql@18/bin/psql"
 PROBE_TIMEOUT_SECONDS = 60
@@ -199,13 +200,33 @@ TEMP_SUFFIX = ".age-restore"
 # "lib" entries go to `pg_config --pkglibdir`, "share" entries to
 # `pg_config --sharedir`/extension.  lib is listed (and installed) first so the
 # control file never appears ahead of its module.
+#
+# The dylib pin is the node's build of release/PG18/1.8.0 plus upstream commit
+# 06ce678d74210539705c77e2dc7c9fa861e2a331 (apache/age#2580 / #2581: no catalog
+# read in is_age_extension_exists() outside a live transaction).  Stock 1.8.0
+# leaks fast-path locks on the ROLLBACK of a failed transaction and every
+# later backend on that PGPROC fails to connect with "failed to re-find shared
+# lock object" (#7162, #8282).  A pin on the stock bytes makes this helper
+# REINSTALL the defect over the patched library (that is how #8282 happened),
+# so the pin and DEFAULT_AGE_DIR change together with every AGE rebuild and the
+# superseded dylib digest joins REFUSED_SHAS; the recipe is in
+# docs/DEVELOPER_SETUP_NOTES.md ("macos-fed AGE build").
 MANIFEST = (
-    ("lib", "age.dylib", "8ecfc082a55b667ed2773d622d726bbc4ca299c0b44248a8ec7d27b1460ed927"),
+    ("lib", "age.dylib", "b6b5c442331cc45596e9be2e24172a51329ff69e7d08bbeb66ec970bacd08adf"),
     ("share", "age--1.6.0--1.7.0.sql", "3f63301c461e2ad3e952f1ead68d380ddadfe004b147ca81606ad63301e0514f"),
     ("share", "age--1.7.0--1.8.0.sql", "9b04323cc00cd57a9d28adc43c01f5de43d236c26d3e1a17682bc3ce039e35af"),
     ("share", "age--1.8.0.sql", "f6c2d353997a4479d1be63d0e0afc4a58fb2e0826d46f9d6d5a0e46d69441d4d"),
     ("share", "age.control", "432d43d2c9e27534c95a8061c968a3334216c6b44de111ed4466693a7fc15f09"),
 )
+
+# Digests this helper refuses whatever MANIFEST pins (#8282): a source file with one
+# of them is rejected by name and exits 2 without a write, and an installed file
+# with one of them never counts as healthy.  An older head whose MANIFEST still
+# pins such a build therefore fails closed instead of reinstalling the defect.
+REFUSED_SHAS = frozenset({
+    "8ecfc082a55b667ed2773d622d726bbc4ca299c0b44248a8ec7d27b1460ed927",  # stock age.dylib 1.8.0, apache/age#2580
+})
+REFUSED_REASON = "refused: stock apache/age 1.8.0 carries issue 2580 (issue 8282)"
 
 
 class HelperError(Exception):
@@ -418,18 +439,21 @@ def deferred_interrupts():
             raise KeyboardInterrupt
 
 
-def wait_for_probe(proc):
-    """communicate() in short slices so a recorded signal is noticed within PROBE_POLL_SECONDS."""
-    deadline = time.monotonic() + PROBE_TIMEOUT_SECONDS
+def wait_for_probe(proc, timeout_seconds=None):
+    """communicate() in short slices so a recorded signal is noticed within PROBE_POLL_SECONDS.
+
+    Returns ``(stdout, stderr)``.  ``timeout_seconds`` defaults to PROBE_TIMEOUT_SECONDS (read at call time).
+    """
+    limit = PROBE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    deadline = time.monotonic() + limit
     while True:
         if _interrupt["pending"]:
             raise KeyboardInterrupt
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise subprocess.TimeoutExpired(proc.args, PROBE_TIMEOUT_SECONDS)
+            raise subprocess.TimeoutExpired(proc.args, limit)
         try:
-            stdout, _ = proc.communicate(timeout=min(PROBE_POLL_SECONDS, remaining))
-            return stdout
+            return proc.communicate(timeout=min(PROBE_POLL_SECONDS, remaining))
         except subprocess.TimeoutExpired:
             if proc.poll() is not None:
                 # the supervisor died before psql (e.g. SIGKILL) and psql still holds the output pipes open
@@ -499,11 +523,17 @@ def supervise_main(argv):
     return supervise(fd, seconds, argv[sep + 1:])
 
 
-def probe_lists_age(psql, url):
-    """Return True when the tier lists ``age`` in pg_available_extensions."""
-    target, password, database = probe_target(url)  # #6676: refuses a URL that names no database
-    env = psql_env(password, database)  # #6676: an allowlist; no caller PG* variable reaches psql
-    psql_argv = [psql, target, "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", PROBE_SQL]
+def run_supervised(psql_argv, env, timeout_seconds=None, what="age probe"):
+    """Run psql under the supervisor (#6517, #6505, #6337); return ``(returncode, stdout, stderr)``.
+
+    The one spawn-and-wait path for every probe of the tier: psql is the supervisor's child in its own session,
+    a recorded signal or an error stops the whole group before the exception propagates (never a psql left
+    holding PGPASSWORD), and a supervisor death kills the group.  ``returncode`` is the supervisor's: psql's own
+    exit code, ``128+N`` for a psql killed by signal N (#6643), a negative value when the supervisor itself was
+    killed.  Raises ``subprocess.TimeoutExpired`` (psql already stopped), ``KeyboardInterrupt`` (a recorded
+    signal, psql already stopped) or HelperError (``what`` names the caller in the message).
+    """
+    limit = PROBE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     with deferred_interrupts():
         # The supervisor holds the read end; the helper keeps the write end until psql is reaped.  The helper
         # dying for ANY reason closes it, and the supervisor then kills psql (#6517).
@@ -511,25 +541,25 @@ def probe_lists_age(psql, url):
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-I", os.path.abspath(__file__), SUPERVISE_FLAG, str(read_fd),
-                 str(PROBE_TIMEOUT_SECONDS + SUPERVISOR_GRACE_SECONDS), "--"] + psql_argv,
+                 str(limit + SUPERVISOR_GRACE_SECONDS), "--"] + psql_argv,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
                 pass_fds=(read_fd,), start_new_session=True,
             )
         except ValueError as exc:
             os.close(write_fd)
             # subprocess refuses a NUL in argv or env before spawning anything.
-            raise HelperError(f"age probe refused its psql arguments ({type(exc).__name__})", EXIT_BAD_INPUT)
+            raise HelperError(f"{what} refused its psql arguments ({type(exc).__name__})", EXIT_BAD_INPUT)
         except (OSError, subprocess.SubprocessError) as exc:
             os.close(write_fd)
-            raise HelperError(f"age probe could not run psql ({type(exc).__name__})", EXIT_UNAVAILABLE)
+            raise HelperError(f"{what} could not run psql ({type(exc).__name__})", EXIT_UNAVAILABLE)
         finally:
             os.close(read_fd)
         try:
             try:
-                stdout = wait_for_probe(proc)
+                stdout, stderr = wait_for_probe(proc, limit)
             except subprocess.TimeoutExpired:
                 stop_child(proc)
-                raise HelperError("age probe could not run psql (TimeoutExpired)", EXIT_UNAVAILABLE)
+                raise
             except BaseException:
                 stop_child(proc)  # a recorded signal or error: never leave psql (and its PGPASSWORD) behind
                 raise
@@ -537,13 +567,25 @@ def probe_lists_age(psql, url):
                 kill_group(proc)  # the supervisor itself was killed: psql may still be in its group
         finally:
             os.close(write_fd)
-    if proc.returncode < 0:
+    return proc.returncode, stdout, stderr
+
+
+def probe_lists_age(psql, url):
+    """Return True when the tier lists ``age`` in pg_available_extensions."""
+    target, password, database = probe_target(url)  # #6676: refuses a URL that names no database
+    env = psql_env(password, database)  # #6676: an allowlist; no caller PG* variable reaches psql
+    psql_argv = [psql, target, "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", PROBE_SQL]
+    try:
+        returncode, stdout, _stderr = run_supervised(psql_argv, env)
+    except subprocess.TimeoutExpired:
+        raise HelperError("age probe could not run psql (TimeoutExpired)", EXIT_UNAVAILABLE)
+    if returncode < 0:
         # #6728: psql's own signals arrive as 128+N (#6643); a negative code is the supervisor's death.
-        raise HelperError(f"age probe failed: the psql supervisor was killed by signal {-proc.returncode}",
+        raise HelperError(f"age probe failed: the psql supervisor was killed by signal {-returncode}",
                           EXIT_UNAVAILABLE)
-    if proc.returncode != 0:
+    if returncode != 0:
         # psql stderr is deliberately not echoed (it can carry connection detail).
-        raise HelperError(f"age probe failed: psql exited {proc.returncode}", EXIT_UNAVAILABLE)
+        raise HelperError(f"age probe failed: psql exited {returncode}", EXIT_UNAVAILABLE)
     answer = stdout.strip()
     if answer not in ("0", "1"):
         # #6677: only a count is an answer; anything else must not read as "age missing" and trigger a restore
@@ -601,7 +643,11 @@ def installed_ok(dests):
     #7016: right bytes are not enough; a writable age.dylib in pkglibdir lets any local user replace code the
     postgres backend loads, so it counts as not installed and the restore rewrites it with the source's mode.
     """
-    return all(sha256_of_regular_file(dests[sub] / name, refuse_writable=True) == pin for sub, name, pin in MANIFEST)
+    for sub, name, pin in MANIFEST:
+        digest = sha256_of_regular_file(dests[sub] / name, refuse_writable=True)
+        if digest is None or digest in REFUSED_SHAS or digest != pin:  # #8282: a refused build is never healthy
+            return False
+    return True
 
 
 def healthy(args, dests, url):
@@ -650,7 +696,10 @@ def read_source(path, pin):
         raise HelperError(f"age source unreadable: {path} ({exc.strerror})", EXIT_BAD_INPUT)
     finally:
         os.close(fd)
-    if hashlib.sha256(data).hexdigest() != pin:
+    digest = hashlib.sha256(data).hexdigest()
+    if digest in REFUSED_SHAS:  # #8282: refused even when MANIFEST pins it
+        raise HelperError(f"age source rejected: {path} {REFUSED_REASON}", EXIT_BAD_INPUT)
+    if digest != pin:
         raise HelperError(f"age source rejected: {path} does not match its pinned sha256", EXIT_BAD_INPUT)
     return data, stat.S_IMODE(st.st_mode)
 

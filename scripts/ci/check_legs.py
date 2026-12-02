@@ -32,24 +32,67 @@ Fail closed: an event this script does not recognise runs everything.
 The workflow keeps all four legs (the check names never change). A leg whose
 tier is inactive is rerouted to a hosted runner: the checkout and the notice
 step run and the tier-guarded steps are skipped, the same no-op shape the
-docs-only path already uses, so no self-hosted runner is held and the contexts
+cargo_skip path already uses (while draft PRs without ``ci-fix`` still fail red
+via ``Draft skip (#9821)``), so no self-hosted runner is held and the contexts
 still report.
 
 Usage (in the ``classify`` job, context passed through env, never inlined):
     EVENT_NAME=pull_request HEAD_REF=fix/x BASE_REF=chain/x python3 -I scripts/ci/check_legs.py \\
         --github-output "$GITHUB_OUTPUT"
 prints ``check_tiers=sqlite`` (comma separated) and, with ``--github-output``,
-appends the same line to that file.
+appends the same line to that file using ``workflow_annotation.env_file_value`` (#9365).
+With ``--notice``, verifies ``BASE_REF`` starts with ``chain/`` and emits the
+escaped inactive-leg notice/error via ``workflow_annotation.annotation`` (#9365).
 
-Exit codes: 0 success, 2 bad arguments (empty ``EVENT_NAME``) or a malformed
-event (``pull_request`` with an empty ``HEAD_REF`` or ``BASE_REF``: loud, never a silent
-drop of the enterprise-fed tier).
+Exit codes: 0 success, 1 non-chain base refusal in ``--notice`` mode, 2 bad
+arguments (empty ``EVENT_NAME``) or a malformed event (``pull_request`` with an
+empty ``HEAD_REF`` or ``BASE_REF``: loud, never a silent drop of the
+enterprise-fed tier), 3 shared ``workflow_annotation.py`` cannot be loaded.
 
 Python 3.9+, standard library only.
 """
 import argparse
 import os
 import sys
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "check_legs"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("annotation", "env_file_value")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=check_legs refused::check_legs: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
 
 TIER_SQLITE = 'sqlite'
 TIER_ENTERPRISE_FED = 'enterprise-fed'
@@ -58,6 +101,7 @@ EVENT_PULL_REQUEST = 'pull_request'
 CHAIN_BRANCH_PREFIX = 'chain/'
 OUTPUT_KEY = 'check_tiers'
 EXIT_OK = 0
+EXIT_REFUSED = 1
 EXIT_USAGE = 2
 EXIT_MALFORMED_EVENT = 2
 
@@ -71,7 +115,31 @@ def active_tiers(event_name, head_ref, base_ref):
 
 
 def output_line(tiers):
-    return '%s=%s' % (OUTPUT_KEY, ','.join(tiers))
+    return '%s=%s' % (OUTPUT_KEY, wa.env_file_value(','.join(tiers)))
+
+
+def emit_notice(leg, event_name, head_ref, base_ref, step_summary=None):
+    """Verify the base ref is chain/* and emit the inactive-leg notice (or error) via workflow_annotation."""
+    if not base_ref.startswith(CHAIN_BRANCH_PREFIX):
+        print(wa.annotation(
+            'error',
+            "leg %s refuses the hosted no-op: base ref '%s' is not chain/*, so no carrier run follows this PR"
+            % (leg, base_ref),
+        ), flush=True)
+        return EXIT_REFUSED
+    msg = (
+        "leg %s is inactive on this run (event %s, head ref %s, base ref %s): "
+        "enterprise-fed legs run on chain/* pull requests, push, merge_group and any pull request "
+        "whose base is not chain/*; this topic-PR run into a chain base reports a no-op so the "
+        "required context is satisfied without holding a self-hosted runner; sal-postgres coverage "
+        "on topic PRs comes from cert-postgres-age.yml and postgres-ignored.yml"
+        % (leg, event_name, head_ref, base_ref)
+    )
+    print(wa.annotation('notice', msg), flush=True)
+    if step_summary:
+        with open(step_summary, 'a', encoding='utf-8') as handle:
+            handle.write(wa.env_file_value(msg) + '\n')
+    return EXIT_OK
 
 
 def parse_args(argv):
@@ -79,13 +147,20 @@ def parse_args(argv):
     parser.add_argument('--event-name', default=os.environ.get('EVENT_NAME', ''))
     parser.add_argument('--head-ref', default=os.environ.get('HEAD_REF', ''))
     parser.add_argument('--base-ref', default=os.environ.get('BASE_REF', ''))
+    parser.add_argument('--leg', default=os.environ.get('LEG', ''))
+    parser.add_argument('--notice', action='store_true',
+                        help='emit the inactive-leg notice (or refuse a non-chain base)')
     parser.add_argument('--github-output', default=None,
                         help='file to append the output line to (the $GITHUB_OUTPUT file)')
+    parser.add_argument('--step-summary', default=os.environ.get('GITHUB_STEP_SUMMARY', None),
+                        help='file to append the summary line to in --notice mode')
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.notice:
+        return emit_notice(args.leg, args.event_name, args.head_ref, args.base_ref, args.step_summary)
     if not args.event_name:
         print('check_legs: EVENT_NAME is empty', file=sys.stderr)
         return EXIT_USAGE
@@ -97,11 +172,12 @@ def main(argv=None):
         print('check_legs: malformed event: pull_request with an empty base ref (BASE_REF)',
               file=sys.stderr)
         return EXIT_MALFORMED_EVENT
-    line = output_line(active_tiers(args.event_name, args.head_ref, args.base_ref))
+    tiers = active_tiers(args.event_name, args.head_ref, args.base_ref)
+    line = output_line(tiers)
     print(line)
     if args.github_output:
         with open(args.github_output, 'a', encoding='utf-8') as handle:
-            handle.write(line + '\n')
+            handle.write('%s=%s\n' % (OUTPUT_KEY, wa.env_file_value(','.join(tiers))))
     return EXIT_OK
 
 
