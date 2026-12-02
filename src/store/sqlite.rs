@@ -19,10 +19,12 @@ use crate::db;
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use crate::storage::execute_owner_8577 as execute_owner;
 
+mod archive_migrate_9946;
+
 use super::{
-    BoxBackendError, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
-    MemoryStore, ReplayTranscriptEntry, StoreError, StoreResult, UpdatePatch, VerifyFilter,
-    VerifyLinkReport, VerifyReport,
+    ArchiveImportOutcome, BoxBackendError, CallerContext, Capabilities, CaptureTurnResult,
+    CaptureTurnWrite, Filter, MemoryStore, ReplayTranscriptEntry, StoreError, StoreResult,
+    UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::quotas::{self, QuotaStatus};
 
@@ -5118,6 +5120,25 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<Vec<serde_json::Value>> {
         let conn = self.state.lock().await;
         db::list_archived(&conn, namespace, limit, offset).map_err(box_err)
+    }
+
+    async fn export_archived_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        let conn = self.state.lock().await;
+        archive_migrate_9946::export_archived_page_sqlite(&conn, namespace, limit, offset)
+    }
+
+    async fn import_archived(
+        &self,
+        rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        archive_migrate_9946::import_archived_sqlite(&conn, rows)
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
