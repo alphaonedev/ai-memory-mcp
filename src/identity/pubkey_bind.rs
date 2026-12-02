@@ -237,35 +237,55 @@ pub struct PossessionProof {
 
 /// Single-use private write-capability token issued by
 /// [`PossessionProof::authorize_storage_state`] only when storage state must
-/// change (first bind, legacy backfill, lineage succession, or guardian
-/// recovery, #10109). Deliberately neither `Copy` nor `Clone`.
+/// change (first bind, lineage succession rotation, or guardian recovery,
+/// #10109). Deliberately neither `Copy` nor `Clone`.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BindWriteCap(());
 
-/// Outcome of checking a [`PossessionProof`] against locked storage state (#10109).
+/// Single-use private capability token issued only when an agent has a
+/// canonical flat `_agents.metadata.agent_pubkey` matching the presented key
+/// but zero rows in `agent_pubkey_history` (#10231). Authorizes inserting the
+/// backfill history row while making any `_agents` rewrite unrepresentable.
+/// Deliberately neither `Copy` nor `Clone`.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HistoryBackfillCap(());
+
+/// Outcome of checking a [`PossessionProof`] against locked storage state (#10109, #10231).
 ///
 /// `AlreadyBound` carries no write capability so both SQLite and PostgreSQL
 /// short-circuit before touching `memories`, `agent_pubkey_history`,
-/// `memory_revisions`, or `row_attestations`.
+/// `memory_revisions`, or `row_attestations`. `BackfillHistoryOnly` carries
+/// only [`HistoryBackfillCap`], authorizing a single history backfill row while
+/// keeping `_agents` (`write_signature`, `attest_level`, `updated_at`,
+/// `pubkey_bound_at`) byte-identical.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BindAuthorization {
     /// The exact candidate key is already the live open history binding and
     /// flat `_agents` binding; perform zero writes.
     AlreadyBound,
+    /// Flat-only legacy state: canonical flat `_agents` key already equals the
+    /// presented key, but `agent_pubkey_history` is empty (#10231). Backfill
+    /// one open history row without touching `_agents` or `memory_revisions`.
+    BackfillHistoryOnly(HistoryBackfillCap),
     /// Storage state must change; carries the single-use private write capability.
     WriteRequired(BindWriteCap),
 }
 
 /// Which guard layer proved the agent's key is already bound and unchanged
-/// (#10109 r1 item 3). Lets tests assert that the primary authorization gate
-/// decided upfront while keeping the inner history-reuse check as defence in depth.
+/// (#10109 r1 item 3, #10231). Lets tests assert that the primary authorization
+/// gate decided upfront while keeping the inner history-reuse check as defence
+/// in depth.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyUnchangedSource {
     /// Decided upfront by [`PossessionProof::authorize_storage_state`].
     AuthorizedAlreadyBound,
+    /// Flat-only legacy agent backfilled into `agent_pubkey_history` (`0 -> 1`)
+    /// without mutating `_agents` (#10231).
+    FlatOnlyBackfill,
     /// Caught by the inner history-reuse defence-in-depth check.
     HistoryReuseDefenseInDepth,
 }
@@ -612,7 +632,13 @@ impl PossessionProof {
 
         match self.authority {
             BindAuthority::PossessionProof => match latest_history {
-                None if flat_pubkey_b64.is_none() || flat_pubkey_b64 == Some(pubkey_b64) => {
+                // #10231: flat-only legacy agent whose canonical flat key already
+                // matches the presented key — backfill history only; keep `_agents`
+                // (`write_signature`, `attest_level`, `updated_at`) byte-equal.
+                None if flat_pubkey_b64 == Some(pubkey_b64) => Ok(
+                    BindAuthorization::BackfillHistoryOnly(HistoryBackfillCap(())),
+                ),
+                None if flat_pubkey_b64.is_none() => {
                     Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
                 }
                 Some((latest, true))
@@ -651,6 +677,14 @@ impl PossessionProof {
                     Some((latest, true)) if latest == predecessor => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
                     }
+                    // #10231: same-key genesis/self-succession on a flat-only
+                    // legacy agent backfills history (`0 -> 1`) without
+                    // rewriting `_agents` or stripping `write_signature`.
+                    None if flat_pubkey_b64 == Some(predecessor) && predecessor == pubkey_b64 => {
+                        Ok(BindAuthorization::BackfillHistoryOnly(HistoryBackfillCap(
+                            (),
+                        )))
+                    }
                     None if flat_pubkey_b64 == Some(predecessor) => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
                     }
@@ -675,8 +709,28 @@ impl PossessionProof {
                     StorageAuthRefusal::BindingNotAuthorized,
                 ))?;
                 match latest_history {
+                    // #10368: same-key guardian recovery on an already-open
+                    // matching key is a pure no-op (`AlreadyBound`), matching
+                    // `PossessionProof` and `LineageSuccession`. Closed heads
+                    // (`(_, false)`) fall through to `WriteRequired` where the
+                    // history-reuse check refuses key reactivation.
+                    Some((latest, true))
+                        if latest == predecessor
+                            && latest == pubkey_b64
+                            && flat_pubkey_b64 == Some(pubkey_b64) =>
+                    {
+                        Ok(BindAuthorization::AlreadyBound)
+                    }
                     Some((latest, _)) if latest == predecessor => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
+                    }
+                    // #10368: same-key guardian recovery on a flat-only legacy
+                    // agent backfills history (`0 -> 1`) without rewriting
+                    // `_agents` or stripping `write_signature`.
+                    None if flat_pubkey_b64 == Some(predecessor) && predecessor == pubkey_b64 => {
+                        Ok(BindAuthorization::BackfillHistoryOnly(HistoryBackfillCap(
+                            (),
+                        )))
                     }
                     None if flat_pubkey_b64 == Some(predecessor) => {
                         Ok(BindAuthorization::WriteRequired(BindWriteCap(())))
@@ -688,6 +742,129 @@ impl PossessionProof {
                 }
             }
         }
+    }
+}
+
+/// Errors returned when validating or resolving the `bound_at` timestamp for
+/// a flat-only legacy `agent_pubkey_history` backfill (#10369, #10370).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackfillBoundAtError {
+    /// `metadata.pubkey_bound_at` is present and non-null, but is not a JSON string.
+    NonStringMetadata,
+    /// `metadata.pubkey_bound_at` is empty or fails RFC3339 parsing.
+    MalformedMetadata,
+    /// Timestamp is not canonical UTC RFC3339 (e.g., whitespace-padded, space
+    /// date/time separator, lowercase `t`/`z`, `-00:00`, or non-UTC offset).
+    NonCanonicalTimestamp,
+    /// Timestamp lies strictly in the future relative to the backfill clock.
+    FutureTimestamp,
+    /// `metadata.pubkey_bound_at` is absent/null and `_agents.created_at` is
+    /// missing, empty, or not valid RFC3339.
+    MissingOrMalformedCreatedAt,
+    /// The storage adapter's wall-clock `now` timestamp failed RFC3339 parsing.
+    MalformedClock,
+}
+
+impl std::fmt::Display for BackfillBoundAtError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonStringMetadata => {
+                f.write_str("flat-only backfill refused: metadata.pubkey_bound_at must be a string")
+            }
+            Self::MalformedMetadata => f.write_str(
+                "flat-only backfill refused: metadata.pubkey_bound_at is empty or not valid RFC3339",
+            ),
+            Self::NonCanonicalTimestamp => f.write_str(
+                "flat-only backfill refused: timestamp must be canonical UTC RFC3339 ('T' separator, 'Z' or '+00:00')",
+            ),
+            Self::FutureTimestamp => {
+                f.write_str("flat-only backfill refused: bound_at timestamp is in the future")
+            }
+            Self::MissingOrMalformedCreatedAt => f.write_str(
+                "flat-only backfill refused: metadata.pubkey_bound_at absent and _agents.created_at is missing or invalid RFC3339",
+            ),
+            Self::MalformedClock => {
+                f.write_str("flat-only backfill refused: backfill clock timestamp is invalid RFC3339")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BackfillBoundAtError {}
+
+/// Validated canonical UTC RFC3339 `bound_at` timestamp for flat-only
+/// `agent_pubkey_history` backfill (#10369, #10370).
+///
+/// The private inner `String` guarantees that neither SQLite nor PostgreSQL
+/// can insert an unvalidated metadata value or local wall-clock fallback into
+/// `agent_pubkey_history.bound_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BackfillBoundAt(String);
+
+impl BackfillBoundAt {
+    /// Borrow the validated canonical UTC RFC3339 timestamp string.
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Resolve and validate `bound_at` for a flat-only legacy agent backfill.
+    ///
+    /// Precedent: matches schema v97 migration `COALESCE(pubkey_bound_at, created_at)`:
+    /// - `Some(Value::String(raw))` -> validate canonical UTC RFC3339 and `<= now`,
+    ///   preserving exact canonical spelling for SQLite v102 / PG v97 guard parity.
+    /// - `None | Some(Value::Null)` -> fall back to `_agents.created_at` (never `now`),
+    ///   validated with the same canonical UTC RFC3339 and `<= now` checks.
+    /// - Any other JSON type (`Some(Number|Bool|Array|Object)`) -> fail closed with
+    ///   [`BackfillBoundAtError::NonStringMetadata`] identically across backends.
+    pub(crate) fn resolve(
+        meta_bound_at: Option<&serde_json::Value>,
+        created_at: Option<&str>,
+        now_rfc3339: &str,
+    ) -> Result<Self, BackfillBoundAtError> {
+        let now_utc = chrono::DateTime::parse_from_rfc3339(now_rfc3339)
+            .map_err(|_| BackfillBoundAtError::MalformedClock)?
+            .with_timezone(&chrono::Utc);
+        match meta_bound_at {
+            Some(serde_json::Value::String(raw)) => {
+                Self::validate_canonical_utc(raw, now_utc, BackfillBoundAtError::MalformedMetadata)
+            }
+            None | Some(serde_json::Value::Null) => {
+                let Some(created) = created_at else {
+                    return Err(BackfillBoundAtError::MissingOrMalformedCreatedAt);
+                };
+                Self::validate_canonical_utc(
+                    created,
+                    now_utc,
+                    BackfillBoundAtError::MissingOrMalformedCreatedAt,
+                )
+            }
+            Some(_) => Err(BackfillBoundAtError::NonStringMetadata),
+        }
+    }
+
+    fn validate_canonical_utc(
+        raw: &str,
+        now_utc: chrono::DateTime<chrono::Utc>,
+        malformed: BackfillBoundAtError,
+    ) -> Result<Self, BackfillBoundAtError> {
+        if raw.is_empty() {
+            return Err(malformed);
+        }
+        if raw.trim() != raw {
+            return Err(BackfillBoundAtError::NonCanonicalTimestamp);
+        }
+        let parsed = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| malformed)?;
+        if raw.as_bytes().get(10) != Some(&b'T')
+            || !(raw.ends_with('Z') || raw.ends_with("+00:00"))
+            || parsed.offset().local_minus_utc() != 0
+        {
+            return Err(BackfillBoundAtError::NonCanonicalTimestamp);
+        }
+        if parsed.with_timezone(&chrono::Utc) > now_utc {
+            return Err(BackfillBoundAtError::FutureTimestamp);
+        }
+        Ok(Self(raw.to_string()))
     }
 }
 
@@ -864,10 +1041,11 @@ mod tests {
             proof.authorize_storage_state("ai:alice", &pk, None, None),
             Ok(BindAuthorization::WriteRequired(_))
         ));
-        // Legacy flat key with no history -> WriteRequired (must backfill history).
+        // Legacy flat-only key with no history -> BackfillHistoryOnly (#10231:
+        // backfill history 0 -> 1 without touching `_agents` or `write_signature`).
         assert!(matches!(
             proof.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
-            Ok(BindAuthorization::WriteRequired(_))
+            Ok(BindAuthorization::BackfillHistoryOnly(_))
         ));
         // Same still-open key in both history and flat projection -> AlreadyBound (zero writes).
         assert_eq!(
@@ -915,13 +1093,187 @@ mod tests {
             genesis.authorize_storage_state("ai:alice", &pk, Some(&pk), Some((&pk, true))),
             Ok(BindAuthorization::AlreadyBound)
         );
-        // Distinct-key LineageSuccession rotation -> WriteRequired.
+        // Same-key LineageSuccession on flat-only legacy agent -> BackfillHistoryOnly (#10231).
+        assert!(matches!(
+            genesis.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
+            Ok(BindAuthorization::BackfillHistoryOnly(_))
+        ));
+        // Distinct-key LineageSuccession rotation -> WriteRequired (open history and flat-only).
         let rotate = PossessionProof::from_verified_lineage_succession("ai:alice", &pk, &other_pk)
             .expect("lineage rotate");
         assert!(matches!(
             rotate.authorize_storage_state("ai:alice", &other_pk, Some(&pk), Some((&pk, true))),
             Ok(BindAuthorization::WriteRequired(_))
         ));
+        assert!(matches!(
+            rotate.authorize_storage_state("ai:alice", &other_pk, Some(&pk), None),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+    }
+
+    #[test]
+    fn guardian_recovery_same_key_flat_only_and_open_history_10368() {
+        let sk = SigningKey::from_bytes(&[12u8; 32]);
+        let pk = URL_SAFE_NO_PAD.encode(sk.verifying_key().to_bytes());
+        let other_sk = SigningKey::from_bytes(&[13u8; 32]);
+        let other_pk = URL_SAFE_NO_PAD.encode(other_sk.verifying_key().to_bytes());
+
+        let same_recovery = PossessionProof::from_verified_guardian_recovery("ai:alice", &pk, &pk)
+            .expect("same-key recovery proof");
+        assert!(
+            matches!(
+                same_recovery.authorize_storage_state("ai:alice", &pk, Some(&pk), None),
+                Ok(BindAuthorization::BackfillHistoryOnly(_))
+            ),
+            "#10368: same-key GuardianRecovery on flat-only agent must backfill history only"
+        );
+        assert_eq!(
+            same_recovery.authorize_storage_state("ai:alice", &pk, Some(&pk), Some((&pk, true))),
+            Ok(BindAuthorization::AlreadyBound),
+            "#10368: same-key GuardianRecovery on open-history agent must be AlreadyBound"
+        );
+        // Closed/revoked head with same key must NOT be treated as AlreadyBound;
+        // it routes to WriteRequired where history-reuse check refuses key reactivation.
+        assert!(
+            matches!(
+                same_recovery.authorize_storage_state("ai:alice", &pk, None, Some((&pk, false))),
+                Ok(BindAuthorization::WriteRequired(_))
+            ),
+            "#10368: closed-head same-key GuardianRecovery must remain gated by key-reuse check"
+        );
+
+        let rotate_recovery =
+            PossessionProof::from_verified_guardian_recovery("ai:alice", &pk, &other_pk)
+                .expect("rotate recovery proof");
+        assert!(matches!(
+            rotate_recovery.authorize_storage_state("ai:alice", &other_pk, Some(&pk), None),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+        assert!(matches!(
+            rotate_recovery.authorize_storage_state(
+                "ai:alice",
+                &other_pk,
+                Some(&pk),
+                Some((&pk, false))
+            ),
+            Ok(BindAuthorization::WriteRequired(_))
+        ));
+    }
+
+    #[test]
+    fn backfill_bound_at_resolve_validates_and_falls_back_to_created_at_10369_10370() {
+        let now = "2026-11-28T16:00:00+00:00";
+        let created = "2025-06-01T00:00:00+00:00";
+
+        // Canonical UTC metadata preserved verbatim (both `Z` and `+00:00`).
+        let z_meta = serde_json::json!("2026-01-15T12:30:45Z");
+        assert_eq!(
+            BackfillBoundAt::resolve(Some(&z_meta), Some(created), now)
+                .expect("canonical Z")
+                .as_str(),
+            "2026-01-15T12:30:45Z"
+        );
+        let plus_meta = serde_json::json!("2026-01-15T12:30:45.123456+00:00");
+        assert_eq!(
+            BackfillBoundAt::resolve(Some(&plus_meta), Some(created), now)
+                .expect("canonical +00:00")
+                .as_str(),
+            "2026-01-15T12:30:45.123456+00:00"
+        );
+        // Equal to `now` is admitted (boundary <= now).
+        let eq_now = serde_json::json!(now);
+        assert_eq!(
+            BackfillBoundAt::resolve(Some(&eq_now), Some(created), now)
+                .expect("equal to now")
+                .as_str(),
+            now
+        );
+
+        // Absent or JSON null falls back to `_agents.created_at` (never `now`).
+        assert_eq!(
+            BackfillBoundAt::resolve(None, Some(created), now)
+                .expect("missing meta -> created_at")
+                .as_str(),
+            created
+        );
+        assert_eq!(
+            BackfillBoundAt::resolve(Some(&serde_json::Value::Null), Some(created), now)
+                .expect("null meta -> created_at")
+                .as_str(),
+            created
+        );
+
+        // Non-string JSON types fail closed identically.
+        for bad in [
+            serde_json::json!(12345),
+            serde_json::json!(true),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(
+                BackfillBoundAt::resolve(Some(&bad), Some(created), now),
+                Err(BackfillBoundAtError::NonStringMetadata)
+            );
+        }
+
+        // Empty or malformed metadata string fails closed.
+        for bad in ["", "not-a-timestamp", "2026-13-45T00:00:00Z"] {
+            let v = serde_json::json!(bad);
+            assert_eq!(
+                BackfillBoundAt::resolve(Some(&v), Some(created), now),
+                Err(BackfillBoundAtError::MalformedMetadata)
+            );
+        }
+
+        // Non-canonical timestamps fail closed.
+        for bad in [
+            " 2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00Z ",
+            "2026-01-01 00:00:00Z",
+            "2026-01-01t00:00:00Z",
+            "2026-01-01T00:00:00z",
+            "2026-01-01T00:00:00-00:00",
+            "2026-01-01T00:00:00+02:00",
+            "2026-01-01T00:00:00-05:00",
+        ] {
+            let v = serde_json::json!(bad);
+            assert_eq!(
+                BackfillBoundAt::resolve(Some(&v), Some(created), now),
+                Err(BackfillBoundAtError::NonCanonicalTimestamp),
+                "must reject non-canonical timestamp {bad:?}"
+            );
+        }
+
+        // Future timestamp fails closed.
+        let future_v = serde_json::json!("2099-01-01T00:00:00Z");
+        assert_eq!(
+            BackfillBoundAt::resolve(Some(&future_v), Some(created), now),
+            Err(BackfillBoundAtError::FutureTimestamp)
+        );
+
+        // Missing or malformed `_agents.created_at` when metadata absent fails closed.
+        assert_eq!(
+            BackfillBoundAt::resolve(None, None, now),
+            Err(BackfillBoundAtError::MissingOrMalformedCreatedAt)
+        );
+        assert_eq!(
+            BackfillBoundAt::resolve(None, Some(""), now),
+            Err(BackfillBoundAtError::MissingOrMalformedCreatedAt)
+        );
+        assert_eq!(
+            BackfillBoundAt::resolve(None, Some("garbage"), now),
+            Err(BackfillBoundAtError::MissingOrMalformedCreatedAt)
+        );
+        assert_eq!(
+            BackfillBoundAt::resolve(None, Some("2099-01-01T00:00:00Z"), now),
+            Err(BackfillBoundAtError::FutureTimestamp)
+        );
+
+        // Malformed clock fails closed.
+        assert_eq!(
+            BackfillBoundAt::resolve(None, Some(created), "not-a-clock"),
+            Err(BackfillBoundAtError::MalformedClock)
+        );
     }
 
     #[test]
