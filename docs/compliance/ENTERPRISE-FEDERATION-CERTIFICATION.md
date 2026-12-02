@@ -2265,6 +2265,7 @@ ruling, ratified under adversarial review.
 - path: src/federation/peer_tasks.rs
 - path: src/federation/receive.rs
 - path: src/federation/receive_auth.rs
+- path: src/handlers/federation_receive.rs
 
 ### Amendment 2026-12-02
 
