@@ -76,14 +76,51 @@ fn install_security_bypass_for_legacy_tests() {
     });
 }
 
+/// #1751 / #9730 — the one site of this file that pins the lib-test binary to
+/// the explicit permissive attestation opt-out, so the unsigned HTTP create
+/// fixtures keep exercising their actual subject matter (required-default
+/// rejection is covered by `tests/agent_attestation_integrity.rs`). Both
+/// `test_state` and `test_app_state` go through it: one helper-routed
+/// environment mutation in this file, not one per caller
+/// (`scripts/check-test-env-lock.sh` arm (e), #3523).
+fn pin_permissive_attestation() {
+    crate::identity::attest::permissive_attestation_for_lib_tests();
+}
+
 fn test_state() -> Db {
     install_security_bypass_for_legacy_tests();
     // #3498 battery: isolated handler slices must install the network gate
     // before fanout, just as the federation test fixtures do (#3515).
     crate::governance::wire_check::ensure_installed_for_test();
+    // #9730 — a hand-built `AppState` (no `test_app_state`) over this handle
+    // reaches the HTTP-direct attestation gate, whose default is "required"
+    // (403). `test_app_state` pins the permissive posture for the process;
+    // pin it here too so a test that skips it does not depend on a sibling
+    // having run first (nextest runs each test in its own process).
+    pin_permissive_attestation();
     let conn = db::open(std::path::Path::new(":memory:")).unwrap();
     let path = std::path::PathBuf::from(":memory:");
     Arc::new(Mutex::new((conn, path, ResolvedTtl::default(), true)))
+}
+
+/// #9730 — class guard: every handler test obtains its handle through
+/// `test_state`, so the wire-action hook and the permissive attestation pin
+/// must both be in place afterwards, in a fresh process (nextest) as well as
+/// in the shared `cargo test` process.
+#[test]
+fn test_state_seeds_process_wide_state_9730() {
+    let _db = test_state();
+    assert!(
+        crate::governance::wire_check::GOVERNANCE_PRE_ACTION
+            .get()
+            .is_some(),
+        "test_state must install the wire-action hook (#9730)"
+    );
+    assert_eq!(
+        std::env::var("AI_MEMORY_REQUIRE_AGENT_ATTESTATION").as_deref(),
+        Ok("0"),
+        "test_state must pin the permissive attestation posture (#9730)"
+    );
 }
 
 /// S5-C1 fix campaign (2026-05-13): tests that hit
@@ -147,7 +184,8 @@ impl Drop for PermissiveFedEnv {
 }
 
 /// S5-C1 fix campaign (2026-05-13): synthesise a K7-style
-/// `(timestamp, signature)` pair for an inbound approve/reject body.
+/// `(timestamp, signature)` pair for an inbound approve/reject body, signed
+/// over the #8495 v2 subject `<pending_id>@<approver>`.
 /// Mirrors the reference helper in `tests/k10_approval_http.rs::sign`
 /// but uses the in-crate `pub(crate)` helpers so we don't redeclare
 /// the HMAC primitive in two places.
@@ -155,11 +193,13 @@ pub(super) fn sign_approve_body(
     secret: &str,
     method: &str,
     pending_id: &str,
+    approver: &str,
     body: &[u8],
 ) -> (String, String) {
     let ts = chrono::Utc::now().timestamp().to_string();
     let body_str = std::str::from_utf8(body).unwrap_or("");
-    let canonical = format!("{ts}.{method}.{pending_id}.{body_str}");
+    let subject = crate::handlers::agent_api_key::approval_subject(pending_id, approver);
+    let canonical = format!("{ts}.{method}.{subject}.{body_str}");
     let key_hash = crate::subscriptions::sha256_hex(secret);
     let sig = crate::subscriptions::hmac_sha256_hex(&key_hash, &canonical);
     (ts, format!("sha256={sig}"))
@@ -385,12 +425,12 @@ async fn create_and_update_with_metadata() {
 use axum::{Router, body::Body, routing::get as axum_get, routing::post as axum_post};
 use tower::ServiceExt as _;
 
-fn test_app_state(db: Db) -> AppState {
+pub(super) fn test_app_state(db: Db) -> AppState {
     // #1751 — pin the lib-test binary to the explicit permissive
     // attestation opt-out so the unsigned HTTP create fixtures below
     // keep exercising their actual subject matter (required-default
     // rejection is covered by `tests/agent_attestation_integrity.rs`).
-    crate::identity::attest::permissive_attestation_for_lib_tests();
+    pin_permissive_attestation();
     // v0.7.0 Wave-3 — test helper. Test fixtures use `:memory:`
     // SQLite for the legacy `db` field (no on-disk path) so the
     // trait-routed `store` field is set to a separate SqliteStore
@@ -926,6 +966,8 @@ mod tests_3582_legacy_push {
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("TMPDIR", std::env::temp_dir())
             .env("AI_MEMORY_NO_CONFIG", "1")
+            // The audit latch mutators accept only an isolated child (#7321).
+            .env(crate::test_support::TEST_ENV_ISOLATION_ROLE_ENV, "child")
             .env(REQUIRE_SCOPE, "0")
             .output()
             .expect("isolated legacy push test child");
@@ -4287,7 +4329,7 @@ async fn http_approve_pending_unknown_id_returns_404_1620() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4325,7 +4367,7 @@ async fn http_approve_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4355,7 +4397,7 @@ async fn http_reject_pending_unknown_id_returns_404() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let unknown = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &unknown, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -4386,7 +4428,7 @@ async fn http_reject_pending_rejects_invalid_agent_id() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = Uuid::new_v4().to_string();
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9641,7 +9683,7 @@ async fn http_approve_pending_happy_path_executes_store() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pending_id, "approver-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9689,7 +9731,7 @@ async fn http_approve_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9742,7 +9784,7 @@ async fn http_approve_pending_already_approved_is_rejected() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9813,7 +9855,7 @@ async fn http_approve_pending_executor_records_decided_by() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "executor-claude", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9879,7 +9921,7 @@ async fn http_approve_pending_returns_memory_id_for_store_payload() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     crate::config::set_active_hooks_hmac_secret(Some("a1-test-secret".to_string()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "approver-store", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -9947,7 +9989,7 @@ async fn http_reject_pending_happy_path_marks_rejected_no_execution() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "rejector-alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10031,7 +10073,7 @@ async fn http_reject_pending_refuses_requester_self_veto_3448() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "self-vetoer-3448", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10102,7 +10144,7 @@ async fn http_reject_pending_refuses_unregistered_approver_3448() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state.clone()));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "mallory-3448", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10176,7 +10218,7 @@ async fn http_reject_pending_already_rejected_returns_404() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &pid, "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -10207,7 +10249,7 @@ async fn http_reject_pending_invalid_id_format_400() {
     let app = Router::new()
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", "bad\x01id", "alice", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -14858,7 +14900,7 @@ async fn http_approve_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/approve", axum_post(approve_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
@@ -14891,7 +14933,7 @@ async fn http_reject_pending_with_bad_header_agent_id_returns_400() {
         .route("/api/v1/pending/{id}/reject", axum_post(reject_pending))
         .with_state(test_app_state(state));
     let id = "abcdef0123456789abcdef0123456789";
-    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, b"");
+    let (ts, sig) = sign_approve_body("a1-test-secret", "POST", &id, "bad agent id", b"");
     let resp = app
         .oneshot(
             axum::http::Request::builder()
