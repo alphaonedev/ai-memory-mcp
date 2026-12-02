@@ -103,6 +103,10 @@ fn run_bin(key_dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         }
     }
     cmd.env("AI_MEMORY_NO_CONFIG", "1");
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env(ai_memory::identity::keypair::KEY_DIR_ENV, key_dir);
     for (k, v) in envs {
         cmd.env(k, v);
