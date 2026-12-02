@@ -140,6 +140,7 @@ mod lifecycle_tx_3152;
 // #4025 — federated approval committed only after its effect landed. Own
 // module for the same qual_10 budget reason as `reown_3124` above.
 mod pending_approve_execute_4025;
+mod pending_replay_recheck_4419;
 // #4199 A1 — the postgres forensic-sink outage recorder (qual_10 budget).
 mod forensic_outage_4199;
 // #4370 — the apply_remote_signal override + the shared signal INSERT.
@@ -23002,15 +23003,25 @@ impl PostgresStore {
                         .get(crate::models::field_names::TO_NAMESPACE)
                         .and_then(|v| v.as_str());
                     match (mid, to_ns) {
-                        (Some(mid), Some(to_ns)) => Some(
-                            self.pg_promote_to_namespace(
-                                ctx,
-                                &mid,
+                        (Some(mid), Some(to_ns)) => {
+                            self.pg_recheck_pending_replay_admission(
+                                pa,
+                                crate::models::GovernedAction::Store,
                                 to_ns,
-                                Some(pa.requested_by.as_str()),
+                                None,
+                                None,
                             )
-                            .await?,
-                        ),
+                            .await?;
+                            Some(
+                                self.pg_promote_to_namespace(
+                                    ctx,
+                                    &mid,
+                                    to_ns,
+                                    Some(pa.requested_by.as_str()),
+                                )
+                                .await?,
+                            )
+                        }
                         _ => {
                             return Err(StoreError::InvalidInput {
                                 detail: crate::storage::MSG_VERTICAL_STORE_PAYLOAD_INCOMPLETE
@@ -23027,18 +23038,67 @@ impl PostgresStore {
                             });
                         }
                     };
-                    // Stamp fresh id + timestamps for idempotent replay.
-                    mem.id = uuid::Uuid::new_v4().to_string();
-                    let now = Utc::now().to_rfc3339();
-                    mem.created_at.clone_from(&now);
-                    mem.updated_at = now;
-                    mem.access_count = 0;
-                    Some(self.store(ctx, &mem).await?)
+                    // #4419 — re-check requester's CURRENT write admission for
+                    // the target namespace before any mutation (decide-only).
+                    let target_ns = if mem.namespace.is_empty() {
+                        pa.namespace.as_str()
+                    } else {
+                        mem.namespace.as_str()
+                    };
+                    self.pg_recheck_pending_replay_admission(
+                        pa,
+                        crate::models::GovernedAction::Store,
+                        target_ns,
+                        None,
+                        Some(&pa.payload),
+                    )
+                    .await?;
+                    // #9953 F2 / #10408 — enforce object metadata + agent_id
+                    // parity, scrub stray attestation keys on unsigned rows,
+                    // preserve the signed `created_at` verbatim for attested
+                    // payloads, and enforce `gate_unsigned_surface_attestation`
+                    // on unsigned rows (SQLite parity).
+                    let has_signed_attestation =
+                        crate::storage::prepare_pending_store_memory(&mut mem, &pa.requested_by)
+                            .map_err(|e| StoreError::IntegrityFailed {
+                                detail: e.to_string(),
+                            })?;
+                    let actual_id = if has_signed_attestation {
+                        self.store_with_embedding_no_overwrite(ctx, &mem, None, None)
+                            .await?
+                    } else {
+                        crate::identity::attest::gate_unsigned_surface_attestation(
+                            &mut mem.metadata,
+                        )
+                        .map_err(|e| StoreError::InvalidInput {
+                            detail: e.to_string(),
+                        })?;
+                        self.store(ctx, &mem).await?
+                    };
+                    Some(actual_id)
                 }
             }
             "delete" => {
                 if let Some(mid) = pa.memory_id.clone() {
-                    self.delete(ctx, &mid).await?;
+                    // #4419 — re-check requester's current delete admission.
+                    let mem_owner = self.pg_memory_owner_for_replay(&mid).await?;
+                    self.pg_recheck_pending_replay_admission(
+                        pa,
+                        crate::models::GovernedAction::Delete,
+                        &pa.namespace,
+                        mem_owner.as_deref(),
+                        None,
+                    )
+                    .await?;
+                    // #8548 / #8495 r4 Option C — run as requester on tenant ctx.
+                    let requester_owned;
+                    let actor = if ctx.bypass_visibility {
+                        ctx
+                    } else {
+                        requester_owned = CallerContext::for_agent(&pa.requested_by);
+                        &requester_owned
+                    };
+                    self.delete(actor, &mid).await?;
                     Some(mid)
                 } else {
                     None
@@ -23046,19 +23106,16 @@ impl PostgresStore {
             }
             "promote" => {
                 if let Some(mid) = pa.memory_id.clone() {
-                    // v1.0.0 #3259 — honor a CROSS-NAMESPACE promote. When the
-                    // payload carries `to_namespace` this is a VERTICAL
-                    // promotion (clone into an ancestor namespace), not a tier
-                    // bump. Re-evaluate the destination STORE gate at execute
-                    // time (fail-closed, DECIDE-ONLY — the source Promote:Approve
-                    // queued this arm BEFORE the destination gate could run, and
-                    // an Approve here must not insert a second pending), then
-                    // clone — byte-for-byte the sqlite `db::execute_pending_action`
-                    // promote arm. Pre-fix this arm IGNORED `to_namespace` and
-                    // silently degraded every approved cross-namespace promote to
-                    // a tier-only bump: it reported SUCCESS while landing NO
-                    // clone (a silent wrong-result / data-divergence bug, worse
-                    // than a refusal). #3202 destination gate + parity.
+                    // #4419 — re-check requester's current source promote admission.
+                    let mem_owner = self.pg_memory_owner_for_replay(&mid).await?;
+                    self.pg_recheck_pending_replay_admission(
+                        pa,
+                        crate::models::GovernedAction::Promote,
+                        &pa.namespace,
+                        mem_owner.as_deref(),
+                        None,
+                    )
+                    .await?;
                     if let Some(to_ns) = pa
                         .payload
                         .get(crate::models::field_names::TO_NAMESPACE)
@@ -23076,19 +23133,53 @@ impl PostgresStore {
                             .await?;
                         Some(clone_id)
                     } else {
-                        // Tier bump to long (historical behavior). The trait
-                        // `update`'s tier→long arm also clears `expires_at` in
-                        // SQL (#1626), matching the sqlite twin's `Some("")`.
                         let patch = crate::store::UpdatePatch {
                             tier: Some(Tier::Long),
                             ..Default::default()
                         };
-                        self.update(ctx, &mid, patch).await?;
+                        let requester_owned;
+                        let actor = if ctx.bypass_visibility {
+                            ctx
+                        } else {
+                            requester_owned = CallerContext::for_agent(&pa.requested_by);
+                            &requester_owned
+                        };
+                        self.update(actor, &mid, patch).await?;
                         Some(mid)
                     }
                 } else {
                     None
                 }
+            }
+            // #4357 + #4419 — replay approved reflect as the REQUESTER's tenant
+            // after re-checking current write admission for the target namespace.
+            "reflect" => {
+                let input = crate::storage::reflect_input_from_pending(pa).map_err(|e| {
+                    StoreError::InvalidInput {
+                        detail: e.to_string(),
+                    }
+                })?;
+                let target_ns = input.namespace.as_deref().unwrap_or(&pa.namespace);
+                self.pg_recheck_pending_replay_admission(
+                    pa,
+                    crate::models::GovernedAction::Reflect,
+                    target_ns,
+                    None,
+                    Some(&pa.payload),
+                )
+                .await?;
+                let requester = CallerContext::for_agent(&pa.requested_by);
+                let outcome = MemoryStore::reflect(self, &requester, &input, None)
+                    .await
+                    .map_err(|e| match e {
+                        crate::storage::reflect::ReflectError::SourceNotFound(id) => {
+                            StoreError::NotFound { id }
+                        }
+                        other => StoreError::InvalidInput {
+                            detail: format!("reflect execute failed: {other}"),
+                        },
+                    })?;
+                Some(outcome.id)
             }
             other => {
                 return Err(StoreError::InvalidInput {

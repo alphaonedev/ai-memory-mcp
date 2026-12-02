@@ -100,6 +100,14 @@ pub enum StorageError {
         requester: String,
     },
 
+    /// #4419 — approved pending replay refused because the requester's current
+    /// write/action admission no longer allows the write (CWE-613 / CWE-863).
+    PendingReplayAdmissionDenied {
+        pending_id: String,
+        namespace: String,
+        reason: String,
+    },
+
     /// Title / uniqueness conflict (existing memory or entity collision
     /// in the same namespace, or backend exhaustion of versioned-title
     /// suffixes within the cap).
@@ -215,6 +223,14 @@ impl std::fmt::Display for StorageError {
                 "approver-on-behalf laundering refused: payload agent_id '{claimed}' \
                  != requested_by '{requester}' (pending_id={pending_id})",
             ),
+            Self::PendingReplayAdmissionDenied {
+                pending_id,
+                namespace,
+                reason,
+            } => write!(
+                f,
+                "pending replay admission denied in '{namespace}' (pending_id={pending_id}): {reason}",
+            ),
             Self::UniqueConflict { reason } => write!(f, "{reason}"),
             Self::ArchiveRestoreCollision { id } => write!(
                 f,
@@ -283,6 +299,9 @@ impl StorageError {
             Self::LinkPermissionDenied { .. } => crate::errors::error_codes::LINK_PERMISSION_DENIED,
             Self::LinkReflectionCycle { .. } => crate::errors::error_codes::LINK_REFLECTION_CYCLE,
             Self::ApproverLaundering { .. } => crate::errors::error_codes::APPROVER_LAUNDERING,
+            Self::PendingReplayAdmissionDenied { .. } => {
+                crate::errors::error_codes::GOVERNANCE_REFUSED
+            }
             Self::UniqueConflict { .. } => crate::errors::error_codes::UNIQUE_CONFLICT,
             Self::ArchiveRestoreCollision { .. } => {
                 crate::errors::error_codes::ARCHIVE_RESTORE_COLLISION
