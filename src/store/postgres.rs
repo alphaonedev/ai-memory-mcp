@@ -149,6 +149,8 @@ mod link_audit_7095;
 mod archive_purge_9945;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
+// #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
+mod delete_link_owner_9466;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -20785,6 +20787,8 @@ fn normalize_app_search_path(search_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod delete_link_owner_9466_tests;
+#[cfg(test)]
 mod normalize_app_search_path_tests;
 
 /// v1.0.0 #3055 — relocate ai-memory app tables out of the AGE `ag_catalog`
@@ -26455,41 +26459,12 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("begin delete_link tx", e))?;
 
-        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
-        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
-        // future SAL caller could reach). Pre-fix this discarded `_ctx` and let
-        // any caller sever any edge by (source, target). A non-owner gets
-        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
-        // so there is no existence oracle. Endpoint owners are read INSIDE the
-        // tx (raw metadata, unfiltered by lifecycle). Operator lanes
-        // (`ctx.bypass_visibility`) skip the gate.
-        if !ctx.bypass_visibility {
-            let source: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT metadata->>'agent_id', metadata->>'target_agent_id' \
-                 FROM memories WHERE id = $1",
-            )
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("delete_link source owner lookup", e))?;
-            let target_owner: Option<Option<String>> =
-                sqlx::query_scalar("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
-                    .bind(target_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("delete_link target owner lookup", e))?;
-            let (source_owner, source_target) = source
-                .map(|(o, t)| (o.unwrap_or_default(), t.unwrap_or_default()))
-                .unwrap_or_default();
-            let target_owner = target_owner.flatten().unwrap_or_default();
-            if !crate::store::caller_may_delete_link(
-                &source_owner,
-                &source_target,
-                &target_owner,
-                ctx.effective_principal(),
-            ) {
-                return Ok(false);
-            }
+        // #9466 / #3275 — SAL-side caller-owns gate (`FOR SHARE` inside the
+        // DELETE tx via `delete_link_gate`; extracted for `qual_10` budget).
+        if !delete_link_owner_9466::check_delete_link_owner(&mut tx, ctx, source_id, target_id)
+            .await?
+        {
+            return Ok(false);
         }
 
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
