@@ -34,4 +34,5 @@ pub mod dto;
 pub mod emit;
 pub mod hex_bytes;
 pub mod import;
+pub mod link_restore;
 pub mod read;

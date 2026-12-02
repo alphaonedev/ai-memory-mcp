@@ -135,31 +135,18 @@ impl PostgresStore {
         self.apply_remote_restore_pg_with(ctx, id, None).await
     }
 
-    /// #4447 — [`Self::apply_remote_restore_pg`] with the optional in-transaction
-    /// peer-scope re-check (`Some` from the `*_authorized` trait arm).
+    /// #4447 + #4029 — [`Self::apply_remote_restore_pg`] with BOTH the
+    /// in-transaction peer-scope re-check (`Some` from the `*_authorized` trait
+    /// arm) AND the in-transaction G30 forget-tombstone gate (`federated=true`).
     pub(super) async fn apply_remote_restore_pg_with(
         &self,
         ctx: &CallerContext,
         id: &str,
         authorize_stored: Option<crate::storage::ByIdNamespaceAuthorizer<'_>>,
     ) -> StoreResult<bool> {
-        let tombstoned: bool = sqlx::query_scalar(SQL_FORGET_TOMBSTONE_EXISTS)
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| to_store_err("apply_remote_restore tombstone check", e))?;
-        if tombstoned {
-            tracing::info!(
-                target: crate::storage::FORGET_TOMBSTONE_TRACE_TARGET,
-                memory_id = %id,
-                "{}",
-                crate::storage::FORGET_TOMBSTONE_DROP_MSG
-            );
-            return Ok(false);
-        }
         let mut op_ctx = ctx.clone();
         op_ctx.bypass_visibility = true;
-        self.archive_restore_inner(&op_ctx, id, authorize_stored)
+        self.archive_restore_inner(&op_ctx, id, authorize_stored, true)
             .await
     }
 }
