@@ -55,7 +55,7 @@ def _load_workflow_annotation():
 
 WA_PROG = "install_nextest"
 WA_RELATIVE_PATH = "workflow_annotation.py"
-WA_REQUIRED = ("annotation", "env_file_value", "log_line")
+WA_REQUIRED = ("annotation", "env_file_value", "err", "log_line", "out")
 WA_EXIT_LOAD_REFUSED = 2
 WA_ERROR_TO_STDERR = False
 
@@ -103,18 +103,18 @@ def run(version: str, root: Path, github_path: Optional[Path],
     """Install, verify the installed binary, then extend ``$GITHUB_PATH``."""
     done = runner(install_argv(version, root))
     if done.returncode != 0:
-        print(wa.annotation('error', 'cargo install cargo-nextest %s failed (exit %d)' % (version, done.returncode)))
+        wa.out(wa.annotation('error', 'cargo install cargo-nextest %s failed (exit %d)' % (version, done.returncode)))
         return done.returncode
     binary = root / 'bin' / 'cargo-nextest'
     probe = runner([str(binary), 'nextest', '--version'], capture_output=True, text=True)
     first = (probe.stdout or '').splitlines()[0] if (probe.stdout or '').strip() else ''
     if probe.returncode != 0 or first.split()[:2] != ['cargo-nextest', version]:
-        print(wa.annotation('error', 'installed cargo-nextest is %r, expected %s' % (first, version)))
+        wa.out(wa.annotation('error', 'installed cargo-nextest is %r, expected %s' % (first, version)))
         return EXIT_WRONG_VERSION
     if github_path is not None:
         with github_path.open('a', encoding='utf-8') as handle:
             handle.write(wa.env_file_value(str(root / 'bin')) + '\n')
-    print(wa.log_line('cargo-nextest %s installed in %s' % (version, root / 'bin')))
+    wa.out(wa.log_line('cargo-nextest %s installed in %s' % (version, root / 'bin')))
     return 0
 
 
@@ -131,7 +131,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         version = check_version(args.version)
         root = Path(args.root) if args.root else default_root(os.environ)
     except InstallError as exc:
-        print(wa.log_line('install_nextest: %s' % exc), file=sys.stderr)
+        wa.err(wa.log_line('install_nextest: %s' % exc))
         return EXIT_USAGE
     target = os.environ.get('GITHUB_PATH')
     return run(version, root, Path(target) if target else None)

@@ -61,6 +61,45 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "compare_test_sets"
+WA_RELATIVE_PATH = "workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 2
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=compare_test_sets refused::compare_test_sets: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 EXIT_IDENTICAL = 0
 EXIT_DIFFERENT = 1
 EXIT_UNUSABLE = 2
@@ -526,14 +565,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _merge(candidate, key, outcome)
         report = compare(baseline, candidate)
     except ParseError as exc:
-        print('compare_test_sets: %s' % exc, file=sys.stderr)
+        wa.err('compare_test_sets: %s' % exc)
         return EXIT_UNUSABLE
-    print(render(report, max(args.max_list, 0)))
-    print('totals: cargo %d of %d, nextest %s (parsed per-test lines of the runners\' own totals)'
-          % (base_scan.parsed, base_scan.total,
-             ('%d of %d' % (cand_scan.parsed, cand_scan.total)) if args.nextest_log else 'junit only, no totals'))
-    print('spliced result lines (stderr glued in front, still counted): baseline=%d candidate=%d'
-          % (base_scan.spliced, cand_scan.spliced))
+    wa.out(render(report, max(args.max_list, 0)))
+    wa.out('totals: cargo %d of %d, nextest %s (parsed per-test lines of the runners\' own totals)'
+           % (base_scan.parsed, base_scan.total,
+              ('%d of %d' % (cand_scan.parsed, cand_scan.total)) if args.nextest_log else 'junit only, no totals'))
+    wa.out('spliced result lines (stderr glued in front, still counted): baseline=%d candidate=%d'
+           % (base_scan.spliced, cand_scan.spliced))
     return EXIT_IDENTICAL if report.identical else EXIT_DIFFERENT
 
 

@@ -120,7 +120,7 @@ def _sibling_refusal(prog, filename, exc):
 SIBLING_PROG = "pg_isolate_split"
 SIBLING_EXIT_LOAD_REFUSED = 3
 
-WA_REQUIRED = ("annotation",)  # each must be a callable of workflow_annotation.py (#9365)
+WA_REQUIRED = ("annotation", "err", "out")  # each must be a callable of workflow_annotation.py (#9365)
 
 try:
     wa = _load_sibling("workflow_annotation.py", "workflow_annotation")
@@ -202,14 +202,14 @@ def main(argv=None):
         static = load_static_residual(args.static_residual)
         targets, residual, other = split(serial, exes, static)
     except (OSError, ptb.PartitionError, SplitError) as exc:
-        print(wa.annotation("error", "pg_isolate_split: %s" % exc), file=sys.stderr)
+        wa.err(wa.annotation("error", "pg_isolate_split: %s" % exc))
         return 2
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'iso_targets.txt').write_text(''.join(l + '\n' for l in targets))
     (out / 'iso_residual.txt').write_text(''.join(n + '\n' for n in residual))
     (out / 'iso_other.txt').write_text(''.join(l + '\n' for l in other))
-    print('pg_isolate_split: %d pooled, %d residual-serial, %d other' % (len(targets) - len(residual), len(residual), len(other)))
+    wa.out('pg_isolate_split: %d pooled, %d residual-serial, %d other' % (len(targets) - len(residual), len(residual), len(other)))
     return 0
 
 
