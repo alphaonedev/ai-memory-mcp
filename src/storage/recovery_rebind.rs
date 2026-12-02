@@ -18,13 +18,13 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::connection::WriteTxn;
 use super::pubkey_history::bind_agent_pubkey_no_tx_at;
 use super::row_attest::anchor::{AnchorLoad, TrustAnchor};
+use super::row_attest::key_id_of;
 use super::row_attest::sqlite::{
     REFUSE_ANCHOR_UNATTESTED_KEY_SWAP, REFUSE_RECOVERY_KEY_MISMATCH, REFUSE_RECOVERY_MISSING_PRIV,
     REFUSE_RECOVERY_QUORUM_DRIFT, REFUSE_RECOVERY_REPLAY, REFUSE_RECOVERY_VERIFY_ONLY,
     advance_seal_after_recovery, arm_for_recovery_in_tx, restore_post_recovery_funnel,
     seal_is_current, was_armed_with,
 };
-use super::row_attest::{Attestation, key_id_of};
 use super::{
     agent_pubkey, escalation_deferral, lineage_witness_event_type, read_lineage,
     verify_agent_lineage, verify_agent_lineage_with_policy,
@@ -773,7 +773,8 @@ fn commit_recovery_tx_with_restore(
             &record.predecessor_pubkey_b64,
             &record.successor_pubkey_b64,
         )?;
-        bind_agent_pubkey_no_tx_at(conn, agent_id, successor_pubkey_canonical, &proof, ts_rfc)?;
+        let _ =
+            bind_agent_pubkey_no_tx_at(conn, agent_id, successor_pubkey_canonical, &proof, ts_rfc)?;
 
         let witness = crate::signed_events::SignedEvent {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1064,16 +1065,16 @@ pub(crate) fn verify_anchor_against_lineage_for_store(
 pub(crate) fn verify_snapshot_signers_against_lineage(
     conn: &Connection,
     anchor: &TrustAnchor,
-    attestations: &[Attestation],
 ) -> Result<Vec<String>> {
-    let mut signed_keys_by_agent: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for att in attestations {
-        if att.signature.is_some() && !att.agent_id.is_empty() && !att.key_id.is_empty() {
-            signed_keys_by_agent
-                .entry(att.agent_id.as_str())
-                .or_default()
-                .insert(att.key_id.as_str());
-        }
+    let mut signed_keys_by_agent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT agent_id, key_id FROM row_attestations \
+         WHERE signature IS NOT NULL AND agent_id != '' AND key_id != ''",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (aid, kid) = row?;
+        signed_keys_by_agent.entry(aid).or_default().insert(kid);
     }
     let anchor_keys: BTreeSet<(String, String)> = anchor
         .fingerprints()
@@ -1081,13 +1082,13 @@ pub(crate) fn verify_snapshot_signers_against_lineage(
         .map(|(aid, kid, _)| (aid, kid))
         .collect();
     let mut defects = Vec::new();
-    for (agent_id, key_ids) in signed_keys_by_agent {
+    for (agent_id, key_ids) in &signed_keys_by_agent {
         if !read_lineage(conn, agent_id)?.is_empty() {
             match verify_agent_lineage(conn, agent_id)? {
                 Ok(verified) => {
                     for kid in key_ids {
                         if !verified.contains_key_id(kid)
-                            || !anchor_keys.contains(&(agent_id.to_string(), kid.to_string()))
+                            || !anchor_keys.contains(&(agent_id.clone(), kid.clone()))
                         {
                             defects.push(format!(
                                 "{REFUSE_ANCHOR_UNATTESTED_KEY_SWAP}: snapshot signer {kid} \
@@ -1107,7 +1108,7 @@ pub(crate) fn verify_snapshot_signers_against_lineage(
                 Ok(bound_vk) => {
                     let bound_kid = key_id_of(&bound_vk);
                     for kid in key_ids {
-                        if kid != bound_kid {
+                        if kid.as_str() != bound_kid {
                             defects.push(format!(
                                 "{REFUSE_ANCHOR_UNATTESTED_KEY_SWAP}: snapshot signer {kid} \
                                  disagrees with bound key {bound_kid} for '{agent_id}'"

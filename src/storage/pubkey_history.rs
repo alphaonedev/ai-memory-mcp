@@ -129,7 +129,7 @@ pub fn bind_agent_pubkey(
     let write_txn = connection::WriteTxn::begin(conn).context("bind_agent_pubkey: begin tx")?;
     let result = bind_agent_pubkey_no_tx(conn, agent_id, &pubkey_b64, &proof);
     match result {
-        Ok(()) => {
+        Ok(_sync) => {
             write_txn.commit().context("bind_agent_pubkey: commit tx")?;
             Ok(())
         }
@@ -143,13 +143,16 @@ pub fn bind_agent_pubkey(
 /// Authorize `proof` against the CURRENT ledger and flat state, then append
 /// the version at `at`. The one authorization step shared by every bind
 /// (live bind, lineage append and the #10027 restore replay).
+/// Returns [`crate::identity::pubkey_bind::LineageKeySync`] naming whether the
+/// agent's key was written or left unchanged (#10109, #10196, #10197).
 fn authorize_and_append_version(
     conn: &Connection,
     agent_id: &str,
     pubkey_b64: &str,
     proof: &crate::identity::pubkey_bind::PossessionProof,
     at: &str,
-) -> Result<()> {
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
+    use crate::identity::pubkey_bind::{BindAuthorization, KeyUnchangedSource, LineageKeySync};
     use rusqlite::OptionalExtension as _;
     let flat_pubkey = agent_pubkey(conn, agent_id)?;
     let latest_history: Option<(String, Option<String>)> = conn
@@ -160,8 +163,8 @@ fn authorize_and_append_version(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    proof
-        .authorize_storage_state(
+    let write_cap = match proof
+        .authorize_storage_state_with_cause(
             agent_id,
             pubkey_b64,
             flat_pubkey.as_deref(),
@@ -169,8 +172,24 @@ fn authorize_and_append_version(
                 .as_ref()
                 .map(|(key, superseded)| (key.as_str(), superseded.is_none())),
         )
-        .map_err(anyhow::Error::new)?;
-    append_agent_pubkey_version(conn, agent_id, pubkey_b64, proof, at)
+        .map_err(|(err, cause)| anyhow::Error::new(err).context(cause))?
+    {
+        BindAuthorization::AlreadyBound => {
+            return Ok(LineageKeySync::KeyUnchanged(
+                KeyUnchangedSource::AuthorizedAlreadyBound,
+            ));
+        }
+        BindAuthorization::WriteRequired(cap) => cap,
+    };
+    append_agent_pubkey_version(
+        conn,
+        agent_id,
+        pubkey_b64,
+        flat_pubkey.as_deref(),
+        proof,
+        write_cap,
+        at,
+    )
 }
 
 /// One key hand-off of a verified lineage chain, replayed by
@@ -226,7 +245,7 @@ pub(crate) fn restore_lineage_bindings_no_tx(
         return Ok(());
     }
     for step in steps {
-        authorize_and_append_version(
+        let _ = authorize_and_append_version(
             conn,
             agent_id,
             &step.pubkey_b64,
@@ -312,12 +331,14 @@ fn restamp_registration_genesis_cid(conn: &Connection, title: &str) -> Result<()
 }
 
 /// In-transaction implementation shared with [`super::append_lineage_record`].
+/// Returns [`crate::identity::pubkey_bind::LineageKeySync`] naming whether the
+/// agent's key was written or left unchanged (#10109, #10196, #10197).
 pub(super) fn bind_agent_pubkey_no_tx(
     conn: &Connection,
     agent_id: &str,
     pubkey_b64: &str,
     proof: &crate::identity::pubkey_bind::PossessionProof,
-) -> Result<()> {
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
     let now = crate::models::write_clock::WriteClock::now()?.canonical();
     bind_agent_pubkey_no_tx_at(conn, agent_id, pubkey_b64, proof, &now)
 }
@@ -331,7 +352,8 @@ pub(super) fn bind_agent_pubkey_no_tx_at(
     pubkey_b64: &str,
     proof: &crate::identity::pubkey_bind::PossessionProof,
     now: &str,
-) -> Result<()> {
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
+    use crate::identity::pubkey_bind::LineageKeySync;
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let title = crate::models::agent_registration_title(agent_id);
     // Fail-closed BEFORE any ledger append: an unregistered agent must not
@@ -348,7 +370,10 @@ pub(super) fn bind_agent_pubkey_no_tx_at(
             crate::errors::msg::pubkey_bind_agent_not_registered(agent_id)
         ));
     }
-    authorize_and_append_version(conn, agent_id, pubkey_b64, proof, now)?;
+    let sync = authorize_and_append_version(conn, agent_id, pubkey_b64, proof, now)?;
+    let LineageKeySync::KeyWritten(write_cap) = sync else {
+        return Ok(sync);
+    };
     // #9259 - the flat projection carries the OPEN history row's `bound_at`,
     // not `now`: a same-key rebind appends no version and keeps the original
     // validity boundary, so writing `now` would move it (and the v102 guard
@@ -400,7 +425,7 @@ pub(super) fn bind_agent_pubkey_no_tx_at(
             now,
         )?;
     }
-    Ok(())
+    Ok(LineageKeySync::KeyWritten(write_cap))
 }
 
 /// v1.0.0 #3464 — mint and PERSIST a proof-of-possession bind challenge.
@@ -684,9 +709,12 @@ fn append_agent_pubkey_version(
     conn: &Connection,
     agent_id: &str,
     pubkey_b64: &str,
+    flat_pubkey_b64: Option<&str>,
     proof: &crate::identity::pubkey_bind::PossessionProof,
+    write_cap: crate::identity::pubkey_bind::BindWriteCap,
     now: &str,
-) -> Result<()> {
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
+    use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync};
     use rusqlite::OptionalExtension as _;
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let latest: Option<(i64, String, String, Option<String>)> = conn
@@ -708,7 +736,12 @@ fn append_agent_pubkey_version(
             .as_ref()
             .is_some_and(|(_, live, _, end)| end.is_none() && live == pubkey_b64)
         {
-            return Ok(());
+            if flat_pubkey_b64 == Some(pubkey_b64) {
+                return Ok(LineageKeySync::KeyUnchanged(
+                    KeyUnchangedSource::HistoryReuseDefenseInDepth,
+                ));
+            }
+            return Ok(LineageKeySync::KeyWritten(write_cap));
         }
         anyhow::bail!("refusing to reactivate a superseded or revoked agent pubkey");
     }
@@ -746,7 +779,7 @@ fn append_agent_pubkey_version(
             now,
         ],
     )?;
-    Ok(())
+    Ok(LineageKeySync::KeyWritten(write_cap))
 }
 
 /// v1.0.0 #3464 — every key `agent_id` has ever been bound to, oldest first.
