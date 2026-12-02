@@ -83,7 +83,7 @@ fn operator_contexts_name_operations_6894() {
         ),
         (
             include_str!("../src/mcp/tools/action.rs"),
-            "mcp_foreign_err(\"action_transition\"",
+            "mcp_foreign_err(\"transition\"",
         ),
         (
             include_str!("../src/mcp/tools/store/validation.rs"),
