@@ -22,12 +22,32 @@ use std::io;
 use std::os::fd::{AsRawFd as _, RawFd};
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use tokio::net::UnixStream;
 
 use super::session::assert_socket_is_owned_by;
 use crate::wake_hub::identity::PeerCred;
 use crate::wake_hub::startup::{current_euid, read_peer_cred};
+
+/// Typed permanent security refusal from the wake-hub dial preflight or
+/// post-connect peer-credential check (#9638).
+///
+/// Distinct from transient dial failures (e.g., `NotFound` / `ConnectionRefused`
+/// while the hub is starting or restarting): a caller that sees
+/// `DialSecurityRefusal` via `anyhow::Error::downcast_ref` knows the socket or
+/// its parent directory violates the ownership/mode/peer-uid security invariant
+/// and must surface it at `ERROR` / fail closed rather than silently retrying
+/// forever.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialSecurityRefusal(pub String);
+
+impl std::fmt::Display for DialSecurityRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DialSecurityRefusal {}
 
 /// Reads the credential of the peer on a connected descriptor.
 ///
@@ -67,20 +87,20 @@ async fn dial_checked(path: &Path, euid: u32, read_cred: PeerCredReader) -> Resu
 /// uid is the caller's own. There is no exemption for uid 0: a root peer is
 /// accepted only when the caller is root itself.
 fn check_peer(path: &Path, euid: u32, cred: io::Result<PeerCred>) -> Result<()> {
-    let peer = cred.with_context(|| {
-        format!(
+    let peer = cred.map_err(anyhow::Error::from).with_context(|| {
+        DialSecurityRefusal(format!(
             "could not read the peer credentials of {}; refusing to send a frame to a peer \
              whose uid is unknown",
             path.display()
-        )
+        ))
     })?;
     if peer.uid != euid {
-        bail!(
+        return Err(anyhow::Error::new(DialSecurityRefusal(format!(
             "the peer of {} is uid {}, not the caller (uid {euid}); the socket was replaced \
              between the check and the connect, so no frame is sent",
             path.display(),
             peer.uid
-        );
+        ))));
     }
     Ok(())
 }

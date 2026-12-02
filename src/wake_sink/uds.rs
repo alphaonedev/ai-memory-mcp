@@ -398,6 +398,18 @@ async fn forwarder_loop(
                 return;
             }
             Err(e) => {
+                if let Some(refusal) =
+                    e.downcast_ref::<crate::wake_client::dial::DialSecurityRefusal>()
+                {
+                    metrics.dial_security_refused();
+                    tracing::error!(
+                        socket = %cfg.socket_path.display(),
+                        refusal = %refusal,
+                        "wake sink: permanent security refusal from hub dial preflight; \
+                         halting forwarder (fix socket/directory ownership or mode and restart)"
+                    );
+                    return;
+                }
                 if started.elapsed() >= HEALTHY_SESSION {
                     // This connection carried wakes for a while before it
                     // broke, so the ladder it inherited describes an outage
@@ -958,5 +970,37 @@ mod tests {
     async fn the_sink_still_connects_to_an_owner_only_socket_9638() {
         let out = dial_posture_9638(0o700, 0o600).await;
         assert_eq!(out.accepted, 1, "the standard posture is dialled");
+    }
+
+    /// M1 (#9638): a permanent security refusal (e.g., group-writable socket
+    /// 0660) halts `forwarder_loop` immediately instead of retrying forever and
+    /// increments `metrics.dial_security_refused`.
+    #[tokio::test]
+    async fn forwarder_halts_and_counts_on_permanent_security_refusal_9638() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod dir");
+        let socket = dir.path().join("refused-9638.sock");
+        let _listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))
+            .expect("chmod socket 0660");
+        let mut cfg = UdsSinkConfig::with_socket_path(socket);
+        cfg.reconnect_base = Duration::from_secs(60);
+        cfg.reconnect_jitter = Duration::ZERO;
+        let metrics = Arc::new(SinkMetrics::default());
+        let (_tx, rx) = mpsc::channel(4);
+        let cred: Arc<dyn JoinCredential> = Arc::new(NoJoinCredential);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            forwarder_loop(cfg, cred, Arc::clone(&metrics), rx),
+        )
+        .await
+        .expect("forwarder_loop must halt immediately on DialSecurityRefusal, not retry");
+        assert_eq!(
+            metrics.snapshot().dial_security_refused,
+            1,
+            "permanent security refusal must be counted on SinkMetrics"
+        );
     }
 }
