@@ -288,6 +288,7 @@ src/storage/mod.rs	INSERT_IF_NEWER_SQL	once: value computed once; no lock is hel
 src/storage/mod.rs	INSERT_UPSERT_SQL	once: value computed once; no lock is held after init (#1579 B6 / #3690 — the ONE `insert` upsert literal, built ONCE:)
 src/storage/record_stop.rs	SQLITE_FLAGS	lock: shared state behind a lock; guards data, not the process environment (Per-DB-path record-stop flags for the sqlite funnel.)
 src/storage/row_attest/recall_cost_10144.rs	STATEMENTS_10144	thread-local: thread-local state; orders nothing across threads
+src/storage/row_attest/seal.rs	REFUSE_SEAL_LOCK_FOR_TEST	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	CEILINGS	thread-local: thread-local state; orders nothing across threads
 src/storage/row_attest/stream.rs	COUNTS	thread-local: thread-local state; orders nothing across threads
 src/storage/schema_guard.rs	LIVE_HATCH_WARNED	atomic: atomic value; single atomic operations, not a lock over the environment
@@ -587,6 +588,7 @@ tests/integration.rs	MINT_LOCK	lock: shared state behind a lock; guards data or 
 tests/integration.rs	ROOT	once: value computed once; no lock is held after init
 tests/issue_1213_atttypmod_age_schema_scope.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialize the two `#[tokio::test]` functions in this file against each other under the canonical Per-Module ...)
 tests/issue_1234_daemon_sentinel_bootstrap.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Cross-test mutex — env-var state is process-global;)
+tests/issue_1539_bind_pubkey_route.rs	GUARDIAN_ENV_LOCK_10368	lock: shared state behind a lock; serialises #10368 guardian recovery tests, not the store-url environment
 tests/issue_1590_default_namespace_write_paths.rs	ONCE	once: value computed once; no lock is held after init (#1751 — pin this test binary (and any spawned `ai-memory` child, which inherits the process env) to the ...)
 tests/issue_2059_2060_covenant_pg.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serialize the shared-process env mutations (`REQUIRE_WHY_TRACE_ENV` / `REQUIRE_IMMUTABLE_AUTHORSHIP_ENV`).)
 tests/issue_2059_2060_covenant_write_gates.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads
