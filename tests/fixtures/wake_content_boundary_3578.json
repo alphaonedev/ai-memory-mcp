@@ -45,7 +45,7 @@
     "path": "src/wake_hub/identity.rs",
     "role": "Hub routing and bounded codecs; only public verification/visibility dependencies admitted by the separate zero-authority gate.",
     "mode": "rust-production-tokens",
-    "sha256": "14ed3f5849b15ffa4bd02c95f2e312dcad91d6a62d7117353d9c38339d661e65"
+    "sha256": "9680a73deae4616cd0b94ba5a18e961ab4e8f46e7e5ba7fbe1c146d60689b6e9"
   },
   {
     "path": "src/wake_hub/limits.rs",
@@ -96,16 +96,22 @@
     "sha256": "baadf0ea4cb6fe49154f98d86ea1355c0d739e4eaf2dea5ab0cd8ad9ad70723e"
   },
   {
+    "path": "src/wake_client/dial.rs",
+    "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
+    "mode": "rust-production-tokens",
+    "sha256": "3f37db63384f871c4ee8c1ce7c1e7404b6e6efa2c58b91d14211bcdff6a1e4ff"
+  },
+  {
     "path": "src/wake_client/mod.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "7cad4fc0e315b4f7f326fcfda799dce8d131f707138bf38e63bb8e72017d0e38"
+    "sha256": "5ebacec88ffa48cc4c8200a9bbac56f25f98d1313a3f4e89b62958e2f49dc03c"
   },
   {
     "path": "src/wake_client/session.rs",
     "role": "Client bundle/session/signal boundary; decode hints and request a read, never write memory.",
     "mode": "rust-production-tokens",
-    "sha256": "f74b56a0e231734044212b7c323499afd66251d17ad45ebc8cb782b1e3e45caf"
+    "sha256": "448e67401b9a98a2c9acd7de8c1ef3b56d801b2730fc3b1306cc2e640fd919eb"
   },
   {
     "path": "src/wake_sink/boot.rs",
@@ -123,7 +129,7 @@
     "path": "src/wake_sink/mod.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
-    "sha256": "579cbc50cb60acefb2a707807d931cac785a6a6f42fbe8aefe1ae4e0b080fb68"
+    "sha256": "15933df3c33f090e7bb036be7582ee1d43591dfd150c21621fdf273b82b5bb63"
   },
   {
     "path": "src/wake_sink/producer_identity.rs",
@@ -135,13 +141,13 @@
     "path": "src/wake_sink/uds.rs",
     "role": "Daemon producer boundary; enrolled producer credential and metadata-only bus-to-hub delivery.",
     "mode": "rust-production-tokens",
-    "sha256": "17ae8b6c3de09f07e733d0b266c0e94d130bcf18920694f1b5a8fa324b3878a8"
+    "sha256": "a59b718c88591b2ac619e1d84c760d5cf858e85b1674cb55e80dae5ca4aeacb3"
   },
   {
     "path": "src/cli/wake_listen.rs",
     "role": "Operator-resolved caller catch_up_read -> handle_inbox; refuses a Postgres store before opening the local sidecar (#3730, control-plane guard ahead of the content path); metadata rendering; operator --exec via audited_tokio_command.",
     "mode": "rust-production-tokens",
-    "sha256": "526462439c83cc93c94c66f7f150b9f0212ebcf05ca91d003bfda04226eaaa40"
+    "sha256": "b1af16ec7ab7a2a7a4b1208701cfa4f4a9e52e029b6a4763687753b9bdbe13fd"
   },
   {
     "path": "src/inbox_wake.rs",

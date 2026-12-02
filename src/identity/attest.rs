@@ -192,8 +192,34 @@ pub enum WriteSurface {
 /// SCOPE: direct CLI/MCP/HTTP store writes only; the federation receive
 /// boundary attests via the peer-authorship allowlist
 /// (`resolve_inbound_attribution`, #1464), not this flag.
+/// Test-only in-process override for [`require_agent_attestation_for`] and
+/// [`global_strict_attestation_enabled`] (#9390 M1): lets integration tests
+/// opt into permissive attestation without calling `unsafe { std::env::set_var }`
+/// inside multi-threaded Tokio runtimes. Tri-state: 0 = read env (production
+/// default), 1 = force permissive (`false`), 2 = force global-strict (`true`).
+static REQUIRE_ATTESTATION_TEST_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+/// Test-only in-process override for store-path attestation posture (#9390 M1).
+/// `Some(false)` forces permissive; `Some(true)` forces global-strict; `None`
+/// restores reading `AI_MEMORY_REQUIRE_AGENT_ATTESTATION` from the environment.
+#[doc(hidden)]
+pub fn set_require_agent_attestation_for_test(forced: Option<bool>) {
+    let v = match forced {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    REQUIRE_ATTESTATION_TEST_OVERRIDE.store(v, std::sync::atomic::Ordering::Release);
+}
+
 #[must_use]
 pub fn require_agent_attestation_for(surface: WriteSurface) -> bool {
+    match REQUIRE_ATTESTATION_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     resolve_require_agent_attestation(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         surface,
@@ -221,6 +247,11 @@ pub const ENV_REQUIRE_AGENT_ATTESTATION: &str = "AI_MEMORY_REQUIRE_AGENT_ATTESTA
 /// unsigned MCP/CLI store.
 #[must_use]
 pub fn global_strict_attestation_enabled() -> bool {
+    match REQUIRE_ATTESTATION_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     matches!(
         std::env::var(ENV_REQUIRE_AGENT_ATTESTATION).ok().as_deref(),
         Some(v) if crate::security_profile::is_truthy(v)
