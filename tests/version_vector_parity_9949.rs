@@ -64,8 +64,8 @@ const TRANSCRIPT_PATH: &str = "vv-parity-9949.jsonl";
 const SHA_LEN: usize = 32;
 const CAP_STORE_WITH_EMBEDDING: &str = "STORE_WITH_EMBEDDING";
 const SUPERSEDED_BODY: &str = "superseded body 9949";
-/// A nanosecond `updated_at`: SQLite keeps the string, the PostgreSQL
-/// `timestamptz` column keeps microseconds.
+/// A nanosecond `updated_at`: both backends keep microseconds (#10403: the
+/// SQLite `TEXT` column stores the one canonical write clock).
 const UPDATED_AT_NANOS: &str = "2031-04-02T11:30:00.123456789+00:00";
 const UPDATED_AT_NANOS_PG: &str = "2031-04-02T11:30:00.123456+00:00";
 /// Sub-microsecond digits only: PostgreSQL keeps a whole second.
@@ -157,52 +157,52 @@ const CLOCK_CASES: [ClockCase; 17] = [
     },
     ClockCase {
         input: UPDATED_AT_NANOS,
-        sqlite_stored: Stored::At(UPDATED_AT_NANOS),
+        sqlite_stored: Stored::At(UPDATED_AT_NANOS_PG),
         pg_stored: Stored::At(UPDATED_AT_NANOS_PG),
     },
     ClockCase {
         input: UPDATED_AT_SUBMICRO,
-        sqlite_stored: Stored::At(UPDATED_AT_SUBMICRO),
+        sqlite_stored: Stored::At(UPDATED_AT_SUBMICRO_PG),
         pg_stored: Stored::At(UPDATED_AT_SUBMICRO_PG),
     },
     ClockCase {
         input: UPDATED_AT_OFFSET,
-        sqlite_stored: Stored::At(UPDATED_AT_OFFSET),
+        sqlite_stored: Stored::At(UPDATED_AT_OFFSET_PG),
         pg_stored: Stored::At(UPDATED_AT_OFFSET_PG),
     },
     ClockCase {
         input: UPDATED_AT_PRE_EPOCH_NANOS,
-        sqlite_stored: Stored::At(UPDATED_AT_PRE_EPOCH_NANOS),
+        sqlite_stored: Stored::At(UPDATED_AT_PRE_EPOCH_NANOS_PG),
         pg_stored: Stored::At(UPDATED_AT_PRE_EPOCH_NANOS_PG),
     },
     ClockCase {
         input: UPDATED_AT_LEAP_FRACTION,
-        sqlite_stored: Stored::At(UPDATED_AT_LEAP_FRACTION),
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_FRACTION_PG),
         pg_stored: Stored::At(UPDATED_AT_LEAP_FRACTION_PG),
     },
     ClockCase {
         input: UPDATED_AT_LEAP,
-        sqlite_stored: Stored::At(UPDATED_AT_LEAP),
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_PG),
         pg_stored: Stored::At(UPDATED_AT_LEAP_PG),
     },
     ClockCase {
         input: UPDATED_AT_LEAP_OFFSET,
-        sqlite_stored: Stored::At(UPDATED_AT_LEAP_OFFSET),
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_OFFSET_PG),
         pg_stored: Stored::At(UPDATED_AT_LEAP_OFFSET_PG),
     },
     ClockCase {
         input: UPDATED_AT_YEAR_END_LEAP,
-        sqlite_stored: Stored::At(UPDATED_AT_YEAR_END_LEAP),
+        sqlite_stored: Stored::At(UPDATED_AT_YEAR_END_LEAP_PG),
         pg_stored: Stored::At(UPDATED_AT_YEAR_END_LEAP_PG),
     },
     ClockCase {
         input: UPDATED_AT_MID_DAY_LEAP,
-        sqlite_stored: Stored::At(UPDATED_AT_MID_DAY_LEAP),
+        sqlite_stored: Stored::At(UPDATED_AT_MID_DAY_LEAP_PG),
         pg_stored: Stored::At(UPDATED_AT_MID_DAY_LEAP_PG),
     },
     ClockCase {
         input: UPDATED_AT_LEAP_NANOS,
-        sqlite_stored: Stored::At(UPDATED_AT_LEAP_NANOS),
+        sqlite_stored: Stored::At(UPDATED_AT_LEAP_NANOS_PG),
         pg_stored: Stored::At(UPDATED_AT_LEAP_NANOS_PG),
     },
     ClockCase {
@@ -217,22 +217,22 @@ const CLOCK_CASES: [ClockCase; 17] = [
     },
     ClockCase {
         input: UPDATED_AT_PAST_MAX,
-        sqlite_stored: Stored::At(UPDATED_AT_PAST_MAX),
+        sqlite_stored: Stored::Refused(UPDATED_AT_PAST_MAX_REFUSAL),
         pg_stored: Stored::Refused(UPDATED_AT_PAST_MAX_REFUSAL),
     },
     ClockCase {
         input: UPDATED_AT_BEFORE_MIN,
-        sqlite_stored: Stored::At(UPDATED_AT_BEFORE_MIN),
+        sqlite_stored: Stored::Refused(UPDATED_AT_BEFORE_MIN_REFUSAL),
         pg_stored: Stored::Refused(UPDATED_AT_BEFORE_MIN_REFUSAL),
     },
     ClockCase {
         input: UPDATED_AT_LEAP_PAST_MAX,
-        sqlite_stored: Stored::At(UPDATED_AT_LEAP_PAST_MAX),
+        sqlite_stored: Stored::Refused(UPDATED_AT_LEAP_PAST_MAX_REFUSAL),
         pg_stored: Stored::Refused(UPDATED_AT_LEAP_PAST_MAX_REFUSAL),
     },
     ClockCase {
         input: UPDATED_AT_HOUR_24,
-        sqlite_stored: Stored::At(UPDATED_AT_HOUR_24),
+        sqlite_stored: Stored::Refused(UPDATED_AT_HOUR_24_REFUSAL),
         pg_stored: Stored::Refused(UPDATED_AT_HOUR_24_REFUSAL),
     },
 ];

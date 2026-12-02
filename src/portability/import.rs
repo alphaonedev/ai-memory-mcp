@@ -279,6 +279,14 @@ pub struct ImportReport {
     pub committed: bool,
     /// Human-readable non-fatal notes (dropped governance rules).
     pub warnings: Vec<String>,
+    /// #10411 F1 (3-agent vote (71472661) A-2) — the exact number of atoms
+    /// restored with `atom_of` NULL because their parent was absent from the
+    /// bundle and the destination (or quarantined or tombstoned there).
+    pub atom_parents_absent: usize,
+    /// #10411 F1 — those atoms named with their absent parent, capped at
+    /// [`crate::portability::atom_columns::ATOM_PARENTS_ABSENT_WARNINGS_MAX`]
+    /// plus one final "more" entry.
+    pub atom_parents_absent_warnings: Vec<String>,
 }
 
 /// Import the full v2 envelope into `conn`, FAIL-CLOSED and ALL-OR-NOTHING.
@@ -378,11 +386,24 @@ pub fn import_full_envelope(
     // agent the bundle carries a lineage for BEFORE any bundle row is staged,
     // and refuse a bundle that would overwrite it.
     let prior_lineage = destination_prior_state(&tx, env)?;
+    // #10031 — the `memory_atom_columns[]` sidecar is checked against the
+    // bundle before any write, and the rows it names that the destination
+    // already holds are noted so the apply touches only the rows THIS
+    // import writes.
+    let atom_present = check_atom_columns(&tx, env)?;
     let mut report = apply_all_classes(&tx, env, opts)?;
     // #10027 (V-1/V-2) — the bundle's own key-binding claim was stripped by
     // both lanes above (#3464); rebind ONLY the key a verified walk of the
     // staged chain proves, through the ledger, before the verdict below.
     let rebound = rebind_from_verified_lineage(&tx, env, &prior_lineage, &mut report)?;
+    // #10031 — after every live insert, inside the same transaction: any
+    // refusal here rolls the whole import back. #10411 F1 — an atom whose
+    // parent is absent is restored with atom_of NULL and counted.
+    let atoms = crate::portability::atom_columns::apply(&tx, &env.memory_atom_columns, &|id| {
+        !atom_present.contains(id)
+    })?;
+    report.atom_parents_absent = atoms.parents_absent.total();
+    report.atom_parents_absent_warnings = atoms.parents_absent.warnings();
 
     // ── FAIL-CLOSED spine gate ──
     // Re-verify the STAGED audit spine with the substrate's own authoritative
@@ -465,6 +486,24 @@ pub fn import_full_envelope(
         .context("portability import: transaction commit failed")?;
     report.committed = true;
     Ok(report)
+}
+
+/// #10031 — refuse a sidecar entry whose id is not a row of the bundle's
+/// `memories[]` (vote A-3), and return the sidecar ids the destination
+/// already holds (read inside the import transaction, before the inserts).
+fn check_atom_columns(
+    conn: &Connection,
+    env: &ExportEnvelope,
+) -> Result<std::collections::HashSet<String>> {
+    let bundle_ids: std::collections::HashSet<&str> =
+        env.memories.iter().map(|m| m.id.as_str()).collect();
+    crate::portability::atom_columns::check_bundle(&env.memory_atom_columns, &bundle_ids)?;
+    let bundle_rows: std::collections::HashMap<&str, (&str, &str)> = env
+        .memories
+        .iter()
+        .map(|m| (m.id.as_str(), (m.title.as_str(), m.content.as_str())))
+        .collect();
+    crate::portability::atom_columns::keeps_own_ids(conn, &env.memory_atom_columns, &bundle_rows)
 }
 
 fn begin_atomic_import(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {

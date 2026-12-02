@@ -320,7 +320,7 @@ pub(super) fn bind_agent_pubkey_no_tx(
 ) -> Result<()> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let title = crate::models::agent_registration_title(agent_id);
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::WriteClock::now()?.canonical();
     // Fail-closed BEFORE any ledger append: an unregistered agent must not
     // leave a history row behind (the flat UPDATE below is what has always
     // enforced this, and it still does — this probe only moves the refusal

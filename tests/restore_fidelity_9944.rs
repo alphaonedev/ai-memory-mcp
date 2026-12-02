@@ -164,17 +164,9 @@ const LINEAGE_CREATED_AT_ANCHORED: &str = "by design: agent_lineage.created_at i
 /// The dedicated cell `convenience_export_keeps_a_sealed_row_sealed_10028`
 /// seeds one and asserts the refusal.
 const SEALED_ROW_UNSEALED: &str = "the convenience format has no envelope field, so its export refuses a sealed row and the main cell seeds none (#10028)";
-/// The convenience wire row (`models::Memory`) has no field for the
-/// atomisation, kind-provenance and entity-mention columns (#10029).
-const ATOM_COLUMNS_DROPPED: &str =
-    "the convenience wire row has no field for this memories column, so import lands NULL (#10029)";
 /// The convenience import lands every edge through `create_link`, which
 /// takes no validity window (#10030).
 const LINK_VALID_UNTIL_DROPPED: &str = "the convenience import re-creates each edge through create_link, which drops valid_until (#10030)";
-
-/// The v2 envelope carries live rows as `Memory`, which has no field for
-/// the atomisation, kind-provenance and entity-mention columns (#10031).
-const FULL_ATOM_COLUMNS_DROPPED: &str = "export --full emits live rows as Memory, which drops atomised_into, atom_of, kind_provenance and mentioned_entity_id (#10031)";
 
 /// The v2 envelope has no at-rest envelope field, so `export --full` refuses
 /// a sealed live or archived row; the main cell seeds none (#10032). The
@@ -539,10 +531,6 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("archived_memories", "cid", ARCHIVED_CID_NOT_TRUSTED),
         ("archived_memories", "cid_genesis", ARCHIVED_CID_NOT_TRUSTED),
         ("memory_links", "attest_level", LINK_ATTEST_LEVEL_DROPPED),
-        ("memories", "atomised_into", FULL_ATOM_COLUMNS_DROPPED),
-        ("memories", "atom_of", FULL_ATOM_COLUMNS_DROPPED),
-        ("memories", "kind_provenance", FULL_ATOM_COLUMNS_DROPPED),
-        ("memories", "mentioned_entity_id", FULL_ATOM_COLUMNS_DROPPED),
     ],
     rederived: &[Rederived {
         table: "agent_lineage",
@@ -689,10 +677,6 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
         ("memory_links", "signature", CONVENIENCE_LINK_UNSIGNED),
         ("memory_links", "observed_by", CONVENIENCE_LINK_UNSIGNED),
-        ("memories", "atomised_into", ATOM_COLUMNS_DROPPED),
-        ("memories", "atom_of", ATOM_COLUMNS_DROPPED),
-        ("memories", "kind_provenance", ATOM_COLUMNS_DROPPED),
-        ("memories", "mentioned_entity_id", ATOM_COLUMNS_DROPPED),
         ("memory_links", "valid_until", LINK_VALID_UNTIL_DROPPED),
     ],
     rederived: &[
@@ -1532,6 +1516,32 @@ fn assert_columns_kept(run: &RawRun, table: &str, key: &[&str], columns: &[&str]
     assert_eq!(got, want, "{table} {columns:?} not kept ({defect})");
 }
 
+/// The four restore-only atomisation columns the sidecar carries (#10029,
+/// #10031; 3-agent vote 71472661).
+const ATOM_COLUMNS: &[&str] = &[
+    "atomised_into",
+    "atom_of",
+    "kind_provenance",
+    "mentioned_entity_id",
+];
+
+/// Vote A-6: the corpus holds a live row with exactly ONE of the four atom
+/// columns set, so a restore that writes the sidecar as all-or-nothing per
+/// row (or drops a lone column) is caught.
+fn assert_corpus_has_one_column_atom_row(run: &RawRun) {
+    let rows = keyed_columns(&run.before, "memories", &["id"], ATOM_COLUMNS);
+    let has_one_col = rows.values().any(|v| {
+        v.iter()
+            .filter(|c| c.as_ref().is_some_and(|c| !c.is_null()))
+            .count()
+            == 1
+    });
+    assert!(
+        has_one_col,
+        "no corpus row sets exactly one atom column (vote A-6)"
+    );
+}
+
 // ── the round-trip tests ────────────────────────────────────────────────────
 
 #[test]
@@ -1694,25 +1704,15 @@ fn convenience_export_keeps_a_sealed_row_sealed_10028() {
     assert_sealed_export_refused(RestorePath::ExportImport);
 }
 
-/// Defect #10029, red until it lands: the convenience export then import must
-/// keep every atomisation, kind-provenance and entity-mention column. The fix
-/// removes the `ATOM_COLUMNS_DROPPED` lossy entries above.
+/// Defect #10029: the convenience export then import must keep every
+/// atomisation, kind-provenance and entity-mention column, through the
+/// `memory_atom_columns` sidecar (3-agent vote 71472661, A-6).
 #[test]
 fn convenience_export_keeps_every_atomisation_column_10029() {
     let path = RestorePath::ExportImport;
     let run = run_raw(path, path.seed_shape());
-    assert_columns_kept(
-        &run,
-        "memories",
-        &["id"],
-        &[
-            "atomised_into",
-            "atom_of",
-            "kind_provenance",
-            "mentioned_entity_id",
-        ],
-        "defect #10029",
-    );
+    assert_corpus_has_one_column_atom_row(&run);
+    assert_columns_kept(&run, "memories", &["id"], ATOM_COLUMNS, "defect #10029");
 }
 
 /// Defect #10030, red until it lands: the convenience export then import must
@@ -1731,25 +1731,15 @@ fn convenience_export_keeps_every_link_validity_window_10030() {
     );
 }
 
-/// Defect #10031, red until it lands: `export --full` then `import` must keep
-/// every live row's atomisation, kind-provenance and entity-mention column.
-/// The fix removes the `FULL_ATOM_COLUMNS_DROPPED` lossy entries above.
+/// Defect #10031: `export --full` then `import` must keep every live row's
+/// atomisation, kind-provenance and entity-mention column, through the
+/// `memory_atom_columns` sidecar (3-agent vote 71472661, A-6).
 #[test]
 fn export_full_keeps_every_atomisation_column_10031() {
     let path = RestorePath::ExportFullImport;
     let run = run_raw(path, path.seed_shape());
-    assert_columns_kept(
-        &run,
-        "memories",
-        &["id"],
-        &[
-            "atomised_into",
-            "atom_of",
-            "kind_provenance",
-            "mentioned_entity_id",
-        ],
-        "defect #10031",
-    );
+    assert_corpus_has_one_column_atom_row(&run);
+    assert_columns_kept(&run, "memories", &["id"], ATOM_COLUMNS, "defect #10031");
 }
 
 /// Defect #10032 (3-agent vote 71472661 V3-STD4-SCOPE C-3): the v2 envelope
