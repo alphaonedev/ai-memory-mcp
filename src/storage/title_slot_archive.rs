@@ -39,10 +39,12 @@ pub(super) struct FederationMergePreimage {
 impl FederationMergePreimage {
     /// The inbound row wins the LWW tiebreak — byte-for-byte the same total
     /// order the `ON CONFLICT … CASE` arm of [`INSERT_IF_NEWER_SQL`] applies
-    /// (`updated_at` as TEXT, then `id`).
+    /// (`updated_at` by INSTANT through the one key of
+    /// `models::write_clock` (#10403), then `id`).
     pub(super) fn inbound_wins(&self, mem: &Memory) -> bool {
-        mem.updated_at.as_str() > self.updated_at.as_str()
-            || (mem.updated_at == self.updated_at && mem.id.as_str() > self.id.as_str())
+        use crate::models::write_clock::clock_key;
+        let (new, old) = (clock_key(&mem.updated_at), clock_key(&self.updated_at));
+        new > old || (new == old && mem.id.as_str() > self.id.as_str())
     }
 
     /// #4206 — `true` when the upsert will actually change the row's logical
@@ -149,4 +151,18 @@ pub(super) fn probe_federation_merge_preimage(
     )
     .optional()
     .map_err(Into::into)
+}
+
+// v100 (#3690 / #3695 / #3699): the (title, namespace) unique index becomes
+// PARTIAL — tombstoned rows give up their slot so a later store of the same
+// title lands as a fresh, visible row instead of inside the hidden one. The
+// postgres twin is `PostgresStore::migrate_v100`.
+const MIGRATION_V100_SQLITE: &str =
+    include_str!("../../migrations/sqlite/0084_v100_title_slot_live_rows.sql");
+
+pub(super) fn migrate_v100(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATION_V100_SQLITE)?;
+    conn.execute(super::migrations::SQL_CLEAR_SCHEMA_VERSION, [])?;
+    conn.execute("INSERT INTO schema_version (version) VALUES (100)", [])?;
+    Ok(())
 }

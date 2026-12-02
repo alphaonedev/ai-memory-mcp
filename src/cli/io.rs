@@ -65,7 +65,9 @@ pub struct ExportArgs {
     /// class (audit chain, revisions, tombstones, lineage, attestations,
     /// governance rules + trust anchors) byte-preserved and re-verifiable at
     /// import, with a computed `conformance_level` (L1/L2/L3) marker. This is
-    /// the integrity portability path. Without `--full`, `export` stays the
+    /// the integrity portability path. It carries 12 record classes and is
+    /// NOT a full backup: offloaded blobs and the key history are omitted
+    /// (use `ai-memory backup`, #10021). Without `--full`, `export` stays the
     /// memories+links convenience view.
     #[arg(long, default_value_t = false)]
     pub full: bool,
@@ -238,6 +240,15 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
             envelope.portability_complete = false;
         }
         writeln!(out.stdout, "{}", serde_json::to_string_pretty(&envelope)?)?;
+        // #10411 F1 (3-agent vote (71472661) A-6) — the v2 envelope is
+        // `deny_unknown_fields`, so it has no receipt key for the export
+        // count; the count goes to stderr, where the stdout JSON stays valid.
+        let carried: Vec<String> = envelope.memories.iter().map(|m| m.id.clone()).collect();
+        let left_out = crate::portability::atom_columns::parents_left_out(
+            &envelope.memory_atom_columns,
+            &carried,
+        );
+        write_parents_left_out(&left_out, out)?;
         return finish_export_report(&ledger, &source_db, envelope.count, args, out);
     }
 
@@ -291,20 +302,41 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
     // reads only `data["memories"]` / `data["links"]`, and there is no
     // `spec_version`, so the strict v2 envelope parse is never reached.
     // Pinned by `tests/export_import_false_success_2490.rs`.
-    writeln!(
-        out.stdout,
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "memories": memories, "links": links, "count": memories.len(),
-            (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
-            (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
-            (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
-            (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
-            (field_names::WITHHELD): ledger.in_band_marker(),
-        }))?
-    )?;
+    let mut bundle = serde_json::json!({
+        "memories": memories, "links": links, "count": memories.len(),
+        // #8444 r2 sec LOW-2: content-free A2A task rows (additive key).
+        "a2a_tasks": crate::storage::a2a_tasks::a2a_task_export(&conn)?,
+        (field_names::EXPORTED_AT): Utc::now().to_rfc3339(),
+        (field_names::EXPORT_SCOPE): export_scope::SCOPE_MEMORIES_LINKS,
+        (field_names::PORTABILITY_COMPLETE): export_scope::PORTABILITY_COMPLETE,
+        (field_names::EXCLUDES): export_scope::OMITTED_SIGNED_CLASSES,
+        (field_names::WITHHELD): ledger.in_band_marker(),
+    });
+    // #10029 — the atomisation columns of the screened rows, as an additive
+    // key present only when at least one row carries one (vote A-2), so a
+    // bundle without such a row is byte-identical to the pre-#10029 shape. A
+    // binary older than this key ignores it: the named lossy boundary.
+    let carried_ids: Vec<String> = memories.iter().map(|m| m.id.clone()).collect();
+    let atom_columns = crate::portability::atom_columns::read(&conn, &carried_ids)?;
+    let left_out = crate::portability::atom_columns::parents_left_out(&atom_columns, &carried_ids);
+    if !atom_columns.is_empty()
+        && let Some(obj) = bundle.as_object_mut()
+    {
+        obj.insert(
+            crate::portability::atom_columns::SIDECAR_KEY.to_string(),
+            serde_json::to_value(&atom_columns)?,
+        );
+    }
+    // #10411 F1 (3-agent vote (71472661) A-6) — the export-time count of
+    // atoms whose parent this bundle leaves out, as additive keys present
+    // only with the sidecar (a bundle without one keeps its earlier shape).
+    if !atom_columns.is_empty() {
+        left_out.insert_into(&mut bundle);
+    }
+    writeln!(out.stdout, "{}", serde_json::to_string_pretty(&bundle)?)?;
     // Prominent WARN to STDERR only, so the stdout JSON stays pipeline-valid.
     writeln!(out.stderr, "{}", export_scope::export_scope_warn())?;
+    write_parents_left_out(&left_out, out)?;
     let exported = memories.len();
     finish_export_report(&ledger, &source_db, exported, args, out)
 }
@@ -470,6 +502,11 @@ pub(crate) fn import_from_str(
                 "warning: --trust-source: agent_id from imported JSON was preserved as-is"
             )?;
         }
+        write_parents_absent_lines(
+            report.atom_parents_absent,
+            &report.atom_parents_absent_warnings,
+            out,
+        )?;
         // v1.0.0 #2490 — the v2 importer already counts every per-row
         // refusal in its report, but returned `Ok(())` unconditionally, so a
         // bundle whose rows were ALL refused still exited 0. Refusals are a
@@ -543,11 +580,31 @@ pub(crate) fn import_from_str(
                 .collect()
         })
         .unwrap_or_default();
+    // #10029 — the atomisation sidecar, checked against the bundle BEFORE the
+    // destination is opened: an entry naming a row the bundle does not carry
+    // refuses the whole import with nothing written (vote A-3).
+    let atom_columns: Vec<crate::portability::dto::AtomColumnsDto> =
+        match data.get(crate::portability::atom_columns::SIDECAR_KEY) {
+            Some(v) => serde_json::from_value(v.clone())?,
+            None => Vec::new(),
+        };
+    crate::portability::atom_columns::check_bundle(&atom_columns, &bundle_memory_ids)?;
 
     let caller_id = identity::resolve_agent_id(cli_agent_id, None)?;
     let conflict_mode: ConflictMode = args.on_conflict.into();
 
     let conn = db::open(db_path)?;
+    // #10029 — rows, links and the sidecar apply in ONE BEGIN IMMEDIATE
+    // transaction (the #5084 precedent below), so a sidecar refusal after
+    // the live inserts rolls every row back. `atom_written` names the rows
+    // THIS import wrote; only those take a sidecar entry.
+    let write_txn = crate::storage::connection::WriteTxn::begin(&conn)?;
+    let mut atom_written: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let atom_entry_ids: std::collections::HashSet<&str> =
+        atom_columns.iter().map(|e| e.id.as_str()).collect();
+    // #10411 F2 — bundle id to the existing row a `--on-conflict merge` landed it on.
+    let mut atom_merged: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut imported = 0usize;
     let mut restamped = 0usize;
     let mut pubkey_bindings_stripped = 0usize;
@@ -634,14 +691,26 @@ pub(crate) fn import_from_str(
         // swallowed; to overwrite a diverged row the operator opts into
         // `--on-conflict merge`.
         if db::memory_exists(&conn, &mem.id)? {
-            if let Ok(Some(existing)) = db::get(&conn, &mem.id)
-                && db::imported_row_diverges(&existing, &mem)
+            let visible = db::get(&conn, &mem.id)?;
+            if let Some(existing) = &visible
+                && db::imported_row_diverges(existing, &mem)
             {
                 errors.push(format!(
                     "{}: already present — durable row kept; incoming content \
                      differs (use --on-conflict merge to overwrite)",
                     mem.id
                 ));
+            }
+            // #10411 F3a — the shared rule for a row already present.
+            if let Some(existing) = &visible
+                && atom_entry_ids.contains(mem.id.as_str())
+                && crate::portability::atom_columns::present_row_takes_entry(
+                    true,
+                    !db::imported_row_diverges(existing, &mem),
+                    crate::portability::atom_columns::columns_all_null(&conn, &mem.id)?,
+                )
+            {
+                atom_written.insert(mem.id.clone());
             }
             idempotent_skipped += 1;
             continue;
@@ -735,7 +804,8 @@ pub(crate) fn import_from_str(
         // the metadata-shape validation below still refuses it (#2264). ONE
         // predicate, shared with the v2 importer and receive.
         crate::identity::owner_stamp::ensure_stamped(&mut mem.metadata, &caller_id);
-        // #3464 — this CLI import is a non-transactional per-row apply. Resolve
+        // #3464 — this CLI import is a per-row apply (each row under its own
+        // savepoint inside the #10029 import transaction). Resolve
         // the authoritative historical key only after stripping transported
         // trust fields and immediately before verification; never freeze a key
         // that a later rotation makes invalid for this signed timestamp.
@@ -793,8 +863,17 @@ pub(crate) fn import_from_str(
         // of the legacy silent merge. A Version "no free suffix" error
         // or an Error-mode collision is reported per-row and the loop
         // continues; the whole import is never aborted on one row.
-        match db::insert_with_conflict(&conn, &mem, conflict_mode) {
-            Ok(_) => imported += 1,
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            db::insert_with_conflict(&conn, &mem, conflict_mode)
+        }) {
+            Ok(id) => {
+                if id == mem.id {
+                    atom_written.insert(id);
+                } else {
+                    atom_merged.insert(mem.id.clone(), id);
+                }
+                imported += 1;
+            }
             Err(e) => {
                 errors.push(format!("{}: {}", mem.id, e));
                 refused += 1;
@@ -881,12 +960,14 @@ pub(crate) fn import_from_str(
             }
             continue;
         }
-        match db::create_link(
-            &conn,
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        ) {
+        match crate::portability::atom_columns::in_row_savepoint(&conn, || {
+            db::create_link(
+                &conn,
+                &link.source_id,
+                &link.target_id,
+                link.relation.as_str(),
+            )
+        }) {
             Ok(()) => links_imported += 1,
             Err(e) => {
                 errors.push(format!(
@@ -897,38 +978,46 @@ pub(crate) fn import_from_str(
             }
         }
     }
+    // #10029 — after every live insert and link, inside the same
+    // transaction; a refusal drops `write_txn` (ROLLBACK) on the `?`.
+    // #10411 F2 — an entry whose row merged into another row refuses the import.
+    crate::portability::atom_columns::check_merged(&atom_columns, &atom_merged)?;
+    let atoms = crate::portability::atom_columns::apply(&conn, &atom_columns, &|id| {
+        atom_written.contains(id)
+    })?;
+    write_txn.commit()?;
     if json_out {
-        writeln!(
-            out.stdout,
-            "{}",
-            serde_json::json!({
-                "imported": imported,
-                "restamped": restamped,
-                "trusted_source": args.trust_source,
-                // #2490 — links are now REPORTED. `links_imported` is the
-                // count that actually landed; the two skip counters carry the
-                // reason so a restore can be audited from the report alone.
-                "links_imported": links_imported,
-                "links_refused": links_refused,
-                "links_skipped_by_covenant": links_skipped_by_covenant,
-                // #3405 — edges the BUNDLE could not resolve. Reported
-                // separately from `links_refused` so an operator can tell a
-                // producer defect (re-export) from a destination refusal.
-                "links_skipped_dangling": links_skipped_dangling,
-                "allow_dangling": args.allow_dangling,
-                "refused": refused,
-                "skipped_by_covenant": covenant_skipped,
-                // v1.0.0 #2569 — rows whose id was ALREADY present (idempotent
-                // re-import onto an existing corpus). A success, NOT a refusal:
-                // excluded from the exit-code sum so a restore of an unchanged
-                // corpus exits 0.
-                "idempotent_skipped": idempotent_skipped,
-                (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
-                (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
-                (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
-                "errors": errors
-            })
-        )?;
+        let mut receipt = serde_json::json!({
+            "imported": imported,
+            "restamped": restamped,
+            "trusted_source": args.trust_source,
+            // #2490 — links are now REPORTED. `links_imported` is the
+            // count that actually landed; the two skip counters carry the
+            // reason so a restore can be audited from the report alone.
+            "links_imported": links_imported,
+            "links_refused": links_refused,
+            "links_skipped_by_covenant": links_skipped_by_covenant,
+            // #3405 — edges the BUNDLE could not resolve. Reported
+            // separately from `links_refused` so an operator can tell a
+            // producer defect (re-export) from a destination refusal.
+            "links_skipped_dangling": links_skipped_dangling,
+            "allow_dangling": args.allow_dangling,
+            "refused": refused,
+            "skipped_by_covenant": covenant_skipped,
+            // v1.0.0 #2569 — rows whose id was ALREADY present (idempotent
+            // re-import onto an existing corpus). A success, NOT a refusal:
+            // excluded from the exit-code sum so a restore of an unchanged
+            // corpus exits 0.
+            "idempotent_skipped": idempotent_skipped,
+            (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
+            (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
+            (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
+            "errors": errors
+        });
+        // #10411 F1 (3-agent vote (71472661)) — atoms restored with atom_of
+        // NULL: the exact total and the capped, named list.
+        atoms.parents_absent.insert_into(&mut receipt);
+        writeln!(out.stdout, "{receipt}")?;
     } else {
         writeln!(
             out.stdout,
@@ -959,9 +1048,55 @@ pub(crate) fn import_from_str(
                 writeln!(out.stderr, "  {e}")?;
             }
         }
+        write_parents_absent(&atoms.parents_absent, out)?;
     }
     let dangling_counted = account_dangling_links(links_skipped_dangling, args, out)?;
     import_exit_code(refused + links_refused + dangling_counted, out)
+}
+
+/// #10411 F1 (3-agent vote (71472661)) — the text-receipt rows for the atoms
+/// an import restored with `atom_of` NULL: one count line and the capped,
+/// named list, on stderr. Nothing is written when there are none.
+fn write_parents_absent(
+    absent: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    write_parents_absent_lines(absent.total(), &absent.warnings(), out)
+}
+
+fn write_parents_absent_lines(
+    total: usize,
+    warnings: &[String],
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if total == 0 {
+        return Ok(());
+    }
+    writeln!(
+        out.stderr,
+        "warning: {total} atom(s) restored with atom_of NULL because the parent is absent"
+    )?;
+    for w in warnings {
+        writeln!(out.stderr, "  {w}")?;
+    }
+    Ok(())
+}
+
+/// #10411 F1 (vote A-6) — the one stderr line an export prints when its
+/// sidecar names parents the export does not carry. Nothing is written when
+/// there are none.
+fn write_parents_left_out(
+    left_out: &crate::portability::atom_columns::AtomParentsAbsent,
+    out: &mut CliOutput<'_>,
+) -> Result<()> {
+    if left_out.total() > 0 {
+        writeln!(
+            out.stderr,
+            "{}",
+            crate::portability::atom_columns::export_warning_line(left_out)
+        )?;
+    }
+    Ok(())
 }
 
 /// v1.0.0 #3405 — report the edges a bundle named but does not carry, and
@@ -1251,7 +1386,7 @@ pub fn mine(
     let db_path = crate::cli::backup::refuse_pg_store(db_path, "mine", out)?;
     let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
-    let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
+    crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
     let now = Utc::now();
 
     let mut imported = 0usize;

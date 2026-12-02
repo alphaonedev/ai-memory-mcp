@@ -51,7 +51,11 @@
 //! ## Anti-goals (per spec)
 //!
 //! - Do NOT add new monitoring infrastructure (no Prometheus, OTel exporters).
-//! - Do NOT make doctor write to the DB. Read-only.
+//! - Do NOT make doctor create, migrate or change the DB: it never changes a
+//!   memory, the schema or the file set. Its one write is the signed
+//!   `egress.inference_refused` row a probe the inference-egress posture
+//!   refuses appends to the EXISTING database (#4121, #9175);
+//!   `--repair-schema-version` is the separate repair mode (#2555).
 //! - Do NOT make doctor block the database. Indexed `COUNT(*)` queries only.
 
 use crate::cli::CliOutput;
@@ -783,7 +787,8 @@ fn render_hooks_human_with(
 
 /// Entry point. Returns the process exit code as a `i32` (0/1/2). The
 /// caller (daemon_runtime) must `std::process::exit(code)` after the WAL
-/// checkpoint has been skipped (doctor never writes).
+/// checkpoint has been skipped (doctor never migrates; its one write is the
+/// #4121 refused-probe audit row, appended to the existing file).
 ///
 /// # Errors
 ///
@@ -871,7 +876,7 @@ pub fn run_posture(
                 writeln!(
                     out.stderr,
                     "ai-memory doctor --posture: live PRAGMA synchronous not observed on {}: {e:#}",
-                    path.display()
+                    crate::url_display::db_path_display(path)
                 )?;
                 None
             }
@@ -1047,7 +1052,7 @@ pub fn run_repair_schema_version(
 ///
 /// Propagates a `VACUUM INTO` failure so the caller REFUSES the restamp — a
 /// repair that could not be backed up must not proceed.
-fn snapshot_before_repair(
+pub(crate) fn snapshot_before_repair(
     conn: &rusqlite::Connection,
     db_path: &Path,
     observed: i64,
@@ -1065,9 +1070,17 @@ fn snapshot_before_repair(
     let snapshot_name =
         format!("{file_name}.pre-repair-schema-version-v{observed}-to-v{target}-{token}.sqlite");
     let snapshot_path = parent.join(snapshot_name);
+    // v1.0.0 #8950 — staged privately and published by a link that never
+    // follows or replaces an entry planted at the snapshot name.
+    let stage = crate::storage::snapshot_file::stage_beside(&snapshot_path, "repair snapshot")?;
+    #[cfg(test)]
+    crate::storage::snapshot_file::seam::fire(
+        crate::storage::snapshot_file::seam::Point::Fill,
+        &snapshot_path,
+    );
     // Single-quote-escape the target for the SQL string literal (crate-derived
     // path, but doubling quotes is the correct hygiene).
-    let escaped = snapshot_path.to_string_lossy().replace('\'', "''");
+    let escaped = stage.path().to_string_lossy().replace('\'', "''");
     conn.execute(&format!("VACUUM INTO '{escaped}'"), [])
         .with_context(|| {
             format!(
@@ -1076,6 +1089,11 @@ fn snapshot_before_repair(
                 snapshot_path.display()
             )
         })?;
+    stage
+        .file()
+        .sync_all()
+        .with_context(|| format!("fsync the repair snapshot {}", snapshot_path.display()))?;
+    drop(stage.publish()?);
     Ok(Some(snapshot_path))
 }
 
@@ -1264,6 +1282,19 @@ fn forward_url_posture(url: Option<&str>) -> (String, bool) {
             }
         },
     }
+}
+
+/// #9367 V-5 — whether the MCP forwarder's per-agent key variable
+/// (`AI_MEMORY_AGENT_API_KEY_FILE`) is set, reported only when a forward URL is
+/// configured: `set` or `unset`, never the path and never the file content.
+/// An empty value is `unset`, as the forwarder and `bind-api-key` read it.
+fn forward_agent_key_file_fact(
+    forward_url: Option<&str>,
+    env_value: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    forward_url?;
+    let set = env_value.is_some_and(|v| !v.is_empty());
+    Some(if set { "set" } else { "unset" }.to_string())
 }
 
 /// v1.0.0 #3705 — every transit surface versus the mandate.
@@ -1509,7 +1540,13 @@ fn section_transit_encryption_3705(conn: Option<&rusqlite::Connection>) -> Repor
     } else {
         Severity::Info
     };
-    let facts = vec![
+    // #9367 V-5 — with a forward URL configured, whether the forwarder will
+    // send a per-agent key: set / unset only (never the path or the key).
+    let forward_key_file = forward_agent_key_file_fact(
+        app_config.mcp_federation_forward_url.as_deref(),
+        std::env::var_os(crate::agent_key_file::AGENT_API_KEY_FILE_ENV).as_deref(),
+    );
+    let mut facts = vec![
         ("mandate".into(), MANDATE.to_string()),
         ("listener_tls".into(), listener_tls),
         ("local_tls_material".into(), local_tls_material),
@@ -1519,11 +1556,16 @@ fn section_transit_encryption_3705(conn: Option<&rusqlite::Connection>) -> Repor
             crate::config::shape::detector::SIGNAL_MCP_FEDERATION_FORWARD.into(),
             forward_url,
         ),
+    ];
+    if let Some(fact) = forward_key_file {
+        facts.push(("mcp_forward_agent_key_file".into(), fact));
+    }
+    facts.extend([
         ("store_url_sslmode".into(), store_url_sslmode),
         ("webhook_plaintext_targets".into(), webhook_targets),
         ("llm_egress_plaintext".into(), llm_egress),
         ("boot_verdict".into(), verdict),
-    ];
+    ]);
     let note = (severity != Severity::Info).then(|| {
         format!(
             "{ISSUE_TAG}: {MANDATE} — a plaintext listener, peer, webhook target, MCP forward \
@@ -1681,7 +1723,9 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
     }
 
     // Open the connection once, READ-ONLY. A missing path is a refusal,
-    // never a create-and-migrate (#3434 — clap advertises "never mutates").
+    // never a create-and-migrate (#3434 — clap advertises "never changes a
+    // memory, the schema or the file set"; the one write is the #4121
+    // refused-probe audit row, through its own existing-file open).
     // Failures bubble into a single Critical section and the rest of the
     // report is N/A. Identity still renders (the keystore is independent
     // of the database).
@@ -1743,7 +1787,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                         "database at {} is on a schema NEWER than this binary — refusing \
                          to operate it. Every other section is N/A. `ai-memory backup` \
                          still works against this database.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if zeroed.is_some() {
                     format!(
@@ -1754,7 +1798,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                          snapshot suppressed. Every other section is N/A. `ai-memory \
                          backup` still works against this database: snapshot it BEFORE \
                          repairing the `schema_version` row.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if poisoned.is_some() {
                     format!(
@@ -1764,36 +1808,37 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
                          cannot fix it. Every other section is N/A. `ai-memory backup` \
                          still works against this database: snapshot it, then restamp \
                          with `ai-memory doctor --repair-schema-version <N>`.",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else if let Some(b) = behind {
                     format!(
                         "database at {} is on schema v{}, behind this binary (v{}) — \
-                         refusing to operate it (read-only; {}). Repair: `{}` or {}. \
+                         refusing to operate it (read-only; {}). {}. \
                          Every other section is N/A.",
-                        db_path.display(),
+                        crate::url_display::db_path_display(db_path),
                         b.observed,
                         b.supported,
                         crate::storage::schema_guard::SCHEMA_BEHIND_READ_ONLY_REFUSAL,
-                        crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR,
-                        crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR_DAEMON,
+                        crate::storage::schema_guard::schema_behind_repair_clause(
+                            crate::storage::schema_guard::BACKEND_SQLITE
+                        ),
                     )
                 } else if e.to_string().contains(db::MISSING_DATABASE_REFUSAL) {
                     format!(
                         "database at {} does not exist — refusing to create it \
-                         (doctor is read-only). Every other section is N/A.",
-                        db_path.display()
+                         (doctor never creates the database). Every other section is N/A.",
+                        crate::url_display::db_path_display(db_path)
                     )
                 } else {
                     format!(
                         "could not open database at {} — every other section is N/A",
-                        db_path.display()
+                        crate::url_display::db_path_display(db_path)
                     )
                 }),
             });
             return Report {
                 mode: "local".into(),
-                source: db_path.display().to_string(),
+                source: crate::url_display::db_path_display(db_path),
                 generated_at: chrono::Utc::now().to_rfc3339(),
                 sections,
                 overall: Severity::Critical,
@@ -1845,8 +1890,10 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
     sections.push(section_capabilities_local());
     sections.push(section_reflection_health(&conn));
     sections.push(section_atomisation_curator_2985(&conn));
-    sections.push(section_llm_reachability_1146());
-    sections.push(section_embeddings_reachability_1598());
+    // #4121 / #4122 — a refused probe appends one signed EGRESS_INFERENCE_REFUSED
+    // row to this database (proved present at the current schema above).
+    sections.push(section_llm_reachability_1146(Some(db_path)));
+    sections.push(section_embeddings_reachability_1598(Some(db_path)));
     // v1.0.0 #3471 — the wake-hub posture. Filesystem + `getrlimit` only: the
     // hub opens no store, so this section cannot be affected by (or affect)
     // the database connection above.
@@ -1856,7 +1903,7 @@ fn run_local(db_path: &Path, caller_agent_id: Option<&str>) -> Report {
 
     Report {
         mode: "local".into(),
-        source: db_path.display().to_string(),
+        source: crate::url_display::db_path_display(db_path),
         generated_at: chrono::Utc::now().to_rfc3339(),
         sections,
         overall: Severity::Info,
@@ -4561,13 +4608,69 @@ fn section_capabilities_local() -> ReportSection {
 /// plus the HTTP status code + observed latency, so operators can
 /// see WHERE the wiring came from and WHY the probe lands where it
 /// does.
-fn section_llm_reachability_1146() -> ReportSection {
+///
+/// `audit_db` is the store a refused probe records its signed refusal in
+/// (#4122 parity with boot and `reembed`); `None` records nothing.
+fn section_llm_reachability_1146(audit_db: Option<&Path>) -> ReportSection {
     let app_config = crate::config::AppConfig::load();
     let resolved = app_config.resolve_llm(None, None, None);
-    section_llm_reachability_from_resolved(&resolved)
+    section_llm_reachability_from_resolved(&resolved, audit_db)
 }
 
-fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm) -> ReportSection {
+/// #4121 — timeout for each inference reachability probe.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// #4121 — the section a reachability probe returns when the
+/// inference-egress posture refused its target. Nothing was sent: the
+/// admission ran before any client existed. With an `audit_db` the refusal
+/// is recorded through
+/// [`crate::egress::refuse_inference_egress_audited_existing`]: the same
+/// signed row boot and `reembed` append (#4122), on the existing file only
+/// (no create, no migration, refused on a schema stamp ahead of or behind
+/// the binary, #9175 D-M1); the row carries a hash of the target, never the
+/// URL. When the row could not be appended, the exact NOT-recorded line is
+/// appended to the note, because doctor installs no tracing subscriber
+/// (#9175 D-L2).
+fn probe_refused_section(
+    name: &str,
+    noun: &str,
+    mut facts: Vec<(String, String)>,
+    base_url: &str,
+    mode: crate::egress::InferenceEgressMode,
+    reason: String,
+    audit: (crate::egress::EgressClass, Option<&Path>),
+) -> ReportSection {
+    let unrecorded = match audit {
+        (class, Some(db)) => {
+            crate::egress::refuse_inference_egress_audited_existing(db, class, base_url, &reason)
+        }
+        (_, None) => None,
+    };
+    let mut note = format!(
+        "probe NOT sent (#4121): inference-plane egress refused the {noun} target {} under \
+         {}={}; no connection was opened and no API key left the process. {reason}",
+        crate::url_display::url_origin(base_url),
+        crate::egress::ENV_INFERENCE_EGRESS,
+        mode.as_str(),
+    );
+    if let Some(line) = unrecorded {
+        note.push(' ');
+        note.push_str(&line);
+    }
+    facts.push(("inference_egress".into(), reason));
+    facts.push(("inference_egress_mode".into(), mode.as_str().to_string()));
+    ReportSection {
+        name: name.into(),
+        severity: Severity::Warning,
+        facts,
+        note: Some(note),
+    }
+}
+
+fn section_llm_reachability_from_resolved(
+    resolved: &crate::config::ResolvedLlm,
+    audit_db: Option<&Path>,
+) -> ReportSection {
     use crate::config::{ConfigSource, KeySource};
 
     let mut facts = vec![
@@ -4587,9 +4690,10 @@ fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm)
         ),
     ];
 
-    // #3811/#3860: this probe builds its own HTTP client, so enforce the
-    // same selector gate as both LLM builders before any credential or
-    // request is attached, even when the operator supplied an explicit URL.
+    // #3811/#3860: enforce the same selector gate as both LLM builders
+    // before any credential or request is attached, even when the operator
+    // supplied an explicit URL (#4121: the client itself comes from the
+    // inference-egress admission funnel below).
     if !crate::config::is_recognized_llm_backend(&resolved.backend) {
         return ReportSection {
             name: SECTION_LLM_REACHABILITY.into(),
@@ -4655,13 +4759,26 @@ fn section_llm_reachability_from_resolved(resolved: &crate::config::ResolvedLlm)
     ));
 
     let started = std::time::Instant::now();
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-    {
+    // #4121 — admission and the endpoint pin run BEFORE the client exists:
+    // a refused posture opens no connection and attaches no key.
+    let client = match crate::egress::admitted_blocking_client(
+        crate::egress::EgressClass::InferenceLlm,
+        &resolved.base_url,
+        PROBE_TIMEOUT,
+    ) {
         Ok(c) => c,
-        Err(e) => {
+        Err(crate::egress::AdmittedClientError::Refused { mode, reason }) => {
+            return probe_refused_section(
+                SECTION_LLM_REACHABILITY,
+                "LLM",
+                facts,
+                &resolved.base_url,
+                mode,
+                reason,
+                (crate::egress::EgressClass::InferenceLlm, audit_db),
+            );
+        }
+        Err(crate::egress::AdmittedClientError::Build(e)) => {
             facts.push((
                 "error".into(),
                 format!("{MSG_HTTP_CLIENT_BUILD_FAILED}: {e}"),
@@ -4796,7 +4913,7 @@ fn nvidia_gpu_detected() -> bool {
 /// Additionally emits the operator GPU-policy WARN
 /// ([`gpu_policy_warn_applicable`]) when the resolved backend is
 /// `ollama` on a host with no detectable NVIDIA GPU.
-fn section_embeddings_reachability_1598() -> ReportSection {
+fn section_embeddings_reachability_1598(audit_db: Option<&Path>) -> ReportSection {
     use crate::config::{AppConfig, ConfigSource, KeySource};
 
     let app_config = AppConfig::load();
@@ -4845,15 +4962,48 @@ fn section_embeddings_reachability_1598() -> ReportSection {
     }
 
     let is_api = crate::config::is_api_embed_backend(&resolved.backend);
+    // v1.0.0 #2972 — the model this binary will LOAD (the tier preset when the
+    // configured id is not constructible); the same resolver `reembed` uses.
+    let boot_model = crate::daemon_runtime::resolve_boot_embedder_model(
+        &app_config.effective_tier(None).config(),
+        &app_config,
+    );
+
+    // #3933 / #4121 — gate on TRANSPORT like boot and `reembed`: a lane that
+    // opens no socket (ollama + the local in-process MiniLM embedder) has no
+    // endpoint to probe, so nothing is admitted, refused or sent.
+    if !crate::config::embed_lane_egresses(&resolved.backend, boot_model.model) {
+        facts.push((EMBED_LANE_FACT.into(), EMBED_LANE_LOCAL.into()));
+        return finish_embeddings_section(
+            &resolved,
+            &boot_model,
+            facts,
+            Severity::Info,
+            Some(EMBED_LANE_LOCAL_NOTE.into()),
+        );
+    }
 
     let started = std::time::Instant::now();
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-    {
+    // #4121 — admission and the endpoint pin run BEFORE the client exists:
+    // a refused posture opens no connection and attaches no key.
+    let client = match crate::egress::admitted_blocking_client(
+        crate::egress::EgressClass::InferenceEmbedding,
+        &resolved.url,
+        PROBE_TIMEOUT,
+    ) {
         Ok(c) => c,
-        Err(e) => {
+        Err(crate::egress::AdmittedClientError::Refused { mode, reason }) => {
+            return probe_refused_section(
+                SECTION_EMBEDDINGS_REACHABILITY,
+                crate::config::config_keys::SECTION_EMBEDDINGS,
+                facts,
+                &resolved.url,
+                mode,
+                reason,
+                (crate::egress::EgressClass::InferenceEmbedding, audit_db),
+            );
+        }
+        Err(crate::egress::AdmittedClientError::Build(e)) => {
             facts.push((
                 "error".into(),
                 format!("{MSG_HTTP_CLIENT_BUILD_FAILED}: {e}"),
@@ -4892,7 +5042,7 @@ fn section_embeddings_reachability_1598() -> ReportSection {
         crate::url_display::url_origin_and_path(&probe_url),
     ));
 
-    let (mut severity, mut note) = match req.send() {
+    let (severity, note) = match req.send() {
         Ok(resp) => {
             let status = resp.status();
             let elapsed_ms = started.elapsed().as_millis();
@@ -4956,21 +5106,37 @@ fn section_embeddings_reachability_1598() -> ReportSection {
         }
     };
 
+    finish_embeddings_section(&resolved, &boot_model, facts, severity, note)
+}
+
+/// #4121 — the embeddings section facts key naming the lane transport.
+const EMBED_LANE_FACT: &str = "embed_lane";
+/// #3933 — the lane value for the local in-process embedder.
+const EMBED_LANE_LOCAL: &str = "local";
+/// #3933 / #4121 — the note for a lane that opens no socket.
+const EMBED_LANE_LOCAL_NOTE: &str = "probe not needed: the embed lane is the local in-process \
+     embedder, which opens no network connection (#3933); nothing was sent";
+
+/// The model-honoured and GPU-policy findings every embeddings section
+/// carries, whether or not a probe ran.
+fn finish_embeddings_section(
+    resolved: &crate::config::ResolvedEmbeddings,
+    boot_model: &crate::daemon_runtime::BootEmbedderModel,
+    mut facts: Vec<(String, String)>,
+    mut severity: Severity,
+    mut note: Option<String>,
+) -> ReportSection {
     // v1.0.0 #2972 — the `model` fact above is the CONFIGURED id, not
     // necessarily the one this binary will LOAD. On a non-API backend
     // `Embedder::from_resolved` constructs only from the compiled
     // `EmbeddingModel` families, so any other id is silently swapped for the
     // tier preset behind a `tracing::warn!` a CLI one-shot renders nowhere.
     // That is exactly how the #2972 reporter came to believe `doctor` and
-    // `reembed` disagreed: `doctor` echoed `qwen3-embedding:4b` while the
+    // `reembed` disagreed: `doctor` echoed `unlisted-embedder:4b` while the
     // daemon (and `reembed`) used `all-MiniLM-L6-v2`. Report the EFFECTIVE
     // model whenever it differs from the configured one — a doctor that
     // states a model the binary will not load is a false claim, not a
     // cosmetic gap.
-    let boot_model = crate::daemon_runtime::resolve_boot_embedder_model(
-        &app_config.effective_tier(None).config(),
-        &app_config,
-    );
     if let Some(raw) = boot_model.unhonoured_config_model.as_deref() {
         let effective = boot_model.model.map_or_else(
             || "(none — keyword-only tier)".to_string(),
@@ -5264,7 +5430,10 @@ fn run_remote(url: &str, db_path: &Path, auth: &RemoteAuth) -> Report {
 
     Report {
         mode: "remote".into(),
-        source: format!("{base} (local db reference: {})", db_path.display()),
+        source: format!(
+            "{base} (local db reference: {})",
+            crate::url_display::db_path_display(db_path)
+        ),
         generated_at: chrono::Utc::now().to_rfc3339(),
         sections,
         overall: Severity::Info,
@@ -5963,6 +6132,48 @@ mod tests {
         );
         assert!(!refuses);
         assert_eq!(forward_url_posture(None), ("unset".to_string(), false));
+    }
+
+    /// #9367 V-5 — with a forward URL configured, doctor says whether
+    /// `AI_MEMORY_AGENT_API_KEY_FILE` is set: `set` or `unset` only, never the
+    /// path or the file content; with no forward URL there is no such fact.
+    /// The transit section builds the fact from this one function.
+    #[test]
+    fn doctor_reports_the_forward_key_variable_set_or_unset_only_9367() {
+        use std::ffi::OsStr;
+        const URL: &str = "https://peer:9077";
+        const PATH: &str = "/srv/agent-9367/agent.token";
+        assert_eq!(forward_agent_key_file_fact(None, None), None);
+        assert_eq!(
+            forward_agent_key_file_fact(None, Some(OsStr::new(PATH))),
+            None
+        );
+        assert_eq!(
+            forward_agent_key_file_fact(Some(URL), None).as_deref(),
+            Some("unset")
+        );
+        assert_eq!(
+            forward_agent_key_file_fact(Some(URL), Some(OsStr::new(""))).as_deref(),
+            Some("unset"),
+            "an empty value is unset, as the forwarder and bind-api-key read it"
+        );
+        let set = forward_agent_key_file_fact(Some(URL), Some(OsStr::new(PATH)));
+        assert_eq!(set.as_deref(), Some("set"));
+        // The production text is every line outside the file's test modules
+        // (the ONE resolver, #9367): a production fn may carry a test-only
+        // seam statement, and production after a test module still counts.
+        let production = crate::test_resolver::cfg_test_modules::strip_cfg_test_inline_mods(
+            include_str!("doctor.rs"),
+        );
+        assert_eq!(
+            production.matches("forward_agent_key_file_fact(").count(),
+            2,
+            "the definition plus the one transit-section call"
+        );
+        assert!(
+            production.contains("\"mcp_forward_agent_key_file\""),
+            "the transit section names the fact"
+        );
     }
 
     /// v1.0.0 #3700 — the detector section renders right after Configuration
@@ -8829,7 +9040,7 @@ enabled = true
         let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
         clear_llm_embed_env();
         let _scope = EnvScope::set(&[]);
-        let section = tokio::task::spawn_blocking(section_llm_reachability_1146)
+        let section = tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
             .await
             .unwrap();
         assert_eq!(section.severity, Severity::Info);
@@ -8884,7 +9095,7 @@ enabled = true
                 assert!(resolved.base_url.is_empty());
             }
             let section = tokio::task::spawn_blocking(move || {
-                section_llm_reachability_from_resolved(&resolved)
+                section_llm_reachability_from_resolved(&resolved, None)
             })
             .await
             .unwrap();
@@ -8936,7 +9147,7 @@ enabled = true
                     ("AI_MEMORY_LLM_API_KEY", "probe-key"),
                     ("AI_MEMORY_LLM_MODEL", "probe-model"),
                 ]);
-                tokio::task::spawn_blocking(section_llm_reachability_1146)
+                tokio::task::spawn_blocking(|| section_llm_reachability_1146(None))
                     .await
                     .unwrap()
             };
@@ -8950,7 +9161,7 @@ enabled = true
         let _g = reach_env_lock().lock().unwrap_or_else(|e| e.into_inner());
         clear_llm_embed_env();
         let _scope = EnvScope::set(&[]);
-        let section = tokio::task::spawn_blocking(section_embeddings_reachability_1598)
+        let section = tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
             .await
             .unwrap();
         assert_eq!(section.severity, Severity::Info);
@@ -8992,7 +9203,7 @@ enabled = true
                     ("AI_MEMORY_EMBED_API_KEY", "probe-key"),
                     ("AI_MEMORY_EMBED_MODEL", "probe-embed-model"),
                 ]);
-                tokio::task::spawn_blocking(section_embeddings_reachability_1598)
+                tokio::task::spawn_blocking(|| section_embeddings_reachability_1598(None))
                     .await
                     .unwrap()
             };
@@ -9275,7 +9486,7 @@ enabled = true
         crate::security_profile::enforce_at_boot().expect("asi-hard pins cleanly");
 
         let fp_file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(fp_file.path(), "example.org abc123\n").unwrap();
+        std::fs::write(fp_file.path(), crate::tls::pin_file_cases::valid_pin_line()).unwrap();
         // #2991 check #20 — a deterministic, valid base64 Ed25519 approver pubkey.
         let approver_pubkey_b64 = {
             use base64::Engine as _;
@@ -9806,7 +10017,9 @@ mod cov_doctor_identity_posture_3521 {
             "expected the typed behind refusal: {stdout}"
         );
         assert!(
-            stdout.contains(crate::storage::schema_guard::SCHEMA_BEHIND_REPAIR),
+            stdout.contains(&crate::storage::schema_guard::schema_behind_repair_clause(
+                crate::storage::schema_guard::BACKEND_SQLITE
+            )),
             "expected the repair verb: {stdout}"
         );
         let still: i64 = rusqlite::Connection::open(&db_path)
@@ -9818,5 +10031,51 @@ mod cov_doctor_identity_posture_3521 {
             )
             .expect("stamp readable");
         assert_eq!(still, behind, "doctor must not migrate a behind stamp");
+    }
+}
+
+/// PR #9175 r2 D-L2 — a refused probe whose signed refusal could NOT be
+/// recorded says so on doctor's own output (the report), because doctor
+/// installs no tracing subscriber and a `tracing::warn!` alone is lost.
+#[cfg(test)]
+mod audit_unrecorded_9175 {
+    use super::probe_refused_section;
+    use crate::egress::{EgressClass, InferenceEgressMode};
+
+    #[test]
+    fn refused_probe_reports_an_unrecorded_refusal_in_the_note_9175() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".local-runs")
+            .join(format!(
+                "doctor-audit-unrecorded-9175-{}",
+                uuid::Uuid::new_v4()
+            ));
+        std::fs::create_dir_all(&dir).expect("mkdir scratch");
+        let missing = dir.join("vanished.db");
+        let target = "https://llm.example.invalid/v1";
+        let section = probe_refused_section(
+            "llm_reachability",
+            "LLM",
+            Vec::new(),
+            target,
+            InferenceEgressMode::Deny,
+            "posture refused (#9175 fixture)".to_string(),
+            (EgressClass::InferenceLlm, Some(&missing)),
+        );
+        let expected = format!(
+            "inference-egress signed refusal NOT recorded (db open failed) for {} target={}: \
+             {}: {}",
+            EgressClass::InferenceLlm.as_str(),
+            crate::url_display::url_origin(target),
+            crate::storage::MISSING_DATABASE_REFUSAL,
+            missing.display(),
+        );
+        let note = section.note.expect("a refused probe carries a note");
+        assert!(
+            note.ends_with(&format!(" {expected}")),
+            "#9175 D-L2: the unrecorded refusal is on doctor's report, exact text: {note}"
+        );
+        assert!(!missing.exists(), "#9175: the audit open creates no file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -109,7 +109,7 @@ pub const REDACTED_PLACEHOLDER: &str = "<redacted>";
 /// hoisted here and referenced by name at every site: the sqlite HNSW-size
 /// doctor probe (`src/cli/doctor.rs`), `storage::count_embedded_memories`,
 /// and the #1781 postgres destructive-conversion guard
-/// (`PostgresStore::migrate_embedding_dim`). One spelling, per the pm-v3.1
+/// (`PostgresStore::migrate_embedding_dim_for`). One spelling, per the pm-v3.1
 /// no-hardcoded-literal-duplication discipline.
 pub const SQL_COUNT_EMBEDDED_MEMORIES: &str =
     "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL";
@@ -157,6 +157,8 @@ pub const ROUTE_SESSION_START: &str = handlers::routes::SESSION_START;
 pub const ROUTE_SYNC_PUSH: &str = handlers::routes::SYNC_PUSH;
 pub const ROUTE_SYNC_SINCE: &str = handlers::routes::SYNC_SINCE;
 pub const ROUTE_NOTIFY: &str = handlers::routes::NOTIFY;
+pub const ROUTE_A2A: &str = handlers::routes::A2A;
+pub const ROUTE_AGENT_CARD: &str = handlers::routes::AGENT_CARD;
 pub const ROUTE_INBOX: &str = handlers::routes::INBOX;
 pub const ROUTE_SUBSCRIPTIONS: &str = handlers::routes::SUBSCRIPTIONS;
 pub const ROUTE_NAMESPACES: &str = handlers::routes::NAMESPACES;
@@ -442,7 +444,11 @@ pub const META_KEY_FAMILY: &str = "family";
 // handle_swarm_rewind_http`), the admin-gated #1111 mirror of
 // `memory_swarm_rewind` on both backends. A new PATH, so
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 103;
+// 2026-10-31 (#8444) - bumped 103 -> 105: `GET /.well-known/agent-card.json`
+// (`handlers::agent_card`) and `POST /api/v1/a2a` (`handlers::a2a_rpc`), the
+// Agent2Agent (A2A 1.0) standard binding; two new PATHS, so
+// EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 105;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -484,7 +490,9 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // `/api/v1/agents/{id}/api-key/revoke` (admin revoke, approval-gated).
 // #3646 adds authenticated monitoring status and numeric exposition.
 // 2026-09-24 (Boids item 3, #3266) — bumped 88 → 89: `/api/v1/memory_swarm_rewind`.
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 89;
+// 2026-10-31 (#8444) - bumped 89 -> 91: `/api/v1/a2a` and
+// `/.well-known/agent-card.json` (Agent2Agent standard binding).
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 91;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -761,6 +769,9 @@ pub mod build_features;
 // future MCP `memory_checkpoint_*` handlers over a bare rusqlite Connection.
 pub mod checkpoints;
 // v1.0.0 #1836 (TRACT-gap G22) — non-authoritative Claim view + divergence record.
+/// #9367 — the per-agent api-key file: env names and readers shared by the
+/// CLI and the MCP federation forwarder.
+pub(crate) mod agent_key_file;
 pub mod claim;
 pub mod cli;
 pub mod color;
@@ -811,6 +822,8 @@ pub mod erasure;
 pub mod storage;
 /// #1927/#2444/#2679 — store-URL channel resolution + fail-closed postgres scheme guard.
 pub mod store_url;
+/// #4600 — the one-shot writer verbs' store-URL funnel (flag/channel conflict refusal).
+pub mod store_url_writer;
 /// v1.0.0 #3711 family — allowlist rendering of URLs (scheme / host / port /
 /// database) and the closed-vocabulary transport-failure class, for every
 /// log line, refusal, doctor fact and stored record that used to print a
@@ -892,6 +905,9 @@ pub mod export_scope;
 // v1.0.0 #3288 — bounded, keyset-paged admin export: opaque cursor, page
 // ranges, and the pure edge-ownership decision shared by both backends.
 pub mod export_paging;
+// v1.0.0 #10028 / #10032 / #10033 — the export boundary refuses a row sealed
+// at rest (no export format carries the at-rest envelope).
+pub mod export_sealed;
 pub mod hooks;
 pub mod identity;
 // v1.0.0 #3465 — the in-process agent WAKE bus for `memory_notify`.
@@ -919,6 +935,8 @@ pub mod llm;
 // per-vendor substrate has one home per concern (HTTP wire shape in
 // `llm.rs`, CLI ABI in `llm_cli_wrap.rs`). The CLI-binary-name
 // detection logic that PICKS a WrapStrategy stays in `cli/wrap.rs`.
+/// #8444 - Google Agent2Agent (A2A 1.0) standard binding: pure protocol layer.
+pub mod a2a;
 pub mod llm_cli_wrap;
 pub mod log_paths;
 pub mod logging;
@@ -926,11 +944,15 @@ pub mod mcp;
 pub mod metrics;
 pub mod mine;
 pub mod models;
+pub mod mtls_agent_binding;
 /// Crate-internal, test-only isolation helpers: process-wide env lock +
 /// snapshot/restore `EnvGuard` (#3301, #2905 class) and `LineageDagIsolation`
 /// for the process-global `LINEAGE_DAG` atomic (#3577).
 #[cfg(test)]
 mod test_support;
+// #9367 — the lib's ONE include of the cfg(test) resolver (#4198/#4200).
+#[cfg(test)]
+mod test_resolver;
 // v0.7.0 Form 3 (issue #756) — multi-step ingest orchestrator. Batman
 // closeout: deterministic helpers run first (Jaccard, cosine, FTS
 // classifier), then LLM stages prepend a SHARED PREFIX and consume
@@ -957,6 +979,7 @@ pub mod offload;
 // of Reflection-kind memories. First-class MemoryKind variant +
 // MCP tools + namespace-policy cadence + optional filesystem export.
 pub mod persona;
+pub(crate) mod yaml_frontmatter;
 // v0.7.0 L1-5 — SKILL.md parser and structured-document ingestion pipelines.
 pub mod parsing;
 // v1.0.0 #2006 — the integrity-complete Portability-v2 exporter + importer
@@ -1027,6 +1050,7 @@ pub mod routines;
 pub mod signals;
 pub mod signed_events;
 pub mod sizes;
+pub mod stop_signal;
 // v1.0.0 V08-PE-3 (#1937) — MINIMAL signed spawn-audit chokepoint: exactly one
 // signed `process.spawn_audited` row per production `Command` spawn (argv0 +
 // caller), routing every production subprocess launch through one audited
@@ -1062,9 +1086,10 @@ pub mod visibility;
 /// `notify` kinds at all. Holds no durable truth and never touches the store:
 /// the ai-memory inbox row is the record, the wake is a hint, and the <=60 s
 /// backstop poll stays the guarantee, so losing the hub degrades wake LATENCY
-/// and nothing else. Identity verification is a trait boundary whose shipped
-/// default REFUSES every hello until the scoped `a2a-hub/join/v1` delegation
-/// lands in #3468.
+/// and nothing else. Identity verification is a trait boundary: the live hub
+/// wires the scoped `a2a-hub/join/v1` delegation verifier (#3468) when an
+/// allowlist is configured; `DenyAllVerifier` is the fallback otherwise and in
+/// tests.
 /// v1.0.0 #3470 (EPIC #3466) — the wake-hub CLIENT half: bundle loading,
 /// one authenticated UDS session, and the state machine that turns a hint
 /// into exactly ONE catch-up inbox read. Loads the scoped delegation
@@ -1521,6 +1546,8 @@ pub fn build_router_with_timeout(
             get(handlers::get_capabilities),
         )
         .route(handlers::routes::NOTIFY, post(handlers::notify))
+        .route(handlers::routes::A2A, post(handlers::a2a_rpc))
+        .route(handlers::routes::AGENT_CARD, get(handlers::agent_card))
         .route(handlers::routes::INBOX, get(handlers::get_inbox))
         // v1.0.0 #3465 — the agent-facing push side of `memory_notify`.
         // SSE over the in-process wake bus; identity-bound to the
@@ -1704,6 +1731,11 @@ pub fn build_router_with_timeout(
         // `issue_1579_b4_*` router tests.
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(CorsLayer::new())
+        // #9864 — a response to a request that can mutate waits for its
+        // forensic audit rows to be durable (bounded; inside the timeout).
+        .layer(axum::middleware::from_fn(
+            handlers::ack_barrier::ack_barrier_layer,
+        ))
         // H7 (v0.7.0 round-2) — per-request wall-clock timeout.
         // Applied outermost (last in the layer stack) so it bounds
         // every other middleware: the API-key auth, the postgres

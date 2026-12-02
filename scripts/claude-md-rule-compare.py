@@ -10,7 +10,8 @@ The BASE guard (scripts/check-claude-md-size.py of the base checkout) and the BA
 (scripts/qc-allowlists/claude-md-rule-sections.sha256) then judge the head copies:
 
   * every rule section whose raw text no longer hashes to the BASE manifest (changed, added, removed) is
-    written to the step summary with the section name and a unified diff, headed "RULE TEXT CHANGED";
+    reported using numeric section IDs, bounded line ranges/counts and immutable links under "RULE TEXT CHANGED";
+    arbitrary prose, headings, approval identities and exceptions never enter diagnostics (R2, #6163);
   * if the only differences are ASCII digit runs of the generated census (a number before its unit words)
     inside a section whose heading starts with `## Prime directive` (the real heading carries a date), the
     heading is "COUNT CHANGED" instead;
@@ -46,15 +47,21 @@ if __name__ == "__main__" and not sys.flags.isolated:
 
 import argparse  # noqa: E402 - after the isolated-mode refusal on purpose (#5163)
 import ast
+import codecs
+import contextlib
 import difflib
 import importlib.machinery
 import importlib.util
+import json
 import os
 import py_compile
 import re
+import resource
 import shutil
+import signal
 import stat
 import subprocess
+import tempfile
 import tokenize
 from pathlib import Path
 from typing import NamedTuple
@@ -80,16 +87,156 @@ TRUSTED_PATHS = ("scripts/check-claude-md-size.py", "scripts/claude-md-rule-comp
                  ".github/CODEOWNERS")
 DIFF_LINE_CAP = 200
 MAX_BLOB_BYTES = 2 * 1024 * 1024  # far above any legitimate file; refuses a memory-exhaustion blob
+# #6163: current and healthy fixture each have 16 sections. Bound both the
+# comparison metadata and UTF-8 report before accumulation, even for malformed input.
+MAX_REPORT_SECTIONS = 256
+MAX_REPORT_RANGES = 1024  # combined base and head occurrences, including preambles
+MAX_REPORT_BYTES = 128 * 1024
 # Messages of the base guard that the section comparison already reports in its own words.
 DRIFT_MARKERS = ("changed: sha256", "is not pinned in", "is missing from CLAUDE.md")
 
 
-def git(repo: Path, *args: str) -> bytes:
-    """Run git in `repo` and return stdout bytes; a non-zero exit raises RuntimeError (fail closed)."""
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout
+REPOSITORY = "alphaonedev/ai-memory-mcp"
+REMOTE_URL = "https://github.com/alphaonedev/ai-memory-mcp.git"
+REVIEW_URL = "https://github.com/alphaonedev/ai-memory-mcp"
+GIT_BINARY = "/usr/bin/git"
+GIT_PATH = "/usr/bin:/bin"
+GIT_TIMEOUT_SECONDS = 180
+MAX_GIT_FILE_BYTES = 256 * 1024 * 1024
+MAX_GIT_MEMORY_BYTES = 1024 * 1024 * 1024
+MAX_GIT_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_OBJECT_STORE_BYTES = 512 * 1024 * 1024
+MAX_EVENT_BYTES = 1024 * 1024
+MAX_COMMITS = 100_000
+MAX_PR_NUMBER = 100_000_000
+FAIL_REPORT = "## CLAUDE.md rule-change comparison\n\nRESULT: FAIL (closed) - comparison evidence unavailable\n"
+GIT_CONFIG = ("core.hooksPath=/dev/null", "core.attributesFile=/dev/null", "core.fsmonitor=false",
+              "credential.helper=", "protocol.allow=never", "http.followRedirects=false",
+              "fetch.fsckObjects=true", "transfer.fsckObjects=true", "gc.auto=0", "maintenance.auto=false")
+
+
+def git_environment() -> dict:
+    """No ambient Git config, credentials, replacement objects, helper or discovery overrides."""
+    return {"PATH": GIT_PATH, "LANG": "C", "LC_ALL": "C", "HOME": "/dev/null",
+            "XDG_CONFIG_HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def limit_already_bounded(which: int, limit: int) -> bool:
+    """True when the limit in force for `which` is finite and no looser than `limit`."""
+    soft = resource.getrlimit(which)[0]
+    return soft != resource.RLIM_INFINITY and soft <= limit
+
+
+def git_limits() -> None:
+    """Bound child address space and each pack/output file; used only in this single-threaded CLI.
+
+    A refused limit is tolerated only when a finite bound at least as strict is already in force, or for the
+    address-space limit on macOS, which the kernel refuses; any other refusal fails closed (#8213)."""
+    for name, which, limit in (("RLIMIT_FSIZE", resource.RLIMIT_FSIZE, MAX_GIT_FILE_BYTES),
+                               ("RLIMIT_AS", resource.RLIMIT_AS, MAX_GIT_MEMORY_BYTES)):
+        try:
+            resource.setrlimit(which, (limit, limit))
+        except (ValueError, OSError) as refusal:
+            macos_memory = sys.platform == "darwin" and which == resource.RLIMIT_AS
+            if macos_memory or limit_already_bounded(which, limit):
+                continue
+            raise RuntimeError(f"cannot bound the git child {name}") from refusal
+
+
+def git(repo: Path, *args: str, network: bool = False) -> bytes:
+    """Bound Git execution, kill its process group on timeout, and never surface subprocess prose."""
+    command = [GIT_BINARY, "--no-replace-objects", "-C", str(repo)]
+    for setting in GIT_CONFIG:
+        command += ["-c", setting]
+    if network:
+        command += ["-c", "protocol.https.allow=always"]
+    command += list(args)
+    with tempfile.TemporaryFile(dir=repo.parent) as output:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                              env=git_environment(), start_new_session=True, preexec_fn=git_limits) as process:
+            try:
+                result = process.wait(timeout=GIT_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                raise RuntimeError("git operation timed out") from None
+        if result != 0:
+            raise RuntimeError("git operation failed")
+        if output.tell() > MAX_GIT_OUTPUT_BYTES:
+            raise RuntimeError("git output exceeds the comparison budget")
+        output.seek(0)
+        return output.read(MAX_GIT_OUTPUT_BYTES)
+
+
+def verify_history(repo: Path, base: str, head: str) -> None:
+    """Reject incomplete or redirected history before computing ANY approval or merge-base decision."""
+    git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir").decode("utf-8").strip())
+    for relative in ("info/grafts", "objects/info/alternates", "objects/info/http-alternates", "shallow"):
+        if (git_dir / relative).exists():
+            raise RuntimeError("redirected or shallow object history refused")
+    if git(repo, "for-each-ref", "refs/replace").strip():
+        raise RuntimeError("replacement objects refused")
+    for sha in (base, head):
+        if git(repo, "cat-file", "-t", sha).strip() != b"commit":
+            raise RuntimeError("event endpoint is not a commit")
+    commits = git(repo, "rev-list", "--count", base, head).strip()
+    if not commits.isdigit() or not 0 < int(commits) <= MAX_COMMITS:
+        raise RuntimeError("commit history exceeds comparison budget")
+    git(repo, "rev-list", "--objects", "--missing=error", base, head)
+    git(repo, "merge-base", base, head)
+
+
+def event_binding(event: dict) -> tuple:
+    """Validate only the canonical repository, bounded PR number and immutable event endpoints."""
+    try:
+        number = event["number"]
+        pr = event["pull_request"]
+        base, head = pr["base"]["sha"], pr["head"]["sha"]
+        valid = (type(number) is int and 0 < number <= MAX_PR_NUMBER
+                 and type(pr["number"]) is int and pr["number"] == number
+                 and event["repository"]["full_name"] == REPOSITORY
+                 and pr["base"]["repo"]["full_name"] == REPOSITORY
+                 and isinstance(base, str) and SHA.fullmatch(base)
+                 and isinstance(head, str) and SHA.fullmatch(head))
+    except (KeyError, TypeError):
+        valid = False
+    if not valid:
+        raise RuntimeError("invalid event binding")
+    return base, head, number
+
+
+def fetch_objects(repo: Path, base: str, head: str, number: int) -> None:
+    """Acquire full ancestry into the NEW bare store, never into the executable checkout."""
+    git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", REMOTE_URL,
+        base + ":refs/compare/base", f"refs/pull/{number}/head:refs/compare/head", network=True)
+    for ref, expected in (("refs/compare/base", base), ("refs/compare/head", head)):
+        if git(repo, "rev-parse", "--verify", ref).decode("ascii").strip() != expected:
+            raise RuntimeError("fetched event identity mismatch")
+
+
+@contextlib.contextmanager
+def isolated_objects(base_root: Path, event: dict, scratch: Path):
+    """W1: private disposable bare object store physically outside the trusted executable checkout."""
+    base, head, number = event_binding(event)
+    checkout = base_root.resolve(strict=True)
+    outside = scratch.resolve()
+    if outside == checkout or checkout in outside.parents or outside in checkout.parents:
+        raise RuntimeError("object store must be outside the checkout")
+    if git(checkout, "rev-parse", "HEAD").decode("ascii").strip() != base:
+        raise RuntimeError("trusted checkout does not match the event base")
+    outside.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="objects-6163-", dir=outside) as temporary:
+        private = Path(temporary)
+        objects = private / "objects.git"
+        objects.mkdir()
+        git(objects, "init", "--bare", "--template=", "--quiet")
+        fetch_objects(objects, base, head, number)
+        size = sum(path.stat().st_size for path in objects.rglob("*") if path.is_file())
+        if size > MAX_OBJECT_STORE_BYTES:
+            raise RuntimeError("object store exceeds comparison budget")
+        verify_history(objects, base, head)
+        yield objects
 
 
 def regular_file(path: Path, label: str) -> None:
@@ -198,11 +345,77 @@ def approvals(repo: Path, base_sha: str, head_sha: str) -> list:
     return found
 
 
+def section_ranges(guard, text: str, range_budget=None) -> dict:
+    """Map internal section keys to numeric source ranges; keys never enter the output schema."""
+    remaining = MAX_REPORT_RANGES if range_budget is None else range_budget
+    current, start, end = guard.PREAMBLE_KEY, 1, 1
+    ranges = {}
+
+    def add_range(last: int) -> None:
+        nonlocal remaining
+        if remaining <= 0 or (current not in ranges and len(ranges) >= MAX_REPORT_SECTIONS):
+            raise RuntimeError("section metadata exceeds comparison budget")
+        remaining -= 1
+        ranges.setdefault(current, []).append((start, max(start, last)))
+
+    for end, (line, in_code) in enumerate(guard.fence_scan(text), 1):
+        if not in_code and line.startswith("## "):
+            add_range(end - 1)
+            current, start = line.rstrip(), end
+    add_range(end)
+    return ranges
+
+
+class BoundedReport:
+    """Reject before appending a line that exceeds the encoded report budget."""
+
+    def __init__(self):
+        self.lines = []
+        self.byte_count = 0
+
+    def append(self, line: str) -> None:
+        size = len(line.encode("utf-8")) + len(b"\n")
+        if size > MAX_REPORT_BYTES - self.byte_count:
+            raise RuntimeError("report exceeds comparison budget")
+        self.lines.append(line)
+        self.byte_count += size
+
+    def extend(self, lines) -> None:
+        for line in lines:
+            self.append(line)
+
+    def render(self) -> str:
+        return "\n".join(self.lines) + "\n"
+
+
+def review_location(sha: str, relative: str, start: int, end: int) -> str:
+    """Closed link grammar: fixed path, full immutable SHA and bounded positive line numbers."""
+    if (not SHA.fullmatch(sha) or relative not in DATA_PATHS + TRUSTED_PATHS
+            or type(start) is not int or type(end) is not int or not 1 <= start <= end <= MAX_BLOB_BYTES):
+        raise RuntimeError("invalid structured review location")
+    return f"{REVIEW_URL}/blob/{sha}/{relative}#L{start}-L{end}"
+
+
+def section_diagnostic(category: str, state: str, number: int, old: list, new: list,
+                       base_sha: str, head_sha: str):
+    """Stream closed categories and numeric ranges into the bounded report (R2)."""
+    if category not in ("RULE TEXT CHANGED", "COUNT CHANGED") or state not in (
+            "added", "removed", "changed", "duplicated heading") or type(number) is not int or not 1 <= number <= MAX_BLOB_BYTES:
+        raise RuntimeError("invalid structured section")
+    yield f"### {category} ({state}): section={number}"
+    for side, sha, ranges in (("base", base_sha, old), ("head", head_sha, new)):
+        for start, end in ranges:
+            link = review_location(sha, "CLAUDE.md", start, end)
+            yield f"- {side}: lines={start}-{end}; count={end - start + 1}; [review]({link})"
+    yield ""
+
+
 def compare(base_root: Path, repo: Path, base_sha: str, head_sha: str, scratch: Path, index_pins=None):
     """Return (report_text, failed). Raises RuntimeError for a fail-closed precondition."""
     for sha in (base_sha, head_sha):
         if not SHA.fullmatch(sha):
             raise RuntimeError(f"{sha!r} is not a 40-hex commit id")
+    verify_history(repo, base_sha, head_sha)
     guard = load_base_guard(base_root)
     head_root = scratch / "head"
     if head_root.exists():
@@ -218,14 +431,26 @@ def compare(base_root: Path, repo: Path, base_sha: str, head_sha: str, scratch: 
         raise RuntimeError("the base manifest is unusable: " + "; ".join(manifest_errors))
     head_text = guard.read_utf8(head_root / "CLAUDE.md")
     base_text = guard.read_utf8(base_root / "CLAUDE.md")
+    base_ranges = section_ranges(guard, base_text)
+    head_ranges = section_ranges(guard, head_text, MAX_REPORT_RANGES - sum(map(len, base_ranges.values())))
+    if len(set(pinned) | set(base_ranges) | set(head_ranges)) > MAX_REPORT_SECTIONS:
+        raise RuntimeError("section keys exceed comparison budget")
     head_hashes, duplicates = guard.rule_section_hashes(head_text)
     head_bodies = section_texts(guard, head_text)
     base_bodies = section_texts(guard, base_text)
 
-    lines = ["## CLAUDE.md rule-change comparison (base manifest vs pull request head)", ""]
+    keys = sorted(pinned) + sorted(set(head_hashes) - set(pinned))
+    section_ids = {key: number for number, key in enumerate(keys, 1)}
+    lines = BoundedReport()
+    lines.extend(["## CLAUDE.md rule-change comparison (structured schema 1)", ""])
+    for rel in DATA_PATHS:
+        lines.append(f"- Source: {rel}; [base]({review_location(base_sha, rel, 1, 1)}); "
+                     f"[head]({review_location(head_sha, rel, 1, 1)})")
+    lines.extend([f"- [Approval range]({REVIEW_URL}/compare/{base_sha}...{head_sha})", ""])
     rule_changed = False
     count_changed = False
-    for key in sorted(set(pinned) | set(head_hashes)):
+    reported_keys = set()
+    for key in keys:
         if key in pinned and head_hashes.get(key) == pinned[key]:
             continue
         old = base_bodies.get(key)
@@ -235,25 +460,32 @@ def compare(base_root: Path, repo: Path, base_sha: str, head_sha: str, scratch: 
         if old is not None and new is not None and key.startswith(CENSUS_SECTION) and (
                 CENSUS_DIGITS.split(old) == CENSUS_DIGITS.split(new)):
             count_changed = True
-            lines += [f"### COUNT CHANGED: {span(key)}", "", "Only census counts differ.", ""] + fenced(
-                unified(old, new, key)) + [""]
+            lines.extend(section_diagnostic("COUNT CHANGED", "changed", section_ids[key],
+                                            base_ranges.get(key, []), head_ranges.get(key, []), base_sha, head_sha))
         else:
             rule_changed = True
             state = "removed" if new is None else ("added" if old is None else "changed")
-            lines += [f"### RULE TEXT CHANGED ({state}): {span(key)}", ""] + fenced(
-                unified(old or "", new or "", key)) + [""]
-    for key in duplicates:
+            lines.extend(section_diagnostic("RULE TEXT CHANGED", state, section_ids[key],
+                                            base_ranges.get(key, []), head_ranges.get(key, []), base_sha, head_sha))
+        reported_keys.add(key)
+    for key in sorted(set(duplicates)):
         rule_changed = True
-        lines += [f"### RULE TEXT CHANGED (duplicated heading): {span(key)}", ""]
+        # Keep both change categories, but navigate each occurrence only once.
+        old = [] if key in reported_keys else base_ranges.get(key, [])
+        new = [] if key in reported_keys else head_ranges.get(key, [])
+        lines.extend(section_diagnostic("RULE TEXT CHANGED", "duplicated heading", section_ids[key],
+                                        old, new, base_sha, head_sha))
     residual = [error for error in guard.check(head_root, index_pins) if not any(marker in error for marker in DRIFT_MARKERS)]
-    for error in residual:
+    if residual:
         rule_changed = True
-        lines.append(f"- BASE GUARD REFUSES THE HEAD: {span(error)}")
+        lines.append(f"- BASE GUARD REFUSES THE HEAD: count={len(residual)}")
     if residual:
         lines.append("")
-    for rel in trusted_changes(repo, base_sha, head_sha):
-        rule_changed = True
-        lines.append(f"- GUARD CHANGED: {rel} (the code that judges rule changes; needs the trailer)")
+    changed_paths = trusted_changes(repo, base_sha, head_sha)
+    for rel in TRUSTED_PATHS:
+        if rel in changed_paths:
+            rule_changed = True
+            lines.append(f"- GUARD CHANGED: {rel}; [review]({review_location(head_sha, rel, 1, 1)})")
     approved = approvals(repo, base_sha, head_sha)
     failed = False
     if rule_changed and not approved:
@@ -261,14 +493,13 @@ def compare(base_root: Path, repo: Path, base_sha: str, head_sha: str, scratch: 
         lines.append("RESULT: FAIL - the rule text changed and no commit in the range carries a "
                      "`Rule-Change-Approved-By: <who>` trailer.")
     elif rule_changed:
-        lines.append("RESULT: PASS - rule text changed; approval trailer(s): "
-                     + "; ".join(span(value) for value in approved)
-                     + ". This is tamper-evidence: the trailer is data, and review plus the sole merger enforce.")
+        lines.append(f"RESULT: PASS - rule text changed; approval trailer(s): count={len(approved)}. "
+                     "This is tamper-evidence; review plus the sole merger enforce.")
     elif count_changed:
         lines.append("RESULT: PASS - only counts changed (printed above for review).")
     else:
         lines.append("RESULT: PASS - no rule section differs from the base manifest.")
-    return "\n".join(lines) + "\n", failed
+    return lines.render(), failed
 
 
 def run(args) -> int:
@@ -281,13 +512,28 @@ def run(args) -> int:
     scratch = Path(args.scratch)
     try:
         scratch.mkdir(parents=True, exist_ok=True)
-        report, failed = compare(Path(args.base_root), Path(args.repo), args.base_sha, args.head_sha, scratch)
-    except (RuntimeError, OSError, UnicodeDecodeError, ValueError, SyntaxError) as exc:
-        report, failed = f"## CLAUDE.md rule-change comparison\n\nRESULT: FAIL (closed) - {exc}\n", True
+        if getattr(args, "event", None):
+            if os.environ.get("GITHUB_EVENT_NAME") != "pull_request_target":
+                raise RuntimeError("unexpected workflow event")
+            event_path = Path(args.event)
+            if event_path.stat().st_size > MAX_EVENT_BYTES:
+                raise RuntimeError("event exceeds comparison budget")
+            event = json.loads(event_path.read_text(encoding="utf-8"))
+            base, head, _ = event_binding(event)
+            with isolated_objects(Path(args.base_root), event, scratch) as objects:
+                report, failed = compare(Path(args.base_root), objects, base, head, objects.parent / "data")
+        else:
+            report, failed = compare(Path(args.base_root), Path(args.repo), args.base_sha, args.head_sha, scratch)
+    except (RuntimeError, OSError, UnicodeError, ValueError, SyntaxError, TypeError):
+        report, failed = FAIL_REPORT, True
     print(report)
     if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as handle:
-            handle.write(report)
+        try:
+            with open(args.summary, "a", encoding="utf-8") as handle:
+                handle.write(report)
+        except OSError:
+            print("RESULT: FAIL (closed) - summary unavailable", file=sys.stderr)
+            return 1
     return 1 if failed else 0
 
 
@@ -300,7 +546,7 @@ IDENT = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commi
 def make_repo(guard, root: Path):
     """A git repo whose first commit is a valid tree (CLAUDE.md, references, manifest). Returns the base sha."""
     root.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git(root, "init", "--quiet", "--template=")
     guard.build_fixture(root)
     path = root / "CLAUDE.md"
     heading = guard.CLAUDE_MD_REQUIRED_HEADINGS[2]
@@ -319,8 +565,11 @@ def make_repo(guard, root: Path):
 
 
 def commit_all(root: Path, message: str) -> str:
-    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(root), *IDENT, "commit", "-q", "--allow-empty", "-m", message], check=True)
+    paths = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")
+    explicit = sorted({path.decode("utf-8") for path in paths if path})
+    if explicit:
+        git(root, "add", "--all", "--", *explicit)
+    git(root, *IDENT, "commit", "-q", "--allow-empty", "-m", message)
     return git(root, "rev-parse", "HEAD").decode().strip()
 
 
@@ -442,8 +691,9 @@ def plant_coverage_gap(probed: list, names: list, rounds: int) -> bool:
 # #5472: the top-level modules this script imports (except sys), pinned as a literal so the self-test has a source of
 # truth that does not come from imported_modules() itself. Adding or removing an import without updating this tuple
 # makes the self-test red.
-EXPECTED_IMPORTS = ("argparse", "ast", "difflib", "importlib", "os", "pathlib", "py_compile", "re", "shutil", "stat",
-                    "subprocess", "tokenize", "typing")
+EXPECTED_IMPORTS = ("argparse", "ast", "codecs", "contextlib", "difflib", "importlib", "json", "os", "pathlib",
+                    "py_compile", "re", "resource", "shutil", "signal", "stat", "subprocess", "tempfile", "tokenize",
+                    "typing")
 
 
 def import_pin_gap(found: list, pinned) -> tuple:
@@ -470,26 +720,85 @@ def imported_modules(path: Path) -> list:
 
 
 CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)")
+# #5771: the PEP 263 cookie and blank-line patterns of tokenize, on bytes (so \w is ASCII, as tokenize's re.ASCII).
+COOKIE_LINE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+COOKIE_BLANK = re.compile(rb"^[ \t\f]*(?:[#\r\n]|$)")
+
+
+def cookie_gap(source: bytes) -> str:
+    """#5771: the refusal for the PEP 263 cookie lines, judged before detect_encoding so the reason does not depend on
+    the interpreter. The lines judged are line 1, and line 2 when line 1 is blank or a comment. A judged line that is
+    not utf-8 is refused. A cookie is normalised the way tokenize does (utf-8 and utf-8-* to utf-8, the latin-1
+    spellings to iso-8859-1, any other name as written); a name other than utf-8 and utf8 that the codec registry
+    knows is refused as declared. "" when the source starts with a utf-8 BOM, has no cookie, the cookie is utf-8, or
+    the registry does not know the name (detect_encoding then judges those)."""
+    if source.startswith(b"\xef\xbb\xbf"):
+        return ""
+    for number, line in enumerate(source.splitlines(keepends=True)[:2], start=1):
+        try:
+            line.decode("utf-8")
+        except UnicodeDecodeError:
+            return f"the source encoding cannot be determined: line {number} can hold a coding cookie and is not utf-8"
+        match = COOKIE_LINE.match(line)
+        if match:
+            name = match.group(1).decode("ascii")
+            enc = name[:12].lower().replace("_", "-")
+            if enc == "utf-8" or enc.startswith("utf-8-") or name == "utf8":
+                return ""
+            if enc in ("latin-1", "iso-8859-1", "iso-latin-1") or enc.startswith(("latin-1-", "iso-8859-1-",
+                                                                                  "iso-latin-1-")):
+                name = "iso-8859-1"
+            try:
+                codecs.lookup(name)
+            except LookupError:
+                return ""
+            return f"the source declares the encoding {name}, not plain utf-8 (a BOM or a coding cookie)"
+        if number == 1 and not COOKIE_BLANK.match(line):
+            return ""
+    return ""
 
 
 def refusal_prefix_gap(source: bytes) -> str:
-    """#5510/#5560: "" when `source` (the file BYTES, never a str) is plain strict utf-8 and the only statements that
-    execute above the isolation refusal are the docstring and `import sys`, and the refusal is exactly
+    """#5510/#5560/#5590: "" when `source` (the file BYTES, never a str) is plain strict utf-8 and the only
+    statements that execute above the isolation refusal are the docstring and `import sys`, and the refusal is exactly
     `if __name__ == "__main__" and not sys.flags.isolated:` whose body is calls to print and sys.exit with constant
-    arguments; otherwise why not. Parsed with ast from the bytes, never executed, so the check reads the file the way
-    the interpreter does. It is closed-world and fails closed: it refuses a non-bytes argument; any coding cookie or
-    BOM other than plain utf-8 spelled utf-8 or utf8 (tokenize.detect_encoding follows the PEP 263 rule the
-    interpreter uses, so a cookie in any spelling on line 1 or 2 is covered); bytes that are not strict utf-8; any
-    control byte other than tab, LF and CRLF line ends (NUL, form feed, a lone CR and the rest) anywhere in the file;
-    and a line ending in a line-continuation backslash above the refusal. Module level statements are the only code
-    that runs when the file is started, so a dynamic import, eval, exec, a branch, a class body or a decorator above
-    the refusal cannot hide: any statement outside this whitelist is refused."""
+    arguments; otherwise why not. Parsed with ast from the bytes and never executed. It is closed-world and fails
+    closed, so it over-refuses rather than risk a miss. The exact rule is R1 to R7 below. pin_5590 asserts each
+    numbered rule and fails if a numbered rule has no assertion group (#5590, #5622). pin_5510, pin_5562 and pin_5563
+    pin the structure this paragraph describes. Every line of this docstring fits in 120 characters (#5678).
+    R1: an argument that is neither bytes nor bytearray is refused; a bytearray is judged as the bytes it holds.
+    R2: A utf-8 BOM is refused (detect_encoding reports it as utf-8-sig), alone or with any cookie.
+    R3: A coding cookie is judged where tokenize.detect_encoding (the stdlib PEP 263 implementation) finds one, after
+    its normalisation: on line 1, or on line 2 when line 1 is blank or a comment; a cookie after a code line is not
+    judged. Accepted: utf-8 in any letter case, utf_8, utf-8- followed by anything (so utf-8-sig WITHOUT a BOM is
+    accepted, and compile() accepts it too), and exactly lower-case utf8. Refused: every other name, including UTF8 and
+    Utf8 (compile() accepts them; this check does not), utf-7, latin-1, utf-16 and an unknown codec (compile() rejects
+    it). The cookie lines are judged before detect_encoding (cookie_gap, #5771): a cookie naming a codec the registry
+    knows is refused as that declared encoding, so utf-16 gives the same reason on every interpreter; a line where a
+    cookie can be that is not utf-8 is refused as undeterminable; an unknown codec is refused as undeterminable.
+    R4: Bytes that are not strict utf-8 are refused.
+    R5: Any control byte other than tab, LF and CRLF line ends (NUL, form feed, a lone CR and the rest) is refused
+    anywhere in the file.
+    R6: Any line above the refusal that ends in a backslash is refused, whether it is a real line continuation or only
+    the last character of a comment.
+    R7: Any statement above the refusal other than the docstring and `import sys` is refused, so a dynamic import, eval,
+    exec, a branch, a class body, a decorator or a def cannot hide."""
     if not isinstance(source, (bytes, bytearray)):
         return "the source is not bytes"
     source = bytes(source)
+    # #5681: before detect_encoding, which raises for a NUL on line 1 or 2 on 3.14.8 and not on 3.9.25 to 3.13.16, so
+    # the reason for a control byte is the same on every interpreter.
+    if CONTROL_BYTES.search(source):
+        return "the source has a control byte other than tab, LF and CRLF line ends"
+    # #5771: the cookie lines are judged here, before detect_encoding, which returns utf-16 for a utf-16 cookie on 3.9.25
+    # to 3.13.16 and raises on 3.14.8, and reads a non-utf-8 cookie line differently on 3.14.8, so neither reason
+    # depends on the interpreter.
+    why = cookie_gap(source)
+    if why:
+        return why
     try:
         encoding = tokenize.detect_encoding(iter(source.splitlines(keepends=True)).__next__)[0]
-    except (SyntaxError, StopIteration, LookupError) as exc:
+    except Exception as exc:  # fail closed: ANY failure refuses (#5588); pin_5588 shows SyntaxError for three inputs (#5626)
         return f"the source encoding cannot be determined: {exc}"
     if encoding not in ("utf-8", "utf8"):
         return f"the source declares the encoding {encoding}, not plain utf-8 (a BOM or a coding cookie)"
@@ -497,10 +806,12 @@ def refusal_prefix_gap(source: bytes) -> str:
         source.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:
         return f"the source is not strict utf-8: {exc}"
-    if CONTROL_BYTES.search(source):
-        return "the source has a control byte other than tab, LF and CRLF line ends"
     try:
         body = ast.parse(source).body
+    # ValueError (#5589, #5625): for a NUL byte ast.parse raised ValueError on 3.10.22 and SyntaxError on 3.11.17, 3.12.3
+    # and 3.12.7 (the only releases measured; reproducer: python3.10 -c 'import ast; ast.parse(b"x=1\x00\n")').
+    # CONTROL_BYTES refuses NUL above, so a NUL does not reach this arm. The arm stays as the fail-closed reaction and
+    # pin_5589 exercises it with an injected ValueError and with a real NUL once CONTROL_BYTES is disabled.
     except (SyntaxError, ValueError) as exc:
         return f"the source does not parse: {exc}"
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
@@ -524,6 +835,14 @@ def refusal_prefix_gap(source: bytes) -> str:
     return ""
 
 
+def numbered_rules(doc) -> set:
+    """#5622/#5674: the R<n> rule numbers of a docstring: every line that starts with `R<n>:` once its own leading and
+    trailing whitespace is removed. Each line is stripped on its own, so the result does not depend on whether the
+    compiler removed the common indentation (3.13 and later do, 3.12 and older do not)."""
+    found = (re.match(r"(R\d+):", line.strip()) for line in (doc or "").split("\n"))
+    return {match.group(1) for match in found if match}
+
+
 def selftest_dir() -> Path:
     """#5384: the scratch directory of this process's self-test, under the repo's .local-runs (never /tmp)."""
     return Path(__file__).resolve().parent.parent / ".local-runs" / f"rule-compare-selftest-{os.getpid()}"
@@ -541,12 +860,12 @@ def _self_test_cases() -> int:
     guard_path = repo_root / GUARD_REL
     try:
         guard = load_source_module("sibling_guard", guard_path)
-    except (RuntimeError, OSError, SyntaxError, ValueError) as exc:
-        print(f"FAIL: self-test - cannot load the sibling guard: {exc}", file=sys.stderr)
+    except (RuntimeError, OSError, SyntaxError, ValueError):
+        print('FAIL: self-test category=guard-load', file=sys.stderr)
         return 1
     refusal = guard.scratch_base_error(repo_root)
     if refusal:
-        print(refusal, file=sys.stderr)
+        print("FAIL: self-test scratch unavailable", file=sys.stderr)
         return 1
     base_dir = selftest_dir()
     shutil.rmtree(base_dir, ignore_errors=True)
@@ -574,10 +893,10 @@ def _self_test_cases() -> int:
             report, failed = f"RESULT: FAIL (closed) - {exc}", True
         if failed != want_fail or needle not in report:
             failures.append(name)
-            print(f"FAIL: self-test - {name}: failed={failed} (wanted {want_fail}), needle {needle!r}\n{report}",
+            print(f"FAIL: self-test case={counter[0]}; verdict={int(failed)}; expected={int(want_fail)}",
                   file=sys.stderr)
         else:
-            print(f"PASS: self-test - {name}")
+            print(f"PASS: self-test case={counter[0]}")
 
     heading = guard.CLAUDE_MD_REQUIRED_HEADINGS[2]
 
@@ -595,10 +914,10 @@ def _self_test_cases() -> int:
         reseal(root)
 
     case("reworded section without a trailer fails with the diff", reword, True, "RULE TEXT CHANGED")
-    case("the diff names the section and shows the change", reword, True, "+The tool limit is NOT 103 tools.")
-    case("reworded section with the trailer passes", reword, False, "approval trailer(s): ` Justin `", trailer="Justin")
-    case("a trailer value with a backtick is one code span (#5378)", reword, False,
-         "approval trailer(s): `` Jus`tin ``", trailer="Jus`tin")
+    case("the report names a numeric section and links its source", reword, True, "section=")
+    case("reworded section with the trailer passes", reword, False, "approval trailer(s): count=1", trailer="Justin")
+    case("a trailer value with a backtick has a closed structured diagnostic (#5378)", reword, False,
+         "approval trailer(s): count=1", trailer="Jus`tin")
     case("a trailer quoted mid-line does not count", reword, True, "RESULT: FAIL",
          message="head change Rule-Change-Approved-By: Justin")
     case("an empty trailer value does not count", reword, True, "RESULT: FAIL",
@@ -610,7 +929,6 @@ def _self_test_cases() -> int:
 
     case("same-size filler swap is a rule change", filler, True, "RULE TEXT CHANGED")
 
-    census_heading = next(h for h in guard.CLAUDE_MD_REQUIRED_HEADINGS if h.startswith(CENSUS_SECTION))
 
     def census_edit(old, new):
         def apply(root):
@@ -646,7 +964,7 @@ def _self_test_cases() -> int:
                           encoding="utf-8")
 
     case("a head heading is a code span in the summary (R5, #5166)", link_heading, True,
-         "RULE TEXT CHANGED (added): ` ## [ok](https://e.invalid/x) `")
+         "RULE TEXT CHANGED (added): section=")
 
     def trusted_write(rel, data=b"# weakened\n"):
         def apply(root):
@@ -665,7 +983,7 @@ def _self_test_cases() -> int:
                       ".github/CODEOWNERS")
     if TRUSTED_PATHS != pinned_trusted:
         failures.append("TRUSTED_PATHS pin")
-        print(f"FAIL: self-test - TRUSTED_PATHS {TRUSTED_PATHS} differs from the pinned set (R5, #5164)",
+        print('FAIL: self-test category=trusted-path-pins',
               file=sys.stderr)
     else:
         print("PASS: self-test - TRUSTED_PATHS equals the pinned set (R5, #5164)")
@@ -772,107 +1090,6 @@ def _self_test_cases() -> int:
             return "parse_plant accepted a probe child that exited non-zero (#5509)"
         if not parse_plant("VERDICT 0 0 1 1 0 -\nPLANTED\n", [], ("-S", "-E")).planted_ran:
             return "parse_plant did not read the planted marker (#5473)"
-        # #5510: nothing may execute above the refusal except `import sys`. The real source must pass; each synthetic
-        # source (mutant M05b and siblings: a dynamic import, an eval, an import in a branch, a class body, a decorator,
-        # a second imported name, a call inside the refusal, a weakened refusal test) must be refused.
-        raw = Path(__file__).read_bytes()
-        source = raw.decode("utf-8")
-
-        def gap(text: str) -> str:
-            return refusal_prefix_gap(text.encode("utf-8"))
-
-        if refusal_prefix_gap(raw):
-            return f"the source has code above the isolation refusal: {refusal_prefix_gap(raw)} (#5510)"
-        marker = "if __name__ == \"__main__\" and not sys.flags.isolated:"
-        before = {"__import__('colorsys')\n", "import json\n", "if False:\n    import json\n", "x = eval('1')\n",
-                  "class C:\n    import json\n", "@(lambda f: f)\ndef g():\n    pass\n", "exec('pass')\n",
-                  "import importlib\nimportlib.import_module('colorsys')\n", "x = 1\n", "from os import path\n"}
-        for inserted in sorted(before):
-            if not gap(source.replace(marker, inserted + marker, 1)):
-                return f"code above the isolation refusal was not refused: {inserted!r} (#5510)"
-        for old, new in (("import sys\n\nif __name__", "import sys, json\n\nif __name__"),
-                         ("import sys\n\nif __name__", "import sys as s\nimport sys\n\nif __name__"),
-                         ("sys.exit(1)", "sys.exit(__import__('colorsys'))"), ("    print(\"## CLAUDE.md rule-change", "    __import__('colorsys')\n    print(\"## CLAUDE.md rule-change"),
-                         ("not sys.flags.isolated:", "not sys.flags.isolated or True:"),
-                         ("import sys\n\nif __name__", "import sys as s\n\nif __name__"), ("sys.exit(1)", "sys.exit(1, **{})"),
-                         ("    sys.exit(1)\n", "    sys.exit(1)\nelse:\n    x = 1\n"), ("not sys.flags.isolated:", "not sys.flags.isolated or __import__('colorsys'):"),
-                         (marker, "if True:"), ("import sys\n\nif __name__", "import sys\n\nx = 1\nif __name__")):
-            if old not in source or not gap(source.replace(old, new, 1)):
-                return f"a changed refusal or import line was not refused: {new!r} (#5510)"
-        if not gap("") or not gap("import sys\n"):
-            return "a source without the refusal was not refused (#5510)"
-        # #5560: the check works on the BYTES and is closed-world about encoding and control bytes. Each source below
-        # was accepted by the text based check of f95e295a0 (the utf-7 spellings even ran hidden code) or only
-        # refused by accident; each must be refused with a stated reason.
-        refusal = 'import sys\nif __name__ == "__main__" and not sys.flags.isolated:\n    print("refused")\n    sys.exit(1)\n'
-        hidden = 'import sys\n#+AAo-print("hidden")\nif __name__ == "__main__" and not sys.flags.isolated:\n    print("refused")\n    sys.exit(1)\n'
-        plain = ('"""doc"""\n' + refusal).encode("utf-8")
-        if refusal_prefix_gap(plain) or refusal_prefix_gap(b"#!/usr/bin/env python3\n# coding: utf-8\n" + plain) \
-                or refusal_prefix_gap(b"# -*- coding: utf8 -*-\n" + plain) or refusal_prefix_gap(b'"""doc"""\r\n' + refusal.encode().replace(b"\n", b"\r\n")):
-            return "a plain utf-8 source (shebang, utf-8 cookie, CRLF) was refused (#5560)"
-        encodings = {
-            "utf-7 cookie on line 1": b"# coding: utf-7\n" + b'"""doc"""\n' + hidden.encode(),
-            "utf-7 cookie on line 2 under a shebang": b"#!/usr/bin/env python3\n# coding: utf-7\n" + b'"""doc"""\n' + hidden.encode(),
-            "utf-16 with BOM": ('"""doc"""\n' + refusal).encode("utf-16"),
-            "utf-8 BOM and a latin-1 cookie": b"\xef\xbb\xbf# coding: latin-1\n" + plain,
-            "utf-8 BOM alone": b"\xef\xbb\xbf" + plain,
-            "vim style utf-7 cookie": b"# vim: set fileencoding=utf-7 :\n" + b'"""doc"""\n' + hidden.encode(),
-            "emacs style utf-7 cookie": b"# -*- coding: utf-7 -*-\n" + b'"""doc"""\n' + hidden.encode(),
-            "latin-1 cookie with a latin-1 byte": b"# coding: latin-1\n" + '"""d\xe9"""\n'.encode("latin-1") + refusal.encode(),
-            "unknown cookie": b"# coding: no-such-codec\n" + plain,
-            "bytes that are not utf-8": b'"""d\xff"""\n' + refusal.encode(),
-            "CR-only line ends": ('"""doc"""\rimport sys\r# note\rimport json\r' + refusal.split("import sys\n", 1)[1]).replace("\n", "\r").encode(),
-            "a lone CR inside a comment": b'"""doc"""\nimport sys\n# note\rimport json\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "form feed": b'"""doc"""\nimport sys\n\x0c\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "NUL": b'"""doc"""\nimport sys\n#\x00\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "vertical tab": b'"""doc"""\nimport sys\n\x0b\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "DEL": b'"""doc"""\nimport sys\n#\x7f\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "line continuation backslash": b'"""doc"""\nimport sys\n\\\n' + refusal.split("import sys\n", 1)[1].encode(),
-            "backslash in the docstring slot": b'"""doc \\\nmore"""\n' + refusal.encode(),
-            "a str instead of bytes": '"""doc"""\n' + refusal,
-        }
-        # The structure check also sees most of these, because ast.parse of the bytes honours the cookie. Each gate is
-        # therefore also pinned on a source that is structurally valid, so no gate is carried by another one.
-        benign = {
-            "a benign utf-7 cookie": b"# coding: utf-7\n" + plain,
-            "a benign utf-7 cookie on line 2 under a shebang": b"#!/usr/bin/env python3\n# coding: utf-7\n" + plain,
-            "a benign vim style cookie": b"# vim: set fileencoding=utf-7 :\n" + plain,
-            "a benign emacs style cookie": b"# -*- coding: utf-7 -*-\n" + plain,
-            "a benign latin-1 cookie": b"# coding: latin-1\n" + plain,
-            "a benign latin-1 cookie on line 2": b"#!/usr/bin/env python3\n# coding: iso-8859-1\n" + plain,
-            "all CR line ends": ('"""doc"""\n' + refusal).replace("\n", "\r").encode("utf-8"),
-            "an invalid utf-8 byte after line 2": b'"""doc"""\n# note\n# \xff\n' + refusal.encode(),
-            "a CRLF line continuation backslash": b'"""doc"""\r\nimport sys\r\n\\\r\n' + refusal.split("import sys\n", 1)[1].replace("\n", "\r\n").encode(),
-        }
-        for byte in [*range(0, 9), 11, 12, *range(14, 32), 127]:
-            benign[f"control byte {byte:#04x} in a comment"] = b'"""doc"""\nimport sys\n#' + bytes([byte]) + b"\n" + refusal.split("import sys\n", 1)[1].encode()
-        for label, data in {**encodings, **benign}.items():
-            if not refusal_prefix_gap(data):
-                return f"a source with {label} was not refused (#5560)"
-        # imported_modules reads the bytes the way the interpreter does: a utf-7 comment that hides an import is seen.
-        hidden_import = base_dir / "hidden-import.py"
-        hidden_import.write_bytes(b"# coding: utf-7\n#+AAo-import colorsys\nimport sys\n")
-        if "colorsys" not in imported_modules(hidden_import):
-            return "imported_modules did not see an import hidden behind a coding cookie (#5560)"
-        # #5562: only a real docstring (a str constant) is stripped from the front. Any other first statement must be
-        # refused, however harmless it looks, so it cannot be mistaken for the docstring.
-        tail = refusal
-        for label, first in (("a call", "__import__('colorsys')\n"), ("a number", "1\n"), ("a bytes literal", "b'doc'\n"),
-                             ("an f-string", "f'{__import__(\"colorsys\")}'\n"), ("a name", "x\n"),
-                             ("a docstring-like call", "str('doc')\n"), ("an ellipsis", "...\n"), ("None", "None\n")):
-            if not gap(first + tail):
-                return f"{label} in the docstring slot was not refused (#5562)"
-        if gap('"""doc"""\n' + tail) or gap(tail):
-            return "a plain docstring or no docstring was refused (#5562)"
-        # #5563: the refusal body may call only print and sys.exit. Each other callable, with constant arguments and
-        # followed by the valid print and sys.exit, must be refused, so the whitelist cannot grow unseen.
-        head = 'import sys\nif __name__ == "__main__" and not sys.flags.isolated:\n'
-        for callee in ("exec", "eval", "compile", "getattr", "setattr", "open", "globals", "vars", "input", "breakpoint",
-                       "type", "os._exit", "sys.exit.__call__", "print.__call__"):
-            if not gap(f'{head}    {callee}("import colorsys")\n    print("refused")\n    sys.exit(1)\n'):
-                return f"a refusal body that calls {callee} was not refused (#5563)"
-        if gap(f'{head}    print("refused")\n    sys.exit(1)\n') or gap(f'{head}    print("a", "b")\n    sys.exit(2)\n'):
-            return "a refusal body of print and sys.exit calls was refused (#5563)"
         names = list(EXPECTED_IMPORTS)  # the probe set is the pin, never the output of imported_modules (#5472)
         if "importlib" not in names:
             return "importlib is not in the plant set"
@@ -895,7 +1112,7 @@ def _self_test_cases() -> int:
                 probed.append(name)
                 if plant.planted_ran:
                     live.append(name)
-            print(f"INFO: self-test - planted file ran (measured) for {live} with options {xopts}")
+            print('INFO: self-test category=module-plant')
         # #5509: the child's exit code reaches parse_plant: a planted file that ran and exited 3 is never ok.
         # #5565: run on a module name no interpreter provides, so the planted file always runs and the pin cannot be
         # skipped on an interpreter where every probed name is inert. exit_code 0 is the positive control.
@@ -943,22 +1160,479 @@ def _self_test_cases() -> int:
             control = plant_probe("importlib", base_dir / "implant", [], child_env({"PYTHONSAFEPATH": "1"}), ("-S",))
             if control.safe_path != 1 or control.ok:
                 return "the probe cannot tell an inert planted file from a live one"
-        print(f"INFO: self-test - this interpreter honours PYTHONSAFEPATH: {honours} (measured; the control runs only then)")
+        print('INFO: self-test category=safe-path-control')
         # #5473: the flag report can say 0. A child started without -S must report no_site 0 (and -E still 1), and a
         # child started without -E must report ignore_environment 0; an always-1 report is red.
         no_s = plant_probe("importlib", base_dir / "implant", [], isolate=("-E",))
         no_e = plant_probe("importlib", base_dir / "implant", [], isolate=("-S",))
         if (no_s.no_site, no_s.ignore_env, no_e.no_site, no_e.ignore_env) != (0, 1, 1, 0) or not (no_s.ok and no_e.ok):
             return "the probe child's flag report does not follow the flags it was started with (#5473)"
-        print(f"INFO: self-test - importlib already loaded without -S: {no_s.preloaded} (measured, not assumed)")
+        print('INFO: self-test category=import-preload-control')
         return ""
+
+    # The refusal_prefix_gap pins (#5628): the refusal_pins table below lists them. run_refusal_pins requires the table
+    # to equal the pin_<number> functions and names in this file (found by ast at any depth) and requires that no pin
+    # starts a child process; planted cases prove each half trips (#5677). Each pin has its own function and its own
+    # PASS/FAIL line (#5591), separate from importlib_plant, whose banner and issue tags they would otherwise borrow.
+    raw = Path(__file__).read_bytes()
+    source = raw.decode("utf-8")
+
+    def gap(text: str) -> str:
+        return refusal_prefix_gap(text.encode("utf-8"))
+
+    def pin_sources():
+        refusal = 'import sys\nif __name__ == "__main__" and not sys.flags.isolated:\n    print("refused")\n    sys.exit(1)\n'
+        hidden = 'import sys\n#+AAo-print("hidden")\nif __name__ == "__main__" and not sys.flags.isolated:\n    print("refused")\n    sys.exit(1)\n'
+        plain = ('"""doc"""\n' + refusal).encode("utf-8")
+        return refusal, hidden, plain
+
+    def pin_5510():
+        # #5510/#5628: nothing may execute above the refusal except `import sys`. The real source must pass; each
+        # synthetic source below (code above the refusal, a second or aliased imported name, a changed refusal test, a
+        # call or keyword in the refusal body, an else branch) must be refused.
+        if refusal_prefix_gap(raw):
+            return f"the source has code above the isolation refusal: {refusal_prefix_gap(raw)} (#5510)"
+        marker = "if __name__ == \"__main__\" and not sys.flags.isolated:"
+        before = {"__import__('colorsys')\n", "import json\n", "if False:\n    import json\n", "x = eval('1')\n",
+                  "class C:\n    import json\n", "@(lambda f: f)\ndef g():\n    pass\n", "exec('pass')\n",
+                  "import importlib\nimportlib.import_module('colorsys')\n", "x = 1\n", "from os import path\n"}
+        for inserted in sorted(before):
+            if not gap(source.replace(marker, inserted + marker, 1)):
+                return f"code above the isolation refusal was not refused: {inserted!r} (#5510)"
+        for old, new in (("import sys\n\nif __name__", "import sys, json\n\nif __name__"),
+                         ("import sys\n\nif __name__", "import sys as s\nimport sys\n\nif __name__"),
+                         ("sys.exit(1)", "sys.exit(__import__('colorsys'))"), ("    print(\"## CLAUDE.md rule-change", "    __import__('colorsys')\n    print(\"## CLAUDE.md rule-change"),
+                         ("not sys.flags.isolated:", "not sys.flags.isolated or True:"),
+                         ("import sys\n\nif __name__", "import sys as s\n\nif __name__"), ("sys.exit(1)", "sys.exit(1, **{})"),
+                         ("    sys.exit(1)\n", "    sys.exit(1)\nelse:\n    x = 1\n"), ("not sys.flags.isolated:", "not sys.flags.isolated or __import__('colorsys'):"),
+                         (marker, "if True:"), ("import sys\n\nif __name__", "import sys\n\nx = 1\nif __name__")):
+            if old not in source or not gap(source.replace(old, new, 1)):
+                return f"a changed refusal or import line was not refused: {new!r} (#5510)"
+        if not gap("") or not gap("import sys\n"):
+            return "a source without the refusal was not refused (#5510)"
+        return ""
+
+    def pin_5560():
+        # #5560: the check works on the BYTES and is closed-world about encoding and control bytes. Each source below
+        # was accepted by the text based check of f95e295a0 (the utf-7 spellings even ran hidden code) or only
+        # refused by accident; each must be refused with a stated reason.
+        refusal, hidden, plain = pin_sources()
+        if refusal_prefix_gap(plain) or refusal_prefix_gap(b"#!/usr/bin/env python3\n# coding: utf-8\n" + plain) \
+                or refusal_prefix_gap(b"# -*- coding: utf8 -*-\n" + plain) or refusal_prefix_gap(b'"""doc"""\r\n' + refusal.encode().replace(b"\n", b"\r\n")):
+            return "a plain utf-8 source (shebang, utf-8 cookie, CRLF) was refused (#5560)"
+        encodings = {
+            "utf-7 cookie on line 1": b"# coding: utf-7\n" + b'"""doc"""\n' + hidden.encode(),
+            "utf-7 cookie on line 2 under a shebang": b"#!/usr/bin/env python3\n# coding: utf-7\n" + b'"""doc"""\n' + hidden.encode(),
+            "utf-16 with BOM": ('"""doc"""\n' + refusal).encode("utf-16"),
+            "utf-8 BOM and a latin-1 cookie": b"\xef\xbb\xbf# coding: latin-1\n" + plain,
+            "utf-8 BOM alone": b"\xef\xbb\xbf" + plain,
+            "vim style utf-7 cookie": b"# vim: set fileencoding=utf-7 :\n" + b'"""doc"""\n' + hidden.encode(),
+            "emacs style utf-7 cookie": b"# -*- coding: utf-7 -*-\n" + b'"""doc"""\n' + hidden.encode(),
+            "latin-1 cookie with a latin-1 byte": b"# coding: latin-1\n" + '"""d\xe9"""\n'.encode("latin-1") + refusal.encode(),
+            "unknown cookie": b"# coding: no-such-codec\n" + plain,
+            "bytes that are not utf-8": b'"""d\xff"""\n' + refusal.encode(),
+            "CR-only line ends": ('"""doc"""\rimport sys\r# note\rimport json\r' + refusal.split("import sys\n", 1)[1]).replace("\n", "\r").encode(),
+            "a lone CR inside a comment": b'"""doc"""\nimport sys\n# note\rimport json\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "form feed": b'"""doc"""\nimport sys\n\x0c\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "NUL": b'"""doc"""\nimport sys\n#\x00\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "vertical tab": b'"""doc"""\nimport sys\n\x0b\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "DEL": b'"""doc"""\nimport sys\n#\x7f\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "line continuation backslash": b'"""doc"""\nimport sys\n\\\n' + refusal.split("import sys\n", 1)[1].encode(),
+            "backslash in the docstring slot": b'"""doc \\\nmore"""\n' + refusal.encode(),
+            "a str instead of bytes": '"""doc"""\n' + refusal,
+        }
+        # The structure check also sees most of these, because ast.parse of the bytes honours the cookie. Each gate is
+        # therefore also pinned on a source that is structurally valid, so no gate is carried by another one.
+        benign = {
+            "a benign utf-7 cookie": b"# coding: utf-7\n" + plain,
+            "a benign utf-7 cookie on line 2 under a shebang": b"#!/usr/bin/env python3\n# coding: utf-7\n" + plain,
+            "a benign vim style cookie": b"# vim: set fileencoding=utf-7 :\n" + plain,
+            "a benign emacs style cookie": b"# -*- coding: utf-7 -*-\n" + plain,
+            "a benign latin-1 cookie": b"# coding: latin-1\n" + plain,
+            "a benign latin-1 cookie on line 2": b"#!/usr/bin/env python3\n# coding: iso-8859-1\n" + plain,
+            "all CR line ends": ('"""doc"""\n' + refusal).replace("\n", "\r").encode("utf-8"),
+            "an invalid utf-8 byte after line 2": b'"""doc"""\n# note\n# \xff\n' + refusal.encode(),
+            "a CRLF line continuation backslash": b'"""doc"""\r\nimport sys\r\n\\\r\n' + refusal.split("import sys\n", 1)[1].replace("\n", "\r\n").encode(),
+        }
+        for byte in [*range(0, 9), 11, 12, *range(14, 32), 127]:
+            benign[f"control byte {byte:#04x} in a comment"] = b'"""doc"""\nimport sys\n#' + bytes([byte]) + b"\n" + refusal.split("import sys\n", 1)[1].encode()
+        for label, data in {**encodings, **benign}.items():
+            if not refusal_prefix_gap(data):
+                return f"a source with {label} was not refused (#5560)"
+        # imported_modules reads the bytes the way the interpreter does: a utf-7 comment that hides an import is seen.
+        hidden_import = base_dir / "hidden-import.py"
+        hidden_import.write_bytes(b"# coding: utf-7\n#+AAo-import colorsys\nimport sys\n")
+        if "colorsys" not in imported_modules(hidden_import):
+            return "imported_modules did not see an import hidden behind a coding cookie (#5560)"
+        return ""
+
+    def pin_5562():
+        # #5562: only a real docstring (a str constant) is stripped from the front. Any other first statement must be
+        # refused, however harmless it looks, so it cannot be mistaken for the docstring.
+        refusal, hidden, plain = pin_sources()
+        tail = refusal
+        for label, first in (("a call", "__import__('colorsys')\n"), ("a number", "1\n"), ("a bytes literal", "b'doc'\n"),
+                             ("an f-string", "f'{__import__(\"colorsys\")}'\n"), ("a name", "x\n"),
+                             ("a docstring-like call", "str('doc')\n"), ("an ellipsis", "...\n"), ("None", "None\n")):
+            if not gap(first + tail):
+                return f"{label} in the docstring slot was not refused (#5562)"
+        if gap('"""doc"""\n' + tail) or gap(tail):
+            return "a plain docstring or no docstring was refused (#5562)"
+        return ""
+
+    def pin_5563():
+        # #5563: the refusal body may call only print and sys.exit. Each other callable, with constant arguments and
+        # followed by the valid print and sys.exit, must be refused: each callee listed below is shown to be outside the whitelist.
+        head = 'import sys\nif __name__ == "__main__" and not sys.flags.isolated:\n'
+        for callee in ("exec", "eval", "compile", "getattr", "setattr", "open", "globals", "vars", "input", "breakpoint",
+                       "type", "os._exit", "sys.exit.__call__", "print.__call__"):
+            if not gap(f'{head}    {callee}("import colorsys")\n    print("refused")\n    sys.exit(1)\n'):
+                return f"a refusal body that calls {callee} was not refused (#5563)"
+        if gap(f'{head}    print("refused")\n    sys.exit(1)\n') or gap(f'{head}    print("a", "b")\n    sys.exit(2)\n'):
+            return "a refusal body of print and sys.exit calls was refused (#5563)"
+        return ""
+
+    def pin_5588():
+        # #5588/#5626: ANY exception from tokenize.detect_encoding refuses, not only the SyntaxError it raises for an unknown
+        # codec, a BOM with a different cookie and an undecodable first line (asserted below on the running
+        # interpreter; no other input was checked). The injected LookupError, StopIteration and RuntimeError make the broad
+        # catch load-bearing: narrowing it back to SyntaxError turns this pin red.
+        refusal, hidden, plain = pin_sources()
+        real = tokenize.detect_encoding
+        try:
+            for injected in (LookupError("injected"), StopIteration(), RuntimeError("injected")):
+                def boom(readline, injected=injected):
+                    raise injected
+
+                tokenize.detect_encoding = boom
+                try:
+                    why = refusal_prefix_gap(plain)
+                except Exception as exc:  # the injected failure must not escape: an escape is a fail-open crash path
+                    return f"a {type(injected).__name__} from detect_encoding escaped refusal_prefix_gap as {exc!r} (#5588)"
+                if "the source encoding cannot be determined" not in why:
+                    return f"a {type(injected).__name__} from detect_encoding did not refuse (#5588)"
+        finally:
+            tokenize.detect_encoding = real
+        for label, data in (("an unknown codec", b"# coding: nope\n" + plain), ("a BOM with a different cookie", b"\xef\xbb\xbf# coding: latin-1\n" + plain),
+                            ("an undecodable first line", b"# \xff\n" + plain)):
+            try:
+                tokenize.detect_encoding(iter(data.splitlines(keepends=True)).__next__)
+                return f"detect_encoding accepted {label}, so the comment's SyntaxError claim is untested (#5626)"
+            except Exception as exc:  # the type is the claim
+                if type(exc) is not SyntaxError:
+                    return f"detect_encoding raised {type(exc).__name__}, not SyntaxError, for {label} (#5626)"
+        if "the source encoding cannot be determined: unknown encoding" not in refusal_prefix_gap(b"# coding: nope\n" + plain):
+            return "an unknown coding cookie was not refused with the encoding reason (#5588)"
+        if refusal_prefix_gap(plain):
+            return "a plain utf-8 source was refused after the injected detect_encoding was restored (#5588)"
+        return ""
+
+    def pin_5589():
+        # #5589/#5625: a ValueError from ast.parse refuses. For a NUL byte ast.parse raised ValueError on 3.10.22 and
+        # SyntaxError on 3.11.17, 3.12.3 and 3.12.7 (measured); CONTROL_BYTES refuses NUL first. The injected ValueError
+        # keeps the arm load-bearing: dropping ValueError from the except turns this pin red. A real NUL is also run with
+        # CONTROL_BYTES disabled, so the arm is shown to catch whatever this interpreter raises for it. A real NUL and a
+        # real syntax error are pinned with their own reasons.
+        refusal, hidden, plain = pin_sources()
+        real = ast.parse
+        try:
+            def boom(*args, **kwargs):
+                raise ValueError("injected")
+
+            ast.parse = boom
+            try:
+                why = refusal_prefix_gap(plain)
+            except Exception as exc:  # an escaping ValueError would be a crash path, not a refusal
+                return f"a ValueError from ast.parse escaped refusal_prefix_gap as {exc!r} (#5589)"
+            if "the source does not parse: injected" not in why:
+                return f"a ValueError from ast.parse was not refused with the parse reason (#5589): {why!r}"
+        finally:
+            ast.parse = real
+        if "control byte" not in refusal_prefix_gap(plain + b"#\x00\n"):
+            return "a NUL byte was not refused with the control byte reason (#5589)"
+        try:
+            ast.parse(plain + b"#\x00\n")
+            return "ast.parse accepted a NUL byte, so the arm cannot be shown to catch it (#5625)"
+        except (SyntaxError, ValueError) as nul_exc:
+            print(f"INFO: self-test - ast.parse of a NUL byte raises {type(nul_exc).__name__} on {sys.version.split()[0]} (measured)")
+        real_control = CONTROL_BYTES
+        try:
+            globals()["CONTROL_BYTES"] = re.compile(rb"(?!)")
+            try:
+                why = refusal_prefix_gap(plain + b"#\x00\n")
+            except Exception as exc:  # the real exception of this interpreter must be caught by the arm
+                return f"a real NUL byte reached ast.parse and its {type(exc).__name__} escaped refusal_prefix_gap (#5625)"
+        finally:
+            globals()["CONTROL_BYTES"] = real_control
+        if "the source does not parse" not in why:
+            return f"a real NUL byte with CONTROL_BYTES disabled was not refused with the parse reason: {why!r} (#5625)"
+        if "the source does not parse" not in refusal_prefix_gap(b"def (\n" + plain):
+            return "a syntax error was not refused with the parse reason (#5589)"
+        if refusal_prefix_gap(plain):
+            return "a plain utf-8 source was refused after the injected ast.parse was restored (#5589)"
+        return ""
+
+    def pin_5590():
+        # #5590/#5622: every numbered rule R<n> of the refusal_prefix_gap docstring has an assertion group below, and the
+        # last check fails when the docstring numbers a rule that no group asserts.
+        refusal, hidden, plain = pin_sources()
+        tail = refusal.split("import sys\n", 1)[1].encode()
+        asserted = set()
+        for label, arg in (("a str", plain.decode("utf-8")), ("None", None), ("an int", 7)):  # R1
+            if refusal_prefix_gap(arg) != "the source is not bytes":
+                return f"the docstring says {label} is refused as not bytes but the reason was {refusal_prefix_gap(arg)!r} (R1)"
+        if refusal_prefix_gap(bytearray(plain)) or refusal_prefix_gap(bytearray(b"# coding: nope\n" + plain)) == "":
+            return "the docstring says a bytearray is judged as the bytes it holds but its verdict differs from the bytes verdict (R1, #5623)"
+        if refusal_prefix_gap(memoryview(plain)) != "the source is not bytes":
+            return "the docstring says an argument that is neither bytes nor bytearray is refused but a memoryview was not (R1, #5623)"
+        asserted.add("R1")
+        bom = b"\xef\xbb\xbf"  # R2
+        for cookie in (b"", b"# coding: utf-8\n", b"# coding: utf8\n", b"# coding: utf-8-sig\n", b"# coding: latin-1\n",
+                       b"# coding: utf-7\n", b"# coding: nope\n"):
+            if not refusal_prefix_gap(bom + cookie + plain):
+                return f"the docstring says a utf-8 BOM with cookie {cookie!r} is refused but it was accepted (R2)"
+        asserted.add("R2")
+        accepted = {"UTF_8 cookie": b"# coding: UTF_8\n", "utf-8-sig cookie without a BOM": b"# coding: utf-8-sig\n",
+                    "utf-8-x cookie": b"# coding: utf-8-x\n", "upper-case UTF-8 cookie": b"# coding: UTF-8\n",
+                    "lower-case utf8 cookie": b"# coding: utf8\n", "utf_8 cookie": b"# coding: utf_8\n",
+                    "mixed-case Utf-8 cookie": b"# coding: Utf-8\n", "utf-8 cookie on line 2 under a shebang": b"#!/usr/bin/env python3\n# coding: utf-8\n"}
+        for label, prefix in accepted.items():  # R3
+            if refusal_prefix_gap(prefix + plain):
+                return f"the docstring says a {label} is accepted but it was refused (R3, #5590)"
+        refused = {"UTF8 cookie": (b"# coding: UTF8\n" + plain, "declares the encoding UTF8"),
+                   "Utf8 cookie": (b"# coding: Utf8\n" + plain, "declares the encoding Utf8"),
+                   "utf-7 cookie": (b"# coding: utf-7\n" + plain, "declares the encoding utf-7"),
+                   "latin-1 cookie": (b"# coding: latin-1\n" + plain, "declares the encoding iso-8859-1"),
+                   "unknown codec": (b"# coding: nope\n" + plain, "the source encoding cannot be determined"),
+                   "utf-8 BOM alone": (bom + plain, "declares the encoding utf-8-sig"),
+                   "utf-8 BOM and a utf-8-sig cookie": (bom + b"# coding: utf-8-sig\n" + plain, "declares the encoding utf-8-sig")}
+        for label, (data, needle) in refused.items():
+            why = refusal_prefix_gap(data)
+            if needle not in why:
+                return f"the docstring says {label} is refused with {needle!r} but the reason was {why!r} (R3, #5590)"
+        # #5675, #5771: detect_encoding returns utf-16 for a utf-16 cookie on 3.9.25 to 3.13.16 and raises SyntaxError on
+        # 3.14.8. The cookie is judged before detect_encoding, so the reason is the same under the real detect_encoding
+        # and under one that raises the way 3.14.8 does.
+        real_detect, utf16 = tokenize.detect_encoding, b"# coding: utf-16\n" + plain
+
+        def detect_like_314(readline):
+            first = readline()
+            if b"utf-16" in first:
+                raise SyntaxError("invalid or missing encoding declaration")
+            lines = iter([first])
+            return real_detect(lambda: next(lines, b"") or readline())
+
+        try:
+            for label, detect in (("the running detect_encoding", real_detect), ("a 3.14-style detect_encoding", detect_like_314)):
+                tokenize.detect_encoding = detect
+                for data in (utf16, b"#!/usr/bin/env python3\n" + utf16, b"\n" + utf16,
+                             b"# vim: set fileencoding=utf-16 :\n" + plain):
+                    why = refusal_prefix_gap(data)
+                    if "the source declares the encoding utf-16, not plain utf-8" not in why:
+                        return f"a utf-16 cookie gave {why!r} under {label}, not the declared-encoding reason (R3, #5771)"
+                # #5771: a non-utf-8 cookie line was read differently by 3.14.8; it is refused before detect_encoding.
+                for data, needle in ((b"# \xff coding: latin-1\n" + plain, "line 1 can hold a coding cookie and is not"),
+                                     (b"\n# \xff\n" + plain, "line 2 can hold a coding cookie and is not utf-8"),
+                                     (b"x = 1\n# \xff\n" + plain, "the source is not strict utf-8")):
+                    why = refusal_prefix_gap(data)
+                    if needle not in why:
+                        return f"{data[:12]!r} gave {why!r} under {label}, not {needle!r} (R3, #5771)"
+        finally:
+            tokenize.detect_encoding = real_detect
+        # #5771: a source that starts with a utf-8 BOM is left to detect_encoding (the same reason on 3.9.25 to 3.14.8).
+        if cookie_gap(bom + b"# \xff\n" + plain) or cookie_gap(bom + b"# coding: latin-1\n" + plain):
+            return "the docstring says cookie_gap leaves a source that starts with a BOM to detect_encoding (R3, #5771)"
+        for label, spelling in (("UTF8", b"UTF8"), ("Utf8", b"Utf8"), ("utf-8-sig without a BOM", b"utf-8-sig"), ("utf_8", b"utf_8")):
+            try:
+                compile(b"# coding: " + spelling + b"\nx = 1\n", "f", "exec")
+            except SyntaxError as exc:
+                return f"the docstring says compile() accepts the cookie {label} but it raised {exc!r} (R3, #5624)"
+        try:
+            compile(b"# coding: nope\nx = 1\n", "f", "exec")
+            return "the docstring says compile() rejects an unknown codec but it accepted one (R3, #5624)"
+        except SyntaxError:
+            pass
+        for label, prefix, judged in (("blank line 1", b"\n", True), ("comment line 1", b"# note\n", True), ("a shebang", b"#!/usr/bin/env python3\n", True),
+                                      ("a CRLF blank line 1", b"\r\n", True), ("a code line 1", b"x = 1\n", False)):
+            why = refusal_prefix_gap(prefix + b"# coding: utf-7\n" + plain)
+            if ("declares the encoding utf-7" in why) != judged:
+                return f"the docstring says a cookie on line 2 after {label} is {'judged' if judged else 'not judged'} but the reason was {why!r} (R3, #5624)"
+        # #5771: cookie_gap itself (not detect_encoding) judges line 2 after a CRLF blank line 1.
+        if "utf-7" not in cookie_gap(b"\r\n# coding: utf-7\n" + plain):
+            return "the docstring says cookie_gap judges line 2 after a blank line 1 that ends in CRLF (R3, #5771)"
+        asserted.add("R3")
+        for label, data in {"a byte after line 2": b'"""doc"""\n# note\n# \xff\n' + refusal.encode(), "an overlong form": b'"""doc"""\n# note\n# \xc0\xaf\n' + refusal.encode(),
+                            "an encoded surrogate": b'"""doc"""\n# note\n# \xed\xa0\x80\n' + refusal.encode()}.items():  # R4
+            why = refusal_prefix_gap(data)
+            if "the source is not strict utf-8" not in why:
+                return f"the docstring says {label} that is not strict utf-8 is refused with that reason but it was {why!r} (R4)"
+        asserted.add("R4")
+        for byte in [*range(0, 9), 11, 12, *range(14, 32), 127]:  # R5: refused wherever it is
+            for where, data in (("at the end", plain + b"#" + bytes([byte]) + b"\n"), ("in the docstring", b'"""d' + bytes([byte]) + b'"""\n' + refusal.encode()),
+                                ("on line 1", b"#" + bytes([byte]) + b"\n" + plain)):
+                if "control byte" not in refusal_prefix_gap(data):
+                    return f"the docstring says control byte {byte:#04x} {where} is refused with the control byte reason but it was not (R5)"
+        # #5681: on 3.14 detect_encoding raises SyntaxError for a NUL on line 1 or 2 (3.13 and older return utf-8). The
+        # control-byte reason must not depend on that, so the NUL cases run again under a detect_encoding that does it.
+        def detect_nul_like_314(readline):
+            seen = [readline(), readline()]
+            if any(b"\x00" in line for line in seen):
+                raise SyntaxError("source code cannot contain null bytes")
+            lines = iter(seen)
+            return real_detect(lambda: next(lines, b"") or readline())
+
+        try:
+            tokenize.detect_encoding = detect_nul_like_314
+            for where, data in (("in the docstring on line 1", b'"""d\x00"""\n' + refusal.encode()), ("on line 1", b"#\x00\n" + plain),
+                                ("on line 2", b"# note\n#\x00\n" + plain)):
+                if "control byte" not in refusal_prefix_gap(data):
+                    return f"a NUL {where} under a 3.14-style detect_encoding was refused with {refusal_prefix_gap(data)!r}, not the control byte reason (R5, #5681)"
+            if refusal_prefix_gap(plain):
+                return "a plain source was refused under the 3.14-style detect_encoding (R5, #5681)"
+        finally:
+            tokenize.detect_encoding = real_detect
+        for label, data in {"a lone CR at the end": plain + b"#\r", "a CR before CR LF": plain.replace(b"\n", b"\r\r\n", 1)}.items():
+            if "control byte" not in refusal_prefix_gap(data):
+                return f"the docstring says {label} is refused with the control byte reason but it was not (R5)"
+        for label, data in {"a tab in a comment": plain + b"#\t\n", "CRLF line ends": plain.replace(b"\n", b"\r\n")}.items():
+            if refusal_prefix_gap(data):
+                return f"the docstring says {label} is not a refused control byte but it was refused: {refusal_prefix_gap(data)!r} (R5)"
+        asserted.add("R5")
+        bs = "ends with a line-continuation backslash"
+        for label, data in {"a comment ending in a backslash": b"# path C:\\\n" + plain,
+                            "a comment ending in a backslash after a cookie": b"# coding: utf-8\n# path C:\\\n" + plain,
+                            "a comment ending in a backslash with CRLF": b'"""doc"""\r\n# C:\\\r\n' + refusal.encode().replace(b"\n", b"\r\n"),
+                            "a real line continuation": b'"""doc"""\nimport sys\n\\\n' + tail,
+                            "a backslash that ends the docstring slot line": b'"""doc \\\nmore"""\n' + refusal.encode()}.items():  # R6
+            why = refusal_prefix_gap(data)
+            if bs not in why:
+                return f"the docstring says {label} is refused with the backslash reason but it was {why!r} (R6)"
+        below = plain.replace(b'print("refused")', b'print("refused", \\\n    "x")')
+        if b"\\\n" not in below or refusal_prefix_gap(below):
+            return "the docstring says only a line ABOVE the refusal is refused for a backslash, but a backslash line inside the refusal body was refused (R6)"
+        asserted.add("R6")
+        for label, first in (("a dynamic import", "__import__('colorsys')\n"), ("an eval", "x = eval('1')\n"), ("an exec", "exec('pass')\n"),
+                             ("a branch", "if False:\n    import json\n"), ("a class body", "class C:\n    import json\n"),
+                             ("a decorator", "@(lambda f: f)\ndef g():\n    pass\n"), ("a def", "def g():\n    pass\n")):  # R7
+            if not refusal_prefix_gap(('"""doc"""\nimport sys\n' + first + refusal.split("import sys\n", 1)[1]).encode()):
+                return f"the docstring says {label} above the refusal is refused but it was accepted (R7)"
+        asserted.add("R7")
+        marker = base_dir / "never-executed-5624.txt"  # the first paragraph: parsed with ast, never executed
+        marker.unlink(missing_ok=True)
+        if not refusal_prefix_gap(f'"""doc"""\nopen({str(marker)!r}, "w").close()\nimport sys\n'.encode() + tail) or marker.exists():
+            return "the docstring says the source is never executed but a statement above the refusal ran or was not refused (#5624)"
+        # #5674: 3.13 and later remove the common indentation of a docstring at compile time (3.12 and older keep it),
+        # so the rule numbers must read the same from both forms. Both forms are built here on every interpreter.
+        doc_lines = (refusal_prefix_gap.__doc__ or "").split("\n")
+        indents = [len(line) - len(line.lstrip()) for line in doc_lines[1:] if line.strip()]
+        dedented = "\n".join(doc_lines[:1] + [line[min(indents or [0]):] for line in doc_lines[1:]])
+        indented = "\n".join(dedented.split("\n")[:1] + ["    " + line for line in dedented.split("\n")[1:]])
+        if not re.search(r"^R1:", dedented, re.M) or not re.search(r"^    R1:", indented, re.M):
+            return "the 3.13-form and 3.12-form docstrings were not built with R1 at column 0 and at column 4 (#5674)"
+        numbered = numbered_rules(refusal_prefix_gap.__doc__)
+        for label, form in (("3.13 dedented", dedented), ("3.12 indented", indented)):
+            if numbered_rules(form) != numbered:
+                return f"the {label} docstring numbers the rules {sorted(numbered_rules(form))}, not {sorted(numbered)} (#5674)"
+        def wide_doc_lines(text):
+            doc_node = next(node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef)
+                            and node.name == "refusal_prefix_gap").body[0]
+            return [(doc_node.lineno + index, len(line)) for index, line in
+                    enumerate(text.split("\n")[doc_node.lineno - 1:doc_node.end_lineno]) if len(line) > 120]
+
+        # #5678: a planted 121-character docstring line is reported and a 120-character one is not.
+        plant = 'def refusal_prefix_gap(source):\n    """{}\n    """\n'
+        if wide_doc_lines(plant.format("x" * 114)) != [(2, 121)] or wide_doc_lines(plant.format("x" * 113)):
+            return "the docstring width check does not report exactly the planted 121-character line (#5678)"
+        if wide_doc_lines(source):
+            return f"the docstring has lines over 120 characters (line, length): {wide_doc_lines(source)} (#5678)"
+        if not numbered or numbered != asserted:
+            return f"the docstring numbers the rules {sorted(numbered)} but pin_5590 asserts {sorted(asserted)} (#5622)"
+        return ""
+
+    def run_pin(issue, check):
+        # #5627: a pin that raises is a failed pin named after itself, not a traceback that hides the pins after it.
+        try:
+            return check()
+        except Exception as exc:  # Exception only: KeyboardInterrupt and SystemExit still stop the self-test
+            return f"the pin {issue} raised {type(exc).__name__}: {exc}"
+
+    def raising_pin():
+        raise TypeError("planted")
+
+    def run_refusal_pins(table, pin_source):
+        """#5628, #5677: run every pin in the table while counting subprocess.Popen calls, then return the results
+        and the gap: the child processes the pins started, and any difference between the table and the pin_<number>
+        functions or names bound anywhere in pin_source (any depth, any indent, found by ast, not by a pattern)."""
+        real_popen, popen_calls = subprocess.Popen, []
+
+        def counting_popen(*args, **kwargs):
+            popen_calls.append(args)
+            return real_popen(*args, **kwargs)
+
+        subprocess.Popen = counting_popen
+        try:
+            results = {pin_issue: run_pin(pin_issue, pin_check) for pin_issue, pin_check in table.items()}
+        finally:
+            subprocess.Popen = real_popen
+        defined = set()
+        for node in ast.walk(ast.parse(pin_source)):
+            name = node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else \
+                node.id if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) else ""
+            if re.fullmatch(r"pin_\d+", name):
+                defined.add("#" + name[4:])
+        gap = [f"a pin started {len(popen_calls)} child process(es)"] if popen_calls else []
+        if set(table) != defined:
+            gap.append(f"the refusal_pins table {sorted(table)} is not the pin_<number> functions {sorted(defined)}")
+        return results, "; ".join(gap)
+
+    def popen_pin():
+        subprocess.Popen([sys.executable, "-I", "-c", ""], stdin=subprocess.DEVNULL).wait()
+        return ""
+
+    refusal_pins = {"#5510": pin_5510, "#5560": pin_5560, "#5562": pin_5562, "#5563": pin_5563, "#5588": pin_5588, "#5589": pin_5589, "#5590": pin_5590}
+    pin_results, pin_gap = run_refusal_pins(refusal_pins, source)
+    if pin_gap:
+        failures.append("refusal pin table")
+        print(f"FAIL: self-test - {pin_gap} (#5628)", file=sys.stderr)
+    # #5677: each half of the gap check has a planted case that must trip it, and only it.
+    green = {pin_issue: (lambda: "") for pin_issue in refusal_pins}
+    nested = source + "\nif True:\n    if True:\n        def pin_9998():\n            return ''\n"
+    plants = (("a table missing a pin", dict(list(green.items())[1:]), source, "is not the pin_<number>"),
+              ("a table with an extra pin", dict(green, **{"#9999": lambda: ""}), source, "is not the pin_<number>"),
+              ("a pin defined at a deeper indent", green, nested, "is not the pin_<number>"),
+              ("a pin bound by assignment", green, source + "\npin_9997 = None\n", "is not the pin_<number>"),
+              ("a pin that starts a child process", {"#9996": popen_pin}, "def pin_9996():\n    pass\n",
+               "child process"))
+    for plant_label, plant_table, plant_source, needle in plants:
+        plant_gap = run_refusal_pins(plant_table, plant_source)[1]
+        other = "child process" if needle != "child process" else "is not the pin_<number>"
+        if needle not in plant_gap or other in plant_gap:
+            failures.append(f"refusal pin plant {plant_label}")
+            print(f"FAIL: self-test - {plant_label} gave the gap {plant_gap!r}, not one naming {needle!r} (#5677)",
+                  file=sys.stderr)
+        else:
+            print(f"PASS: self-test - {plant_label} is reported by the refusal pin check (#5677)")
+    for pin_issue, pin_failure in pin_results.items():
+        if not pin_failure:
+            print(f"PASS: self-test - the refusal_prefix_gap pin {pin_issue} is green")
+        else:
+            failures.append(f"refusal pin {pin_issue}")
+            print(f"FAIL: self-test - the refusal_prefix_gap pin {pin_issue} failed: {pin_failure}", file=sys.stderr)
+
+    ran_after = []
+    planted_raise, after_result = [run_pin("#5627", c) for c in (raising_pin, lambda: ran_after.append(1) or "")]
+    if "raised TypeError: planted" not in planted_raise or after_result != "" or ran_after != [1]:
+        failures.append("refusal pin runner")
+        print(f"FAIL: self-test - a raising pin was not reported as a failed pin: {planted_raise!r} (#5627)", file=sys.stderr)
+    else:
+        print("PASS: self-test - a refusal pin that raises is reported as a failed pin and the later pins still run (#5627)")
 
     plant_failure = importlib_plant()
     if not plant_failure:
         print("PASS: self-test - the plant set equals the pinned imports and every planted file ran as the child reported (#5424)")
     else:
         failures.append("importlib plant")
-        print(f"FAIL: self-test - the importlib plant check failed: {plant_failure} (#5424, #5441)", file=sys.stderr)
+        print('FAIL: self-test category=module-isolation', file=sys.stderr)
 
     def importer_refusal():
         # #5377: a caller that imports the module skips the module-top refusal (it is gated on __name__ ==
@@ -1092,13 +1766,13 @@ def _self_test_cases() -> int:
         edit("tool limit is 103 tools", "tool limit is 103 tools\n```\n[link](https://e.invalid)")(root)
         reseal(root)
 
-    case("head backticks cannot close the summary fence (R4)", fence_check, True, "````diff")
+    case("head backticks cannot enter the summary (R4)", fence_check, True, "section=")
 
     def long_fence(root):
         edit("tool limit is 103 tools", "tool limit is 103 tools\n``````\n[link](https://e.invalid)")(root)
         reseal(root)
 
-    case("a long head backtick run gets a longer fence (R4)", long_fence, True, "```````diff")
+    case("a long head backtick run retains numeric section navigation (R4)", long_fence, True, "section=")
 
     def reseal_only(root):
         manifest = root / MANIFEST_REL
@@ -1189,11 +1863,11 @@ def _self_test_cases() -> int:
             compare(base_root, repo, base_sha, head_sha, scratch, guard.fixture_index_pins())
         except RuntimeError as exc:
             if needle in str(exc):
-                print(f"PASS: self-test - {label}")
+                print('PASS: self-test category=commit-ref-refused')
                 return
-            print(f"FAIL: self-test - {label}: refused with {exc} (wanted {needle!r})", file=sys.stderr)
+            print('FAIL: self-test category=commit-ref-refusal-kind', file=sys.stderr)
         else:
-            print(f"FAIL: self-test - {label}: not refused", file=sys.stderr)
+            print('FAIL: self-test category=commit-ref-accepted', file=sys.stderr)
         failures.append(label)
 
     work, base_sha, base_root = fresh_pair("sym")
@@ -1214,10 +1888,10 @@ def _self_test_cases() -> int:
         got = fenced(body)
         closes = got[2]
         if got[0] != want or closes != want[:-len("diff")] or got[1] != body:
-            print(f"FAIL: self-test - R5 fenced(): {label}: {got!r}", file=sys.stderr)
+            print('FAIL: self-test category=fence-control', file=sys.stderr)
             failures.append(label)
         else:
-            print(f"PASS: self-test - R5 fenced(): {label}")
+            print('PASS: self-test category=fence-control')
 
     # #5179: the trusted-path diff starts at the merge base, so a trusted change that landed on the base after
     # the head forked is not charged to the head (every other fixture is linear).
@@ -1225,7 +1899,7 @@ def _self_test_cases() -> int:
     repo = work / "repo"
     (repo / GUARD_REL).write_text("# the base moved on\n", encoding="utf-8")
     moved_sha = commit_all(repo, "base moves on")
-    subprocess.run(["git", "-C", str(repo), "checkout", "-q", fork_sha], check=True)
+    git(repo, "checkout", "-q", fork_sha)
     (repo / "docs").mkdir(parents=True, exist_ok=True)
     (repo / "docs" / "untrusted-note.md").write_text("x\n", encoding="utf-8")
     head_sha = commit_all(repo, "head change")
@@ -1234,14 +1908,14 @@ def _self_test_cases() -> int:
     except RuntimeError as exc:
         report, failed = f"RESULT: FAIL (closed) - {exc}", True
     if failed or "GUARD CHANGED" in report:
-        print(f"FAIL: self-test - R6 a base-side trusted change after the fork is charged to the head\n{report}",
+        print('FAIL: self-test category=merge-base-control',
               file=sys.stderr)
         failures.append("merge base")
     else:
         print("PASS: self-test - R6 a base-side trusted change after the fork is not charged to the head (#5179)")
 
-    # #5180: the COUNT CHANGED branch uses the same dynamic fence as the rule branch; no other census diff carries
-    # a backtick run, so a static fence there was never caught.
+    # #5180 / #6163 R2: hostile backticks still permit census classification and immutable navigation;
+    # the raw census diff is no longer an output field.
     work, _, _ = fresh_pair("countfence")
     repo = work / "repo"
     claude = repo / "CLAUDE.md"
@@ -1261,41 +1935,41 @@ def _self_test_cases() -> int:
         report, failed = compare(base_root, repo, fence_base, head_sha, work / "scratch", guard.fixture_index_pins())
     except RuntimeError as exc:
         report, failed = f"RESULT: FAIL (closed) - {exc}", True
-    if failed or "COUNT CHANGED" not in report or not re.search(r"\n`````diff\n.*?\n`````\n", report, re.S):
-        print(f"FAIL: self-test - R6 the COUNT CHANGED fence is not longer than a backtick run\n{report}",
+    if failed or "COUNT CHANGED" not in report or "/CLAUDE.md#L" not in report:
+        print('FAIL: self-test category=census-navigation',
               file=sys.stderr)
         failures.append("count fence")
     else:
-        print("PASS: self-test - R6 the COUNT CHANGED fence is longer than a backtick run in the census section "
+        print("PASS: self-test - R6 COUNT CHANGED retains immutable navigation for a backtick-bearing census section "
               "(#5180)")
 
-    # #5282: every head-controlled string printed outside a fence goes through span(), including text that holds a
-    # backtick run; the cases below carry backticks in head headings and in the guard message that quotes them.
+    # #5282: preserve the legacy span helper controls. R2 report tests below ensure that headings and
+    # guard messages instead produce numeric identifiers/counts, including backtick-bearing inputs.
     for raw, want in (("a", "` a `"), ("a ``` b", "```` a ``` b ````"), ("a\nb", "` a b `"),
                       ("`", "`` ` ``"), ("a`b", "`` a`b ``"),
                       ("a\rb", "` a b `"), ("a\u2028b", "` a b `")):  # #5381: CR and U+2028 break lines too
         if span(raw) == want:
-            print(f"PASS: self-test - span({raw!r}) is one code span (#5282)")
+            print('PASS: self-test category=span-control')
         else:
             failures.append(f"span {raw!r}")
-            print(f"FAIL: self-test - span({raw!r}) = {span(raw)!r}, wanted {want!r} (#5282)", file=sys.stderr)
+            print('FAIL: self-test category=span-control', file=sys.stderr)
 
     def tick_heading(root):
         target = root / "CLAUDE.md"
         target.write_text(target.read_text(encoding="utf-8") + "\n## added `x` heading\n\nbody\n", encoding="utf-8")
 
-    case("a head heading with a backtick is one code span (#5282)", tick_heading, True,
-         "RULE TEXT CHANGED (added): `` ## added `x` heading ``")
+    case("a head heading with a backtick has a closed structured diagnostic (#5282)", tick_heading, True,
+         "RULE TEXT CHANGED (added): section=")
 
     def duplicated_tick_heading(root):
         target = root / "CLAUDE.md"
         target.write_text(target.read_text(encoding="utf-8") + "\n## dup `y`\n\nbody\n\n## dup `y`\n\nbody\n",
                           encoding="utf-8")
 
-    case("a duplicated head heading with a backtick is one code span (#5282)", duplicated_tick_heading, True,
-         "RULE TEXT CHANGED (duplicated heading): `` ## dup `y` ``")
-    case("a base-guard refusal quoting a head heading with a backtick is one code span (#5282)",
-         duplicated_tick_heading, True, "- BASE GUARD REFUSES THE HEAD: `` FAIL: CLAUDE.md has the heading '## dup `y`' more than once")
+    case("a duplicated head heading with a backtick has a closed structured diagnostic (#5282)", duplicated_tick_heading, True,
+         "RULE TEXT CHANGED (duplicated heading): section=")
+    case("a base-guard refusal quoting a head heading with a backtick has a closed structured diagnostic (#5282)",
+         duplicated_tick_heading, True, "- BASE GUARD REFUSES THE HEAD: count=")
 
     work, _, _ = fresh_pair("countkey")
     repo = work / "repo"
@@ -1315,12 +1989,12 @@ def _self_test_cases() -> int:
         report, failed = compare(base_root, repo, key_base, head_sha, work / "scratch", guard.fixture_index_pins())
     except RuntimeError as exc:
         report, failed = f"RESULT: FAIL (closed) - {exc}", True
-    needle = "### COUNT CHANGED: `` ## Prime directive census `z` addendum ``"
+    needle = "### COUNT CHANGED (changed): section="
     if failed or needle not in report:
-        print(f"FAIL: self-test - the COUNT CHANGED heading is not one code span (#5282)\n{report}", file=sys.stderr)
+        print('FAIL: self-test category=census-section-id', file=sys.stderr)
         failures.append("count key span")
     else:
-        print("PASS: self-test - the COUNT CHANGED heading with a backtick is one code span (#5282)")
+        print("PASS: self-test - the COUNT CHANGED heading with a backtick has a closed structured diagnostic (#5282)")
 
     # #5376: a head census line that holds a literal "#" where the base had a number is a rule change, not a count.
     def hash_for_count(root):
@@ -1462,11 +2136,19 @@ def _self_test_cases() -> int:
     return 0
 
 
+class ClosedArgumentParser(argparse.ArgumentParser):
+    """Argument errors never echo unknown arguments or attacker-controlled paths."""
+
+    def error(self, message):
+        self.exit(2, "RESULT: FAIL (closed) - invalid comparison arguments\n")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = ClosedArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--base-root")
     parser.add_argument("--repo")
+    parser.add_argument("--event")
     parser.add_argument("--base-sha")
     parser.add_argument("--head-sha")
     parser.add_argument("--scratch")
@@ -1474,10 +2156,16 @@ def main() -> int:
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if not all((args.base_root, args.repo, args.base_sha, args.head_sha, args.scratch)):
+    event_args = args.event and args.base_root and args.scratch
+    local_args = all((args.base_root, args.repo, args.base_sha, args.head_sha, args.scratch))
+    if not event_args and not local_args:
         parser.error("--base-root, --repo, --base-sha, --head-sha and --scratch are required")
     return run(args)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        print("RESULT: FAIL (closed) - comparison execution failed", file=sys.stderr)
+        sys.exit(1)
