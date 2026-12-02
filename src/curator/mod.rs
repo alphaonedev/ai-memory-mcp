@@ -36,7 +36,11 @@
 mod bench_6043_tests;
 pub(crate) mod candidates;
 pub(crate) mod cluster;
-pub(crate) mod compaction;
+/// #8758 — `ConsolidationPass` and `ConsolidationRunReport` are exposed so
+/// integration tests (e.g. `tests/curator_owner_scope_partition_8758_pg.rs`)
+/// can drive the backend-agnostic compaction pass directly; internal items
+/// stay `pub(crate)`.
+pub mod compaction;
 pub(crate) mod persist;
 pub(crate) mod pipeline;
 /// v1.0.0 #3345 — curator self-report retention: the per-cycle daily rollup
@@ -55,6 +59,9 @@ pub mod reports;
 /// `run_decorrelation_probe` scans the Reflection corpus through the
 /// `MemoryStore` trait. Opt-in via `AI_MEMORY_REFLECT_DECORRELATION_MODE`.
 pub mod decorrelation_probe;
+/// #8758 — partition invariant tests (owner x scope x namespace x backend).
+#[cfg(test)]
+pub(crate) mod issue_8758_tests;
 pub mod reflection_pass;
 /// #1393 sub-unit 2 — curator transcript-classify pass. Entirely
 /// `sal`-gated: it operates exclusively through the `MemoryStore` trait

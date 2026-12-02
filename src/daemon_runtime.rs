@@ -12,7 +12,7 @@
 //! ## Public surface (post-W6)
 //!
 //! - [`run`] — top-level CLI dispatch (called from `main()`).
-//! - [`serve`] — full HTTP daemon body (TLS or plain).
+//! - [`serve`] — full HTTPS daemon body (in-process TLS only; #3705, #4006).
 //! - [`bootstrap_serve`] — testable struct-returning state builder.
 //! - [`build_router`] — composition wrapper around `lib::build_router`.
 //! - [`build_embedder`], [`build_vector_index`] — single canonical builders
@@ -327,7 +327,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Start the HTTP memory daemon.
+    /// Start the HTTPS memory daemon.
     ///
     /// **Tier resolution.** Unlike `mcp` / `store` / `recall`, the
     /// `serve` subcommand does NOT accept a `--tier` flag. The
@@ -1098,28 +1098,37 @@ pub use crate::migrate::MigrateArgs;
 
 #[derive(Args)]
 pub struct ServeArgs {
+    /// Address to bind. Without top-level `api_key` in `config.toml` a
+    /// non-loopback address is refused at boot (exit 75) and a loopback
+    /// address serves with no API-key authentication and logs a WARN;
+    /// `AI_MEMORY_REQUIRE_API_KEY=1` refuses a keyless bind on every address.
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
     #[arg(long, default_value_t = DEFAULT_PORT)]
     pub port: u16,
-    /// Path to PEM-encoded TLS certificate (may include the full chain).
-    /// Passing both `--tls-cert` and `--tls-key` switches `serve` to
-    /// HTTPS. rustls under the hood — no OpenSSL dep. Absent both
-    /// flags = plain HTTP (same as every previous release).
+    /// PEM TLS certificate (may include the full chain), paired with `--tls-key`;
+    /// rustls, no OpenSSL. Without these flags `serve` uses material installed by
+    /// `ai-memory tls import` or generated locally for a singleton, and refuses
+    /// otherwise; it never serves plaintext HTTP (#3705, #4006).
     #[arg(long, requires = "tls_key")]
     pub tls_cert: Option<PathBuf>,
-    /// Path to PEM-encoded TLS private key (PKCS#8 or RSA).
+    /// PEM TLS private key (PKCS#8, PKCS#1 RSA or SEC1 EC), paired with
+    /// `--tls-cert`; one without the other is refused at parse time.
     #[arg(long, requires = "tls_cert")]
     pub tls_key: Option<PathBuf>,
     /// Path to a file containing SHA-256 fingerprints of trusted client
     /// certificates, one per line (case-insensitive hex, optionally with
     /// `:` separators; comments start with `#`). When set, `serve`
-    /// demands client-cert mTLS on every connection and refuses any peer
-    /// whose cert fingerprint is not on the list. Requires `--tls-cert`
-    /// and `--tls-key`. This is the peer-mesh identity gate — a peer
-    /// without an authorised cert can't even open a TCP connection, let
-    /// alone hit `/sync/push`. Layer 2 of the peer-mesh crypto stack;
-    /// attested `agent_id` extraction (Layer 2b) lands post-v0.6.0.
+    /// requests a client certificate in the TLS handshake of every
+    /// connection and fails the handshake for a peer that presents none
+    /// or one whose fingerprint is not on the list, so that peer never
+    /// reaches an HTTP route such as `/sync/push`; the gate is the TLS
+    /// handshake, not TCP accept. Requires `--tls-cert` and `--tls-key`.
+    /// Without this flag no client certificate is requested and `serve`
+    /// logs a WARN; the sync endpoints still refuse a peer that is not
+    /// enrolled (#1789). Layer 2 of the peer-mesh crypto stack; the
+    /// certificate-to-agent binding (`AI_MEMORY_MTLS_AGENT_BINDING`,
+    /// #8357) builds on it.
     #[arg(long, requires = "tls_cert")]
     pub mtls_allowlist: Option<PathBuf>,
     /// Seconds to wait for in-flight requests to complete on graceful
@@ -2364,10 +2373,8 @@ pub async fn run(
                 let mode = app_config.resolve_hooks_enforce_mode();
                 let required = app_config.resolve_required_events();
                 if mode != HookEnforceMode::Off && !required.is_empty() {
-                    let all_hooks = HookConfig::default_path()
-                        .filter(|p| p.exists())
-                        .and_then(|p| HookConfig::load_from_file(&p).ok())
-                        .unwrap_or_default();
+                    // #9637: an existing hooks file that cannot be honoured refuses.
+                    let all_hooks = HookConfig::load_for_boot()?;
                     // `install_pre_event_enforce_gate_for_tests` is the ONLY
                     // public installer for the process-global gate (the `_for_tests`
                     // suffix names its introduction, not a `#[cfg(test)]` guard);
@@ -5885,17 +5892,18 @@ fn require_api_key_strict_value(value: Option<&str>) -> bool {
 /// front of the daemon, so a non-loopback bind without in-process TLS is an
 /// accepted posture.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a plaintext
-/// non-loopback bind is silently permitted instead of emitting the hard M2
-/// posture WARN.
+/// #3705 removed this hatch: a truthy value now refuses boot as a downgrade
+/// path ([`allow_plaintext_nonloopback_enabled`]); it never permits a
+/// plaintext bind (#4006).
 pub const ENV_ALLOW_PLAINTEXT_NONLOOPBACK: &str = "AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK";
 
 /// #2032 M2 (class-a, 5-agent vote `4d3ea1c5`) — env name for the
 /// fail-closed-now TLS opt-in. When truthy the operator demands in-process
 /// TLS on every bind; a plaintext bind is refused.
 ///
-/// Consumed by [`tls_bind_guard`] (tranche 3): when set, a bind without a
-/// `--tls-cert` / `--tls-key` pair is refused (fail-closed-now).
+/// Since #3705 the floor is always in force ([`require_tls_enabled`]); a
+/// falsy or unrecognised value refuses boot rather than making TLS optional
+/// (#4006).
 pub const ENV_REQUIRE_TLS: &str = "AI_MEMORY_REQUIRE_TLS";
 
 /// #2032 M2 → #3705 — the `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK` hatch is a
@@ -6365,7 +6373,7 @@ pub async fn bootstrap_serve(
     refuse_postgres_store_url_without_feature(None)?;
 
     let normalized_api_key: Option<String> =
-        app_config.api_key.clone().filter(|k| !k.trim().is_empty());
+        crate::handlers::transport::boot_shared_key(app_config.api_key.as_deref());
     match api_key_bind_guard(
         normalized_api_key.is_some(),
         args.host.as_str(),
@@ -6418,10 +6426,9 @@ pub async fn bootstrap_serve(
     tls_bind_guard(true, args.host.as_str(), args.port)?;
 
     // v1.0.0 #3474 — record whether THIS listener may carry a freshly minted
-    // bearer credential. The #2032 M2 guard above only WARNs on a plaintext
-    // non-loopback bind (and `AI_MEMORY_ALLOW_PLAINTEXT_NONLOOPBACK=1`
-    // silences even that), which is a survivable posture for content and an
-    // unsurvivable one for handing out a per-agent api-key in the clear. The
+    // bearer credential. (Before #3705 the #2032 M2 guard only WARNed on a
+    // plaintext non-loopback bind; the guard above now refuses every
+    // plaintext bind, #4006.) The
     // mint route consults this marker and refuses; the REVOKE route does not,
     // because refusing a revocation is strictly worse than performing one over
     // a channel the operator already accepted. Default is `false` (refuse), so
@@ -6787,6 +6794,10 @@ pub async fn bootstrap_serve(
         app_config.api_key.clone(),
     )
     .context("federation config")?;
+    // #9996 — peers are deny-scoped unless AI_MEMORY_FED_PEER_OUTBOUND_SCOPE
+    // opens them (a malformed value refuses boot); one WARN per unscoped peer.
+    federation = federation::outbound_scope::install_for_serve(federation)
+        .context("federation outbound scope")?;
 
     // v1.0.0 TRACT G16 (#1830) — durability-model boot disclosure: the first
     // production consumer of `resolve_durability_model` (the #2213 audit's F6
@@ -7492,9 +7503,10 @@ pub async fn bootstrap_serve(
 
     // #3155 — an operator who deliberately set
     // `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce` with ZERO enrolled
-    // per-agent keys gets a control that is fully inert (the #1985
-    // unsatisfiable-default trap makes inert-when-empty correct), and used to
-    // get no signal at all that it was disarmed. Boot now says so — WARN under
+    // per-agent keys used to get no signal at all about that posture. Since
+    // #9341 B-1 the funnel refuses every unproven named caller in it, so only
+    // the anonymous principal and certificate-mapped callers are served. Boot
+    // says so — WARN under
     // the default posture (never a silently-tightened default), REFUSE under
     // `asi-hard`, which does not permit a security control to be disabled.
     // Same shape as the #1570 admin-gate boot WARN below and the #3065 gate
@@ -8091,7 +8103,8 @@ fn classify_server_failure(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Run the HTTP memory daemon. Loads TLS state, builds `AppState`, spawns
-/// lifecycle-owned workers, and binds a listener (TLS or plain HTTP). On every
+/// lifecycle-owned workers, and binds a TLS listener (never plain HTTP; #3705,
+/// #4006). On every
 /// exit path it quiesces writers, drains deferred audit, and either completes
 /// final witness/WAL certification or returns [`FatalShutdownError`].
 #[allow(clippy::too_many_lines)]
@@ -8103,6 +8116,8 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    // #9637: a hooks file that exists but cannot be honoured refuses boot.
+    let startup_hooks = crate::hooks::config::HookConfig::load_for_boot()?;
 
     let mut bootstrap = match bootstrap_serve(&db_path, &args, app_config).await {
         Ok(bootstrap) => bootstrap,
@@ -8174,14 +8189,11 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
     // install it (byte-identical to pre-#1924). Idempotent OnceLock: harmless if
     // an MCP server on the same process already installed it.
     {
-        use crate::hooks::{HookEnforceMode, config::HookConfig};
+        use crate::hooks::HookEnforceMode;
         let mode = app_config.resolve_hooks_enforce_mode();
         let required = app_config.resolve_required_events();
         if mode != HookEnforceMode::Off && !required.is_empty() {
-            let all_hooks = HookConfig::default_path()
-                .filter(|p| p.exists())
-                .and_then(|p| HookConfig::load_from_file(&p).ok())
-                .unwrap_or_default();
+            let all_hooks = startup_hooks;
             // `install_pre_event_enforce_gate_for_tests` is the ONLY public
             // installer for the process-global `PRE_EVENT_ENFORCE_GATE`
             // (`set_pre_event_enforce_gate` and the gate itself are private to
@@ -8302,10 +8314,12 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                 tls::load_mtls_rustls_config(cert, key, allowlist_path).await?
             } else {
                 tracing::warn!(
-                    "TLS enabled but mTLS NOT configured — sync endpoints \
-                 (/api/v1/sync/push, /api/v1/sync/since) accept any client. \
-                 Set --mtls-allowlist for production peer-mesh deployments \
-                 (red-team #231)."
+                    "TLS enabled but mTLS NOT configured — no client certificate \
+                 is requested, so the TLS transport admits any client; the sync \
+                 endpoints (/api/v1/sync/push, /api/v1/sync/since) still refuse a \
+                 peer that is not enrolled (AI_MEMORY_FED_ALLOW_UNENROLLED_PEERS=1 \
+                 lifts that). Set --mtls-allowlist for production peer-mesh \
+                 deployments (red-team #231)."
                 );
                 tls::load_rustls_config(cert, key).await?
             };
@@ -8999,6 +9013,7 @@ pub async fn sync_cycle_once(
     peer_url: &str,
     api_key: Option<&str>,
     batch_size: usize,
+    outbound_scope: &crate::federation::outbound_scope::PeerOutboundScope,
 ) -> Result<()> {
     let peer_url = peer_url.trim_end_matches('/');
     // #3675 / #3687 / #3711 — the peer's DURABLE identity (the `sync_state`
@@ -9242,81 +9257,18 @@ pub async fn sync_cycle_once(
         }
     }
 
-    // --- PUSH --------------------------------------------------------
-    let last_pushed = {
-        let conn = db::open(db_path)?;
-        db::sync_state_last_pushed(&conn, local_agent_id, peer_key)
-    };
-    let outgoing = {
-        let conn = db::open(db_path)?;
-        db::memories_updated_since(&conn, last_pushed.as_deref(), batch_size)?
-    };
-    let push_count = outgoing.len();
-    let latest_pushed = outgoing.last().map(|m| m.updated_at.clone());
-
-    if !outgoing.is_empty() {
-        let body = serde_json::json!({
-            (field_names::SENDER_AGENT_ID): local_agent_id,
-            "sender_clock": { "entries": {} },
-            "memories": outgoing,
-            "dry_run": false,
-        });
-        // #2297 — serialise the body ONCE so the signature input matches the
-        // wire bytes the receiver sees. Sending via `.body(bytes)` + explicit
-        // content-type (rather than `.json(&body)`, which re-serialises)
-        // guarantees the signed bytes are byte-identical to what the receiver's
-        // `verify_signature_or_reject` reads — the same discipline the working
-        // /sync/push client uses (`src/federation/sync.rs`).
-        let body_bytes = serde_json::to_vec(&body)?;
-        // v0.7.0 #238 — attach `x-peer-id` so the receiver attests
-        // body.sender_agent_id against our wire-level peer identity.
-        let mut req = client
-            .post(format!("{peer_url}/api/v1/sync/push"))
-            .header(crate::HEADER_AGENT_ID, local_agent_id)
-            .header(
-                crate::federation::peer_attestation::PEER_ID_HEADER,
-                local_agent_id,
-            )
-            .header(crate::HEADER_CONTENT_TYPE, crate::MIME_JSON)
-            .body(body_bytes.clone());
-        if let Some(key) = api_key {
-            req = req.header(crate::HEADER_API_KEY, key);
-        }
-        // #2297 — sign the outbound /sync/push POST body with the daemon signing
-        // key (loaded from local_agent_id's on-disk keypair) so an ENROLLED peer
-        // accepts the push under the default AI_MEMORY_FED_REQUIRE_SIG=1 posture —
-        // the receiver's verify_signature_or_reject gate otherwise refuses an
-        // enrolled peer's unsigned POST with 401 x_memory_sig_missing. This is the
-        // PUSH sibling of the #2290/#2296 pull-side signing above: mirrors the
-        // working /sync/push client (`src/federation/sync.rs`) — signs
-        // `body_bytes || 0x00 || nonce` per the #922 nonce binding + attaches the
-        // X-Memory-Sig / X-Memory-Nonce headers. Unsigned when no key is on disk
-        // (preserves the permissive / unenrolled posture).
-        let push_signing_key = crate::governance::audit::load_daemon_signing_key(local_agent_id)
-            .ok()
-            .flatten();
-        if let Some(sk) = push_signing_key.as_ref() {
-            let nonce = uuid::Uuid::new_v4().to_string();
-            let sig_header =
-                crate::federation::signing::sign_body_with_nonce_header(sk, &body_bytes, &nonce);
-            req = req
-                .header(crate::federation::signing::SIGNATURE_HEADER, sig_header)
-                .header(crate::federation::signing::NONCE_HEADER, nonce);
-        }
-        let resp = req.send().await.map_err(|e| {
-            anyhow::anyhow!(
-                "sync-daemon: push {}",
-                crate::url_display::network_failure(&e)
-            )
-        })?;
-        if !resp.status().is_success() {
-            anyhow::bail!("sync-daemon: push status {}", resp.status());
-        }
-        if let Some(at) = latest_pushed {
-            let conn = db::open(db_path)?;
-            db::sync_state_record_push(&conn, local_agent_id, peer_key, &at)?;
-        }
-    }
+    // --- PUSH (#9996: cut to the peer's outbound scope) ---------------
+    let push_count = crate::federation::sync_daemon_push::push_window(
+        client,
+        db_path,
+        local_agent_id,
+        peer_url,
+        peer_key,
+        api_key,
+        batch_size,
+        outbound_scope,
+    )
+    .await?;
 
     tracing::info!("sync-daemon: peer={peer_key} pulled={pull_count} pushed={push_count}");
     Ok(())
@@ -9391,9 +9343,14 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
     let local_agent_id_arc: Arc<str> = Arc::from(local_agent_id.as_str());
     let api_key_arc: Option<Arc<str>> = api_key.as_deref().map(Arc::from);
     let peers_arc: Vec<Arc<str>> = peers.iter().map(|s| Arc::from(s.as_str())).collect();
+    // #9996 — each peer's outbound scope (deny unless opened), one WARN per
+    // unscoped peer; a malformed value or unknown key refuses to start.
+    let scopes = crate::federation::outbound_scope::sync_daemon_scopes(&peers)
+        .context("sync-daemon outbound scope")?;
     loop {
         let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-        for peer_url in &peers_arc {
+        for (peer_url, scope) in peers_arc.iter().zip(&scopes) {
+            let scope = Arc::clone(scope);
             let client = client.clone();
             let db_path = db_path_owned.clone();
             let local_agent_id = local_agent_id_arc.clone();
@@ -9407,6 +9364,7 @@ pub async fn run_sync_daemon_with_shutdown_using_client(
                     &peer_url,
                     api_key.as_deref(),
                     batch_size,
+                    &scope,
                 )
                 .await
                 {

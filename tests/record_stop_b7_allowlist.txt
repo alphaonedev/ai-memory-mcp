@@ -192,3 +192,10 @@ src/store/postgres/native_backup.rs	native_restore_pg
 # (no &self to call PostgresStore::gate_record_stop; sole caller is
 # PostgresStore::apply_atom_columns).
 src/store/postgres_atom_columns.rs	apply
+# #4025 / #10461 — crash-safe pending-approval completion marker recording that
+# an already-approved federated action's effect landed (takes &Connection inside
+# the pending-action completion funnel).
+src/storage/pending_approve_execute_4025.rs	mark_effect_applied
+# #10027 / #10455 — admin-only portability lineage-import gate restamping the
+# registration genesis CID on restore inside the import transaction.
+src/storage/pubkey_history.rs	restamp_registration_genesis_cid

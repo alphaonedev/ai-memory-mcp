@@ -956,6 +956,17 @@ pub mod lockout;
 pub mod migration_meta;
 pub mod migrations;
 pub mod model_attest;
+// #4025 — federated approval committed only after its effect landed.
+mod pending_approve_execute_4025;
+pub use pending_approve_execute_4025::{
+    EFFECT_MARKER_ABSENT_SQL, EFFECT_MARKER_KEY, FederatedApproveOutcome,
+    PG_COUNT_APPROVED_UNMARKED_SQL, PG_EFFECT_MARKER_ABSENT_SQL, RESERVED_PAYLOAD_KEYS,
+    approve_execute_pending_action, count_approved_without_effect_marker, mark_effect_applied,
+    payload_has_effect_marker, strip_reserved_payload_keys,
+};
+#[cfg(feature = "sal-postgres")]
+pub(crate) use pending_approve_execute_4025::{marker_absent_pg, marker_present_pg};
+pub(crate) use pending_approve_execute_4025::{marker_absent_sqlite, marker_present_sqlite};
 /// #1955 [P1][R45] — substrate record-stop actuator (storage layer): the
 /// non-feature-gated flag registry + attestation logic + the
 /// `StorageError::RecordStopped` `db::`-funnel gate. Lives here (not under
@@ -2996,6 +3007,15 @@ pub fn capture_turn_idempotent(
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
+        // #7029 (H1) — test-only fault point between the memories INSERT and
+        // the signed-event append; the closure's Err rolls the whole tx back.
+        #[cfg(test)]
+        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+            ));
+        }
         // #7241 - the anchor is emitted when `write_txn` commits.
         let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
@@ -3144,6 +3164,15 @@ where
         })
         .map_err(|e| idempotent_err(ERR_DEDUP_INSERT, e))?;
 
+        // #7029 (H1) — test-only fault point between the memories INSERT and
+        // the signed-event append; the closure's Err rolls the whole tx back.
+        #[cfg(test)]
+        if crate::recover::durability::fail_before_signed_commit_decision(&inserted_id) {
+            return Err(format!(
+                "SIGNED_EVENTS_APPEND_FAILED: {}",
+                crate::recover::durability::INJECTED_BEFORE_SIGNED_COMMIT_MSG
+            ));
+        }
         // #7241 - the anchor is emitted when `write_txn` commits.
         let anchor = crate::signed_events::append_signed_event_no_tx(conn, &write.signed_event)
             .map_err(|e| format!("SIGNED_EVENTS_APPEND_FAILED: {e}"))?;
@@ -8430,7 +8459,7 @@ pub fn recall(
     // `None` = no valid-time filter (bound to ?13, NULL-guarded in the SQL).
     valid_at: Option<&str>,
 ) -> Result<(Vec<(Memory, f64)>, BudgetOutcome)> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::eval_clock::now().to_rfc3339();
     let fts_query = sanitize_fts_query(context, true);
     // Pre-ship 3x7 (#1834) — canonicalize the AS-OF instant before the ?13
     // TEXT bind so byte comparison against the canonical stored bounds is
@@ -14637,6 +14666,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 }
 
 mod pubkey_history;
+pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
 use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
@@ -14644,13 +14674,13 @@ pub use pubkey_history::{
     bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge, issue_pubkey_bind_challenge,
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
+pub(crate) use pubkey_history::{
+    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+};
 #[cfg(feature = "sal-postgres")]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
-};
-pub(crate) use pubkey_history::{
-    select_agent_pubkey_version_at, strip_unproven_agent_pubkey_binding,
-    validate_agent_pubkey_transition_time,
 };
 
 /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
@@ -16331,7 +16361,9 @@ pub(crate) fn gc_for_caller(
             Err(e) => tracing::warn!("expired bind-challenge reap failed (in gc): {e}"),
         }
     }
-    let now = Utc::now().to_rfc3339();
+    let real = Utc::now();
+    let cutoff = crate::eval_clock::at(real).to_rfc3339();
+    let now = real.to_rfc3339();
     let expired_chunk_ids =
         format!("SELECT id FROM memories WHERE {SQL_GC_EXPIRED_WHERE} ORDER BY rowid LIMIT ?3");
     // #1579 B6 (F5.7) — bounded-lock-hold chunked sweep. Each loop
@@ -16366,7 +16398,7 @@ pub(crate) fn gc_for_caller(
               cid, cid_genesis)
                      SELECT id, tier, namespace, title, content, tags, priority, confidence,
                             source, access_count, created_at, updated_at, last_accessed_at,
-                            expires_at, ?1, 'ttl_expired', metadata,
+                            expires_at, ?4, 'ttl_expired', metadata,
                             embedding, embedding_dim, embedding_space, tier, expires_at,
                             reflection_depth, atomised_into, atom_of, memory_kind,
                             entity_id, persona_version, citations, source_uri, source_span,
@@ -16376,7 +16408,7 @@ pub(crate) fn gc_for_caller(
                      FROM memories
                      WHERE id IN ({expired_chunk_ids})"
                 ))?;
-                archive_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+                archive_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS, now])?;
                 // #3161 (v1.0.0) — DATA-LOSS CLOSE. The archive copy above
                 // moves only the memory ROW; `memory_links` carries an
                 // `ON DELETE CASCADE` FK on both endpoints, so the DELETE at
@@ -16394,7 +16426,7 @@ pub(crate) fn gc_for_caller(
                 // the `DELETE` below both target — so the three statements
                 // provably pin to the identical row set inside this
                 // `BEGIN IMMEDIATE`, with no materialized id list to drift.
-                // The edge's `archived_at` binds `?1`, the same stamp the
+                // The edge's `archived_at` binds `?4`, the same real stamp the
                 // memory row's archive copy takes, so a row and its edges
                 // carry ONE archive timestamp.
                 //
@@ -16414,13 +16446,13 @@ pub(crate) fn gc_for_caller(
                           valid_until, observed_by, signature, attest_level, archived_at,
                           source_cid, target_cid)
                      SELECT source_id, target_id, relation, created_at, valid_from,
-                            valid_until, observed_by, signature, attest_level, ?1,
+                            valid_until, observed_by, signature, attest_level, ?4,
                             source_cid, target_cid
                      FROM memory_links
                      WHERE source_id IN ({expired_chunk_ids})
                         OR target_id IN ({expired_chunk_ids})"
                 ))?;
-                links_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+                links_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS, now])?;
             }
             // APPEND-ONLY-SANCTIONED (#1823 G6) — capture-then-compact:
             // append ONE identity-only EXPIRE leaf per doomed row IN THIS
@@ -16433,7 +16465,7 @@ pub(crate) fn gc_for_caller(
                      WHERE id IN ({expired_chunk_ids})"
                 ))?;
                 let doomed: Vec<(String, String, i64)> = leaf_stmt
-                    .query_map(params![now, caller, GC_CHUNK_ROWS], |r| {
+                    .query_map(params![cutoff, caller, GC_CHUNK_ROWS], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
@@ -16461,7 +16493,7 @@ pub(crate) fn gc_for_caller(
                      FROM memories WHERE id IN ({expired_chunk_ids})"
                 ))?;
                 let evicted: Vec<(String, String, Option<String>)> = evict_stmt
-                    .query_map(params![now, caller, GC_CHUNK_ROWS], |r| {
+                    .query_map(params![cutoff, caller, GC_CHUNK_ROWS], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
@@ -16472,7 +16504,7 @@ pub(crate) fn gc_for_caller(
             let mut delete_stmt = conn.prepare_cached(&format!(
                 "DELETE FROM memories WHERE id IN ({expired_chunk_ids})"
             ))?;
-            let deleted = delete_stmt.execute(params![now, caller, GC_CHUNK_ROWS])?;
+            let deleted = delete_stmt.execute(params![cutoff, caller, GC_CHUNK_ROWS])?;
             Ok(deleted)
         })();
         match result {
@@ -20677,7 +20709,7 @@ fn prepare_hybrid_query<'a>(
     // v0.8.0 #1720 A3 — read-path visibility caller. See [`HybridPrep`].
     caller: Option<&str>,
 ) -> HybridPrep<'a> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::eval_clock::now().to_rfc3339();
     let fts_query = sanitize_fts_query(context, true);
     let prefixes = compute_visibility_prefixes(as_agent);
     let (fts_hierarchy_in, hierarchy_active) = hierarchy_in_clause(namespace);
@@ -23450,6 +23482,9 @@ pub fn queue_pending_action(
     payload: &serde_json::Value,
 ) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
+    // #4416 — the server-only execution marker is never caller-writable.
+    let mut payload = payload.clone();
+    strip_reserved_payload_keys(&mut payload);
     escalation_deferral::insert_pending_action_row(
         conn,
         &id,
@@ -23457,7 +23492,7 @@ pub fn queue_pending_action(
         namespace,
         memory_id,
         requested_by,
-        payload,
+        &payload,
     )?;
     Ok(id)
 }
@@ -23507,8 +23542,11 @@ pub fn queue_pending_action(
 /// (identical `requested_by`) still converges.
 pub fn upsert_pending_action(conn: &Connection, pa: &PendingAction) -> Result<()> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let payload_json = serde_json::to_string(&pa.payload)?;
-    conn.execute(
+    // #4416 — the wire never carries the server-only execution marker.
+    let mut payload = pa.payload.clone();
+    strip_reserved_payload_keys(&mut payload);
+    let payload_json = serde_json::to_string(&payload)?;
+    const SQL_UPSERT_PENDING_ACTION: &str = concat!(
         "INSERT INTO pending_actions
          (id, action_type, memory_id, namespace, payload, requested_by,
           requested_at, status, decided_by, decided_at, approvals)
@@ -23517,11 +23555,19 @@ pub fn upsert_pending_action(conn: &Connection, pa: &PendingAction) -> Result<()
             action_type  = excluded.action_type,
             memory_id    = excluded.memory_id,
             namespace    = excluded.namespace,
-            payload      = excluded.payload,
+            payload      = CASE WHEN ",
+        marker_present_sqlite!("pending_actions.payload"),
+        "
+                THEN json_set(excluded.payload, '$.__effect_applied_at',
+                              json_extract(pending_actions.payload, '$.__effect_applied_at'))
+                ELSE excluded.payload END,
             requested_by = excluded.requested_by,
             requested_at = excluded.requested_at
          WHERE pending_actions.status = 'pending'
-           AND pending_actions.requested_by = excluded.requested_by",
+           AND pending_actions.requested_by = excluded.requested_by"
+    );
+    conn.execute(
+        SQL_UPSERT_PENDING_ACTION,
         params![
             pa.id,
             pa.action_type,
@@ -23626,9 +23672,18 @@ pub fn decide_pending_action(
     crate::storage::record_stop::gate_storage_conn(conn)?;
     let new_status = if approve { "approved" } else { "rejected" };
     let now = Utc::now().to_rfc3339();
+    // #4345 — a REFUSAL never lands over an applied effect: a `pending` row
+    // carrying the execution marker only moves forward (to `approved`).
     let updated = conn.execute(
-        "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3
-         WHERE id = ?4 AND status = 'pending'",
+        &format!(
+            "UPDATE pending_actions SET status = ?1, decided_by = ?2, decided_at = ?3
+             WHERE id = ?4 AND status = 'pending' AND ({guard})",
+            guard = if approve {
+                "1 = 1"
+            } else {
+                EFFECT_MARKER_ABSENT_SQL
+            }
+        ),
         params![new_status, decided_by, now, id],
     )?;
     // S5-M2: emit a `pending_action.denied` audit row when the transition
@@ -23642,6 +23697,10 @@ pub fn decide_pending_action(
     }
     Ok(updated > 0)
 }
+
+/// #4025 — the audit event type appended once an approved pending action's
+/// effect has landed. One name for every emit site on both backends.
+pub(crate) const PENDING_ACTION_APPROVED_EVENT: &str = "pending_action.approved";
 
 /// v0.7.0 S5-M1/M2 — append a `pending_action.<state>` row to
 /// `signed_events` so the audit chain captures every governance
@@ -24068,10 +24127,9 @@ pub fn approve_with_approver_type_gated(
         return Ok(ApproveOutcome::NotFound);
     };
     if pa.status != "pending" {
-        return Ok(ApproveOutcome::Rejected(format!(
-            "already decided: status={}",
-            pa.status
-        )));
+        return Ok(ApproveOutcome::Rejected(
+            crate::errors::msg::pending_already_decided(&pa.status),
+        ));
     }
     // Resolve the namespace's approver type. If no policy, default to Human —
     // which accepts any approval (back-compat with 1.9 callers).
@@ -24346,12 +24404,56 @@ pub fn execute_pending_action_gated(
             },
         ));
     }
+    // #4416/F3 — a row whose execution marker is set (the marker is only ever
+    // written server-side, after an effect) has its effect applied: the local
+    // approve-then-execute path must not run it a second time.
+    if payload_has_effect_marker(&pa.payload) {
+        emit_pending_action_event(
+            conn,
+            &pa,
+            PENDING_ACTION_APPROVED_EVENT,
+            pa.decided_by.as_deref(),
+        );
+        return Ok(None);
+    }
+    let memory_id = execute_pending_effect(conn, &pa, owner_gate)?;
+    // #4345 — stamp the execution marker so a later federated redelivery (and
+    // `doctor`) can tell this approval's effect landed. The effect already
+    // committed: a stamping failure is logged, never rolled into the result.
+    if let Err(e) = mark_effect_applied(conn, &pa.id) {
+        tracing::warn!(
+            "execute_pending_action: execution marker not stamped for {}: {e}",
+            pa.id
+        );
+    }
+    // S5-M1: emit the approve audit row after the side-effecting write
+    // succeeded so the audit chain reflects the post-execute state. The
+    // emit is best-effort (warn-only) so an audit-side failure does not
+    // roll back the governance decision.
+    emit_pending_action_event(
+        conn,
+        &pa,
+        PENDING_ACTION_APPROVED_EVENT,
+        pa.decided_by.as_deref(),
+    );
+    Ok(memory_id)
+}
+
+/// #4025 — the side-effecting half of [`execute_pending_action`], split out so
+/// the federated approve funnel can run the effect BEFORE it commits the
+/// approval (see `pending_approve_execute_4025`). `pa` is the row to execute
+/// as-if approved; the caller owns the status contract.
+fn execute_pending_effect(
+    conn: &Connection,
+    pa: &PendingAction,
+    owner_gate: Option<ExecuteOwnerGate<'_>>,
+) -> Result<Option<String>> {
     // S5-H4: refuse approver-on-behalf laundering BEFORE the side-effecting
     // write. Emit an audit row on refusal so the laundering attempt is
     // captured by the signed_events chain even when the substrate
     // bails the execute.
-    if let Err(e) = verify_payload_agent_id(&pa) {
-        emit_pending_action_event(conn, &pa, "pending_action.refused_agent_id_mismatch", None);
+    if let Err(e) = verify_payload_agent_id(pa) {
+        emit_pending_action_event(conn, pa, "pending_action.refused_agent_id_mismatch", None);
         return Err(e);
     }
     let memory_id = match pa.action_type.as_str() {
@@ -24491,7 +24593,7 @@ pub fn execute_pending_action_gated(
                 // #8564: the gate and the delete share one transaction.
                 connection::in_write_txn(conn, || {
                     if let Some(gate) = owner_gate {
-                        gate(conn, &pa, &mid, ExecuteArm::Delete)?;
+                        gate(conn, pa, &mid, ExecuteArm::Delete)?;
                     }
                     delete(conn, &mid)
                 })?;
@@ -24512,7 +24614,7 @@ pub fn execute_pending_action_gated(
                     // execute must re-evaluate dest write (no queue: an
                     // Approve here would insert a second pending). Deny or
                     // still-Pending ⇒ refuse; do not clone into a forbidden ns.
-                    refuse_unapproved_destination_store(conn, &pa, to_ns)?;
+                    refuse_unapproved_destination_store(conn, pa, to_ns)?;
                     let clone_id =
                         promote_to_namespace(conn, &mid, to_ns, Some(pa.requested_by.as_str()))?;
                     Some(clone_id)
@@ -24521,7 +24623,7 @@ pub fn execute_pending_action_gated(
                     // and the update share one transaction.
                     connection::in_write_txn(conn, || {
                         if let Some(gate) = owner_gate {
-                            gate(conn, &pa, &mid, ExecuteArm::TierBump)?;
+                            gate(conn, pa, &mid, ExecuteArm::TierBump)?;
                         }
                         update(
                             conn,
@@ -24543,7 +24645,7 @@ pub fn execute_pending_action_gated(
                 None
             }
         }
-        "reflect" => execute_reflect_from_payload(conn, &pa)?,
+        "reflect" => execute_reflect_from_payload(conn, pa)?,
         other => {
             // #962 typed envelope.
             return Err(anyhow::Error::new(StorageError::InvalidArgument {
@@ -24551,16 +24653,6 @@ pub fn execute_pending_action_gated(
             }));
         }
     };
-    // S5-M1: emit the approve audit row after the side-effecting write
-    // succeeded so the audit chain reflects the post-execute state. The
-    // emit is best-effort (warn-only) so an audit-side failure does not
-    // roll back the governance decision.
-    emit_pending_action_event(
-        conn,
-        &pa,
-        "pending_action.approved",
-        pa.decided_by.as_deref(),
-    );
     Ok(memory_id)
 }
 
