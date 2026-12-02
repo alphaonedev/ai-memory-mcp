@@ -535,21 +535,20 @@ pub fn read_manifest_capped(path: &std::path::Path) -> Result<Vec<u8>, NativeBac
 }
 
 /// Create a new artifact file readable and writable by the owner only (mode
-/// 0600 on Unix). Refuses an existing path, so a planted file or symlink is
-/// never written through.
+/// 0600 on Unix) via the `#8950` no-follow funnel (`snapshot_file::stage_beside`
+/// + `publish`). Refuses any existing path or planted symlink without following
+/// or replacing it.
 ///
 /// # Errors
-/// [`NativeBackupError::Io`] when the file exists or cannot be created.
+/// [`NativeBackupError::Io`] when the file exists, is a symlink, or cannot be
+/// created.
 pub fn create_private_file(path: &std::path::Path) -> Result<std::fs::File, NativeBackupError> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).read(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    opts.open(path)
-        .map_err(|e| io_err("creating an artifact file", &e))
+    crate::storage::snapshot_file::stage_beside(path, "backup artifact")
+        .and_then(crate::storage::snapshot_file::NoFollowStage::publish)
+        .map_err(|e| NativeBackupError::Io {
+            context: "creating an artifact file".to_string(),
+            detail: format!("{e:#}"),
+        })
 }
 
 #[cfg(test)]
@@ -561,6 +560,40 @@ mod tests {
         assert_eq!(
             signed_message(b"xy"),
             b"ai-memory/pg-backup-manifest/v1\0xy".to_vec()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_private_file_enforces_0600_and_refuses_existing_or_symlink_8950() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let fresh = dir.path().join("fresh.pgdata");
+        let file = create_private_file(&fresh).expect("create fresh artifact");
+        let mode = file.metadata().expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "artifact must be owner-only 0600");
+        drop(file);
+
+        let dup_err = create_private_file(&fresh).expect_err("must refuse existing file");
+        assert!(
+            matches!(dup_err, NativeBackupError::Io { .. }),
+            "expected Io error for existing file, got {dup_err:?}"
+        );
+
+        let dangling_target = dir.path().join("outside-missing");
+        let link = dir.path().join("planted.pgdata");
+        std::os::unix::fs::symlink(&dangling_target, &link).expect("plant dangling symlink");
+        let sym_err = create_private_file(&link).expect_err("must refuse symlink");
+        assert!(
+            sym_err
+                .to_string()
+                .contains(crate::storage::snapshot_file::SYMLINK_REFUSAL_TAIL),
+            "expected #8950 symlink refusal, got {sym_err}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&dangling_target).is_err(),
+            "dangling symlink target must not be created"
         );
     }
 }
