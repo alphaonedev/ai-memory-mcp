@@ -617,6 +617,7 @@ impl<'s> CanonicalRow<'s> {
 }
 
 /// Typed error for [`encode_cell`].
+#[derive(Debug, PartialEq, Eq)]
 struct CellEncodeError(String);
 
 impl From<String> for CellEncodeError {

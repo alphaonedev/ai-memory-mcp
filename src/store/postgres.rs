@@ -149,6 +149,8 @@ mod link_audit_7095;
 mod archive_purge_9945;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
+// #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
+mod delete_link_owner_9466;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -2749,11 +2751,15 @@ const REASON_UNSTAMPED_TENANT_ARCHIVE: &str = crate::errors::msg::REASON_UNSTAMP
 /// redacted clone when [`crate::secret_screen::redact_memory_for_storage`]
 /// detects credential material in `content`, `title`, any `tag`, or a
 /// metadata string-leaf value (minus the crypto/system carve-out), else
-/// `None` (caller keeps the original `&Memory`). NEVER refuses — the
-/// caller-origin REFUSE happens earlier in `validate::*`; the funnel only
-/// masks (federation / recovery / internal paths must converge).
-fn screen_storage_memory(memory: &Memory) -> Option<Memory> {
-    crate::secret_screen::redact_memory_for_storage(memory)
+/// `None` (caller keeps the original `&Memory`). #8855 round 2 (ruling
+/// (e)): a row whose redacted copy still screens as a hit is refused with
+/// `StoreError::InvalidInput` (the exact reason), so no row is stored.
+fn screen_storage_memory(memory: &Memory) -> StoreResult<Option<Memory>> {
+    crate::secret_screen::redact_memory_for_storage_checked(memory).map_err(|refusal| {
+        StoreError::InvalidInput {
+            detail: refusal.to_string(),
+        }
+    })
 }
 
 /// What one Postgres link write does (rust-1-98 CBC-02).
@@ -20781,6 +20787,8 @@ fn normalize_app_search_path(search_path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod delete_link_owner_9466_tests;
+#[cfg(test)]
 mod normalize_app_search_path_tests;
 
 /// v1.0.0 #3055 — relocate ai-memory app tables out of the AGE `ag_catalog`
@@ -22315,7 +22323,7 @@ fn pg_store_prepare<'m>(
     // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
     // parity with the sqlite db::insert funnel). No-op unless screening
     // was seeded non-`off` and content carries credential material.
-    let screened = screen_storage_memory(memory);
+    let screened = screen_storage_memory(memory)?;
     let mut memory = screened.map_or(std::borrow::Cow::Borrowed(memory), std::borrow::Cow::Owned);
     // ARCH-1 (CRITICAL) — substrate governance pre-write parity with
     // the SQLite path. The `GOVERNANCE_PRE_WRITE` hook is consulted
@@ -23299,10 +23307,15 @@ impl MemoryStore for PostgresStore {
         // or no row carries a secret; only materializes a screened copy on a
         // hit.
         let screened_holder;
-        let memories: &[Memory] = if memories.iter().any(|m| screen_storage_memory(m).is_some()) {
+        let screened_rows = memories
+            .iter()
+            .map(screen_storage_memory)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let memories: &[Memory] = if screened_rows.iter().any(Option::is_some) {
             screened_holder = memories
                 .iter()
-                .map(|m| screen_storage_memory(m).unwrap_or_else(|| m.clone()))
+                .zip(screened_rows)
+                .map(|(m, s)| s.unwrap_or_else(|| m.clone()))
                 .collect::<Vec<_>>();
             &screened_holder
         } else {
@@ -23964,8 +23977,11 @@ impl MemoryStore for PostgresStore {
         // REFUSED under AI_MEMORY_REQUIRE_WHY_TRACE=1 by the gate below
         // (postgres parity with the sqlite path, whose `insert` gate fires
         // transitively).
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::capture_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let captured = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -24422,8 +24438,11 @@ impl MemoryStore for PostgresStore {
         // (`crate::recover::recover_from_transcript_store`) runs under a
         // bypass context (env #95: never lose a recovered turn), while a
         // tenant-context recover write is gated below.
+        // #8855 / #9401 — credential REDACT/refusal backstop (postgres parity
+        // with SQLite `storage::recover_turn_idempotent` -> `storage::insert`).
+        let screened = screen_storage_memory(&write.memory)?;
         let recovered = {
-            let mut m = write.memory.clone();
+            let mut m = screened.unwrap_or_else(|| write.memory.clone());
             if ctx.bypass_visibility {
                 crate::storage::stamp_substrate_why_trace(&mut m.metadata);
             }
@@ -26440,41 +26459,12 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("begin delete_link tx", e))?;
 
-        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
-        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
-        // future SAL caller could reach). Pre-fix this discarded `_ctx` and let
-        // any caller sever any edge by (source, target). A non-owner gets
-        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
-        // so there is no existence oracle. Endpoint owners are read INSIDE the
-        // tx (raw metadata, unfiltered by lifecycle). Operator lanes
-        // (`ctx.bypass_visibility`) skip the gate.
-        if !ctx.bypass_visibility {
-            let source: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT metadata->>'agent_id', metadata->>'target_agent_id' \
-                 FROM memories WHERE id = $1",
-            )
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err("delete_link source owner lookup", e))?;
-            let target_owner: Option<Option<String>> =
-                sqlx::query_scalar("SELECT metadata->>'agent_id' FROM memories WHERE id = $1")
-                    .bind(target_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| to_store_err("delete_link target owner lookup", e))?;
-            let (source_owner, source_target) = source
-                .map(|(o, t)| (o.unwrap_or_default(), t.unwrap_or_default()))
-                .unwrap_or_default();
-            let target_owner = target_owner.flatten().unwrap_or_default();
-            if !crate::store::caller_may_delete_link(
-                &source_owner,
-                &source_target,
-                &target_owner,
-                ctx.effective_principal(),
-            ) {
-                return Ok(false);
-            }
+        // #9466 / #3275 — SAL-side caller-owns gate (`FOR SHARE` inside the
+        // DELETE tx via `delete_link_gate`; extracted for `qual_10` budget).
+        if !delete_link_owner_9466::check_delete_link_owner(&mut tx, ctx, source_id, target_id)
+            .await?
+        {
+            return Ok(false);
         }
 
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
@@ -26676,8 +26666,8 @@ impl MemoryStore for PostgresStore {
         // inbound write for a tombstoned id (tombstone-wins) so a stale
         // peer cannot revive a forgotten/GDPR-erased row via LWW —
         // idempotent no-op return, logged for audit. (b) G29 credential
-        // REDACT: ALWAYS redact, NEVER refuse (a refused inbound row
-        // would diverge replicas; no-op unless screening was seeded
+        // REDACT: redact; #8855 round 2 (e) refuses only a copy that
+        // still screens as a hit (no-op unless screening was seeded
         // non-`off`). Wave-2 B4 — use `redact_memory_for_receive`
         // (ReceiveAttestationLeaves), matching `merge_inbound`. The
         // pre-B4 TrustedByName carve-out
@@ -26698,7 +26688,12 @@ impl MemoryStore for PostgresStore {
             );
             return Ok(memory.id.clone());
         }
-        let screened = crate::secret_screen::redact_memory_for_receive(memory);
+        let screened =
+            crate::secret_screen::redact_memory_for_receive_checked(memory).map_err(|refusal| {
+                StoreError::InvalidInput {
+                    detail: refusal.to_string(),
+                }
+            })?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // Federation-pushed memories must clear the same pre-write
@@ -35715,7 +35710,7 @@ impl PostgresStore {
         self.gate_record_stop().await?;
         // v0.8.1 W1 (#1821 / gap G29) — credential REDACT backstop (postgres
         // parity); masks before the embedding + bind. No-op unless seeded.
-        let screened = screen_storage_memory(memory);
+        let screened = screen_storage_memory(memory)?;
         let memory = screened.as_ref().unwrap_or(memory);
         // ARCH-1 (CRITICAL) — substrate governance pre-write parity.
         // The semantic-recall write path MUST consult the hook just

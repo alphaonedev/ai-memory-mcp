@@ -1,0 +1,1 @@
+- Clean up process-lifetime test scratch directories, SQLite sidecar files (`-wal`/`-shm`/`-journal`), and pre-migration backups on test teardown so test runs do not leak temporary files (#8634).
