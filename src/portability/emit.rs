@@ -279,9 +279,12 @@ pub fn build_full_envelope_audited(
     // NOT a new envelope field — `ExportEnvelope` is parsed with
     // `deny_unknown_fields`, so adding one would make every already-shipped
     // binary refuse the new bundle (#2490 objection O2).
+    // #9948 — each link also carries its stored attest_level (omitted when
+    // `unsigned`, 3-agent vote (71472661) L-1), a VALUE on the existing
+    // `MemoryLink.attest_level` field, so the destination proves it again.
     let (links, dangling_edges) = crate::export_scope::retain_resolvable_links(
         &memories,
-        crate::storage::export_links(conn)?,
+        crate::portability::link_restore::export_links_with_attestation(conn)?,
     );
     ledger.dangling_link_edges = dangling_edges;
 

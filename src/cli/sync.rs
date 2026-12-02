@@ -7,6 +7,10 @@
 //! body (pull/push/merge/dry-run).
 
 use crate::cli::CliOutput;
+// #10422 — the links a sync carries are the full-export rows (each with its
+// stored `attest_level` claim), so the destination proves each claim again
+// through the ONE rule instead of storing every link `unsigned`.
+use crate::portability::link_restore::{LinkReceipt, export_links_with_attestation};
 use crate::{db, identity, models, tls, validate};
 use anyhow::Result;
 use clap::Args;
@@ -493,7 +497,7 @@ pub fn run(
     match args.direction.as_str() {
         "pull" => {
             let mems = db::export_all(&remote_conn)?;
-            let links = db::export_links(&remote_conn)?;
+            let links = export_links_with_attestation(&remote_conn)?;
             validate_final_lineage_graph(&local_conn, &links)?;
             let mut tally = InboundAttestTally::default();
             for mem in &mems {
@@ -535,33 +539,33 @@ pub fn run(
                 }
                 sync_write(&local_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
             }
-            import_sync_links(&local_conn, &links)?;
+            let link_receipt = import_sync_links(&local_conn, &links, &caller_id)?;
             let n = writes.written;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "pull",
-                        "imported": n,
-                        // #3457 — additive: what the inbound attestation
-                        // reconcile decided. Zero on the ordinary path.
-                        (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
-                        (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
-                        "key_history_refused": tally.key_history_refused,
-                        (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
-                        "refused": writes.refused,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "pull",
+                    "imported": n,
+                    // #3457 — additive: what the inbound attestation
+                    // reconcile decided. Zero on the ordinary path.
+                    (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
+                    (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
+                    "key_history_refused": tally.key_history_refused,
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                });
+                // #10422 — additive: the link receipt keys of the import.
+                link_receipt.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "pulled {n} memories from remote")?;
                 write_attestation_tally(out, &tally)?;
+                write_link_tally(out, "pulled", &link_receipt)?;
             }
         }
         "push" => {
             let mems = db::export_all(&local_conn)?;
-            let links = db::export_links(&local_conn)?;
+            let links = export_links_with_attestation(&local_conn)?;
             validate_final_lineage_graph(&remote_conn, &links)?;
             let mut pubkey_bindings_stripped = 0usize;
             for mem in &mems {
@@ -573,22 +577,22 @@ pub fn run(
                 }
                 sync_write(&remote_conn, &owned, SyncWrite::Insert, &mut writes, out)?;
             }
-            import_sync_links(&remote_conn, &links)?;
+            let link_receipt = import_sync_links(&remote_conn, &links, &caller_id)?;
             let n = writes.written;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "push",
-                        "exported": n,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
-                        (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
-                        "refused": writes.refused,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "push",
+                    "exported": n,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                });
+                // #10422 — additive: the link receipt keys of the remote leg.
+                link_receipt.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "pushed {n} memories to remote")?;
+                write_link_tally(out, "pushed", &link_receipt)?;
                 if pubkey_bindings_stripped > 0 {
                     writeln!(
                         out.stdout,
@@ -599,9 +603,9 @@ pub fn run(
         }
         "merge" => {
             let r_mems = db::export_all(&remote_conn)?;
-            let r_links = db::export_links(&remote_conn)?;
+            let r_links = export_links_with_attestation(&remote_conn)?;
             let l_mems = db::export_all(&local_conn)?;
-            let l_links = db::export_links(&local_conn)?;
+            let l_links = export_links_with_attestation(&local_conn)?;
             // Both legs leave the SAME final graph (the union), so one
             // verdict covers both directions.
             validate_final_lineage_graph(&local_conn, &r_links)?;
@@ -666,29 +670,33 @@ pub fn run(
             let pushed = writes.written.saturating_sub(pulled);
             // Every node of BOTH legs exists on both sides before either edge
             // set is imported (v1.0.0 #3435 — edges after nodes).
-            import_sync_links(&local_conn, &r_links)?;
-            import_sync_links(&remote_conn, &l_links)?;
+            let pulled_links = import_sync_links(&local_conn, &r_links, &caller_id)?;
+            let pushed_links = import_sync_links(&remote_conn, &l_links, &caller_id)?;
             if json_out {
-                writeln!(
-                    out.stdout,
-                    "{}",
-                    serde_json::json!({
-                        "direction": "merge",
-                        "pulled": pulled,
-                        "pushed": pushed,
-                        // #3457 — additive; describes the INBOUND leg only.
-                        (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
-                        (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
-                        (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
-                        "key_history_refused": tally.key_history_refused,
-                        // #8912 — summed over BOTH legs.
-                        (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
-                        "refused": writes.refused,
-                    })
-                )?;
+                let mut value = serde_json::json!({
+                    "direction": "merge",
+                    "pulled": pulled,
+                    "pushed": pushed,
+                    // #3457 — additive; describes the INBOUND leg only.
+                    (models::field_names::ATTESTATION_DOWNGRADED): tally.downgraded,
+                    (models::field_names::FORGED_SIGNATURE_SKIPPED): tally.forged_skipped,
+                    (models::field_names::PUBKEY_BINDINGS_STRIPPED): tally.pubkey_bindings_stripped,
+                    "key_history_refused": tally.key_history_refused,
+                    // #8912 — summed over BOTH legs.
+                    (models::field_names::SKIPPED_BY_COVENANT): writes.skipped_by_covenant,
+                    "refused": writes.refused,
+                    // #10422 — additive: the remote leg's link receipt.
+                    "push_links": link_receipt_json(&pushed_links),
+                });
+                // #10422 — additive: the INBOUND leg's link receipt keys,
+                // top level like the #3457 keys above.
+                pulled_links.insert_into(&mut value);
+                writeln!(out.stdout, "{value}")?;
             } else {
                 writeln!(out.stdout, "merged: pulled {pulled}, pushed {pushed}")?;
                 write_attestation_tally(out, &tally)?;
+                write_link_tally(out, "pulled", &pulled_links)?;
+                write_link_tally(out, "pushed", &pushed_links)?;
             }
         }
         _ => unreachable!("direction validated before either database was opened"),
@@ -729,39 +737,46 @@ fn validate_final_lineage_graph(
 
 /// v1.0.0 #3435 — replay `links` onto `conn` AFTER every node landed.
 ///
-/// Writes go through `db::create_link_inbound`, the federation funnel:
-/// it bypasses ONLY the per-write Pass-0 wall-clock lineage heuristic
-/// (already covered by [`validate_final_lineage_graph`]), keeps the
-/// `reflects_on` structural cycle check, and persists the source row's
-/// `(signature, observed_by, valid_from, valid_until)` verbatim at the
-/// `unsigned` attestation floor — the CLI verifies no link signatures, so
-/// it claims none. Pre-fix the loop was `let _ = db::create_link(..)`, which
-/// swallowed the wall-clock refusal and every other failure SILENTLY; a
-/// write failure is now an error naming the edge. A structurally invalid
-/// row (`validate_link` — self-link / bad id shape, a legacy-DB defence the
-/// R1-M2 CHECK trigger already covers on the write side) is still skipped,
-/// with a WARN rather than in silence.
-fn import_sync_links(conn: &rusqlite::Connection, links: &[models::MemoryLink]) -> Result<()> {
-    use anyhow::Context as _;
-    let unsigned = models::AttestLevel::Unsigned.as_str();
-    for link in links {
-        if let Err(e) =
-            validate::validate_link(&link.source_id, &link.target_id, link.relation.as_str())
-        {
-            tracing::warn!(
-                "sync: skipping structurally invalid link {}->{}/{}: {e}",
-                link.source_id,
-                link.target_id,
-                link.relation
-            );
-            continue;
-        }
-        db::create_link_inbound(conn, link, unsigned).with_context(|| {
-            format!(
-                "sync: import link {}->{}/{}",
-                link.source_id, link.target_id, link.relation
-            )
-        })?;
+/// #10422 — every link goes through the ONE link restore rule and the ONE
+/// write every other lane uses
+/// ([`crate::portability::link_restore::restore_sync_links`]): the
+/// signature is verified against THIS node's keys, a forged link writes
+/// nothing and is counted, the stored `attest_level` is the level this node
+/// proves, a differing stored row is kept and counted, and a link without
+/// `created_at` is refused with its reason. The gate set is the
+/// federation-inbound one: the per-write Pass-0 wall-clock lineage
+/// heuristic is bypassed (already covered by
+/// [`validate_final_lineage_graph`]) and the `reflects_on` structural cycle
+/// check stays. A gate refusal or a write failure is an error naming the
+/// edge (#3435); an invalid triple is counted as refused, with a WARN.
+fn import_sync_links(
+    conn: &rusqlite::Connection,
+    links: &[models::MemoryLink],
+    caller_id: &str,
+) -> Result<LinkReceipt> {
+    let receipt = crate::portability::link_restore::restore_sync_links(conn, links, caller_id)?;
+    for warning in receipt.capped_warnings() {
+        tracing::warn!("sync: {warning}");
+    }
+    Ok(receipt)
+}
+
+/// #10422 — the link receipt keys of one sync leg as a JSON object.
+fn link_receipt_json(receipt: &LinkReceipt) -> serde_json::Value {
+    let mut value = serde_json::json!({});
+    receipt.insert_into(&mut value);
+    value
+}
+
+/// #10422 — one text line for a leg whose links did not all land as sent.
+fn write_link_tally(out: &mut CliOutput<'_>, leg: &str, receipt: &LinkReceipt) -> Result<()> {
+    let a = &receipt.admission;
+    if receipt.accounted() > a.applied {
+        writeln!(
+            out.stdout,
+            "  {leg} links: {} applied, {} forged skipped, {} conflict kept, {} lowered, {} relabeled, {} refused",
+            a.applied, a.forged_skipped, a.conflict_kept, a.lowered, a.relabeled, receipt.refused
+        )?;
     }
     Ok(())
 }

@@ -56,9 +56,8 @@ mod restore_snapshot;
 mod restore_harness_selftest;
 
 use restore_snapshot::{
-    Carry, Classification, ColumnEntry, Expect, MIN_SOURCE_ROWS, Rederived, Row, SchemaBaseline,
-    SchemaObject, SqlValue, StoreSnapshot, TableEntry, TableSnapshot, assert_restored,
-    source_store,
+    Carry, Classification, ColumnEntry, MIN_SOURCE_ROWS, Row, SchemaBaseline, SchemaObject,
+    SqlValue, StoreSnapshot, TableEntry, TableSnapshot, assert_restored, source_store,
 };
 
 // ── corpus constants (the same corpus as the SQLite cells) ─────────────────
@@ -161,6 +160,7 @@ const LAST_ACCESSED_AT: &str = "2031-04-03T08:15:00.250000+00:00";
 /// stores (`validate::canonical_valid_time_opt`).
 const CLAIM_VALID_FROM: &str = "2031-01-01T00:00:00.000000Z";
 const CLAIM_VALID_UNTIL: &str = "2099-12-31T23:59:59.000000Z";
+const LINK_VALID_FROM: &str = "2031-05-01T00:00:00.000000+00:00";
 const LINK_VALID_UNTIL: &str = "2097-02-01T00:00:00.000000+00:00";
 /// A `ConfidenceSignals` envelope in its serialised field order.
 const CONFIDENCE_SIGNALS: &str = r#"{"source_age_days":12.5,"atom_derivation":false,"prior_corroboration_count":2,"freshness_factor":0.75,"baseline_per_source":0.5}"#;
@@ -184,15 +184,8 @@ const ARCHIVE_NOT_EXPORTED: &str =
     "by design: the admin export walks live memories; the archive is node-local";
 const VECTOR_NOT_EXPORTED: &str =
     "by design: memory vectors are regenerable artifacts the destination re-embeds from the text";
-/// The admin import lands every edge through the unsigned `link()` funnel
-/// (`src/handlers/admin.rs` postgres branch), so the signed spine is not carried.
-const CONVENIENCE_LINK_UNSIGNED: &str =
-    "by design: the admin import re-creates each edge through link(), which carries no signature";
-/// `link()` derives `attest_level` from the signature it does not carry.
-const CONVENIENCE_LINK_ATTEST: &str =
-    "by design: link() stamps attest_level as unsigned on every imported edge";
-/// The attestation class `link()` writes for an edge it lands unsigned
-/// (written out here, never read from the code under test).
+/// The attestation class a destination stores for an edge whose signature it
+/// cannot prove (L-4, written out here, never read from the code under test).
 const UNSIGNED_ATTEST_LEVEL: &str = "unsigned";
 /// The admin export carries the A2A task records on its final page, but the
 /// import lands memories and links only, so the tasks are dropped (#10024).
@@ -208,11 +201,6 @@ const MAIN_CELL_SEALED: Sealed = Sealed::Absent;
 /// columns, so the admin page never carries them (#10034). The dedicated red
 /// cell `pg_router_export_keeps_every_atomisation_column_10034` checks them.
 const ATOM_COLUMNS_DROPPED: &str = "the admin export page has no field for this memories column, so the import lands NULL (#10034)";
-/// The admin import re-creates each edge through `link()`, which does not write
-/// the carried endpoint cid mirrors (#10035). The dedicated red cell
-/// `pg_router_export_keeps_every_link_cid_mirror_10035` checks them.
-const LINK_CID_DROPPED: &str =
-    "the admin import re-creates each edge through link(), which drops the cid mirrors (#10035)";
 /// The declared vector dimension describes the vector the export does not
 /// carry, so it goes with it.
 const VECTOR_DIM_NOT_EXPORTED: &str = "by design: embedding_dim declares the vector the export does not carry; the destination re-embeds";
@@ -306,17 +294,8 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "atomised_into", ATOM_COLUMNS_DROPPED),
         ("memories", "atom_of", ATOM_COLUMNS_DROPPED),
         ("memories", "mentioned_entity_id", ATOM_COLUMNS_DROPPED),
-        ("memory_links", "signature", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "observed_by", CONVENIENCE_LINK_UNSIGNED),
-        ("memory_links", "source_cid", LINK_CID_DROPPED),
-        ("memory_links", "target_cid", LINK_CID_DROPPED),
     ],
-    rederived: &[Rederived {
-        table: "memory_links",
-        column: "attest_level",
-        reason: CONVENIENCE_LINK_ATTEST,
-        expect: Expect::Text(UNSIGNED_ATTEST_LEVEL),
-    }],
+    rederived: &[],
     sparse: &[],
     null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
     schema: SchemaBaseline::Destination,
@@ -410,15 +389,33 @@ fn edge(source_id: &str, target_id: &str) -> MemoryLink {
     }
 }
 
+/// The corpus agent's keypair, enrolled in the pinned key directory the
+/// destination's re-verification reads (L-9).
+fn enrolled_keypair() -> ai_memory::identity::keypair::AgentKeypair {
+    let key_dir = key_dir_sandbox::pin();
+    ai_memory::identity::keypair::ensure_keypair(CORPUS_AGENT, key_dir, false)
+        .expect("enroll corpus keypair");
+    ai_memory::identity::keypair::load(CORPUS_AGENT, key_dir).expect("load corpus keypair")
+}
+
 struct Corpus {
     live: Vec<String>,
     archived: String,
     /// The sealed live row, when the shape seeds one.
     sealed: Option<String>,
+    /// Held for the life of the cell: the lineage-DAG flag is process-global
+    /// and both the seed `link()` and the destination import read it.
+    _dag: tokio::sync::MutexGuard<'static, ()>,
 }
+
+/// Serialises every cell that seeds a corpus over the process-global
+/// lineage-DAG flag (#10386 cells flip it on).
+static DAG_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Seed the corpus through the trait funnels a postgres daemon writes with.
 async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
+    let dag = DAG_LOCK.lock().await;
+    ai_memory::config::set_lineage_dag(false);
     let ctx = ctx();
     let mut live = Vec::new();
     for (i, (title, ns, tier, content, tags, with_emb)) in LIVE_ROWS.iter().enumerate() {
@@ -448,7 +445,10 @@ async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
         .link(&ctx, &edge(&live[0], &live[1]))
         .await
         .expect("link 0-1");
-    let keypair = ai_memory::identity::keypair::generate(CORPUS_AGENT).expect("generate keypair");
+    // L-9 (3-agent vote (71472661)): the signing key is the one enrolled in
+    // the shared key directory, so a destination that holds it re-proves the
+    // signature and keeps the exact source attest_level.
+    let keypair = enrolled_keypair();
     store
         .link_signed(&ctx, &edge(&live[1], &live[3]), Some(&keypair))
         .await
@@ -479,6 +479,7 @@ async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
         live,
         archived,
         sealed,
+        _dag: dag,
     }
 }
 
@@ -582,13 +583,15 @@ async fn set_raw_columns(store: &PostgresStore, live: &[String]) {
             // The cid mirrors hold each endpoint's `memories.cid`, as the
             // lineage-DAG link funnel writes them (`models::link` source_cid).
             "UPDATE memory_links SET valid_until = $1::timestamptz, \
+             valid_from = $4::timestamptz, \
              source_cid = (SELECT cid FROM memories WHERE id = $2), \
              target_cid = (SELECT cid FROM memories WHERE id = $3) \
              WHERE source_id = $2 AND target_id = $3",
         )
         .bind(LINK_VALID_UNTIL)
         .bind(&live[0])
-        .bind(&live[1]),
+        .bind(&live[1])
+        .bind(LINK_VALID_FROM),
         "memory_links optional columns",
         1,
     )
@@ -790,7 +793,8 @@ fn assert_corpus_is_rich(s: &StoreSnapshot) {
 
 /// The SAL-adapter cell: page through the `PostgresStore` export methods the
 /// admin handler calls (`export_memories_page`, `export_links_page`), then
-/// land every row and edge through the adapter's `store()` / `link()`. It
+/// land every row through the adapter's `store()` and every edge through
+/// `restore_link()`, the one link write the admin import makes (#10388). It
 /// proves the postgres adapter pair; the shipped handlers themselves are
 /// proven by `pg_router_export_then_import_reproduces_memories_and_links_9944`
 /// (S3 / C3, #10016), which a handler mutant turns red.
@@ -824,9 +828,29 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
     for mem in &memories {
         dst.store(&ctx, mem).await.expect("import row");
     }
+    let mut tally = ai_memory::portability::link_restore::LinkAdmission::default();
+    let mut warnings = Vec::new();
     for link in &links {
-        dst.link(&ctx, link).await.expect("import link");
+        let outcome = dst
+            .restore_link(
+                &ctx,
+                link,
+                ai_memory::portability::link_restore::LinkRestoreGates::Import,
+                &mut tally,
+                &mut warnings,
+            )
+            .await
+            .expect("import link");
+        assert_eq!(
+            outcome,
+            ai_memory::portability::link_restore::LinkRestoreOutcome::Written,
+            "every corpus link lands once: {warnings:?}"
+        );
     }
+    assert_eq!(
+        tally.forged_skipped, 0,
+        "no corpus link is forged: {warnings:?}"
+    );
 }
 
 /// #9949: `store_with_embedding` and the import's `store()` stamp the local
@@ -837,7 +861,7 @@ async fn pg_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
     let (_src_db, src) = scratch_store(&admin).await;
     let (_dst_db, dst) = scratch_store(&admin).await;
-    seed(&src, MAIN_CELL_SEALED).await;
+    let _corpus = seed(&src, MAIN_CELL_SEALED).await;
     let before = snapshot(&src).await;
     assert_corpus_is_rich(&before);
     let dst_schema = snapshot(&dst).await.schema;
@@ -956,7 +980,17 @@ fn admin_request(method: &str, uri: &str) -> axum::http::request::Builder {
 /// Page through `GET /api/v1/export` on the source router, then post every
 /// memory and link to `POST /api/v1/import` on the destination router: the
 /// shipped handlers end to end, not a copy of their bodies.
-async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
+async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) -> Value {
+    router_export_import_with(src, dst, |_| {}).await
+}
+
+/// [`router_export_import`] with `edit` applied to the import body before it
+/// is posted: a hand-edited bundle. Returns the import receipt.
+async fn router_export_import_with(
+    src: &PostgresStore,
+    dst: &PostgresStore,
+    edit: impl FnOnce(&mut Value),
+) -> Value {
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     let (src_router, dst_router) = (router_for(src.clone()), router_for(dst.clone()));
     let first = format!("{EXPORT_ROUTE}?limit={EXPORT_PAGE_LIMIT}");
@@ -988,7 +1022,8 @@ async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
         finished,
         "the router export walk did not finish in {EXPORT_PAGE_CAP} pages"
     );
-    let body = json!({ "memories": memories, "links": links });
+    let mut body = json!({ "memories": memories, "links": links });
+    edit(&mut body);
     let (status, receipt) = send(
         &dst_router,
         admin_request("POST", IMPORT_ROUTE)
@@ -998,6 +1033,7 @@ async fn router_export_import(src: &PostgresStore, dst: &PostgresStore) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "import: {receipt}");
+    receipt
 }
 
 /// S3 / C3 (#10016): the shipped `/api/v1/export` and `/api/v1/import`
@@ -1007,7 +1043,7 @@ async fn pg_router_export_then_import_reproduces_memories_and_links_9944() {
     let Some(admin) = admin_url() else { return };
     let (_src_db, src) = scratch_store(&admin).await;
     let (_dst_db, dst) = scratch_store(&admin).await;
-    seed(&src, MAIN_CELL_SEALED).await;
+    let _corpus = seed(&src, MAIN_CELL_SEALED).await;
     let before = snapshot(&src).await;
     assert_corpus_is_rich(&before);
     let dst_schema = snapshot(&dst).await.schema;
@@ -1030,15 +1066,35 @@ async fn pg_router_export_then_import_reproduces_memories_and_links_9944() {
 /// One router export → import of a corpus with the given shape: the corpus,
 /// the source image and the restored image.
 async fn router_run(sealed: Sealed) -> Option<(Corpus, StoreSnapshot, StoreSnapshot)> {
+    let run = router_run_with(sealed, |_| {}).await?;
+    Some((run.corpus, run.before, run.restored))
+}
+
+/// One router export → import run: the corpus, both images and the receipt.
+struct RouterRun {
+    corpus: Corpus,
+    before: StoreSnapshot,
+    restored: StoreSnapshot,
+    receipt: Value,
+}
+
+/// [`router_run`] with `edit` applied to the import body (a hand-edited
+/// bundle).
+async fn router_run_with(sealed: Sealed, edit: impl FnOnce(&mut Value)) -> Option<RouterRun> {
     let admin = admin_url()?;
     let (_src_db, src) = scratch_store(&admin).await;
     let (_dst_db, dst) = scratch_store(&admin).await;
     let corpus = seed(&src, sealed).await;
     let before = snapshot(&src).await;
     assert_corpus_is_rich(&before);
-    router_export_import(&src, &dst).await;
+    let receipt = router_export_import_with(&src, &dst, edit).await;
     let restored = snapshot(&dst).await;
-    Some((corpus, before, restored))
+    Some(RouterRun {
+        corpus,
+        before,
+        restored,
+        receipt,
+    })
 }
 
 /// `table` rows keyed by `key`, projected onto `columns`.
@@ -1190,8 +1246,8 @@ async fn pg_router_export_keeps_every_atomisation_column_10034() {
 }
 
 /// Defect #10035, red until it lands: the admin export then import must keep
-/// every edge's endpoint cid mirrors. The fix removes the `LINK_CID_DROPPED`
-/// lossy entries above.
+/// every edge's endpoint cid mirrors. `EXPORT_IMPORT` lists no lossy link
+/// column, so the main cells hold the same claim.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_router_export_keeps_every_link_cid_mirror_10035() {
     let Some((_, before, restored)) = router_run(MAIN_CELL_SEALED).await else {
@@ -1205,6 +1261,241 @@ async fn pg_router_export_keeps_every_link_cid_mirror_10035() {
         LINK_CID_COLUMNS,
         "defect #10035",
     );
+}
+
+// ── #10388 / #10386: the link columns and the attestation rule ─────────────
+
+/// Every `memory_links` column the admin pair must restore byte for byte
+/// when the destination re-proves the signature (#10388, L-9).
+const LINK_RESTORED_COLUMNS: &[&str] = &[
+    "created_at",
+    "valid_from",
+    "valid_until",
+    "observed_by",
+    "signature",
+    "attest_level",
+    "source_cid",
+    "target_cid",
+];
+const LINK_KEY: &[&str] = &["source_id", "target_id", "relation"];
+/// An agent no key directory enrols, so its claim cannot be re-proved.
+const UNENROLLED_AGENT: &str = "ai:fidelity-10388-unenrolled";
+/// A raised claim a bundle may carry for an edge it never proved.
+const RAISED_CLAIM: &str = "self_signed";
+/// A level no import can re-prove (only a federation receive grants it).
+const UNPROVABLE_CLAIM: &str = "signed_by_peer";
+/// Carried cid mirrors that differ from anything the destination derives.
+const CARRIED_SOURCE_CID: &str = "bafy-carried-source-10386";
+const CARRIED_TARGET_CID: &str = "bafy-carried-target-10386";
+/// Receipt keys of the attestation rule (L-7), written out here.
+const RECEIPT_LOWERED: &str = "links_attest_lowered";
+const RECEIPT_FORGED: &str = "links_attest_forged_skipped";
+const RECEIPT_WARNINGS: &str = "link_warnings";
+
+fn body_links(body: &mut Value) -> &mut Vec<Value> {
+    body["links"].as_array_mut().expect("import body links")
+}
+
+fn is_signed(link: &Value) -> bool {
+    link.get("signature").is_some_and(|s| !s.is_null())
+}
+
+fn restored_links(s: &StoreSnapshot) -> &[Row] {
+    &s.tables["memory_links"].rows
+}
+
+fn row_text(row: &Row, col: &str) -> Option<String> {
+    match row.get(col) {
+        Some(SqlValue::Text(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+        _ => None,
+    }
+}
+
+fn row_set(row: &Row, col: &str) -> bool {
+    row.get(col).is_some_and(|v| !v.is_null())
+}
+
+fn receipt_count(receipt: &Value, key: &str) -> Option<u64> {
+    receipt.get(key).and_then(Value::as_u64)
+}
+
+/// #10388 (L-9): a destination that holds the signer's key restores every
+/// link column exactly, the attestation level included.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_export_keeps_every_link_column_10388() {
+    let Some((_, before, restored)) = router_run(MAIN_CELL_SEALED).await else {
+        return;
+    };
+    assert_columns_kept(
+        &before,
+        &restored,
+        "memory_links",
+        LINK_KEY,
+        LINK_RESTORED_COLUMNS,
+        "defect #10388",
+    );
+}
+
+/// #10388 (L-3, L-4, L-5, L-7): a signed edge whose signer the destination
+/// does not enrol is stored "unsigned", keeps its signature and `observed_by`
+/// bytes, and is counted and named in the receipt.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_lowers_an_unprovable_signed_link_10388() {
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        for l in body_links(body).iter_mut().filter(|l| is_signed(l)) {
+            l["observed_by"] = json!(UNENROLLED_AGENT);
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    let signed: Vec<&Row> = restored_links(&run.restored)
+        .iter()
+        .filter(|r| row_set(r, "signature"))
+        .collect();
+    assert_eq!(signed.len(), 1, "the signed edge did not land: {signed:?}");
+    let row = signed[0];
+    assert_eq!(
+        row_text(row, "attest_level").as_deref(),
+        Some(UNSIGNED_ATTEST_LEVEL)
+    );
+    assert_eq!(
+        row_text(row, "observed_by").as_deref(),
+        Some(UNENROLLED_AGENT)
+    );
+    let src_sig = restored_links(&run.before)
+        .iter()
+        .find(|r| row_set(r, "signature"))
+        .and_then(|r| r.get("signature"))
+        .cloned();
+    assert_eq!(row.get("signature").cloned(), src_sig, "signature bytes");
+    assert_eq!(
+        receipt_count(&run.receipt, RECEIPT_LOWERED),
+        Some(1),
+        "{}",
+        run.receipt
+    );
+    assert_eq!(
+        receipt_count(&run.receipt, RECEIPT_FORGED),
+        Some(0),
+        "{}",
+        run.receipt
+    );
+    let warnings = run.receipt[RECEIPT_WARNINGS].to_string();
+    let target = row_text(row, "target_id").expect("target id");
+    assert!(
+        warnings.contains(&target),
+        "no warning names the lowered link: {warnings}"
+    );
+}
+
+/// #10388 (L-3): a hand-raised claim never lands above what the destination
+/// proves: an unsigned edge claiming `self_signed`, and a verified edge
+/// claiming a level no import can grant, both land "unsigned".
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_never_lands_a_raised_claim_10388() {
+    let mut raised = 0u64;
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        for l in body_links(body).iter_mut() {
+            l["attest_level"] = if is_signed(l) {
+                json!(UNPROVABLE_CLAIM)
+            } else {
+                json!(RAISED_CLAIM)
+            };
+            raised += 1;
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    let links = restored_links(&run.restored);
+    assert_eq!(u64::try_from(links.len()).ok(), Some(raised));
+    for r in links {
+        assert_eq!(
+            row_text(r, "attest_level").as_deref(),
+            Some(UNSIGNED_ATTEST_LEVEL),
+            "a raised claim landed: {r:?}"
+        );
+    }
+    assert!(
+        links.iter().any(|r| row_set(r, "signature")),
+        "the lowered signed edge lost its signature"
+    );
+    assert_eq!(
+        receipt_count(&run.receipt, RECEIPT_LOWERED),
+        Some(raised),
+        "{}",
+        run.receipt
+    );
+}
+
+/// #10388 (L-3): a forged signature is skipped and counted; the edge never
+/// lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_skips_a_forged_link_10388() {
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        for l in body_links(body).iter_mut().filter(|l| is_signed(l)) {
+            let first = l["signature"][0].as_u64().expect("signature byte");
+            l["signature"][0] = json!(first ^ 1);
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    assert!(
+        !restored_links(&run.restored)
+            .iter()
+            .any(|r| row_set(r, "signature")),
+        "a forged edge landed"
+    );
+    assert_eq!(
+        receipt_count(&run.receipt, RECEIPT_FORGED),
+        Some(1),
+        "{}",
+        run.receipt
+    );
+}
+
+/// #10386: the carried cid mirrors beat anything the destination derives,
+/// with the lineage DAG off and on.
+async fn carried_cids_win(dag_on: bool) {
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        ai_memory::config::set_lineage_dag(dag_on);
+        for l in body_links(body).iter_mut() {
+            l["source_cid"] = json!(CARRIED_SOURCE_CID);
+            l["target_cid"] = json!(CARRIED_TARGET_CID);
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    ai_memory::config::set_lineage_dag(false);
+    let links = restored_links(&run.restored);
+    assert!(!links.is_empty(), "no link landed");
+    for r in links {
+        assert_eq!(
+            (
+                row_text(r, "source_cid").as_deref(),
+                row_text(r, "target_cid").as_deref()
+            ),
+            (Some(CARRIED_SOURCE_CID), Some(CARRIED_TARGET_CID)),
+            "dag_on={dag_on}: the carried cids did not win: {r:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_keeps_carried_cids_dag_off_10386() {
+    carried_cids_win(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_keeps_carried_cids_dag_on_10386() {
+    carried_cids_win(true).await;
 }
 
 // ── the archive → restore path ──────────────────────────────────────────────
@@ -1440,5 +1731,348 @@ async fn pg_the_comparison_catches_every_mutation_class_9944() {
     assert!(
         diffs.iter().any(|d| d.starts_with("memory_links: ")),
         "dropped link: {diffs:?}"
+    );
+}
+
+// ── 3-agent vote (71472661) T-3 / T-5 / T-7 and the unsigned == absent pin ──
+
+/// The SQLite export shape of the same links: an `unsigned` level is omitted,
+/// where the Postgres export sends it (conductor ruling on L-1).
+fn strip_unsigned_levels(body: &mut Value) {
+    for l in body_links(body).iter_mut() {
+        if l.get("attest_level").and_then(Value::as_str) == Some(UNSIGNED_ATTEST_LEVEL) {
+            l.as_object_mut()
+                .expect("link object")
+                .remove("attest_level");
+        }
+    }
+}
+
+/// Conductor ruling on L-1: the attestation rule treats an explicit
+/// "unsigned" level and an absent one identically, so a Postgres-made bundle
+/// (levels sent) and a SQLite-made bundle (unsigned levels omitted) of the
+/// same links land equal rows on Postgres.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_import_treats_unsigned_and_absent_levels_alike_10388() {
+    let Some(admin) = admin_url() else { return };
+    let (_src_db, src) = scratch_store(&admin).await;
+    let (_pg_db, pg_made) = scratch_store(&admin).await;
+    let (_sq_db, sqlite_made) = scratch_store(&admin).await;
+    let _corpus = seed(&src, MAIN_CELL_SEALED).await;
+    let mut stripped = 0usize;
+    router_export_import(&src, &pg_made).await;
+    router_export_import_with(&src, &sqlite_made, |body| {
+        let before = body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
+        strip_unsigned_levels(body);
+        stripped = before - body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
+    })
+    .await;
+    assert!(stripped > 0, "the corpus carries no unsigned link to strip");
+    let (a, b) = (snapshot(&pg_made).await, snapshot(&sqlite_made).await);
+    assert!(!restored_links(&a).is_empty(), "no link landed");
+    assert_eq!(
+        restored_links(&a),
+        restored_links(&b),
+        "an absent level landed differently from an explicit unsigned one"
+    );
+}
+
+/// T-5 / T-7: the Postgres admin receipt counts every link the request
+/// carried exactly once, with stable types: a forged edge, an invalid
+/// self-link and the corpus links that land.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_admin_receipt_accounts_for_every_link_10393() {
+    let mut total = 0u64;
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        let links = body_links(body);
+        let mut self_link = links[0].clone();
+        self_link["target_id"] = self_link["source_id"].clone();
+        links.push(self_link);
+        for l in links.iter_mut().filter(|l| is_signed(l)) {
+            let first = l["signature"][0].as_u64().expect("signature byte");
+            l["signature"][0] = json!(first ^ 1);
+        }
+        total = u64::try_from(links.len()).expect("small");
+    })
+    .await
+    else {
+        return;
+    };
+    let receipt = &run.receipt;
+    let count = |key: &str| {
+        receipt_count(receipt, key).unwrap_or_else(|| panic!("{key} is a count in {receipt}"))
+    };
+    let warnings = receipt[RECEIPT_WARNINGS]
+        .as_array()
+        .unwrap_or_else(|| panic!("{RECEIPT_WARNINGS} is a list in {receipt}"));
+    assert!(warnings.iter().all(Value::is_string), "{receipt}");
+    let (applied, lowered, forged, refused) = (
+        count("links_applied"),
+        count(RECEIPT_LOWERED),
+        count(RECEIPT_FORGED),
+        count("links_refused"),
+    );
+    assert_eq!((forged, refused), (1, 1), "{receipt}");
+    assert_eq!(
+        applied + lowered + forged + refused,
+        total,
+        "every link counted once: {receipt}"
+    );
+    assert_eq!(
+        u64::try_from(restored_links(&run.restored).len()).ok(),
+        Some(applied + lowered),
+        "applied + lowered is what landed: {receipt}"
+    );
+}
+
+/// `memory_links` whole rows keyed by [`LINK_KEY`].
+fn whole_link_rows(s: &StoreSnapshot) -> BTreeMap<Vec<Option<SqlValue>>, Row> {
+    restored_links(s)
+        .iter()
+        .map(|r| {
+            (
+                LINK_KEY.iter().map(|c| r.get(*c).cloned()).collect(),
+                r.clone(),
+            )
+        })
+        .collect()
+}
+
+/// #10388 / #10393 (standard 4): the operator's restore path, the shipped
+/// `POST /api/v1/import` handler on a postgres store, over the main corpus
+/// with the signer enrolled, lands every `memory_links` row whole and equal
+/// to its source row, and its receipt counts every link as applied.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_router_import_restores_every_whole_link_row_10388() {
+    let mut sent = 0u64;
+    let Some(run) = router_run_with(MAIN_CELL_SEALED, |body| {
+        sent = u64::try_from(body_links(body).len()).expect("small");
+    })
+    .await
+    else {
+        return;
+    };
+    let receipt = &run.receipt;
+    let want = whole_link_rows(&run.before);
+    assert!(
+        want.values().any(|r| row_set(r, "signature")),
+        "the corpus carries a signed link, so the cell is not vacuous"
+    );
+    assert_eq!(
+        u64::try_from(want.len()).ok(),
+        Some(sent),
+        "the export sent every link"
+    );
+    assert_eq!(
+        whole_link_rows(&run.restored),
+        want,
+        "whole link rows: {receipt}"
+    );
+    let count = |key: &str| receipt_count(receipt, key);
+    assert_eq!(
+        (
+            count("links_applied"),
+            count(RECEIPT_LOWERED),
+            count(RECEIPT_FORGED),
+            count("links_refused"),
+        ),
+        (Some(sent), Some(0), Some(0), Some(0)),
+        "{receipt}"
+    );
+    assert_eq!(receipt[RECEIPT_WARNINGS], json!([]), "{receipt}");
+}
+
+/// T-3: `PostgresStore::restore_link` runs the attestation rule itself. A
+/// self-declared top level with a signature that does not verify against the
+/// enrolled key is skipped, and the same claim with no signature is stored
+/// lowered, never at the level the caller supplied.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_ignores_the_claimed_level_10388() {
+    use ai_memory::portability::link_restore::{LinkAdmission, LinkRestoreOutcome};
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let top = "peer_attested";
+    let claimed = |target: &str, signature: Option<Vec<u8>>| MemoryLink {
+        observed_by: Some(CORPUS_AGENT.to_string()),
+        signature,
+        attest_level: Some(top.to_string()),
+        ..edge(&corpus.live[2], target)
+    };
+    let forged = claimed(&corpus.live[0], Some(vec![3_u8; 64]));
+    let unsigned_claim = claimed(&corpus.live[1], None);
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let first = store
+        .restore_link(
+            &ctx(),
+            &forged,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
+        .await
+        .expect("forged link is an outcome, not an error");
+    let second = store
+        .restore_link(
+            &ctx(),
+            &unsigned_claim,
+            ai_memory::portability::link_restore::LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
+        .await
+        .expect("claimed link is restored");
+    assert_eq!(first, LinkRestoreOutcome::ForgedSkipped);
+    assert_eq!(second, LinkRestoreOutcome::Written);
+    assert_eq!(
+        (tally.lowered, tally.forged_skipped),
+        (1, 1),
+        "warnings {warnings:?}"
+    );
+    let snap = snapshot(&store).await;
+    let from_probe: Vec<&Row> = restored_links(&snap)
+        .iter()
+        .filter(|r| row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str()))
+        .collect();
+    assert_eq!(
+        from_probe.len(),
+        1,
+        "only the lowered link lands: {from_probe:?}"
+    );
+    assert_eq!(
+        row_text(from_probe[0], "target_id").as_deref(),
+        Some(corpus.live[1].as_str())
+    );
+    assert_eq!(
+        row_text(from_probe[0], "attest_level").as_deref(),
+        Some(UNSIGNED_ATTEST_LEVEL),
+        "the claim never raises the level"
+    );
+}
+
+/// #10414 N-1 on PostgreSQL: a restored link with no `created_at` is refused
+/// with the exact reason the SQLite write gives, and no row lands (the
+/// fresh-write path would have stamped it "now").
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_refuses_a_link_without_created_at_10414() {
+    use ai_memory::portability::link_restore::{
+        LINK_NO_CREATED_AT, LinkAdmission, LinkRestoreGates, LinkRestoreOutcome,
+    };
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let undated = MemoryLink {
+        created_at: String::new(),
+        ..edge(&corpus.live[2], &corpus.live[0])
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let outcome = store
+        .restore_link(
+            &ctx(),
+            &undated,
+            LinkRestoreGates::Import,
+            &mut tally,
+            &mut warnings,
+        )
+        .await
+        .expect("a refusal is an outcome, not an error");
+    assert_eq!(outcome, LinkRestoreOutcome::Refused(LINK_NO_CREATED_AT));
+    assert_eq!(
+        tally.accounted(),
+        0,
+        "a refusal counts nothing in the tally"
+    );
+    let snap = snapshot(&store).await;
+    let landed = restored_links(&snap)
+        .iter()
+        .filter(|r| {
+            row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str())
+                && row_text(r, "target_id").as_deref() == Some(corpus.live[0].as_str())
+        })
+        .count();
+    assert_eq!(landed, 0, "the undated link is never stored");
+}
+
+/// #10414 M-1 / V-1 / V-3 on PostgreSQL: re-importing the identical row is
+/// applied without a write; a row that differs from the stored one is counted
+/// `conflict_kept`, named in the warnings, and the stored row stays
+/// byte-identical (no UPDATE).
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_store_restore_link_keeps_a_conflicting_row_untouched_10414() {
+    use ai_memory::portability::link_restore::{
+        LINK_CONFLICT_PHRASE, LinkAdmission, LinkRestoreGates, LinkRestoreOutcome,
+    };
+    let Some(admin) = admin_url() else { return };
+    let (_db, store) = scratch_store(&admin).await;
+    let corpus = seed(&store, MAIN_CELL_SEALED).await;
+    let first = MemoryLink {
+        valid_until: Some("2097-02-01T00:00:00+00:00".to_string()),
+        ..edge(&corpus.live[2], &corpus.live[0])
+    };
+    let differing = MemoryLink {
+        valid_until: Some("2098-03-01T00:00:00+00:00".to_string()),
+        ..first.clone()
+    };
+    let probe = |snap: &StoreSnapshot| -> Vec<Row> {
+        restored_links(snap)
+            .iter()
+            .filter(|r| {
+                row_text(r, "source_id").as_deref() == Some(corpus.live[2].as_str())
+                    && row_text(r, "target_id").as_deref() == Some(corpus.live[0].as_str())
+            })
+            .cloned()
+            .collect()
+    };
+    let mut tally = LinkAdmission::default();
+    let mut warnings = Vec::new();
+    let mut outcomes = Vec::new();
+    let mut before = Vec::new();
+    for (step, link) in [&first, &first, &differing].into_iter().enumerate() {
+        outcomes.push(
+            store
+                .restore_link(
+                    &ctx(),
+                    link,
+                    LinkRestoreGates::Import,
+                    &mut tally,
+                    &mut warnings,
+                )
+                .await
+                .expect("a restore outcome, not an error"),
+        );
+        if step == 0 {
+            before = probe(&snapshot(&store).await);
+        }
+    }
+    assert_eq!(before.len(), 1, "the first restore lands one row");
+    assert_eq!(
+        outcomes,
+        [
+            LinkRestoreOutcome::Written,
+            LinkRestoreOutcome::AlreadyPresent,
+            LinkRestoreOutcome::ConflictKept,
+        ],
+        "identical re-import applies without a write; a differing row is kept, never updated"
+    );
+    assert_eq!(
+        (tally.applied, tally.conflict_kept, tally.accounted()),
+        (2, 1, 3),
+        "identical counts applied, differing counts conflict_kept: {warnings:?}"
+    );
+    assert_eq!(
+        warnings.len(),
+        1,
+        "only the conflict is named: {warnings:?}"
+    );
+    assert!(
+        warnings[0].contains(LINK_CONFLICT_PHRASE),
+        "the warning names the kept conflict: {warnings:?}"
+    );
+    assert_eq!(
+        probe(&snapshot(&store).await),
+        before,
+        "the stored row is byte-identical after a conflicting import"
     );
 }

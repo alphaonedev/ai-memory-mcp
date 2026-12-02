@@ -12,6 +12,9 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::models::field_names;
+use crate::portability::link_restore::restore_links_on_conn;
+#[cfg(feature = "sal")]
+use crate::portability::link_restore::restore_links_via_store;
 use axum::{
     Json,
     extract::{Query, State},
@@ -1674,20 +1677,17 @@ pub async fn import_memories(
         // `Option<Vec<MemoryLink>>`; an absent field means the bulk
         // import payload carried no links. Empty-vec default produces
         // a zero-iteration loop, which is the documented behaviour.
-        for link in body.links.unwrap_or_default() {
-            if validate::RequestValidator::validate_link_triple(
-                &link.source_id,
-                &link.target_id,
-                link.relation.as_str(),
-            )
-            .is_err()
-            {
-                continue;
-            }
-            if app.store.link(&ctx, &link).await.is_ok() {
-                linked.push(link);
-            }
-        }
+        // #10393 — the ONE attestation rule and the ONE PG link write: the
+        // restored bytes land verbatim at the level this destination proves;
+        // a forged link is skipped, and every link is counted (T-5, T-6).
+        let (link_receipt, landed) = restore_links_via_store(
+            app.store.as_ref(),
+            &ctx,
+            body.links.unwrap_or_default(),
+            super::sanitize_bulk_row_error,
+        )
+        .await;
+        linked.extend(landed.into_iter().map(federation_link));
         // #8741 (#9153) — deliver every imported row (read back as
         // committed) and every created link through the ONE bulk funnel.
         // #8741 round 1 (F7) — an unread row no longer stops the batch:
@@ -1704,13 +1704,14 @@ pub async fn import_memories(
             }
         }
         effects.extend(linked.into_iter().map(super::fed_fanout::OwnedEffect::Link));
-        let receipt = json!({
+        let mut receipt = json!({
             "imported": imported,
             "errors": errors,
             "pending": pending,
             (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
             (field_names::STORAGE_BACKEND): "postgres",
         });
+        link_receipt.insert_into(&mut receipt);
         return import_delivered(&app, effects, &unread, receipt).await;
     }
 
@@ -1883,27 +1884,17 @@ pub async fn import_memories(
     }
     // #869 audit (Category B — safe default): sqlite branch mirror of
     // the postgres-branch links loop above; same empty-vec semantics.
-    for link in body.links.unwrap_or_default() {
-        if validate::RequestValidator::validate_link_triple(
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        if db::create_link(
-            &lock.0,
-            &link.source_id,
-            &link.target_id,
-            link.relation.as_str(),
-        )
-        .is_ok()
-        {
-            linked.push(link);
-        }
-    }
+    // #10393 — sqlite twin of the postgres loop: the same rule, the ONE
+    // SQLite link write, behind the gates `create_link` ran. #10414 N-2: the
+    // link gates check the authenticated admin principal `require_admin`
+    // resolved above, the same principal the PostgreSQL branch's ctx holds.
+    let (link_receipt, landed) = restore_links_on_conn(
+        &lock.0,
+        body.links.unwrap_or_default(),
+        &caller,
+        super::sanitize_bulk_row_error,
+    );
+    linked.extend(landed.into_iter().map(federation_link));
     let mut effects = Vec::with_capacity(stored_ids.len() + linked.len());
     let mut unread: Vec<String> = Vec::new();
     for stored_id in &stored_ids {
@@ -1919,13 +1910,21 @@ pub async fn import_memories(
     // no way to learn a row was parked awaiting consensus, because the sqlite
     // lane never produced one. Additive — `imported` / `errors` are unchanged,
     // and an empty `pending` is the ordinary case.
-    let receipt = json!({
+    let mut receipt = json!({
         "imported": imported,
         "errors": errors,
         "pending": pending,
         (field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
     });
+    link_receipt.insert_into(&mut receipt);
     import_delivered(&app, effects, &unread, receipt).await
+}
+
+/// 3-agent vote (71472661) L-8 — the federation wire never carries a link's
+/// `attest_level`: every receiver derives it by verifying the signature.
+fn federation_link(mut link: MemoryLink) -> MemoryLink {
+    link.attest_level = None;
+    link
 }
 
 /// #8741 (#9153) — the import receipt after every imported row and link
