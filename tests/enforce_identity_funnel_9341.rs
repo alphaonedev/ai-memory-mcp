@@ -607,40 +607,34 @@ async fn header_case_variant_is_refused_9341() {
     }
 }
 
-/// Duplicate `X-Agent-Id` headers: a shared-key caller is refused whatever
-/// the order; a per-agent key whose agent differs from the FIRST value is
-/// `identity_binding_mismatch`.
+/// Duplicate `X-Agent-Id` headers (#9616): refused fail-closed at the single
+/// header reader with `400 VALIDATION_FAILED` regardless of header order or
+/// whether the caller holds a shared key or a per-agent key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_agent_id_headers_are_refused_9341() {
     let fx = build(HttpIdentityMode::Enforce, true).await;
-    for ids in [[BOB, ALICE], [ALICE, BOB]] {
+    for (key, ids) in [
+        (SHARED_KEY, [BOB, ALICE]),
+        (SHARED_KEY, [ALICE, BOB]),
+        (ALICE_KEY, [BOB, ALICE]),
+    ] {
         let out = send_simple(
             &fx.router,
             "post",
             ai_memory::handlers::routes::SIGNALS,
-            SHARED_KEY,
+            key,
             &ids,
             None,
         )
         .await;
-        assert!(
-            out.is_funnel_refusal(),
-            "{ids:?}: {} {}",
-            out.status,
+        assert_eq!(out.status, StatusCode::BAD_REQUEST, "{ids:?}: {}", out.body);
+        assert_eq!(
+            out.error_code(),
+            "invalid agent_id: more than one X-Agent-Id header",
+            "{ids:?}: {}",
             out.body
         );
     }
-    let out = send_simple(
-        &fx.router,
-        "post",
-        ai_memory::handlers::routes::SIGNALS,
-        ALICE_KEY,
-        &[BOB, ALICE],
-        None,
-    )
-    .await;
-    assert_eq!(out.status, StatusCode::FORBIDDEN, "{}", out.body);
-    assert_eq!(out.error_code(), IDENTITY_BINDING_MISMATCH, "{}", out.body);
 }
 
 /// A per-agent key whose agent differs from the header stays

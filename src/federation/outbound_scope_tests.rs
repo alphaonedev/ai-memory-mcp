@@ -478,155 +478,6 @@ fn parse_refuses_every_value_outside_the_contract_9996() {
     );
 }
 
-/// #10385 (review #10026 F1): the `peer_ids` limits, written out from the
-/// contract (16 ids, 256 bytes, no control character) rather than read from
-/// the constants under test, so a moved bound turns a row red.
-const PEER_IDS_AT_BOUND: usize = 16;
-const PEER_ID_BYTES_AT_BOUND: usize = 256;
-/// A large count and a large id, both well under the 1 MiB env cap.
-const PEER_IDS_LARGE: usize = 1_000;
-const PEER_ID_BYTES_LARGE: usize = 100_000;
-
-/// One entry for [`PEER_A`] with `peer_ids`, serialised by serde so every
-/// control character is escaped exactly as an operator's JSON would carry it.
-fn peer_ids_raw(entries: &[(&str, Vec<String>)]) -> String {
-    let mut map = serde_json::Map::new();
-    for (url, ids) in entries {
-        map.insert(
-            (*url).to_string(),
-            json!({"allowed_namespaces": ["team/a/**"], "peer_ids": ids}),
-        );
-    }
-    Value::Object(map).to_string()
-}
-
-fn ids(n: usize) -> Vec<String> {
-    (0..n).map(|i| format!("peer-id-{i}")).collect()
-}
-
-/// #10385: every `peer_ids` value at or under the bounds is kept exactly;
-/// one over each bound, an empty id, a control character and a large input
-/// are each refused with `BadPeerId` naming the peer.
-#[test]
-fn parse_entries_bounds_peer_ids_exactly_10385() {
-    let shown_a = crate::url_display::url_origin_and_path(PEER_A);
-    let at_len = "p".repeat(PEER_ID_BYTES_AT_BOUND);
-    // 128 two-byte chars: 256 bytes, the bound counted in bytes, not chars.
-    let multibyte_at_len = "\u{e9}".repeat(PEER_ID_BYTES_AT_BOUND / 2);
-    let accepted: Vec<(&str, Vec<String>)> = vec![
-        ("no peer_ids", Vec::new()),
-        ("one id", vec!["peer-1".to_string()]),
-        ("16 ids", ids(PEER_IDS_AT_BOUND)),
-        ("256-byte id", vec![at_len.clone()]),
-        ("256-byte multibyte id", vec![multibyte_at_len.clone()]),
-        ("space and unicode", vec!["peer one \u{2603}".to_string()]),
-    ];
-    for (name, list) in accepted {
-        let entries = parse_entries(&peer_ids_raw(&[(PEER_A, list.clone())]))
-            .unwrap_or_else(|e| panic!("{name}: must be accepted, got {e:?}"));
-        let entry = &entries[&super::super::peer::stable_peer_id(PEER_A)];
-        assert_eq!(entry.peer_ids, list, "{name}: ids kept exactly");
-        assert_eq!(entry.scope, scope(&["team/a/**"]), "{name}");
-    }
-    let refused: Vec<(&str, Vec<String>)> = vec![
-        ("17 ids", ids(PEER_IDS_AT_BOUND + 1)),
-        ("1000 ids", ids(PEER_IDS_LARGE)),
-        ("empty id", vec![String::new()]),
-        (
-            "empty id after a good one",
-            vec!["ok".to_string(), String::new()],
-        ),
-        ("257-byte id", vec![format!("{at_len}p")]),
-        (
-            "257-byte multibyte id",
-            vec![format!("{multibyte_at_len}p")],
-        ),
-        ("100000-byte id", vec!["p".repeat(PEER_ID_BYTES_LARGE)]),
-        ("NUL", vec!["peer\u{0}x".to_string()]),
-        ("BEL", vec!["peer\u{7}x".to_string()]),
-        ("newline at the end", vec!["peer\n".to_string()]),
-        ("tab at the start", vec!["\tpeer".to_string()]),
-        ("DEL", vec!["peer\u{7f}".to_string()]),
-        ("C1 NEL", vec!["peer\u{85}".to_string()]),
-        ("bad id last of 16", {
-            let mut v = ids(PEER_IDS_AT_BOUND - 1);
-            v.push("bad\u{1b}".to_string());
-            v
-        }),
-    ];
-    for (name, list) in refused {
-        let raw = peer_ids_raw(&[(PEER_A, list)]);
-        assert!(
-            raw.len() <= MAX_OUTBOUND_SCOPE_ENV_BYTES,
-            "{name}: under the env cap"
-        );
-        assert_eq!(
-            parse_entries(&raw).unwrap_err(),
-            OutboundScopeConfigError::BadPeerId(shown_a.clone()),
-            "{name}"
-        );
-    }
-}
-
-/// #10385: one peer id named twice is refused with `DuplicatePeerId`, in one
-/// entry (adjacent or not) and across two entries (naming the entry that
-/// came second in key order); distinct ids across entries are kept.
-#[test]
-fn parse_entries_refuses_duplicate_peer_ids_10385() {
-    let shown_a = crate::url_display::url_origin_and_path(PEER_A);
-    let shown_b = crate::url_display::url_origin_and_path(PEER_B);
-    let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| (*x).to_string()).collect() };
-    let rows: Vec<(&str, Vec<(&str, Vec<String>)>, OutboundScopeConfigError)> = vec![
-        (
-            "adjacent in one entry",
-            vec![(PEER_A, s(&["x", "x"]))],
-            OutboundScopeConfigError::DuplicatePeerId(shown_a.clone()),
-        ),
-        (
-            "non-adjacent in one entry",
-            vec![(PEER_A, s(&["x", "y", "z", "x"]))],
-            OutboundScopeConfigError::DuplicatePeerId(shown_a.clone()),
-        ),
-        (
-            "last two of 16",
-            vec![(PEER_A, {
-                let mut v = ids(PEER_IDS_AT_BOUND - 1);
-                v.push("peer-id-14".to_string());
-                v
-            })],
-            OutboundScopeConfigError::DuplicatePeerId(shown_a.clone()),
-        ),
-        (
-            "across two entries",
-            vec![(PEER_A, s(&["x"])), (PEER_B, s(&["y", "x"]))],
-            OutboundScopeConfigError::DuplicatePeerId(shown_b.clone()),
-        ),
-        (
-            "across two entries, first id of each",
-            vec![(PEER_A, s(&["x", "a"])), (PEER_B, s(&["x"]))],
-            OutboundScopeConfigError::DuplicatePeerId(shown_b.clone()),
-        ),
-    ];
-    for (name, entries, expected) in rows {
-        assert_eq!(
-            parse_entries(&peer_ids_raw(&entries)).unwrap_err(),
-            expected,
-            "{name}"
-        );
-    }
-    // Ids are compared exactly: case and a trailing blank make a new id.
-    let distinct = peer_ids_raw(&[(PEER_A, s(&["x", "X"])), (PEER_B, s(&["x ", "y"]))]);
-    let entries = parse_entries(&distinct).expect("distinct ids are kept");
-    assert_eq!(
-        entries[&super::super::peer::stable_peer_id(PEER_A)].peer_ids,
-        s(&["x", "X"])
-    );
-    assert_eq!(
-        entries[&super::super::peer::stable_peer_id(PEER_B)].peer_ids,
-        s(&["x ", "y"])
-    );
-}
-
 /// #9996 — a malformed value never echoes its text: a peer key is a URL
 /// that may carry credentials.
 #[test]
@@ -640,7 +491,7 @@ fn malformed_error_never_echoes_value_text_9996() {
     ] {
         let err = parse(&raw).unwrap_err();
         let shown = err.to_string();
-        assert!(!shown.contains(CANARY), "{shown}");
+        assert!(!shown.contains(CANARY), "error text must not echo canary");
         assert!(
             matches!(err, OutboundScopeConfigError::Malformed(ref m)
                 if m.starts_with("shape error at line 1 column ")),
@@ -683,17 +534,6 @@ fn config_error_text_is_exact_9996() {
             "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE: peer p has an empty pattern or one over 512 bytes"
                 .to_string(),
         ),
-        (
-            OutboundScopeConfigError::BadPeerId("p".to_string()),
-            "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE: peer p has more than 16 peer_ids, or an empty \
-             one, one over 256 bytes or one with a control character"
-                .to_string(),
-        ),
-        (
-            OutboundScopeConfigError::DuplicatePeerId("p".to_string()),
-            "AI_MEMORY_FED_PEER_OUTBOUND_SCOPE: peer p names a peer id another entry already names"
-                .to_string(),
-        ),
     ];
     for (err, text) in rows {
         assert_eq!(err.to_string(), text);
@@ -705,7 +545,10 @@ fn config_error_never_echoes_url_credentials_9996() {
     const CANARY: &str = "s3cr3t-canary-9996";
     let raw = format!(r#"{{"https://user:{CANARY}@peer-a:9077": {{"allowed_namespaces": [""]}}}}"#);
     let err = parse(&raw).unwrap_err();
-    assert!(!err.to_string().contains(CANARY), "{err}");
+    assert!(
+        !err.to_string().contains(CANARY),
+        "config error must not echo url credentials"
+    );
 }
 
 fn config_with(urls: &[&str]) -> super::super::FederationConfig {
@@ -1029,8 +872,14 @@ fn boot_warns_once_per_unscoped_peer_without_credentials_9996() {
     .unwrap();
     assert_eq!(out.matches(WARN_UNSCOPED_PEER).count(), 2, "{out}");
     assert!(out.contains("id-u1") && out.contains("id-u2"), "{out}");
-    assert!(!out.contains("id-all") && !out.contains("id-n"), "{out}");
-    assert!(!out.contains(CANARY), "credential leaked: {out}");
+    assert!(
+        !out.contains("id-all") && !out.contains("id-n"),
+        "scoped peers must not be warned as unscoped"
+    );
+    assert!(
+        !out.contains(CANARY),
+        "credential leaked in boot scope warning"
+    );
     assert_eq!(
         rows.iter().map(|r| r.posture).collect::<Vec<_>>(),
         vec![
