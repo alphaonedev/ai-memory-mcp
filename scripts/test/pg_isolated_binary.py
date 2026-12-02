@@ -2,22 +2,42 @@
 """Per-binary Postgres isolation for the enterprise-fed CI legs (#6383 / #6386).
 
 OPT-IN. Nothing here runs unless ``AI_MEMORY_TEST_PG_ISOLATE=1`` is already in
-the environment; ``.github/workflows/ci.yml`` never sets it on any leg, and
-``CI_PG_ISOLATE_OFF=1`` overrides it (hard kill switch). Default-on, and
-raising ``--test-threads`` above 1, wait for two green sharded carrier runs
-and a 5-agent vote (4d3ea1c5).
+the environment. ``.github/workflows/ci.yml`` sets it at exactly one site: the
+env of the "Serial shard isolated binaries" step of the linux-fed
+enterprise-fed leg, which runs this wrapper through
+``scripts/ci/pg_isolate_serial_step.py`` (3-agent vote (71472661), decision A,
+step-scoped opt-in, #9592; ``scripts/ci/check_pg_isolate_invariants.py`` G1 is
+red on any second site). ``CI_PG_ISOLATE_OFF=1`` overrides it (hard kill
+switch). Default-on everywhere, and raising ``--test-threads`` above 1, still
+wait for two green sharded carrier runs and a 5-agent vote (4d3ea1c5).
+
+The pool admits one clone at a time against the LIVE budget: every admission
+re-reads it and reserves the connections of the clones already admitted that
+have not opened their sessions yet (``Admission``, #9592, closing PR 8230
+defect 1). Each per-binary log opens with a
+``# [pg_isolated_binary] current_database=<db> mode=isolated|residual`` line.
 
 With isolation on, every integration-test binary gets its own database cloned
 from a never-connected template, so binaries can run side by side.
 
 Sub-commands (``-h`` on each):
 
-``setup``     check the LIVE connection budget (``max_connections`` minus
-              reserved slots minus the sessions open right now) and create
-              ``<db>_tpl`` (age + vector, ``IS_TEMPLATE true
-              ALLOW_CONNECTIONS false``). ``--emit-env`` prints
-              ``AI_MEMORY_TEST_PG_TEMPLATE=`` and ``AI_MEMORY_TEST_PG_RUN_ID=``
-              lines for ``$GITHUB_ENV``. Fails closed.
+``setup``     refuse a base ``--db`` that is not an ephemeral CI base
+              (``ai_memory_test_ci_<run>_<attempt>_<leg>``: run 1-20 digits,
+              attempt 1-5 digits, leg 1-36 of ``[a-z0-9_]``) unless
+              ``--allow-shared-base "<reason>"`` names why a shared base is safe
+              (the URL default is a shared base; no base is ever created here),
+              refuse a base whose ``lineage_integrity_watermark.high_water`` is
+              above ``count(*)`` of ``agent_lineage`` in any schema (#6983; a
+              row the precheck cannot read is a refusal too), check the LIVE
+              connection budget (``max_connections`` minus reserved slots minus
+              the sessions open right now) and create ``<db>_tpl`` (age +
+              vector, ``IS_TEMPLATE true ALLOW_CONNECTIONS false``).
+              ``--emit-env`` prints ``AI_MEMORY_TEST_PG_TEMPLATE=`` and
+              ``AI_MEMORY_TEST_PG_RUN_ID=`` lines for ``$GITHUB_ENV``. Fails
+              closed. One ownership guard holds every name this run CREATEd:
+              any exception, and SIGTERM / SIGINT / SIGHUP in any window, drop
+              exactly those names (plain DROP, never FORCE) before the exit.
 ``run``       run ``cargo test --no-fail-fast --test <bin>`` once per binary,
               each against its own clone (held by a keepalive session while in
               use), ``--jobs`` at a time (degraded to what the live budget
@@ -26,7 +46,11 @@ Sub-commands (``-h`` on each):
               binary under ``--log-dir``; a failing binary's tail is echoed.
               SIGTERM/SIGINT stop dispatch, signal every child group, drop the
               clones and exit 143.
-``teardown``  drop THIS run's clones (``--run-id``) and the template.
+``teardown``  drop THIS run's clones (``--run-id``) and the template. The
+              ``--db`` is classified as in setup, and a teardown is refused
+              unless ``AI_MEMORY_TEST_PG_TEMPLATE`` is set to the template
+              setup emitted for that ``--db`` (unset or empty is refused, #7031).
+              A signal or an error does not stop it: every drop is still tried.
 ``sweep``     ADMIN ONLY, never run by CI: drop idle clones of any run that
               are older than ``--older-than`` seconds (at least 600).
 
@@ -36,17 +60,26 @@ terminating someone else's work.
 
 Connection details reach ``psql`` through libpq environment variables
 (``PGHOST``, ``PGPASSWORD``, ...), never through argv. The URL comes from
-``AI_MEMORY_TEST_POSTGRES_URL`` (``--url`` exists for local admin use).
+``AI_MEMORY_TEST_POSTGRES_URL`` (``--url`` exists for local admin use). Every refusal about the URL is a fixed
+text that never contains the URL or any part of it (#9689); setup's ``--db``
+and run's template must name the URL's database (#7031).
 
 Clone names are ``ai_memory_t_<run id>_<10-digit unix seconds>_<8 hex>``; the
 run id is ``[a-z0-9]{1,20}``. The Rust helper (``tests/common/pg_isolate.rs``)
 uses the same shape.
 
 Exit codes: 0 success, 2 usage or wrapper error (fails closed), 3 a clone
-could not be minted or held, 143 terminated, otherwise the worst exit code of
-the cargo runs. Standard library only, Python 3.9+.
+could not be minted or held, 5 (``run``) a binary held more sessions on its
+clone than the per-binary bound (it is killed), 143 terminated, otherwise the
+worst exit code of the cargo runs. ``setup`` and ``teardown`` also exit 5 when
+a database of this run is still on the server (or may be, after a CREATE
+without a clean answer), naming it, and 128 + the signal number after SIGTERM /
+SIGINT / SIGHUP; 5 wins over a signal, a signal over 2. ``EXIT_STATES`` below
+is the one table of what each code means (``--help`` prints it). Standard
+library only, Python 3.12+.
 """
 import argparse
+import contextlib
 import os
 import re
 import signal
@@ -58,8 +91,77 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, IO, List, Optional, Set, Tuple
-from urllib.parse import parse_qsl, unquote, urlsplit
+from typing import Dict, IO, Iterator, List, Optional, Set, Tuple
+from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+# The one shared-module load shape of scripts/ (#9365, ruling bcd0a15c; LoaderShape pins it).
+WA_PROG = "pg_isolated_binary"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("annotation", "end_group_line", "env_file_value", "log_line")
+WA_EXIT_LOAD_REFUSED = 4  # a failed shared-module load, before any child runs (2 usage, 3 mint, 143 terminated, else the child's)
+WA_ERROR_TO_STDERR = True  # setup --emit-env writes stdout to $GITHUB_ENV
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=pg_isolated_binary refused::pg_isolated_binary: refused: shared module workflow_annotation.py"
+          " next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
+SECRET_REDACT_RELATIVE_PATH = '../ci/secret_redact.py'
+REDACTED_URL = '<redacted-url>'
+
+
+def _load_secret_redact():
+    """The redaction funnel (#9750) by its real path from this file, never through sys.path."""
+    import importlib.util
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), SECRET_REDACT_RELATIVE_PATH))
+    spec = importlib.util.spec_from_file_location('pg_secret_redact', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not callable(getattr(module, 'redact', None)):
+        raise AttributeError('secret_redact.py lacks redact')
+    return module
+
+
+try:
+    _SECRET = _load_secret_redact()
+except (Exception, SystemExit):  # no funnel, no output that could carry a credential: refuse before any child
+    print(wa.log_line('pg_isolated_binary: refused: redaction funnel ci/secret_redact.py cannot be loaded'),
+          file=sys.stderr, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
+
+def redact(text: str) -> str:
+    """``text`` with every URL, keyword and environment credential form replaced (#9750)."""
+    return _SECRET.redact(text, REDACTED_URL)
+
 
 URL_VAR = 'AI_MEMORY_TEST_POSTGRES_URL'
 AGE_URL_VAR = 'AI_MEMORY_TEST_AGE_URL'
@@ -83,6 +185,12 @@ DROP_ATTEMPTS = 10
 DROP_RETRY_PAUSE = 1.0
 HOLD_WAIT_SECS = 15.0
 HOLD_POLL_SECS = 0.2
+# decision: a pooled binary waits up to 600 s for a connection slot, then fails closed (EXIT_MINT); the budget is
+# re-read every 2 s, because another runner's load moves it (#9592, PR 8230 defect 1).
+ADMIT_WAIT_SECS = 600.0
+ADMIT_POLL_SECS = 2.0
+EVIDENCE_PREFIX = '# [pg_isolated_binary] current_database='
+UNKNOWN_DB = '<unknown>'
 MIN_SWEEP_AGE_SECS = 600
 TERM_GRACE_SECS = 5.0
 LOG_TAIL_LINES = 200
@@ -108,6 +216,49 @@ IN_USE_TEXT = 'being accessed by other users'
 EXIT_USAGE = 2
 EXIT_MINT = 3
 EXIT_TERM = 143
+EXIT_SESSIONS = 5  # SEC-L4: a binary opened more sessions than the budget assumes (#9592)
+# SEC-L4: how often a running isolated binary's sessions are counted against the per-binary bound.
+SESSION_POLL_SECS = 5.0
+# decision: three unreadable session polls in a row (15 s) fail the binary closed (EXIT_SESSIONS) over skipping
+# them without end, because a count that is never read is a bound that never holds; one bad poll still passes, so
+# a transient admin-session error does not turn a green binary red (#9752).
+SESSION_UNREADABLE_MAX = 3
+# #9752: the server caps each clone's sessions too, at the figure Admission reserves per clone. The cap binds the
+# lane's ordinary roles; a superuser session is exempt from CONNECTION LIMIT, so the poll bound above still holds
+# for that case.
+CLONE_CONNECTION_LIMIT = PER_BINARY_CONNECTIONS + HOLD_CONNECTIONS
+EXIT_UNRELEASED = 5  # setup / teardown: a database of this run is (or may be) still on the server
+SIGNAL_EXIT_BASE = 128  # setup / teardown exit 128 + signum after a handled signal
+HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# C1: the one exit-state table of setup and teardown. The --help epilog and docs/ci/PG-ISOLATION.md show it, the
+# tests read it, and _report derives the code from the same facts (a name left, handed, unknown or maybe -> 5;
+# else a signal -> 128 + signum; else an error -> 2; else 0).
+EXIT_STATES = (
+    ('0', 'done: setup leaves only the template it handed to the job; teardown leaves nothing of this run'),
+    ('2', 'refused or failed: nothing this invocation created is left; a teardown refused before its first '
+          'statement dropped nothing'),
+    ('128 + signal', 'interrupted (143 for SIGTERM): nothing this invocation created is left, and a teardown still '
+                     'ran every drop'),
+    ('5', 'a database of this run is, or may be, still on the server; every such name, or the query that lists '
+          'them, is on its own `unreleased:` line'),
+)
+# decision: an ephemeral base is recognised by a string parse over a new regex, because the parse is linear by
+# construction on at most IDENT_MAX characters and every regex of this module is pinned by the regex audit.
+EPHEMERAL_PREFIX = 'ai_memory_test_ci_'
+EPHEMERAL_RUN_MAX = 20
+EPHEMERAL_ATTEMPT_MAX = 5
+EPHEMERAL_LEG_MAX = 36  # a 59-byte base (IDENT_MAX minus the template suffix) leaves at most this for the leg
+EPHEMERAL_LEG_CHARS = frozenset('abcdefghijklmnopqrstuvwxyz0123456789_')
+SHARED_REASON_MAX = 200
+WATERMARK_TABLE = 'lineage_integrity_watermark'
+LINEAGE_RELATION = 'agent_lineage'
+# B2: the relations a watermark row may name, the Python side of the Rust WATERMARKED_RELATIONS
+# (src/storage/schema_integrity.rs); a drift test reads the Rust list, so a relation added on one side only is red.
+WATERMARKED_RELATIONS = (LINEAGE_RELATION,)
+WATERMARK_RELKINDS = ('r', 'p')  # S3: a plain or partitioned table; a view or foreign table can show any mark
+WATERMARK_MAX_ROWS = 64  # rows per schema, and schemas per base, the precheck reads (LIMIT one more to see excess)
+HIGH_WATER_MAX_DIGITS = 19  # a BIGINT has at most 19 digits
+ROW_QUOTE_MAX = 200  # a refused row or count is quoted at most this many characters: the output stays bounded
 
 # URL query keys and the libpq variable each maps to. Anything else fails
 # closed rather than being silently dropped.
@@ -122,6 +273,20 @@ _QUERY_TO_ENV = {
     'target_session_attrs': 'PGTARGETSESSIONATTRS',
     'options': 'PGOPTIONS',
 }
+URL_SCHEMES = ('postgres', 'postgresql')
+SSLMODES = ('allow', 'disable', 'prefer', 'require', 'verify-ca', 'verify-full')
+# P1 #9689: every URL refusal is one of these fixed texts. The builder never receives the URL or any part of it
+# (scheme, port, key, value, database name), so no credential can reach a message: redaction by construction.
+URL_UNPARSED = 'the URL cannot be parsed'
+URL_SCHEME = 'not a postgres URL (the scheme must be postgres or postgresql)'
+URL_MULTI_HOST = 'multi-host URLs are not supported'
+URL_PORT = 'the URL port is not a number from 0 to 65535'
+URL_NO_DB = 'the URL names no database'
+URL_DB_UNSAFE = 'the URL database name is not a safe identifier (1 to %d of [A-Za-z0-9_])' % IDENT_MAX
+URL_KEY = 'unsupported URL query key (supported: %s)' % ', '.join(sorted(_QUERY_TO_ENV))
+URL_SSLMODE = 'the URL sslmode is not one of %s' % ', '.join(SSLMODES)
+URL_OPTIONS_BACKSLASH = ("the URL query key 'options' ends in an unescaped backslash; end it with a value character "
+                         "or double the backslash")
 # linear: one bounded class repetition between anchors
 _RUN_ID_RE = re.compile(r'^[a-z0-9]{1,%d}$' % RUN_ID_MAX_LEN)
 # linear: bounded class repetitions separated by a fixed underscore, so no two quantifiers can overlap
@@ -150,22 +315,21 @@ def _out(line: str) -> None:
 
 
 def _emit(line: str) -> None:
-    """One ``KEY=value`` line for ``$GITHUB_ENV`` (stdout, nothing else)."""
-    print(line, flush=True)
+    """One ``KEY=value`` line for ``$GITHUB_ENV`` (stdout, nothing else; never a second entry)."""
+    print(wa.env_file_value(line), flush=True)
 
 
 def log(msg: str) -> None:
     """Diagnostics go to stderr so ``--emit-env`` stdout stays clean."""
     with _PRINT_LOCK:
-        print('[pg_isolated_binary] ' + msg, file=sys.stderr, flush=True)
+        print(wa.log_line('[pg_isolated_binary] ' + redact(msg)), file=sys.stderr, flush=True)
 
 
 # --- names and URLs -------------------------------------------------------
 
 def database_name(url: str) -> str:
-    """Database segment of a postgres URL, query string ignored."""
-    base = url.split('?', 1)[0].rstrip('/')
-    return base.rsplit('/', 1)[-1]
+    """The database a postgres URL names, after the whole URL is validated (fails closed, fixed texts only)."""
+    return _parsed_url(url)[0]
 
 
 def with_database(url: str, db: str) -> str:
@@ -181,7 +345,7 @@ def quote_ident(name: str) -> str:
 
 
 def valid_run_id(run_id: str) -> bool:
-    return bool(_RUN_ID_RE.match(run_id or ''))
+    return bool(_RUN_ID_RE.fullmatch(run_id or ''))
 
 
 def new_run_id() -> str:
@@ -202,7 +366,7 @@ def isolated_db_name(run_id: str, now: Optional[int] = None) -> str:
 
 def parse_isolated_name(name: str, run_id: Optional[str] = None) -> Optional[int]:
     """Creation time of a clone name; with ``run_id`` only that run's clones."""
-    found = _ANY_NAME_RE.match(name or '')
+    found = _ANY_NAME_RE.fullmatch(name or '')
     if not found:
         return None
     if run_id is not None and found.group(1) != run_id:
@@ -216,7 +380,7 @@ def run_prefix(run_id: str) -> str:
 
 def parse_target_line(line: str) -> List[str]:
     """``--test foo`` or ``--bin foo`` only; anything else is refused."""
-    found = _TARGET_RE.match(line.strip())
+    found = _TARGET_RE.fullmatch(line.strip())
     if not found:
         raise WrapperError('refusing target selector %r' % line)
     return ['--' + found.group(1), found.group(2)]
@@ -234,9 +398,48 @@ def template_name(db_name: str) -> str:
 
 
 def _checked_ident(name: str) -> str:
-    if not _IDENT_RE.match(name or ''):
+    if not _IDENT_RE.fullmatch(name or ''):
         raise WrapperError('unsafe database name %r' % name)
     return name
+
+
+def _ascii_digits(text: str, most: int) -> bool:
+    """1 to ``most`` ASCII digits and nothing else (``str.isdigit`` alone accepts other scripts' digits)."""
+    return 1 <= len(text) <= most and text.isascii() and text.isdigit()
+
+
+def is_ephemeral_base(name: str) -> bool:
+    """``ai_memory_test_ci_<run>_<attempt>_<leg>`` as ci.yml names a job's base: run 1-20 digits, attempt 1-5
+    digits, leg 1-36 of ``[a-z0-9_]``. A string parse on an already-checked identifier: linear, no regex."""
+    # S4 = C2: a name that is itself a template name (``..._tpl``) or a leg of underscores only is refused.
+    if not name.startswith(EPHEMERAL_PREFIX) or name.endswith(TEMPLATE_SUFFIX):
+        return False
+    parts = name[len(EPHEMERAL_PREFIX):].split('_', 2)
+    if len(parts) != 3:
+        return False
+    run, attempt, leg = parts
+    return (_ascii_digits(run, EPHEMERAL_RUN_MAX) and _ascii_digits(attempt, EPHEMERAL_ATTEMPT_MAX)
+            and len(leg) <= EPHEMERAL_LEG_MAX and all(ch in EPHEMERAL_LEG_CHARS for ch in leg)
+            and any(ch != '_' for ch in leg))  # also refuses an empty leg
+
+
+def checked_base(db_name: str, allow_shared: Optional[str] = None) -> str:
+    """I1: the base a template is built beside. Every name is first a safe identifier; then only an ephemeral CI
+    base passes, unless ``allow_shared`` gives a reason for using a shared one. No SQL runs before this, and no
+    base is ever created: a refused name stays refused (#7031)."""
+    _checked_ident(db_name)
+    if allow_shared is not None:
+        reason = allow_shared.strip()
+        if not reason or len(allow_shared) > SHARED_REASON_MAX or not allow_shared.isprintable():
+            raise WrapperError('refusing --allow-shared-base: the reason must be 1 to %d printable characters that '
+                               'say why a shared base is safe here' % SHARED_REASON_MAX)
+        log('shared base %r allowed: %s' % (db_name, reason))
+        return db_name
+    if not is_ephemeral_base(db_name):
+        raise WrapperError('refusing base database %r: only an ephemeral CI base (%s<run>_<attempt>_<leg>) may back '
+                           'a template; pass --allow-shared-base "<reason>" to use a shared base on purpose'
+                           % (db_name, EPHEMERAL_PREFIX))
+    return db_name
 
 
 # --- connection budget ----------------------------------------------------
@@ -263,21 +466,33 @@ def width_for(available: int, jobs: int) -> int:
 
 # --- psql through libpq env ------------------------------------------------
 
-def libpq_env(url: str) -> Dict[str, str]:
-    """Map a postgres URL to libpq environment variables (fails closed)."""
-    parts = urlsplit(url)
-    if parts.scheme not in ('postgres', 'postgresql'):
-        raise WrapperError('not a postgres URL (scheme %r)' % parts.scheme)
-    netloc = parts.netloc.rsplit('@', 1)[-1]
-    if ',' in netloc:
-        raise WrapperError('multi-host URLs are not supported')
+def _parsed_url(url: str) -> Tuple[str, Dict[str, str]]:
+    """``(database, libpq env)`` of a postgres URL; fails closed. P1 #9689: every refusal is a fixed module text and
+    is raised outside any ``except`` block, so neither the message nor a chained exception carries a part of the URL
+    (redaction by construction). Checked in order: parse, scheme, one host, port, database, query keys and values.
+    Linear in the URL length: one split, one query parse, no regex over the URL."""
+    try:
+        parts: Optional[SplitResult] = urlsplit(url)
+    except ValueError:
+        parts = None
+    if parts is None:
+        raise WrapperError(URL_UNPARSED)
+    if parts.scheme not in URL_SCHEMES:
+        raise WrapperError(URL_SCHEME)
+    if ',' in parts.netloc.rpartition('@')[2]:
+        raise WrapperError(URL_MULTI_HOST)
+    try:
+        port: Optional[int] = parts.port
+        port_ok = True
+    except ValueError:
+        port, port_ok = None, False
+    if not port_ok:
+        raise WrapperError(URL_PORT)
     db = unquote(parts.path.lstrip('/'))
     if not db:
-        raise WrapperError('the URL names no database')
-    try:
-        port = parts.port
-    except ValueError as exc:
-        raise WrapperError('bad port in the URL: %s' % exc)
+        raise WrapperError(URL_NO_DB)
+    if not _IDENT_RE.fullmatch(db):
+        raise WrapperError(URL_DB_UNSAFE)
     env = {'PGDATABASE': db, 'PGCONNECT_TIMEOUT': CONNECT_TIMEOUT_SECS}
     if parts.hostname:
         env['PGHOST'] = parts.hostname
@@ -290,12 +505,18 @@ def libpq_env(url: str) -> Dict[str, str]:
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
         var = _QUERY_TO_ENV.get(key)
         if var is None:
-            raise WrapperError('unsupported URL query key %r' % key)
+            raise WrapperError(URL_KEY)
+        if key == 'sslmode' and value not in SSLMODES:
+            raise WrapperError(URL_SSLMODE)
         if key == 'options' and (len(value) - len(value.rstrip('\\'))) % 2:
-            raise WrapperError('the URL query key \'options\' ends in an unescaped backslash; end it with a '
-                               'value character or double the backslash')
+            raise WrapperError(URL_OPTIONS_BACKSLASH)
         env[var] = value
-    return env
+    return db, env
+
+
+def libpq_env(url: str) -> Dict[str, str]:
+    """Map a postgres URL to libpq environment variables (fails closed, fixed texts only)."""
+    return _parsed_url(url)[1]
 
 
 def _pg_env(url: str) -> Dict[str, str]:
@@ -798,7 +1019,8 @@ def connection_budget(url: str) -> Tuple[int, int, int, int]:
 def mint(base_url: str, tpl: str, run_id: str, now: Optional[int] = None) -> Tuple[str, str]:
     """CREATE DATABASE ... TEMPLATE; retry while the template reports in-use."""
     name = isolated_db_name(run_id, now)
-    sql = 'CREATE DATABASE %s TEMPLATE %s' % (quote_ident(name), quote_ident(_checked_ident(tpl)))
+    sql = 'CREATE DATABASE %s TEMPLATE %s CONNECTION LIMIT %d' % (quote_ident(name), quote_ident(_checked_ident(tpl)),
+                                                                CLONE_CONNECTION_LIMIT)
     last = ''
     for attempt in range(1, MINT_ATTEMPTS + 1):
         try:
@@ -818,7 +1040,13 @@ def drop(admin_url: str, name: str, run_id: Optional[str], attempts: int = DROP_
     retried while the session drains, then the drop fails."""
     if parse_isolated_name(name, run_id) is None:
         raise WrapperError('refusing to drop %r: not a clone of run %r' % (name, run_id))
-    sql = 'DROP DATABASE IF EXISTS %s' % quote_ident(name)
+    _drop_settled(admin_url, name, attempts)
+
+
+def _drop_settled(admin_url: str, name: str, attempts: int = DROP_ATTEMPTS) -> None:
+    """Plain ``DROP DATABASE IF EXISTS`` (never FORCE) of a name the caller owns, retried while a session drains;
+    any other error, or the last in-use answer, is raised."""
+    sql = 'DROP DATABASE IF EXISTS %s' % quote_ident(_checked_ident(name))
     for attempt in range(1, attempts + 1):
         try:
             psql(admin_url, sql)
@@ -832,7 +1060,72 @@ def drop(admin_url: str, name: str, run_id: Optional[str], attempts: int = DROP_
 def session_count(admin_url: str, name: str) -> int:
     raw = psql(admin_url, "SELECT count(*) FROM pg_stat_activity WHERE datname = '%s'"
                % _checked_ident(name), tuples=True).strip()
-    return int(raw) if raw.isdigit() else 0
+    if not raw.isdigit():  # #9752: an answer that is not a count is unreadable, never 0
+        raise WrapperError('could not read the sessions of %s (got %r)' % (name, raw[:40]))
+    return int(raw)
+
+
+def own_sessions(admin_url: str, run_id: str) -> int:
+    """Sessions open right now on this run's clones (the holds and the binaries already connected)."""
+    raw = psql(admin_url, "SELECT count(*) FROM pg_stat_activity WHERE starts_with(datname, '%s')"
+               % run_prefix(checked_run_id(run_id)), tuples=True).strip()
+    if not raw.isdigit():
+        raise WrapperError('could not read the sessions of run %s (got %r)' % (run_id, raw[:40]))
+    return int(raw)
+
+
+def current_database(url: str) -> str:
+    """The database a session on ``url`` lands on, or ``<unknown>``: evidence only, never a decision here."""
+    try:
+        name = psql(url, 'SELECT current_database()', tuples=True).strip()
+    except WrapperError:
+        return UNKNOWN_DB
+    return name if _IDENT_RE.match(name) else UNKNOWN_DB
+
+
+class Admission:
+    """Admits one clone at a time against the LIVE connection budget (#9592, PR 8230 defect 1).
+
+    Every ``acquire`` re-reads the budget and reserves ``in_flight * NEED`` minus the sessions this run's clones
+    already hold, so clones admitted but not yet connected are never counted as free twice. A clone is admitted
+    only while ``free - reserved >= NEED + CONNECTION_HEADROOM``; otherwise it waits (re-reading) and fails closed
+    after ``wait_secs`` or on ``stop``. The read and the decision happen under one lock."""
+
+    NEED = PER_BINARY_CONNECTIONS + HOLD_CONNECTIONS
+
+    def __init__(self, admin_url: str, run_id: str, stop: threading.Event, budget=None, own=None,
+                 wait_secs: float = ADMIT_WAIT_SECS, poll: float = ADMIT_POLL_SECS, clock=time.monotonic) -> None:
+        self.admin = admin_url
+        self.run_id = checked_run_id(run_id)
+        self.stop = stop
+        self.budget = budget or connection_budget
+        self.own = own or (lambda url: own_sessions(url, self.run_id))
+        self.wait_secs = wait_secs
+        self.poll = poll
+        self.clock = clock
+        self.in_flight = 0
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        start = self.clock()
+        while True:
+            if self.stop.is_set():
+                raise WrapperError('stopped before a connection slot was admitted')
+            with self._lock:
+                free = self.budget(self.admin)[3]
+                reserved = max(0, self.in_flight * self.NEED - self.own(self.admin))
+                if free - reserved >= self.NEED + CONNECTION_HEADROOM:
+                    self.in_flight += 1
+                    return
+            if self.clock() - start >= self.wait_secs:
+                raise WrapperError('no connection budget for another clone after %gs (free=%d, reserved for '
+                                   'in-flight clones=%d, need=%d)'
+                                   % (self.wait_secs, free, reserved, self.NEED + CONNECTION_HEADROOM))
+            self.stop.wait(self.poll)
+
+    def release(self) -> None:
+        with self._lock:
+            self.in_flight = max(0, self.in_flight - 1)
 
 
 def open_hold(clone_url: str) -> 'subprocess.Popen[str]':
@@ -884,90 +1177,318 @@ def _proved_absent(url: str, check: str) -> Tuple[bool, str]:
     return True, ''
 
 
-def setup(url: str, db_name: str, jobs: int = MAX_JOBS) -> str:
-    """Check the live budget, then create the locked template. Returns its name."""
-    _checked_ident(db_name)
+def _describe(exc: BaseException) -> str:
+    """The message of a WrapperError, else ``unexpected <type>[: <text>]``: every exception type gets one redacted line (#9750)."""
+    if isinstance(exc, WrapperError):
+        return redact(str(exc))
+    text = redact(str(exc))
+    return 'unexpected %s%s' % (type(exc).__name__, (': %s' % text) if text else '')
+
+
+class _Interrupted(BaseException):
+    """A handled signal arrived; raised only at a checkpoint between two statements, never inside one."""
+
+
+class _Lifetime:
+    """I3/I4, the one ownership guard of setup and teardown. A name is owned only after a CREATE of it succeeded in
+    this run; ``release`` drops exactly the owned names (plain DROP, never FORCE) and names every one it could not
+    drop in ``left``. ``maybe`` holds a name whose CREATE ended without a clean answer: never dropped, always named.
+    ``signum`` is set by the flag-only signal handler; ``checkpoint`` turns it into ``_Interrupted``."""
+
+    def __init__(self) -> None:
+        self.owned: List[str] = []
+        self.locked: Set[str] = set()
+        self.maybe: List[str] = []
+        self.left: List[Tuple[str, str]] = []
+        self.handed: List[str] = []  # C1: handed to the job, then a signal arrived: still on the server, named
+        self.unknown: List[Tuple[str, str, str]] = []  # C1: (run id, cause, listing SQL) of a failed clone listing
+        self.signum: Optional[int] = None
+
+    def note_signal(self, signum: int, _frame: object) -> None:
+        if self.signum is None:
+            self.signum = signum
+
+    def checkpoint(self) -> None:
+        if self.signum is not None:
+            raise _Interrupted()
+
+    def own(self, name: str) -> None:
+        self.owned.append(name)
+
+    def release(self, url: str) -> None:
+        """Drop every owned name, newest first. Runs to the end whatever is raised or signalled meanwhile."""
+        while self.owned:
+            name = self.owned.pop()
+            q = quote_ident(name)
+            try:
+                if name in self.locked:
+                    try:
+                        psql(url, 'ALTER DATABASE %s WITH IS_TEMPLATE false' % q)
+                    except WrapperError:
+                        pass  # the DROP below reports what is wrong
+                _drop_settled(url, name)
+            except BaseException as exc:  # every type: a name not dropped is named, never lost
+                self.left.append((name, _describe(exc)))
+            self.locked.discard(name)
+
+
+@contextlib.contextmanager
+def _signals(lifetime: _Lifetime) -> Iterator[_Lifetime]:
+    """Flag-only handlers for SIGTERM / SIGINT / SIGHUP while setup or teardown runs; the previous handlers are
+    restored on the way out. A flag handler never raises inside a statement, so a CREATE is never cut between the
+    server's commit and the ownership record (PEP 475 retries the interrupted wait)."""
+    previous = {}
+    try:
+        for sig in HANDLED_SIGNALS:
+            previous[sig] = signal.signal(sig, lifetime.note_signal)
+        yield lifetime
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _signal_name(signum: int) -> str:
+    try:
+        return signal.Signals(signum).name
+    except ValueError:
+        return 'signal'
+
+
+def _report(lifetime: _Lifetime, error: Optional[str]) -> int:
+    """I4: one line per fact, then the exit code: 5 while a name of this run is (or may be) on the server, else
+    128 + signum after a signal, else 2 after an error, else 0."""
+    lines = [error] if error else []
+    if lifetime.signum is not None:
+        lines.append('interrupted by signal %d (%s)' % (lifetime.signum, _signal_name(lifetime.signum)))
+    for name, cause in lifetime.left:
+        lines.append('unreleased: database %s of this run is still on the server: %s; drop it with a plain DROP '
+                     'DATABASE once no session holds it' % (name, cause))
+    for name in lifetime.handed:
+        signum = lifetime.signum if lifetime.signum is not None else 0
+        lines.append("unreleased: database %s of this run is still on the server: setup handed it to the job before "
+                     "signal %d (%s) arrived; the job's teardown drops it, or drop it with a plain DROP DATABASE once "
+                     "no session holds it" % (name, signum, _signal_name(signum)))
+    for run_id, cause, listing in lifetime.unknown:
+        lines.append('unreleased: the clones of run %s are unknown, the listing failed: %s; list them with `%s` and '
+                     'drop each with a plain DROP DATABASE' % (run_id, cause, listing))
+    for name in lifetime.maybe:
+        lines.append("unreleased: database %s may exist with no owner record (the CREATE ended without a clean "
+                     "answer); check with `SELECT 1 FROM pg_database WHERE datname = '%s'` and drop it with a plain "
+                     "DROP DATABASE if this run made it" % (name, name))
+    with _PRINT_LOCK:
+        for text in lines:
+            print(wa.log_line('pg_isolated_binary: %s' % text), file=sys.stderr, flush=True)
+    if lifetime.left or lifetime.handed or lifetime.unknown or lifetime.maybe:
+        return EXIT_UNRELEASED
+    if lifetime.signum is not None:
+        return SIGNAL_EXIT_BASE + lifetime.signum
+    return EXIT_USAGE if error else 0
+
+
+def _quoted(text: str) -> str:
+    """A bounded excerpt of server output for a refusal message."""
+    return text[:ROW_QUOTE_MAX]
+
+
+def _precheck_read(base_url: str, db_name: str, sql: str) -> str:
+    try:
+        return psql(base_url, sql, tuples=True)
+    except WrapperError as exc:
+        raise WrapperError('refusing base database %r: the lineage precheck could not read it: %s' % (db_name, exc))
+
+
+# S3: every relation of that name is read with its relkind, so a view, materialized view or foreign table that
+# shadows the watermark is a refusal, never a silent skip.
+_WATERMARK_SCHEMAS_SQL = (
+    "SELECT n.nspname, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE c.relname = '%s' ORDER BY n.nspname LIMIT %d"
+    % (WATERMARK_TABLE, WATERMARK_MAX_ROWS + 1))
+
+
+def _high_water(db_name: str, schema: str, raw: str) -> Dict[str, int]:
+    """The highest mark per relation of one schema's watermark rows (B2: every relation of WATERMARKED_RELATIONS).
+    Every row must be exactly ``<relation>|<1-19 ASCII digits>``; anything else is a refusal, never a skip (#7157)."""
+    rows = [row for row in raw.split('\n') if row]
+    if len(rows) > WATERMARK_MAX_ROWS:
+        raise WrapperError('refusing base database %r: %s in schema %s has more than %d rows'
+                           % (db_name, WATERMARK_TABLE, schema, WATERMARK_MAX_ROWS))
+    relations = tuple(WATERMARKED_RELATIONS)
+    not_relation = ('relation is not %s' % relations[0] if len(relations) == 1
+                    else 'relation is not one of %s' % ', '.join(relations))
+    highest: Dict[str, int] = {}
+    for row in rows:
+        fields = row.split('|')
+        why = None
+        if len(fields) != 2:
+            why = 'not two fields'
+        elif fields[0] not in relations:
+            why = not_relation
+        elif not _ascii_digits(fields[1], HIGH_WATER_MAX_DIGITS):
+            why = 'high_water is not a non-negative integer of at most %d digits' % HIGH_WATER_MAX_DIGITS
+        if why:
+            raise WrapperError('refusing base database %r: %s in schema %s has a row the precheck cannot read '
+                               '(%s): %r' % (db_name, WATERMARK_TABLE, schema, why, _quoted(row)))
+        mark = int(fields[1])
+        highest[fields[0]] = max(highest.get(fields[0], mark), mark)
+    return highest
+
+
+def lineage_precheck(url: str, db_name: str) -> None:
+    """I2: refuse a base whose ``lineage_integrity_watermark.high_water`` is above ``count(*)`` of
+    ``agent_lineage`` in any schema (#6983). Reads only, on the base itself, one statement per call, every
+    answer bounded (schemas and rows LIMIT 65, a row quoted at most ROW_QUOTE_MAX characters)."""
+    base_url = with_database(url, db_name)
+    rows = [row for row in _precheck_read(base_url, db_name, _WATERMARK_SCHEMAS_SQL).split('\n') if row]
+    if len(rows) > WATERMARK_MAX_ROWS:
+        raise WrapperError('refusing base database %r: %s sits in more than %d schemas'
+                           % (db_name, WATERMARK_TABLE, WATERMARK_MAX_ROWS))
+    schemas = []
+    for row in sorted(rows):
+        schema, _sep, kind = row.rpartition('|')
+        if not _IDENT_RE.fullmatch(schema):
+            raise WrapperError('refusing base database %r: %s sits in a schema with an unsafe name %r'
+                               % (db_name, WATERMARK_TABLE, _quoted(schema or row)))
+        if kind not in WATERMARK_RELKINDS:
+            raise WrapperError('refusing base database %r: %s in schema %s is not a table (relkind %r); a view or '
+                               'foreign table can show any mark, so the precheck reads only a plain or partitioned '
+                               'table' % (db_name, WATERMARK_TABLE, schema, _quoted(kind)))
+        schemas.append(schema)
+    for schema in schemas:
+        raw = _precheck_read(base_url, db_name, 'SELECT relation, high_water FROM %s.%s ORDER BY relation LIMIT %d'
+                             % (quote_ident(schema), WATERMARK_TABLE, WATERMARK_MAX_ROWS + 1))
+        highest = _high_water(db_name, schema, raw)
+        for relation in WATERMARKED_RELATIONS:
+            if relation not in highest:
+                continue
+            counted = _precheck_read(base_url, db_name, 'SELECT count(*) FROM %s.%s'
+                                     % (quote_ident(schema), quote_ident(relation))).strip()
+            if not _ascii_digits(counted, HIGH_WATER_MAX_DIGITS):
+                raise WrapperError('refusing base database %r: count(*) of %s.%s is not an integer (%r)'
+                                   % (db_name, schema, relation, _quoted(counted)))
+            if highest[relation] > int(counted):
+                raise WrapperError('refusing base database %r: the append-only relation `%s.%s` REGRESSED from a '
+                                   'previously-recorded high-water mark of %d row(s) to %d; a template built beside '
+                                   'it would run the suite on a poisoned base (#6983)'
+                                   % (db_name, schema, relation, highest[relation], int(counted)))
+
+
+def setup(url: str, db_name: str, jobs: int = MAX_JOBS, allow_shared: Optional[str] = None,
+          lifetime: Optional[_Lifetime] = None) -> str:
+    """Classify the base (I1), precheck its lineage (I2), check the live budget, then create the locked template
+    under the ownership guard (I3). Returns its name. On any exception the template this call created is dropped
+    before the exception goes on; a name that could not be dropped is in ``lifetime.left``."""
+    checked_base(db_name, allow_shared)
+    url_db = database_name(url)
+    if db_name != url_db:
+        # S2: CREATE DATABASE runs on the URL database and the precheck reads --db; the two must be one database.
+        raise WrapperError('refusing setup --db %r: the URL names database %r; setup connects to the URL database, '
+                           'so --db must name the same database' % (db_name, url_db))
     tpl = _checked_ident(template_name(db_name))
     need = required_connections(clamp_jobs(jobs))
-    most, reserved, now, available = connection_budget(url)
-    if available < need:
-        raise WrapperError('only %d free connection slots (max_connections=%d, reserved=%d, open now=%d); '
-                           '%d needed for %d parallel binaries' % (available, most, reserved, now, need, jobs))
-    q = quote_ident(tpl)
-    # Ownership comes only from a successful CREATE. An occupied name (a foreign
-    # or leftover template) or a missing privilege refuses: this function never
-    # ALTERs or DROPs a database it did not create (#7127).
+    life = _Lifetime() if lifetime is None else lifetime
     try:
-        psql(url, 'CREATE DATABASE %s' % q)
-    except WrapperError as exc:
-        if ALREADY_EXISTS in str(exc):
-            raise WrapperError('refusing to use template %s, it was not created by this run: %s; if it is a '
-                               'leftover of your own earlier run, run `pg_isolated_binary.py teardown --db %s '
-                               '--run-id <run id>` first, otherwise choose a different --db'
-                               % (tpl, exc, db_name))
-        check = "SELECT 1 FROM pg_database WHERE datname = '%s'" % tpl.replace("'", "''")
-        if exc.returncode is None:
-            why = 'psql timed out, so the server may still commit the statement'
-        else:
-            why = 'psql ended with status %s, not a plain SQL error' % exc.returncode
-        absent = False
-        if exc.returncode == PSQL_SQL_ERROR:
-            absent, why = _proved_absent(url, check)
-        if not absent:
-            # Status 1 means refused only when the existence check run just above succeeds with no row. A row, a
-            # failed check or any other status (2 lost connection, a negative signal status such as -9, None, an
-            # unexpected code) may follow a committed CREATE, so the outcome is unknown: setup neither claims the
-            # template nor DROPs it (#7388, #7400, #7427, #7428).
-            raise WrapperError('CREATE DATABASE %s ended without a clean answer; the outcome is unknown and the '
-                               'template may exist with no owner record: %s; %s; to check by hand run `%s` and, if '
-                               'the template is from this run, run `pg_isolated_binary.py teardown --db %s '
-                               '--run-id <run id>`'
-                               % (tpl, exc, why, check, db_name), exc.returncode)
-        raise WrapperError('CREATE DATABASE %s was refused; nothing was created or changed: %s' % (tpl, exc))
-    try:
-        psql(with_database(url, tpl), 'CREATE EXTENSION IF NOT EXISTS age')
-        psql(with_database(url, tpl), 'CREATE EXTENSION IF NOT EXISTS vector')
-        psql(url, 'ALTER DATABASE %s WITH IS_TEMPLATE true ALLOW_CONNECTIONS false' % q)
-    except BaseException:
-        # The template is ours now and nothing else will drop it: plain DROP,
-        # never FORCE; the primary error stays the one raised.
+        lineage_precheck(url, db_name)
+        life.checkpoint()
+        most, reserved, now, available = connection_budget(url)
+        if available < need:
+            raise WrapperError('only %d free connection slots (max_connections=%d, reserved=%d, open now=%d); '
+                               '%d needed for %d parallel binaries' % (available, most, reserved, now, need, jobs))
+        life.checkpoint()
+        q = quote_ident(tpl)
+        # Ownership comes only from a successful CREATE. An occupied name (a foreign
+        # or leftover template) or a missing privilege refuses: this function never
+        # ALTERs or DROPs a database it did not create (#7127).
         try:
-            psql(url, 'DROP DATABASE IF EXISTS %s' % q)
-        except WrapperError as cleanup:
-            log('WARN could not drop the half-built template %s: %s' % (tpl, cleanup))
+            psql(url, 'CREATE DATABASE %s' % q)
+        except WrapperError as exc:
+            if ALREADY_EXISTS in str(exc):
+                raise WrapperError('refusing to use template %s, it was not created by this run: %s; if it is a '
+                                   'leftover of your own earlier run, run `pg_isolated_binary.py teardown --db %s '
+                                   '--run-id <run id>` first, otherwise choose a different --db'
+                                   % (tpl, exc, db_name))
+            check = "SELECT 1 FROM pg_database WHERE datname = '%s'" % tpl.replace("'", "''")
+            if exc.returncode is None:
+                why = 'psql timed out, so the server may still commit the statement'
+            else:
+                why = 'psql ended with status %s, not a plain SQL error' % exc.returncode
+            absent = False
+            if exc.returncode == PSQL_SQL_ERROR:
+                absent, why = _proved_absent(url, check)
+            if not absent:
+                # Status 1 means refused only when the existence check run just above succeeds with no row. A row,
+                # a failed check or any other status (2 lost connection, a negative signal status such as -9, None,
+                # an unexpected code) may follow a committed CREATE, so the outcome is unknown: setup neither claims
+                # the template nor DROPs it, and the exit names it (#7388, #7400, #7427, #7428, #7200).
+                life.maybe.append(tpl)
+                raise WrapperError('CREATE DATABASE %s ended without a clean answer; the outcome is unknown and the '
+                                   'template may exist with no owner record: %s; %s; to check by hand run `%s` and, '
+                                   'if the template is from this run, run `pg_isolated_binary.py teardown --db %s '
+                                   '--run-id <run id>`'
+                                   % (tpl, exc, why, check, db_name), exc.returncode)
+            raise WrapperError('CREATE DATABASE %s was refused; nothing was created or changed: %s' % (tpl, exc))
+        life.own(tpl)
+        life.checkpoint()
+        psql(with_database(url, tpl), 'CREATE EXTENSION IF NOT EXISTS age')
+        life.checkpoint()
+        psql(with_database(url, tpl), 'CREATE EXTENSION IF NOT EXISTS vector')
+        life.checkpoint()
+        psql(url, 'ALTER DATABASE %s WITH IS_TEMPLATE true ALLOW_CONNECTIONS false' % q)
+        life.locked.add(tpl)
+        life.checkpoint()
+    except BaseException:
+        # Only what this call created is dropped: plain DROP, never FORCE; the primary error stays the one raised.
+        done = len(life.left)
+        life.release(url)
+        for name, cause in life.left[done:]:
+            log('WARN could not drop the half-built template %s: %s' % (name, cause))
         raise
     log('template %s ready (%d free connection slots, need %d)' % (tpl, available, need))
     return tpl
 
 
 def _names(url: str, sql: str) -> List[str]:
-    return [n for n in psql(url, sql, tuples=True).split() if _IDENT_RE.match(n)]
+    return [n for n in psql(url, sql, tuples=True).split() if _IDENT_RE.fullmatch(n)]
 
 
-def teardown(url: str, db_name: str, run_id: str) -> int:
-    """Drop this run's clones, then the template. Returns how many drops failed."""
+CLONE_LISTING_SQL = "SELECT datname FROM pg_database WHERE starts_with(datname, '%s')"
+
+
+def teardown(url: str, db_name: str, run_id: str, lifetime: Optional[_Lifetime] = None) -> int:
+    """Drop this run's clones, then the template (ALTER IS_TEMPLATE false, then a plain DROP that waits out the
+    settle window). Every step is tried whatever the one before raised (C1): a failed listing goes to
+    ``lifetime.unknown`` with the query that lists the clones, a name not dropped to ``lifetime.left``, each with
+    its cause. Returns how many steps failed."""
     _checked_ident(db_name)
     prefix = run_prefix(run_id)
     tpl = _checked_ident(template_name(db_name))
+    life = _Lifetime() if lifetime is None else lifetime
     failed = 0
-    names = [n for n in _names(url, "SELECT datname FROM pg_database WHERE starts_with(datname, '%s')" % prefix)
-             if parse_isolated_name(n, run_id) is not None]
+    listing = CLONE_LISTING_SQL % prefix
+    names: List[str] = []
+    try:
+        names = [n for n in _names(url, listing) if parse_isolated_name(n, run_id) is not None]
+    except BaseException as exc:  # every type: unknown clones are named with the listing query, never claimed gone
+        failed += 1
+        life.unknown.append((run_id, _describe(exc), listing))
+        log('WARN could not list the clones of run %s: %s' % (run_id, _describe(exc)))
     for name in names:
         try:
             drop(url, name, run_id)
-        except WrapperError as exc:
+        except BaseException as exc:  # every type: a name not dropped is named, and the next drop still runs
             failed += 1
-            log('WARN could not drop %s: %s' % (name, exc))
+            life.left.append((name, _describe(exc)))
+            log('WARN could not drop %s: %s' % (name, _describe(exc)))
     q = quote_ident(tpl)
     try:
-        psql(url, 'ALTER DATABASE %s WITH IS_TEMPLATE false' % q)
-    except WrapperError:
-        pass  # already gone
-    try:
-        psql(url, 'DROP DATABASE IF EXISTS %s' % q)
-    except WrapperError as exc:
+        try:
+            psql(url, 'ALTER DATABASE %s WITH IS_TEMPLATE false' % q)
+        except WrapperError as exc:
+            log('the template %s was not unlocked (%s); the DROP below reports what is left' % (tpl, exc))
+        _drop_settled(url, tpl)
+    except BaseException as exc:  # every type: the template not dropped is named
         failed += 1
-        log('WARN could not drop the template %s: %s' % (tpl, exc))
+        life.left.append((tpl, _describe(exc)))
+        log('WARN could not drop the template %s: %s' % (tpl, _describe(exc)))
     log('teardown of run %s: %d clone(s) and template %s, %d failure(s)' % (run_id, len(names), tpl, failed))
     return failed
 
@@ -1012,6 +1533,15 @@ def _tail(path: Path, lines: int) -> List[str]:
         return ['(could not read %s: %s)' % (path, exc)]
 
 
+def _stderr_note(text: str) -> None:
+    """Best-effort stderr line (``text`` without its newline, through ``log_line``, #9365): a closed stderr
+    must not stop the signal loop (#7915)."""
+    try:
+        sys.stderr.write(wa.log_line(redact(text)) + "\n")
+    except (OSError, ValueError):
+        return
+
+
 class Runner:
     """Runs binaries against held clones; ``terminate`` stops everything."""
 
@@ -1029,6 +1559,7 @@ class Runner:
         self._lock = threading.Lock()
         self._children: Dict[int, 'subprocess.Popen[str]'] = {}
         self._killer: Optional[threading.Timer] = None
+        self.admit: Optional[Admission] = None  # set by ``run``; None admits on the width alone (unit use)
 
     def terminate(self) -> None:
         """Stop dispatching, TERM every child group, KILL after a grace."""
@@ -1046,8 +1577,12 @@ class Runner:
         for pid in pids:
             try:
                 os.killpg(pid, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
+            except ProcessLookupError:
+                continue  # the group already exited: nothing to signal
+            except PermissionError as exc:
+                # A group the wrapper may not signal can leak: say so (#7892).
+                _stderr_note("pg_isolated_binary: cannot signal child group %d with %s: %s"
+                             % (pid, signal.Signals(sig).name, exc.strerror or exc))
 
     def _spawn(self, argv: List[str], env: Dict[str, str], out: IO[str]) -> 'subprocess.Popen[str]':
         with self._lock:
@@ -1065,14 +1600,52 @@ class Runner:
     def _report(self, label: str, rc: int, log_path: Path) -> None:
         if rc == 0:
             results = [ln for ln in _tail(log_path, 10_000) if 'test result:' in ln]
-            _out('[pg_isolated_binary] PASS %s (log %s)' % (label, log_path))
+            _out(wa.log_line('[pg_isolated_binary] PASS %s (log %s)' % (label, log_path)))
             for line in results:
-                _out('  ' + line)
+                _out(wa.log_line('  ' + redact(line)))
             return
-        _out('::group::FAIL %s (exit %d), last %d lines of %s' % (label, rc, LOG_TAIL_LINES, log_path))
+        _out(wa.annotation('group', 'FAIL %s (exit %d), last %d lines of %s' % (label, rc, LOG_TAIL_LINES, log_path)))
         for line in _tail(log_path, LOG_TAIL_LINES):
-            _out(line)
-        _out('::endgroup::')
+            _out(wa.log_line(redact(line)))
+        _out(wa.end_group_line())
+
+    def _wait_bounded(self, child: 'subprocess.Popen[str]', minted: Optional[str], label: str) -> int:
+        """Wait for ``child``; on a clone, kill it when it holds more sessions than the budget assumes (SEC-L4).
+
+        The bound is PER_BINARY_CONNECTIONS + HOLD_CONNECTIONS, the figure Admission reserves per clone.
+        A poll that cannot read the count is skipped, up to SESSION_UNREADABLE_MAX in a row; the poll that
+        reaches the limit fails the binary closed (#9752). A readable poll resets the run."""
+        if minted is None:
+            return child.wait()
+        bound = PER_BINARY_CONNECTIONS + HOLD_CONNECTIONS
+        unreadable = 0
+        while True:
+            try:
+                return child.wait(timeout=SESSION_POLL_SECS)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                count = session_count(self.admin, minted)
+            except WrapperError:
+                unreadable += 1
+                if unreadable < SESSION_UNREADABLE_MAX:
+                    continue
+                log('FAIL %s: session count unreadable on %d consecutive polls (limit %d)'
+                    % (label, unreadable, SESSION_UNREADABLE_MAX))
+                return self._kill_bounded(child)
+            unreadable = 0
+            if count > bound:
+                log('FAIL %s: session bound exceeded: %s opened %d sessions (bound %d)' % (label, minted, count, bound))
+                return self._kill_bounded(child)
+
+    @staticmethod
+    def _kill_bounded(child: 'subprocess.Popen[str]') -> int:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the group already exited
+        child.wait()
+        return EXIT_SESSIONS
 
     def run_one(self, target: List[str], isolate: bool = True) -> int:
         """One binary: mint + hold a clone, cargo test it, release, drop."""
@@ -1085,8 +1658,15 @@ class Runner:
         child_env = dict(self.env)
         minted: Optional[str] = None
         hold = None
+        admitted = False
+        shared = database_name(self.env.get(URL_VAR, ''))
+        # A URL without a database segment would yield its authority (user, password): never write that.
+        evidence = '%s mode=residual' % (shared if _IDENT_RE.match(shared) else UNKNOWN_DB)
         try:
             if isolate:
+                if self.admit is not None:
+                    self.admit.acquire()
+                    admitted = True
                 url, minted = mint(self.admin, self.tpl, self.run_id)
                 hold = open_hold(url)
                 wait_for_hold(self.admin, minted, hold)
@@ -1094,18 +1674,23 @@ class Runner:
                 if self.env.get(AGE_URL_VAR):
                     child_env[AGE_URL_VAR] = with_database(self.env[AGE_URL_VAR], minted)
                 log('%s -> %s' % (label, minted))
+                evidence = '%s mode=isolated' % current_database(url)
             else:
                 # Residual binaries stay on the shared database: strip the flag
                 # so the Rust helper does not mint a clone of its own.
                 child_env.pop(FLAG_VAR, None)
+                # C-L6: the server names the database, as on the isolated path; never the URL text.
+                evidence = '%s mode=residual' % current_database(self.env.get(URL_VAR, ''))
             if self.stop.is_set():
                 return EXIT_TERM
             self.log_dir.mkdir(parents=True, exist_ok=True)
             log_path = self.log_dir / (label + '.log')
             with log_path.open('w', encoding='utf-8') as out:
+                out.write(EVIDENCE_PREFIX + evidence + '\n')  # I-6: names the database, never the URL
+                out.flush()
                 child = self._spawn(argv, child_env, out)
                 try:
-                    rc = child.wait()
+                    rc = self._wait_bounded(child, minted, label)
                 finally:
                     self._forget(child)
             if self.stop.is_set():
@@ -1122,6 +1707,8 @@ class Runner:
                     drop(self.admin, minted, self.run_id)
                 except WrapperError as exc:
                     log('WARN could not drop %s (teardown reclaims it): %s' % (minted, exc))
+            if admitted and self.admit is not None:
+                self.admit.release()
 
     def run_all(self, targets: List[List[str]], residual: Set[str]) -> int:
         """Pool the isolated binaries, then run the residual list serially."""
@@ -1146,14 +1733,22 @@ class Runner:
 # --- CLI ------------------------------------------------------------------
 
 def read_lines(path: str) -> List[str]:
-    with open(path, encoding='utf-8') as handle:
-        return [ln.strip() for ln in handle if ln.strip() and not ln.lstrip().startswith('#')]
+    """Non-blank, non-comment lines of a UTF-8 file; an unreadable file is one refusal line, never a traceback."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return [ln.strip() for ln in handle if ln.strip() and not ln.lstrip().startswith('#')]
+    except OSError as exc:
+        cause = exc.strerror or type(exc).__name__
+    except UnicodeError:
+        cause = 'not UTF-8 text'
+    raise WrapperError('cannot read %r (%s)' % (path, cause))
 
 
 def _url(args: argparse.Namespace) -> str:
     url = getattr(args, 'url', None) or os.environ.get(URL_VAR)
     if not url:
         raise WrapperError('set %s (or pass --url for local admin use)' % URL_VAR)
+    _parsed_url(url)  # P1 #9689: every sub-command refuses a bad URL, with a fixed text, before any SQL
     return url
 
 
@@ -1165,7 +1760,9 @@ def _default_log_dir() -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
+    epilog = 'exit codes of setup and teardown:\n' + '\n'.join('  %s: %s' % row for row in EXIT_STATES)
+    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0], epilog=epilog,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='cmd', required=True)
     url_help = 'admin URL for local use (default and CI: $%s; argv is visible to other users)' % URL_VAR
 
@@ -1176,11 +1773,15 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument('--run-id', help='run id for the clone names (default: generated)')
     setup_p.add_argument('--emit-env', action='store_true',
                          help='print %s= and %s= lines for $GITHUB_ENV' % (TEMPLATE_VAR, RUN_ID_VAR))
+    setup_p.add_argument('--allow-shared-base', metavar='REASON',
+                         help='build the template beside a base that is not an ephemeral CI base, for this reason')
 
     down = sub.add_parser('teardown', help="drop this run's clones and the template")
     down.add_argument('--url', help=url_help)
     down.add_argument('--db', help='base database (default: the URL database)')
     down.add_argument('--run-id', help='the run whose clones are dropped (default: $%s)' % RUN_ID_VAR)
+    down.add_argument('--allow-shared-base', metavar='REASON',
+                      help='tear down the template of a base that is not an ephemeral CI base, for this reason')
 
     sweep_p = sub.add_parser('sweep', help='ADMIN ONLY: drop idle clones of any run older than N s')
     sweep_p.add_argument('--url', help=url_help)
@@ -1210,16 +1811,25 @@ def _cmd_run(args: argparse.Namespace, url: str) -> int:
     if not cargo:
         raise WrapperError('missing the cargo command after "--"')
     tpl = _checked_ident(args.template or os.environ.get(TEMPLATE_VAR) or '')
+    url_db = database_name(url)
+    expected = template_name(url_db)
+    if tpl != expected:
+        # S2: a clone is minted on the URL database from the template; only that database's template may be used.
+        raise WrapperError('refusing run: template %r is not %r, the template of the URL database %r'
+                           % (tpl, expected, url_db))
     run_id = checked_run_id(args.run_id or os.environ.get(RUN_ID_VAR))
     targets = [parse_target_line(ln) for ln in read_lines(args.targets_file)]
     residual = set(read_lines(args.residual_file)) if args.residual_file else set()
     available = connection_budget(url)[3]
     width = width_for(available, args.jobs)
     if width < clamp_jobs(args.jobs):
-        log('::warning::only %d free connection slots: width degraded to %d' % (available, width))
+        log(wa.annotation('warning', 'only %d free connection slots: width degraded to %d' % (available, width)))
     env = dict(os.environ)
     env[URL_VAR] = url
     runner = Runner(cargo, args.test_arg, env, tpl, run_id, url, args.log_dir or _default_log_dir(), width)
+    runner.admit = Admission(url, run_id, runner.stop)
+    log('pool width %d (jobs %d, free connection slots %d at start; every clone is re-admitted against the live '
+        'budget)' % (width, args.jobs, available))
 
     def on_signal(signum: int, _frame: object) -> None:
         log('signal %d: stopping dispatch, terminating children, dropping clones' % signum)
@@ -1227,6 +1837,68 @@ def _cmd_run(args: argparse.Namespace, url: str) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     return runner.run_all(targets, residual)
+
+
+def _guarded(url: str, body) -> int:
+    """Run ``body(lifetime)`` under the flag-only signal handlers; every outcome, including every exception type,
+    ends in ``_report`` (I4). Owned names are released before the report."""
+    life = _Lifetime()
+    error = None
+    with _signals(life):
+        try:
+            body(life)
+        except _Interrupted:
+            error = None  # the signal itself is the fact: _report prints its line and exits 128 + signum
+        except BaseException as exc:  # every type gets a line and a non-zero exit, never a traceback
+            error = _describe(exc)
+        finally:
+            life.release(url)
+    return _report(life, error)
+
+
+def _cmd_setup(args: argparse.Namespace, url: str) -> int:
+    db = args.db or database_name(url)
+
+    def body(life: _Lifetime) -> None:
+        run_id = checked_run_id(args.run_id or new_run_id())
+        tpl = setup(url, db, args.jobs, args.allow_shared_base, life)
+        # decision: the hand-over runs with the handled signals blocked over a second checkpoint after the emit,
+        # because a signal that lands between the emit and the hand-over would otherwise exit 128+signum with an
+        # emitted template nobody names; blocked, a signal before the hand-over drops the template (nothing is
+        # emitted), and one after it is delivered once the job owns the template its teardown drops.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, HANDLED_SIGNALS)
+        try:
+            life.checkpoint()
+            if args.emit_env:
+                _emit('%s=%s' % (TEMPLATE_VAR, tpl))
+                _emit('%s=%s' % (RUN_ID_VAR, run_id))
+            life.owned.clear()  # handed over: from here the template belongs to the job, and teardown drops it
+            life.locked.clear()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        if life.signum is not None:
+            # C1: the checkpoint above saw no signal, so this one arrived after the hand-over (delivered at the
+            # unmask): the template is the job's and stays on the server; the exit names it, never "nothing left".
+            life.handed.append(tpl)
+    return _guarded(url, body)
+
+
+def _cmd_teardown(args: argparse.Namespace, url: str) -> int:
+    db = args.db or database_name(url)
+
+    def body(life: _Lifetime) -> None:
+        checked_base(db, args.allow_shared_base)
+        emitted = os.environ.get(TEMPLATE_VAR)
+        if not emitted:
+            # S1: a teardown drops a template only when the template this job's setup emitted names it.
+            raise WrapperError("refusing teardown --db %r: %s is unset or empty; set it to the template this job's "
+                               "setup emitted (%r for this base) before a teardown may drop it"
+                               % (db, TEMPLATE_VAR, template_name(db)))
+        if emitted != template_name(db):
+            raise WrapperError("refusing teardown --db %r: its template %r is not %s=%r, the template this job's "
+                               "setup emitted" % (db, template_name(db), TEMPLATE_VAR, emitted))
+        teardown(url, db, checked_run_id(args.run_id or os.environ.get(RUN_ID_VAR)), life)
+    return _guarded(url, body)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1237,23 +1909,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         url = _url(args)
         if args.cmd == 'setup':
-            db = args.db or database_name(url)
-            run_id = checked_run_id(args.run_id or new_run_id())
-            tpl = setup(url, db, args.jobs)
-            if args.emit_env:
-                _emit('%s=%s' % (TEMPLATE_VAR, tpl))
-                _emit('%s=%s' % (RUN_ID_VAR, run_id))
-            return 0
+            return _cmd_setup(args, url)
         if args.cmd == 'teardown':
-            db = args.db or database_name(url)
-            teardown(url, db, checked_run_id(args.run_id or os.environ.get(RUN_ID_VAR)))
-            return 0
+            return _cmd_teardown(args, url)
         if args.cmd == 'sweep':
             sweep(url, args.older_than)
             return 0
         return _cmd_run(args, url)
-    except WrapperError as exc:
-        print('pg_isolated_binary: %s' % exc, file=sys.stderr)
+    except BaseException as exc:  # every type: one line and exit 2, never a traceback (the run path's own codes
+        # come back as return values; setup and teardown report inside _guarded); redact every credential form (#9750)
+        print(wa.log_line('pg_isolated_binary: %s' % redact(_describe(exc))), file=sys.stderr)
         return EXIT_USAGE
 
 

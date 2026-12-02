@@ -32,14 +32,18 @@ OK_RE = re.compile(r"^OK(?: \(.*\))?$", re.MULTILINE)
 
 
 TEARDOWN_RE = re.compile(r"^def tearDownModule\(", re.MULTILINE)
+SCRATCH_ASSIGN_RE = re.compile(r"^SCRATCH\s*=", re.MULTILINE)
 
 
 class PatternsComplete8024(unittest.TestCase):
     """PATTERNS must name exactly the suites that own a per-run module scratch."""
 
     def test_patterns_match_every_suite_with_a_tear_down_module(self):
-        found = {p.name for p in TESTS_DIR.glob("test_*.py")
-                 if TEARDOWN_RE.search(p.read_text(encoding="utf-8"))}
+        found = set()
+        for p in TESTS_DIR.glob("test_*.py"):
+            text = p.read_text(encoding="utf-8")
+            if TEARDOWN_RE.search(text) and SCRATCH_ASSIGN_RE.search(text):
+                found.add(p.name)
         self.assertGreater(len(PATTERNS), 0, "PATTERNS is empty")
         self.assertEqual(set(PATTERNS), found)
 
@@ -52,13 +56,15 @@ class PerRunScratch8024(unittest.TestCase):
     """
 
     def test_every_suite_mints_a_distinct_dir_under_local_runs(self):
-        sys.path.insert(0, str(TESTS_DIR))
-        self.addCleanup(sys.path.remove, str(TESTS_DIR))
+        repo_str = str(REPO)
+        if repo_str not in sys.path:
+            sys.path.append(repo_str)
+            self.addCleanup(sys.path.remove, repo_str)
         parent = (REPO / ".local-runs").resolve()
         self.assertGreater(len(PATTERNS), 0, "PATTERNS is empty")
         for pattern in PATTERNS:
             with self.subTest(pattern=pattern):
-                mod = importlib.import_module(pattern[:-len(".py")])
+                mod = importlib.import_module("scripts.ci.tests." + pattern[:-len(".py")])
                 self.assertTrue(hasattr(mod, "setUpModule"), "no setUpModule: fixed scratch")
                 made = []
                 try:
