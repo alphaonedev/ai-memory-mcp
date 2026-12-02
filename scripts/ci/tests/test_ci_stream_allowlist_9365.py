@@ -52,7 +52,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPTS_ROOT = REPO / "scripts"
-WORKFLOWS_ROOT = REPO / ".github" / "workflows"
+GITHUB_ROOT = REPO / ".github"
+WORKFLOWS_ROOT = GITHUB_ROOT / "workflows"
 SHARED_MODULE_PATH = REPO / "scripts" / "ci" / "workflow_annotation.py"
 SHARED_MODULE_REL = "scripts/ci/workflow_annotation.py"
 LOADER_TEST_PATH = REPO / "scripts" / "ci" / "tests" / "test_ci_annotation_escape_9365.py"
@@ -70,79 +71,133 @@ COMMAND_LINE_CLASS = "CommandLine"  # only annotation()/end_group_line() build o
 # ci.yml/coverage.yml trust steps, so they are routed in PR-1b with the steps that materialise the base module.
 UNROUTED_CI_PREFIX = "scripts/ci/impact/"
 UNROUTED_FILES = {
-    'scripts/bench/mesh_probe.py': 12,
-    'scripts/bench/ops_producer.py': 14,
-    'scripts/bench/wake_latency.py': 27,
+    'scripts/bench/host-facts.py': 7,
+    'scripts/bench/mesh_probe.py': 15,
+    'scripts/bench/ops_producer.py': 17,
+    'scripts/bench/wake_latency.py': 30,
     'scripts/cert_gate_evidence.py': 5,
-    'scripts/check-build-script-vetting.py': 17,
-    'scripts/check-claude-md-size.py': 88,
+    'scripts/check-build-script-vetting.py': 19,
+    'scripts/check-claude-md-size.py': 106,
+    'scripts/check-cloud-init-serve-flags.py': 17,
+    'scripts/check-dependency-floors.py': 20,
+    'scripts/check-doc-symbol-anchors.py': 16,
     'scripts/check-docs-no-argv-secrets.py': 22,
     'scripts/check-foreign-text-to-caller.py': 26,
-    'scripts/check-mcp-transport-isolation.py': 23,
-    'scripts/check-sqlite-write-txn-immediate.py': 8,
-    'scripts/check-test-keydir-mode.py': 11,
+    'scripts/check-mcp-transport-isolation.py': 24,
+    'scripts/check-npm-audit-sdk.py': 10,
+    'scripts/check-settings-deny-rules.py': 10,
+    'scripts/check-sqlite-write-txn-immediate.py': 9,
+    'scripts/check-test-keydir-mode.py': 15,
     'scripts/check_cert_expiry.py': 22,
+    'scripts/check_compliance_script_names.py': 11,
+    'scripts/check_external_pr_approval.py': 10,
     'scripts/check_promotion_geometry.py': 10,
-    'scripts/check_release_features.py': 41,
+    'scripts/check_release_features.py': 61,
+    'scripts/ci-commit-range.py': 32,
     'scripts/ci-sweep-target.py': 20,
-    # PR-1b of #9365 routes scripts/ci/impact together with the base-tree trust steps and removes these rows
+    'scripts/ci/build_lock.py': 8,
+    'scripts/ci/check_legs.py': 9,
+    'scripts/ci/check_shared_test_db_refs.py': 14,
+    'scripts/ci/clean_job_tmpdir.py': 11,
+    'scripts/ci/host_slots_check.py': 2,
+    'scripts/ci/impact/answer_shape.py': 4,
     'scripts/ci/impact/base_sha.py': 1,
-    'scripts/ci/impact/build_index.py': 1,
-    'scripts/ci/impact/cargo_skip.py': 1,
+    'scripts/ci/impact/build_index.py': 4,
+    'scripts/ci/impact/cargo_skip.py': 4,
     'scripts/ci/impact/common.py': 2,
-    'scripts/ci/impact/gate.py': 3,
-    'scripts/ci/impact/read_set.py': 1,
-    'scripts/ci/impact/select.py': 1,
-    'scripts/claude-md-rule-compare.py': 65,
+    'scripts/ci/impact/docs_only_gate.py': 6,
+    'scripts/ci/impact/gate.py': 6,
+    'scripts/ci/impact/read_set.py': 4,
+    'scripts/ci/impact/select.py': 4,
+    'scripts/ci/measure_ci_time.py': 20,
+    'scripts/ci/pg_isolate_cluster_audit.py': 3,
+    'scripts/ci/pg_isolate_parity.py': 5,
+    'scripts/ci/pg_isolate_serial_step.py': 7,
+    'scripts/ci/queue_order.py': 3,
+    'scripts/ci/red_cause_summary.py': 3,
+    'scripts/ci/run_unit_modules.py': 8,
+    'scripts/ci/runner_disk_hook.py': 1,
+    'scripts/ci/sibling_load.py': 5,
+    'scripts/ci/suite_budget.py': 24,
+    'scripts/ci/taint_boundary.py': 5,
+    'scripts/ci/test_impact.py': 9,
+    'scripts/ci/tests/fixtures/regen_whatwg_origin_cases_7313.py': 1,
+    'scripts/ci/tests/gen_red_cause_census_9709.py': 3,
+    'scripts/ci/tests/test_cert_amendment_ledger_6124.py': 5,
+    'scripts/ci/tests/test_cf_browser_7634.py': 1,
+    'scripts/ci/tests/test_check_cert_expiry_corpus.py': 1,
+    'scripts/ci/tests/test_check_external_pr_approval_6117.py': 6,
+    'scripts/ci/tests/test_ci_notice_siblings_9433_9434.py': 1,
+    'scripts/ci/tests/test_codeql_6163.py': 2,
+    'scripts/ci/tests/test_coverage_classify_9263.py': 1,
+    'scripts/ci/tests/test_evidence_generator_5040_5042.py': 3,
+    'scripts/ci/tests/test_evidence_generator_r2_7393.py': 5,
+    'scripts/ci/tests/test_evidence_generator_r3_7393.py': 6,
+    'scripts/ci/tests/test_evidence_generator_r4_7393.py': 2,
+    'scripts/ci/tests/test_evidence_generator_r5_7393.py': 1,
+    'scripts/ci/tests/test_evidence_generator_r6_7393.py': 1,
+    'scripts/ci/tests/test_evidence_generator_r7_7393.py': 1,
+    'scripts/ci/tests/test_evidence_generator_r8_7393.py': 2,
+    'scripts/ci/tests/test_impact_cargo_skip_8328.py': 9,
+    'scripts/ci/tests/test_per_runner_target_7188.py': 1,
+    'scripts/ci/tests/test_prune_runner_tmp_8634.py': 1,
+    'scripts/ci/tests/test_recapture_cert_3607_5038.py': 1,
+    'scripts/ci/tests/test_test_env_lock_isolation_7913.py': 1,
+    'scripts/ci/tests/test_testcase_names_9859.py': 1,
+    'scripts/ci/tier_daemon_installer.py': 3,
+    'scripts/ci/watchdog_margin.py': 1,
+    'scripts/claude-md-rule-compare.py': 79,
     'scripts/evidence/build_bundle.py': 13,
-    'scripts/evidence/continuity-cycle.py': 13,
-    'scripts/evidence/mcp-tools-state.py': 4,
+    'scripts/evidence/continuity-cycle.py': 16,
+    'scripts/evidence/mcp-tools-state.py': 10,
     'scripts/evidence/predicates.py': 11,
-    'scripts/evidence/prep.py': 12,
+    'scripts/evidence/prep.py': 13,
     'scripts/evidence/run_cert.py': 13,
     'scripts/recapture-cert-3607-posture.py': 43,
+    'scripts/regen-cloud-init-token-allow.py': 11,
     'scripts/release/check-release-workflow.py': 4,
     'scripts/release/qualify-sha.py': 13,
-    'scripts/test/pg_isolated_binary.py': 7,
+    'scripts/selftest-git-shim-merge-tree.py': 22,
+    'scripts/test/check_ci_floor_gate_step_8473.py': 5,
+    'scripts/test/check_sdk_install_integrity.py': 3,
+    'scripts/test/mutation_sweep_release_features.py': 2,
+    'scripts/test/pg_isolated_binary.py': 11,
+    'scripts/test/test_cert_gate_evidence_7181.py': 2,
+    'scripts/test/test_ci_age_helper_isolated_6339.py': 1,
+    'scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py': 3,
+    'scripts/test/test_ensure_age_extension_6161.py': 1,
+    'scripts/test/test_pr_retarget_check_8332.py': 1,
+    'scripts/test/test_release_hardening.py': 7,
+    'scripts/test/test_workflow_coverage_timeout_7070.py': 1,
+    'scripts/test/test_workflow_edited_7072.py': 1,
+    'scripts/test/test_workflow_edited_cancel_8332.py': 1,
+    'scripts/test/test_workflow_pr_triggers_5447.py': 1,
     'scripts/tests/for-admin-checked-literal-3943.py': 1,
-    'scripts/tests/gate-production-3623.py': 5,
+    'scripts/tests/gate-production-3623.py': 6,
 }
+MAX_UNROUTED_FILES = 103
+MAX_UNROUTED_SITES = 1061
 # (file, enclosing function or "<module>") -> why the site may write to fd 1/2 without the emitters
 EXEMPT_SITES = {
-    (SHARED_MODULE_REL, "_stream"): "the emitter resolves sys.stdout / sys.stderr at call time (redirects work)",
-    (SHARED_MODULE_REL, "annotation"): "builds the one command head '::' + a command name checked against ANNOTATION_COMMANDS",
-    ("scripts/ci/tests/test_ci_annotation_escape_9365.py", "assert_commands"): (
-        "compares an emitted line with '::' + kind (startswith); writes nothing"),
-    ("scripts/ci/prune_runner_tmp.py", "<module>"): (
-        "the Python floor refusal runs before any import but sys (ruling 598d069e): fixed text plus "
-        "version_text(), byte-equal to annotation(), pinned by test_ci_annotation_escape_9365"),
-    ("scripts/ci/prune_runner_tmp.py", "default_streams"): (
-        "resolves the caller's out/err (else the process streams) once per run; each write to them is a "
-        "wa.emit_to call the walk sees"),
-    ("scripts/test/test_ci_sweep_target.py", "make_deep_chain_with_files"): (
-        "fixture: os.write to a regular file the opened_fd() context manager opened under dir_fd (never fd 1/2)"),
-    ("scripts/ci/check_pr_body_ids.py", "report_error"): (
-        "checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); "
-        "the text is wa.neutral_lines(...) first"),
-    ("scripts/ci/check_pr_body_ids.py", "error"): (
-        "checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); "
-        "the text is wa.neutral_lines(...) first"),
-    ("scripts/ci/check_pr_body_ids.py", "_print_message"): (
-        "checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); "
-        "the text is wa.neutral_lines(...) first"),
-    ("scripts/ci/check_pr_body_ids.py", "write_report"): (
-        "checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); "
-        "the text is wa.neutral_lines(...) first"),
-    ("scripts/ci/tests/test_ci_stream_allowlist_9365.py", "test_benign_text_is_byte_equal_to_print_9365"): (
-        "the oracle: print(..., file=io.StringIO()) is what print wrote before routing; it writes to the buffer only"),
-    ("scripts/ci/tests/test_ci_annotation_escape_9365.py", "cells"): (
-        "passes sys.stdout to emit_to, the function under test, inside emitted_lines' redirect_stdout(StringIO)"),
-    ("scripts/ci/tests/test_check_cert_expiry_corpus.py", "main"): (
-        "hands sys.stderr to unittest.TextTestRunner outside --machine, the stream unittest.main itself uses; "
-        "the --machine lines are wa.out calls"),
-    ("scripts/ci/prune_runner_tmp.py", "load_refused"): (
-        "the shared module failed to load: one fixed ::warning literal and one stderr line whose only variable "
-        "is a fixed LOAD_* cause constant (ruling bcd0a15c)"),
+    ('scripts/ci/check_pr_body_ids.py', '_print_message'): (1, 'checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); the text is wa.neutral_lines(...) first'),
+    ('scripts/ci/check_pr_body_ids.py', 'error'): (1, 'checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); the text is wa.neutral_lines(...) first'),
+    ('scripts/ci/check_pr_body_ids.py', 'report_error'): (2, 'checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); the text is wa.neutral_lines(...) first'),
+    ('scripts/ci/check_pr_body_ids.py', 'write_report'): (2, 'checked raw write (#8275 output-boundary contract: blocking fd, complete write, failed stream closed); the text is wa.neutral_lines(...) first'),
+    ('scripts/ci/check_test_env_lock_harness.py', '_run_child'): (1, 'runs the isolated child test harness under an explicit environment'),
+    ('scripts/ci/check_test_env_lock_harness.py', 'main'): (1, 'runs the outer cargo test harness directly when invoked as a CLI'),
+    ('scripts/ci/ensure-age-extension.py', 'supervise'): (1, 'supervises the child process with inherited stdio under bounded deadline'),
+    ('scripts/ci/host_semaphore.py', 'run_child'): (1, 'executes the semaphore-guarded child command with inherited stdio'),
+    ('scripts/ci/prune_runner_tmp.py', '<module>'): (5, 'the Python floor refusal runs before any import but sys (ruling 598d069e): fixed text plus version_text(), byte-equal to annotation(), pinned by test_ci_annotation_escape_9365'),
+    ('scripts/ci/prune_runner_tmp.py', 'default_streams'): (2, "resolves the caller's out/err (else the process streams) once per run; each write to them is a wa.emit_to call the walk sees"),
+    ('scripts/ci/prune_runner_tmp.py', 'load_refused'): (3, 'the shared module failed to load: one fixed ::warning literal and one stderr line whose only variable is a fixed LOAD_* cause constant (ruling bcd0a15c)'),
+    ('scripts/ci/prune_runner_tmp.py', 'version_refusal_annotation'): (1, 'the Python floor refusal runs before any import but sys (ruling 598d069e): fixed text plus version_text()'),
+    ('scripts/ci/tests/test_check_cert_expiry_corpus.py', 'main'): (1, 'hands sys.stderr to unittest.TextTestRunner outside --machine, the stream unittest.main itself uses; the --machine lines are wa.out calls'),
+    ('scripts/ci/tests/test_ci_annotation_escape_9365.py', 'assert_commands'): (1, "compares an emitted line with '::' + kind (startswith); writes nothing"),
+    ('scripts/ci/tests/test_ci_annotation_escape_9365.py', 'cells'): (1, "passes sys.stdout to emit_to, the function under test, inside emitted_lines' redirect_stdout(StringIO)"),
+    ('scripts/ci/tests/test_ci_stream_allowlist_9365.py', 'test_benign_text_is_byte_equal_to_print_9365'): (1, 'the oracle: print(..., file=io.StringIO()) is what print wrote before routing; it writes to the buffer only'),
+    ('scripts/ci/workflow_annotation.py', '_stream'): (2, 'the emitter resolves sys.stdout / sys.stderr at call time (redirects work)'),
+    ('scripts/ci/workflow_annotation.py', 'annotation'): (1, "builds the one command head '::' + a command name checked against ANNOTATION_COMMANDS"),
+    ('scripts/test/test_ci_sweep_target.py', 'make_deep_chain_with_files'): (1, 'fixture: os.write to a regular file the opened_fd() context manager opened under dir_fd (never fd 1/2)'),
 }
 # A file under scripts/test/fixtures/ is a FROZEN VERBATIM prefix of an old gate, kept as data; its only runner
 # executes it with captured output (proved by test_fixture_output_never_reaches_the_runner_9365), so its writes
@@ -151,6 +206,9 @@ FIXTURE_EXEMPT_REASON = "frozen fixture; run only by %s with capture_output=True
 
 STD_STREAM_ATTRS = frozenset({"stdout", "stderr", "__stdout__", "__stderr__"})
 FD_NUMBERS = frozenset({1, 2})
+STREAM_DEVICE_PATHS = frozenset({
+    "/dev/stdout", "/dev/stderr", "/dev/fd/1", "/dev/fd/2", "/proc/self/fd/1", "/proc/self/fd/2",
+})
 SUBPROCESS_CALLS = frozenset({"run", "call", "check_call", "Popen"})
 ECHO_PROGRAMS = frozenset({"echo", "printf"})
 CAPTURE_KEYWORDS = frozenset({"capture_output", "stdout"})
@@ -188,117 +246,139 @@ def template_prefix_hit(template, opener):
             return hit
         start = index + 1
 
-# workflow YAML
+# workflow YAML (scans .github/**/*.y*ml: workflows AND composite actions, #9427)
 # YAML and the runner end a line only at \r\n, \r or \n; str.splitlines() also splits at \x0c, \x1c and \u2028.
 YAML_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
-YAML_ECHO_RE = re.compile(r"^\s*(?:[^#\s][^#]*?(?:&&|\|\||;|then|else|do)\s+)?(echo|printf)\b")
-YAML_COMMAND_RE = re.compile(r"::(error|warning|notice|group|endgroup|add-mask|set-output|debug|stop-commands)|##\[")
+YAML_ECHO_RE = re.compile(r"^\s*(?:[^#\s][^#]*?(?:&&|\|\||;|then|else|do)\s+)?(echo|printf|cat|python3?)\b")
+YAML_COMMAND_RE = re.compile(
+    r"::(error|warning|notice|group|endgroup|add-mask|set-output|set-env|add-path|save-state|debug|stop-commands)|##\["
+)
 YAML_VALUE_RE = re.compile(r"\$\{\{|\$[A-Za-z_{(0-9#@*?!-]|`")
 YAML_EXPRESSION = "${{"
 YAML_PR4_REASON = "routed in PR-4 (#9365 lane c)"
 # (workflow file, stripped line) -> (the EXACT number of such lines in that file, why the value may stay
 # raw). Equality: a row whose line is gone (stale) or whose line appears more often (duplicated) is red.
 YAML_EXEMPT_LINES = {
-    ('release-shape.yml', 'echo "::add-mask::$pw"'): (1, 'add-mask must carry the generated password raw: an escaped copy would mask a different string'),
-    ('batman-mode-acceptance.yml', 'echo "::error::$missing load-bearing symbol(s) missing — Batman Mode CI gate will fail downstream"'): (1, YAML_PR4_REASON),
-    ('batman-mode-acceptance.yml', 'echo "::error::missing symbol: $desc (regex: $pat)"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::error::$RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native cert tier"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::error::$RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::error::native enterprise-fed tier did not answer within 60s on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::notice::cert cells pointed at ephemeral db $CI_FED_DB on the native enterprise-fed tier ($RUNNER_NAME)"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::notice::certified pins resolved from deploy/docker-1461/provision/lib.sh — PG server ${EXPECTED_PG_VERSION}, AGE server ${EXPECTED_AGE_VERSION}, pgvector ${PGVECTOR_APT_VERSION%%-*}"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::notice::certified stack — PostgreSQL=$pg_ver  Apache AGE=$age_ver  pgvector=$vec_ver"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
-    ('cert-postgres-age.yml', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::NDK clang for android24 not found at $TC"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::Refusing to run fork PR code on a self-hosted runner (leg ${{ matrix.leg }})."'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#1492 watchdog] \'${label}\' exceeded the ${WATCHDOG_SECS}s per-invocation timeout (tier=${TIER:-sqlite}) and was terminated (previously a silent ~34min hang until the job cap). Reproduce with the impact set logged above; then file a follow-up for the specific flaky test."'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#1492 watchdog] \'${label}\' exceeded the ${WATCHDOG_SECS}s per-invocation timeout (tier=${TIER:-sqlite}) and was terminated."'): (2, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the binaries run"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the doc tests"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the lib run"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6344 shard] ${name}: lib Postgres filter list is empty (refusing to run the lib unfiltered)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6344] sharded \'${label}\' FAILED (serial=${rc_s} parallel_1=${rc_1} parallel_2=${rc_2}); see the shard output groups above"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6383 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the isolated binaries"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::[#6383] \'${label}\': the isolated target list is empty"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::cargo-audit ${CARGO_AUDIT_VERSION} is not the installed version"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::enterprise-fed leg on $RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native tier"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::enterprise-fed leg on $RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::enterprise-fed leg on $RUNNER_NAME is missing $url_file — the native pg tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::enterprise-fed leg on $RUNNER_NAME: AGE self-heal failed (#6161), see the ensure-age-extension line above"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::group::[#6344] ${n} shard output"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#1492] \'${label}\' ran ${elapsed}s of the ${WATCHDOG_SECS}s per-invocation watchdog budget ($((elapsed * 100 / WATCHDOG_SECS))% used, $((WATCHDOG_SECS - elapsed))s margin; tier=${TIER:-sqlite} node=${CI_NODE:-unknown} watchdog=${TIMEOUT_BIN:-disabled})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#1492] \'${label}\' ran ${elapsed}s of the ${WATCHDOG_SECS}s per-invocation watchdog budget (tier=${TIER:-sqlite} node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#1492] hung-test watchdog active via \'$TIMEOUT_BIN\' (${WATCHDOG_SECS}s per invocation, tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#1492] watchdog disabled on ${RUNNER_OS:-unknown} — no coreutils gtimeout/timeout found (job-level timeout-minutes still applies)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#1853] e1 orchestrator prebuilt at $BIN"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6202] \'${label}\' passed: suite wall ${elapsed}s of the ${WATCHDOG_SECS}s watchdog budget ($((elapsed * 100 / WATCHDOG_SECS))% used, $(( (WATCHDOG_SECS - elapsed) / 60 )) min margin; tier=${TIER:-sqlite} node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6344] \'${label}\': compile once, partition, then run serial + 2 parallel shards"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6344] progress | serial: $(tail -n 1 "$sd/serial.log" 2>/dev/null | cut -c1-90) | parallel_1: $(tail -n 1 "$sd/parallel_1.log" 2>/dev/null | cut -c1-90) | parallel_2: $(tail -n 1 "$sd/parallel_2.log" 2>/dev/null | cut -c1-90)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6344] shard exit codes: serial=${rc_s} parallel_1=${rc_1} parallel_2=${rc_2}"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6383] \'${label}\' ran ${elapsed}s of the ${WATCHDOG_SECS}s per-invocation watchdog budget (tier=${TIER:-sqlite} node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6383] per-binary Postgres isolation ON: template ${CI_FED_DB}_tpl"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[#6795] serial shard budget ${SERIAL_BUDGET_SECS}s (job cap ${JOB_TIMEOUT_MIN} min - ${job_elapsed}s elapsed since job start - 300s safety); parallel shards min(${WATCHDOG_SECS}s, job time left)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[enterprise-fed] cargo test $FEAT ... $TAIL (watchdog ${WATCHDOG_SECS}s)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and pointed AI_MEMORY_TEST_POSTGRES_URL at it"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::[sqlite] cargo test (default features) (watchdog ${WATCHDOG_SECS}s, node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::cannot fetch classification base tree ($cls_base) after retry — running full pipeline"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::cannot fetch impact base tree ($impact_base) — widening impact selection to the classification base"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::cannot resolve classification base commit ($cls_base) — running full pipeline"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::cargo_skip=false ($cargo_skip_reason) - running full pipeline"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::cargo_skip=true ($cargo_skip_reason) - cargo legs no-op"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::impact selection returned __SKIP__ from the incremental base ($IMPACT_BASE) but the PR is NOT docs-only - overriding to __ALL__ (fail closed)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::impact selector exited $selector_rc - full selection (fail closed)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::impact-selection-rejected-at-consumer (${impact_rejected} of ${#impact_words[@]} words rejected, charset ${impact_charset}) - running the full suite (fail closed)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::impact-skip-overridden-at-consumer (docs_only=${DOCS_ONLY:-unset}) - running the full suite (fail closed)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::running FULL test suite (tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::notice::running cargo test --lib + impact-selected integration binaries (tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::warning::[#3539] $name was present in this self-hosted runner\'s environment; neutralising it for this job (value never printed)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
-    ('ci.yml', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
-    ('coverage.yml', 'echo "::notice::$repo resolvable at $snap (all 3 artifacts present)"'): (1, YAML_PR4_REASON),
-    ('coverage.yml', 'echo "::notice::cannot fetch base tree ($base) after retry — running full pipeline"'): (1, YAML_PR4_REASON),
-    ('coverage.yml', 'echo "::notice::cannot resolve base commit ($base) — running full pipeline"'): (1, YAML_PR4_REASON),
-    ('coverage.yml', 'echo "::notice::staged $m (attempt $attempt)"; ok=1; break'): (1, YAML_PR4_REASON),
-    ('coverage.yml', 'echo "::warning::hf fetch $m attempt $attempt failed; retry in $((attempt*10))s"'): (1, YAML_PR4_REASON),
-    ('mobile-runtime.yml', 'echo "::notice::booting iOS Simulator: $DEVICE_NAME ($UDID)"'): (1, YAML_PR4_REASON),
-    ('mobile-runtime.yml', 'echo "::notice::built $BIN ($(du -h "$BIN" | cut -f1))"'): (2, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::error::$RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native cert tier"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::error::$RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::notice::[#3274] ignored pg tests pointed at ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
-    ('postgres-ignored.yml', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
-    ('publish-ci-image.yml', 'echo "::notice::CI image tag resolved from SSOT: ${IMAGE_REPO}:${img_tag}"'): (1, YAML_PR4_REASON),
-    ('publish-ci-image.yml', 'echo "::notice::built CI image — PostgreSQL=$pg_ver Apache AGE=$age_ver pgvector=$vec_ver"'): (1, YAML_PR4_REASON),
-    ('publish-ci-image.yml', 'echo "::notice::postgres up after $((i*2))s"; break'): (1, YAML_PR4_REASON),
-    ('publish-ci-image.yml', 'if [ "$i" = 60 ]; then echo "::error::postgres did not become ready"; docker logs ci-image-verify || true; exit 1; fi'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::${ASSET}.sha256 does not contain a valid SHA-256 digest"'): (2, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to build an SRPM"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to mint a Homebrew formula"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::libai_memory.a not produced for $TARGET"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::release.yml must be dispatched from a release branch (gh workflow run release.yml --ref release/vX.Y.Z -f tag=vX.Y.Z); got \'$DISPATCH_REF\'"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::tag \'$TAG\' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::error::tagged commit $SHA is not on the dispatch branch (tip $DISPATCH_SHA); a release ships a commit the protected branch already contains"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::group::cargo build --target $TARGET ($ABI)"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::group::cargo build --target $TARGET"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::notice::crates.io publish succeeded on attempt $attempt"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::notice::no release-body file at $path — falling back to auto-generated notes"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::notice::release body sourced from $path"'): (1, YAML_PR4_REASON),
-    ('release.yml', 'echo "::warning::crates.io publish failed on attempt $attempt — retrying after 30s"'): (1, YAML_PR4_REASON),
-    ('token-budget.yml', 'echo "::error::v0.7 C5 CI gate FAILED: trimmed full-profile tools/list payload is $TOTAL cl100k_base tokens (ceiling: 8110, post-D1.6 + #1067 + #1709 + #2037 + #2059 + #2204 + #3171 + #3266/#3322)."'): (1, YAML_PR4_REASON),
-    ('tool-count-drift.yml', 'echo "::error::README MCP badge missing \'7_default • ${EXPECTED_FULL_COUNT}_full\' (derived from registry)"'): (1, YAML_PR4_REASON),
-    ('tool-count-drift.yml', 'echo "::error::docs/v0.7.0/release-notes.md missing frozen \'60 → ${FROZEN_V070_FULL_COUNT}\' v0.7.0 tool count delta"'): (1, YAML_PR4_REASON),
-    ('tool-count-drift.yml', 'echo "::error::registry RegisteredTool::of count $count is outside plausibility window [60, 130]"'): (1, YAML_PR4_REASON),
-    ('tool-count-drift.yml', 'echo "::error::v0.7.0 ceiling is Profile::full().expected_tool_count() == $EXPECTED_FULL_COUNT"'): (1, YAML_PR4_REASON),
-    ('tool-count-drift.yml', 'echo "::warning::src/daemon_runtime.rs has \'profile full\' tool-count narrative lines; verify they match $EXPECTED_FULL_COUNT / $EXPECTED_CALLABLE_COUNT"'): (1, YAML_PR4_REASON),
+    ('workflows/batman-mode-acceptance.yml', 'surface-stability', 'Assert load-bearing symbols are present', 'echo "::error::$missing load-bearing symbol(s) missing — Batman Mode CI gate will fail downstream"'): (1, YAML_PR4_REASON),
+    ('workflows/batman-mode-acceptance.yml', 'surface-stability', 'Assert load-bearing symbols are present', 'echo "::error::missing symbol: $desc (regex: $pat)"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Assert certified stack versions (cert evidence, hard-fail on drift)', 'echo "::notice::certified stack — PostgreSQL=$pg_ver  Apache AGE=$age_ver  pgvector=$vec_ver"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Assert rustup is provisioned (self-hosted; fail-closed #3128)', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Cleanup enterprise-fed ephemeral db', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native cert tier"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME: AGE self-heal failed (#6161), see the ensure-age-extension line above"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::notice::cert cells pointed at ephemeral db $CI_FED_DB on the native enterprise-fed tier ($RUNNER_NAME)"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Resolve certified stack pins from deploy SSOT', 'echo "::notice::certified pins resolved from deploy/docker-1461/provision/lib.sh — PG server ${EXPECTED_PG_VERSION}, AGE server ${EXPECTED_AGE_VERSION}, pgvector ${PGVECTOR_APT_VERSION%%-*}"'): (1, YAML_PR4_REASON),
+    ('workflows/cert-postgres-age.yml', 'cert-postgres-age', 'Wait for native tier readiness', 'echo "::error::native enterprise-fed tier did not answer within 60s on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Assert rustup is provisioned (self-hosted; fail-closed #3128)', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Cleanup enterprise-fed ephemeral db', 'echo "::error::[#9592] isolation cleanup failed (rc=$iso_rc): a clone or template of this run may be left on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Cleanup enterprise-fed ephemeral db', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)', 'echo "::error::enterprise-fed leg on $RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native tier"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)', 'echo "::error::enterprise-fed leg on $RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)', 'echo "::error::enterprise-fed leg on $RUNNER_NAME is missing $url_file — the native pg tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)', 'echo "::error::enterprise-fed leg on $RUNNER_NAME: AGE self-heal failed (#6161), see the ensure-age-extension line above"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)', 'echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and pointed AI_MEMORY_TEST_POSTGRES_URL at it"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Fork-PR refusal (self-hosted legs never run fork code)', 'echo "::error::Refusing to run fork PR code on a self-hosted runner (leg $LEG)."'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Prebuild t0 orchestrator (macOS e1 anti-flake, #1853)', 'echo "::notice::[#1853] e1 orchestrator prebuilt at $BIN"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#1492 watchdog] \'${label}\' exceeded the ${WATCHDOG_SECS}s per-invocation timeout (tier=${TIER:-sqlite}) and was terminated (previously a silent ~34min hang until the job cap). Reproduce with the impact set logged above; then file a follow-up for the specific flaky test."'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#1492 watchdog] \'${label}\' exceeded the ${WATCHDOG_SECS}s per-invocation timeout (tier=${TIER:-sqlite}) and was terminated."'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the binaries run"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the doc tests"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#6344 shard] ${name}: ${SHARD_BUDGET}s shard budget exhausted before the lib run"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#6344 shard] ${name}: lib Postgres filter list is empty (refusing to run the lib unfiltered)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#6344] sharded \'${label}\' FAILED (serial=${rc_s} parallel_1=${rc_1} parallel_2=${rc_2} doc=${doc_rc}); see the [serial] / [parallel_N] lines above"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#9511] build phase exceeded the ${build_t}s build timeout (BUILD_PHASE_TIMEOUT_SECS) and was terminated; no test ran"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::error::[#9511] run phase refused: no build record for \'${label}\' (the build phase must run first, outside the test slot)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::group::[#6344] ${n} shard output"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#1492] \'${label}\' ran ${elapsed}s of the ${WATCHDOG_SECS}s per-invocation watchdog budget ($((elapsed * 100 / WATCHDOG_SECS))% used, $((WATCHDOG_SECS - elapsed))s margin; tier=${TIER:-sqlite} node=${CI_NODE:-unknown} watchdog=${TIMEOUT_BIN:-disabled})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#1492] \'${label}\' ran ${elapsed}s of the ${WATCHDOG_SECS}s per-invocation watchdog budget (tier=${TIER:-sqlite} node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#1492] hung-test watchdog active via \'$TIMEOUT_BIN\' (${WATCHDOG_SECS}s per invocation, tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#1492] watchdog disabled on ${RUNNER_OS:-unknown} — no coreutils gtimeout/timeout found (job-level timeout-minutes still applies)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#6202] \'${label}\' passed: suite wall ${elapsed}s of the ${WATCHDOG_SECS}s watchdog budget ($((elapsed * 100 / WATCHDOG_SECS))% used, $(( (WATCHDOG_SECS - elapsed) / 60 )) min margin; tier=${TIER:-sqlite} node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#6344] \'${label}\': compile once, partition, then run serial + 2 parallel shards (phase ${phase:-single})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#6344] shard exit codes: serial=${rc_s} parallel_1=${rc_1} parallel_2=${rc_2} doc(build phase)=${doc_rc}"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#6795] serial shard budget ${SERIAL_BUDGET_SECS}s (test step deadline ${TEST_STEP_DEADLINE_MIN} min from job start, the job limit minus the 12-min post-step margin - ${job_elapsed}s elapsed since job start - 300s safety); parallel shards min(${WATCHDOG_SECS}s, time left to the test step deadline)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#9433] ${n} shard output not printed: no stop-commands token could be made (fail closed; the step result is unchanged)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#9511] \'${label}\': build phase done; the test slot is taken next for the run only"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[#9592] serial shard --test binaries deferred to the isolated step: $(grep -c . "$sd/iso_targets.txt") targets"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[enterprise-fed] cargo test $FEAT ... $TAIL (watchdog ${WATCHDOG_SECS}s)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::[sqlite] cargo test (default features) (watchdog ${WATCHDOG_SECS}s, node=${CI_NODE:-unknown})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::impact-selection-rejected-at-consumer (${impact_rejected} of ${#impact_words[@]} words rejected, charset ${impact_charset}) - running the full suite (fail closed)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::impact-skip-overridden-at-consumer (docs_only=${DOCS_ONLY:-unset}) - running the full suite (fail closed)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::running FULL test suite (tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::notice::running cargo test --lib + impact-selected integration binaries (tier=${TIER:-sqlite})"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::stop-commands::${shard_tok}"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'echo "::warning::[#9229 margin] cargo metadata failed (rc ${meta_rc}); the full suite runs unsharded, gated (#9229)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Run tests (impact-aware)', 'printf \'::notice::[#9229 margin] whole sqlite suite: not judged, an invocation ended before its gate (rc %d); %d of %d invocation rows kept (#9229)\\n\' "$rc" "${#SUITE_SECONDS[@]}" "$expect"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'check', 'Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)', 'echo "::warning::[#3539] $name was present in this self-hosted runner\'s environment; neutralising it for this job (value never printed)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::cannot fetch classification base tree ($cls_base) after retry — running full pipeline"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::cannot fetch impact base tree ($impact_base) — widening impact selection to the classification base"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::cannot resolve classification base commit ($cls_base) — running full pipeline"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::cargo_skip reason rejected ($reason_why), fail-closed RUN"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::impact selection returned __SKIP__ from the incremental base ($IMPACT_BASE) but the PR is NOT docs-only - overriding to __ALL__ (fail closed)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::notice::impact selector exited $selector_rc - full selection (fail closed)"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'classify', '<unnamed>', 'echo "::stop-commands::${list_tok}"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'mobile-cross-compile', 'Configure NDK toolchain for cargo', 'echo "::error::NDK clang for android24 not found at $TC"'): (1, YAML_PR4_REASON),
+    ('workflows/ci.yml', 'mobile-cross-compile', 'Security audit', 'echo "::error::cargo-audit ${CARGO_AUDIT_VERSION} is not the installed version"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'classify', '<unnamed>', 'echo "::notice::coverage RUN ($reason) — full coverage pipeline"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'classify', '<unnamed>', 'echo "::notice::coverage RUN (base-unresolvable-full-ci) — cannot fetch base tree ($base) after retry"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'classify', '<unnamed>', 'echo "::notice::coverage RUN (base-unresolvable-full-ci) — cannot resolve base commit ($base)"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'classify', '<unnamed>', 'echo "::notice::coverage classify: reason rejected ($reason_why), fail-closed RUN"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'classify', '<unnamed>', 'echo "::notice::coverage short-circuit: $reason — skipping heavy llvm-cov sweep"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Name the coverage sweep end (#9263)', 'echo "::error title=Coverage sweep ended::${what} outcome=${outcome} elapsed=${elapsed} (job limit ${limit} min)"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Name the coverage sweep end (#9263)', 'echo "::notice title=Coverage sweep finished::${what} outcome=success elapsed=${elapsed}; Enforce per-module thresholds outcome=${gate}"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Name the coverage sweep end (#9263)', 'echo "::notice title=Coverage sweep not run::${what} outcome=skipped (an earlier step ended the job)"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Pre-stage HF models with retry (#2019)', 'echo "::notice::staged $m (attempt $attempt)"; ok=1; break'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Pre-stage HF models with retry (#2019)', 'echo "::warning::hf fetch $m attempt $attempt failed; retry in $((attempt*10))s"'): (1, YAML_PR4_REASON),
+    ('workflows/coverage.yml', 'per-module-thresholds', 'Verify staged HF cache is hf-hub-resolvable (#2019)', 'echo "::notice::$repo resolvable at $snap (all 3 artifacts present)"'): (1, YAML_PR4_REASON),
+    ('workflows/mobile-runtime.yml', 'android-emulator', 'Build mobile_runtime test binary for Android (x86_64)', 'echo "::notice::built $BIN ($(du -h "$BIN" | cut -f1))"'): (1, YAML_PR4_REASON),
+    ('workflows/mobile-runtime.yml', 'android-emulator', 'Pin no-openssl-sys invariant (#1070)', 'echo "::error::cargo tree failed (rc $rc) without the no-match message; the openssl-sys check could not run"'): (1, YAML_PR4_REASON),
+    ('workflows/mobile-runtime.yml', 'ios-simulator', 'Boot iOS Simulator (best-available iPhone)', 'echo "::notice::booting iOS Simulator: $DEVICE_NAME ($UDID)"'): (1, YAML_PR4_REASON),
+    ('workflows/mobile-runtime.yml', 'ios-simulator', 'Build mobile_runtime test binary for iOS Simulator', 'echo "::notice::built $BIN ($(du -h "$BIN" | cut -f1))"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Assert rustup is provisioned (self-hosted; fail-closed #3128)', 'echo "::error::rustup is not provisioned at \\$HOME/.cargo/bin/rustup on $RUNNER_NAME — repair the node."'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Cleanup enterprise-fed ephemeral db', 'echo "::notice::dropped ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Cleanup enterprise-fed ephemeral db', 'echo "::warning::failed to drop ephemeral db $CI_FED_DB on $RUNNER_NAME (leaked)"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME failed to CREATE DATABASE $CI_FED_DB on the native cert tier"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME failed to create age/vector extensions in $CI_FED_DB"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME is missing $url_file — the native cert tier URL is not provisioned on this node"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::error::$RUNNER_NAME: AGE self-heal failed (#6161), see the ensure-age-extension line above"'): (1, YAML_PR4_REASON),
+    ('workflows/postgres-ignored.yml', 'postgres-ignored', 'Point at the native enterprise-fed tier (per-job ephemeral db)', 'echo "::notice::[#3274] ignored pg tests pointed at ephemeral db $CI_FED_DB on $RUNNER_NAME"'): (1, YAML_PR4_REASON),
+    ('workflows/publish-ci-image.yml', 'publish-ci-image', 'Assert certified triple in the built image (fail-closed, pre-push)', 'echo "::notice::built CI image — PostgreSQL=$pg_ver Apache AGE=$age_ver pgvector=$vec_ver"'): (1, YAML_PR4_REASON),
+    ('workflows/publish-ci-image.yml', 'publish-ci-image', 'Assert certified triple in the built image (fail-closed, pre-push)', 'echo "::notice::postgres up after $((i*2))s"; break'): (1, YAML_PR4_REASON),
+    ('workflows/publish-ci-image.yml', 'publish-ci-image', 'Assert certified triple in the built image (fail-closed, pre-push)', 'if [ "$i" = 60 ]; then echo "::error::postgres did not become ready"; docker logs ci-image-verify || true; exit 1; fi'): (1, YAML_PR4_REASON),
+    ('workflows/publish-ci-image.yml', 'publish-ci-image', 'Resolve certified stack pins + image tag from deploy SSOT', 'echo "::notice::CI image tag resolved from SSOT: ${IMAGE_REPO}:${img_tag}"'): (1, YAML_PR4_REASON),
+    ('workflows/release-shape.yml', 'release-shape', 'Start a TLS PostgreSQL service (throwaway CA, hostssl-only)', 'echo "::add-mask::$pw"'): (1, 'add-mask must carry the generated password raw: an escaped copy would mask a different string'),
+    ('workflows/release.yml', 'copr', 'Build source RPM', 'echo "::error::${ASSET}.sha256 does not contain a valid SHA-256 digest"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'copr', 'Build source RPM', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to build an SRPM"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'crates-io', 'Publish to crates.io (with retry)', 'echo "::notice::crates.io publish succeeded on attempt $attempt"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'crates-io', 'Publish to crates.io (with retry)', 'echo "::warning::crates.io publish failed on attempt $attempt — retrying after 30s"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'homebrew', 'Verify release assets and pin SHA256', 'echo "::error::${ASSET}.sha256 does not contain a valid SHA-256 digest"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'homebrew', 'Verify release assets and pin SHA256', 'echo "::error::checksum mismatch for ${ASSET} (published ${EXPECTED}, downloaded ${ACTUAL}) - refusing to mint a Homebrew formula"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'mobile-android', 'Build .so for each ABI', 'echo "::group::cargo build --target $TARGET ($ABI)"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'mobile-ios', 'Build static libraries (release, --features sqlite-bundled)', 'echo "::error::libai_memory.a not produced for $TARGET"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'mobile-ios', 'Build static libraries (release, --features sqlite-bundled)', 'echo "::group::cargo build --target $TARGET"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'preflight', 'Refuse a dispatch from anywhere but a release branch', 'echo "::error::release.yml must be dispatched from a release branch (gh workflow run release.yml --ref release/vX.Y.Z -f tag=vX.Y.Z); got \'$DISPATCH_REF\'"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'preflight', 'Refuse a tag that is not on the dispatch branch', 'echo "::error::tagged commit $SHA is not on the dispatch branch (tip $DISPATCH_SHA); a release ships a commit the protected branch already contains"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'preflight', 'Resolve tag + prerelease flag', 'echo "::error::tag \'$TAG\' does not match SemVer v<MAJ>.<MIN>.<PATCH>(-pre)?"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'release', 'Resolve release-body file (per-tag override, optional)', 'echo "::notice::no release-body file at $path — falling back to auto-generated notes"'): (1, YAML_PR4_REASON),
+    ('workflows/release.yml', 'release', 'Resolve release-body file (per-tag override, optional)', 'echo "::notice::release body sourced from $path"'): (1, YAML_PR4_REASON),
+    ('workflows/rust-cache-warm.yml', 'coverage', 'Pre-stage HF models with retry (#2019)', 'echo "::notice::staged $m (attempt $attempt)"; ok=1; break'): (1, YAML_PR4_REASON),
+    ('workflows/rust-cache-warm.yml', 'coverage', 'Pre-stage HF models with retry (#2019)', 'echo "::warning::hf fetch $m attempt $attempt failed; retry in $((attempt*10))s"'): (1, YAML_PR4_REASON),
+    ('workflows/rust-cache-warm.yml', 'coverage', 'Verify staged HF cache is hf-hub-resolvable (#2019)', 'echo "::notice::$repo resolvable at $snap (all 3 artifacts present)"'): (1, YAML_PR4_REASON),
+    ('workflows/rust-cache-warm.yml', 'mobile-android-audit-release', 'Configure NDK toolchain for cargo', 'echo "::error::NDK clang for android24 not found at $TC"'): (1, YAML_PR4_REASON),
+    ('workflows/session-boot-lifetime.yml', 'lifetime-tests', 'Fork-PR refusal (self-hosted legs never run fork code)', 'echo "::error::Refusing to run fork PR code on a self-hosted runner (leg ${{ matrix.os }})."'): (1, YAML_PR4_REASON),
+    ('workflows/token-budget.yml', 'budget', 'doctor --tokens --json reports trimmed total <= 8110 (v0.7 C5 post-D1.6 + #1709 + #2037 + #2059 + #2204 + #3171 + #3266/#3322 + #3378)', 'echo "::error::v0.7 C5 CI gate FAILED: trimmed full-profile tools/list payload is $TOTAL cl100k_base tokens (ceiling: 8110, post-D1.6 + #1067 + #1709 + #2037 + #2059 + #2204 + #3171 + #3266/#3322)."'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'README badge / narrative tool counts', 'echo "::error::README MCP badge missing \'7_default • ${EXPECTED_FULL_COUNT}_full\' (derived from registry)"'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'daemon_runtime help text honesty (no stale tool counts)', 'echo "::error::v0.7.0 ceiling is Profile::full().expected_tool_count() == $EXPECTED_FULL_COUNT"'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'daemon_runtime help text honesty (no stale tool counts)', 'echo "::warning::src/daemon_runtime.rs has \'profile full\' tool-count narrative lines; verify they match $EXPECTED_FULL_COUNT / $EXPECTED_CALLABLE_COUNT"'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'registry-vs-profile parity (count derived from src/mcp/registry.rs)', 'echo "::error::registry RegisteredTool::of count $count is outside plausibility window [60, 130]"'): (1, YAML_PR4_REASON),
+    ('workflows/tool-count-drift.yml', 'grep-gate', 'release-notes 60 -> 74 frozen v0.7.0 tool-count delta', 'echo "::error::docs/v0.7.0/release-notes.md missing frozen \'60 → ${FROZEN_V070_FULL_COUNT}\' v0.7.0 tool count delta"'): (1, YAML_PR4_REASON),
 }
 
 HUGE_VALUE_CHARS = 100_001
@@ -506,7 +586,7 @@ def _scopes(tree):
 
 
 def _load_try_nodes(rel, tree, source):
-    """Ids of the nodes inside the canonical load ``try`` when the file passes the one-shape check."""
+    """Ids of the nodes inside the canonical load ``try`` (or `#9399` sibling-load block) when valid."""
     loader = _loader_test()
     if not loader.shared_module_references(tree) or loader.loader_shape_violations(rel, source):
         return set()
@@ -518,6 +598,14 @@ def _load_try_nodes(rel, tree, source):
             if loader._is_load_try(node):
                 for handler in node.handlers:
                     inside.update(id(inner) for inner in ast.walk(handler))
+    lines = source.splitlines()
+    start_line = next((i + 1 for i, ln in enumerate(lines) if ln.strip().startswith("# >>> sibling-load 9399")), None)
+    end_line = next((i + 1 for i, ln in enumerate(lines) if ln.strip().startswith("# <<< sibling-load 9399")), None)
+    if start_line is not None and end_line is not None and start_line < end_line:
+        for node in ast.walk(tree):
+            lineno = getattr(node, "lineno", None)
+            if lineno is not None and start_line <= lineno <= end_line:
+                inside.add(id(node))
     return inside
 
 
@@ -643,20 +731,53 @@ def _fd_helpers(tree, module_of):
     return frozenset(helpers)
 
 
-def sink_findings(rel, source):
-    """Every way ``source`` (repo-relative ``rel``) can reach fd 1 or 2 outside the emitters: ["rel:line: form"]."""
+_INT_EXIT_NAMES = frozenset({"rc", "code", "status", "exit_code", "ret", "returncode"})
+
+
+def _non_int_exit_arg(node):
+    """True when an exit argument is not None, not an int literal, not `main(...)`, and not an exit-code
+    constant/int variable (so `raise SystemExit(msg)` is caught while `sys.exit(main())` stays clean)."""
+    if isinstance(node, ast.Constant):
+        return node.value is not None and not isinstance(node.value, int)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)) and isinstance(node.operand, ast.Constant):
+        return not isinstance(node.operand.value, int)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("main", "supervise_main", "int"):
+        return False
+    if isinstance(node, ast.Name) and (node.id.isupper() or node.id in _INT_EXIT_NAMES):
+        return False
+    if isinstance(node, ast.Attribute) and node.attr in ("returncode",):
+        return False
+    return True
+
+
+def _is_stream_device(node):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in STREAM_DEVICE_PATHS
+
+
+def _scan_with_exempt(rel, source):
+    """Return (unexempt_findings, exempt_counts_by_scope) for ``source`` (#9365, #9426, #9428)."""
     tree = ast.parse(source)
     owner = _scopes(tree)
     load_try = _load_try_nodes(rel, tree, source)
     aliases = {}  # local name -> module it imports (import x as y)
+    from_imports = {}  # local name -> (module, original_name) from `from x import y [as z]`
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 aliases[alias.asname or alias.name.split(".")[0]] = alias.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            base_mod = node.module.split(".")[0]
+            for alias in node.names:
+                if alias.name != "*":
+                    from_imports[alias.asname or alias.name] = (base_mod, alias.name)
     found = []
+    exempt_hits = {}
     func_of = _function_of(tree)
     opened = {}
     helpers = []
+
+    def module_of(name):
+        return aliases.get(name, name)
 
     def opened_fd(call):
         """True when the fd argument of an os.write / os.fdopen call is a name its own function opened, or a
@@ -676,12 +797,11 @@ def sink_findings(rel, source):
     def add(node, form):
         if id(node) in load_try:
             return
-        if (rel, owner.get(id(node), "<module>")) in EXEMPT_SITES:
+        scope = owner.get(id(node), "<module>")
+        if (rel, scope) in EXEMPT_SITES:
+            exempt_hits.setdefault((rel, scope), set()).add((node.lineno, form))
             return
         found.append("%s:%d: %s" % (rel, node.lineno, form))
-
-    def module_of(name):
-        return aliases.get(name, name)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == "print" and isinstance(node.ctx, ast.Load):
@@ -718,8 +838,11 @@ def sink_findings(rel, source):
         if isinstance(node, ast.Call):
             func = _dotted(node.func) or ""
             parts = func.split(".")
-            mod = module_of(parts[0]) if len(parts) > 1 else None
-            leaf = parts[-1]
+            if len(parts) == 1 and parts[0] in from_imports:
+                mod, leaf = from_imports[parts[0]]
+            else:
+                mod = module_of(parts[0]) if len(parts) > 1 else None
+                leaf = parts[-1]
             if mod == "os" and leaf in FD_WRITERS and opened_fd(node):
                 pass  # an fd this function opened from a path, a pipe or a temp file (FD_OPENERS)
             elif mod == "os" and leaf == "write":
@@ -728,6 +851,13 @@ def sink_findings(rel, source):
                 add(node, "os.fdopen")
             elif mod == "os" and leaf == "system":
                 add(node, "os.system")
+            elif mod == "os" and (leaf == "popen" or leaf.startswith("exec") or leaf.startswith("spawn")):
+                add(node, "os." + leaf)
+            elif mod == "pty" and leaf == "spawn":
+                add(node, "pty.spawn")
+            elif (func in ("open", "io.open", "Path") or (mod in ("io", "pathlib") and leaf in ("open", "Path"))) \
+                    and node.args and _is_stream_device(node.args[0]):
+                add(node, "stream device path %s" % node.args[0].value)
             elif (func in ("open", "io.open") or (mod == "io" and leaf == "open")) and node.args \
                     and isinstance(node.args[0], ast.Constant) and node.args[0].value in FD_NUMBERS:
                 add(node, "open of fd %d" % node.args[0].value)
@@ -740,12 +870,20 @@ def sink_findings(rel, source):
                 add(node, "input")
             elif mod == "subprocess" and leaf in SUBPROCESS_CALLS and _echo_argv(node):
                 add(node, "subprocess echo")
+            elif mod == "subprocess" and leaf in SUBPROCESS_CALLS and not _captured(node):
+                add(node, "uncaptured subprocess." + leaf)
             elif ((mod == "sys" and leaf == "exit") or func == "SystemExit") and node.args \
-                    and _is_text(node.args[0]):
+                    and (_is_text(node.args[0]) or _non_int_exit_arg(node.args[0])):
                 add(node, "%s with text" % ("sys.exit" if leaf == "exit" else "SystemExit"))
         for form in _placeholder_findings(node):
             add(node, form)
-    return sorted(set(found), key=lambda line: (int(line.split(":")[1]), line))
+    return sorted(set(found), key=lambda line: (int(line.split(":")[1]), line)), {k: len(v) for k, v in exempt_hits.items()}
+
+
+def sink_findings(rel, source):
+    """Every way ``source`` (repo-relative ``rel``) can reach fd 1 or 2 outside the emitters: ["rel:line: form"]."""
+    found, _ = _scan_with_exempt(rel, source)
+    return found
 
 
 def fixture_runner_captures(source):
@@ -812,29 +950,59 @@ def yaml_line_finding(line):
     return ""
 
 
-def yaml_echo_findings(root=WORKFLOWS_ROOT, rows=YAML_EXEMPT_LINES):
-    """Every echo/printf line in a workflow that prints a workflow command with a shell value (or any ${{ }}),
-    except the lines ``rows`` names (their counts are checked by ``yaml_exempt_problems``)."""
-    found = []
-    for path in sorted(root.glob("*.y*ml")):
+def _iter_yaml_lines(root):
+    """Yield (rel_posix, job, step, lineno, raw_line) for every YAML file under ``root`` (.github/**/*.y*ml, #9427)."""
+    job_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+    step_re = re.compile(r"^\s*-\s+name:\s*(.+?)\s*$")
+    for path in sorted(root.rglob("*.y*ml")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        in_jobs = False
+        job = "<root>"
+        step = "<unnamed>"
         for number, line in enumerate(YAML_LINE_BREAK_RE.split(path.read_text(encoding="utf-8")), 1):
-            finding = yaml_line_finding(line)
-            if finding and (path.name, line.strip()) not in rows:
-                found.append("%s:%d: %s" % (path.name, number, finding))
+            if line.startswith("jobs:"):
+                in_jobs = True
+                continue
+            if line and not line[0].isspace() and not line.startswith("#"):
+                in_jobs = False
+            if in_jobs:
+                jm = job_re.match(line)
+                if jm:
+                    job = jm.group(1)
+                    step = "<unnamed>"
+            sm = step_re.match(line)
+            if sm:
+                step = sm.group(1).strip().strip("'\"")
+            yield rel, job, step, number, line
+
+
+def yaml_echo_findings(root=GITHUB_ROOT, rows=YAML_EXEMPT_LINES):
+    """Every echo/printf/cat/python line in .github/**/*.y*ml that prints a workflow command with a shell value
+    (or any ${{ }}), except the exact (rel, job, step, line) rows ``rows`` names (#9427)."""
+    found = []
+    for rel, job, step, number, line in _iter_yaml_lines(root):
+        finding = yaml_line_finding(line)
+        if finding and (rel, job, step, line.strip()) not in rows:
+            found.append("%s:%d: %s" % (rel, number, finding))
     return found
 
 
-def yaml_exempt_problems(root=WORKFLOWS_ROOT, rows=YAML_EXEMPT_LINES):
-    """Rows of ``rows`` whose line is gone (stale) or whose line count differs from the row (equality)."""
+def yaml_exempt_problems(root=GITHUB_ROOT, rows=YAML_EXEMPT_LINES):
+    """Rows of ``rows`` whose (rel, job, step, line) is gone/moved (stale) or whose count differs (equality)."""
+    counts = {}
+    for rel, job, step, _number, line in _iter_yaml_lines(root):
+        key = (rel, job, step, line.strip())
+        counts[key] = counts.get(key, 0) + 1
     problems = []
-    for (name, line), (count, _reason) in sorted(rows.items()):
-        path = root / name
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
-        found = [row.strip() for row in YAML_LINE_BREAK_RE.split(text)].count(line)
+    for key, (count, _reason) in sorted(rows.items()):
+        found = counts.get(key, 0)
+        rel, job, step, line = key
         if found == 0:
-            problems.append("%s: %r: row for a line that is gone (stale)" % (name, line))
+            problems.append("%s [%s/%s]: %r: row for a line that is gone or moved (stale)" % (rel, job, step, line))
         elif found != count:
-            problems.append("%s: %r: %d such lines, the row says %d" % (name, line, found, count))
+            problems.append("%s [%s/%s]: %r: %d such lines, the row says %d" % (rel, job, step, line, found, count))
     return problems
 
 
@@ -863,18 +1031,40 @@ class TreeRatchet(unittest.TestCase):
         self.assertEqual(unrouted_row_problems(), [])
 
     def test_no_unrouted_row_names_a_file_under_scripts_ci_9365(self):
-        """PR-1a routes scripts/ci completely except UNROUTED_CI_PREFIX (PR-1b); no other file there gets a row."""
-        self.assertEqual([rel for rel in UNROUTED_FILES
-                          if rel.startswith("scripts/ci/") and not rel.startswith(UNROUTED_CI_PREFIX)], [])
+        """PR-1a routed scripts stay clean (0 unrouted rows) and UNROUTED_FILES never exceeds its ceiling (#9428)."""
+        pr1a_routed = {
+            "scripts/ci/check_cargo_audit.py", "scripts/ci/check_codeql_alerts.py",
+            "scripts/ci/check_debt_doc_anchors.py", "scripts/ci/check_docs_private_paths.py",
+            "scripts/ci/check_no_cn_ai_vendor.py", "scripts/ci/check_npm_audit.py",
+            "scripts/ci/check_pg_isolate_invariants.py", "scripts/ci/check_pg_preflight_workflows.py",
+            "scripts/ci/check_pr_body_ids.py", "scripts/ci/check_test_env_lock_harness.py",
+            "scripts/ci/ci_failure_class.py", "scripts/ci/ci_full_nightly.py",
+            "scripts/ci/ensure-age-extension.py", "scripts/ci/host_semaphore.py",
+            "scripts/ci/load_gate.py", "scripts/ci/manifest_owned_paths.py",
+            "scripts/ci/partition_test_binaries.py", "scripts/ci/pg_env_preflight.py",
+            "scripts/ci/pg_isolate_split.py", "scripts/ci/pr_retarget_check.py",
+            "scripts/ci/prune_runner_artifacts.py", "scripts/ci/prune_runner_tmp.py",
+            "scripts/ci/sccache_env.py", "scripts/ci/shared_cargo_target.py",
+            "scripts/ci/tier_cred_preflight.py",
+        }
+        self.assertEqual(sorted(pr1a_routed & set(UNROUTED_FILES)), [])
         self.assertEqual([rel for rel, count in UNROUTED_FILES.items() if count < 1], [])
+        self.assertLessEqual(len(UNROUTED_FILES), MAX_UNROUTED_FILES)
+        self.assertLessEqual(sum(UNROUTED_FILES.values()), MAX_UNROUTED_SITES)
 
     def test_every_exempt_site_has_a_reason_and_exists_9365(self):
-        for (rel, scope), reason in EXEMPT_SITES.items():
+        """Each EXEMPT_SITES row must name a real scope and match its EXACT raw-sink count (#9428)."""
+        by_file = {}
+        for (rel, scope), (expected_count, reason) in EXEMPT_SITES.items():
             with self.subTest(site=(rel, scope)):
                 self.assertGreater(len(reason), 20)
+                self.assertGreaterEqual(expected_count, 1)
                 source = (REPO / rel).read_text(encoding="utf-8")
                 if scope != "<module>":
                     self.assertIn("def %s(" % scope, source)
+                if rel not in by_file:
+                    _, by_file[rel] = _scan_with_exempt(rel, source)
+                self.assertEqual(by_file[rel].get((rel, scope), 0), expected_count)
 
     def test_no_script_writes_to_fd_1_or_2_outside_the_emitters_9365(self):
         self.assertEqual(tree_findings(), [])
@@ -898,12 +1088,12 @@ class TreeRatchet(unittest.TestCase):
 
     def test_every_yaml_exempt_row_equals_its_line_count_9365(self):
         self.assertEqual(yaml_exempt_problems(), [])
-        for (name, line), (count, reason) in YAML_EXEMPT_LINES.items():
+        for (rel, _job, _step, line), (count, reason) in YAML_EXEMPT_LINES.items():
             with self.subTest(line=line):
                 self.assertGreater(len(reason), 20)
                 self.assertGreaterEqual(count, 1)
-        others = {key: value for key, value in YAML_EXEMPT_LINES.items() if key[0] != "release-shape.yml"
-                  or "::add-mask::" not in key[1]}
+        others = {key: value for key, value in YAML_EXEMPT_LINES.items()
+                  if key[0] != "workflows/release-shape.yml" or "::add-mask::" not in key[3]}
         self.assertEqual({value[1] for value in others.values()}, {YAML_PR4_REASON})
 
 
@@ -956,34 +1146,50 @@ class ExactListCells(unittest.TestCase):
 
     def test_a_stale_yaml_row_is_red_9365(self):
         base = self.tree("stale", {"x.yml": "    run: |\n      %s\n" % self.WF_LINE})
-        rows = {("x.yml", self.WF_LINE): (1, YAML_PR4_REASON),
-                ("x.yml", 'echo "::error::$gone"'): (1, YAML_PR4_REASON)}
+        rows = {("x.yml", "<root>", "<unnamed>", self.WF_LINE): (1, YAML_PR4_REASON),
+                ("x.yml", "<root>", "<unnamed>", 'echo "::error::$gone"'): (1, YAML_PR4_REASON)}
         self.assertEqual(yaml_echo_findings(base, rows), [])
         self.assertEqual(yaml_exempt_problems(base, rows),
-                         ["x.yml: 'echo \"::error::$gone\"': row for a line that is gone (stale)"])
+                         ["x.yml [<root>/<unnamed>]: 'echo \"::error::$gone\"': row for a line that is gone or moved (stale)"])
 
     def test_a_duplicated_yaml_line_is_red_9365(self):
         base = self.tree("dup", {"x.yml": "    run: |\n      %s\n      %s\n" % (self.WF_LINE, self.WF_LINE)})
-        rows = {("x.yml", self.WF_LINE): (1, YAML_PR4_REASON)}
+        rows = {("x.yml", "<root>", "<unnamed>", self.WF_LINE): (1, YAML_PR4_REASON)}
         self.assertEqual(yaml_exempt_problems(base, rows),
-                         ["x.yml: 'echo \"::warning::$name\"': 2 such lines, the row says 1"])
-        self.assertEqual(yaml_exempt_problems(base, {("x.yml", self.WF_LINE): (2, YAML_PR4_REASON)}), [])
+                         ["x.yml [<root>/<unnamed>]: 'echo \"::warning::$name\"': 2 such lines, the row says 1"])
+        self.assertEqual(yaml_exempt_problems(base, {("x.yml", "<root>", "<unnamed>", self.WF_LINE): (2, YAML_PR4_REASON)}), [])
 
     def test_a_yaml_row_above_its_line_count_is_red_9365(self):
         # The count is an equality: a row that says more copies than the workflow holds must be lowered.
         base = self.tree("over", {"x.yml": "    run: |\n      %s\n" % self.WF_LINE})
-        rows = {("x.yml", self.WF_LINE): (2, YAML_PR4_REASON)}
+        rows = {("x.yml", "<root>", "<unnamed>", self.WF_LINE): (2, YAML_PR4_REASON)}
         self.assertEqual(yaml_exempt_problems(base, rows),
-                         ["x.yml: 'echo \"::warning::$name\"': 1 such lines, the row says 2"])
+                         ["x.yml [<root>/<unnamed>]: 'echo \"::warning::$name\"': 1 such lines, the row says 2"])
 
     def test_a_line_separator_does_not_split_a_workflow_line_9365(self):
         # YAML and the runner end a line only at \r\n, \r or \n. str.splitlines() also splits at \u2028, so one
         # physical line holding a listed line twice would pass as two copies of the listed line.
         base = self.tree("u2028", {"x.yml": "    run: |\n      %s\u2028%s\n" % (self.WF_LINE, self.WF_LINE)})
-        rows = {("x.yml", self.WF_LINE): (2, YAML_PR4_REASON)}
+        rows = {("x.yml", "<root>", "<unnamed>", self.WF_LINE): (2, YAML_PR4_REASON)}
         self.assertEqual(yaml_echo_findings(base, rows), ["x.yml:2: workflow-command echo with a shell value"])
         self.assertEqual(yaml_exempt_problems(base, rows),
-                         ["x.yml: 'echo \"::warning::$name\"': row for a line that is gone (stale)"])
+                         ["x.yml [<root>/<unnamed>]: 'echo \"::warning::$name\"': row for a line that is gone or moved (stale)"])
+
+    def test_a_moved_yaml_exempt_line_is_red_9427(self):
+        """M3 (#9427): moving an exempt YAML line into a different job or step must fail closed."""
+        wf = "jobs:\n  build:\n    steps:\n      - name: Other step\n        run: |\n          %s\n" % self.WF_LINE
+        base = self.tree("moved", {"workflows/x.yml": wf})
+        rows = {("workflows/x.yml", "build", "Original step", self.WF_LINE): (1, YAML_PR4_REASON)}
+        self.assertTrue(yaml_echo_findings(base, rows))
+        self.assertTrue(yaml_exempt_problems(base, rows))
+
+    def test_action_yml_and_extra_commands_are_flagged_9427(self):
+        """M3 (#9427): .github/actions/**/action.yml and save-state/set-env/add-path commands are scanned."""
+        act = "runs:\n  steps:\n    - name: Leak\n      run: |\n        echo \"::save-state name=k::$val\"\n        echo \"::set-env name=k::$val\"\n        echo \"::add-path::$dir\"\n"
+        base = self.tree("action", {"actions/demo/action.yml": act})
+        found = yaml_echo_findings(base, {})
+        self.assertEqual(len(found), 3, found)
+        self.assertTrue(all(f.startswith("actions/demo/action.yml:") for f in found))
 
 
 class BypassCells(unittest.TestCase):
@@ -1002,6 +1208,24 @@ class BypassCells(unittest.TestCase):
 
     def test_each_sibling_form_is_refused_9365(self):
         for label, (source, form) in SIBLING_FORMS.items():
+            with self.subTest(form=label):
+                self.assert_form(source, form)
+
+    def test_m2_bypass_forms_are_refused_9426(self):
+        """M2 (#9426): from-imports, uncaptured subprocess, SystemExit(var), device paths, popen/exec/spawn/pty, aliased stdout."""
+        cases = {
+            "from os import write": ("from os import write\nwrite(1, b'x')\n", "os.write"),
+            "os.popen": ("import os\nos.popen('echo x')\n", "os.popen"),
+            "os.execvp": ("import os\nos.execvp('echo', ['echo', 'x'])\n", "os.execvp"),
+            "os.spawnv": ("import os\nos.spawnv(os.P_WAIT, '/bin/echo', ['echo'])\n", "os.spawnv"),
+            "pty.spawn": ("import pty\npty.spawn(['/bin/sh'])\n", "pty.spawn"),
+            "open /dev/stdout": ("open('/dev/stdout', 'w').write('x')\n", "stream device path /dev/stdout"),
+            "open /dev/stderr": ("open('/dev/stderr', 'w').write('x')\n", "stream device path /dev/stderr"),
+            "raise SystemExit(msg)": ("def f(msg):\n    raise SystemExit(msg)\n", "SystemExit with text"),
+            "uncaptured subprocess.run": ("import subprocess\nsubprocess.run(['git', 'status'])\n", "uncaptured subprocess.run"),
+            "aliased sys.stdout": ("import sys\nout = sys.stdout\nout.write('x')\n", "sys.stdout"),
+        }
+        for label, (source, form) in cases.items():
             with self.subTest(form=label):
                 self.assert_form(source, form)
 

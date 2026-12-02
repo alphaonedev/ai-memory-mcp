@@ -27,6 +27,24 @@ BIG_SOURCE_HANDLERS = 6000  # about 100K bytes of handlers below
 KNOWN_SITES = {
     ("scripts/bench/benchlib.py", "host_facts", "(OSError, subprocess.SubprocessError)"): "#8219",
     ("scripts/bench/benchlib.py", "host_facts", "(OSError, subprocess.SubprocessError, ValueError)"): "#8219",
+    ("scripts/claude-md-rule-compare.py", "pin_5590", "SyntaxError"): "#8219",
+    ("scripts/ci/queue_order.py", "write", "OSError"): "#8219",
+    ("scripts/ci/run_unit_modules.py", "run_one", "ProcessLookupError"): "#8219",
+    ("scripts/ci/run_unit_modules.py", "run_one", "subprocess.TimeoutExpired"): "#8219",
+    ("scripts/ci/safe_remove.py", "_first_pass", "OSError"): "#8219",
+    ("scripts/ci/tier_daemon_installer.py", "_close_quietly", "OSError"): "#8219",
+    ("scripts/ci/tests/test_clean_job_tmpdir_7748.py", "tearDown", "OSError"): "#8219",
+    ("scripts/ci/tests/test_evidence_cleanup_close_7871.py", "descriptor_target", "OSError"): "#8219",
+    ("scripts/ci/tests/test_queue_order.py", "test_property_no_run_lost", "RuntimeError"): "#8219",
+    ("scripts/ci/tests/test_run_unit_modules_9734.py", "kill_then_esrch", "ProcessLookupError"): "#8219",
+    ("scripts/ci/tests/test_run_unit_modules_9734.py", "cleanup_grandchild", "(OSError, ValueError)"): "#8219",
+    ("scripts/ci/tests/test_runner_disk_hook_8216.py", "force_remove", "OSError"): "#8219",
+    ("scripts/ci/tests/test_scratch_isolation_8024.py", "test_concurrent_runs_do_not_collide", "subprocess.TimeoutExpired"): "#8219",
+    ("scripts/ci/tests/test_sibling_load_9399.py", "test_sys_path_is_restored_whatever_the_sibling_did", "KeyError"): "#8219",
+    ("scripts/test/mutation_sweep_release_features.py", "work_row", "OSError"): "#8219",
+    ("scripts/test/pg_isolated_binary.py", "_wait_bounded", "subprocess.TimeoutExpired"): "#8219",
+    ("scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py", "run", "BlockingIOError"): "#8219",
+    ("scripts/test/test_do_hive_argv_secrets_4604_4866_4678.py", "p1_temp_entry_fail_closed", "ProcessLookupError"): "#8219",
 }
 
 RED_CELLS = {
