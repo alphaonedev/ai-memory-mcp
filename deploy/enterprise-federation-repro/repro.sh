@@ -112,12 +112,13 @@ fi
 # --------------------------------------------------------------------------
 if [ "${EF_REPRO_FORCE_REBUILD:-0}" = "1" ] || ! DK image inspect "$PG_IMAGE" >/dev/null 2>&1; then
   [ -f "$DOCKER_1461_DOCKERFILE" ] || die "canonical Dockerfile missing: $DOCKER_1461_DOCKERFILE"
-  log "repro: building $PG_IMAGE from $DOCKER_1461_DOCKERFILE (PG $PG_APT_VERSION + AGE $AGE_APT_VERSION + pgvector $PGVECTOR_APT_VERSION)"
+  log "repro: building $PG_IMAGE from $DOCKER_1461_DOCKERFILE (PG $PG_APT_VERSION + AGE $EXPECTED_AGE_VERSION @ $AGE_SOURCE_COMMIT + pgvector $PGVECTOR_APT_VERSION)"
   DK build \
-    --build-arg "AGE_BASE_IMAGE=$AGE_BASE_IMAGE" \
+    --build-arg "PG_BASE_IMAGE=$PG_BASE_IMAGE" \
     --build-arg "PG_MAJOR=$PG_MAJOR" \
     --build-arg "PG_APT_VERSION=$PG_APT_VERSION" \
-    --build-arg "AGE_APT_VERSION=$AGE_APT_VERSION" \
+    --build-arg "AGE_SOURCE_REPO=$AGE_SOURCE_REPO" \
+    --build-arg "AGE_SOURCE_COMMIT=$AGE_SOURCE_COMMIT" \
     --build-arg "PGVECTOR_APT_VERSION=$PGVECTOR_APT_VERSION" \
     -f "$DOCKER_1461_DOCKERFILE" -t "$PG_IMAGE" \
     "$(dirname "$DOCKER_1461_DOCKERFILE")"
@@ -145,7 +146,7 @@ _pg_run() {
   local mode="$1"
   local run_args=(run -d --name "$PG_CONTAINER"
     -e POSTGRES_USER="$PG_USER"
-    -e POSTGRES_PASSWORD="$PGPW"
+    -e POSTGRES_PASSWORD
     -e POSTGRES_DB="$PG_DB"
     -e POSTGRES_INITDB_ARGS=--data-checksums
     -e PGDATA=/var/lib/postgresql/data/pgdata
@@ -177,7 +178,9 @@ _pg_run() {
     -c "install -d -o postgres -g postgres -m 0750 ${PG_TLS_INSTALL_DIR} && install -o postgres -g postgres -m 0644 /certs/server.pem ${PG_TLS_INSTALL_DIR}/server.pem && install -o postgres -g postgres -m 0600 /certs/server.key ${PG_TLS_INSTALL_DIR}/server.key && exec /usr/local/bin/docker-entrypoint.sh \"\$@\""
     bash)
   run_args+=("${pg_cmd[@]}")
-  DK "${run_args[@]}"
+  # #4617: `-e POSTGRES_PASSWORD` (no value) makes docker copy it from this
+  # process's environment, so the password is never an argv word.
+  POSTGRES_PASSWORD="$PGPW" DK "${run_args[@]}"
 }
 
 if _pg_running; then
@@ -308,7 +311,9 @@ TOML
 # --------------------------------------------------------------------------
 DSN="$(store_dsn)"
 log "repro: schema-init (embedding-dim $EMBED_DIM) over verify-full TLS + client-cert mTLS"
-AI_MEMORY_NO_CONFIG=1 "$BIN" schema-init --store-url "$DSN" --embedding-dim "$EMBED_DIM"
+# #4603/#4600: schema-init reads the DSN from the 0600 $STORE_URL_FILE (written above),
+# not argv (src/cli/schema_init.rs:293 -> src/store_url.rs:137).
+AI_MEMORY_STORE_URL_FILE="$STORE_URL_FILE" AI_MEMORY_NO_CONFIG=1 "$BIN" schema-init --embedding-dim "$EMBED_DIM"
 
 # --------------------------------------------------------------------------
 # 9. Deterministic seed corpus (sqlite) + migrate into the pg tier verbatim.

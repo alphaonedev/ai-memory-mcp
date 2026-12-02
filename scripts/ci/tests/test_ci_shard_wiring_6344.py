@@ -24,6 +24,9 @@ UPLOAD_PIN = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'
 SHARD_ESTIMATE_SECS = 3913
 SHARD_WATCHDOG_SECS = 7800
 JOB_TIMEOUT_MIN = 160
+# #7914: the self-hosted linux-fed leg waits for a host-local semaphore slot
+# (counted against the cap) and is 300; the macOS leg keeps JOB_TIMEOUT_MIN.
+JOB_TIMEOUT_MIN_BY_LEG = {'linux-fed,enterprise-fed': 300, 'macos-fed,enterprise-fed': JOB_TIMEOUT_MIN}
 # #6411: compile + database setup measured at about 28 min in review r2; this
 # runs before the per-shard watchdog starts, so the job cap must cover it plus
 # a 2 min teardown/upload margin on top of the watchdog.
@@ -74,13 +77,13 @@ class ShardBudgetTests(unittest.TestCase):
         for needle in ('56 %', '2x', 'unmeasured', 'first green'):
             self.assertIn(needle, block, 'the F1 derivation must say: ' + needle)
 
-    def test_both_enterprise_fed_legs_cap_at_160_min_and_keep_the_ratio_rule(self):
+    def test_enterprise_fed_leg_caps_keep_the_ratio_rule_160_macos_300_linux(self):
         text = ci_text()
         secs, _ = enterprise_fed_watchdog(text)
         caps = enterprise_fed_timeouts(text)
         self.assertEqual(sorted(caps), ['linux-fed,enterprise-fed', 'macos-fed,enterprise-fed'])
         for leg, cap in caps.items():
-            self.assertEqual(cap, JOB_TIMEOUT_MIN, leg)
+            self.assertEqual(cap, JOB_TIMEOUT_MIN_BY_LEG[leg], leg)
             self.assertGreaterEqual(cap, secs // 60 + 15, '%s: job limit >= watchdog + 15 min (#6202)' % leg)
             self.assertGreaterEqual(
                 cap, secs // 60 + PRE_WATCHDOG_MIN + TEARDOWN_MARGIN_MIN,
@@ -89,10 +92,19 @@ class ShardBudgetTests(unittest.TestCase):
     def test_shards_share_one_budget_each(self):
         body = function_body(ci_text(), 'run_shard')
         self.assertIn('remaining=$(shard_left "$t0")', body)
-        # Three shard runs (lib, binaries, doc tests) plus the opt-in isolated
-        # lane of #6386, which draws on the same shard budget.
-        self.assertEqual(body.count('WATCHDOG_SECS="$remaining"'), 4)
-        self.assertIn('WATCHDOG_SECS="$remaining" run_isolated_lane', body)
+        # Three shard runs (lib, binaries, doc tests). The isolated binaries
+        # left the shard for their own step in #9592 (3-agent vote (71472661)),
+        # which takes its own watchdog from the job time left.
+        self.assertEqual(body.count('WATCHDOG_SECS="$remaining"'), 3)
+        self.assertNotIn('run_isolated_lane', ci_text())
+
+    def test_7000_exhaustion_diagnostics_report_the_actual_shard_budget(self):
+        body = function_body(ci_text(), 'run_shard')
+        messages = re.findall(
+            r'echo "::error::\[#[0-9]+ shard\] \$\{name\}: '
+            r'\$\{([^}]+)\}s shard budget exhausted before ([^"\n]+)"', body)
+        stages = ('the lib run', 'the binaries run', 'the doc tests')
+        self.assertEqual(messages, [('SHARD_BUDGET', stage) for stage in stages])
 
 
 class ShardWiringTests(unittest.TestCase):
@@ -113,12 +125,13 @@ class ShardWiringTests(unittest.TestCase):
         for v in ('s', '1', '2'):
             self.assertIn('wait "$pid_%s" || rc_%s=$?' % (v, v), self.body)
         self.assertNotRegex(self.body, r'^\s*wait\s*$', 'a bare wait discards exit codes')
-        self.assertIn('for n in "$rc_s" "$rc_1" "$rc_2"; do', self.body)
+        # #9511: the doc tests' code from the build phase is folded in with every shard's
+        self.assertIn('for n in "$doc_rc" "$rc_s" "$rc_1" "$rc_2"; do', self.body)
         self.assertIn('if [ "$n" -ne 0 ]; then rc="$n"; fi', self.body)
         self.assertTrue(self.body.rstrip().endswith('return "$rc"'))
 
     def test_partition_runs_with_the_doc_flag_and_fails_closed(self):
-        self.assertRegex(self.body, r'python3 scripts/ci/partition_test_binaries\.py --build-json "\$sd/build\.jsonl"'
+        self.assertRegex(self.body, r'python3 -I scripts/ci/partition_test_binaries\.py --build-json "\$sd/build\.jsonl"'
                                     r' --repo-root \. --out-dir "\$sd" --with-doc "\$with_doc" \|\| return "\$\?"')
 
     def test_watchdog_is_on_every_shard_run(self):
@@ -167,7 +180,7 @@ class ShardDocsTests(unittest.TestCase):
         row = [l for l in doc.splitlines() if l.startswith('| `linux-fed,enterprise-fed`')]
         self.assertEqual(len(row), 1)
         self.assertIn('7800 s (130 min)', row[0])
-        self.assertIn('| 160 |', row[0])
+        self.assertIn('| 300 (#7914) |', row[0])
 
     def test_docs_and_workflow_agree_on_the_shard_budget(self):
         doc = DOC.read_text()

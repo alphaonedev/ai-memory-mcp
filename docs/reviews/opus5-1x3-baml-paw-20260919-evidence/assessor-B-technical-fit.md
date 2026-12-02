@@ -2,7 +2,7 @@
 
 **Assessor:** B — emphasis: *technical fit against the code we actually have*
 **Date:** 2026-09-19
-**Tree read:** `/home/fate_two/v07/v09-dev`, `origin/release/v1.0.0` @ `8b4f65a22`, plus the unmerged
+**Tree read:** `<home>/v07/v09-dev`, `origin/release/v1.0.0` @ `8b4f65a22`, plus the unmerged
 `origin/f1/3806-w1abc` @ `271279072` and `origin/f1/3806-w1c` @ `4696658f0`
 **Method:** read-only. Nothing installed, no weights downloaded, no third-party code run, no dependency added.
 Repo navigated with the `codegraph explore` CLI, plus direct reads and `git show` against the feature branches.
@@ -27,7 +27,7 @@ the contract we already wrote."
 These matter because three of the Conductor's questions are phrased on top of them.
 
 **(a) `src/decision.rs`, `src/decision_config.rs` and `src/decision_clients/` do not exist on
-`release/v1.0.0`.** Verified: `find /home/fate_two/v07/v09-dev/src -iname '*decision*'` returns exactly one file,
+`release/v1.0.0`.** Verified: `find <home>/v07/v09-dev/src -iname '*decision*'` returns exactly one file,
 `src/hooks/decision.rs` (an unrelated hook). `git log -S "response_format" origin/release/v1.0.0 -- src/` is
 **empty** — the string has never appeared on the release branch.
 
@@ -44,8 +44,8 @@ seam already cut (§1.2). Everything I say about "our structured-output work" be
 `release/v1.0.0` today there is nothing to displace, which by itself answers part of the BAML question.
 
 **(b) There is no 64 KiB cap on the `/metrics` renderer.** `crate::metrics::render()`
-(`/home/fate_two/v07/v09-dev/src/metrics.rs:1418`) is an unbounded `TextEncoder` encode; the handler
-`prometheus_metrics` (`/home/fate_two/v07/v09-dev/src/handlers/transport.rs:1348-1362`) returns the whole body
+(`<home>/v07/v09-dev/src/metrics.rs:1418`) is an unbounded `TextEncoder` encode; the handler
+`prometheus_metrics` (`<home>/v07/v09-dev/src/handlers/transport.rs:1348-1362`) returns the whole body
 with no length limit. The `64 * 1024` literals in the tree are `axum::body::to_bytes` read limits in
 `src/handlers/errors.rs:345` and in tests, plus `MAX_CONTENT_SIZE = 65536` for memory content. Worth correcting
 because "the /metrics 64 KiB cap" was offered as a place BAML's small-trace claim might land, and it is not one.
@@ -61,9 +61,9 @@ sources:
 
 - **The paper is real and its result is good.** arXiv 2607.02512, *"Program-as-Weights: A Programming Paradigm
   for Fuzzy Functions"*, Zhang, Hotsko, Kim, Nie, Shieber, Deng; submitted 2 July 2026. A 4B compiler trained on
-  a 10M-example set (FuzzyBench) emits adapters for a frozen 0.6B Qwen3 interpreter; the abstract's measured
+  a 10M-example set (FuzzyBench) emits adapters for a frozen 0.6B base-model interpreter; the abstract's measured
   claim is that the 0.6B interpreter running a PAW program "matches the performance of direct prompting of
-  Qwen3-32B, while using roughly one fiftieth of the inference memory and running at 30 tokens/s on a MacBook
+  a 32B open-weights model, while using roughly one fiftieth of the inference memory and running at 30 tokens/s on a MacBook
   M3." That is a *measurement*, and it is the strongest thing in this assessment in PAW's favour.
 - **The contract is text-in / text-out.** `AGENTS.md`: "Each function takes a single text input and returns a
   single text output." Closed-vocabulary behaviour is obtained by *asking nicely in the spec* — AGENTS.md's own
@@ -84,9 +84,9 @@ sources:
 |---|---|---|---|
 | Python SDK repo | **MIT** | GitHub repo footer + Links section; README licence section says "MIT" | High |
 | `paw-core`, `paw-candle` (and siblings) | **MIT** | crates.io API: every published version 0.1.0→0.3.0 carries `license: MIT` | High |
-| Qwen3-0.6B base | **Apache-2.0** | `huggingface.co/Qwen/Qwen3-0.6B` model-card `license: apache-2.0` | High |
+| the 0.6B base model | **Apache-2.0** | `huggingface.co/<upstream-0.6B-base>` model-card `license: apache-2.0` | High |
 | GPT-2 base | **MIT** | `huggingface.co/openai-community/gpt2` model-card `license: mit` | High |
-| **`paw-4b-qwen3-0.6b` (the compiler)** | **COULD NOT BE DETERMINED** | Model card shows no YAML `license:` tag and no licence prose. It states only that "the cleaned compile/runtime code and the arXiv preprint will be public by Jul 6, 2026" | — |
+| **`paw-4b-0.6b` (the compiler)** | **COULD NOT BE DETERMINED** | Model card shows no YAML `license:` tag and no licence prose. It states only that "the cleaned compile/runtime code and the arXiv preprint will be public by Jul 6, 2026" | — |
 | **`paw-programs`, `paw-base-models`, the GGUF repos, `paw-inference-logs`** | **COULD NOT BE DETERMINED** | No licence tag visible on the org listing or the cards I read | — |
 | **The generated adapters** | **COULD NOT BE DETERMINED** | Nothing in AGENTS.md, the README, or the model cards states who owns or licenses a compiled `.paw` artefact, and `public=True` implies a publication right they have not defined | — |
 
@@ -136,7 +136,7 @@ that guard by having nothing to guard. Both PAW-in-process and an NLI cross-enco
 
 **The other seams PAW would touch, by file and symbol, all on `release/v1.0.0`:**
 
-- `OllamaClient::classify_kind` — `/home/fate_two/v07/v09-dev/src/llm.rs:2131`, prompt
+- `OllamaClient::classify_kind` — `<home>/v07/v09-dev/src/llm.rs:2131`, prompt
   `classify_kind_prompt` at `:850`, system const `CLASSIFY_KIND_SYSTEM` at `:841`, parser
   `parse_classified_kind` at `:857`. The parser scans alphabetic tokens and returns the first that names a kind;
   no token naming a kind ⇒ `None` ⇒ abstain. Consumers: `crate::autonomy::classify_kind`
@@ -264,7 +264,7 @@ one, the API is not.
 ### 1.7 The strongest case against my own vote
 
 1. **The paper's number is better than anything W1d will produce, and it is measured.** A 0.6B interpreter
-   matching Qwen3-32B direct prompting is a serious result. An NLI cross-encoder is a 2019-era artefact and will
+   matching a 32B open-weights model direct prompting is a serious result. An NLI cross-encoder is a 2019-era artefact and will
    be worse at the seams that are genuinely semantic — the curator merge judge is closer to "would a careful
    person merge these" than to "does A entail B", and NLI is a poor proxy for that. I am choosing a weaker model
    because its output type is honest. That is a real trade and I should name it as one.
@@ -467,7 +467,7 @@ perma-banned.
 
 **It would relocate a branch that is already one line, and add a language above it.** Measured, not asserted.
 
-*What we branch on today.* `LlmProvider` (`/home/fate_two/v07/v09-dev/src/llm.rs:432-444`) has exactly **two**
+*What we branch on today.* `LlmProvider` (`<home>/v07/v09-dev/src/llm.rs:432-444`) has exactly **two**
 variants:
 
 ```rust
@@ -478,7 +478,7 @@ pub enum LlmProvider {
 ```
 
 and the doc comment on the second variant enumerates what rides in it: "xAI Grok, OpenAI, Anthropic (via OpenAI
-shim), Google Gemini, DeepSeek, Kimi, Qwen, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio,
+shim), Google Gemini, Mistral, Groq, Together, Cerebras, OpenRouter, Fireworks, LMStudio,
 vLLM, llama.cpp server, and any other vendor following the spec." **Seventeen-plus named vendors, one variant.**
 The only per-vendor knowledge in the client is a route string and an auth header; there is no
 `match vendor { Anthropic => …, Gemini => … }` anywhere. `is_ollama_native()` (`src/llm.rs:1465`) is a single
@@ -601,7 +601,7 @@ than repair.
 
 ## 3. What I could not establish
 
-- The licence of `paw-4b-qwen3-0.6b` (the compiler), `paw-programs`, `paw-base-models`, the GGUF repos, and
+- The licence of `paw-4b-0.6b` (the compiler), `paw-programs`, `paw-base-models`, the GGUF repos, and
   `paw-inference-logs`. No `license:` tag and no licence prose on the cards I read.
 - The licence and ownership of a **generated** PAW adapter. Undefined in every source, despite `public=True`
   being the documented compile default.
