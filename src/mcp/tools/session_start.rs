@@ -147,16 +147,24 @@ pub(crate) fn handle_session_start(
     if let Some(llm_client) = llm
         && !results.is_empty()
     {
-        let pairs: Vec<(String, String)> = results
-            .iter()
-            .map(|m| (m.title.clone(), m.content.clone()))
-            .collect();
-        match llm_client.summarize_memories(&pairs) {
+        // #8443 — foreign-principal rows are labelled; the owner is the caller.
+        let (owner, pairs) = crate::role_grounding::summary_inputs_for(&results, caller);
+        match llm_client.summarize_memories_grounded(owner.as_deref(), &pairs) {
             Ok(summary) => {
                 response["summary"] = json!(summary);
             }
             Err(e) => {
-                tracing::warn!("session_start LLM summary failed: {}", e);
+                // #9213 — a failed summary is a degraded outcome: one
+                // structured WARN (the first summarized row stands for the
+                // batch) and the `summary_degraded` reason code on the
+                // response, never the provider text.
+                let lead_id = results.first().map_or("", |m| m.id.as_str());
+                let reason = crate::llm::record_degraded_hook(
+                    lead_id,
+                    crate::llm::DEGRADED_HOOK_SESSION_SUMMARY,
+                    &e,
+                );
+                response[crate::models::field_names::SUMMARY_DEGRADED] = json!(reason);
             }
         }
     }
@@ -211,7 +219,7 @@ impl McpTool for SessionStartTool {
         "Auto-recall recent memories on session start."
     }
     fn docs() -> &'static str {
-        "Most-recently-accessed/updated. At smart/autonomous tier, includes LLM summary. as_agent is unsupported; visibility uses the enforced caller."
+        "Most-recently-accessed/updated. At smart/autonomous tier, includes LLM summary. as_agent is unsupported; visibility uses the enforced caller. summary_degraded (#9213): the reason code when the LLM summary failed; absent when clean."
     }
     fn input_schema() -> Value {
         crate::mcp::registry::input_schema_for::<SessionStartRequest>()
@@ -255,8 +263,11 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn fresh_db() -> (rusqlite::Connection, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn fresh_db() -> (
+        rusqlite::Connection,
+        crate::test_tmp_retain::SidecarTempFile,
+    ) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = db::open(tmp.path()).expect("db::open");
         (conn, tmp)
     }
@@ -572,7 +583,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "summary text"},
+                "message": {"content": "summary text"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)

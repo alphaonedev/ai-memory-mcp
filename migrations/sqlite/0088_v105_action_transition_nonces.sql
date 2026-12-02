@@ -1,7 +1,7 @@
 -- Copyright 2026 AlphaOne LLC
 -- SPDX-License-Identifier: Apache-2.0
 --
--- v104 (#4024, v1.0.0, security / data-integrity): durable OPERATION IDENTITY
+-- v105 (#4024, v1.0.0, security / data-integrity): durable OPERATION IDENTITY
 -- for federated action transitions, recorded in the SAME transaction as the
 -- compare-and-swap that applies the transition.
 --
@@ -43,7 +43,7 @@
 -- row count is reported in `stats` and `ai-memory doctor`. Additive, idempotent
 -- (IF NOT EXISTS), reversible (DROP TABLE action_transition_nonces; NoLoss -
 -- the table holds no memory text). Postgres twin:
--- migrations/postgres/0060_v104_action_transition_nonces.sql.
+-- migrations/postgres/0060_v105_action_transition_nonces.sql.
 CREATE TABLE IF NOT EXISTS action_transition_nonces (
     action_id  TEXT    NOT NULL REFERENCES actions(id) ON DELETE RESTRICT,
     nonce      BLOB    NOT NULL,

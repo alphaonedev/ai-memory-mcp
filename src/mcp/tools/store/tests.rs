@@ -208,6 +208,40 @@ fn happy_path_basic_store() {
     assert_eq!(resp["agent_id"].as_str(), Some("ai:alice"));
 }
 
+/// #8443 security M1: a caller-supplied `content_principal` is stripped at
+/// the MCP store ingress; the server alone stamps the marker.
+#[test]
+fn caller_supplied_content_principal_is_stripped_on_store_8443() {
+    let _agent_id_env_lock = crate::identity::agent_id_env_test_lock();
+    let conn = fresh_conn();
+    let ttl = ResolvedTtl::default();
+    for forged in ["owner", "ai:attacker"] {
+        let mut params = base_params(&format!("forged-{forged}"));
+        params["metadata"] = json!({"content_principal": forged});
+        let resp = handle_store(
+            &conn,
+            &db_path(),
+            &params,
+            None,
+            None,
+            None,
+            &ttl,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("ok");
+        let id = resp["id"].as_str().expect("id");
+        let mem = db::get(&conn, id).expect("get").expect("row");
+        assert!(
+            mem.metadata.get("content_principal").is_none(),
+            "forged marker {forged:?} must not persist: {}",
+            mem.metadata
+        );
+    }
+}
+
 // A. happy path — Embedder Some-branch (semantic write)
 #[test]
 fn happy_path_with_embedder() {
@@ -855,10 +889,9 @@ async fn autonomy_hook_executes_with_llm_success() {
     // detect_contradiction returns "no".
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta\ngamma"}})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "alpha\nbeta\ngamma"}, "done_reason": "stop"}),
+        ))
         .mount(&server)
         .await;
 
@@ -1592,18 +1625,18 @@ async fn autonomy_hook_confirmed_contradictions_reach_response() {
         .and(path("/api/chat"))
         .and(body_string_contains("tags"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "alpha\nbeta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .and(body_string_contains("contradict"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "yes"}, "done": true})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "yes"}, "done": true, "done_reason": "stop"}),
+        ))
         .mount(&server)
         .await;
 
@@ -2206,18 +2239,18 @@ async fn legacy_classifier_handles_no_and_error_responses() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "alpha\nbeta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "alpha\nbeta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server_no)
         .await;
     // detect_contradiction → /api/chat → "no" → Ok(false)
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "no"}, "done": true})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message": {"content": "no"}, "done": true, "done_reason": "stop"}),
+        ))
         .mount(&server_no)
         .await;
     let uri_no = server_no.uri();
@@ -2291,8 +2324,9 @@ async fn legacy_classifier_handles_no_and_error_responses() {
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"message": {"content": "gamma\ndelta"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": "gamma\ndelta"}, "done_reason": "stop"}),
+            ),
         )
         .mount(&server_err)
         .await;

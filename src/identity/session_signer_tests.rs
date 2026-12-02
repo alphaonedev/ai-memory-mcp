@@ -1,7 +1,7 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 
-//! Unit tests for [`super`] (`#9926` stdio MCP session signer).
+//! Unit tests for [`super`] (`#9926`, `#10012`, `#10083` M2 stdio MCP session signer).
 //!
 //! Split into a sibling `*_tests.rs` file so the `#8950` raw-write census
 //! counts only production sites in `src/identity/session_signer.rs`.

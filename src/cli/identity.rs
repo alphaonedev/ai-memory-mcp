@@ -668,6 +668,21 @@ fn succeed(
     // durably persisted (body + pubkey sync + witness, one tx) BEFORE
     // `save` destroys K_old on disk.
     let outcome = keypair::rotate_with_succession(&id, dir, |k_old, k_new| {
+        // #10083 M5 — verify lineage enrollment and head-key ownership BEFORE
+        // arming row attestation so rejected rotations surface the exact
+        // lineage precondition refusal instead of `ATTESTATION_FAILED`.
+        let _ = crate::db::succession_head(&conn, &id, k_old)?;
+        // #10089: the succession re-binds the agent row of `memories`, an
+        // attested table. This process runs no session signer, so the row
+        // funnel is armed with K_old (the bound key, checked here) before
+        // the write: the rebind is attested inside K_old's window and never
+        // lands as drift. A refusal aborts the rotation with keys untouched.
+        let signing = k_old
+            .private
+            .as_ref()
+            .context("succession: K_old carries no private key")?;
+        crate::storage::row_attest::sqlite::arm_with_key(&conn, &id, signing)
+            .context("succession: row attestation could not be armed with K_old (#10089)")?;
         let record = crate::db::append_succession(&conn, &id, k_old, &k_new.public_base64(), None)?;
         recorded.replace(Some(record));
         Ok(())
@@ -1120,7 +1135,7 @@ mod tests {
         );
         assert!(
             !entries.iter().any(|n| n.contains(".priv.")),
-            "rotation must NOT copy private-key material; got {entries:?}"
+            "rotation must NOT copy private-key material"
         );
     }
 
@@ -1685,7 +1700,7 @@ mod tests {
             run(
                 &db_path,
                 IdentityArgs {
-                    key_dir: Some(dir_path),
+                    key_dir: Some(dir_path.clone()),
                     action: IdentityAction::RegisterRecoveryKey {
                         agent_id: Some("lin-bob".to_string()),
                         recovery_pubkey: recovery.public_base64(),
@@ -1699,6 +1714,35 @@ mod tests {
         let stdout = env.stdout_str().to_string();
         assert!(stdout.contains("registered recovery key"), "got: {stdout}");
         assert!(stdout.contains("v1.0"), "got: {stdout}");
+        // succeed with a keypair on disk that is NOT the enrolled lineage head
+        // must return the lineage precondition refusal rather than an
+        // attestation arming error (#10083 M5).
+        let wrong_key = keypair::generate("lin-bob").unwrap();
+        keypair::save(&wrong_key, &dir_path).unwrap();
+        {
+            let mut out = env.output();
+            let err = run(
+                &db_path,
+                IdentityArgs {
+                    key_dir: Some(dir_path),
+                    action: IdentityAction::Succeed {
+                        agent_id: Some("lin-bob".to_string()),
+                    },
+                },
+                false,
+                &mut out,
+            )
+            .unwrap_err();
+            let rendered = format!("{err:#}");
+            assert!(
+                rendered.contains("not the current lineage head"),
+                "got: {rendered}"
+            );
+            assert!(
+                !rendered.contains("ATTESTATION_FAILED"),
+                "precondition must run before arming: {rendered}"
+            );
+        }
     }
 
     // ----- v1.0.0 G17 (#1831) M-of-N recovery ceremony (CLI) ----------

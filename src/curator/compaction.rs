@@ -346,15 +346,25 @@ impl<'a> ConsolidationPass<'a> {
     ///
     /// Does NOT touch the database.
     fn summarize(&self, cluster: &[Memory]) -> Result<Memory> {
+        self.summarize_for(cluster, None)
+    }
+
+    /// [`Self::summarize`] with the NAMESPACE OWNER of the cluster (code M1):
+    /// the owner hint is the owner, the consolidator id is only the writer.
+    fn summarize_for(&self, cluster: &[Memory], ns_owner: Option<&str>) -> Result<Memory> {
         if cluster.is_empty() {
             anyhow::bail!("summarize called on empty cluster");
         }
 
-        let input: Vec<(String, String)> = cluster
-            .iter()
-            .map(|m| (m.title.clone(), m.content.clone()))
-            .collect();
-        let summary_text = self.llm.summarize_memories(&input)?;
+        // #8443 — ground the roles: owner from the store, sources labelled.
+        // The consolidation is written under the consolidator id (the author
+        // of record); the owner hint is the namespace owner, never that id.
+        let writer = self.ctx.agent_id.clone();
+        let (owner, input) =
+            crate::role_grounding::summary_inputs_with(cluster, ns_owner, Some(&writer));
+        let summary_text = self
+            .llm
+            .summarize_memories_grounded(owner.as_deref(), &input)?;
         crate::validate::validate_content(&summary_text)?;
 
         let base_title = cluster
@@ -391,7 +401,17 @@ impl<'a> ConsolidationPass<'a> {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            metadata: {
+                // #8443 — the proposal carries the folded content principal.
+                let mut metadata = serde_json::json!({});
+                crate::role_grounding::stamp_folded_with(
+                    &mut metadata,
+                    cluster,
+                    ns_owner,
+                    Some(&writer),
+                );
+                metadata
+            },
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -653,7 +673,16 @@ impl<'a> ConsolidationPass<'a> {
                 continue;
             }
 
-            let summary = match self.summarize(&members) {
+            let ns_owner = crate::role_grounding::substrate_owner_hint(
+                crate::role_grounding::namespace_owner_via_store(
+                    self.store,
+                    &self.ctx,
+                    &members[0].namespace,
+                )
+                .await,
+                &members[0].namespace,
+            );
+            let summary = match self.summarize_for(&members, ns_owner.as_deref()) {
                 Ok(s) => s,
                 Err(e) => {
                     report
@@ -2071,6 +2100,160 @@ mod tests {
             );
         }
 
+        /// #8443 code M1 probe: records what the grounded summariser is handed.
+        struct GroundingProbe {
+            seen: Mutex<Vec<(Option<String>, Vec<(String, String)>)>>,
+        }
+
+        impl AutonomyLlm for GroundingProbe {
+            fn auto_tag(&self, _title: &str, _content: &str) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+            fn detect_contradiction(&self, _a: &str, _b: &str) -> Result<bool> {
+                Ok(false)
+            }
+            fn summarize_memories(&self, _memories: &[(String, String)]) -> Result<String> {
+                Ok("probe summary".to_string())
+            }
+            fn summarize_memories_grounded(
+                &self,
+                owner: Option<&str>,
+                memories: &[(String, String)],
+            ) -> Result<String> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((owner.map(str::to_string), memories.to_vec()));
+                Ok("probe summary".to_string())
+            }
+        }
+
+        /// Seed one authored source per entry of `authors` (aligned embeddings
+        /// so the pair clusters) and declare `owner` the namespace owner.
+        async fn seed_authored_cluster(
+            store: &SqliteStore,
+            conn: &rusqlite::Connection,
+            authors: &[&str],
+            owner: &str,
+        ) -> Vec<Memory> {
+            let mut out = Vec::new();
+            for (i, author) in authors.iter().enumerate() {
+                let mut m = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    "ns",
+                    &format!("t{i}"),
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                m.metadata = serde_json::json!({ "agent_id": author });
+                crate::db::insert(conn, &m).unwrap();
+                crate::db::set_embedding(
+                    conn,
+                    &m.id,
+                    &[1.0, 0.0],
+                    &crate::embeddings::embedding_space_fingerprint("test-space"),
+                )
+                .unwrap();
+                out.push(m);
+            }
+            let mut std_mem = make_memory_full(
+                &uuid::Uuid::new_v4().to_string(),
+                "ns",
+                "namespace standard",
+                "the standard of this namespace",
+                Tier::Long,
+                5,
+            );
+            std_mem.metadata = serde_json::json!({ "agent_id": owner });
+            crate::db::insert(conn, &std_mem).unwrap();
+            store
+                .set_namespace_standard(
+                    &CallerContext::for_admin("ai:curator"),
+                    "ns",
+                    &std_mem.id,
+                    None,
+                )
+                .await
+                .unwrap();
+            out
+        }
+
+        /// The stored `content_principal` of the `[consolidated]` row in `ns`.
+        fn consolidated_principal(conn: &rusqlite::Connection) -> Option<String> {
+            let rows = crate::db::list(
+                conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let row = rows
+                .iter()
+                .find(|m| m.title.starts_with("[consolidated]"))
+                .expect("a consolidated row exists");
+            crate::role_grounding::content_principal(&row.metadata).map(str::to_string)
+        }
+
+        fn probe() -> GroundingProbe {
+            GroundingProbe {
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        #[tokio::test]
+        async fn run_owner_authored_cluster_carries_no_principal_8443() {
+            // Code M1 lens probe: the curator writes the consolidation under
+            // its own id, but the namespace owner's own rows stay owner content.
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:owner", "ai:owner"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            let out = pass.run(&cands).await.unwrap();
+            assert_eq!(out.memories_consolidated, 2, "{:?}", out.errors);
+            let seen = llm.seen.lock().unwrap();
+            let (owner, items) = seen.first().expect("summariser ran");
+            assert_eq!(owner.as_deref(), Some("ai:owner"));
+            assert!(
+                items.iter().all(|(_, c)| !c.contains("source principal")),
+                "owner content must not be labelled foreign: {items:?}"
+            );
+            drop(seen);
+            assert_eq!(consolidated_principal(&conn), None);
+        }
+
+        #[tokio::test]
+        async fn run_foreign_and_mixed_clusters_keep_their_principal_8443() {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:eve", "ai:eve"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            pass.run(&cands).await.unwrap();
+            assert_eq!(consolidated_principal(&conn).as_deref(), Some("ai:eve"));
+
+            let (store, _dir) = open_db();
+            let conn = conn_of(&store);
+            let cands =
+                seed_authored_cluster(&store, &conn, &["ai:owner", "ai:eve"], "ai:owner").await;
+            let llm = probe();
+            let pass = ConsolidationPass::new(&store, &llm, false);
+            pass.run(&cands).await.unwrap();
+            assert_eq!(consolidated_principal(&conn).as_deref(), Some("mixed"));
+        }
+
         #[tokio::test]
         async fn run_pre_compaction_deny_aborts_the_merge_2637() {
             // #2637 (R-203) — the `PreCompaction` decision gate must fire BEFORE
@@ -2389,6 +2572,163 @@ mod tests {
                 crate::db::get(&conn, &result_id).unwrap().is_none(),
                 "unverifiable summary removed"
             );
+        }
+
+        /// The `(id, archive_reason)` rows of `namespace`'s archive, sorted.
+        async fn archive_rows_9178(
+            store: &dyn MemoryStore,
+            namespace: &str,
+        ) -> Vec<(String, String)> {
+            let rows = store.list_archived(Some(namespace), 100, 0).await.unwrap();
+            let mut out: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"))
+                })
+                .collect();
+            out.sort();
+            out
+        }
+
+        /// #9178 E — consolidate archives every source (#9018), so a Stage-6
+        /// rollback that restores the originals must remove their
+        /// `consolidate` archive rows in the restore transaction: a live row
+        /// never also has a consolidate archive row (a later `archive
+        /// restore` would otherwise collide with the live id).
+        async fn rollback_clears_consolidate_archive_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["first", "second"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "kubernetes rolling canary deploy strategy notes",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            let result_id = pass.persist(&summary, &ids).await.unwrap();
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let mut expected: Vec<(String, String)> = ids
+                .iter()
+                .map(|id| (id.clone(), consolidate.to_string()))
+                .collect();
+            expected.sort();
+            assert_eq!(archive_rows_9178(store, &namespace).await, expected);
+
+            let restored = pass
+                .rollback_consolidation(&candidates, &result_id)
+                .await
+                .unwrap();
+            assert_eq!(restored, 2);
+            assert_eq!(
+                archive_rows_9178(store, &namespace).await,
+                Vec::<(String, String)>::new(),
+                "restored originals keep no consolidate archive row"
+            );
+            for m in &candidates {
+                assert_eq!(store.get(&ctx, &m.id).await.unwrap().content, m.content);
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_sqlite() {
+            let (store, _dir) = open_db();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn rollback_clears_consolidate_archive_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            rollback_clears_consolidate_archive_9178(&store).await;
+        }
+
+        /// #9178 B — the curator compaction persist runs the archive-first
+        /// consolidate (#9018) on every backend: after `persist`, no source
+        /// is live and each has exactly one `consolidate` archive row that
+        /// holds its full text (the content is in one place, never zero).
+        async fn compaction_persist_archives_sources_9178(store: &dyn MemoryStore) {
+            let _dag = crate::test_support::no_lineage_dag_guard();
+            let ctx = CallerContext::for_admin(CONSOLIDATOR_AGENT_ID);
+            let namespace = uuid::Uuid::new_v4().to_string();
+            let mut candidates = Vec::new();
+            for title in ["alpha", "beta"] {
+                let memory = make_memory_full(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &namespace,
+                    title,
+                    "postgres archive-first compaction source text",
+                    Tier::Mid,
+                    5,
+                );
+                store.store(&ctx, &memory).await.unwrap();
+                candidates.push(store.get(&ctx, &memory.id).await.unwrap());
+            }
+            let llm = StubLlm::new("synth");
+            let pass = ConsolidationPass::new(store, &llm, false);
+            let summary = pass.summarize(&candidates).unwrap();
+            let ids: Vec<String> = candidates.iter().map(|m| m.id.clone()).collect();
+            pass.persist(&summary, &ids).await.unwrap();
+
+            let consolidate = crate::models::field_names::ARCHIVE_REASON_CONSOLIDATE;
+            let rows = store.list_archived(Some(&namespace), 100, 0).await.unwrap();
+            let mut archived: Vec<(String, String, String)> = rows
+                .iter()
+                .map(|r| {
+                    let field = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (field("id"), field("archive_reason"), field("content"))
+                })
+                .collect();
+            archived.sort();
+            let mut expected: Vec<(String, String, String)> = candidates
+                .iter()
+                .map(|m| (m.id.clone(), consolidate.to_string(), m.content.clone()))
+                .collect();
+            expected.sort();
+            assert_eq!(archived, expected, "every source archived with its text");
+            for m in &candidates {
+                assert!(
+                    store.get(&ctx, &m.id).await.is_err(),
+                    "{} is no longer live after the archive-first consolidate",
+                    m.id
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_sqlite() {
+            let (store, _dir) = open_db();
+            compaction_persist_archives_sources_9178(&store).await;
+        }
+
+        /// Skips only when the URL is unset; a SET but unreachable URL FAILS.
+        #[cfg(feature = "sal-postgres")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn compaction_persist_archives_sources_9178_postgres() {
+            let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+                return;
+            };
+            let store = crate::store::postgres::PostgresStore::connect(&url)
+                .await
+                .unwrap();
+            compaction_persist_archives_sources_9178(&store).await;
         }
 
         /// #2893 — the same scenario the pre-fix pin set up (a NEW memory

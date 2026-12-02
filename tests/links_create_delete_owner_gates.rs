@@ -9,15 +9,17 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::doc_markdown)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use ai_memory::models::{ConfidenceSource, Memory, MemoryKind, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
@@ -199,7 +201,7 @@ async fn get_links_as(router: &axum::Router, caller: &str, id: &str) -> (StatusC
 
 #[tokio::test]
 async fn bob_cannot_create_link_rooted_at_alice_memory_941() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/test", &json!({}));
     let target = seed_memory(tmp.path(), "ai:alice", "link-gate/test", &json!({}));
     let router = build_router_fixture(tmp.path());
@@ -226,7 +228,7 @@ async fn bob_cannot_create_link_rooted_at_alice_memory_941() {
 
 #[tokio::test]
 async fn owner_can_create_own_link_941() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/own", &json!({}));
     let target = seed_memory(tmp.path(), "ai:alice", "link-gate/own", &json!({}));
     let router = build_router_fixture(tmp.path());
@@ -240,7 +242,7 @@ async fn owner_can_create_own_link_941() {
 
 #[tokio::test]
 async fn bob_cannot_delete_alice_link_939() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
     let alice_tgt = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
     let router = build_router_fixture(tmp.path());
@@ -265,7 +267,7 @@ async fn bob_cannot_delete_alice_link_939() {
 
 #[tokio::test]
 async fn either_endpoint_owner_can_delete_link_939() {
-    let tmp = NamedTempFile::new().expect("tempfile");
+    let tmp = SidecarTempFile::new().expect("tempfile");
     // The source must be READABLE by bob: PR 9390 L3 refuses a target owner
     // whose source is hidden with the decoy not-found answer (pinned in
     // tests/enforce_identity_funnel_9341.rs, the L3 cell), so symmetric

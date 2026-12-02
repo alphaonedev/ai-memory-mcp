@@ -281,6 +281,9 @@ pub(crate) fn parse_reflect_input(
     } else {
         serde_json::json!({})
     };
+    // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
+    // caller-supplied value is dropped on this ingress.
+    crate::role_grounding::strip_content_principal(&mut metadata);
     let caller_depth: Option<i64> = params
         .get(param_names::DEPTH)
         .and_then(serde_json::Value::as_i64);
@@ -459,6 +462,9 @@ pub fn handle_reflect_caller(
     } else {
         serde_json::json!({})
     };
+    // #8443 (arXiv 2610.38209): `content_principal` is server-stamped; a
+    // caller-supplied value is dropped on this ingress.
+    crate::role_grounding::strip_content_principal(&mut metadata);
 
     // v0.7.0 #1325 — caller-asserted depth cap. When the caller passes
     // `depth: N`, the substrate-computed depth (max(source depths) + 1)
@@ -1235,8 +1241,11 @@ mod tests {
         assert_eq!(caller_depth, Some(3));
     }
 
-    fn fresh_db() -> (rusqlite::Connection, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn fresh_db() -> (
+        rusqlite::Connection,
+        crate::test_tmp_retain::SidecarTempFile,
+    ) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = db::open(tmp.path()).expect("db::open");
         (conn, tmp)
     }

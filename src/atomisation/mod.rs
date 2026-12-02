@@ -674,9 +674,55 @@ impl Atomiser {
         // passes `config.curator_max_retries` (3 by default), the
         // Synchronous `pre_store` path passes
         // `config.sync_curator_max_retries` (1 by default).
+        // #8443 (arXiv 2610.38209) - the owner named to the curator is the
+        // stored row's agent_id (store-resolved, never read from content).
+        //
+        // A source the calling agent did not write is foreign content: the
+        // curator gets no owner, the text is labelled with its principal,
+        // and each atom inherits that principal (the atom's own agent_id is
+        // the caller, so without the stamp the split would launder it).
+        // A substrate caller (a reserved writer id) is not the owner: the
+        // owner is then the namespace owner or the bound principal, never
+        // guessed from the source's author (#8443 C-L1, invariant 1).
+        let (store_owner, principals) = if crate::validate::RESERVED_AGENT_IDS
+            .contains(&calling_agent_id)
+        {
+            let ns_owner =
+                crate::storage::namespace_owner(conn, &source.namespace).unwrap_or_else(|e| {
+                    crate::role_grounding::warn_owner_lookup_failed(&source.namespace, &e);
+                    None
+                });
+            let hint = crate::role_grounding::substrate_owner_hint(ns_owner, &source.namespace);
+            crate::role_grounding::effective_principals_with(
+                &[&source.metadata],
+                hint.as_deref(),
+                Some(calling_agent_id),
+            )
+        } else {
+            crate::role_grounding::effective_principals(&[&source.metadata], Some(calling_agent_id))
+        };
+        let source_principal = principals.into_iter().next().flatten();
+        let (grounded_owner, curator_text) = match source_principal.as_ref() {
+            None => (store_owner.as_deref(), source.content.clone()),
+            Some(p) => {
+                // The label line carries a per-prompt random boundary the
+                // content cannot know (#8443); a collision refuses.
+                let boundary = crate::role_grounding::pick_boundary(
+                    &[source.title.as_str(), source.content.as_str()],
+                    &mut crate::role_grounding::FrameBoundary::generate,
+                )
+                .map_err(|e| AtomiseError::CuratorFailed(e.to_string()))?;
+                let labelled =
+                    crate::role_grounding::label_source(&source.title, &source.content, Some(p)).1;
+                (
+                    None,
+                    crate::role_grounding::bind_frame_label(&labelled, &boundary),
+                )
+            }
+        };
         let atoms = self
             .curator
-            .decompose(&source.content, budget, max_retries)
+            .decompose_grounded(grounded_owner, &curator_text, budget, max_retries)
             .map_err(|e| match e {
                 curator::CuratorError::LlmUnavailable(d)
                 | curator::CuratorError::MalformedResponse(d) => AtomiseError::CuratorFailed(d),
@@ -722,6 +768,7 @@ impl Atomiser {
                 atom,
                 span,
                 calling_agent_id,
+                source_principal.as_ref(),
                 self.keypair.as_deref(),
             )
             .map_err(|e| {
@@ -822,6 +869,7 @@ fn write_atom(
     atom: &curator::Atom,
     span: Option<SourceSpan>,
     calling_agent_id: &str,
+    source_principal: Option<&crate::role_grounding::ContentPrincipal>,
     keypair: Option<&AgentKeypair>,
 ) -> anyhow::Result<String> {
     let now = Utc::now().to_rfc3339();
@@ -870,6 +918,19 @@ fn write_atom(
             "atom_source_id".to_string(),
             serde_json::Value::String(source.id.clone()),
         );
+        // #8443: an atom of foreign content stays foreign; an atom of the
+        // caller's own content carries no key.
+        match source_principal {
+            Some(p) => {
+                obj.insert(
+                    crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                    serde_json::Value::String(p.as_str().to_string()),
+                );
+            }
+            None => {
+                obj.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
+            }
+        }
     }
 
     let mut mem = Memory {

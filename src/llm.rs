@@ -652,6 +652,22 @@ pub enum ChatOutcome {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// #8945 / #8963 — reply completion status and the contradiction verdict
+/// parser live in `src/llm/reply_integrity.rs`.
+mod reply_integrity;
+/// #9213 — degraded-outcome markers of the best-effort LLM hooks.
+pub use reply_integrity::{
+    DEGRADED_HOOK_AUTO_TAG, DEGRADED_HOOK_DETECT_CONTRADICTION, DEGRADED_HOOK_SESSION_SUMMARY,
+    DEGRADED_REASON_LLM_ERROR, DEGRADED_WARN_MESSAGE, REPLY_FAILURE_REASONS, degraded_hook_entry,
+    record_degraded_hook,
+};
+pub use reply_integrity::{
+    ERR_CONTRADICTION_UNCLASSIFIABLE, ERR_OLLAMA_NO_CONTENT, ERR_OPENAI_NO_CONTENT,
+    ERR_REPLY_EMPTY, ERR_REPLY_FILTERED, ERR_REPLY_NO_STOP_REASON, ERR_REPLY_NOT_DONE,
+    ERR_REPLY_TOOL_STOP, ERR_REPLY_TRUNCATED, ERR_REPLY_UNRECOGNISED_STOP, ReplyCompletion,
+    parse_contradiction_verdict, reply_failure_reason,
+};
+
 /// #1866 — parse an assistant `message` object's `tool_calls` array into
 /// typed [`ToolCall`]s.
 ///
@@ -937,9 +953,8 @@ const QUERY_EXPANSION_PROMPT: &str = r"You are a search query expander. Given a 
 
 Query: {query}";
 
-const SUMMARIZE_PROMPT: &str = r"Summarize the following memories into a single concise paragraph. Preserve all key facts, decisions, and technical details.
-
-{memories}";
+// #8443: the summarise prompt and its renderer live beside the grounding block.
+pub use crate::role_grounding::{SUMMARIZE_PROMPT, render_summarize_prompt};
 
 const AUTO_TAG_PROMPT: &str = r"Generate 3-5 short tags for categorizing this memory. Return ONLY the tags, one per line, lowercase, no symbols.
 
@@ -1835,6 +1850,48 @@ impl OllamaClient {
         }
     }
 
+    /// #8963 — accept a chat reply only when its stop reason proves it is
+    /// complete, then return its text, refusing an empty one.
+    ///
+    /// `tool_stop_ok` is true only on the tool-calling path after a
+    /// structured tool call was parsed. The endpoint answered well-formed
+    /// JSON, so the breaker records a success either way: the breaker
+    /// measures endpoint liveness, and a length-capped reply proves it.
+    ///
+    /// # Errors
+    ///
+    /// An `invalid_response` error naming the incomplete form (one of the
+    /// `ERR_REPLY_*` constants) for a truncated, filtered, unfinished,
+    /// stop-reason-less, unrecognised or empty reply, and the
+    /// `missing_content` description when the content field is absent.
+    fn accept_complete_reply(
+        &self,
+        body: &Value,
+        content: Option<&str>,
+        missing_content: &'static str,
+    ) -> Result<String> {
+        let Some(text) = content else {
+            self.note_failure();
+            return Err(self.provider.invalid_response(missing_content));
+        };
+        self.note_success();
+        self.require_complete(body, false)?;
+        if text.trim().is_empty() {
+            return Err(self.provider.invalid_response(ERR_REPLY_EMPTY));
+        }
+        Ok(text.to_string())
+    }
+
+    /// #8963 — map the body's [`ReplyCompletion`] to `Ok(())` only for a
+    /// normal stop (or a tool-call stop when `tool_stop_ok`).
+    fn require_complete(&self, body: &Value, tool_stop_ok: bool) -> Result<()> {
+        match ReplyCompletion::of(&self.provider, body) {
+            ReplyCompletion::Complete => Ok(()),
+            ReplyCompletion::ToolCalls if tool_stop_ok => Ok(()),
+            other => Err(self.provider.invalid_response(other.error_text())),
+        }
+    }
+
     /// Inspect the breaker state for tests and observability.
     #[doc(hidden)]
     pub fn circuit_breaker_open(&self) -> bool {
@@ -2092,29 +2149,19 @@ impl OllamaClient {
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' field in chat output")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — a reply is used only when its stop reason is a normal stop.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// #1866 (§11.5 B7-FC-1) — tool/function-calling variant of
@@ -2257,32 +2304,18 @@ impl OllamaClient {
         // ignored the tools) → fall back to the prose text path.
         if let Some(calls) = parse_tool_calls(message) {
             self.note_success();
+            // #8963 — a tool call cut at the token limit carries truncated
+            // arguments: only a normal or tool-call stop is dispatched.
+            self.require_complete(&body, true)?;
             return Ok(ChatOutcome::ToolCalls(calls));
         }
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => message["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' field in chat output")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => message["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' field in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
+        let missing_content = match &self.provider {
+            LlmProvider::Ollama => ERR_OLLAMA_NO_CONTENT,
+            LlmProvider::OpenAiCompatible { .. } => ERR_OPENAI_NO_CONTENT,
         };
-
-        self.note_success();
-        Ok(ChatOutcome::Text(response_text))
+        self.accept_complete_reply(&body, message["content"].as_str(), missing_content)
+            .map(ChatOutcome::Text)
     }
 
     /// Uses the LLM to expand a search query into additional search terms.
@@ -2324,16 +2357,38 @@ impl OllamaClient {
     /// Propagates any error from the underlying [`Self::generate_async`]
     /// call.
     pub async fn summarize_memories_async(&self, memories: &[(String, String)]) -> Result<String> {
-        let formatted = memories
-            .iter()
-            .enumerate()
-            .map(|(i, (title, content))| {
-                format!("--- Memory {} ---\nTitle: {}\n{}", i + 1, title, content)
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        self.summarize_memories_grounded_async(None, memories).await
+    }
 
-        let prompt = SUMMARIZE_PROMPT.replace("{memories}", &formatted);
+    /// #8443 — summarise with the role-grounding block rendered for `owner`
+    /// (the principal the memory store belongs to, taken from the caller or
+    /// the store, never from content). `None` renders the unidentified-owner
+    /// form, so every preference is recorded as unknown.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from the underlying LLM call or content validation.
+    pub fn summarize_memories_grounded(
+        &self,
+        owner: Option<&str>,
+        memories: &[(String, String)],
+    ) -> Result<String> {
+        block_on_local_bounded(BRIDGE_GENERATE_BUDGET, || {
+            self.summarize_memories_grounded_async(owner, memories)
+        })?
+    }
+
+    /// Async twin of [`Self::summarize_memories_grounded`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from the underlying [`Self::generate_async`] call.
+    pub async fn summarize_memories_grounded_async(
+        &self,
+        owner: Option<&str>,
+        memories: &[(String, String)],
+    ) -> Result<String> {
+        let prompt = render_summarize_prompt(owner, memories)?;
         let response = self.generate_async(&prompt, None).await?;
 
         crate::validate::validate_content(&response)?;
@@ -2512,29 +2567,19 @@ impl OllamaClient {
             }
         };
 
-        let response_text = match &self.provider {
-            LlmProvider::Ollama => body["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider
-                        .invalid_response("Missing 'message.content' in chat response")
-                })?
-                .to_string(),
-            LlmProvider::OpenAiCompatible { .. } => body["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| {
-                    self.note_failure();
-                    self.provider.invalid_response(
-                        "Missing 'choices[0].message.content' in OpenAI-compatible \
-                         chat response",
-                    )
-                })?
-                .to_string(),
-        };
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — same completeness contract as `generate_async`.
+        match &self.provider {
+            LlmProvider::Ollama => self.accept_complete_reply(
+                &body,
+                body["message"]["content"].as_str(),
+                ERR_OLLAMA_NO_CONTENT,
+            ),
+            LlmProvider::OpenAiCompatible { .. } => self.accept_complete_reply(
+                &body,
+                body["choices"][0]["message"]["content"].as_str(),
+                ERR_OPENAI_NO_CONTENT,
+            ),
+        }
     }
 
     /// v0.7.0 L15 — issue a `/api/generate` call with a fully-formed JSON
@@ -2656,17 +2701,13 @@ impl OllamaClient {
             }
         };
 
-        let response_text = parsed["response"]
-            .as_str()
-            .ok_or_else(|| {
-                self.note_failure();
-                self.provider
-                    .invalid_response("Missing 'response' field in generate output")
-            })?
-            .to_string();
-
-        self.note_success();
-        Ok(response_text)
+        // #8963 — `/api/generate` carries the same `done` / `done_reason`
+        // stop fields as `/api/chat` (this path is Ollama-only).
+        self.accept_complete_reply(
+            &parsed,
+            parsed["response"].as_str(),
+            "Missing 'response' field in generate output",
+        )
     }
 
     /// Generate an embedding vector via Ollama's /api/embed endpoint.
@@ -3168,9 +3209,12 @@ impl OllamaClient {
             .replace("{b}", mem_b);
 
         let response = self.generate_async(&prompt, None).await?;
-        let answer = response.trim().to_lowercase();
-
-        Ok(answer.starts_with("yes"))
+        // #8945 — only an unambiguous yes or no is a verdict; anything else
+        // is an error, never a silent `false` ("no contradiction").
+        parse_contradiction_verdict(&response).ok_or_else(|| {
+            self.provider
+                .invalid_response(ERR_CONTRADICTION_UNCLASSIFIABLE)
+        })
     }
 }
 
@@ -3556,7 +3600,7 @@ pub mod test_support {
                     Ok("no".to_string())
                 }
             } else {
-                Ok("Mock response for: ".to_string() + &prompt[..prompt.len().min(50)])
+                Ok("Mock response for: ".to_string() + &prompt[..prompt.floor_char_boundary(50)])
             }
         }
 
@@ -4522,7 +4566,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello"},
+                "message": {"role": "assistant", "content": "hello"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)
@@ -4606,7 +4650,7 @@ mod wiremock_tests {
                 "stream": false,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "ok"},
+                "message": {"role": "assistant", "content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4782,7 +4826,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 // Trailing newline + blank line should be filtered out.
-                "message": {"content": "term1\nterm2\nterm3\n\n"},
+                "message": {"content": "term1\nterm2\nterm3\n\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4818,7 +4862,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Tag1\nTAG2\ntag3"},
+                "message": {"content": "Tag1\nTAG2\ntag3"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4846,7 +4890,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes\n"},
+                "message": {"content": "yes\n"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4867,7 +4911,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no"},
+                "message": {"content": "no"}, "done_reason": "stop",
             })))
             .mount(&server_no)
             .await;
@@ -4880,13 +4924,14 @@ mod wiremock_tests {
         .unwrap();
         assert!(!no.unwrap(), "'no' should NOT be detected as contradiction");
 
-        // Garbage input should fall through `starts_with("yes")` → false.
+        // #8945 — an unclassifiable answer is an explicit error, never a
+        // default false.
         let server_garbage = MockServer::start().await;
         mount_tags_ok(&server_garbage, json!({"models": []})).await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "definitely-not-yes-or-no"},
+                "message": {"content": "definitely-not-yes-or-no"}, "done_reason": "stop",
             })))
             .mount(&server_garbage)
             .await;
@@ -4897,9 +4942,10 @@ mod wiremock_tests {
         })
         .await
         .unwrap();
-        assert!(
-            !garbage.unwrap(),
-            "garbage answer should default to non-contradiction"
+        assert_eq!(
+            garbage.map_err(|e| e.to_string()),
+            Err(super::ERR_CONTRADICTION_UNCLASSIFIABLE.to_string()),
+            "garbage answer is unclassifiable, not a default false"
         );
     }
 
@@ -4915,7 +4961,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -4946,7 +4992,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5015,7 +5061,7 @@ mod wiremock_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "gemma3:4b"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "alpha\nbeta\ngamma"},
+                "message": {"content": "alpha\nbeta\ngamma"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -5051,7 +5097,7 @@ mod wiremock_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo"},
+                "message": {"content": "one\ntwo"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -5708,7 +5754,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "hello world"},
+                "message": {"role": "assistant", "content": "hello world"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5732,7 +5778,7 @@ mod perf9_async_tests {
                 ],
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "ok"},
+                "message": {"content": "ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -5857,7 +5903,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}}]
+                "choices": [{"message": {"role": "assistant", "content": "hi from openai"}, "finish_reason": "stop"}]
             })))
             .mount(&server)
             .await;
@@ -5948,7 +5994,9 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": {"city": "London"}}
                     }]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -5976,7 +6024,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}
+                "message": {"role": "assistant", "content": "{\"atoms\":[{\"text\":\"a\"}]}"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6004,7 +6052,9 @@ mod perf9_async_tests {
                     "role": "assistant",
                     "content": "fallback text",
                     "tool_calls": [{"function": {}}]
-                }
+                },
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6033,7 +6083,7 @@ mod perf9_async_tests {
                     "tool_calls": [{
                         "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
                     }]
-                }}]
+                }, "finish_reason": "tool_calls"}]
             })))
             .mount(&server)
             .await;
@@ -6060,7 +6110,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"stream": false})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"role": "assistant", "content": "plain reply"}
+                "message": {"role": "assistant", "content": "plain reply"}, "done_reason": "stop"
             })))
             .mount(&server)
             .await;
@@ -6342,7 +6392,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "one\ntwo\n\nthree"},
+                "message": {"content": "one\ntwo\n\nthree"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6363,7 +6413,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "summarized"},
+                "message": {"content": "summarized"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6388,7 +6438,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"},
+                "message": {"content": "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6413,7 +6463,7 @@ mod perf9_async_tests {
             .and(path("/api/chat"))
             .and(body_partial_json(json!({"model": "fast-model"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb\nc"},
+                "message": {"content": "a\nb\nc"}, "done_reason": "stop",
             })))
             .expect(1)
             .mount(&server)
@@ -6438,7 +6488,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "Yes."},
+                "message": {"content": "Yes."}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6455,7 +6505,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "no, they don't"},
+                "message": {"content": "no, they don't"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6520,7 +6570,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "bridge ok"},
+                "message": {"content": "bridge ok"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6641,7 +6691,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "a\nb"},
+                "message": {"content": "a\nb"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6659,7 +6709,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "compacted"},
+                "message": {"content": "compacted"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6679,7 +6729,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "x\ny\nz"},
+                "message": {"content": "x\ny\nz"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6700,7 +6750,7 @@ mod perf9_async_tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "yes"},
+                "message": {"content": "yes"}, "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6752,6 +6802,8 @@ mod perf9_async_tests {
             .and(path("/api/generate"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "response": "legacy text",
+                "done": true,
+                "done_reason": "stop",
             })))
             .mount(&server)
             .await;
@@ -6905,7 +6957,7 @@ mod perf9_async_tests {
             Mock::given(method("POST"))
                 .and(path("/api/chat"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "message": {"content": "no-rt bridge ok"},
+                    "message": {"content": "no-rt bridge ok"}, "done_reason": "stop",
                 })))
                 .mount(&s)
                 .await;
@@ -6931,216 +6983,13 @@ mod perf9_async_tests {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod bridge_budget_tests_3140 {
-    use super::block_on_local_bounded;
-    use std::time::{Duration, Instant};
-
-    /// A budget small enough that any real wait blows it, large enough that a
-    /// loaded runner still schedules the timer.
-    const TINY_BUDGET: Duration = Duration::from_millis(50);
-
-    /// Far longer than [`TINY_BUDGET`]; the test asserts we return WITHOUT
-    /// waiting for it.
-    const LONG_SLEEP: Duration = Duration::from_secs(30);
-
-    /// Ceiling on how long the bridge itself may take to give up, once its
-    /// bound has fired.
-    const RETURN_CEILING: Duration = Duration::from_secs(5);
-
-    fn assert_budget_error_within(res: anyhow::Result<()>, elapsed: Duration, ceiling: Duration) {
-        let err = res.expect_err("an over-budget bridge call MUST return Err, not hang");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("budget"),
-            "the error must name the budget it exceeded: {msg}"
-        );
-        assert!(
-            elapsed < ceiling,
-            "the bridge must release the caller at the budget, not wait for the \
-             future: {elapsed:?}"
-        );
-    }
-
-    fn assert_budget_error(res: anyhow::Result<()>, elapsed: Duration) {
-        assert_budget_error_within(res, elapsed, RETURN_CEILING);
-    }
-
-    /// Arm 3 — no ambient runtime (a plain `#[test]`, the shape
-    /// `curator::tests::run_once_with_llm_dry_run_skips_writes` hung on).
-    #[test]
-    fn budget_expiry_is_an_error_with_no_ambient_runtime() {
-        let t0 = Instant::now();
-        let res = block_on_local_bounded(TINY_BUDGET, || async {
-            tokio::time::sleep(LONG_SLEEP).await;
-        });
-        assert_budget_error(res, t0.elapsed());
-    }
-
-    /// Arm 1 — multi-thread runtime via `block_in_place` (the shape
-    /// `llm::wiremock_tests::test_generate_returns_error_on_500` hung on).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn budget_expiry_is_an_error_under_a_multi_thread_runtime() {
-        let res = tokio::task::spawn_blocking(|| {
-            let t0 = Instant::now();
-            let res = block_on_local_bounded(TINY_BUDGET, || async {
-                tokio::time::sleep(LONG_SLEEP).await;
-            });
-            (res, t0.elapsed())
-        })
-        .await
-        .expect("bridge probe task must not panic");
-        assert_budget_error(res.0, res.1);
-    }
-
-    /// Arm 2 — current-thread ambient runtime, which moves the future to a
-    /// scoped thread owning its own ephemeral runtime.
-    #[tokio::test(flavor = "current_thread")]
-    async fn budget_expiry_is_an_error_under_a_current_thread_runtime() {
-        let t0 = Instant::now();
-        let res = block_on_local_bounded(TINY_BUDGET, || async {
-            tokio::time::sleep(LONG_SLEEP).await;
-        });
-        assert_budget_error(res, t0.elapsed());
-    }
-
-    /// The wall-clock alarm fires on its own budget, with no tokio timer
-    /// involved beyond awaiting the `oneshot`.
-    ///
-    /// `t0` MUST be captured before spawn: the alarm thread starts its
-    /// deadline at `Instant::now()` inside the worker, and
-    /// `thread::Builder::spawn` plus the first poll of the oneshot future
-    /// both take wall time. Starting the clock after spawn made CI
-    /// (ubuntu Check + SAL-only, SHA `8aa7ddd6`) report 97-99 ms against a
-    /// 100 ms budget — a measurement artefact, not an early fire.
-    #[tokio::test(flavor = "current_thread")]
-    async fn wallclock_alarm_fires_after_its_budget() {
-        let alarm_budget = Duration::from_millis(100);
-        let t0 = Instant::now();
-        let (alarm, _guard) = super::spawn_wallclock_alarm(alarm_budget);
-        alarm.await;
-        let elapsed = t0.elapsed();
-        assert!(
-            elapsed >= alarm_budget,
-            "the alarm must not fire EARLY (that would truncate a healthy call): {elapsed:?}"
-        );
-        assert!(
-            elapsed < RETURN_CEILING,
-            "the alarm must fire promptly after its budget: {elapsed:?}"
-        );
-    }
-
-    /// The #3140 wedge, reproduced deterministically: a multi-thread runtime
-    /// whose ONLY worker is occupied by a task that never yields, so the
-    /// runtime's time driver can never be advanced and the bridge's
-    /// `tokio::time::timeout` is structurally unable to fire.
-    ///
-    /// Whichever bound wins the race, the contract this pins is the one that
-    /// matters: the caller is RELEASED with an error naming the budget instead
-    /// of parking until the CI job cap.
-    #[test]
-    fn starved_time_driver_still_releases_the_caller() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("test runtime builds");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_for_task = Arc::clone(&stop);
-
-        let (res, elapsed) = rt.block_on(async move {
-            tokio::spawn(async move {
-                while !stop_for_task.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            });
-            tokio::task::spawn_blocking(|| {
-                let t0 = Instant::now();
-                let res = block_on_local_bounded(TINY_BUDGET, || async {
-                    tokio::time::sleep(LONG_SLEEP).await;
-                });
-                (res, t0.elapsed())
-            })
-            .await
-            .expect("bridge probe task must not panic")
-        });
-
-        stop.store(true, Ordering::Release);
-        rt.shutdown_background();
-
-        // The alarm's grace window is added on top: whichever bound wins, the
-        // caller is released well inside it.
-        assert_budget_error_within(res, elapsed, super::BRIDGE_ALARM_GRACE + RETURN_CEILING);
-    }
-
-    /// The happy path is untouched: a future that finishes inside its budget
-    /// returns its value verbatim.
-    #[test]
-    fn under_budget_call_returns_its_value() {
-        let out = block_on_local_bounded(Duration::from_secs(30), || async { 41_u32 + 1 })
-            .expect("an under-budget call must succeed");
-        assert_eq!(out, 42);
-    }
-
-    // NOT TESTED, deliberately: the `Runtime::build()` failure path (fd /
-    // thread / memory exhaustion). Tokio exposes no injection point for a
-    // failing builder, and the only way to force it — exhausting the process
-    // fd or thread limit — would be a process-wide side effect that corrupts
-    // every other test in this binary. The fix is nonetheless load-bearing:
-    // that path now returns `Err` through `?` rather than `panic!`-ing on a
-    // curator daemon thread or a `spawn_blocking` worker, which is verified by
-    // the type (the function returns `anyhow::Result<T>` and contains no
-    // `expect` on the builder).
-}
+mod bridge_budget_tests_3140;
 
 #[cfg(test)]
 mod embed_envelope_4341_tests;
 
 #[cfg(test)]
-mod classify_kind_parse_tests {
-    use super::parse_classified_kind;
-    use crate::models::MemoryKind;
-
-    #[test]
-    fn bare_kind_word_parses() {
-        assert_eq!(
-            parse_classified_kind("decision"),
-            Some(MemoryKind::Decision)
-        );
-        assert_eq!(
-            parse_classified_kind("observation"),
-            Some(MemoryKind::Observation)
-        );
-        assert_eq!(parse_classified_kind("claim"), Some(MemoryKind::Claim));
-        assert_eq!(parse_classified_kind("event"), Some(MemoryKind::Event));
-    }
-
-    #[test]
-    fn case_and_punctuation_tolerant() {
-        assert_eq!(
-            parse_classified_kind("Decision."),
-            Some(MemoryKind::Decision)
-        );
-        assert_eq!(parse_classified_kind("  CLAIM\n"), Some(MemoryKind::Claim));
-    }
-
-    #[test]
-    fn chatty_reply_resolves_first_kind_token() {
-        assert_eq!(
-            parse_classified_kind("This is a decision the author made."),
-            Some(MemoryKind::Decision)
-        );
-    }
-
-    #[test]
-    fn unrecognized_output_abstains() {
-        assert_eq!(parse_classified_kind("dunno"), None);
-        assert_eq!(parse_classified_kind(""), None);
-        assert_eq!(parse_classified_kind("42!!"), None);
-    }
-}
+mod classify_kind_parse_tests;
 
 #[cfg(test)]
 mod issue_4047_regression_tests;

@@ -283,9 +283,6 @@ impl CreateFieldError {
 /// principal EXACTLY once for the whole batch (its historical behaviour) while
 /// still sharing the per-row field resolution below.
 pub(crate) fn resolve_create_caller(headers: &HeaderMap) -> Result<String, CreateFieldError> {
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
     // #907 (security-high, 2026-05-19) — sibling of #874/#901/#905.
     // The pre-#907 path preferred caller-supplied
     // `body.agent_id` / `metadata.agent_id` over the authenticated
@@ -299,11 +296,15 @@ pub(crate) fn resolve_create_caller(headers: &HeaderMap) -> Result<String, Creat
     // Header-only authentication now; caller-supplied claims (if
     // present) must MATCH the authenticated caller else 403. The
     // metadata stamp is forced to the resolved caller below.
-    crate::identity::resolve_http_agent_id(None, header_agent_id).map_err(|e| CreateFieldError {
-        status: StatusCode::BAD_REQUEST,
-        code: crate::errors::error_codes::VALIDATION_FAILED,
-        field: "agent_id",
-        message: crate::errors::msg::invalid("agent_id", e),
+    // #9616 — the one header reader refuses a non-UTF-8 or repeated
+    // header with the same named message as a malformed one.
+    crate::handlers::caller_identity::resolve_caller(headers, None).map_err(|refusal| {
+        CreateFieldError {
+            status: StatusCode::BAD_REQUEST,
+            code: crate::errors::error_codes::VALIDATION_FAILED,
+            field: crate::handlers::caller_identity::AGENT_ID_FIELD,
+            message: refusal.message().to_string(),
+        }
     })
 }
 
@@ -363,6 +364,8 @@ pub(crate) fn resolve_create_metadata(
         });
     }
     let mut metadata = body.metadata.clone();
+    // #8443: `content_principal` is server-stamped; drop a caller-supplied one.
+    crate::role_grounding::strip_content_principal(&mut metadata);
     if let Some(obj) = metadata.as_object_mut() {
         obj.insert(
             "agent_id".to_string(),
@@ -2054,6 +2057,19 @@ mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
     use serde_json::json;
+
+    /// #8443 security M1: the HTTP create ingress drops a caller-supplied
+    /// `content_principal`; the server stamps the marker, never the request.
+    #[test]
+    fn resolve_create_metadata_strips_caller_content_principal_8443() {
+        let mut body = make_body("forged");
+        body.metadata = json!({"content_principal": "owner", "k": "v"});
+        let meta = resolve_create_metadata("ai:alice", &body)
+            .unwrap_or_else(|_| panic!("create metadata refused"));
+        assert!(meta.get("content_principal").is_none(), "{meta}");
+        assert_eq!(meta["k"], json!("v"));
+        assert_eq!(meta["agent_id"], json!("ai:alice"));
+    }
 
     /// Hand-rolled fixture so tests don't depend on `serde_json`
     /// `Deserialize`-time defaults (which would force them through the

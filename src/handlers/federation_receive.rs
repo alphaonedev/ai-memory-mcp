@@ -2357,13 +2357,14 @@ pub struct SyncPushBody {
     #[serde(default)]
     pub embeddings: Vec<crate::federation::ShippedEmbedding>,
     /// Memory IDs the sender has deleted and wants propagated. Applied
-    /// via `db::delete` (sqlite) / `apply_remote_deletion` (postgres).
-    /// #3192: `db::delete` now writes a `forget_tombstones` row +
+    /// via `db::delete_authorized` (sqlite) / `apply_remote_deletion`
+    /// (postgres). #3192: the delete writes a `forget_tombstones` row +
     /// crypto-erases BEFORE the DELETE, so a later `insert_if_newer`
     /// from a peer that still holds the row is dropped (tombstone-wins).
-    /// A deletion of an id this node never held is still a no-op (no
-    /// local row, no namespace to bind a tombstone); that is a
-    /// first-arrival, not a resurrection of a locally-erased row.
+    /// #8744: a deletion of an id this node does not hold records a
+    /// signed tombstone under `UNHELD_DELETE_TOMBSTONE_NAMESPACE`, so a
+    /// store body that arrives after the delete is refused too (an id
+    /// held only in `archived_memories` is not recorded).
     #[serde(default)]
     pub deletions: Vec<String>,
     /// v0.6.2 (S29): memory IDs the sender has explicitly archived and
@@ -2558,7 +2559,7 @@ async fn sync_push_write(
     }
 
     // Deserialise the body now that the signature has been verified.
-    let body: SyncPushBody = match serde_json::from_slice(&body_bytes) {
+    let mut body: SyncPushBody = match serde_json::from_slice(&body_bytes) {
         Ok(b) => b,
         Err(e) => {
             return (
@@ -2568,6 +2569,16 @@ async fn sync_push_write(
                 .into_response();
         }
     };
+    // #8443: a peer may DEMOTE content (a valid foreign `content_principal`
+    // replicates faithfully) but never promote it: an `owner` or malformed
+    // claim is dropped before any backend sees the row.
+    // A claim naming the row's own agent is replaced by the authenticated peer.
+    for memory in &mut body.memories {
+        crate::role_grounding::sanitize_inbound_principal(
+            &mut memory.metadata,
+            peer_header_owned.as_deref(),
+        );
+    }
 
     let state = app.db.clone();
 
@@ -2790,18 +2801,9 @@ async fn sync_push_write(
     }
     // Receiver's local identity — default to the caller-supplied header,
     // fall back to the anonymous placeholder. Recorded in sync_state rows.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let local_agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("invalid x-agent-id: {e}")})),
-            )
-                .into_response();
-        }
+    let local_agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // v0.7.0 S6-LOW2 — observability-only sender_clock skew detection.
@@ -5667,25 +5669,16 @@ mod tests {
             "bare-base64 signature must survive receive"
         );
         let leaked = mem.metadata.to_string();
-        assert!(
-            !leaked.contains(sk),
-            "sk- under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(ghp),
-            "ghp_ under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(akia),
-            "AKIA under *_b64 must not persist; got {leaked}"
-        );
+        assert!(!leaked.contains(sk), "sk- under *_b64 must not persist");
+        assert!(!leaked.contains(ghp), "ghp_ under *_b64 must not persist");
+        assert!(!leaked.contains(akia), "AKIA under *_b64 must not persist");
         assert!(
             !leaked.contains("7f3a9c2e1b8d4f6a0c5e9b2d7a1f4c8e3b"),
-            "Bearer token under *_b64 must not persist; got {leaked}"
+            "Bearer token under *_b64 must not persist"
         );
         assert!(
             !leaked.contains("MIIEbody"),
-            "PEM under *_b64 must not persist; got {leaked}"
+            "PEM under *_b64 must not persist"
         );
         assert!(
             leaked.contains(crate::secret_screen::REDACTION_PLACEHOLDER),

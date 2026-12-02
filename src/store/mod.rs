@@ -796,6 +796,13 @@ pub struct CallerContext {
     /// gate's own `agent_id` argument, so the binding cannot diverge
     /// from what the ACL authorised (closes the impersonation seam).
     pub capability: Option<crate::governance::capability::CapabilityToken>,
+    /// #8443 (arXiv 2610.38209) - trusted-import flag. The SAL store strips a
+    /// caller-supplied `content_principal` at ingress; when this flag is set the
+    /// strip keeps the value already on the row. Set ONLY by the HTTP import
+    /// handler AFTER `role_grounding::restamp_untrusted_import` has re-derived
+    /// the value server-side. It carries the principal through and nothing else:
+    /// it is not a bypass context and does not touch visibility or governance.
+    pub keep_server_principal: bool,
 }
 
 impl CallerContext {
@@ -809,6 +816,7 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: false,
             capability: None,
+            keep_server_principal: false,
         }
     }
 
@@ -836,7 +844,17 @@ impl CallerContext {
             request_id: None,
             bypass_visibility: true,
             capability: None,
+            keep_server_principal: false,
         }
+    }
+
+    /// #8443 - mark this context as a trusted import whose `content_principal`
+    /// was server-stamped by `restamp_untrusted_import`; the SAL ingress strip
+    /// then keeps it. Only the HTTP import handler calls this.
+    #[must_use]
+    pub fn with_server_stamped_principal(mut self) -> Self {
+        self.keep_server_principal = true;
+        self
     }
 
     /// v0.9.0 G10.1 (#1827) — attach an edge-parsed capability token to
@@ -6023,6 +6041,57 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #9946 — Paged full-row read of `archived_memories` for cross-backend
+    /// migration.
+    ///
+    /// Returns up to `limit` rows skipping `offset`, ordered deterministically
+    /// by `(archived_at ASC, id ASC)` so OFFSET paging over a static source is
+    /// skip- and duplicate-free (unlike display-only [`Self::list_archived`],
+    /// which returns clamped JSON and omits durable columns). When `namespace`
+    /// is `Some(ns)`, only rows whose `namespace = ns` are returned.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Backend` or `IntegrityFailed` on storage / decryption errors.
+    async fn export_archived_page(
+        &self,
+        _namespace: Option<&str>,
+        _limit: usize,
+        _offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "EXPORT_ARCHIVED_PAGE".to_string(),
+        })
+    }
+
+    /// #9946 — Idempotent full-row write of `archived_memories` rows for
+    /// cross-backend migration.
+    ///
+    /// Inserts each row verbatim into `archived_memories` (never into live
+    /// `memories`) using primary-key conflict-ignore (`ON CONFLICT (id) DO
+    /// NOTHING`) so re-runs are idempotent: an existing id is counted in
+    /// `skipped` and is never overwritten or duplicated. On `Ok`,
+    /// `written + skipped == rows.len()`.
+    ///
+    /// Both `SqliteStore` and `PostgresStore` implement this method; neither
+    /// production adapter may leave the default `UnsupportedCapability`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput`, `IntegrityFailed`, or `Backend` on validation,
+    /// encryption-seal, or storage failure.
+    async fn import_archived(
+        &self,
+        _rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_ARCHIVED".to_string(),
+        })
+    }
+
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
         Err(StoreError::UnsupportedCapability {
             capability: "ARCHIVE_STATS".to_string(),
@@ -6056,6 +6125,15 @@ impl dyn MemoryStore + '_ {
             None => Ok(0),
         }
     }
+}
+
+/// #9946 — Per-batch outcome returned by [`MemoryStore::import_archived`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveImportOutcome {
+    /// Rows newly inserted into `archived_memories`.
+    pub written: usize,
+    /// Rows skipped because an archived row with the same `id` already existed.
+    pub skipped: usize,
 }
 
 /// v0.7.0 Wave-3 Continuation 3 (Phase 20) — action class threaded
@@ -6258,7 +6336,10 @@ pub struct VerifyReport {
     pub integrity_ok: bool,
     pub findings: Vec<String>,
     /// True iff the adapter performed a real cryptographic signature
-    /// verification. Always false pre-Task-1.4.
+    /// verification and it passed. `SQLite` (#10040 NOTICE 4c / E-3): the
+    /// in-row seal verifies against the owner's bound key AND the one
+    /// row-attestation verifier finds no defect in the store. `PostgreSQL`
+    /// reports false until its attestation funnel lands (#10040 C-9).
     pub signature_verified: bool,
     /// v0.9.0 G8 (#1825) — `Some(true)` when the row's `cid` was verified
     /// against its stored `cid_genesis` pre-image and matched; `Some(false)`

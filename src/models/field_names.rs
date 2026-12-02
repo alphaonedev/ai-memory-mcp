@@ -99,6 +99,13 @@ pub const ARCHIVE_REASON_SYNC_PUSH: &str = "sync_push";
 /// `overwrite_full_row_by_id`, postgres `merge_inbound`). One spelling, so the
 /// two backends cannot drift on the reason `archive list` shows.
 pub const ARCHIVE_REASON_FEDERATION_MERGE: &str = "federation_merge";
+/// #9018 — `archive_reason` for a consolidate SOURCE when the tombstone
+/// sub-flag is OFF (the legacy disposition). Before #9018 that arm
+/// hard-deleted every source with no archive row, so the merged-away text was
+/// gone for good. Both backends now move each source into `archived_memories`
+/// (plus its links) under this reason in the consolidate tx, so
+/// `archive restore` can bring it back. One spelling for both backends.
+pub const ARCHIVE_REASON_CONSOLIDATE: &str = "consolidate";
 /// `atomisation_archived_at` — wire/row field name.
 pub const ATOMISATION_ARCHIVED_AT: &str = "atomisation_archived_at";
 /// `atom_count` — wire/row field name.
@@ -211,8 +218,16 @@ pub const CONFIDENCE_SIGNALS: &str = "confidence_signals";
 pub const CONFIDENCE_SOURCE: &str = "confidence_source";
 /// `confirmed_contradictions` — wire/row field name.
 pub const CONFIRMED_CONTRADICTIONS: &str = "confirmed_contradictions";
+/// #9213 — `autonomy_hook_degraded` `memory_store` RESPONSE key (never row
+/// metadata): `[{hook, candidate_id?, reason}]`, absent when no hook degraded.
+pub const AUTONOMY_HOOK_DEGRADED: &str = "autonomy_hook_degraded";
+/// #9213 — `summary_degraded` `memory_session_start` RESPONSE key: the reason
+/// code of a failed LLM summary, absent when the summary succeeded or never ran.
+pub const SUMMARY_DEGRADED: &str = "summary_degraded";
 /// `consolidated` — wire/row field name.
 pub const CONSOLIDATED: &str = "consolidated";
+/// `consumed_at` - row field name (#10040 row attestation column).
+pub const CONSUMED_AT: &str = "consumed_at";
 /// `content_sha256` — wire/row field name.
 pub const CONTENT_SHA256: &str = "content_sha256";
 /// v0.9.0 G7 (#1824) — `contradiction_conserved` metadata JSON key.
@@ -234,6 +249,8 @@ pub const CONTRADICTION_SOFT_LOSER: &str = "contradiction_soft_loser";
 pub const CONTRADICTION_WINNER_ID: &str = "contradiction_winner_id";
 /// `correlation_id` — wire/row field name.
 pub const CORRELATION_ID: &str = "correlation_id";
+/// `created_action_ids` - row field name (#10040 row attestation column).
+pub const CREATED_ACTION_IDS: &str = "created_action_ids";
 /// `created_at` — wire/row field name.
 pub const CREATED_AT: &str = "created_at";
 /// `created_by` — wire/row field name.
@@ -248,8 +265,12 @@ pub const DECIDED_AT: &str = "decided_at";
 pub const DECIDED_BY: &str = "decided_by";
 /// `default_timeout_seconds` — wire/row field name.
 pub const DEFAULT_TIMEOUT_SECONDS: &str = "default_timeout_seconds";
+/// `delivered_at` - row field name (#10040 row attestation column).
+pub const DELIVERED_AT: &str = "delivered_at";
 /// `description` — wire/row field name.
 pub const DESCRIPTION: &str = "description";
+/// `dispatch_count` - row field name (#10040 row attestation column).
+pub const DISPATCH_COUNT: &str = "dispatch_count";
 /// `dependents` — MCP/HTTP `memory_dependents_of_invalidated` list key.
 /// #3714 — the `[deployment]` config block.
 pub const DEPLOYMENT: &str = "deployment";
@@ -275,6 +296,8 @@ pub const EMBEDDING_SPACE: &str = "embedding_space";
 /// [`MENTIONED_ENTITY_ID`] column). Canonical spelling SSOT; the MCP
 /// param `crate::mcp::param_names::ENTITY_ID` aliases this const (#1665).
 pub const ENTITY_ID: &str = "entity_id";
+/// `event_type` - row field name (#10040 row attestation column).
+pub const EVENT_TYPE: &str = "event_type";
 /// `event_types` — wire/row field name.
 pub const EVENT_TYPES: &str = "event_types";
 /// `excluded_for_scope` — wire/row field name.
@@ -292,6 +315,8 @@ pub const EXPIRED_AT: &str = "expired_at";
 pub const EXPIRED_DELETED: &str = "expired_deleted";
 /// `expires_at` — wire/row field name.
 pub const EXPIRES_AT: &str = "expires_at";
+/// `failure_count` - row field name (#10040 row attestation column).
+pub const FAILURE_COUNT: &str = "failure_count";
 /// `exported_at` — wire/row field name.
 pub const EXPORTED_AT: &str = "exported_at";
 /// `export_scope` — additive `ai-memory export` marker (#1944): names the
@@ -361,6 +386,8 @@ pub const SNAPSHOT: &str = "snapshot";
 pub const NAMESPACE: &str = "namespace";
 /// `forged_signature_skipped` — import/sync report field name.
 pub const FORGED_SIGNATURE_SKIPPED: &str = "forged_signature_skipped";
+/// `from_action` - row field name (#10040 row attestation column).
+pub const COL_FROM_ACTION: &str = "from_action";
 /// `from_agent_id` — wire/row field name.
 pub const FROM_AGENT_ID: &str = "from_agent_id";
 /// `generated_at` — wire/row field name.
@@ -499,6 +526,8 @@ pub const RETIRED: &str = "retired";
 pub const RETIRED_AT: &str = "retired_at";
 /// `retired_by` — #2024 skill-retire lifecycle wire/row field name.
 pub const RETIRED_BY: &str = "retired_by";
+/// `routine_id` - row field name (#10040 row attestation column).
+pub const COL_ROUTINE_ID: &str = "routine_id";
 /// `ruling_key` — #3587 U1 swarm anti-drift metadata key: a store carrying
 /// `metadata.ruling_key = K` in namespace N archives the previous live
 /// memory with the same `(N, K)` via `archive_as_superseded`. Write-once
@@ -510,6 +539,8 @@ pub const RULING_KEY: &str = "ruling_key";
 pub const SCHEMA_VERSION: &str = "schema_version";
 /// `scope_status` — wire/row field name.
 pub const SCOPE_STATUS: &str = "scope_status";
+/// `secret_hash` - row field name (#10040 row attestation column).
+pub const SECRET_HASH: &str = "secret_hash";
 /// `sender_agent_id` — wire/row field name.
 pub const SENDER_AGENT_ID: &str = "sender_agent_id";
 /// `sender_policy_digest_hex` — FED-RQ-03 (#1947) federation `/sync/push`
@@ -561,6 +592,10 @@ pub const STANDARD_ID: &str = "standard_id";
 pub const STANDARDS_WITHHELD: &str = "standards_withheld";
 /// `storage_backend` — wire/row field name.
 pub const STORAGE_BACKEND: &str = "storage_backend";
+/// `memory_transcripts` — table name.
+pub const MEMORY_TRANSCRIPTS: &str = "memory_transcripts";
+/// `subscription_events` — table name.
+pub const SUBSCRIPTION_EVENTS: &str = "subscription_events";
 /// `subscription_id` — wire/row field name.
 pub const SUBSCRIPTION_ID: &str = "subscription_id";
 /// `subscriptions` — wire/row field name.

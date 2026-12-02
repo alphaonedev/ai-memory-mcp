@@ -103,23 +103,23 @@ pub(super) fn handle_consolidate(
     let summary: String = if let Some(s) = params["summary"].as_str() {
         s.to_string()
     } else if let Some(llm_client) = llm {
-        let memory_pairs: Vec<(String, String)> = sources
-            .iter()
-            .map(|mem| (mem.title.clone(), mem.content.clone()))
-            .collect();
-        llm_client.summarize_memories(&memory_pairs).map_err(|e| {
-            format!(
-                "LLM summarization failed: {}",
-                crate::mcp::error_text::mcp_foreign_err(
-                    "LLM summarization failed",
-                    crate::mcp::error_text::llm(e),
+        // #8443 — ground the roles: the owner is the resolved caller (never
+        // content); each foreign source is labelled with its principal.
+        let (owner, memory_pairs) = crate::role_grounding::summary_inputs_for(&sources, caller);
+        llm_client
+            .summarize_memories_grounded(owner.as_deref(), &memory_pairs)
+            .map_err(|e| {
+                format!(
+                    "{}: {}",
+                    crate::errors::msg::CONSOLIDATE_LLM_SUMMARY_FAILED,
+                    crate::mcp::error_text::mcp_foreign_err(
+                        crate::errors::msg::CONSOLIDATE_LLM_SUMMARY_FAILED,
+                        crate::mcp::error_text::llm(e),
+                    )
                 )
-            )
-        })?
+            })?
     } else {
-        return Err(
-            "summary is required (or use smart/autonomous tier for auto-summarization)".into(),
-        );
+        return Err(crate::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED.into());
     };
 
     validate::RequestValidator::validate_consolidate(&ids, title, &summary, namespace)
@@ -426,8 +426,11 @@ mod tests {
     use crate::storage as db;
     use serde_json::json;
 
-    fn fresh_db() -> (rusqlite::Connection, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn fresh_db() -> (
+        rusqlite::Connection,
+        crate::test_tmp_retain::SidecarTempFile,
+    ) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let conn = db::open(tmp.path()).expect("db::open");
         (conn, tmp)
     }
@@ -637,7 +640,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "message": {"content": "auto-summary text"},
+                "message": {"content": "auto-summary text"}, "done_reason": "stop",
                 "done": true,
             })))
             .mount(&server)

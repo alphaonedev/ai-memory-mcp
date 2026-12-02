@@ -574,8 +574,11 @@ mod cov897_tests {
     use tokio::sync::{Mutex, RwLock};
     use uuid::Uuid;
 
-    fn build_app(tier: FeatureTier, autonomous: bool) -> (AppState, tempfile::NamedTempFile) {
-        let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    fn build_app(
+        tier: FeatureTier,
+        autonomous: bool,
+    ) -> (AppState, crate::test_tmp_retain::SidecarTempFile) {
+        let tmp = crate::test_tmp_retain::SidecarTempFile::new().expect("tempfile");
         let path = tmp.path().to_path_buf();
         let _ = crate::db::open(&path).expect("db::open");
         let conn = crate::db::open(&path).expect("reopen");
@@ -935,7 +938,7 @@ mod cov897_tests {
         assert_eq!(out.len(), 2, "filters byte-equal title, got {titles:?}");
         assert!(titles.contains(&"alpha"), "alpha present in {titles:?}");
         assert!(titles.contains(&"gamma"), "gamma present in {titles:?}");
-        assert!(!titles.contains(&"beta"), "beta filtered from {titles:?}");
+        assert!(!titles.contains(&"beta"), "beta filtered from");
     }
 
     #[tokio::test]

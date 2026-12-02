@@ -24,16 +24,19 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc, clippy::too_many_lines)]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, HttpIdentityMode, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::identity_binding::api_key_sha256_hex;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 const SHARED_KEY: &str = "shared-transport-key";
@@ -49,7 +52,7 @@ fn fresh_dir() -> TempDir {
 /// Build a router in `mode` with `alice` enrolled as the owner of the
 /// `ALICE_KEY` per-agent api-key. The shared transport key (`SHARED_KEY`)
 /// authenticates transport but resolves to NO per-agent principal.
-fn build_router(mode: HttpIdentityMode) -> (axum::Router, NamedTempFile) {
+fn build_router(mode: HttpIdentityMode) -> (axum::Router, SidecarTempFile) {
     let mut enrolled = HashMap::new();
     enrolled.insert(api_key_sha256_hex(ALICE_KEY), "alice".to_string());
     build_router_with(mode, enrolled)
@@ -59,7 +62,7 @@ fn build_router(mode: HttpIdentityMode) -> (axum::Router, NamedTempFile) {
 /// the #9341 funnel still refuses a named unproven caller here (3-agent vote
 /// (71472661) B-1); the per-handler gates and the #2140 body binding stay
 /// dormant in this posture.
-fn build_router_zero_enroll(mode: HttpIdentityMode) -> (axum::Router, NamedTempFile) {
+fn build_router_zero_enroll(mode: HttpIdentityMode) -> (axum::Router, SidecarTempFile) {
     build_router_with(mode, HashMap::new())
 }
 
@@ -68,9 +71,9 @@ fn build_router_zero_enroll(mode: HttpIdentityMode) -> (axum::Router, NamedTempF
 fn build_router_with(
     mode: HttpIdentityMode,
     enrolled: HashMap<String, String>,
-) -> (axum::Router, NamedTempFile) {
+) -> (axum::Router, SidecarTempFile) {
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
-    let f = NamedTempFile::new().expect("tempfile");
+    let f = SidecarTempFile::new().expect("tempfile");
     let db_path = f.path().to_path_buf();
     let _ = ai_memory::db::open(&db_path).expect("db::open");
     let conn = ai_memory::db::open(&db_path).expect("reopen for AppState");

@@ -1,6 +1,9 @@
 // Copyright 2026 AlphaOne LLC
 // SPDX-License-Identifier: Apache-2.0
 //! #3380: source admission before summaries and destructive consolidation.
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
+use crate::tmp_retain::SidecarTempFile;
 use ai_memory::config::{FeatureTier, ResolvedScoring, ResolvedTtl};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
 use ai_memory::models::{Memory, Tier};
@@ -10,19 +13,18 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tempfile::NamedTempFile;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 const CALLER: &str = "ai:consolidator3380";
 struct Fixture {
     router: axum::Router,
-    file: NamedTempFile,
+    file: SidecarTempFile,
     #[cfg(feature = "sal-postgres")]
     pg: Option<Arc<ai_memory::store::postgres::PostgresStore>>,
 }
 #[cfg_attr(not(feature = "sal-postgres"), allow(clippy::unused_async))]
 async fn fixture(pg_url: Option<&str>) -> Fixture {
-    let file = NamedTempFile::new().expect("tempfile");
+    let file = SidecarTempFile::new().expect("tempfile");
     let db_path = file.path().to_path_buf();
     let conn = ai_memory::db::open(&db_path).expect("open SQLite");
     let db: Db = Arc::new(Mutex::new((
@@ -66,7 +68,7 @@ async fn fixture(pg_url: Option<&str>) -> Fixture {
     )
 }
 fn build(
-    file: NamedTempFile,
+    file: SidecarTempFile,
     db: Db,
     storage_backend: StorageBackend,
     #[cfg(feature = "sal")] store: Arc<dyn ai_memory::store::MemoryStore>,
@@ -292,9 +294,7 @@ async fn source_matrix(f: &Fixture) {
         }
         let a = seed(f, &ns, json!({"agent_id": CALLER, "scope": "private"})).await;
         let b = seed(f, &ns, json!({"agent_id": CALLER, "scope": "private"})).await;
-        let (status, body) = call(f, &[a, b], Some(&ns), supplied).await;
-        assert_eq!(status, StatusCode::CREATED, "owner body={body}");
-        assert_eq!(body["consolidated"], 2);
+        owner_outcome(f, &[a, b], &ns, supplied, "owner").await;
         let a = seed(
             f,
             "_agents",
@@ -307,11 +307,29 @@ async fn source_matrix(f: &Fixture) {
             json!({"agent_id": CALLER, "scope": "private"}),
         )
         .await;
-        let (status, body) = call(f, &[a, b], Some("_agents"), supplied).await;
+        owner_outcome(f, &[a, b], "_agents", supplied, "explicit substrate owner").await;
+    }
+}
+
+/// Admitted sources consolidate only with a summary. The fixture wires no
+/// LLM, so without a caller summary the request is refused with the exact
+/// #9018 error and the sources stay untouched; with one it lands as 201.
+async fn owner_outcome(f: &Fixture, ids: &[String], ns: &str, supplied: bool, label: &str) {
+    let before = snapshot(f).await;
+    let (status, body) = call(f, ids, Some(ns), supplied).await;
+    if supplied {
+        assert_eq!(status, StatusCode::CREATED, "{label} body={body}");
+        assert_eq!(body["consolidated"], 2);
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label} body={body}");
         assert_eq!(
-            status,
-            StatusCode::CREATED,
-            "explicit substrate owner body={body}"
+            body,
+            json!({"error": ai_memory::errors::msg::CONSOLIDATE_SUMMARY_REQUIRED})
+        );
+        assert_eq!(
+            snapshot(f).await,
+            before,
+            "{label}: a refused consolidate must not change sources or create output"
         );
     }
 }

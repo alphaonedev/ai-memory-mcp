@@ -65,8 +65,9 @@ fn v74_columns_and_version_both_backends() {
     // The v74 cid columns asserted below still exist; only the tip moved
     // (was v97 = #3464 append-only agent key ledger).
     // #4371: tip pin moved 102 -> 103 with the poisoned-version repair.
-    // #4024: tip pin moved 103 -> 104 with action_transition_nonces.
-    assert_eq!(db::migrations::current_schema_version_for_tests(), 104);
+    // #10040: tip pin moved 103 -> 104 with the row_attestations side table.
+    // #4024: tip pin moved 104 -> 105 with action_transition_nonces.
+    assert_eq!(db::migrations::current_schema_version_for_tests(), 105);
     // The additive columns exist and are queryable.
     assert!(
         conn.prepare("SELECT cid, cid_genesis FROM memories LIMIT 0")

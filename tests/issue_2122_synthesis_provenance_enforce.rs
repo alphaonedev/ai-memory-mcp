@@ -26,6 +26,8 @@
     clippy::needless_pass_by_value
 )]
 
+#[path = "common/tmp_retain.rs"]
+mod tmp_retain;
 use std::path::PathBuf;
 
 use ai_memory::config::ResolvedTtl;
@@ -65,6 +67,7 @@ fn open_db() -> (Connection, PathBuf) {
     let root = local_runs_root();
     std::fs::create_dir_all(&root).ok();
     let p = root.join(format!("issue-2122-synth-{}.db", uuid::Uuid::new_v4()));
+    tmp_retain::retain(tmp_retain::DbFiles::new(p.clone()));
     let conn = db::open(&p).expect("open db");
     (conn, p)
 }
@@ -125,10 +128,9 @@ fn shared_mock_for_synthesis(verdicts_json: Value) -> MockServer {
         let body_str = serde_json::to_string(&verdicts_json).unwrap();
         Mock::given(method("POST"))
             .and(path("/api/chat"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"message": {"content": body_str}, "done": true})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"message": {"content": body_str}, "done": true, "done_reason": "stop"}),
+            ))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
