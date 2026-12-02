@@ -3727,7 +3727,22 @@ pub fn require_cause_binding_enabled() -> bool {
 /// # Errors
 /// The OS did not advertise a config directory (exotic platforms with no
 /// HOME) and no override was set.
+/// Process-wide in-memory sandbox override for [`witness_key_dir`] (#10007).
+/// Armed by test harnesses via [`install_test_witness_key_dir`] so multi-threaded
+/// tests never mutate process env (`UNSAFE-01` / `CONCURRENCY-04`).
+static TEST_WITNESS_KEY_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Arm an in-process sandbox directory for [`witness_key_dir`] (#10007).
+/// First call wins; subsequent calls return the already-installed path.
+#[must_use]
+pub fn install_test_witness_key_dir(dir: PathBuf) -> &'static Path {
+    TEST_WITNESS_KEY_DIR.get_or_init(|| dir).as_path()
+}
+
 pub fn witness_key_dir() -> Result<PathBuf> {
+    if let Some(dir) = TEST_WITNESS_KEY_DIR.get() {
+        return Ok(dir.clone());
+    }
     if let Ok(v) = std::env::var(WITNESS_KEY_DIR_ENV) {
         if !v.is_empty() {
             return Ok(PathBuf::from(v));

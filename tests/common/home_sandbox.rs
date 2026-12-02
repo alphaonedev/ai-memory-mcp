@@ -122,9 +122,12 @@ pub fn mkdir_0700(p: &Path) {
 /// product call that resolves a key, witness or config path.
 ///
 /// It records the real HOME, arms the key-directory sandbox
-/// (`test_key_dir::install`, which binds `AI_MEMORY_KEY_DIR`), then binds
-/// `HOME`, `XDG_CONFIG_HOME` and the witness key directory env to private
-/// directories under a root allocated outside the real HOME.
+/// (`test_key_dir::install`) and the in-process witness key-directory sandbox
+/// (`install_test_witness_key_dir`) under a root allocated outside the real
+/// HOME, without mutating process environment variables under multi-threaded
+/// runtimes (`UNSAFE-01` / `CONCURRENCY-04`). Spawned child processes receive
+/// isolated `HOME`/`XDG_CONFIG_HOME`/`AI_MEMORY_KEY_DIR`/`AI_MEMORY_WITNESS_KEY_DIR`
+/// via [`child_env`].
 pub fn install() -> &'static HomeSandbox {
     SANDBOX.get_or_init(|| {
         let _ = real_home();
@@ -139,16 +142,7 @@ pub fn install() -> &'static HomeSandbox {
         mkdir_0700(&config);
         mkdir_0700(&sandbox.witness_dir());
         assert_outside_real_home("sandbox root", sandbox.root());
-        // SAFETY: the 2024 edition marks `set_var` unsafe because the
-        // environment is process-global. This runs once per process inside the
-        // OnceLock initializer, and every test of the including binary calls
-        // `install()` before any code that reads these variables, so no thread
-        // reads them while they change. Values are sandbox paths only.
-        unsafe {
-            std::env::set_var("HOME", sandbox.home());
-            std::env::set_var("XDG_CONFIG_HOME", &config);
-            std::env::set_var(WITNESS_KEY_DIR_ENV, sandbox.witness_dir());
-        }
+        let _ = ai_memory::governance::audit::install_test_witness_key_dir(sandbox.witness_dir());
         sandbox
     })
 }
