@@ -298,8 +298,8 @@ pub async fn restore_archive(
     // POST /api/v1/archive/{id}/restore on node-1 leaves node-2..4 with
     // the row still archived, so node-4 never sees M1 re-enter the active
     // set (the testbook-v3 S29 assertion). Same posture as
-    // `archive_by_ids`: on a quorum miss we short-circuit with 503 so
-    // operators can retry.
+    // `archive_by_ids`: on a quorum miss we short-circuit with
+    // `202 Accepted` + `quorum_met:false` (`under_replicated_response`).
     // #8741 — the one funnel (pre-fix a broadcast `Err` was warned and
     // answered 200).
     let mut receipt = json!({"restored": true, "id": id});
