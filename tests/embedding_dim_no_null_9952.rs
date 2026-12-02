@@ -27,8 +27,17 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 mod common;
-use common::postgres_env::{PostgresTestEnv, PublicSchemaLock};
+use common::pg_barrier;
 use common::postgres_url;
+
+// #3733 - sandboxed 0o700 key directory creation for spawned CLI children.
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
+/// Scratch database prefix (`<prefix>_<unix>_<hex>`, dropped on exit and unwind).
+const SCRATCH_PREFIX: &str = "embdim9952";
+/// Non-default schema used by the #9963 `search_path` cell inside its scratch DB.
+const TEST_SCHEMA_9963: &str = "test_embedding_dim_9963";
 
 /// The live column dimension every corpus is seeded at.
 const LIVE_DIM: u32 = 768;
@@ -96,6 +105,27 @@ async fn reset_schema(pool: &PgPool) {
             .await
             .unwrap_or_else(|e| panic!("drop {view}: {e}"));
     }
+}
+
+/// Mint a per-cell scratch database with `vector` installed (dropped on scope
+/// exit and panic unwind) so seeded rows never pollute the shared database.
+async fn scratch_db(admin_url: &str) -> pg_barrier::ScratchDb {
+    let db = pg_barrier::ScratchDb::create(admin_url, SCRATCH_PREFIX)
+        .await
+        .expect("create scratch database");
+    let pool = inspection_pool(&db.url()).await;
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+        .execute(&pool)
+        .await
+        .expect("install vector extension in scratch database");
+    pool.close().await;
+    db
+}
+
+/// Append `?options=-c%20search_path=<schema>,public` to a Postgres URL.
+fn append_search_path(base_url: &str, schema: &str) -> String {
+    let separator = if base_url.contains('?') { '&' } else { '?' };
+    format!("{base_url}{separator}options=-c%20search_path%3D{schema}%2Cpublic")
 }
 
 async fn inspection_pool(url: &str) -> PgPool {
@@ -267,14 +297,19 @@ enum DimFrom {
 async fn spawn_schema_init_force(url: &str, from: DimFrom, root: &Path) -> std::process::Output {
     let home = root.join("home");
     let xdg = home.join(".config");
+    let key_dir = root.join("keys");
+    let witness_keys = root.join("witness-keys");
     std::fs::create_dir_all(&xdg).expect("mkdir xdg");
+    key_dir_sandbox::mkdir_0700(&key_dir);
+    key_dir_sandbox::mkdir_0700(&witness_keys);
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg)
         .env("AI_MEMORY_DB", root.join("store.db"))
-        .env("AI_MEMORY_KEY_DIR", root.join("keys"))
+        .env("AI_MEMORY_KEY_DIR", &key_dir)
+        .env("AI_MEMORY_WITNESS_KEY_DIR", &witness_keys)
         .env("AI_MEMORY_AUDIT_DIR", root.join("audit"));
     match from {
         DimFrom::Env => {
@@ -283,10 +318,10 @@ async fn spawn_schema_init_force(url: &str, from: DimFrom, root: &Path) -> std::
                 .env(ENV_EMBED_DIM, OTHER_DIM.to_string());
         }
         DimFrom::ConfigFile => {
-            let dir = xdg.join("ai-memory");
-            std::fs::create_dir_all(&dir).expect("mkdir config dir");
+            let config_dir = xdg.join("ai-memory");
+            std::fs::create_dir_all(&config_dir).expect("mkdir config dir");
             std::fs::write(
-                dir.join("config.toml"),
+                config_dir.join("config.toml"),
                 format!("[embeddings]\nbackend = \"{API_BACKEND}\"\ndim = {OTHER_DIM}\n"),
             )
             .expect("write config.toml");
@@ -309,12 +344,12 @@ async fn spawn_schema_init_force(url: &str, from: DimFrom, root: &Path) -> std::
 /// populated column is bit-identical afterwards.
 #[tokio::test]
 async fn force_reembed_without_argv_dim_refuses_env_and_config_9956() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     let expected = format!(
         "Error: {}",
@@ -356,12 +391,12 @@ async fn force_reembed_without_argv_dim_refuses_env_and_config_9956() {
 /// the table lock is removed (M4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boot_counts_a_vector_committed_while_it_waits_for_the_lock_9959() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     let ids = seed_corpus(&url, LIVE_DIM).await;
@@ -454,12 +489,12 @@ async fn boot_counts_a_vector_committed_while_it_waits_for_the_lock_9959() {
 /// every `schema-init` form short of the explicit opt-in.
 #[tokio::test]
 async fn archive_only_vectors_refuse_at_boot_and_schema_init_9958() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     let ids = seed_corpus(&url, LIVE_DIM).await;
@@ -521,12 +556,12 @@ async fn archive_only_vectors_refuse_at_boot_and_schema_init_9958() {
 /// explicit dim converts without `--force-reembed`.
 #[tokio::test]
 async fn null_only_rows_convert_and_keep_every_row_9958() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     let rows = i64::try_from(SEED_ROWS).expect("fits");
 
@@ -595,12 +630,12 @@ async fn null_only_rows_convert_and_keep_every_row_9958() {
 /// writer and fail on the pool's `lock_timeout`.
 #[tokio::test]
 async fn matching_dim_does_not_wait_behind_a_writer_9961() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     let ids = seed_corpus(&url, LIVE_DIM).await;
@@ -634,25 +669,27 @@ async fn matching_dim_does_not_wait_behind_a_writer_9961() {
 /// `public` table of the same name is untouched.
 #[tokio::test]
 async fn dim_check_and_conversion_share_one_schema_9963() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     seed_corpus(&url, LIVE_DIM).await;
     let public_before = fingerprints(&inspect).await;
 
-    let env = PostgresTestEnv::new("embedding_dim_9963")
+    sqlx::query(&format!("CREATE SCHEMA {TEST_SCHEMA_9963}"))
+        .execute(&inspect)
         .await
-        .expect("AI_MEMORY_TEST_POSTGRES_URL is set");
-    let store = PostgresStore::connect_with_dim(env.url(), OTHER_DIM)
+        .expect("create non-default schema in scratch database");
+    let schema_url = append_search_path(&url, TEST_SCHEMA_9963);
+    let store = PostgresStore::connect_with_dim(&schema_url, OTHER_DIM)
         .await
         .expect("bootstrap the test schema at the other dim");
     assert_eq!(
-        dim_in(&inspect, env.schema_name()).await,
+        dim_in(&inspect, TEST_SCHEMA_9963).await,
         Some(as_i32(OTHER_DIM))
     );
     assert_eq!(
@@ -662,12 +699,12 @@ async fn dim_check_and_conversion_share_one_schema_9963() {
     );
     drop(store);
 
-    let report = run_schema_init(env.url(), Some(LIVE_DIM), false, None)
+    let report = run_schema_init(&schema_url, Some(LIVE_DIM), false, None)
         .await
         .unwrap_or_else(|e| panic!("empty test-schema column must convert, got: {e}"));
     assert_eq!(report["embedding_dim_migrated"], true, "{report}");
     assert_eq!(
-        dim_in(&inspect, env.schema_name()).await,
+        dim_in(&inspect, TEST_SCHEMA_9963).await,
         Some(as_i32(LIVE_DIM)),
         "the conversion altered the test schema's table"
     );

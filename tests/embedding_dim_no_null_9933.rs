@@ -19,9 +19,9 @@
 //!    `ai-memory schema-init --embedding-dim N --force-reembed`.
 //!
 //! Table: (configured, defaulted, absent) x (matching, differing) at boot,
-//! plus the schema-init rows. Every test serialises on `public.memories`
-//! through [`PublicSchemaLock`] (the substrate's dim probe is pinned to the
-//! `public` schema; see `tests/embedding_dim_migration.rs`).
+//! plus the schema-init rows. Every test runs against its own per-cell
+//! [`common::pg_barrier::ScratchDb`] (dropped on exit and panic unwind), so
+//! seeded rows never pollute a shared database (`ci-v2-pg`).
 //!
 //! Gating: `feature = "sal-postgres"` + `AI_MEMORY_TEST_POSTGRES_URL` (the CI
 //! v2 per-binary wrapper hands this binary its own cloned database).
@@ -37,8 +37,11 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 mod common;
-use common::postgres_env::PublicSchemaLock;
+use common::pg_barrier;
 use common::postgres_url;
+
+/// Scratch database prefix (`<prefix>_<unix>_<hex>`, dropped on exit and unwind).
+const SCRATCH_PREFIX: &str = "embdim9933";
 
 /// The live column dimension the corpus is seeded at (nomic-embed-text-v1.5).
 const LIVE_DIM: u32 = 768;
@@ -154,6 +157,21 @@ async fn reset_schema(pool: &PgPool) {
             .await
             .unwrap_or_else(|e| panic!("reset_schema `{sql}` failed: {e}"));
     }
+}
+
+/// Mint a per-cell scratch database with `vector` installed (dropped on scope
+/// exit and panic unwind) so seeded rows never pollute the shared database.
+async fn scratch_db(admin_url: &str) -> pg_barrier::ScratchDb {
+    let db = pg_barrier::ScratchDb::create(admin_url, SCRATCH_PREFIX)
+        .await
+        .expect("create scratch database");
+    let pool = inspection_pool(&db.url()).await;
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+        .execute(&pool)
+        .await
+        .expect("install vector extension in scratch database");
+    pool.close().await;
+    db
 }
 
 async fn inspection_pool(url: &str) -> PgPool {
@@ -325,12 +343,12 @@ fn row_dims(source: Source, relation: Relation) -> (u32, u32) {
 /// embedder the #2567 preserve gate already held).
 #[tokio::test]
 async fn boot_table_never_nulls_stored_vectors_9933() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
 
     for (source, relation, expect) in BOOT_TABLE {
@@ -359,12 +377,12 @@ async fn boot_table_never_nulls_stored_vectors_9933() {
 /// must keep holding (boot succeeds, nothing rewritten).
 #[tokio::test]
 async fn defaulted_boot_without_embedder_preserves_vectors_9933() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     let seeded = seed_corpus(&url, LIVE_DIM).await;
@@ -380,12 +398,12 @@ async fn defaulted_boot_without_embedder_preserves_vectors_9933() {
 /// (nothing to lose) is converted at boot, whatever the source.
 #[tokio::test]
 async fn empty_column_still_converts_at_boot_877_9933() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
 
     for source in [Source::Configured, Source::Defaulted] {
@@ -455,12 +473,12 @@ fn schema_init_config(dim: Option<u32>) -> Option<EmbeddingDimIntent> {
 /// adopts the live dimension.
 #[tokio::test]
 async fn schema_init_defaulted_dim_adopts_live_column_9933() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
 
     // No force: Ok, adopts the live column, nothing converted.
@@ -489,12 +507,12 @@ async fn schema_init_defaulted_dim_adopts_live_column_9933() {
 /// exact text; with `--force-reembed` (the opt-in) it converts.
 #[tokio::test]
 async fn schema_init_explicit_dim_refuses_then_opt_in_converts_9933() {
-    let Some(url) = postgres_url() else {
+    let Some(admin) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let _public_lock = PublicSchemaLock::acquire()
-        .expect("PublicSchemaLock requires AI_MEMORY_TEST_POSTGRES_URL (already checked above)");
+    let scratch = scratch_db(&admin).await;
+    let url = scratch.url();
     let inspect = inspection_pool(&url).await;
     reset_schema(&inspect).await;
     let seeded = seed_corpus(&url, LIVE_DIM).await;
