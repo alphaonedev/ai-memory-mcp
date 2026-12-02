@@ -563,7 +563,8 @@ fn atomic_write_in_anchor(anchor_dir: &Path, dest: &Path, bytes: &[u8], _mode: u
 
     // Route through the shared #8950 no-follow staging+fsync+rename primitive
     // (0600 owner-only, O_NOFOLLOW | O_CLOEXEC, private staging dir).
-    super::snapshot_file::write_replacing(dest, "recovery anchor key", bytes)?;
+    let durability = super::snapshot_file::write_replacing(dest, "recovery anchor key", bytes)?;
+    super::snapshot_file::require_durable(durability)?;
     sync_dir(parent)?;
     Ok(())
 }

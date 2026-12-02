@@ -709,3 +709,80 @@ fn advance_compares_under_the_seal_lock_10206() {
     writer.join().expect("writer thread");
     assert_eq!(read(&seal), SealState::Sealed(rec_10205(5, 5)));
 }
+
+/// v1.0.0 #10266 — an advance whose directory fsync fails after the
+/// rename HAS moved the seal up: the error says the seal holds the new
+/// record but may not survive a crash (never "not advanced"), and the
+/// seal on disk is the new record.
+#[cfg(unix)]
+#[test]
+fn advance_dir_sync_failure_reports_the_seal_written_10266() {
+    use crate::storage::snapshot_file::seam;
+    let scratch = scratch_10193();
+    let seal = scratch.path().join(SEAL_DIR).join("db");
+    advance(&seal, &rec_10205(1, 1)).expect("first seal");
+    seam::reset();
+    seam::inject_step_errno_at(seam::Step::DirSync, libc::EIO, 1);
+    let got = advance(&seal, &rec_10205(5, 5));
+    seam::reset();
+    let err = got.expect_err("a failed directory fsync is reported");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{SEAL_WHAT} {} is written but not confirmed durable: the fsync of its \
+             directory {} failed ({}), so it may not survive a crash (#10214)",
+            seal.display(),
+            seal.parent().expect("parent").display(),
+            std::io::Error::from_raw_os_error(libc::EIO)
+        )
+    );
+    assert_eq!(read(&seal), SealState::Sealed(rec_10205(5, 5)));
+    assert_eq!(
+        advance_failure_warning(&err),
+        format!("row attestation seal (#10087) advanced but not confirmed durable: {err:#}")
+    );
+}
+
+/// v1.0.0 #10263 — the best-effort advance warning is worded from the
+/// state: one row per failing funnel step. A step before or at the
+/// rename leaves the old seal and says "not advanced"; the directory
+/// fsync leaves the new seal and says "advanced but not confirmed
+/// durable".
+#[cfg(unix)]
+#[test]
+fn advance_failure_warning_table_10263() {
+    use crate::storage::snapshot_file::seam;
+    let rows: [(seam::Step, &str, SealState); 3] = [
+        (
+            seam::Step::FileSync,
+            "row attestation seal (#10087) not advanced: ",
+            SealState::Sealed(rec_10205(1, 1)),
+        ),
+        (
+            seam::Step::Rename,
+            "row attestation seal (#10087) not advanced: ",
+            SealState::Sealed(rec_10205(1, 1)),
+        ),
+        (
+            seam::Step::DirSync,
+            "row attestation seal (#10087) advanced but not confirmed durable: ",
+            SealState::Sealed(rec_10205(5, 5)),
+        ),
+    ];
+    for (step, prefix, on_disk) in rows {
+        let scratch = scratch_10193();
+        let seal = scratch.path().join(SEAL_DIR).join("db");
+        advance(&seal, &rec_10205(1, 1)).expect("first seal");
+        seam::reset();
+        seam::inject_step_errno_at(step, libc::EIO, 1);
+        let got = advance(&seal, &rec_10205(5, 5));
+        seam::reset();
+        let err = got.expect_err("an injected failure is reported");
+        assert_eq!(
+            advance_failure_warning(&err),
+            format!("{prefix}{err:#}"),
+            "row {step:?}"
+        );
+        assert_eq!(read(&seal), on_disk, "row {step:?}");
+    }
+}

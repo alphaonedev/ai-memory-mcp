@@ -504,12 +504,16 @@ mod tests {
 
     /// Write site 1: the old snapshot the rename replaces.
     fn plant_old_snapshot(dst: &Path) -> anyhow::Result<()> {
-        crate::storage::snapshot_file::write_replacing(dst, "old snapshot", b"old")
+        let durability =
+            crate::storage::snapshot_file::write_replacing(dst, "old snapshot", b"old")?;
+        crate::storage::snapshot_file::require_durable(durability)
     }
 
     /// Write site 2: the entry that keeps the blocking directory non-empty.
     fn plant_blocker_entry(dst: &Path) -> anyhow::Result<()> {
-        crate::storage::snapshot_file::write_replacing(dst, "blocker entry", b"k")
+        let durability =
+            crate::storage::snapshot_file::write_replacing(dst, "blocker entry", b"k")?;
+        crate::storage::snapshot_file::require_durable(durability)
     }
 
     /// A symlink planted at the fixture name is refused with the #8950 named
@@ -517,12 +521,13 @@ mod tests {
     fn assert_refuses_a_planted_link(plant: fn(&Path) -> anyhow::Result<()>) {
         let (_root, hub) = hub_dir();
         let target = hub.join("link-target");
-        crate::storage::snapshot_file::write_new_private_unique(
+        let (_path, durability) = crate::storage::snapshot_file::write_new_private_unique(
             &target,
             "link target",
             LINK_TARGET_BYTES,
         )
         .expect("target");
+        crate::storage::snapshot_file::require_durable(durability).expect("durable target");
         let dst = hub.join("hub-allow.json");
         std::os::unix::fs::symlink(&target, &dst).expect("plant link");
         let err = plant(&dst).expect_err("a fixture write must refuse a planted symlink");

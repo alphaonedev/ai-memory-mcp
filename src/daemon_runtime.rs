@@ -6132,15 +6132,25 @@ pub fn resolve_tls_material(
 /// admitted the boot: mint / renew / reuse the local leaf, or hand back the
 /// operator-supplied pair as unmanaged.
 fn resolve_local_material(key_dir: &Path, bind_host: &str) -> Result<TlsMaterial> {
-    let local = crate::tls_bootstrap::ensure_local_tls(key_dir, bind_host).with_context(|| {
-        format!(
-            "{}: could not generate or renew the local TLS certificate in {} — \
+    let (local, report) = crate::tls_bootstrap::ensure_local_tls_reported(key_dir, bind_host)
+        .with_context(|| {
+            format!(
+                "{}: could not generate or renew the local TLS certificate in {} — \
                          refusing to bind rather than serve plaintext. Fix: {}",
-            crate::transit_encryption::ISSUE_TAG,
-            key_dir.join(crate::tls_bootstrap::TLS_SUBDIR).display(),
-            crate::transit_encryption::REMEDY_SUPPLY_TLS
-        )
-    })?;
+                crate::transit_encryption::ISSUE_TAG,
+                key_dir.join(crate::tls_bootstrap::TLS_SUBDIR).display(),
+                crate::transit_encryption::REMEDY_SUPPLY_TLS
+            )
+        })?;
+    // #10292 — the material is complete on disk; serve it and say it is not
+    // confirmed durable (no control is disabled by serving it).
+    if !report.is_empty() {
+        tracing::warn!(
+            target: crate::transit_encryption::TRACING_TARGET,
+            "#3709: the local TLS material is written but not confirmed durable: {report}; \
+             serving it (#10214)"
+        );
+    }
     match &local.outcome {
         crate::tls_bootstrap::Outcome::OperatorSupplied => {
             tracing::info!(
@@ -8291,53 +8301,10 @@ pub async fn serve(db_path: PathBuf, args: ServeArgs, app_config: &AppConfig) ->
                                 continue;
                             }
                         };
-                        match crate::tls_bootstrap::ensure_local_tls(&key_dir, &host) {
-                            Ok(local) => {
-                                let reissued = matches!(
-                                    local.outcome,
-                                    crate::tls_bootstrap::Outcome::Renewed { .. }
-                                        | crate::tls_bootstrap::Outcome::Generated
-                                );
-                                if reissued {
-                                    match reload
-                                        .reload_from_pem_file(&local.cert_path, &local.key_path)
-                                        .await
-                                    {
-                                        Ok(()) => tracing::warn!(
-                                            target: crate::transit_encryption::TRACING_TARGET,
-                                            days_valid = local.leaf_days_remaining,
-                                            "#3709: renewed the local server certificate and \
-                                             reloaded the listener"
-                                        ),
-                                        Err(e) => tracing::error!(
-                                            target: crate::transit_encryption::TRACING_TARGET,
-                                            error = %e,
-                                            "#3709: renewed the certificate but the listener \
-                                             could not reload it; restart the daemon or {}",
-                                            crate::transit_encryption::REMEDY_TLS_RENEW
-                                        ),
-                                    }
-                                } else if local.leaf_days_remaining
-                                    <= crate::tls_bootstrap::RENEWAL_WINDOW_DAYS
-                                {
-                                    tracing::warn!(
-                                        target: crate::transit_encryption::TRACING_TARGET,
-                                        days_remaining = local.leaf_days_remaining,
-                                        "#3709: the local server certificate is inside its \
-                                         renewal window; {}",
-                                        crate::transit_encryption::REMEDY_TLS_RENEW
-                                    );
-                                }
-                            }
-                            Err(e) => tracing::error!(
-                                target: crate::transit_encryption::TRACING_TARGET,
-                                error = %e,
-                                "#3709: certificate renewal FAILED; the listener keeps its \
-                                 current certificate and will REFUSE at the next boot once it \
-                                 expires — fix now: {}",
-                                crate::transit_encryption::REMEDY_TLS_RENEW
-                            ),
-                        }
+                        // #10292 — a renewal not confirmed durable reloads
+                        // the listener and is logged as such, never FAILED.
+                        let _tick =
+                            crate::tls_bootstrap::renewal_tick(&reload, &key_dir, &host).await;
                     }
                 });
                 server_aux_tasks_for_run
@@ -9323,6 +9290,10 @@ mod daemon_runtime_shutdown_tests;
 #[cfg(test)]
 #[path = "daemon_runtime_1579_tests.rs"]
 mod daemon_runtime_1579_tests;
+
+#[cfg(test)]
+#[path = "daemon_runtime_10292_tests.rs"]
+mod daemon_runtime_10292_tests;
 
 #[cfg(test)]
 #[allow(deprecated)] // DOC-6: tests intentionally exercise legacy AppConfig flat fields

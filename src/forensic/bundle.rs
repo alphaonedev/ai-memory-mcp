@@ -2169,12 +2169,13 @@ mod tests {
         let dir = key_dir_with_8863(&tmp, &[kp_mod::DAEMON_KEYPAIR_LABEL]);
         let priv_path = dir.join("daemon.priv");
         std::fs::remove_file(&priv_path).expect("remove existing priv");
-        crate::storage::snapshot_file::write_new_private_unique(
+        let (_path, durability) = crate::storage::snapshot_file::write_new_private_unique(
             &priv_path,
             "corrupt priv",
             b"not a key 9185",
         )
         .expect("corrupt priv");
+        crate::storage::snapshot_file::require_durable(durability).expect("durable corrupt priv");
         let manifest = signing_manifest_8863();
         let sink = WarnSink9185::default();
         let signed = tracing::subscriber::with_default(sink.subscriber(), || {
