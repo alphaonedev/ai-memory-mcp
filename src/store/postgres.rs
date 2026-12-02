@@ -140,6 +140,8 @@ mod signal_apply_4370;
 mod lock_order_4209;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
+// #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
+mod archive_migrate_9946;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -161,9 +163,9 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
 use super::{
-    CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter, KgBackend,
-    KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry, StoreError,
-    StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
+    ArchiveImportOutcome, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
+    KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry,
+    StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 pub use crate::store::embedding_dim_policy::EmbeddingDimIntent;
@@ -7445,7 +7447,8 @@ impl PostgresStore {
     /// since #3464 took v97 — stamps the LITERAL 95.
     async fn migrate_v95(&self) -> StoreResult<()> {
         debug_assert!(
-            MIGRATION_V95_ATTESTED_WRITE_LEDGER.contains("attested_write_ledger"),
+            MIGRATION_V95_ATTESTED_WRITE_LEDGER
+                .contains(crate::migrate::TABLE_ATTESTED_WRITE_LEDGER),
             "#3419: the v95 DDL doc twin must ship with the binary"
         );
         let mut tx = self
@@ -11392,7 +11395,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            "pending_actions",
+            crate::migrate::TABLE_PENDING_ACTIONS,
             field_names::DEFAULT_TIMEOUT_SECONDS,
             "ALTER TABLE pending_actions ADD COLUMN default_timeout_seconds BIGINT",
         )
@@ -11400,7 +11403,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            "pending_actions",
+            crate::migrate::TABLE_PENDING_ACTIONS,
             field_names::EXPIRED_AT,
             "ALTER TABLE pending_actions ADD COLUMN expired_at TIMESTAMPTZ",
         )
@@ -35047,6 +35050,22 @@ impl MemoryStore for PostgresStore {
         offset: usize,
     ) -> StoreResult<Vec<serde_json::Value>> {
         self.list_archived_pg(namespace, limit, offset).await
+    }
+
+    async fn export_archived_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
+        archive_migrate_9946::export_archived_page_pg(self, namespace, limit, offset).await
+    }
+
+    async fn import_archived(
+        &self,
+        rows: &[crate::portability::read::ArchivedMemoryRow],
+    ) -> StoreResult<ArchiveImportOutcome> {
+        archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {
