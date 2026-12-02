@@ -31,6 +31,10 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::identity::keypair::AgentKeypair;
+use crate::identity::object_owner::{
+    MutationPrincipal, authorize_owner_mutation, funnel as object_funnel, stamp_owner,
+    stored_owner_metadata as skill_owner_metadata,
+};
 use crate::parsing::skill_md;
 use crate::signed_events::{SignedEvent, append_signed_event_no_tx, payload_hash};
 
@@ -249,6 +253,7 @@ pub(super) fn register_core(
     resource_digests: Vec<Vec<u8>>,
     resources: &[(String, String, Vec<u8>)], // (path, kind, content)
     active_keypair: Option<&AgentKeypair>,
+    principal: &MutationPrincipal,
     supersede_guard: SupersedeGuard,
 ) -> Result<RegisterResult, RegisterCoreError> {
     // Build canonical frontmatter JSON for digest computation. #8832 — the
@@ -322,8 +327,9 @@ pub(super) fn register_core(
 
     // Find the current (non-superseded) row for this (namespace, name),
     // carrying its `retired_at` so we can enforce the #2024 retire REFUSE,
-    // and its stored metadata for the #8832 shadow guard. #8832 — a read
-    // error fails closed (it no longer reads as "no current row").
+    // its `metadata` (the owner stamp) for the #8772 owner gate, and its
+    // stored metadata for the #8832 shadow guard. A store fault propagates
+    // (fail closed, per ERRORS-19) instead of reading as "no current row".
     let prev: Option<(String, Option<i64>, String)> = conn
         .query_row(
             "SELECT id, retired_at, metadata FROM skills \
@@ -333,6 +339,21 @@ pub(super) fn register_core(
         )
         .optional()
         .map_err(|e| crate::mcp::error_text::mcp_foreign_err("skill register current row", e))?;
+
+    // #8772 — superseding an existing lineage head is a mutation of that
+    // head: only its recorded owner may do it. Checked INSIDE the BEGIN
+    // IMMEDIATE tx (the owner stamp cannot change between check and write)
+    // and BEFORE the retired REFUSE, so a non-owner learns nothing about the
+    // lineage's retire state.
+    if let Some((prev_id, _, prev_metadata)) = &prev {
+        authorize_owner_mutation(
+            principal,
+            &skill_owner_metadata(prev_metadata),
+            prev_id,
+            object_funnel::SKILL_SUPERSEDE,
+        )
+        .map_err(|e| RegisterCoreError::Text(e.to_string()))?;
+    }
 
     // #2024 — REFUSE re-registration onto a RETIRED lineage. This runs
     // INSIDE the BEGIN IMMEDIATE tx (which took the write lock up front),
@@ -465,14 +486,11 @@ pub(super) fn register_core(
 // Handler
 // ---------------------------------------------------------------------------
 
-/// MCP and CLI entry. The principal a caller-supplied scope binding is held
-/// to is the process's authenticated identity (`AI_MEMORY_AGENT_ID`, else the
-/// durable host default), resolved with no request field: the same identity
-/// `memory_skill_promote_from_reflection` stamps when the request names none.
-/// #8832 (B-10) — the host default (`host:<hostname>`, which differs per
-/// host), an anonymous id and a reserved identity are not resolved
-/// principals: under them every binding is refused and a plain register
-/// is unchanged.
+/// MCP and CLI entry. `mutation_principal` is the resolved caller for the
+/// #8772 owner gate (`MutationPrincipal::from_process_env` for MCP/CLI;
+/// `MutationPrincipal::Granted` for the admin-gated HTTP route). The
+/// #8832 `_visibility` scope binding is held to the process's authenticated
+/// identity (`AI_MEMORY_AGENT_ID`, else the durable host default).
 ///
 /// # Errors
 /// The caller-facing refusal text.
@@ -480,10 +498,12 @@ pub fn handle_skill_register(
     conn: &Connection,
     params: &Value,
     active_keypair: Option<&AgentKeypair>,
+    mutation_principal: &MutationPrincipal,
 ) -> Result<Value, String> {
     let principal = crate::identity::resolve_governance_subject(None, None, "register skills")
         .map_err(|e| e.to_string())?;
-    handle_skill_register_as(conn, params, active_keypair, &principal).map_err(register_error_text)
+    handle_skill_register_as(conn, params, active_keypair, &principal, mutation_principal)
+        .map_err(register_error_text)
 }
 
 /// #8832 — the caller-facing text of a failed register: a typed refusal
@@ -507,6 +527,7 @@ pub(crate) fn handle_skill_register_as(
     params: &Value,
     active_keypair: Option<&AgentKeypair>,
     principal: &str,
+    mutation_principal: &MutationPrincipal,
 ) -> anyhow::Result<Value> {
     use crate::errors::refusal;
     // -----------------------------------------------------------------------
@@ -662,6 +683,12 @@ pub(crate) fn handle_skill_register_as(
             .flag("signed", signs),
     );
 
+    // #8772 — record the registering caller as the lineage owner
+    // (`metadata.agent_id`, outside the digest surface), the stamp every
+    // later supersede / retire / delete is gated on. The resolved caller
+    // wins over any inline frontmatter `agent_id` (the #8497 precedent).
+    stamp_owner(&mut metadata, &caller);
+
     let body_bytes = manifest.body.as_bytes();
 
     // Compute resource digests for the signing surface.
@@ -683,6 +710,7 @@ pub(crate) fn handle_skill_register_as(
         res_digests,
         &resource_files,
         active_keypair,
+        mutation_principal,
         SupersedeGuard::BoundToSamePrincipal,
     )
     .map_err(|e| match e {
@@ -1205,7 +1233,13 @@ mod tests {
     #[test]
     fn rejects_missing_input() {
         let (conn, _dir) = open_db();
-        let err = handle_skill_register(&conn, &json!({}), None).unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         assert!(err.contains("folder_path") || err.contains("inline_skill"));
     }
 
@@ -1213,9 +1247,13 @@ mod tests {
     fn rejects_nonexistent_folder_path() {
         let (conn, dir) = open_db();
         let bad = dir.path().join("no-such-folder");
-        let err =
-            handle_skill_register(&conn, &json!({"folder_path": bad.to_str().unwrap()}), None)
-                .unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({"folder_path": bad.to_str().unwrap()}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         assert!(err.contains("is not a directory"));
     }
 
@@ -1228,6 +1266,7 @@ mod tests {
             &conn,
             &json!({"folder_path": target.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(err.contains("cannot read SKILL.md"));
@@ -1239,7 +1278,13 @@ mod tests {
     fn registers_inline_skill_minimal() {
         let (conn, _dir) = open_db();
         let inline = minimal_skill_md("inline-skill");
-        let v = handle_skill_register(&conn, &json!({"inline_skill": inline}), None).unwrap();
+        let v = handle_skill_register(
+            &conn,
+            &json!({"inline_skill": inline}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap();
         assert_eq!(v["registered"], json!(true));
         assert_eq!(v["namespace"], json!("testns"));
         assert_eq!(v["name"], json!("inline-skill"));
@@ -1257,6 +1302,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-me")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id1 = v1["id"].as_str().unwrap().to_string();
@@ -1266,6 +1312,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-me")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v2["superseded_id"], json!(id1));
@@ -1279,6 +1326,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("signed-skill")}),
             Some(&kp),
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["signed"], json!(true));
@@ -1333,6 +1381,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["registered"], json!(true));
@@ -1358,6 +1407,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["registered"], json!(true));
@@ -1398,6 +1448,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1430,6 +1481,7 @@ mod tests {
             &conn,
             &json!({"folder_path": folder.to_str().unwrap()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1478,7 +1530,13 @@ mod tests {
     fn rejects_malformed_inline_skill() {
         let (conn, _dir) = open_db();
         let bad = "no frontmatter here, just body text";
-        let err = handle_skill_register(&conn, &json!({"inline_skill": bad}), None).unwrap_err();
+        let err = handle_skill_register(
+            &conn,
+            &json!({"inline_skill": bad}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .unwrap_err();
         // The parser surfaces a non-empty error string.
         assert!(!err.is_empty());
     }
@@ -1655,6 +1713,7 @@ mod tests {
                 "parameters_schema": "not-an-object",
             }),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap_err();
         assert!(
@@ -1682,6 +1741,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": inline, "parameters_schema": schema.clone()}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         let id = v["id"].as_str().unwrap();
@@ -1705,6 +1765,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("fresh-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v["version"], json!(1));
@@ -1717,6 +1778,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v1["version"], json!(1));
@@ -1724,6 +1786,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v2["version"], json!(2));
@@ -1731,6 +1794,7 @@ mod tests {
             &conn,
             &json!({"inline_skill": minimal_skill_md("chain-version")}),
             None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
         )
         .unwrap();
         assert_eq!(v3["version"], json!(3));
@@ -1796,8 +1860,13 @@ mod jail_3762_tests {
             "precondition: the alias spelling and the resolved spelling differ"
         );
 
-        let err = handle_skill_register(&conn, &json!({"folder_path": folder_spelling}), None)
-            .expect_err("a folder without SKILL.md must be refused");
+        let err = handle_skill_register(
+            &conn,
+            &json!({"folder_path": folder_spelling}),
+            None,
+            &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+        )
+        .expect_err("a folder without SKILL.md must be refused");
         assert!(
             !err.contains(&canon_spelling),
             "the resolved folder path must not reach the caller: {err}"

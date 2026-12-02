@@ -897,12 +897,6 @@ pub use calibrate_confidence::handle_calibrate_confidence;
 pub use dependents_of_invalidated::handle_dependents_of_invalidated;
 pub use export_reflection::handle_export_reflection;
 pub(crate) use export_reflection::handle_export_reflection_for_caller;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use export_reflection::{
-    handle_export_reflection_with_reader,
-    read_reflection_member_for_test as read_reflection_member, row_version_mismatch_msg,
-};
 pub use pending::{DlqListError, handle_subscription_dlq_list, handle_subscription_dlq_list_for};
 pub use reflect::{handle_reflect, handle_reflect_caller};
 // Consumed only by the postgres SAL HTTP branch in `route_1111`, which is
@@ -3032,7 +3026,12 @@ fn dispatch_memory_dependents_of_invalidated(ctx: &ToolDispatchCtx<'_>) -> Resul
 }
 
 fn dispatch_memory_skill_register(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_register(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_register(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 fn dispatch_memory_skill_list(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
@@ -3072,11 +3071,21 @@ fn dispatch_memory_skill_compositional_context(ctx: &ToolDispatchCtx<'_>) -> Res
 }
 
 fn dispatch_memory_skill_retire(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_retire(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_retire(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 fn dispatch_memory_skill_delete(ctx: &ToolDispatchCtx<'_>) -> Result<Value, String> {
-    handle_skill_delete(ctx.conn, ctx.arguments, ctx.active_keypair)
+    handle_skill_delete(
+        ctx.conn,
+        ctx.arguments,
+        ctx.active_keypair,
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
 }
 
 /// `memory_offload` dispatch — resolves caller's agent_id through the

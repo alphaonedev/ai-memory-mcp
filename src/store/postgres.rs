@@ -141,8 +141,6 @@ mod signal_apply_4370;
 mod lock_order_4209;
 // #9945 — the archive purge funnel, typed bound (qual_10 budget).
 mod archive_purge_9945;
-// #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
-mod archive_migrate_9946;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -166,9 +164,9 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
 use super::{
-    ArchiveImportOutcome, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
-    KgBackend, KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry,
-    StoreError, StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
+    CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter, KgBackend,
+    KgInvalidateRow, KgQueryRow, KgTimelineRow, MemoryStore, ReplayTranscriptEntry, StoreError,
+    StoreResult, UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
 };
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 pub use crate::store::embedding_dim_policy::EmbeddingDimIntent;
@@ -7488,8 +7486,7 @@ impl PostgresStore {
     /// since #3464 took v97 — stamps the LITERAL 95.
     async fn migrate_v95(&self) -> StoreResult<()> {
         debug_assert!(
-            MIGRATION_V95_ATTESTED_WRITE_LEDGER
-                .contains(crate::migrate::TABLE_ATTESTED_WRITE_LEDGER),
+            MIGRATION_V95_ATTESTED_WRITE_LEDGER.contains("attested_write_ledger"),
             "#3419: the v95 DDL doc twin must ship with the binary"
         );
         let mut tx = self
@@ -11466,7 +11463,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            crate::migrate::TABLE_PENDING_ACTIONS,
+            "pending_actions",
             field_names::DEFAULT_TIMEOUT_SECONDS,
             "ALTER TABLE pending_actions ADD COLUMN default_timeout_seconds BIGINT",
         )
@@ -11474,7 +11471,7 @@ impl PostgresStore {
 
         add_column_if_missing(
             &mut tx,
-            crate::migrate::TABLE_PENDING_ACTIONS,
+            "pending_actions",
             field_names::EXPIRED_AT,
             "ALTER TABLE pending_actions ADD COLUMN expired_at TIMESTAMPTZ",
         )
@@ -17786,6 +17783,35 @@ async fn pg_advisory_lock_action_edges(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), sqlx::Error> {
     pg_advisory_xact_lock_key(tx, PG_ACTION_EDGES_LOCK_KEY).await
+}
+
+/// #8557 / #8790 — the ONE owner gate (`authorize_owner_mutation_on`) on
+/// the context principal, as the `PermissionDenied` envelope the sqlite twin
+/// returns (`target` = the namespace or the `from` action the caller named).
+///
+/// # Errors
+/// `PermissionDenied` with reason `CALLER_DOES_NOT_OWN_OBJECT`.
+fn pg_owner_gate(
+    ctx: &CallerContext,
+    owner_metadata: &serde_json::Value,
+    object_id: &str,
+    funnel: &'static str,
+    target: &str,
+) -> StoreResult<()> {
+    use crate::identity::object_owner::{
+        MutationPrincipal, OWNER_GATE_ACTION, authorize_owner_mutation_on,
+    };
+    authorize_owner_mutation_on(
+        &MutationPrincipal::from_context(ctx),
+        owner_metadata,
+        object_id,
+        crate::identity::owner_stamp::MutationSite::postgres(funnel),
+    )
+    .map_err(|refusal| StoreError::PermissionDenied {
+        action: OWNER_GATE_ACTION.to_string(),
+        target: target.to_string(),
+        reason: refusal.to_string(),
+    })
 }
 
 /// v1.0.0 #3535 — the ONE single-key transaction-scoped advisory lock.
@@ -30532,7 +30558,7 @@ impl MemoryStore for PostgresStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -30547,6 +30573,28 @@ impl MemoryStore for PostgresStore {
         pg_advisory_lock_action_edges(&mut tx)
             .await
             .map_err(|e| to_store_err("action_add_edge advisory lock", e))?;
+        // #8790 — the caller must own both existing endpoints (the sqlite
+        // twin's `authorize_action_edge`); a missing endpoint keeps its
+        // shipped answer from the insert below.
+        if !ctx.bypass_visibility {
+            for endpoint in [from_action, to_action] {
+                let owner: Option<Option<String>> =
+                    sqlx::query_scalar("SELECT agent_id FROM actions WHERE id = $1")
+                        .bind(endpoint)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|e| to_store_err("action_add_edge owner lookup", e))?;
+                if let Some(owner) = owner {
+                    pg_owner_gate(
+                        ctx,
+                        &crate::identity::object_owner::optional_owner_metadata(owner.as_deref()),
+                        endpoint,
+                        crate::identity::object_owner::funnel::ACTION_ADD_EDGE,
+                        from_action,
+                    )?;
+                }
+            }
+        }
         self.add_action_edge_in_transaction(&mut tx, from_action, to_action, edge_type, now)
             .await?;
         tx.commit()
@@ -34918,6 +34966,18 @@ impl MemoryStore for PostgresStore {
         .await
         .map_err(|e| to_store_err("entity_register prior lookup", e))?;
 
+        // #8557 — merging aliases into an EXISTING entity is owner-gated on
+        // the context principal (the sqlite twin's `entity_register_as`).
+        if let Some((prior_id, prior_meta)) = prior.as_ref() {
+            pg_owner_gate(
+                ctx,
+                prior_meta,
+                prior_id,
+                crate::identity::object_owner::funnel::ENTITY_REGISTER,
+                namespace,
+            )?;
+        }
+
         // Detect a colliding non-entity row at (title, namespace).
         // The list-then-filter above only finds entity rows; a
         // non-entity collision lives in `find_by_title_namespace`.
@@ -35127,22 +35187,6 @@ impl MemoryStore for PostgresStore {
         offset: usize,
     ) -> StoreResult<Vec<serde_json::Value>> {
         self.list_archived_pg(namespace, limit, offset).await
-    }
-
-    async fn export_archived_page(
-        &self,
-        namespace: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
-        archive_migrate_9946::export_archived_page_pg(self, namespace, limit, offset).await
-    }
-
-    async fn import_archived(
-        &self,
-        rows: &[crate::portability::read::ArchivedMemoryRow],
-    ) -> StoreResult<ArchiveImportOutcome> {
-        archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {

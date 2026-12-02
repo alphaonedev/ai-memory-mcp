@@ -19,12 +19,10 @@ use crate::db;
 use crate::models::{AgentRegistration, Memory, MemoryLink, Tier};
 use crate::storage::execute_owner_8577 as execute_owner;
 
-mod archive_migrate_9946;
-
 use super::{
-    ArchiveImportOutcome, BoxBackendError, CallerContext, Capabilities, CaptureTurnResult,
-    CaptureTurnWrite, Filter, MemoryStore, ReplayTranscriptEntry, StoreError, StoreResult,
-    UpdatePatch, VerifyFilter, VerifyLinkReport, VerifyReport,
+    BoxBackendError, CallerContext, Capabilities, CaptureTurnResult, CaptureTurnWrite, Filter,
+    MemoryStore, ReplayTranscriptEntry, StoreError, StoreResult, UpdatePatch, VerifyFilter,
+    VerifyLinkReport, VerifyReport,
 };
 use crate::quotas::{self, QuotaStatus};
 
@@ -254,6 +252,21 @@ fn box_err<E: std::fmt::Display + 'static>(e: E) -> StoreError {
         return StoreError::SchemaAheadOfBinary { detail };
     }
     StoreError::Backend(BoxBackendError::new(e.to_string()))
+}
+
+/// #8557 / #8790 — the stored-object owner refusal as the ONE
+/// `PermissionDenied` envelope the postgres twin returns; anything else is
+/// a backend error.
+fn owner_refusal_or_backend(e: &anyhow::Error, target: &str) -> StoreError {
+    if crate::identity::object_owner::is_owner_refusal(e) {
+        StoreError::PermissionDenied {
+            action: crate::identity::object_owner::OWNER_GATE_ACTION.to_string(),
+            target: target.to_string(),
+            reason: crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT.to_string(),
+        }
+    } else {
+        box_anyhow_ref(e)
+    }
 }
 
 /// [`box_err`] for a BORROWED `anyhow::Error` (a delegate that first inspects
@@ -3096,7 +3109,7 @@ impl MemoryStore for SqliteStore {
 
     async fn action_add_edge(
         &self,
-        _ctx: &CallerContext,
+        ctx: &CallerContext,
         from_action: &str,
         to_action: &str,
         edge_type: crate::models::EdgeType,
@@ -3104,6 +3117,15 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<()> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
+        // #8790 — the caller must own both existing endpoints.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        crate::identity::object_owner::authorize_action_edge(
+            &conn,
+            &principal,
+            from_action,
+            to_action,
+        )
+        .map_err(|e| owner_refusal_or_backend(&e, from_action))?;
         // #3008 — a self-edge / ordering-cycle edge is refused (would wedge the
         // frontier). The typed outcome is mapped to an integrity error here.
         match crate::actions::add_edge(&conn, from_action, to_action, edge_type, now)
@@ -5008,15 +5030,18 @@ impl MemoryStore for SqliteStore {
             reason: m.to_string(),
         })?;
         let conn = self.state.lock().await;
-        db::entity_register(
+        // #8557 — the alias merge is owner-gated on the context principal.
+        let principal = crate::identity::object_owner::MutationPrincipal::from_context(ctx);
+        db::entity_register_as(
             &conn,
             canonical_name,
             namespace,
             aliases,
             extra_metadata,
             Some(&owner),
+            &principal,
         )
-        .map_err(box_err)
+        .map_err(|e| owner_refusal_or_backend(&e, namespace))
     }
 
     /// FX-C2-batch5 — list archived memories. Thin delegate to
@@ -5030,25 +5055,6 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<Vec<serde_json::Value>> {
         let conn = self.state.lock().await;
         db::list_archived(&conn, namespace, limit, offset).map_err(box_err)
-    }
-
-    async fn export_archived_page(
-        &self,
-        namespace: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> StoreResult<Vec<crate::portability::read::ArchivedMemoryRow>> {
-        let conn = self.state.lock().await;
-        archive_migrate_9946::export_archived_page_sqlite(&conn, namespace, limit, offset)
-    }
-
-    async fn import_archived(
-        &self,
-        rows: &[crate::portability::read::ArchivedMemoryRow],
-    ) -> StoreResult<ArchiveImportOutcome> {
-        self.gate_record_stop()?;
-        let conn = self.state.lock().await;
-        archive_migrate_9946::import_archived_sqlite(&conn, rows)
     }
 
     async fn archive_stats(&self) -> StoreResult<serde_json::Value> {

@@ -127,6 +127,7 @@ pub fn handle_skill_promote_from_reflection(
         active_keypair,
         &caller,
         read_caller.as_deref(),
+        &crate::identity::object_owner::MutationPrincipal::from_process_env(),
     )
     .map_err(|error| {
         crate::mcp::error_text::mcp_foreign_err("skill_promote_from_reflection", error)
@@ -135,6 +136,8 @@ pub fn handle_skill_promote_from_reflection(
 
 /// Shared SQLite promotion body. HTTP preserves its authenticated actor separately
 /// from the enrolled-admin read exemption; MCP preserves its unset-identity posture.
+/// `principal` is the #8771/#8772 owner-gate principal for superseding an
+/// existing lineage head (the admin-gated HTTP route passes `Granted`).
 #[allow(clippy::too_many_lines)]
 pub(crate) fn handle_skill_promote_for_caller(
     conn: &Connection,
@@ -142,6 +145,7 @@ pub(crate) fn handle_skill_promote_for_caller(
     active_keypair: Option<&AgentKeypair>,
     caller: &str,
     read_caller: Option<&str>,
+    principal: &crate::identity::object_owner::MutationPrincipal,
 ) -> anyhow::Result<Value> {
     // ─── 1. Argument parsing ────────────────────────────────────────────
     let reflection_id = params[field_names::REFLECTION_ID]
@@ -354,6 +358,8 @@ pub(crate) fn handle_skill_promote_for_caller(
             map.insert(field_names::PARAMETERS_SCHEMA.to_string(), schema.clone());
         }
     }
+    // #8772 — the promoting caller is the recorded owner of the new head.
+    crate::identity::object_owner::stamp_owner(&mut metadata, caller);
 
     // ─── 6. Compute per-resource digests for the signing surface ───────
     let res_digests: Vec<Vec<u8>> = resources
@@ -390,6 +396,7 @@ pub(crate) fn handle_skill_promote_for_caller(
         res_digests,
         &resources,
         active_keypair,
+        principal,
         // #8832 — promote's binding is substrate-derived, so its supersede
         // rule is unchanged (the shadow guard is the register path's).
         SupersedeGuard::Unguarded,
@@ -506,7 +513,9 @@ fn register_core_error(error: RegisterCoreError) -> anyhow::Error {
         RegisterCoreError::Refused(refusal) => return anyhow::Error::new(refusal),
         RegisterCoreError::Text(msg) => msg,
     };
-    if msg.starts_with("skill lineage '") && msg.ends_with(RETIRED_LINEAGE_REFUSAL_SUFFIX) {
+    if (msg.starts_with("skill lineage '") && msg.ends_with(RETIRED_LINEAGE_REFUSAL_SUFFIX))
+        || msg == crate::errors::msg::CALLER_DOES_NOT_OWN_OBJECT
+    {
         crate::errors::refusal(msg)
     } else {
         anyhow::Error::msg(msg)
@@ -555,7 +564,14 @@ mod tests {
         params: &Value,
         keypair: Option<&AgentKeypair>,
     ) -> anyhow::Result<Value> {
-        super::handle_skill_promote_for_caller(conn, params, keypair, "ai:test", None)
+        super::handle_skill_promote_for_caller(
+            conn,
+            params,
+            keypair,
+            "ai:test",
+            None,
+            &crate::identity::object_owner::MutationPrincipal::Unbound,
+        )
     }
 
     use super::*;
