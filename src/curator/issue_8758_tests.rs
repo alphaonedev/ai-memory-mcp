@@ -477,19 +477,8 @@ mod sal {
         audit_matrix(&store).await;
     }
 
-    /// Skips only when the URL is unset; a set but unreachable URL fails.
-    #[cfg(feature = "sal-postgres")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn issue_8758_audit_private_and_collective_never_share_a_prompt_postgres() {
-        let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
-            return;
-        };
-        let _dag = crate::test_support::no_lineage_dag_guard();
-        let store = crate::store::postgres::PostgresStore::connect(&url)
-            .await
-            .expect("connect");
-        audit_matrix(&store).await;
-    }
+    // PostgreSQL twin lives in `tests/curator_owner_scope_partition_8758_pg.rs`
+    // (isolated per-run OwnedScratchDb + satisfies #6344 LIB_PG_PREFIXES).
 
     /// The sqlite autonomy Pass-1 (`run_autonomy_passes`) on the same scenario.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
