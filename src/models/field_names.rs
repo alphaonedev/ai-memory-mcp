@@ -592,6 +592,10 @@ pub const STANDARD_ID: &str = "standard_id";
 pub const STANDARDS_WITHHELD: &str = "standards_withheld";
 /// `storage_backend` — wire/row field name.
 pub const STORAGE_BACKEND: &str = "storage_backend";
+/// `memory_transcripts` — table name.
+pub const MEMORY_TRANSCRIPTS: &str = "memory_transcripts";
+/// `subscription_events` — table name.
+pub const SUBSCRIPTION_EVENTS: &str = "subscription_events";
 /// `subscription_id` — wire/row field name.
 pub const SUBSCRIPTION_ID: &str = "subscription_id";
 /// `subscriptions` — wire/row field name.

@@ -182,7 +182,7 @@ pub const TABLES: &[TableSpec] = &[
         retention: Append,
     },
     TableSpec {
-        table: "subscriptions",
+        table: field_names::SUBSCRIPTIONS,
         cols: &[
             ("id", Text),
             ("url", Text),
@@ -202,7 +202,7 @@ pub const TABLES: &[TableSpec] = &[
         retention: Append,
     },
     TableSpec {
-        table: "subscription_events",
+        table: field_names::SUBSCRIPTION_EVENTS,
         cols: &[
             ("id", Int),
             ("subscription_id", Text),
@@ -234,7 +234,7 @@ pub const TABLES: &[TableSpec] = &[
         retention: Supersede,
     },
     TableSpec {
-        table: "memory_transcripts",
+        table: field_names::MEMORY_TRANSCRIPTS,
         cols: &[
             ("id", Text),
             ("namespace", Text),
