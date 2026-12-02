@@ -2209,7 +2209,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -2218,7 +2218,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -10521,6 +10521,9 @@ pub fn consolidate_with_expected_versions(
         // `consolidated_from_agents` for forensic attribution.
         // The consolidator's own agent_id becomes `agent_id` on the result.
         let mut source_agent_ids: Vec<String> = Vec::new();
+        // #8443 — each source's metadata, folded into the result's effective
+        // principal after the read loop (a missing key is not owner content).
+        let mut source_metas: Vec<serde_json::Value> = Vec::new();
         // v0.9.0 G13-mem (#1859) — per-source identity captured for the
         // disposition + CONSOLIDATE-leaf pass below: (id, cid, version,
         // namespace). Populated in this same read so the derived_from
@@ -10568,8 +10571,15 @@ pub fn consolidate_with_expected_versions(
                     // Merge metadata: later values overwrite earlier ones on key conflict.
                     // Intentionally SKIP `agent_id` to avoid last-write-wins forgery;
                     // the consolidator's id is authoritative on the result.
+                    // #8443 — the content principal is FOLDED over every source
+                    // below, never last-write-wins: a merge must not turn a
+                    // foreign source's content into owner content.
+                    source_metas.push(mem.metadata.clone());
                     if let serde_json::Value::Object(map) = mem.metadata {
                         for (k, v) in map {
+                            if k == crate::role_grounding::META_CONTENT_PRINCIPAL {
+                                continue;
+                            }
                             if k == "agent_id" {
                                 if let serde_json::Value::String(aid) = &v
                                     && !source_agent_ids.contains(aid)
@@ -10636,6 +10646,20 @@ pub fn consolidate_with_expected_versions(
             "agent_id".to_string(),
             serde_json::Value::String(consolidator_agent_id.to_string()),
         );
+        // #8443 — whose content the merged row is (owner / the one publisher /
+        // `mixed`); a substrate pass takes the namespace owner as its hint.
+        let ns_owner = substrate_authored.then(|| namespace_owner(conn, namespace));
+        if let Some(folded) = crate::role_grounding::fold_consolidated(
+            &source_metas,
+            ns_owner,
+            namespace,
+            consolidator_agent_id,
+        ) {
+            merged_metadata.insert(
+                crate::role_grounding::META_CONTENT_PRINCIPAL.to_string(),
+                serde_json::Value::String(folded.as_str().to_string()),
+            );
+        }
         if !source_agent_ids.is_empty() {
             merged_metadata.insert(
                 "consolidated_from_agents".to_string(),
@@ -12429,6 +12453,8 @@ pub fn entity_register_as(
                 serde_json::Value::Object(m) => m.clone(),
                 _ => serde_json::Map::new(),
             };
+            // #8443: `content_principal` is server-stamped; a caller value is dropped.
+            meta_map.remove(crate::role_grounding::META_CONTENT_PRINCIPAL);
             meta_map.insert(
                 "kind".to_string(),
                 serde_json::Value::String(ENTITY_KIND.to_string()),
@@ -18471,7 +18497,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                             -- merge must not unbind a locally-bound key.
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ), '$.agent_id')
@@ -18482,7 +18508,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                         COALESCE(
                             (SELECT json_group_object(key, value)
                              FROM json_each(memories.metadata)
-                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'agent_pubkey', 'pubkey_bound_at')),
+                             WHERE key IN ('agent_id', 'derived_from', 'consolidated_from_agents', 'content_principal', 'agent_pubkey', 'pubkey_bound_at')),
                             '{{}}'
                         )
                     ) END,
@@ -23543,7 +23569,7 @@ fn evaluate_level(
 ///
 /// #4043 — a read fault is an `Err`, never "no owner" (an Owner gate evaluated
 /// against a missing owner must not be reached on evidence nobody read).
-fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
+pub(crate) fn namespace_owner(conn: &Connection, namespace: &str) -> Result<Option<String>> {
     // build_namespace_chain returns top-down (`["*", root, ..., leaf]`).
     // We want leaf-first so the most-specific owner wins, matching how
     // resolve_governance_policy picks up the most-specific policy.

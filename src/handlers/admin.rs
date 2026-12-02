@@ -1520,6 +1520,8 @@ pub async fn import_memories(
                     serde_json::Value::String(orig.clone()),
                 );
             }
+            // #8443 (arXiv 2610.38209) - never keep a claimed content_principal.
+            crate::role_grounding::restamp_untrusted_import(obj, original.as_deref(), &caller);
         }
         original
     };
@@ -1559,8 +1561,11 @@ pub async fn import_memories(
         // but the ctx is the auth principal so visibility filters
         // applied INSIDE store_inner (e.g., upsert dedup lookup)
         // see the actual caller.
+        // #8443: the principal on each row was re-derived by
+        // `restamp_untrusted_import` above; the SAL strip must keep it.
         let ctx = crate::store::CallerContext::for_agent(caller.clone())
-            .with_capability(capability.clone());
+            .with_capability(capability.clone())
+            .with_server_stamped_principal();
         // #10034 ruling points 1-2 — this backend writes each row in its own
         // transaction, so the sidecar cannot share one with the rows. Every
         // check that can be made before a write is made here: an

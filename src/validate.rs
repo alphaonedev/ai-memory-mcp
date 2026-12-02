@@ -362,6 +362,8 @@ pub fn validate_source(source: &str) -> Result<()> {
 ///   forge a substrate-originated wake.
 /// - `"a2a-hub"` and its `/...` scoped forms → the hub delegation's
 ///   authority domain (#3578), never a wire caller principal.
+/// - `"ai:curator"` → the background passes' writer id (#8443): rows a pass
+///   formed are substrate content, so a wire caller must not claim it.
 /// - `"system"` → `src/handlers/hook_subscribers.rs` (stamped on
 ///   legacy-rewrite rows; also matched as the unowned-marker sentinel
 ///   in cross-tenant gates, so wire spoofing it would let the caller
@@ -377,7 +379,16 @@ pub const RESERVED_AGENT_IDS: &[&str] = &[
     crate::identity::sentinels::GOVERNANCE_INTERNAL,
     crate::identity::sentinels::EMBEDDING_BACKFILL,
     crate::identity::sentinels::WAKE_HUB_PRODUCER,
+    // #8443 (sec S1): the writer id every background pass (curator,
+    // compaction, reflection, persona, autonomy) writes under. A wire caller
+    // that could claim it would have its rows read as the substrate's own
+    // (owner content) by those passes.
+    crate::identity::sentinels::AI_CURATOR,
     crate::identity::hub_delegation::A2A_HUB_SCOPE,
+    // #8443 (sec M4): the content-principal words `owner` / `unknown` /
+    // `mixed` are NOT reserved agent ids. An agent named `owner` stays a valid
+    // writer; the grounding seam (`ContentPrincipal::from_agent_id_or_unknown`)
+    // records such an author as `unknown`, never as the role it spells.
 ];
 
 /// Shape-only validation for an agent identifier — the pre-#977
@@ -483,6 +494,26 @@ pub fn validate_agent_id(agent_id: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The ONE writer-id check for a reflection, shared by the sqlite and postgres
+/// reflect paths (issue #8443, code C-1). The substrate curator writes its
+/// reflections under the reserved [`crate::identity::sentinels::AI_CURATOR`]
+/// id, so an `internal` write (an admin / substrate context: sqlite's
+/// unscoped `caller == None`, postgres' `ctx.bypass_visibility`) naming
+/// exactly that id is shape-checked only. Every other write, and every
+/// non-internal write naming it, runs the full wire [`validate_agent_id`]
+/// and is refused (fail closed).
+///
+/// # Errors
+///
+/// Returns the [`validate_agent_id`] error (or the shape error) unchanged.
+pub fn validate_reflect_writer(agent_id: &str, internal: bool) -> Result<()> {
+    if internal && agent_id == crate::identity::sentinels::AI_CURATOR {
+        validate_agent_id_shape(agent_id)
+    } else {
+        validate_agent_id(agent_id)
+    }
 }
 
 /// Fixed refusal text for an invalid notify recipient (#4338). It never
