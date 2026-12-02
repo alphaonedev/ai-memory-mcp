@@ -14624,6 +14624,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 }
 
 mod pubkey_history;
+pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
 use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
@@ -14631,13 +14632,13 @@ pub use pubkey_history::{
     bind_agent_pubkey_with_signing_key, consume_pubkey_bind_challenge, issue_pubkey_bind_challenge,
     prove_possession_with_conn, reap_expired_pubkey_bind_challenges,
 };
+pub(crate) use pubkey_history::{
+    LineageRebindStep, restore_lineage_bindings_no_tx, select_agent_pubkey_version_at,
+    strip_unproven_agent_pubkey_binding, validate_agent_pubkey_transition_time,
+};
 #[cfg(feature = "sal-postgres")]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
-};
-pub(crate) use pubkey_history::{
-    select_agent_pubkey_version_at, strip_unproven_agent_pubkey_binding,
-    validate_agent_pubkey_transition_time,
 };
 
 /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
