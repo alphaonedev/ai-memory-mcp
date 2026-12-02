@@ -51,30 +51,27 @@ XTRACE = re.compile(r"(?:\bset\s+(?:-\S*x\S*|[-+]o\s+xtrace)|\bxtrace\b|\bBASH_X
 GUARD = 'if [ "${CI_NODE:-}" = "macos-fed" ]; then'
 CALL = re.compile(r'^\s*if ! python3 -I ' + re.escape(HELPER) + r' --url-file "\$url_file"; then$')
 URL_VARS = re.compile(r"\$\{?(?:base_url|new_url)\b|\$\(cat\b")
-READ = 'base_url="$(cat "$url_file")"'
+READ = 'url_file="$HOME/.ai-memory-ci-fed-url"'
 URL_REF = re.compile(r"\$\{?(?:url_file|base_url|new_url|head|q)\b|ai-memory-ci-fed-url")
 URL_NAMES = re.compile(r"\b(?:url_file|base_url|new_url|head|q)\b")
 EXPORTS = re.compile(r"^(?:export|declare\s+-\S*x|typeset\s+-\S*x|readonly)\b(.*)$")
 ENV_DUMP = re.compile(r"(?:^|[;&|(]\s*)(?:env|printenv|compgen\s+-[vA]|(?:export|declare|typeset)\s+-p|set)\s*(?:$|[;&|)])")
-# The reviewed lines that use the URL.  psql "$base_url"/"$new_url" on argv and the $GITHUB_ENV write are #6172.
+# The reviewed lines that use the URL.
 URL_LINES = frozenset((
     'url_file="$HOME/.ai-memory-ci-fed-url"',
     'if [ ! -f "$url_file" ]; then',
     'echo "::error::enterprise-fed leg on $RUNNER_NAME is missing $url_file — the native pg tier URL is not'
     ' provisioned on this node"',
-    READ,
-    'if ! psql "$base_url" -v ON_ERROR_STOP=1 -c "CREATE DATABASE \\"$CI_FED_DB\\";"; then',
-    'case "$base_url" in',
-    '*\\?*) q="?${base_url#*\\?}"; head="${base_url%%\\?*}" ;;',
-    '*)    q=""; head="$base_url" ;;',
-    'new_url="${head%/*}/${CI_FED_DB}${q}"',
     'if ! python3 -I scripts/ci/ensure-age-extension.py --url-file "$url_file"; then',
-    'if ! psql "$new_url" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS'
-    ' vector;"; then',
-    'echo "AI_MEMORY_TEST_POSTGRES_URL=$new_url" >> "$GITHUB_ENV"',
-    # #6383: the per-binary isolation wrapper takes the URL through its environment, never argv.
-    'AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 scripts/test/pg_isolated_binary.py setup --db "$CI_FED_DB"'
-    ' --jobs 8 --emit-env >> "$GITHUB_ENV"',
+    # #8187: the credential never reaches argv or a shell variable; every tier use goes through the helpers.
+    'if ! python3 -I scripts/ci/check-tier-password.py --url-file "$url_file"; then',
+    # #8686: the credential pre-flight reads the file itself; the password reaches psql only via PGPASSWORD.
+    'if ! python3 -I scripts/ci/tier_cred_preflight.py --url-file "$url_file"; then',
+    'if ! python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" -- psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \\"$CI_FED_DB\\";"; then',
+    'if ! python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age; CREATE EXTENSION IF NOT EXISTS vector;"; then',
+    'python3 -I scripts/ci/tier_credential.py github-env --url-file "$url_file" --database "$CI_FED_DB"',
+    # #9592: the wrapper setup moved out of this step into scripts/ci/pg_isolate_serial_step.py, which passes the
+    # URL through the child environment only (gate check_pg_isolate_invariants.py, G1 and the source rows).
 ))
 
 
@@ -185,7 +182,7 @@ def node_provenance_problems(text):
 
 
 HELPER_SUITE = "scripts/test/test_ensure_age_extension_6161.py"
-HELPER_SUITE_STEP = ["- name: AGE self-heal helper unit test (#6161)", "run: python3 " + HELPER_SUITE]
+HELPER_SUITE_STEP = ["- name: AGE self-heal helper unit test (#6161)", "run: python3 -I " + HELPER_SUITE]
 
 
 def classify_job(text):
@@ -281,7 +278,7 @@ class TestAgeHelperIsolated6339(unittest.TestCase):
             "Y06 || true": (step, step[:-1] + " || true\n"),
             "Y07 continue-on-error": (step, step + "        continue-on-error: true\n"),
             "if: false": (step, step.replace("\n        run:", "\n        if: false\n        run:")),
-            "run changed": (step, step.replace("python3 " + HELPER_SUITE, "python3 -c pass")),
+            "run changed": (step, step.replace("python3 -I " + HELPER_SUITE, "python3 -I -c pass")),
             "suite filtered": (step, step[:-1] + " -k nothing\n"),
             "step duplicated as a no-op": (step, step + "      - name: again\n        run: echo " + HELPER_SUITE + "\n"),
             "job continue-on-error": (job_key, job_key.replace("    outputs:", "    continue-on-error: true\n    outputs:")),
@@ -323,7 +320,7 @@ class TestAgeHelperIsolated6339(unittest.TestCase):
             "::debug:: URL": (READ, READ + '\n          echo "::debug::${new_url:-$base_url}"'),
             "::notice:: URL": (NOTICE, NOTICE.replace("pointed AI_MEMORY_TEST_POSTGRES_URL at it", "set $new_url")),
             "URL copied to another name": (READ, READ + '\n          u="$base_url"'),
-            "URL head on argv": ('new_url="${head%/*}', 'logger "$head"\n          new_url="${head%/*}'),
+            "URL head on argv": (READ, READ + '\n          logger "$head"'),
             "URL to stderr": (READ, READ + '\n          echo "$base_url" >&2'),
         }
         for name, (old, new) in mutants.items():

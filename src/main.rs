@@ -31,7 +31,7 @@ use ai_memory::tls;
 // (color init, OnceLock-backed permissions/hmac/audit posture) and
 // can call `std::process::exit(78)` on a bad hmac secret, which would
 // abort the test harness. Its individual steps are covered indirectly:
-//   - `config::AppConfig::load_for_boot` / `write_default_if_missing` — config tests
+//   - `config::AppConfig::load_for_boot` / `write_default_if_missing` — config tests (writing commands only, #9620)
 //     (+ `tests/boot_fail_closed_config_3166.rs` drives the real binary)
 //   - `daemon_runtime::apply_startup_env` / `apply_anonymize_default` — daemon_runtime tests
 //   - `config::set_active_permissions_mode` / `set_active_hooks_hmac_secret`
@@ -56,6 +56,13 @@ use ai_memory::tls;
 // built runtime that mirrors the previous `#[tokio::main]` default
 // (multi-thread + all drivers enabled).
 fn main() -> Result<()> {
+    // #10421 / #3516 — identify this process as the shipped CLI binary before
+    // any config or witness resolution runs so the `test-support` feature
+    // unified by `cargo test` never redirects an unmarked operator binary away
+    // from `<config>/ai-memory/witness-keys/`.
+    #[cfg(feature = "test-support")]
+    ai_memory::identity::test_key_dir::mark_cli_binary();
+
     color::init();
 
     // #3166 — parse argv FIRST. `Cli::parse()` reads only the process argv
@@ -152,7 +159,16 @@ fn main() -> Result<()> {
             }
         }
     };
-    config::AppConfig::write_default_if_missing();
+    // #9620 — only a command that WRITES state seeds the default config, and
+    // a refused write is reported by path (rust-1-98 ERRORS-19), never
+    // dropped. Read-only and diagnostic verbs do not write the config file.
+    if writes_default_config(&cli.command)
+        && let Err(e) = config::AppConfig::write_default_if_missing()
+    {
+        let path = config::AppConfig::config_path()
+            .map_or_else(|| "<unresolved>".to_string(), |p| p.display().to_string());
+        eprintln!("ai-memory: WARN could not write the default config {path}: {e}");
+    }
 
     // #1889 — ALL env mutation (passphrase-file export + anonymize seeding)
     // happens HERE, synchronously, before any thread (tracing appender worker,
@@ -416,7 +432,7 @@ fn main() -> Result<()> {
         &app_config,
         hosts_ledger_writers(&cli.command),
         ledger_writer(&cli.command),
-        is_key_provisioning_verb(&cli.command),
+        boot_key_setup(&cli.command),
         &app_config.effective_db_explicit(cli.db.as_deref()),
     ) {
         // #4199 — only under AI_MEMORY_REQUIRE_FORENSIC_SINK (pinned by
@@ -450,6 +466,8 @@ fn main() -> Result<()> {
     // (or `None`), which is inert for them.
     let audit_pubkey_flag = match &cli.command {
         daemon_runtime::Command::VerifyAuditTrail(a) => a.audit_pubkey.as_deref(),
+        // #10074 (S-8) — the same pin for the signed_events chain walk.
+        daemon_runtime::Command::VerifySignedEventsChain(a) => a.audit_pubkey.as_deref(),
         _ => None,
     };
     let audit_pubkey = ai_memory::governance::audit::resolve_audit_pubkey(audit_pubkey_flag)?;
@@ -485,6 +503,17 @@ fn main() -> Result<()> {
     #[cfg(not(unix))]
     // The outcome is logged inside the hook.
     let _ = ai_memory::governance::audit::exit_drain_hook();
+    // #9637 — a hooks file that exists but cannot be honoured refused startup
+    // before anything was served: EX_CONFIG, the #3166 config-refusal code.
+    if let Some(refused) = result
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<ai_memory::hooks::config::HooksFileError>())
+    {
+        eprintln!("ai-memory: boot refused — {refused}");
+        drop(log_guard);
+        std::process::exit(config::EX_CONFIG);
+    }
     if result.as_ref().err().is_some_and(|error| {
         error
             .downcast_ref::<daemon_runtime::FatalShutdownError>()
@@ -531,6 +560,29 @@ fn config_tolerant_command(cmd: &daemon_runtime::Command) -> bool {
                 action: daemon_runtime::GovernanceAction::MigrateToPermissions(_),
                 ..
             })
+    )
+}
+
+/// #9620 — the commands that seed `<config dir>/ai-memory/config.toml` on a
+/// host that has none. An ALLOW-list of WRITING commands: a verb not listed
+/// here (every read-only and diagnostic verb, and any verb added later)
+/// does not write the default config file at start (other start-up writes:
+/// #9574, #9663, #9776). A new `Command` variant needs a verdict in
+/// `writes_default_config_has_a_verdict_for_every_command_9620`.
+fn writes_default_config(cmd: &daemon_runtime::Command) -> bool {
+    matches!(
+        cmd,
+        daemon_runtime::Command::Serve(_)
+            | daemon_runtime::Command::Mcp { .. }
+            | daemon_runtime::Command::SyncDaemon(_)
+            | daemon_runtime::Command::Boot(_)
+            | daemon_runtime::Command::Install(_)
+            | daemon_runtime::Command::Wrap(_)
+            | daemon_runtime::Command::Store(_)
+            | daemon_runtime::Command::CaptureTurn(_)
+            | daemon_runtime::Command::Import(_)
+            | daemon_runtime::Command::Restore(_)
+            | daemon_runtime::Command::Mine(_)
     )
 }
 
@@ -630,7 +682,78 @@ fn is_key_provisioning_verb(cmd: &daemon_runtime::Command) -> bool {
     )
 }
 
+/// How the boot sets up the resolved id's signing key
+/// ([`init_forensic_audit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootKeySetup {
+    /// #3354 — load the key, or generate it when absent; a ledger writer
+    /// whose key cannot be ensured refuses to start.
+    Ensure,
+    /// #3743 / #3717 — a key-provisioning verb: load only, generate nothing.
+    LoadOnly,
+    /// #9562 — a `wake-hub` mode that writes no ledger row: no key is
+    /// loaded, ensured or generated, no audit signer is installed, and the
+    /// forensic sink starts keyless.
+    Skip,
+}
+
+/// #9562, 3-agent vote (71472661) T-3 — the key setup of the boot, per
+/// command. Only the non-writer `wake-hub` modes skip it, by the same
+/// derivation their dispatch and [`ledger_writer`] use. The other
+/// `ledger_writer`-false verbs keep the ensure: `verify-signed-events-chain`
+/// verifies with the in-process key the ensure loads, so a general gate
+/// would turn its check fail-open (#9574 stays open for them).
+fn boot_key_setup(cmd: &daemon_runtime::Command) -> BootKeySetup {
+    if let daemon_runtime::Command::WakeHub(args) = cmd
+        && !ai_memory::cli::wake_hub::WakeHubMode::of(args).writes_ledger()
+    {
+        return BootKeySetup::Skip;
+    }
+    if is_key_provisioning_verb(cmd) {
+        BootKeySetup::LoadOnly
+    } else {
+        BootKeySetup::Ensure
+    }
+}
+
+/// #9562 — `wake-hub` is classified per MODE, not as one verb, by the same
+/// derivation its dispatch uses ([`ai_memory::cli::wake_hub::WakeHubMode`]),
+/// so the default-true rule above cannot reach it by omission again
+/// (3-agent vote (71472661), T-1..T-9). Read of every function each mode
+/// reaches (T-3, facts in the #9562 lane; pin
+/// `tests/wake_hub_readonly_modes_9562.rs`):
+///
+/// - posture (`--json`, `--require-admits` inherit it): `resolve_config`,
+///   `print_posture`, `IdentityPosture::resolve`, `SnapshotFreshness::observe`,
+///   `AdmitReadiness::observe`, `fd_budget_facts` (getrlimit only),
+///   `SocketPosture::read` (stat only). Reads only.
+/// - health (`--json` inherits it): `run_health` -> `health::probe` (connect,
+///   read the hub's challenge, close; no frame sent). Reads only.
+/// - serve: `AllowlistCache::load_from_file` and `ReloadingAllowlist` (public
+///   keys only), `StopListener`, `WakeHub::bind` / `serve` / drain (the socket
+///   directory and socket file are its only writes), the routing, pending and
+///   connection modules (frames in memory and on the socket).
+///
+/// None emits a `signed_events` row or an `audit::` or `record_decision`
+/// row. The boot skips the key setup for every mode ([`boot_key_setup`],
+/// T-3): no signing key is loaded, ensured or generated and no audit signer
+/// is installed, whatever the home and key directory permit; the forensic
+/// sink starts keyless and creates only its directory, never a forensic file.
+/// A hub user whose home is unwritable starts every mode; a forensic sink
+/// that cannot start prints the one degraded-boot warning and, as a
+/// non-writer, records no outage row.
+/// A new mode does not compile until `WakeHubMode::writes_ledger` names it.
 fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
+    if let daemon_runtime::Command::WakeHub(args) = cmd {
+        // #9562, 3-agent vote (71472661): per mode, via the dispatch derivation.
+        return ai_memory::cli::wake_hub::WakeHubMode::of(args).writes_ledger();
+    }
+    // #10074 (S-3, S-8) — the explicit legacy cutoff mint writes one signed
+    // row and one forensic anchor, so it boots as a writer (daemon key
+    // installed, forensic sink up); the plain chain walk stays read-only.
+    if let daemon_runtime::Command::VerifySignedEventsChain(a) = cmd {
+        return a.mint_legacy_cutoff;
+    }
     !(is_egress_verb(cmd)
         || is_remediation_verb(cmd)
         || matches!(
@@ -670,6 +793,11 @@ fn ledger_writer(cmd: &daemon_runtime::Command) -> bool {
 ///    or generated when absent). A ledger-writing verb whose key cannot be
 ///    ensured REFUSES here, before any row can be written — that refusal
 ///    is the diagnostic an operator sees, and nothing below runs.
+///    `key_setup` ([`boot_key_setup`]) narrows this: a key-provisioning verb
+///    loads only (#3743); a non-writer `wake-hub` mode (#9562) loads,
+///    ensures and installs nothing and starts the sink keyless
+///    (`governance::audit::init_keyless`), which creates only the forensic
+///    directory.
 /// 2. The database audit signers are installed from the ENSURED key
 ///    (#3647: they must not depend on the forensic directory resolving or
 ///    being creatable). Installing them from a plain load, before the
@@ -691,7 +819,7 @@ fn init_forensic_audit(
     app_config: &config::AppConfig,
     hosts_writers: bool,
     ledger_writer: bool,
-    key_provisioning: bool,
+    key_setup: BootKeySetup,
     db_path: &std::path::Path,
 ) -> Result<()> {
     let audit_cfg = app_config.effective_audit();
@@ -709,22 +837,25 @@ fn init_forensic_audit(
     // operator left it, never pre-empted by a boot-minted pair. Load only,
     // generate nothing: these verbs write no ledger row (see
     // `is_key_provisioning_verb`), so there is nothing here to sign.
-    let (signing_key, generated) = if key_provisioning {
-        (
+    // #9562 — a non-writer `wake-hub` mode touches no key material at all.
+    let (signing_key, generated) = match key_setup {
+        BootKeySetup::Skip => (None, None),
+        BootKeySetup::LoadOnly => (
             ai_memory::governance::audit::load_daemon_signing_key(&agent_id).unwrap_or(None),
             None,
-        )
-    } else {
-        match ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id) {
-            Ok(pair) => pair,
-            Err(e) => {
-                if ledger_writer {
-                    anyhow::bail!(ai_memory::governance::audit::unsigned_ledger_refusal(
-                        &agent_id,
-                        &format!("{e:#}")
-                    ));
+        ),
+        BootKeySetup::Ensure => {
+            match ai_memory::governance::audit::ensure_daemon_signing_key(&agent_id) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if ledger_writer {
+                        anyhow::bail!(ai_memory::governance::audit::unsigned_ledger_refusal(
+                            &agent_id,
+                            &format!("{e:#}")
+                        ));
+                    }
+                    (None, None)
                 }
-                (None, None)
             }
         }
     };
@@ -752,8 +883,11 @@ fn init_forensic_audit(
     }
     // The database audit signers must not depend on the forensic directory
     // resolving or being creatable (#3647) — and they take the ENSURED key
-    // (#3354), never a plain load that could predate generation.
-    ai_memory::governance::audit::init_audit_signers(signing_key.as_ref());
+    // (#3354), never a plain load that could predate generation. #9562: a
+    // keyless mode installs none (the recorder key file is never read).
+    if key_setup != BootKeySetup::Skip {
+        ai_memory::governance::audit::init_audit_signers(signing_key.as_ref());
+    }
     let log_path = ai_memory::audit::resolve_audit_path(&audit_cfg);
     let record = hosts_writers || ledger_writer;
     let Some(dir) = log_path.parent() else {
@@ -769,7 +903,11 @@ fn init_forensic_audit(
         );
     };
     warn_if_plaintext_retention_requested(&audit_cfg);
-    let init_result = ai_memory::governance::audit::init(dir, signing_key);
+    let init_result = if key_setup == BootKeySetup::Skip {
+        ai_memory::governance::audit::init_keyless(dir)
+    } else {
+        ai_memory::governance::audit::init(dir, signing_key)
+    };
     report_future_dated_forensic_files(dir, record, db_path);
     if let Err(e) = init_result {
         // #4272 — EVERY failure to start the sink is "forensic sink
@@ -873,7 +1011,7 @@ fn record_forensic_outage(
         }
         Err(e) => eprintln!(
             "ai-memory: the forensic-sink outage was NOT recorded in signed_events ({}): {e:#}",
-            db_path.display()
+            ai_memory::url_display::db_path_display(db_path)
         ),
     }
 }
@@ -927,6 +1065,210 @@ fn warn_if_plaintext_retention_requested(audit_cfg: &config::AuditConfig) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    /// #9620 — the verdict for EVERY top-level verb: does it seed the default
+    /// config? Adding a `Command` variant without a row here fails
+    /// `writes_default_config_has_a_verdict_for_every_command_9620`.
+    const DEFAULT_CONFIG_VERDICTS: &[(&str, bool)] = &[
+        ("serve", true),
+        ("mcp", true),
+        ("store", true),
+        ("update", false),
+        ("recall", false),
+        ("search", false),
+        ("get", false),
+        ("list", false),
+        ("delete", false),
+        ("promote", false),
+        ("forget", false),
+        ("link", false),
+        ("consolidate", false),
+        ("gc", false),
+        ("stats", false),
+        ("namespaces", false),
+        ("namespace", false),
+        ("config", false),
+        ("export", false),
+        ("import", true),
+        ("resolve", false),
+        ("shell", false),
+        ("sync", false),
+        ("sync-daemon", true),
+        ("auto-consolidate", false),
+        ("completions", false),
+        ("man", false),
+        ("mine", true),
+        ("archive", false),
+        ("agents", false),
+        ("identity", false),
+        ("keys", false),
+        ("tls", false),
+        ("capability", false),
+        ("offload", false),
+        ("deref", false),
+        ("rules", false),
+        ("model-attest", false),
+        ("quarantine", false),
+        ("epoch-apply", false),
+        ("pending", false),
+        ("backup", false),
+        ("restore", true),
+        ("curator", false),
+        ("bench", false),
+        ("migrate", false),
+        ("schema-init", false),
+        ("doctor", false),
+        ("boot", true),
+        ("install", true),
+        ("wrap", true),
+        ("logs", false),
+        ("audit", false),
+        ("governance", false),
+        ("verify-reflection-chain", false),
+        ("verify-signed-events-chain", false),
+        ("verify-audit-trail", false),
+        ("export-forensic-bundle", false),
+        ("verify-forensic-bundle", false),
+        ("export-reflections", false),
+        ("recover-previous-session", false),
+        ("watch", false),
+        ("wake-hub", false),
+        ("wake-listen", false),
+        ("atomise", false),
+        ("persona", false),
+        ("calibrate", false),
+        ("skill", false),
+        ("share", false),
+        ("kg-query", false),
+        ("find-paths", false),
+        ("lineage", false),
+        ("recall-observations", false),
+        ("expand", false),
+        ("check-duplicate", false),
+        ("reembed", false),
+        ("undo-edit", false),
+        ("reown", false),
+        ("stop", false),
+        ("replay", false),
+        ("reflect", false),
+        ("subscribe", false),
+        ("unsubscribe", false),
+        ("list-subscriptions", false),
+        ("subscription-replay", false),
+        ("subscription-dlq-list", false),
+        ("notify", false),
+        ("capture-turn", true),
+        ("inbox", false),
+        ("ingest-multistep", false),
+        ("kg-invalidate", false),
+        ("kg-timeline", false),
+        ("entity-register", false),
+        ("entity-get-by-alias", false),
+        ("dependents-of-invalidated", false),
+        ("swarm-rewind", false),
+        ("reflection-origin", false),
+        ("quota-status", false),
+        ("features", false),
+    ];
+
+    /// Verbs that exist only behind the `sal` feature.
+    const SAL_ONLY_VERBS: &[&str] = &["migrate", "schema-init"];
+
+    /// Build an argv for `sub` that satisfies its required arguments, trying
+    /// each filler in turn (`x` for text, `1` for numbers).
+    fn argv_for(sub: &clap::Command, filler: &str) -> Vec<String> {
+        let mut argv = vec![sub.get_name().to_string()];
+        for arg in sub.get_arguments() {
+            if !arg.is_required_set() || arg.is_global_set() {
+                continue;
+            }
+            match arg.get_long() {
+                Some(long) => {
+                    argv.push(format!("--{long}"));
+                    if arg.get_action().takes_values() {
+                        argv.push(filler.to_string());
+                    }
+                }
+                None => argv.push(filler.to_string()),
+            }
+        }
+        if sub.is_subcommand_required_set()
+            && let Some(first) = sub.get_subcommands().next()
+        {
+            argv.extend(argv_for(first, filler));
+        }
+        argv
+    }
+
+    /// Verbs whose required arguments are an enum value or a conditional
+    /// requirement the generator cannot infer.
+    const ARGV_OVERRIDES: &[(&str, &[&str])] = &[
+        ("completions", &["completions", "bash"]),
+        ("reown", &["reown", "--all-namespaces", "--to", "ai:x"]),
+    ];
+
+    fn parse_verb(sub: &clap::Command) -> Option<daemon_runtime::Command> {
+        if let Some((_, argv)) = ARGV_OVERRIDES.iter().find(|(n, _)| *n == sub.get_name()) {
+            let full = std::iter::once("ai-memory").chain(argv.iter().copied());
+            return Cli::try_parse_from(full).ok().map(|cli| cli.command);
+        }
+        ["x", "1", "0"].iter().find_map(|filler| {
+            let mut full = vec!["ai-memory".to_string()];
+            full.extend(argv_for(sub, filler));
+            Cli::try_parse_from(full).ok().map(|cli| cli.command)
+        })
+    }
+
+    /// #9620 (e) — a table over the WHOLE `Command` enum. The table and
+    /// clap's subcommand list must name exactly the same verbs (a new
+    /// variant without a verdict, or a stale row, fails), and the real
+    /// classifier must agree with the verdict for each parsed verb.
+    #[test]
+    fn writes_default_config_has_a_verdict_for_every_command_9620() {
+        let root = Cli::command();
+        let actual: std::collections::BTreeSet<String> = root
+            .get_subcommands()
+            .map(|s| s.get_name().to_string())
+            .filter(|n| n != "help")
+            .collect();
+        let tabled: std::collections::BTreeSet<String> = DEFAULT_CONFIG_VERDICTS
+            .iter()
+            .map(|(n, _)| (*n).to_string())
+            .filter(|n| cfg!(feature = "sal") || !SAL_ONLY_VERBS.contains(&n.as_str()))
+            .collect();
+        let missing: Vec<_> = actual.difference(&tabled).collect();
+        let stale: Vec<_> = tabled.difference(&actual).collect();
+        assert!(
+            missing.is_empty() && stale.is_empty(),
+            "#9620: every Command variant needs a default-config verdict; \
+             missing from the table: {missing:?}; stale rows: {stale:?}"
+        );
+        let mut unparsed = Vec::new();
+        for sub in root.get_subcommands().filter(|s| s.get_name() != "help") {
+            let name = sub.get_name();
+            let Some(expected) = DEFAULT_CONFIG_VERDICTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, w)| *w)
+            else {
+                continue;
+            };
+            let Some(cmd) = parse_verb(sub) else {
+                unparsed.push(name.to_string());
+                continue;
+            };
+            assert_eq!(
+                writes_default_config(&cmd),
+                expected,
+                "#9620: `{name}` default-config verdict disagrees with the table"
+            );
+        }
+        assert!(
+            unparsed.is_empty(),
+            "#9620: the argv generator could not build these verbs: {unparsed:?}"
+        );
+    }
 
     /// #4319 — only the long-running request servers queue forensic rows on
     /// the background writer; every other command writes inline, so a
@@ -982,9 +1324,17 @@ mod tests {
                 "{argv:?} is remediation / read-only, never refused"
             );
         }
+        // #10074 — the chain walk is read-only; the explicit mint writes.
+        let walk = parse(&["ai-memory", "verify-signed-events-chain"]);
+        assert!(!ledger_writer(&walk), "the chain walk is read-only");
         for argv in [
             &["ai-memory", "serve"][..],
             &["ai-memory", "capture-turn"][..],
+            &[
+                "ai-memory",
+                "verify-signed-events-chain",
+                "--mint-legacy-cutoff",
+            ][..],
         ] {
             let cmd = parse(argv);
             assert!(
@@ -1029,6 +1379,50 @@ mod tests {
         }
     }
 
+    /// #9562, 3-agent vote (71472661) T-3 — every non-writer `wake-hub` argv
+    /// skips the boot key setup; writers keep the ensure, provisioning verbs
+    /// load only, and the other `ledger_writer`-false verbs keep the ensure
+    /// (`verify-signed-events-chain` verifies with the ensured key, #9574).
+    #[test]
+    fn boot_key_setup_skips_only_non_writer_wake_hub_modes_9562() {
+        let parse = |argv: &[&str]| Cli::try_parse_from(argv).expect("argv parses").command;
+        let table: [(&[&str], BootKeySetup); 11] = [
+            (&["ai-memory", "wake-hub", "--posture"], BootKeySetup::Skip),
+            (
+                &["ai-memory", "wake-hub", "--posture", "--json"],
+                BootKeySetup::Skip,
+            ),
+            (
+                &["ai-memory", "wake-hub", "--posture", "--require-admits"],
+                BootKeySetup::Skip,
+            ),
+            (&["ai-memory", "wake-hub", "--health"], BootKeySetup::Skip),
+            (
+                &["ai-memory", "wake-hub", "--health", "--json"],
+                BootKeySetup::Skip,
+            ),
+            (&["ai-memory", "wake-hub"], BootKeySetup::Skip),
+            (&["ai-memory", "serve"], BootKeySetup::Ensure),
+            (&["ai-memory", "capture-turn"], BootKeySetup::Ensure),
+            (&["ai-memory", "stats"], BootKeySetup::Ensure),
+            (
+                &["ai-memory", "verify-signed-events-chain"],
+                BootKeySetup::Ensure,
+            ),
+            (
+                &["ai-memory", "identity", "generate", "--agent-id", "ai:x"],
+                BootKeySetup::LoadOnly,
+            ),
+        ];
+        for (argv, want) in table {
+            let cmd = parse(argv);
+            assert_eq!(boot_key_setup(&cmd), want, "{argv:?}");
+            if want == BootKeySetup::Skip {
+                assert!(!ledger_writer(&cmd), "{argv:?} skips only as a non-writer");
+            }
+        }
+    }
+
     fn forensic_boot_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock()
@@ -1062,7 +1456,7 @@ mod tests {
             &app_config,
             false,
             false,
-            false,
+            BootKeySetup::Ensure,
             std::path::Path::new("does-not-exist-4199.db"),
         )
         .expect("forensic boot");
@@ -1254,7 +1648,7 @@ mod tests {
             &app_config,
             false,
             false,
-            false,
+            BootKeySetup::Ensure,
             std::path::Path::new("does-not-exist-4199.db"),
         )
         .expect("init");

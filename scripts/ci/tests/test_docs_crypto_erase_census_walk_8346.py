@@ -118,7 +118,8 @@ What the guard closes (`CLOSED_CLASSES`; each is a class that a round 4 to 15 re
    crate (the crates of the `use` lines plus `tempfile`, `PINNED_CRATES_COUNT`), a `[patch.*]` entry beyond the one
    vendored `paste`, any `[replace]`, a `build =` key, a repo-root build.rs, a `[lib]` key beyond `name` and
    `crate-type`, and an edition other than 2024 are rejected. The tracked `.cargo/` files are exactly
-   `.cargo/audit.toml` (`git ls-files -z`, a git error fails closed), a `.cargo/config(.toml)` with `[env]`,
+   `.cargo/audit-exceptions.toml` and `.cargo/audit.toml` (`git ls-files -z`, a git error fails closed),
+   a `.cargo/config(.toml)` with `[env]`,
    `runner`, `rustc-wrapper`, `rustc`, `rustflags` (or `linker`, `include`, `patch`, `source`) is rejected, and
    `.config/nextest.toml` keeps today's tables and keys (a filter or override can skip the census test). A
    workspace table (`[workspace]`, any key) is rejected (`default-members` or `exclude` changes what a bare `cargo test` compiles), and
@@ -518,6 +519,23 @@ RUST_LITERAL = re.compile(
 LEX_START = re.compile(r"[\"'/*rbc]")
 
 
+def memoized(func):
+    """Cache a pure parser by its arguments; a list result is copied out so no caller can change the cache (#9705).
+
+    Every Census() of the 179 cells re-reads the same few source texts through the same regexes, which took
+    minutes on a slow host. An exception is never cached, and the key is the full text, so a mutated source
+    always gets its own parse.
+    """
+    cached = functools.lru_cache(maxsize=None)(func)
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        result = cached(*args, **kwargs)
+        return list(result) if isinstance(result, list) else result
+    return wrapper
+
+
+@memoized
 def strip_comments(text, where=RUST_SRC):
     """Remove `//` and `/* */` comments (block comments nest); literals stay intact.
 
@@ -607,6 +625,7 @@ GENERIC_OWNER = re.compile(r"(?<![\w'#])(?:(?:fn|struct|enum|union|type|trait)\s
 IDENT = re.compile(r"(?<!\w)[A-Za-z_]\w*")
 
 
+@memoized
 def generic_names(masked, where=RUST_SRC):
     """Return [("generic", name, position)] for the generic parameters of fn, struct, enum, union, type, trait, impl."""
     found = []
@@ -632,6 +651,7 @@ def generic_names(masked, where=RUST_SRC):
     return found
 
 
+@memoized
 def declared_names(masked, where=RUST_SRC):
     """Return [(kind, name, position)] for every name an item of ANY kind introduces in the masked source.
 
@@ -649,6 +669,7 @@ def declaration(name):
     return r"\b(?:const|static|let)\s+(?:mut\s+)?%s\b" % re.escape(name)
 
 
+@memoized
 def declared_once(masked, pattern, what):
     """Raise unless `pattern` occurs exactly once in the literal-masked, comment-stripped source."""
     count = len(re.findall(pattern, masked))
@@ -701,6 +722,7 @@ def use_tree(tokens, pos, prefix, where=RUST_SRC):
             return [(path + [tok], path[-1] if tok == "self" and path else tok)], pos + 1
 
 
+@memoized
 def use_bindings(masked, name, where=RUST_SRC, reexport_ok=True):
     """Return the compact `use` statements of the literal-masked source that bind `name`.
 
@@ -721,6 +743,7 @@ def use_bindings(masked, name, where=RUST_SRC, reexport_ok=True):
     return hits
 
 
+@memoized
 def declared_name_once(masked, name, what, where=RUST_SRC):
     """Raise unless `name` has exactly one declaration (ANY item kind) or `use` binding in the masked, stripped source."""
     declared = len([found for found in declared_names(masked) if found[1] == name])
@@ -751,6 +774,7 @@ def unescape(literal):
     return ESCAPE.sub(decode, literal)
 
 
+@memoized
 def strings(body):
     """Return the string literals (plain and raw) of a Rust fragment, in order, comments excluded.
 
@@ -1445,6 +1469,7 @@ def pin_modules(clean):
                                  % (RUST_SRC, item[0], item[3], header))
 
 
+@memoized
 def use_statements(masked):
     """Return [(match, at module level)] for every `use` statement; module level is the file root and `mod` bodies."""
     stack, found, last = [], [], 0
@@ -2101,7 +2126,7 @@ def rules_entry():
 MANIFEST = "Cargo.toml"
 BUILD_SCRIPT = "build.rs"
 CARGO_DIR = ".cargo"
-CARGO_TRACKED = (".cargo/audit.toml",)
+CARGO_TRACKED = (".cargo/audit-exceptions.toml", ".cargo/audit.toml")
 CARGO_CONFIGS = (".cargo/config.toml", ".cargo/config")
 NEXTEST_DIR = ".config"
 NEXTEST_TRACKED = (".config/nextest.toml",)
@@ -2121,11 +2146,11 @@ SOURCE_FIELDS = ("path", "git", "registry", "registry-index", "branch", "tag", "
 ALLOWED_PATCHES = {("crates-io", "paste"): {"path": "vendor/paste"}}
 PATCH_STRING = re.compile(r"\"([^\"\\\n]*)\"|'([^'\n]*)'")
 # r13 (security LOW-1): the exact dependency names of the live Cargo.toml per table. A new dependency is a new crate that
-# can supply a proc macro, a path root or a trait; the counts are 64 [dependencies], 14 [dev-dependencies], 0
+# can supply a proc macro, a path root or a trait; the counts are 65 [dependencies], 14 [dev-dependencies], 0
 # [build-dependencies], 1 [target.'cfg(unix)'.dependencies], 1 [target.'cfg(unix)'.dev-dependencies].
 LIVE_DEPENDENCIES = {
     ("dependencies",): frozenset("""
-        anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core candle-nn candle-transformers
+        a2a-lf anyhow async-trait axum axum-server base64 bitflags blake3 bytes candle-core candle-nn candle-transformers
         chacha20poly1305 chrono ciborium clap clap_complete clap_mangen dirs ed25519-dalek fs2 futures-core
         gethostname hex hf-hub hkdf hmac instant-distance notify pem pgvector prometheus rand_core rcgen
         reed-solomon-simd reqwest rusqlite rustls same-file schemars serde serde_json serde_yaml_ng sha2 sqlx
@@ -2881,6 +2906,7 @@ def local_import_targets(lib_clean, overrides):
     return targets
 
 
+@memoized
 def top_level(masked):
     """Return `masked` with every character at brace depth > 0 blanked: the items a module path can name.
 
@@ -3177,6 +3203,7 @@ def external_roots(masked, rel):
     return roots
 
 
+@memoized
 def crate_name_bindings(masked, name, rel):
     """Return what declares or binds `name` in the type namespace of the masked source (an empty list: nothing).
 
@@ -3464,6 +3491,28 @@ class FoldText8346(ast.NodeTransformer):
 
 class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
     """The docs census of src/encryption/mod.rs, run on every PR."""
+
+    def test_memoized_parsers_copy_lists_and_key_on_the_text_9705(self):
+        """The parser cache hands out a fresh list per call, keys on every argument and never caches an error."""
+        calls = []
+
+        @memoized
+        def parse(text, where="a"):
+            calls.append((text, where))
+            if text == "bad":
+                raise AssertionError("bad text")
+            return [text, where]
+
+        first = parse("x")
+        first.append("changed")
+        self.assertEqual(parse("x"), ["x", "a"], "a caller changed the cached list")
+        self.assertEqual(parse("y"), ["y", "a"])
+        self.assertEqual(parse("x", "b"), ["x", "b"])
+        self.assertEqual(calls, [("x", "a"), ("y", "a"), ("x", "b")], "one parse per distinct argument tuple")
+        for _ in range(2):
+            with self.assertRaises(AssertionError):
+                parse("bad")
+        self.assertEqual(calls.count(("bad", "a")), 2, "an error must be raised again, not cached")
 
     @classmethod
     def setUpClass(cls):
@@ -4328,15 +4377,16 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                         Census(self.text, overrides={rel: code + "\n"})
 
     def test_cargo_directory_listing_is_pinned(self):
-        """code r9 L4: `.cargo/` tracks exactly audit.toml; a benign config still changes the pinned listing."""
+        """The two audit policy files are pinned; a benign config still changes the listing."""
         self.assertEqual(tuple(tracked_under(CARGO_DIR)), CARGO_TRACKED)
-        self.assertEqual(CARGO_TRACKED, (".cargo/audit.toml",))
+        self.assertEqual(CARGO_TRACKED, (".cargo/audit-exceptions.toml", ".cargo/audit.toml"))
         with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds .*config\.toml"):
             Census(self.text, overrides={".cargo/config.toml": '[alias]\nt = "test"\n'})
         with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds .*extra_8346\.toml"):
             Census(self.text, overrides={".cargo/extra_8346.toml": "\n"})
-        with self.assertRaisesRegex(AssertionError, r"\.cargo/ holds"):
-            Census(self.text, overrides={".cargo/audit.toml": None})
+        for rel in CARGO_TRACKED:
+            with self.subTest(rel=rel), self.assertRaisesRegex(AssertionError, r"\.cargo/ holds"):
+                Census(self.text, overrides={rel: None})
 
     def test_git_failure_while_listing_a_build_directory_fails_closed(self):
         """code r9 L4: a git error is an AssertionError naming the directory, never an empty listing."""
@@ -4564,7 +4614,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
 
     def test_live_toml_inputs_carry_no_escaped_key_and_literal_keys_are_still_read(self):
         """code r10 L2: the fail-closed rule costs the live files nothing; a single-quoted (literal) key is exact."""
-        for rel in (MANIFEST, NEXTEST_CONFIG, ".cargo/audit.toml", TOOLCHAIN_FILE):
+        for rel in (MANIFEST, NEXTEST_CONFIG, *CARGO_TRACKED, TOOLCHAIN_FILE):
             with self.subTest(rel=rel):
                 self.assertIsInstance(toml_entries(read(rel), rel), list)
         self.assertEqual(len(toml_entries("[a]\n'b\\c' = 1\n", "x.toml")), 2)
@@ -5804,7 +5854,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
                     if codecs.lookup(arg.value).name in names:
                         return True
                 except (LookupError, ValueError):
-                    pass
+                    pass  # an unknown codec name is not one of `names`; the next argument is checked
         return False
 
     @classmethod
@@ -5905,9 +5955,17 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
             pick += 1
         return list(dict.fromkeys(found))
 
+    @staticmethod
+    def walk_once(tree):
+        """The nodes of `tree` in `ast.walk` order, walked once per tree: the scan runs once per pick of the names (#9705)."""
+        nodes = getattr(tree, "walked_8346", None)
+        if nodes is None:
+            nodes = tree.walked_8346 = list(ast.walk(tree))
+        return nodes
+
     def scan_nodes(self, tree, values, chars, latin_names, operator_names, cache_sizes, skip, found):
         """r27: append to `found` the label of every spelling of the check in `tree` under one reading of the names."""
-        for node in ast.walk(tree):
+        for node in self.walk_once(tree):
             if isinstance(node, ast.Name) and node.id in ("ord", "ascii"):
                 found.append(node.id)
             elif isinstance(node, ast.ImportFrom) and node.module == "re" and any(

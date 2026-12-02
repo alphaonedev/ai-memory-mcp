@@ -29,7 +29,7 @@ const KIND_PROVENANCE_LLM: &str = "llm";
 ///
 /// `Observation` and `Reflection` exist since v0.7.0. `Persona`
 /// landed in v0.7.0 QW-2 (schema v36) as the substrate-native
-/// Tencent-pattern L3 persona artefact.
+/// System Y-pattern L3 persona artefact.
 ///
 /// v0.7.x Form 6 (issue #759) — Batman taxonomy extension. The
 /// `Concept | Entity | Claim | Relation | Event | Conversation |
@@ -3174,6 +3174,9 @@ mod tests {
             ("goal", MemoryKind::Goal),
             ("plan", MemoryKind::Plan),
             ("step", MemoryKind::Step),
+            ("told", MemoryKind::Told),
+            ("instruction", MemoryKind::Instruction),
+            ("intervention", MemoryKind::Intervention),
         ] {
             assert_eq!(MemoryKind::from_str(s), Some(v));
             assert_eq!(v.as_str(), s);

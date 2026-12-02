@@ -32,9 +32,15 @@
 //!   `persist_contradiction`).
 //! - `reflection_pass` — empty placeholder for Layer 2 Task L2-1.
 
+#[cfg(all(test, feature = "sal"))]
+mod bench_6043_tests;
 pub(crate) mod candidates;
 pub(crate) mod cluster;
-pub(crate) mod compaction;
+/// #8758 — `ConsolidationPass` and `ConsolidationRunReport` are exposed so
+/// integration tests (e.g. `tests/curator_owner_scope_partition_8758_pg.rs`)
+/// can drive the backend-agnostic compaction pass directly; internal items
+/// stay `pub(crate)`.
+pub mod compaction;
 pub(crate) mod persist;
 pub(crate) mod pipeline;
 /// v1.0.0 #3345 — curator self-report retention: the per-cycle daily rollup
@@ -53,6 +59,9 @@ pub mod reports;
 /// `run_decorrelation_probe` scans the Reflection corpus through the
 /// `MemoryStore` trait. Opt-in via `AI_MEMORY_REFLECT_DECORRELATION_MODE`.
 pub mod decorrelation_probe;
+/// #8758 — partition invariant tests (owner x scope x namespace x backend).
+#[cfg(test)]
+pub(crate) mod issue_8758_tests;
 pub mod reflection_pass;
 /// #1393 sub-unit 2 — curator transcript-classify pass. Entirely
 /// `sal`-gated: it operates exclusively through the `MemoryStore` trait
@@ -406,7 +415,7 @@ pub fn run_once(
             match llm_client.detect_contradiction(&mem.content, &sibling.content) {
                 Ok(true) => {
                     if !cfg.dry_run
-                        && let Err(e) = persist_contradiction(conn, mem, &sibling.id)
+                        && let Err(e) = persist_contradiction(conn, mem, &sibling)
                     {
                         report
                             .errors
@@ -1479,13 +1488,22 @@ mod tests {
         let mem = make_test_memory("curate-test", "anchor", &"a".repeat(120));
         db::insert(&conn, &mem).unwrap();
 
-        persist_contradiction(&conn, &mem, "id-1").unwrap();
+        // #9300 — the contradicting rows are real rows (their content is
+        // re-checked inside the write txn); their ids are what is recorded.
+        let mut one = make_test_memory("curate-test", "contra-1", &"b".repeat(120));
+        one.id = "id-1".to_string();
+        let mut two = make_test_memory("curate-test", "contra-2", &"c".repeat(120));
+        two.id = "id-2".to_string();
+        db::insert(&conn, &one).unwrap();
+        db::insert(&conn, &two).unwrap();
+
+        persist_contradiction(&conn, &mem, &one).unwrap();
         // Re-read to pick up the now-populated metadata for the second call.
         let mid = db::get(&conn, &mem.id).unwrap().unwrap();
-        persist_contradiction(&conn, &mid, "id-2").unwrap();
+        persist_contradiction(&conn, &mid, &two).unwrap();
         // Duplicate id-1 → no-op (still 2 entries).
         let mid2 = db::get(&conn, &mem.id).unwrap().unwrap();
-        persist_contradiction(&conn, &mid2, "id-1").unwrap();
+        persist_contradiction(&conn, &mid2, &one).unwrap();
 
         let updated = db::get(&conn, &mem.id).unwrap().unwrap();
         let ids = updated
@@ -3029,7 +3047,9 @@ mod tests {
             "error must name the refused write: {tag_err}"
         );
 
-        let contra_err = persist_contradiction(&conn, &mem, "other-id")
+        let other = make_eligible_memory("meta-ns", "contradicting-row");
+        db::insert(&conn, &other).unwrap();
+        let contra_err = persist_contradiction(&conn, &mem, &other)
             .expect_err("non-object metadata must be refused, not silently dropped");
         assert!(
             contra_err.to_string().contains("array"),

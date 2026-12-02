@@ -22,6 +22,9 @@ use tower::ServiceExt as _;
 
 mod common;
 
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
+
 #[cfg(feature = "sal-postgres")]
 use common::pg_barrier;
 
@@ -43,6 +46,7 @@ fn build_enforce_router() -> (axum::Router, TempDir) {
 fn build_router_with_store(
     postgres: Option<Arc<dyn ai_memory::store::MemoryStore>>,
 ) -> (axum::Router, TempDir) {
+    key_dir_sandbox::pin();
     ai_memory::handlers::admin_role::mark_request_authn_configured(true);
     let root = PathBuf::from(".local-runs").join("identity-8590");
     std::fs::create_dir_all(&root).expect("scratch root");
@@ -275,7 +279,14 @@ async fn resolver_requires_exact_caller_and_preserves_key_fallback_8590() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn postgres_certificate_gate_parity_8590() {
+    key_dir_sandbox::pin();
     let Ok(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("AI_MEMORY_TEST_PG_ISOLATE").is_none()
+                && std::env::var_os("AI_MEMORY_TEST_POSTGRES_REQUIRE").is_none(),
+            "postgres_certificate_gate_parity_8590: AI_MEMORY_TEST_POSTGRES_URL is required under CI / PG-isolate"
+        );
         eprintln!("SKIP postgres_certificate_gate_parity_8590: AI_MEMORY_TEST_POSTGRES_URL unset");
         return;
     };

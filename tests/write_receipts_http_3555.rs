@@ -130,6 +130,17 @@ fn router(app: AppState) -> axum::Router {
 }
 
 async fn request(router: &axum::Router, method: &str, path: &str, body: Value) -> Value {
+    let (status, receipt) = request_with_status(router, method, path, body).await;
+    assert!(status.is_success(), "{method} {path}: {status} {receipt}");
+    receipt
+}
+
+async fn request_with_status(
+    router: &axum::Router,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (axum::http::StatusCode, Value) {
     let response = router
         .clone()
         .oneshot(
@@ -151,8 +162,7 @@ async fn request(router: &axum::Router, method: &str, path: &str, body: Value) -
         .await
         .expect("body");
     let receipt: Value = serde_json::from_slice(&bytes).expect("receipt JSON");
-    assert!(status.is_success(), "{method} {path}: {status} {receipt}");
-    receipt
+    (status, receipt)
 }
 
 async fn exercise_local(app: AppState, fsync: &str) {
@@ -239,26 +249,38 @@ fn sqlite_http_write_receipts_3555() {
     let scratch = tempfile::tempdir_in(root).expect("scratch");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     for (sync, fsync) in [("NORMAL", "per-checkpoint"), ("FULL", "per-commit")] {
-        let _env = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_NO_CONFIG", Some("1")),
-            ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
-            (
-                "AI_MEMORY_FED_PEER_ATTESTATION",
-                Some(
-                    r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
-                ),
-            ),
-            ("AI_MEMORY_DB_SYNCHRONOUS", Some(sync)),
-        ]);
-        runtime.block_on(exercise_local(
-            sqlite_app_state(&scratch.path().join(format!("{sync}.db"))),
-            fsync,
-        ));
+        sqlite_receipts_cell(&runtime, scratch.path(), sync, fsync);
     }
+}
+
+/// One `sqlite_http_write_receipts_3555` cell. The env guard is the canonical #7347 binding (a
+/// `let _env = ...;` at the top of the fn, never mentioned again), so each cell takes and drops
+/// the env lock on its own.
+fn sqlite_receipts_cell(
+    runtime: &tokio::runtime::Runtime,
+    scratch: &std::path::Path,
+    sync: &str,
+    fsync: &str,
+) {
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_NO_CONFIG", Some("1")),
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
+        (
+            "AI_MEMORY_FED_PEER_ATTESTATION",
+            Some(
+                r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
+            ),
+        ),
+        ("AI_MEMORY_DB_SYNCHRONOUS", Some(sync)),
+    ]);
+    runtime.block_on(exercise_local(
+        sqlite_app_state(&scratch.join(format!("{sync}.db"))),
+        fsync,
+    ));
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -284,16 +306,21 @@ fn postgres_http_write_receipts_3555() {
         ),
     ]);
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    runtime.block_on(async {
-        exercise_local(postgres_app_state(&url).await, "per-commit").await;
-        let separator = if url.contains('?') { '&' } else { '?' };
-        let asynchronous = format!("{url}{separator}options=-c%20synchronous_commit%3Doff");
-        exercise_local(
-            postgres_app_state(&asynchronous).await,
-            "asynchronous WAL flush",
-        )
-        .await;
-    });
+    runtime.block_on(exercise_postgres_local(url.clone()));
+}
+
+/// Both WAL-flush modes of `postgres_http_write_receipts_3555` (an `async fn`, so the
+/// env gate sees a named call, not a detached async block).
+#[cfg(feature = "sal-postgres")]
+async fn exercise_postgres_local(url: String) {
+    exercise_local(postgres_app_state(&url).await, "per-commit").await;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let asynchronous = format!("{url}{separator}options=-c%20synchronous_commit%3Doff");
+    exercise_local(
+        postgres_app_state(&asynchronous).await,
+        "asynchronous WAL flush",
+    )
+    .await;
 }
 
 async fn exercise_quorum(mut app: AppState) {
@@ -325,6 +352,8 @@ async fn exercise_quorum(mut app: AppState) {
         peers: vec![PeerEndpoint {
             id: "receipt-peer-3555".to_owned(),
             sync_push_url: format!("http://{address}/sync"),
+            outbound_scope: ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(
+            ),
         }],
         client: reqwest::Client::new(),
         sender_agent_id: "receipt-agent-3555".to_owned(),
@@ -343,23 +372,40 @@ async fn exercise_quorum(mut app: AppState) {
         }),
     )
     .await;
-    assert_eq!(captured["durability_class"], "local-only", "{captured}");
-    let receipt = request(&router, "POST", "/api/v1/memories", json!({"title": uuid::Uuid::new_v4().to_string(), "content": "Quorum receipt evidence observation.", "namespace": "receipt3555"})).await;
+    // #8741 — capture_turn fans out through the push funnel, so with the
+    // peer acking it carries the same quorum receipt as a plain store.
     let backed_up =
         std::env::var("AI_MEMORY_BACKUP_POSTURE_ATTESTATION").is_ok_and(|v| v == "attested");
-    assert_eq!(
-        receipt["durability_class"],
-        if backed_up {
-            "replicated+backup"
-        } else {
-            "quorum 2-of-2"
-        },
-        "{receipt}"
-    );
+    let quorum_class = if backed_up {
+        "replicated+backup"
+    } else {
+        "quorum 2-of-2"
+    };
+    assert_eq!(captured["durability_class"], quorum_class, "{captured}");
+    assert_eq!(captured["quorum_acks"], 2, "{captured}");
+    let receipt = request(&router, "POST", "/api/v1/memories", json!({"title": uuid::Uuid::new_v4().to_string(), "content": "Quorum receipt evidence observation.", "namespace": "receipt3555"})).await;
+    assert_eq!(receipt["durability_class"], quorum_class, "{receipt}");
     assert_eq!(receipt["quorum_acks"], 2, "{receipt}");
     assert_eq!(receipt["quorum_n"], 2, "{receipt}");
     server.abort();
     let _ = server.await;
+    // #8741 — peer down: the turn is durable locally and the reply is the
+    // exact 202 under-replicated body, never a quorum receipt.
+    let (status, down) = request_with_status(
+        &router,
+        "POST",
+        "/api/v1/capture_turn",
+        json!({
+            "host_session_id": uuid::Uuid::new_v4().to_string(), "host_turn_index": 0,
+            "role": "user", "content": "A peer that is down never acknowledges a turn."
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{down}");
+    assert_eq!(down["quorum_met"], false, "{down}");
+    assert_eq!(down["durability"], "local", "{down}");
+    assert_eq!(down["acks"], 1, "{down}");
+    assert_eq!(down["needed"], 2, "{down}");
 }
 
 #[test]
@@ -369,25 +415,35 @@ fn sqlite_http_quorum_and_backup_receipts_3555() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _ = ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_| Ok(())));
     for backup in [None, Some("attested")] {
-        let _env = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_NO_CONFIG", Some("1")),
-            ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
-            (
-                "AI_MEMORY_FED_PEER_ATTESTATION",
-                Some(
-                    r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
-                ),
-            ),
-            ("AI_MEMORY_BACKUP_POSTURE_ATTESTATION", backup),
-        ]);
-        runtime.block_on(exercise_quorum(sqlite_app_state(
-            &scratch.path().join(format!("{}.db", uuid::Uuid::new_v4())),
-        )));
+        sqlite_quorum_cell(&runtime, scratch.path(), backup);
     }
+}
+
+/// One `sqlite_http_quorum_and_backup_receipts_3555` cell (canonical env-guard binding, see
+/// `sqlite_receipts_cell`).
+fn sqlite_quorum_cell(
+    runtime: &tokio::runtime::Runtime,
+    scratch: &std::path::Path,
+    backup: Option<&str>,
+) {
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_NO_CONFIG", Some("1")),
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
+        (
+            "AI_MEMORY_FED_PEER_ATTESTATION",
+            Some(
+                r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
+            ),
+        ),
+        ("AI_MEMORY_BACKUP_POSTURE_ATTESTATION", backup),
+    ]);
+    runtime.block_on(exercise_quorum(sqlite_app_state(
+        &scratch.join(format!("{}.db", uuid::Uuid::new_v4())),
+    )));
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -401,23 +457,33 @@ fn postgres_http_quorum_and_backup_receipts_3555() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _ = ai_memory::governance::wire_check::GOVERNANCE_PRE_ACTION.set(Box::new(|_| Ok(())));
     for backup in [None, Some("attested")] {
-        let _env = common::MultiEnvVarGuard::apply(&[
-            ("AI_MEMORY_NO_CONFIG", Some("1")),
-            ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
-            ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
-            (
-                "AI_MEMORY_FED_PEER_ATTESTATION",
-                Some(
-                    r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
-                ),
-            ),
-            ("AI_MEMORY_BACKUP_POSTURE_ATTESTATION", backup),
-        ]);
-        runtime.block_on(async {
-            exercise_quorum(postgres_app_state(&url).await).await;
-        });
+        postgres_quorum_cell(&runtime, &url, backup);
     }
+}
+
+/// One `postgres_http_quorum_and_backup_receipts_3555` cell (canonical env-guard binding).
+#[cfg(feature = "sal-postgres")]
+fn postgres_quorum_cell(runtime: &tokio::runtime::Runtime, url: &str, backup: Option<&str>) {
+    let _env = common::MultiEnvVarGuard::apply(&[
+        ("AI_MEMORY_NO_CONFIG", Some("1")),
+        ("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_WRITE_SIG", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_POLICY_CURRENT", Some("0")),
+        ("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", Some("0")),
+        (
+            "AI_MEMORY_FED_PEER_ATTESTATION",
+            Some(
+                r#"{"receipt-agent-3555":{"allowed_namespaces":["receipt3555"],"allowed_sender_agent_ids":["receipt-agent-3555"]}}"#,
+            ),
+        ),
+        ("AI_MEMORY_BACKUP_POSTURE_ATTESTATION", backup),
+    ]);
+    runtime.block_on(exercise_postgres_quorum(url.to_owned()));
+}
+
+/// One quorum cell against PostgreSQL (an `async fn`, see `exercise_postgres_local`).
+#[cfg(feature = "sal-postgres")]
+async fn exercise_postgres_quorum(url: String) {
+    exercise_quorum(postgres_app_state(&url).await).await;
 }

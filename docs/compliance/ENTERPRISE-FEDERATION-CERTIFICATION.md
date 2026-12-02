@@ -942,7 +942,7 @@ permissive one named here, so a reader must not assume the control:
 `ai-memory doctor --posture enterprise-federation` renders PASS/FAIL per
 requirement and **exits non-zero on any deviation of the running process**
 (the ruling's "a non-zero exit is falsifiable" bar). [`run_posture`](../../src/cli/doctor.rs)
-returns **0 iff all 22 checks pass, else 2**
+returns **0 iff all 23 checks pass, else 2**
 (the posture grew 16 → 18 when #2918/#2911 landed checks #17
 boot-refusal-env self-attest and #18 FED-RQ-03, then **18 → 19 when #2954
 landed check #19 append-only-audit-spine-armed** — append-only spine ON
@@ -954,8 +954,13 @@ rather than parking a forever-un-approvable pending — then **20 → 21 when
 #3553 landed check #21**, the `PRAGMA synchronous` durability posture, and
 **21 → 22 when #3199 landed check #22 backup-manifest-signing**: the operator public key
 `restore` verifies backup manifests against resolves, and any local operator
-signing key matches it; `N/A` PASS on a postgres backend, where `ai-memory
-backup` is SQLite-only). The four-leg capture
+signing key matches it; in a `sal-postgres` build a postgres backend is checked
+the same way, because its PostgreSQL-native backups are signed with the same
+keys (#10021); in any other build a postgres backend is `N/A` PASS, where
+`ai-memory backup` is SQLite-only), then **22 → 23 when #9996 landed check #23
+outbound-scope**: every configured peer has an explicit outbound namespace
+scope narrower than all namespaces: an unscoped peer or an explicit `**`
+scope fails the row). The four-leg capture
 below was taken 2026-08-13 on the release-built binary at the
 post-remediation tree (the merged cert wave: #2915-#2920, #2925-#2927,
 #2929); raw output in `docs/compliance/evidence/cert-54/` (see that
@@ -964,7 +969,7 @@ directory's `SANITIZATION.md` + `MANIFEST.sha256`):
 > **Evidence note (2026-08-29 recapture, `cert-55/`):** the four-leg
 > §2 captures are **measured** at 20 checks on the release-built binary
 > at `23f943ca` (Wave-2 B10 certified tip). [`ENTERPRISE_FEDERATION_CHECK_COUNT`](../../src/enterprise_federation_posture.rs)
-> was 20 at that tip (it is 22 on the current tree). Raw output in
+> was 20 at that tip (it is 23 on the current tree). Raw output in
 > `docs/compliance/evidence/cert-55/` (`SANITIZATION.md` +
 > `MANIFEST.sha256`). The `cert-54/` 18-check captures (2026-08-13)
 > remain the removal-proof evidence of record; they are **not** the
@@ -2206,3 +2211,17 @@ ruling, ratified under adversarial review.
 | F8 — boot-refusal opt-in / unattested; doctor attests its own process; `FED_REQUIRE_POLICY_CURRENT=0` escapes | **PARTIALLY CLOSED 2026-08-13** — #2911 items 1-2 (PR #2918): posture checks #17/#18 self-attest the boot gate and pin FED-RQ-03, and `posture-hardened-boot-refusal.out` demonstrates the armed refusal. Items 3-4 (pin-file parse; doctor attests its own process) remain OPEN in #2911. |
 | F9 — campaign docs on PG16/AGE1.6.0/pgvector0.8.4 vs certified PG18.4/AGE1.7.0/pgvector0.8.5 | §3 stack-evidence note. Campaign-doc refresh: [#2913](https://github.com/alphaonedev/ai-memory-mcp/issues/2913). |
 | F10 LOWs — landing SHA, signer wording, omitted lanes, encryption-gate conflation, §4→§6 numbering | This re-issue. `docs/at-a-glance.html` v0.9-era copy: #2913 item 1 (out of this document's file set). |
+
+## Amendment ledger (rule B, append-only)
+
+### Amendment 2026-11-14
+
+- path: src/federation/sync.rs
+
+### Amendment 2026-11-21
+
+- path: src/federation/mod.rs
+
+### Amendment 2026-12-02
+
+- path: src/handlers/federation_signing_check.rs

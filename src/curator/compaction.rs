@@ -155,7 +155,7 @@ fn production_pre_compaction_gate() -> PreCompactionGate {
 /// for real when `compaction.enabled` (autonomy Pass-1 suppressed).
 #[allow(dead_code)] // some accessors are exercised only by unit tests
 #[cfg(feature = "sal")]
-pub(crate) struct ConsolidationPass<'a> {
+pub struct ConsolidationPass<'a> {
     /// SAL store handle for reads and writes. Works against the SQLite
     /// *or* Postgres adapter (issue #1548) — the pass is
     /// backend-agnostic; `persist` routes through
@@ -194,32 +194,32 @@ pub(crate) struct ConsolidationPass<'a> {
 /// stays 0 while `eligible_clusters` still reports what *would* consolidate.
 #[cfg(feature = "sal")]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ConsolidationRunReport {
+pub struct ConsolidationRunReport {
     /// Total clusters the clustering step formed (≥ 2 members each).
-    pub(crate) clusters_formed: usize,
+    pub clusters_formed: usize,
     /// Clusters that passed [`ConsolidationPass::eligible`] — the work the
     /// pass would (dry-run) or did (real) act on.
-    pub(crate) eligible_clusters: usize,
+    pub eligible_clusters: usize,
     /// Source memories actually folded into a consolidated summary. Always
     /// 0 under `dry_run`.
-    pub(crate) memories_consolidated: usize,
+    pub memories_consolidated: usize,
     /// Operator-reversible `RollbackEntry::Consolidate` rows persisted to
     /// `_curator/rollback` (#1745) — one per verified consolidation, so
     /// `ai-memory curator --rollback` can reverse a hard-DELETE merge, at
     /// parity with the autonomy Pass-1 path. Always 0 under `dry_run`.
-    pub(crate) rollback_entries_written: usize,
+    pub rollback_entries_written: usize,
     /// Clusters rolled back after a failed `verify` (Stage-6, #664): the
     /// pre-merge sources were restored and the unverifiable summary removed.
-    pub(crate) rolled_back: usize,
+    pub rolled_back: usize,
     /// #2637 — eligible clusters the `PreCompaction` decision gate DENIED
     /// before any destructive op (no summarise, no persist; sources untouched).
     /// Non-zero only when an operator has enrolled a fail-closed `pre_compaction`
     /// hook (or declared it a `required_event` with none configured) and the
     /// curator boot installed the process-global enforce gate.
-    pub(crate) clusters_denied_by_hook: usize,
+    pub clusters_denied_by_hook: usize,
     /// Per-cluster errors (summarise / persist / verify). Best-effort: one
     /// cluster failing does not abort the sweep.
-    pub(crate) errors: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 // The LIVE consolidator (#1746): `run` is driven in production by
@@ -229,8 +229,10 @@ pub(crate) struct ConsolidationRunReport {
 #[cfg(feature = "sal")]
 #[allow(dead_code)]
 impl<'a> ConsolidationPass<'a> {
+    /// Create a new consolidation pass over `store` and `llm`.
     #[allow(dead_code)]
-    pub(crate) fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
+    #[must_use]
+    pub fn new(store: &'a dyn MemoryStore, llm: &'a dyn AutonomyLlm, dry_run: bool) -> Self {
         Self {
             store,
             ctx: CallerContext::for_admin(CONSOLIDATOR_AGENT_ID),
@@ -331,7 +333,8 @@ impl<'a> ConsolidationPass<'a> {
         if ns.starts_with('_') {
             return false;
         }
-        cluster.iter().all(|m| &m.namespace == ns)
+        // #8758 — one namespace, one owner, one scope arm.
+        crate::partition::single_partition(cluster).is_some()
     }
 
     /// LLM-summarise the cluster and produce a consolidated [`Memory`].
@@ -589,7 +592,12 @@ impl<'a> ConsolidationPass<'a> {
     /// (it may be the only surviving copy of a source that failed to restore;
     /// see the inline rationale). North Star: fail closed, never cause
     /// unintentional data loss.
-    pub(crate) async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
+    /// Run the consolidation pass over `candidates`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a fatal sweep precondition fails.
+    pub async fn run(&self, candidates: &[Memory]) -> Result<ConsolidationRunReport> {
         let mut report = ConsolidationRunReport::default();
 
         let clusters = self.cluster(candidates).await;
@@ -1734,6 +1742,28 @@ mod tests {
 
         #[async_trait::async_trait]
         impl MemoryStore for FaultStore<'_> {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> crate::store::Capabilities {
                 self.inner.capabilities()
             }
@@ -2673,6 +2703,28 @@ mod tests {
 
         #[async_trait::async_trait]
         impl MemoryStore for RollbackFailStore {
+            async fn read_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _ids: &[String],
+            ) -> crate::store::StoreResult<Vec<crate::portability::dto::AtomColumnsDto>>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "READ_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn apply_atom_columns(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _entries: &[crate::portability::dto::AtomColumnsDto],
+            ) -> crate::store::StoreResult<crate::portability::atom_columns::AtomColumnsApplied>
+            {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> crate::store::Capabilities {
                 self.inner.capabilities()
             }
