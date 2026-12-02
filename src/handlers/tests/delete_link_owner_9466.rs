@@ -149,14 +149,20 @@ async fn http_delete_link_missing_source_wire_daemon_claim_refused_9466() {
         &target,
     )
     .await;
-    // `daemon` is a reserved id: a wire caller cannot claim it (it resolves
-    // to the invalid-identity sentinel), so this caller is a stranger. The
-    // daemon's own orphan removal is the store-level cell
-    // `store::delete_link_owner_9466` (daemon row: Removed).
+    // `daemon` is a reserved id: post-#9616 (`#10474`) a wire caller naming
+    // it is refused fail-closed at HTTP identity validation with 400 and the
+    // orphan edge is untouched. The daemon's own orphan removal is the
+    // store-level cell `store::delete_link_owner_9466` (daemon row: Removed).
     assert_eq!(
-        (status, v, edge_count(&state, ABSENT_ID, &target).await),
-        (StatusCode::OK, json!({"deleted": false}), 1),
-        "a wire caller naming the reserved daemon id is not the daemon"
+        (status, edge_count(&state, ABSENT_ID, &target).await),
+        (StatusCode::BAD_REQUEST, 1),
+        "a wire caller naming the reserved daemon id must be refused 400: {v}"
+    );
+    assert!(
+        v["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("reserved for internal use")),
+        "expected reserved-id error body, got: {v}"
     );
 }
 
@@ -197,10 +203,17 @@ async fn http_delete_link_both_missing_9466() {
         other_absent,
     )
     .await;
-    // The reserved daemon id is not claimable over the wire (see above).
+    // The reserved daemon id is refused fail-closed with 400 over the wire (#9616).
     assert_eq!(
-        (status, v, edge_count(&state, ABSENT_ID, other_absent).await),
-        (StatusCode::OK, json!({"deleted": false}), 1),
+        (status, edge_count(&state, ABSENT_ID, other_absent).await),
+        (StatusCode::BAD_REQUEST, 1),
+        "expected 400 for wire daemon claim: {v}"
+    );
+    assert!(
+        v["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("reserved for internal use")),
+        "expected reserved-id error body, got: {v}"
     );
 }
 
