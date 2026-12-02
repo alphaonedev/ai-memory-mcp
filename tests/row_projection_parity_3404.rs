@@ -134,11 +134,6 @@ fn sqlite_get_search_recall_project_the_stored_row_3404() {
 
     let row_id = db::insert(&conn, &fixture(&id, &namespace, &nonce)).expect("insert");
     assert_eq!(row_id, id);
-    conn.execute(
-        "UPDATE memories SET embedding = ?1, embedding_dim = 4, embedding_space = '3404-space' WHERE id = ?2",
-        rusqlite::params![encode_embedding_blob(&[1.0_f32, 0.0, 0.0, 0.0]), id],
-    )
-    .expect("stamp embedding");
 
     let (found, _) = db::update_with_expected_version(
         &conn,
@@ -176,6 +171,13 @@ fn sqlite_get_search_recall_project_the_stored_row_3404() {
     )
     .expect("update 2");
     assert!(found, "second update must apply");
+    // #8907: content edits clear stale vectors, so stamp the v3 vector AFTER
+    // the two updates (matching the postgres twin below).
+    conn.execute(
+        "UPDATE memories SET embedding = ?1, embedding_dim = 4, embedding_space = '3404-space' WHERE id = ?2",
+        rusqlite::params![encode_embedding_blob(&[1.0_f32, 0.0, 0.0, 0.0]), id],
+    )
+    .expect("stamp embedding");
 
     let truth = db::get(&conn, &id).expect("get").expect("row exists");
     assert_eq!(truth.version, 3, "get must report the stored version 3");
@@ -334,10 +336,6 @@ async fn postgres_get_search_recall_project_the_stored_row_3404() {
     let mut vec = vec![0.0_f32; dim];
     vec[0] = 1.0;
     let space = embedding_space_fingerprint("parity-3404-model");
-    store
-        .update_embedding(&ctx, &id, Some(&vec), &space)
-        .await
-        .expect("stamp embedding");
 
     for n in [2_i64, 3_i64] {
         store
@@ -352,6 +350,12 @@ async fn postgres_get_search_recall_project_the_stored_row_3404() {
             .await
             .expect("update");
     }
+    // #8907: content edits clear stale vectors, so stamp the v3 vector AFTER
+    // the two updates (matching the sqlite twin above).
+    store
+        .update_embedding(&ctx, &id, Some(&vec), &space)
+        .await
+        .expect("stamp embedding");
 
     let truth = store.get(&ctx, &id).await.expect("get");
     assert_eq!(truth.version, 3, "pg get must report the stored version 3");

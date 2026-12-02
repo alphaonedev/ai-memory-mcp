@@ -51,6 +51,9 @@
 
 pub mod sqlite;
 
+/// v1.0.0 #8907 — the compare-and-set vector write of a re-embed.
+pub mod embed_cas;
+
 /// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
 /// the verifier that is the only constructor of a restorable backup, and the
 /// 0600 artifact file helper. Backend-agnostic so the CLI can verify before
