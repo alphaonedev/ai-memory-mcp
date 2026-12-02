@@ -97,8 +97,8 @@ agent-registration memory rows (take a backup before upgrading), v89 rebuilds th
 PostgreSQL FTS column, v100 replaces the title-slot unique index with a
 partial index, v101 adds the A2A task store, v102 (#8341) replaces SQLite's
 v97 `_agents` projection triggers with abort guards (reconciles drifted rows
-and rebuilds the FTS index; a no-op on postgres), and v92 rebuilds SQLite's
-`schema_version` table to add its bound. Other additions and backfills are described per rung in
+and rebuilds the FTS index; a no-op on postgres), and v92 rebuilds the SQLite `schema_version`
+table to add its bound. Other additions and backfills are described per rung in
 §"Schema ladder v78 → v100"; historical migration trials attest only their
 stated version range. The release also adds an M-of-N
 threshold key-recovery lane, human-key-signed m-of-n approvals, an
