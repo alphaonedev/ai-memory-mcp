@@ -64,6 +64,7 @@ fn sqlite_inbound_funnels_strip_the_marker_4416() {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     };
     ai_memory::storage::upsert_pending_action(&conn, &pa).expect("upsert");
     let stored = ai_memory::storage::get_pending_action(&conn, &pa.id)

@@ -813,6 +813,7 @@ async fn required_scope_local_pending_decision_postures_on_postgres_3582() {
                 decided_by: None,
                 decided_at: None,
                 approvals: vec![],
+                decision_attestation: None,
             };
             store
                 .apply_remote_pending_action(&admin_ctx(), &pending)
@@ -930,6 +931,7 @@ async fn federated_approve_rebinds_forged_decider_on_postgres_3628() {
             decided_by: None,
             decided_at: None,
             approvals: vec![],
+            decision_attestation: None,
         };
         store
             .apply_remote_pending_action(&admin_ctx(), &pending)

@@ -310,6 +310,7 @@ fn only_a_delete_leaves_no_row_to_read_back_8741() {
         decided_by: None,
         decided_at: None,
         approvals: Vec::new(),
+        decision_attestation: None,
     };
     assert!(!Produced::leaves_row(Some(&pending(
         GovernedAction::Delete
