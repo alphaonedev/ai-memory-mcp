@@ -37,7 +37,6 @@ mod common;
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-#[cfg(feature = "sal-postgres")]
 fn pg_skip_or_fail_closed(label: &str) {
     assert!(
         std::env::var_os("CI").is_none()
