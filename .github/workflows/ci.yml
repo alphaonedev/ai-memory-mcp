@@ -1183,6 +1183,8 @@ jobs:
       # stays under 10 s; the whole scripts/ci/tests discovery (659 s) runs in the next steps.
       - name: Shard partition and wiring unit tests (#6344)
         run: python3 -I -m unittest discover -s scripts/ci/tests -p "*_shard_wiring_6344.py"
+      - name: src path-literal ratchet, fail-closed on a missing scan root (#7260)
+        run: python3 -I scripts/ci/check_src_path_literals.py
       # #9593 - moved here from `classify`, where this 11.7 min step held every
       # `needs: classify` job (the four Check legs and seven others) back.
       # This job has no `needs:`, is no ancestor of any Check leg, runs on every
@@ -4073,7 +4075,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install the pinned PyYAML
-        run: python3 -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
+        run: python3 -I -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
 
       - name: Run the tier credential pin tests
         # TIER_CANARY_8187_SKIP=1 is set here and nowhere else: the canary runs whenever it is absent (fail-closed).
@@ -4105,7 +4107,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install the pinned PyYAML
-        run: python3 -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
+        run: python3 -I -m pip install --require-hashes --no-deps -r scripts/test/requirements-ci.txt
 
       - name: Run the tier credential runtime canary
         run: python3 -I -m unittest discover -s scripts/test -p 'test_ci_tier_password_check_6181.py' -k TestRuntimeCanary
