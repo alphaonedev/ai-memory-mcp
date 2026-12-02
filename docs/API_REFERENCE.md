@@ -1413,8 +1413,10 @@ Equivalent MCP tool: `memory_archive_restore` (`src/mcp/tools/archive.rs`).
 
 ### `DELETE /api/v1/archive?older_than_days=30` — purge archived memories
 
-Query: `older_than_days` (optional, `0..=36500`). Without the query param, all
-archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
+Query: `older_than_days` (optional, `1..=36500`). A zero, negative or
+over-cap value is refused with 400 and the reason (for example
+`older_than_days must be at least 1 day (got 0)`) and deletes nothing
+(#9945). Without the query param, all archived rows are eligible. Returns `{"purged": N}`. Equivalent MCP
 tool: `memory_archive_purge` (`src/mcp/tools/archive.rs`).
 
 ### `GET /api/v1/archive/stats` — archive counters
@@ -1695,24 +1697,37 @@ returns the appropriate error status.
 
 ## Curl recipes
 
-```bash
-# Health
-curl https://127.0.0.1:9077/api/v1/health
+Health:
 
-# Store a memory
+```bash
+curl https://127.0.0.1:9077/api/v1/health
+```
+
+Store a memory:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/memories \
   -d '{"title":"hi","content":"there","tier":"mid"}'
+```
 
-# Recall
+Recall:
+
+```bash
 curl -X POST -H "Content-Type: application/json" \
   https://127.0.0.1:9077/api/v1/recall \
   -d '{"context":"what did I store","limit":5}'
+```
 
-# Incremental sync pull since a timestamp
+Incremental sync pull since a timestamp:
+
+```bash
 curl 'https://127.0.0.1:9077/api/v1/sync/since?since=2026-04-01T00:00:00Z&limit=1000'
+```
 
-# Prometheus scrape
+Prometheus scrape:
+
+```bash
 curl https://127.0.0.1:9077/metrics
 ```
 

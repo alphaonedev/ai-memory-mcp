@@ -78,6 +78,10 @@ fn permissive_attestation_for_tests() {
 fn spawn_mcp(db: &std::path::Path) -> (McpChild, mpsc::Receiver<String>) {
     permissive_attestation_for_tests();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
         .env("AI_MEMORY_NO_CONFIG", "1")
         // v0.6.4-002: tests written against the v0.6.3 full surface
         // (43 tools, now 45 with v0.7.0 I4 memory_replay + v0.7 H4 memory_verify) — pin

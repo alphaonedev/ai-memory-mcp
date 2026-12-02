@@ -47,6 +47,10 @@ fn run_cli(db: &Path, args: &[&str], stdin: &str) -> Output {
 /// storage-form dedup probe).
 fn run_cli_env(db: &Path, args: &[&str], stdin: &str, extra_env: &[(&str, &str)]) -> Output {
     let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_ai-memory"));
+    cmd.env(
+        ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+        "1",
+    );
     cmd.env("AI_MEMORY_NO_CONFIG", "1")
         .arg("--db")
         .arg(db)

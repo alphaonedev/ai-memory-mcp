@@ -109,6 +109,7 @@ impl PostgresTestEnv {
     /// final schema name fits comfortably within Postgres's 63-char
     /// `NAMEDATALEN` limit.
     pub async fn new(test_name: &str) -> Option<Self> {
+        let _ = ai_memory::identity::test_key_dir::install_witness_sandbox();
         let base_url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").ok()?;
         let sanitised = sanitise_for_pg_ident(test_name, 24);
         let suffix = uuid::Uuid::new_v4().simple().to_string();

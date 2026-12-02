@@ -89,7 +89,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Build release binary
-        run: cargo build --release --bin ai-memory
+        run: cargo build --locked --release --bin ai-memory
 
       - name: Run bench (gate)
         run: |
@@ -234,7 +234,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Build release binary
-        run: cargo build --release --bin ai-memory
+        run: cargo build --locked --release --bin ai-memory
 
       - name: Capture median-of-3 baseline
         env:
