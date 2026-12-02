@@ -919,6 +919,15 @@ pub use merge_inbound_authorized_4023::{
 // by-id lanes (deletions / archives / restores / links). Own child module for
 // the same qual_10 reason as `merge_inbound_authorized_4023`.
 mod federation_by_id_4447;
+// #9147 / #9149 / #9150 — the receiver lifecycle merge barrier + the
+// archive-purging federated deletion (qual_10 split).
+mod merge_barrier_9147;
+pub use merge_barrier_9147::{
+    InboundMergeOutcome, MERGE_BARRIER_TRACE_TARGET, ReceiverMergeBarrier,
+    barrier_yields_to_verified_release, cross_id_verified_slot_holder, dequarantine,
+    federated_delete, insert_if_newer, is_cross_id_yield_holder, receiver_merge_barrier,
+    trace_merge_barrier_drop, verified_release_candidate,
+};
 // #4206 — the title-slot pre-merge archive snapshot helpers (qual_10 split).
 mod consolidate_dest;
 pub(crate) mod link_savepoint;
@@ -4294,38 +4303,6 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
     );
     crate::metrics::inc_operator_dequarantined();
     Ok(true)
-}
-
-/// v1.0.0 R19/A3 (#1948, decision `560c8007`) — system-only RAW dequarantine.
-///
-/// Clears a [`crate::models::LifecycleState::Quarantined`] row back to
-/// [`crate::models::LifecycleState::Open`] (per
-/// [`crate::models::LifecycleState::dequarantine_target`]) via a raw UPDATE
-/// that BYPASSES the [`set_lifecycle_state`] transition gate — `Quarantined`
-/// is terminal + absent from `can_transition_to`, so the ordinary caller path
-/// can neither reach nor leave it. The `WHERE lifecycle_state = 'quarantined'`
-/// guard makes this idempotent and a strict no-op on any non-quarantined row.
-///
-/// This is the shared route-OUT primitive for BOTH dequarantine-on-attest
-/// (the federation receive-attestation upgrade path) and operator
-/// dequarantine. Returns `true` when a quarantined row was cleared.
-///
-/// # Errors
-/// Propagates the `rusqlite` update error.
-pub fn dequarantine(conn: &Connection, id: &str) -> Result<bool> {
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
-    let n = conn.execute(
-        "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
-         WHERE id = ?3 AND lifecycle_state = ?4",
-        params![
-            crate::models::LifecycleState::Open.as_str(),
-            now,
-            id,
-            crate::models::LifecycleState::Quarantined.as_str(),
-        ],
-    )?;
-    Ok(n > 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -18563,7 +18540,7 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
 /// when NTP aligns clocks) previously produced non-deterministic
 /// winners per peer, causing permanent mesh divergence. Adding the
 /// memory.id tiebreaker yields a total order every peer agrees on.
-pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
+pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<InboundMergeOutcome> {
     // #1955 R45 — record-stop fence on the federation-receive funnel.
     // DISPOSITION: inbound federated writes ARE stopped — a relayed write
     // is still a record-plane mutation, so record-stop pauses convergence
@@ -18590,7 +18567,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     consult_why_trace_gate_inbound(mem);
 
     // v0.8.1 W2.3 (#1821 / gap G30) — the resurrection guard runs INSIDE
-    // the write transaction below (#4029, #8744), not here: see `sealed_merge`.
+    // the write transaction below (#4029, #8744, #9147), not here: see `sealed_merge`.
 
     // v0.8.1 W1 (#1821 / gap G29) + #1844 — credential REDACT on the
     // federation RECEIVE funnel. A relayed secret is masked; #8855 round 2
@@ -18666,16 +18643,22 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
     // envelope, which is already consistent — nothing to reconcile there.
     // v1.0.0 #2383 (N1) seal/upsert/reconcile atomicity, #2954 append-only
     // COW-SUPERSEDE probe/upsert/leaf atomicity, #4206 pre-merge archive
-    // snapshot, #4216 pre-image/upsert/version-bump, AND #4029 G30
-    // forget-tombstone guard share ONE `BEGIN IMMEDIATE` (taken above whenever
-    // this call owns the connection; the federation receive loop wraps batches
-    // in its own tx, whose lock already covers all of them).
-    let sealed_merge = (|| -> Result<String> {
-        if memory_is_tombstoned(conn, &mem.id)? {
-            log_forget_tombstone_drop(&mem.id);
-            return Ok(mem.id.clone());
-        }
+    // snapshot, #4216 pre-image/upsert/version-bump, #4029 G30 forget-tombstone
+    // guard, AND #9147/#9149/#9150 receiver merge barrier share ONE
+    // `BEGIN IMMEDIATE` (taken above whenever this call owns the connection;
+    // the federation receive loop wraps batches in its own tx, whose lock
+    // already covers all of them).
+    let sealed_merge = (|| -> Result<InboundMergeOutcome> {
         crate::storage::admission_hook::checkpoint(&mem.id);
+        // #9147 / #9149 / #9150 — receiver merge barrier, read under the write
+        // lock: a tombstoned id, an archived id with no live row, or a held
+        // (quarantined / contaminated) row on the id or the title slot is
+        // never overwritten or re-inserted by an inbound row.
+        if let Some(barrier) =
+            receiver_merge_barrier(conn, &mem.id, Some((&mem.title, &mem.namespace)))?
+        {
+            return Ok(InboundMergeOutcome::dropped(mem.id.clone(), barrier));
+        }
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
         // may overwrite (`None` when no live row holds the slot). Read under the
         // `BEGIN IMMEDIATE` write lock above so it cannot race the upsert whose
@@ -18802,7 +18785,7 @@ pub fn insert_if_newer(conn: &Connection, mem: &Memory) -> Result<String> {
             content_to_store,
             encrypted_envelope,
         )?;
-        Ok(actual_id)
+        Ok(InboundMergeOutcome::Applied(actual_id))
     })();
     if let Some(write_txn) = write_txn {
         match &sealed_merge {
@@ -18910,6 +18893,7 @@ pub fn merge_inbound(
     // UNCHECKED: no peer-scope re-check (#4023). Tests and the sqlite adapter
     // delegation only — pinned by `tests/merge_inbound_unchecked_ceiling_4023.rs`.
     merge_inbound_authorized(conn, inbound, receiver_verified, None)
+        .map(InboundMergeOutcome::into_id)
 }
 
 /// v0.8.0 Pillar-3 (#1709 / #224) — persist a fully-merged [`Memory`] by

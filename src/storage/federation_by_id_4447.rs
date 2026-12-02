@@ -84,7 +84,7 @@ fn recheck_live(
 /// Run `f` inside one write transaction: open our own `BEGIN IMMEDIATE` when
 /// none is active, otherwise join the caller's (the unchecked writers below are
 /// transaction-aware and join ours).
-fn in_write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(super) fn in_write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let txn = conn
         .is_autocommit()
         .then(|| connection::WriteTxn::begin(conn))
@@ -104,12 +104,15 @@ fn in_write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T
 }
 
 /// [`delete`] for the federated `deletions[]` lane: the row's stored namespace
-/// is re-authorized inside the delete's own write transaction.
+/// is re-authorized inside the delete's own write transaction. #9147 — the
+/// deletion also purges (and re-authorizes) every archived copy of the id and
+/// tombstones it, so no restore path can bring the deleted content back.
 ///
 /// # Errors
 ///
 /// Everything [`delete`] returns, plus an [`InboundByIdNamespaceRefused`] when
-/// the locked row is outside the peer's scope (nothing is written).
+/// the locked live or archived row is outside the peer's scope (nothing is
+/// written).
 pub fn delete_authorized(
     conn: &Connection,
     id: &str,
@@ -123,7 +126,7 @@ pub fn delete_authorized(
             id,
             authorize,
         )?;
-        delete_recording_unheld(conn, id)
+        super::merge_barrier_9147::federated_delete_authorized_in_tx(conn, id, authorize)
     })
 }
 
@@ -155,13 +158,7 @@ pub fn delete_federated(conn: &Connection, id: &str) -> Result<bool> {
 /// only in `archived_memories` gets no record: that copy is not erased here and
 /// its restore lanes keep today's behaviour. Runs inside the caller's write
 /// transaction, so the probe and the insert see one state.
-fn delete_recording_unheld(conn: &Connection, id: &str) -> Result<bool> {
-    if delete(conn, id)? {
-        return Ok(true);
-    }
-    if super::memory_is_archived(conn, id)? {
-        return Ok(false);
-    }
+pub(super) fn record_unheld_delete_tombstone_in_tx(conn: &Connection, id: &str) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let signable = forget_tombstone_signing_body(id, UNHELD_DELETE_TOMBSTONE_NAMESPACE, &now);
     let signature: Option<Vec<u8>> = crate::governance::daemon_signer::sign(
@@ -183,6 +180,17 @@ fn delete_recording_unheld(conn: &Connection, id: &str) -> Result<bool> {
              forget-tombstone so a later, older store body is refused (#8744)"
         );
     }
+    Ok(())
+}
+
+fn delete_recording_unheld(conn: &Connection, id: &str) -> Result<bool> {
+    if delete(conn, id)? {
+        return Ok(true);
+    }
+    if super::memory_is_archived(conn, id)? {
+        return Ok(false);
+    }
+    record_unheld_delete_tombstone_in_tx(conn, id)?;
     Ok(false)
 }
 

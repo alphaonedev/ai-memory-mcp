@@ -2558,8 +2558,10 @@ async fn sync_push_write(
         &headers,
         &body_bytes,
         peer_header_owned.as_deref(),
-        &app.federation_nonce_cache,
-    ) {
+        &super::federation_signing_check::NonceAuthority::for_app(&app),
+    )
+    .await
+    {
         return rejection;
     }
 
@@ -2826,6 +2828,8 @@ async fn sync_push_write(
         return refusal;
     }
     let mut applied = 0usize;
+    // #9147 C5 — receiver merge-barrier drops; never part of `applied`.
+    let mut merge_barrier_dropped = 0usize;
     let mut noop = 0usize;
     let mut skipped = 0usize;
     // #3699 — collected with each item's WIRE index: the loop applies in causal
@@ -3243,7 +3247,14 @@ async fn sync_push_write(
             row_is_agent_attested(&to_insert),
             Some(&authorize_stored),
         ) {
-            Ok(actual_id) => {
+            // #9147 C5 — the receiver merge barrier dropped the row (nothing
+            // written): counted apart from `applied`, and none of the
+            // applied-row side effects (dequarantine, inbox wake, embedding)
+            // run for a row that was not written.
+            Ok(crate::storage::InboundMergeOutcome::Dropped { .. }) => {
+                merge_barrier_dropped += 1;
+            }
+            Ok(crate::storage::InboundMergeOutcome::Applied(actual_id)) => {
                 applied += 1;
                 // v1.0.0 R19/A3 (#1948) — route-OUT dequarantine-on-attest.
                 // Boids item 3 R2.2 (#3905 closed): `merge_inbound`'s same-id
@@ -3422,6 +3433,7 @@ async fn sync_push_write(
                 "max": q.max,
                 "agent_id": q.agent_id,
                 "applied_before_refusal": applied,
+                (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): merge_barrier_dropped,
                 (crate::handlers::QUOTA_REFUSED_FIELD): quota_refused,
                 (crate::handlers::ATTESTATION_REJECTIONS_FIELD): rejections_in_wire_order(&attestation_rejections),
                 "reset_at": reset_at,
@@ -3509,7 +3521,15 @@ async fn sync_push_write(
                 &attest_cfg,
             );
             let stored_ns = if needs_stored {
-                match db::namespace_by_id(&lock.0, del_id) {
+                // #9147 — an id held only as an ARCHIVED copy is still a
+                // deletion target (the store purges it): probe the archive
+                // when no live row exists, so a scoped peer's deletion of an
+                // archived row is authorized, not skipped as absent.
+                let probe = db::namespace_by_id(&lock.0, del_id).and_then(|live| match live {
+                    Some(namespace) => Ok(Some(namespace)),
+                    None => db::archived_namespace_by_id(&lock.0, del_id),
+                });
+                match probe {
                     Ok(Some(namespace)) => Some(namespace),
                     Ok(None) => {
                         noop += 1;
@@ -4974,6 +4994,7 @@ async fn sync_push_write(
             // into `skipped`.
             "namespace_meta_refused": namespace_meta_refused,
             "noop": noop,
+            (crate::handlers::MERGE_BARRIER_DROPPED_FIELD): merge_barrier_dropped,
             (crate::handlers::SKIPPED_FIELD): skipped,
             (crate::handlers::QUOTA_REFUSED_FIELD): quota_refused,
             (crate::handlers::ATTESTATION_REJECTIONS_FIELD): rejections_in_wire_order(&attestation_rejections),
