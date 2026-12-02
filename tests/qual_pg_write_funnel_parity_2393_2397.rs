@@ -90,7 +90,11 @@ const ARCHIVE_CONSOLIDATE_ROUTE: &str = "archive_consolidate_source_in_tx(";
 /// provenance-bound one is red even though the column and bind still appear.
 const KIND_PROVENANCE_FUNNELS: &[(&str, InsertOps)] = &[
     // Already correct before #2393 — pinned so they cannot regress.
-    ("store", InsertOps::BOUND_ONCE),
+    // #8890 — `store` delegates its in-tx INSERT to `pg_store_in_tx` (shared
+    // with single-transaction vertical promote and `entity_register`); the
+    // guard follows the INSERT to the function that owns it (same precedent
+    // as `archive_restore_inner` #4447 and `store_with_embedding_inner` #2771).
+    ("pg_store_in_tx", InsertOps::BOUND_ONCE),
     ("store_batch", InsertOps::BOUND_ONCE), // #2289
     // #4447 — `archive_restore` is now a thin delegator to the inherent
     // `archive_restore_inner` (moved verbatim to

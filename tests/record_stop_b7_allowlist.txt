@@ -166,6 +166,15 @@ src/store/postgres.rs	pg_apply_entitled_attestation_in_tx
 src/store/postgres/lifecycle_tx_3152.rs	apply_lifecycle_patch_in_tx
 # #4078 repair (reviewed): runs only inside the migrate/open repair transaction; visibility pub(super) (#4324) so only crate::storage migrate callers can reach it; clears a regenerable cache (embed_skip), no durable text. Deliberately NOT routed through the record-stop gate: a repair inside the ladder must not consult it.
 src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
+# #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the gate runs under
+# `if !dry_run { .. }` (src/storage/mod.rs:20098) and the dry-run path returns the plan
+# before any UPDATE (:20146). Removed by issue #9438 (lane reown-dry-run-split: the dry
+# run becomes its own fn and the gate a direct statement), which deletes this row.
+src/storage/mod.rs	reown
+# #9414 conditional gate (ruled by the conductor 2026-11-17, ruling 1): the pg twin of
+# `reown`; gate under `if !dry_run` (src/store/postgres/reown_3124.rs:52), dry-run return
+# at :100. Removed by issue #9438 (lane reown-dry-run-split), which deletes this row.
+src/store/postgres/reown_3124.rs	reown_pg
 # PR 9586 r1 Class B (reviewed): the federation anti-replay nonce cache
 # (#1255). B7 never saw these two: its old cut dropped every line after the
 # first `#[cfg(test)] mod tests {` of src/identity/replay.rs, and both sit
@@ -175,3 +184,22 @@ src/storage/embed_skip.rs	repair_sqlite_after_trigger_gap
 # would drop replay protection for that window (fail-open on security).
 src/identity/replay.rs	prune_nonce_cache_to_per_peer_cap
 src/identity/replay.rs	persist_fingerprint_and_evict
+# #10074 / #10084 — explicit operator CLI order `--mint-legacy-cutoff` appending
+# the single legacy cutoff row to `signed_events` (same audit-chain class as
+# `append_signed_event_no_tx` and `pg_append_signed_event_with_chain_in_tx`).
+src/signed_events.rs	mint_legacy_cutoff_in_tx
+src/store/postgres/legacy_cutoff_10074.rs	mint_legacy_cutoff
+# #10042 / #10046 — explicit operator offline native restore into an empty,
+# freshly migrated Postgres database before any live record-plane traffic.
+src/store/postgres/native_backup.rs	native_restore_pg
+# #10411 / #10452 — admin-only portability restore sidecar helper taking &PgPool
+# (no &self to call PostgresStore::gate_record_stop; sole caller is
+# PostgresStore::apply_atom_columns).
+src/store/postgres_atom_columns.rs	apply
+# #4025 / #10461 — crash-safe pending-approval completion marker recording that
+# an already-approved federated action's effect landed (takes &Connection inside
+# the pending-action completion funnel).
+src/storage/pending_approve_execute_4025.rs	mark_effect_applied
+# #10027 / #10455 — admin-only portability lineage-import gate restamping the
+# registration genesis CID on restore inside the import transaction.
+src/storage/pubkey_history.rs	restamp_registration_genesis_cid
