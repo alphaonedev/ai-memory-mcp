@@ -209,6 +209,16 @@ pub async fn verify_link_handler(
 
     #[cfg(feature = "sal")]
     {
+        // #9616 — resolve the caller BEFORE the store is consulted, so an
+        // unusable `X-Agent-Id` is its named 400 on every path (no nonce, an
+        // unknown link, a store error), never a 404, a 200 or a store answer.
+        // #2032 LM3 — the replay cache below is partitioned by this caller;
+        // an ABSENT header is a fresh per-request `anonymous:req-<uuid8>`, so
+        // an anonymous partition can only ever evict itself.
+        let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+            Ok(caller) => caller,
+            Err(refusal) => return refusal,
+        };
         let filter = crate::store::VerifyFilter {
             source_id: body.source_id.clone(),
             target_id: body.target_id.clone(),
@@ -237,17 +247,8 @@ pub async fn verify_link_handler(
                     // 100k FIFO let any caller's 10k+ unique nonces flush
                     // another caller's fingerprints (the module doc's
                     // "eviction-flush attack"), re-opening the replay window
-                    // for the victim. Resolve the caller from `X-Agent-Id`
-                    // (like `create_link` / `get_links`), falling back to a
-                    // fresh per-request `anonymous:req-<uuid8>` — an
-                    // anonymous partition can only ever evict itself.
-                    let caller = {
-                        let header_agent_id = headers
-                            .get(crate::HEADER_AGENT_ID)
-                            .and_then(|v| v.to_str().ok());
-                        crate::identity::resolve_http_agent_id(None, header_agent_id)
-                            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
-                    };
+                    // for the victim. The caller was resolved from
+                    // `X-Agent-Id` at the top of this arm (#9616).
                     // Empty bytes as the "signature" component —
                     // the resolved link's identity already binds the
                     // signature material via canonical_id.
@@ -1046,11 +1047,10 @@ pub async fn delete_link(
     // action audit. Link delete mutates the graph topology; emit the
     // forensic-chain entry BEFORE the storage write so the audit trail
     // captures intent regardless of downstream success.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let caller = crate::identity::resolve_http_agent_id(None, header_agent_id)
-        .unwrap_or_else(|_| sentinels::ANONYMOUS_INVALID.to_string());
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
+    };
     crate::governance::audit::record_decision(
         &caller,
         "allow",
@@ -1201,12 +1201,9 @@ pub async fn get_links(
     // enumerate that memory's outgoing link topology regardless of
     // whether either endpoint memory was scope=private owned by a
     // different agent. Admin callers still apply the substrate gate.
-    let caller = {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     let caller_is_admin =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);
@@ -1398,12 +1395,9 @@ pub async fn get_lineage(
 
     // Caller resolution + root-visibility gate (the #959/#910 post-filter
     // family `get_links` rides, applied to the walk ROOT).
-    let caller = {
-        let header_agent_id = headers
-            .get(crate::HEADER_AGENT_ID)
-            .and_then(|v| v.to_str().ok());
-        crate::identity::resolve_http_agent_id(None, header_agent_id)
-            .unwrap_or_else(|_| crate::identity::anonymous_request_id())
+    let caller = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
     let caller_is_admin =
         crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &caller);

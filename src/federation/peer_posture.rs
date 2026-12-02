@@ -495,7 +495,7 @@ mod tests {
         );
         assert!(
             !json.to_string().contains(secret_ns),
-            "public Report must not leak tenant namespace names: {json}"
+            "public Report must not leak tenant namespace names"
         );
     }
 }

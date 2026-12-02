@@ -47,15 +47,10 @@ const FUNNEL_FN: &str = "refuse_unproven_named_principal(";
 
 /// Handler modules serving the exempt routes, with every resolver call they
 /// make and why it is not a funnel bypass.
-/// (`src/handlers/federation_sync_since.rs` removed its `resolve_http_agent_id`
-/// call in #9651/#9596, so only `federation_receive.rs` remains.)
-const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[(
-    "src/handlers/federation_receive.rs",
-    "resolve_http_agent_id(",
-    1,
-    "sync/push: the PEER is authenticated by key + signature; the header names \
-     the local receiving agent, never the write principal",
-)];
+/// (`federation_sync_since.rs` removed its `resolve_http_agent_id` call in
+/// #9651/#9596 and `federation_receive.rs` routed through `caller_identity`
+/// in #9616, leaving zero exempt-module raw resolver sites.)
+const EXEMPT_MODULE_RESOLVER_SITES: &[(&str, &str, usize, &str)] = &[];
 /// The exempt-route modules scanned for resolver calls.
 const EXEMPT_MODULES: &[&str] = &[
     "src/handlers/federation_sync_since.rs",
@@ -507,18 +502,6 @@ const CLAIM_READ_SITES: &[(&str, &str, ClaimClass, &str)] = &[
         "search_memories",
         ClaimClass::Refinement,
         "#1922: as_agent must equal the header caller (403); agent_id is a filter",
-    ),
-    (
-        "src/handlers/parity.rs",
-        "http_caller_ctx",
-        ClaimClass::Refinement,
-        "wraps resolve_caller_agent_id",
-    ),
-    (
-        "src/handlers/parity.rs",
-        "http_caller_ctx_checked",
-        ClaimClass::Refinement,
-        "wraps resolve_caller_agent_id",
     ),
     (
         "src/handlers/share.rs",

@@ -2660,18 +2660,9 @@ async fn sync_push_write(
     }
     // Receiver's local identity — default to the caller-supplied header,
     // fall back to the anonymous placeholder. Recorded in sync_state rows.
-    let header_agent_id = headers
-        .get(crate::HEADER_AGENT_ID)
-        .and_then(|v| v.to_str().ok());
-    let local_agent_id = match crate::identity::resolve_http_agent_id(None, header_agent_id) {
-        Ok(id) => id,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": format!("invalid x-agent-id: {e}")})),
-            )
-                .into_response();
-        }
+    let local_agent_id = match crate::handlers::caller_identity::http_caller(&headers) {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal,
     };
 
     // v0.7.0 S6-LOW2 — observability-only sender_clock skew detection.
@@ -5528,25 +5519,16 @@ mod tests {
             "bare-base64 signature must survive receive"
         );
         let leaked = mem.metadata.to_string();
-        assert!(
-            !leaked.contains(sk),
-            "sk- under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(ghp),
-            "ghp_ under *_b64 must not persist; got {leaked}"
-        );
-        assert!(
-            !leaked.contains(akia),
-            "AKIA under *_b64 must not persist; got {leaked}"
-        );
+        assert!(!leaked.contains(sk), "sk- under *_b64 must not persist");
+        assert!(!leaked.contains(ghp), "ghp_ under *_b64 must not persist");
+        assert!(!leaked.contains(akia), "AKIA under *_b64 must not persist");
         assert!(
             !leaked.contains("7f3a9c2e1b8d4f6a0c5e9b2d7a1f4c8e3b"),
-            "Bearer token under *_b64 must not persist; got {leaked}"
+            "Bearer token under *_b64 must not persist"
         );
         assert!(
             !leaked.contains("MIIEbody"),
-            "PEM under *_b64 must not persist; got {leaked}"
+            "PEM under *_b64 must not persist"
         );
         assert!(
             leaked.contains(crate::secret_screen::REDACTION_PLACEHOLDER),
