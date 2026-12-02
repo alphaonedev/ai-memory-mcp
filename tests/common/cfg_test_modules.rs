@@ -253,7 +253,8 @@ fn scan_edges(src: &str) -> Vec<Edge> {
                 if !t.starts_with("#[") {
                     break;
                 }
-                test |= cfg_requires_test(t);
+                test |=
+                    cfg_requires_test(t) || t == r#"#[cfg(any(test, feature = "test-support"))]"#;
                 if t.starts_with("#[path") {
                     path = quoted(t);
                 }
