@@ -523,24 +523,23 @@ async fn sqlite_gc_tick_none_keeps_all_and_one_day_purges_exactly_older_10009() 
 }
 
 #[cfg(feature = "sal-postgres")]
-async fn pg_store() -> Option<(
+async fn pg_store() -> (
     pg_barrier::ScratchDb,
     ai_memory::store::postgres::PostgresStore,
-)> {
-    let Some(url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
-        .ok()
-        .filter(|s| !s.is_empty())
-    else {
-        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
-        return None;
-    };
+) {
+    let url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL")
+        .expect("AI_MEMORY_TEST_POSTGRES_URL must be set for sal-postgres tests; no soft skip");
+    assert!(
+        !url.trim().is_empty(),
+        "AI_MEMORY_TEST_POSTGRES_URL must be non-empty for sal-postgres tests; no soft skip"
+    );
     let scratch = pg_barrier::ScratchDb::create(&url, SCRATCH_PREFIX)
         .await
         .expect("create scratch database");
     let store = ai_memory::store::postgres::PostgresStore::connect(&scratch.url())
         .await
         .expect("connect scratch database");
-    Some((scratch, store))
+    (scratch, store)
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -548,9 +547,7 @@ async fn pg_store() -> Option<(
 async fn pg_unset_zero_negative_bound_deletes_nothing_9945() {
     key_dir_sandbox::pin();
     for bound in UNBOUNDED {
-        let Some((_scratch, store)) = pg_store().await else {
-            return;
-        };
+        let (_scratch, store) = pg_store().await;
         assert_unbounded_deletes_nothing("postgres", &store, &Probe::Pg(store.pool()), bound).await;
     }
 }
@@ -559,9 +556,7 @@ async fn pg_unset_zero_negative_bound_deletes_nothing_9945() {
 #[tokio::test]
 async fn pg_bounded_purge_deletes_exactly_older_rows_9945() {
     key_dir_sandbox::pin();
-    let Some((_scratch, store)) = pg_store().await else {
-        return;
-    };
+    let (_scratch, store) = pg_store().await;
     assert_bounded_deletes_exactly_old("postgres", &store, &Probe::Pg(store.pool())).await;
 }
 
@@ -569,9 +564,7 @@ async fn pg_bounded_purge_deletes_exactly_older_rows_9945() {
 #[tokio::test]
 async fn pg_explicit_purge_all_deletes_every_row_9945() {
     key_dir_sandbox::pin();
-    let Some((_scratch, store)) = pg_store().await else {
-        return;
-    };
+    let (_scratch, store) = pg_store().await;
     assert_purge_all_deletes_every_row("postgres", &store, &Probe::Pg(store.pool())).await;
 }
 
@@ -637,9 +630,7 @@ fn pg_app_state(
 #[tokio::test]
 async fn pg_maintenance_tick_none_keeps_all_and_one_day_purges_exactly_older_10009() {
     key_dir_sandbox::pin();
-    let Some((_scratch, store)) = pg_store().await else {
-        return;
-    };
+    let (_scratch, store) = pg_store().await;
     let pool = store.pool().clone();
     let probe = Probe::Pg(&pool);
     let seeded = seed_tick(&store, &probe).await;

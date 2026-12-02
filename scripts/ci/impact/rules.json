@@ -70,7 +70,13 @@
       "scripts/ci/tests/data/npm_audit_8615/**",
       "scripts/ci/tests/test_ci_select_gating_8240.py",
       "scripts/ci/tests/test_impact_cargo_skip_8328.py",
-      "scripts/ci/tests/test_coverage_classify_9263.py"
+      "scripts/ci/tests/test_coverage_classify_9263.py",
+      "changelog.d/9945.fixed.md",
+      "docs/kg-backend-fallback.md",
+      "docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv",
+      "docs/superpowers/handoff/2026-09-03-codex-conductor-handoff.md",
+      "docs/v0.7.0/test-campaign-2026-05-18-dogfood/a2a-non-corpus-round1.md",
+      "scripts/ci/tests/test_check_pg_isolate_invariants.py"
     ]
   },
   "job_map": {

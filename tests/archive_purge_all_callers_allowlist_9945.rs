@@ -95,6 +95,12 @@ const SKIPPED_ROOT_ENTRIES: &[(&str, &str)] = &[
     ("target", "cargo build output"),
 ];
 
+/// Nested directory names that are build caches, never source.
+const SKIPPED_DIR_NAMES: &[(&str, &str)] = &[(
+    "__pycache__",
+    "gitignored Python bytecode cache written when Python tests run",
+)];
+
 /// The floor of files scanned: the tree holds more than 4000 files and 1809
 /// tracked `.rs` files, so a walk that drifted (a wrong root, a skip that
 /// swallowed `src/`) fails instead of passing on an empty tree.
@@ -234,6 +240,10 @@ fn walk() -> Vec<(String, PathBuf)> {
                 "{rel}: a symlink in the source tree; list it with a reason or remove it"
             );
             if kind.is_dir() {
+                let dir_name = path.file_name().and_then(|n| n.to_str());
+                if dir_name.is_some_and(|n| SKIPPED_DIR_NAMES.iter().any(|(skip, _)| *skip == n)) {
+                    continue;
+                }
                 stack.push(path);
             } else if kind.is_file() {
                 out.push((rel, path));
@@ -413,6 +423,10 @@ fn every_skip_and_allow_row_has_a_reason_9945() {
         assert!(!why.trim().is_empty(), "{name}: no reason");
         assert!(!name.contains('/'), "{name}: skips are root entries only");
     }
+    for (name, why) in SKIPPED_DIR_NAMES {
+        assert!(!why.trim().is_empty(), "{name}: no reason");
+        assert!(!name.contains('/'), "{name}: skipped dir names only");
+    }
     for (path, n, why) in ALLOWED {
         assert!(*n > 0, "{path}: a zero row is a stale row");
         assert!(!why.trim().is_empty(), "{path}: no reason");
@@ -512,14 +526,8 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     (
         "tests/common/postgres_env.rs",
         NO_SYMBOL,
-        1,
-        "module doc on the per-test schema cleanup",
-    ),
-    (
-        "tests/common/postgres_env.rs",
-        "my_test",
-        1,
-        "doc comment on the per-test schema cleanup",
+        2,
+        "module doc and struct doc on the per-test schema cleanup",
     ),
     (
         "tests/common/postgres_env.rs",
@@ -530,8 +538,8 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     (
         "tests/kg_age_orphan_graph_3883.rs",
         "heal_the_graph",
-        1,
-        "comment on the AGE graph schema",
+        2,
+        "comment and orphaned AGE graph schema drop",
     ),
     (
         "tests/pg_age_schema_placement_3055.rs",
@@ -712,12 +720,6 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     (
         "tests/kg_age_fallback.rs",
         "restore_age_extension",
-        1,
-        "test drops the AGE graph schema it orphaned",
-    ),
-    (
-        "tests/kg_age_orphan_graph_3883.rs",
-        "then",
         1,
         "test drops the AGE graph schema it orphaned",
     ),
@@ -1074,12 +1076,23 @@ fn find_purge_sites(hay: &[u8]) -> Vec<PurgeSite> {
 /// `(offset, name)` of every `fn` / `const` / `static` item in Rust source.
 fn rust_items(hay: &[u8]) -> Vec<(usize, String)> {
     let mut items = Vec::new();
-    for i in 0..hay.len() {
+    let mut i = 0;
+    while i < hay.len() {
+        // Skip `//` line comments (including `///` / `//!` doc comments) so
+        // prose or doc-example items never mask the enclosing real symbol.
+        if hay[i..].starts_with(b"//") {
+            while i < hay.len() && hay[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
         let Some(kw) = ITEM_KEYWORDS.iter().find(|kw| {
             hay[i..].starts_with(kw)
-                && (i == 0 || !is_ident_byte(hay[i - 1]))
+                && (i == 0
+                    || !(is_ident_byte(hay[i - 1]) || (*kw == b"static" && hay[i - 1] == b'\'')))
                 && hay.get(i + kw.len()).is_some_and(u8::is_ascii_whitespace)
         }) else {
+            i += 1;
             continue;
         };
         let mut j = i + kw.len();
@@ -1100,6 +1113,7 @@ fn rust_items(hay: &[u8]) -> Vec<(usize, String)> {
                 }
             }
         }
+        i += 1;
     }
     items
 }
@@ -1310,8 +1324,13 @@ fn purge_matcher_finds_every_form_10380() {
 /// A site is keyed by its enclosing item and placed on its own line.
 #[test]
 fn purge_site_symbol_and_line_10380() {
-    let src = "const A: u8 = 1;\nfn keep() {}\npub(crate) async fn wipe_it() {\n    \
-               q(\"DELETE FROM archived_memories\");\n}\n\
+    let src = "const A: u8 = 1;\n\
+               // comment mentioning fn bogus() and static BAD: u8\n\
+               fn keep() -> &'static str { \"ok\" }\n\
+               pub(crate) async fn wipe_it() -> &'static str {\n    \
+                   q(\"DELETE FROM archived_memories\");\n\
+                   \"done\"\n\
+               }\n\
                static mut S: &str = \"TRUNCATE archived_memories\";\n";
     let bytes = src.as_bytes();
     let items = rust_items(bytes);
@@ -1321,7 +1340,7 @@ fn purge_site_symbol_and_line_10380() {
         .iter()
         .map(|s| (line_of(bytes, s.offset), enclosing_item(&items, s.offset)))
         .collect();
-    assert_eq!(placed, [(4, "wipe_it"), (6, "S")]);
+    assert_eq!(placed, [(5, "wipe_it"), (8, "S")]);
 }
 
 /// The statement scan is linear: 4 MiB of unbounded near-hits, unterminated
