@@ -44,32 +44,34 @@ mod common;
 #[path = "common/key_dir_sandbox.rs"]
 mod key_dir_sandbox;
 
-static FED_ENV_LOCK: Mutex<()> = Mutex::const_new(());
+const CHILD_POSTURE_ENV: &str = "AI_MEMORY_TEST_4026_CHILD";
 
-struct PostureGuard;
-
-impl PostureGuard {
-    fn set() -> Self {
-        unsafe {
-            std::env::set_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0");
-            std::env::set_var(REQUIRE_SIG_ENV, "0");
-            std::env::set_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0");
-            std::env::set_var(REQUIRE_SIGNAL_SIG_ENV, "0");
-            std::env::remove_var(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
-        }
-        Self
+/// Re-exec the current test binary with the federation posture env vars
+/// injected via `Command::env` / `Command::env_remove` (no in-process env
+/// mutation). Returns `true` inside the child process, or `false` after the
+/// parent has spawned and verified the child succeeded.
+fn run_in_posture_child(test_name: &str) -> bool {
+    if std::env::var_os(CHILD_POSTURE_ENV).is_some() {
+        return true;
     }
-}
-
-impl Drop for PostureGuard {
-    fn drop(&mut self) {
-        unsafe {
-            std::env::remove_var(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV);
-            std::env::remove_var(REQUIRE_SIG_ENV);
-            std::env::remove_var("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT");
-            std::env::remove_var(REQUIRE_SIGNAL_SIG_ENV);
-        }
-    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_POSTURE_ENV, "1")
+        .env(REQUIRE_PUSH_NAMESPACE_SCOPE_ENV, "0")
+        .env(REQUIRE_SIG_ENV, "0")
+        .env("AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT", "0")
+        .env(REQUIRE_SIGNAL_SIG_ENV, "0")
+        .env_remove(ai_memory::federation::peer_attestation::PEER_ATTESTATION_ENV);
+    let output = cmd.output().expect("spawn posture child");
+    assert!(
+        output.status.success(),
+        "posture child `{test_name}` failed (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
 }
 
 #[cfg(feature = "sal-postgres")]
@@ -303,8 +305,9 @@ async fn run_cell(
 
 #[tokio::test]
 async fn duplicate_signal_not_charged_sqlite_4026() {
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("duplicate_signal_not_charged_sqlite_4026") {
+        return;
+    }
     let (router, store, db) = sqlite_router();
     run_cell("sqlite", &router, &store, &db).await;
 }
@@ -315,8 +318,9 @@ async fn duplicate_signal_not_charged_pg_4026() {
     let Some(admin_url) = pg_admin_url_or_skip("duplicate_signal_not_charged_pg_4026") else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("duplicate_signal_not_charged_pg_4026") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4026a")
         .await
         .expect("create scratch db");
@@ -345,8 +349,9 @@ fn charged_after_concurrent_duplicate_msg(backend: &str, charged: i64) -> String
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_duplicate_signal_refunded_sqlite_4026() {
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("concurrent_duplicate_signal_refunded_sqlite_4026") {
+        return;
+    }
     let (router, store, db) = sqlite_router();
     let db_path = db.lock().await.1.clone();
     let ns = format!("ns-4026c-{}", &uuid::Uuid::new_v4().to_string()[..8]);
@@ -404,8 +409,9 @@ async fn concurrent_duplicate_signal_refunded_pg_4026() {
     else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("concurrent_duplicate_signal_refunded_pg_4026") {
+        return;
+    }
     let _scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4026b")
         .await
         .expect("create scratch db");
@@ -551,8 +557,9 @@ async fn racing_cell(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn racing_duplicate_signals_charge_once_sqlite_4026() {
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("racing_duplicate_signals_charge_once_sqlite_4026") {
+        return;
+    }
     let (router, store, db) = sqlite_router();
     racing_cell("sqlite", &router, &store, &db).await;
 }
@@ -564,8 +571,9 @@ async fn racing_duplicate_signals_charge_once_pg_4026() {
     else {
         return;
     };
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("racing_duplicate_signals_charge_once_pg_4026") {
+        return;
+    }
     let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4026c")
         .await
         .expect("create scratch db");
@@ -690,8 +698,9 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
 
 #[tokio::test]
 async fn already_present_outcome_refunds_the_charge_exactly_4026() {
-    let _g = FED_ENV_LOCK.lock().await;
-    let _p = PostureGuard::set();
+    if !run_in_posture_child("already_present_outcome_refunds_the_charge_exactly_4026") {
+        return;
+    }
     let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
     let db: Db = Arc::new(Mutex::new((
         conn,
