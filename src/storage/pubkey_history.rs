@@ -172,6 +172,39 @@ fn authorize_and_append_version(
                 KeyUnchangedSource::AuthorizedAlreadyBound,
             ));
         }
+        BindAuthorization::BackfillHistoryOnly(backfill_cap) => {
+            // #10231 / #10369 / #10370: flat-only legacy agent already holds
+            // this exact canonical key in `_agents`. Validate `pubkey_bound_at`
+            // (falling back to `_agents.created_at` when absent, matching v97
+            // migration) through the shared `BackfillBoundAt` type, insert the
+            // version-1 history row, and return `KeyUnchanged(FlatOnlyBackfill)`
+            // without touching `_agents` or `memory_revisions`.
+            let title = crate::models::agent_registration_title(agent_id);
+            let (metadata_json, created_at): (String, Option<String>) = conn.query_row(
+                "SELECT metadata, created_at
+                 FROM memories WHERE namespace = ?1 AND title = ?2",
+                params![AGENTS_NAMESPACE, &title],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let meta: serde_json::Value = serde_json::from_str(&metadata_json).map_err(|_| {
+                anyhow::Error::new(
+                    crate::identity::pubkey_bind::BackfillBoundAtError::MalformedMetadata,
+                )
+            })?;
+            let bound_at = crate::identity::pubkey_bind::BackfillBoundAt::resolve(
+                meta.get(field_names::PUBKEY_BOUND_AT),
+                created_at.as_deref(),
+                at,
+            )?;
+            return backfill_flat_only_pubkey_version(
+                conn,
+                agent_id,
+                pubkey_b64,
+                proof,
+                backfill_cap,
+                &bound_at,
+            );
+        }
         BindAuthorization::WriteRequired(cap) => cap,
     };
     append_agent_pubkey_version(
@@ -686,6 +719,39 @@ fn map_agent_pubkey_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentPu
 const SQL_SELECT_AGENT_PUBKEY_HISTORY: &str =
     "SELECT agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at
      FROM agent_pubkey_history WHERE agent_id = ?1 ORDER BY version";
+
+/// #10231 — insert the single version-1 backfill row into `agent_pubkey_history`
+/// for a flat-only legacy agent whose canonical `_agents` key already matches
+/// `pubkey_b64`. Consumes [`crate::identity::pubkey_bind::HistoryBackfillCap`]
+/// and a validated [`crate::identity::pubkey_bind::BackfillBoundAt`] timestamp,
+/// returning [`crate::identity::pubkey_bind::LineageKeySync::KeyUnchanged`]
+/// (`FlatOnlyBackfill`) so callers never rewrite `_agents` or strip `write_signature`.
+fn backfill_flat_only_pubkey_version(
+    conn: &Connection,
+    agent_id: &str,
+    pubkey_b64: &str,
+    proof: &crate::identity::pubkey_bind::PossessionProof,
+    _backfill_cap: crate::identity::pubkey_bind::HistoryBackfillCap,
+    bound_at: &crate::identity::pubkey_bind::BackfillBoundAt,
+) -> Result<crate::identity::pubkey_bind::LineageKeySync> {
+    use crate::identity::pubkey_bind::{KeyUnchangedSource, LineageKeySync};
+    crate::storage::record_stop::gate_storage_conn(conn)?;
+    conn.execute(
+        "INSERT INTO agent_pubkey_history
+            (agent_id, version, pubkey_b64, bind_authority, proof_nonce, bound_at, superseded_at)
+         VALUES (?1, 1, ?2, ?3, ?4, ?5, NULL)",
+        params![
+            agent_id,
+            pubkey_b64,
+            proof.authority().as_str(),
+            proof.nonce_b64(),
+            bound_at.as_str(),
+        ],
+    )?;
+    Ok(LineageKeySync::KeyUnchanged(
+        KeyUnchangedSource::FlatOnlyBackfill,
+    ))
+}
 
 /// v1.0.0 #3464 — append `pubkey_b64` as the agent's next key version, closing
 /// the window on the key it supersedes.
