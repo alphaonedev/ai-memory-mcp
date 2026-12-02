@@ -1569,6 +1569,7 @@ class OptionBRegion(LedgerCase):
         self.addCleanup(shutil.rmtree, str(scratch), True)
         subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(HARNESS_ROOT), str(scratch)],
                        check=True)
+        subprocess.run(["git", "-C", str(scratch), "read-tree", "HEAD"], check=True)
         subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", CERT_REL], check=True)
         doc_path = scratch / CERT_REL
         today = REAL_UTC_TODAY().isoformat()
