@@ -18,14 +18,23 @@ that the named watchdog, not a nameless job-level cancel, is what fires (#6411).
 | Tier / leg | Watchdog (`WATCHDOG_SECS`) | Job `timeout-minutes` | Measured uncontended | Measured contended |
 |---|---|---|---|---|
 | `ubuntu-latest,sqlite` | 2100 s (35 min) | 95 | see #3538 | see #3538 |
-| `macos-fed,sqlite` | 2400 s (40 min) | 80 | about 27 min (#3461) | n/a |
+| `macos-fed,sqlite` | 2400 s (40 min) | 87 (#9852) | about 27 min (#3461) | n/a |
 | `linux-fed,enterprise-fed` | 7800 s (130 min) per shard | 300 (#7914) | longest shard estimate 3,913 s (serial) | not yet measured (first green sharded run) |
 | `macos-fed,enterprise-fed` | 7800 s (130 min) per shard | 160 | n/a | n/a |
 
 Ratio rule: job `timeout-minutes` >= watchdog minutes + 15. On the sharded
 `enterprise-fed` legs the stricter rule applies: job `timeout-minutes` >=
 watchdog minutes + 28 (pre-watchdog compile and database setup) + 2 (teardown)
-= 160 (the linux-fed leg is 300 since #7914: it waits for a host-local semaphore slot, scripts/ci/host_semaphore.py, 2 slots, wait up to 3600 s, counted against the cap; identity: cap 18000 s >= load-gate wait 1200 + semaphore wait 3600 + cold compile 4100 + safety 300 + serial shard 7800 (= 17000 s)). All four rows meet both.
+= 160 (the linux-fed leg is 300 since #7914: it waits for a host-local semaphore slot, scripts/ci/host_semaphore.py, 2 slots, wait up to 600 s since #9231 (was 3600 s), counted against the cap; no slot ends as the named outcome `infra-no-slot` with exit code 82 (83 `infra-unknown-runner`, also for a `--name` that is not a plain gate name or not a gate of scripts/ci/host_slots.json, a repeated `--name`, a gate without a `serving_runners` list of strings, and a slot configuration that cannot be read or gives one key twice in an object, refused before any slot (#9846, #9851), 84 a command that exited with a reserved code, 85 `infra-wait-refused`: a wait above the 900 s ceiling of scripts/ci/host_slot_limits.py from any source, a repeated flag, or an empty, non-integer, 0 or negative wait, refused before any slot or command), the job and the gate stay red; identity: step deadline 17280 s (cap 18000 - post-step margin 720) >= load-gate wait 0 + build-semaphore wait 600 + cold compile 4100 + semaphore wait 600 + safety 300 + serial shard 7800 (= 13400 s). Since #9511 the leg compiles first, outside the test slot, under its own build lock (`scripts/ci/build_lock.py`, `linux-fed-build`, 1 slot, wait up to `BUILD_SEMAPHORE_MAX_WAIT_SECS` 600 s, then it proceeds without a slot with `BUILD_LOCK_OVERFLOW=1` and says so, build timeout `BUILD_PHASE_TIMEOUT_SECS` 7200 s), and takes the test slot only for the run; since #9733 its load gate only measures (`LOAD_GATE_MAX_WAIT_SECS` 0 on linux-fed enterprise-fed; 1200 on the other self-hosted legs) and every gate, build-lock and semaphore wait is a row of `$GITHUB_STEP_SUMMARY`; the workflow call is a canonical form that scripts/ci/host_slots_check.py checks by allowlist (#9851): the token `host_semaphore` (searched with every character outside the canonical set deleted, so a name split by a quote or a backslash still counts) may appear, apart from the listed `HOST_SEMAPHORE_SLOTS`, `HOST_SEMAPHORE_MAX_WAIT_SECS` and `HOST_SEMAPHORE_HELD` names, only on a content line of a `run: |` literal block of a .yml or .yaml file; that line holds only letters, digits, space and `_ . / = : , -` (any other character, named by its code point, is a finding, so no quote, expansion, glob, comment, operator, escape or non-ASCII character reaches the grammar); its words, split on spaces, are `[exec] python3 [no-argument flags] scripts/ci/host_semaphore.py`, then only `--name`, `--max-wait-secs`, `--slots`, `--label` and `--poll-secs`, each with one word as its value (a next word that starts with `-` is never a value), then ` -- ` and a command; the checker judges what the runner executes (#9847): the parsed YAML `run` values (escapes such as `\x5f`, `\u005f` and `\U0000005f` decoded, block scalars folded, every backslash-newline continuation joined) must hold the same call lines, a joined line that holds the token is a finding, a decoded key or value that holds the token where no raw line does is a finding, and a file the YAML subset parser cannot read is a finding; every spelling of the wrapper path that the runner or the shell resolves first is a finding (#9879): a job is gated when a run value names a wrapper fragment (`ci/host`, `host_sem`, `semaphore.py`) or an env mapping sets `HOST_SEMAPHORE_SLOTS`; B1 a run line that names `ci/host` holds, with quotes removed, only the canonical characters, B2 no run line of a gated job holds a `${{` expression (the check job passes matrix values through env), B3 no line names `host_sem` or `semaphore.py` together with `${{`, a glob character or a dollar-quote. Known limits: a line with no literal wrapper fragment (a path taken wholly from a variable) is not text a scan reads; #9882 closes it at run time in the wrapper. Earlier steps of the gated job that write `$GITHUB_ENV` or `$GITHUB_PATH` set environment keys no `env` mapping shows; #9885 closes that at run time. A composite action's run text is checked by B1 and B3 only; B2 applies to workflow jobs (#9893)). All four rows meet both.
+
+Test step deadline (#9852): the step `Test step bound (#9852)` runs `suite_budget.py step-bound` directly before
+`Run tests (impact-aware)` and gives it `timeout-minutes` equal to the whole minutes left to the test step deadline,
+the leg `timeout` minus `POST_STEP_MARGIN_MIN` (12) counted from `JOB_T0`, so the upload and cleanup steps after it
+keep that margin however late the step starts. `suite_budget.test_step_deadline_secs` is the one source: the bound,
+`TEST_STEP_DEADLINE_MIN` (read by `job_left`, the serial shard budget and its notice), the whole-suite plan and the
+#7914 identity all read it. Fewer than 10 minutes left is a named red (exit 3; a `JOB_T0` that is not an epoch second
+is exit 2) of the bound step, so the test step never runs unbounded. The macos-fed sqlite leg is 87 so its 75-minute
+deadline keeps the whole-suite ceiling below with its 20 percent margin.
 
 ## Why enterprise-fed moved from 8100 s to 14400 s (#6202)
 
@@ -38,8 +47,10 @@ The suite is 1,005 test executables run serially (`--test-threads=1`). From
 live job logs, the uncontended suite took 4007 s and 4750 s, and it reached the
 `federation_write_ns_scope_2447` binary at 2303 s and 2767 s. (The 88-92 min
 figures earlier quoted were job wall time including compile and setup, not the
-suite.) The `linux-fed` label is served by two runners (`f2-linux-fed`,
-`f2-linux-fed-2`) on one 14-core host. In run 37944916554 (PR #6160,
+suite.) The `linux-fed` label is served by four runners on one 14-core host
+(`f2-linux-fed` to `f2-linux-fed-4`; the shared `fed` label is on every
+runner of both nodes, #8174); when the run below was measured, two runners
+(`f2-linux-fed`, `f2-linux-fed-2`) served it. In run 37944916554 (PR #6160,
 2026-10-09) both slots were busy and the same point was reached only at about
 8100 s, about 3.5x slower, where the 8100 s watchdog killed a healthy,
 still-progressing run (exit 124). The 143-150 min figure earlier quoted was the
@@ -76,7 +87,7 @@ once and runs three concurrent shards inside the same `Run tests
 
 | Shard | Holds | Threads |
 |---|---|---|
-| serial | class (a): Postgres, `#[serial]`, `federat*` names, binaries with unknown source, the lib tests matching `scripts/ci/lib_pg_prefixes.txt`, doc tests | 1 |
+| serial | class (a): Postgres, `#[serial]`, binaries with unknown source (a `federat*` name alone is not evidence, #7343), the lib tests matching `scripts/ci/lib_pg_prefixes.txt`, doc tests | 1 |
 | parallel_1 | lib tests with `--skip` of those prefixes, plus a balanced share of self-contained binaries | 3 |
 | parallel_2 | the remaining self-contained binaries | 3 |
 
@@ -105,13 +116,15 @@ PID separately and fails if any shard failed. Each shard's log, list file and
 the partition `manifest.json` are uploaded as the `shard-logs-<node>-<tier>`
 artifact on every outcome, including a cancel or the job cap.
 
-Estimated wall time (from the measured weights, 1,006 executables): serial
-3,913 s (lib Postgres prefixes 84 s, doc tests 16 s, 388 class-(a) binaries),
-parallel about 1,620 s and 1,812 s. The parallel figures divide each binary's
-seconds by min(its test count, 3) threads; the ideal at a flat
-`--test-threads=3` is 1,620 s and 1,515 s, and a single-test binary gets no
-speedup, so the true figure lies between the two. The federation-name rule keeps
-47 binaries (about 437 s) in the serial shard on purpose.
+Estimated wall time (from the measured weights, 1,007 executables, the output of
+`scripts/ci/partition_test_binaries.py` at this commit): serial 3,511 s (lib
+Postgres prefixes 84 s, doc tests 16 s, 349 class-(a) binaries), parallel about
+1,673 s and 1,973 s. The parallel figures divide each binary's seconds by
+min(its test count, 3) threads; the ideal at a flat `--test-threads=3` is
+1,665 s and 1,665 s, and a single-test binary gets no speedup, so the true
+figure lies between the two. A binary is serial only for evidence (Postgres,
+`#[serial]`, unknown source); neither a `federat*` name (#7343) nor a
+helper whose name merely matches a word in the binary (#7352) is evidence.
 
 Budget: `WATCHDOG_SECS` = 7800 s (130 min) per shard and job `timeout-minutes` =
 160 min on both `enterprise-fed` legs (the watchdog plus 28 min of pre-watchdog
@@ -139,7 +152,7 @@ watchdog killed it, while `parallel_1` and `parallel_2` passed.
   average exceeds 1.5 x cores (`--max-ratio`), for at most 1200 s
   (`--max-wait-secs`), polling every 30 s, and prints the measured load in a
   `::notice::`. It never fails on load alone: after the wait it warns and
-  proceeds. Unit tests: `scripts/ci/tests/test_load_gate_6795.py`.
+  proceeds when its configured suite reserve still fits (#7795 below). Unit tests: `scripts/ci/tests/test_load_gate_6795.py`.
 - **Job start anchor.** The first step of the `check` job (`Record job start
   (#6795)`) writes `JOB_T0` (epoch seconds) to `$GITHUB_ENV`, so every budget
   counts the real time since the job started, including the load-gate wait.
@@ -179,6 +192,35 @@ watchdog killed it, while `parallel_1` and `parallel_2` passed.
   that the walk never read, bad root or any internal error) and
   fails the check. Unit tests:
   `scripts/ci/tests/test_manifest_owned_paths_8050.py`.
+
+### Budget admission reserves (#7795)
+
+Both self-hosted Check legs and postgres-ignored pass the job cap and `JOB_T0`
+to `load_gate.py`. It subtracts elapsed job time and the existing 300-second
+teardown allowance once, then charges actual monotonic elapsed time during the
+wait (including load reads and scheduling delays). Waiting stops at the earlier
+of the load-wait deadline and the suite reserve. A remaining budget below the
+reserve returns exit 3 with the remaining seconds and configured reserve,
+regardless of current load. Invalid budget/clock arguments return exit 2.
+
+These are conservative **admission reserves**, not proven physical minima or
+promises that a saturated run will finish:
+
+| Suite | Reserve | Evidence |
+|---|---:|---|
+| Full enterprise-fed, either node | 3913 s | Existing #6344 longest-shard estimate above and in ci.yml; contended weights and class averages, not an idle-host measurement. |
+| Full macos-fed sqlite | 1500 s | Existing #3461 watchdog derivation in ci.yml measured about 1500 s of suite runtime. |
+| postgres-ignored | 400 s | Successful [run 39186401501, job 117849644320](https://github.com/alphaonedev/ai-memory-mcp/actions/runs/39186401501/job/117849644320), 2026-10-19: passing libtest runtime sums to 400.01 s, rounded down; 215 executed = 215 listed. The 14m49s prebuild is excluded. This is observed runtime, not a measured idle-host floor. |
+| Impact-selected Check subset | 0 s | No full-suite estimate is asserted for a subset; expired budgets still refuse admission. |
+
+The initial check runs before the test step. A second, zero-wait check runs
+after prebuild/partition and before the whole sharded suite, after sqlite
+prebuild, and after postgres-ignored listing/prebuild. This catches compilation
+consuming the remaining reserve after the first check passed (#7795's 9578 s
+elapsed case). Existing watchdogs, job caps, test selection and non-vacuity
+checks are unchanged. Targeted subsets do not inherit a full-suite reserve.
+The helper's direct `--budget-secs` input is already usable time: callers of
+that mode subtract their teardown allowance before calling it.
 
 ## Sqlite suite margin gate and shards (#9229)
 
@@ -232,9 +274,10 @@ constant hides the growth.
   checked against one constant, `WHOLE_SUITE_CEILING_SECS` (3600 s). Before
   the first invocation `suite_budget.py suite-plan` reads the timeout of job
   `check` for the running leg from `ci.yml` (`timeout-minutes`, or the
-  matrix leg's `timeout`) and requires the ceiling plus the same 20 percent margin
-  to fit it (at most 4560 s of the 95-minute ubuntu-latest leg, 3840 s of the
-  80-minute macos-fed leg); a ceiling that cannot fit is a named red (exit 3)
+  matrix leg's `timeout`), takes its test step deadline (that timeout minus the
+  12-minute post-step margin, #9852) and requires the ceiling plus the same 20 percent
+  margin to fit it (at most 3984 s of the 83-minute deadline of the ubuntu-latest leg,
+  3600 s of the 75-minute deadline of the macos-fed leg); a ceiling that cannot fit is a named red (exit 3)
   before any test runs, never a job kill, and an absent or unreadable timeout
   is exit 2. Each gated invocation appends `<seconds><TAB><label>` to the
   bash array `SUITE_SECONDS` of the step shell (no file: a test process can
@@ -288,3 +331,7 @@ time bound; the one boundary at 1679 / 1680 / 1681 s and 3600 / 3601 s; no
 percent sign in any annotation; the #1492 notice on every path that reaches
 the timed run). The stub cargo of both files advances a clock file by a fixed
 number of seconds per timed run, so the tests assert exact non-zero walls.
+
+## Self-hosted queue order and draft skip (#9821)
+
+The three self-hosted `Check` legs of `ci.yml` (`linux-fed,enterprise-fed`, `macos-fed,sqlite`, `macos-fed,enterprise-fed`) do not run for a draft pull request unless it carries the `ci-fix` label (the one admitting label). Such a leg flips to a hosted runner, so it never waits in the self-hosted queue, and its `Draft skip (#9821)` step fails it with the one line `draft PR without the ci-fix label, self-hosted leg not run, mark ready or add the label`: a leg that did not run its work ends red under its required name and is never green. The hosted `Check (ubuntu-latest,sqlite)` leg always runs. A draft fork pull request fails on the fork refusal first, as at the base, and a draft whose diff is `cargo_skip` stays green through the `cargo_skip` short-circuit, as at the base. The event payload of a run is frozen at its first attempt, so a re-run of a run that started while the pull request was a draft stays red even after the pull request is marked ready or labelled; marking a draft ready for review starts a new run (`ready_for_review`) that runs the legs. Adding a label does not start a run (a `labeled` run would cancel the runs in flight), so push a commit after labelling. When the self-hosted queue is long, `python3 scripts/ci/queue_order.py` prints the plan (order: `ci-fix` label, non-draft before draft, older first, run id as the tiebreak; the first `--keep` runs stay) and changes nothing. With `--execute` it writes the cancelled runs to `~/.local/state/ai-memory-ci/queue_order_state.json` before it cancels the lowest-priority queued runs, and each later call starts the recorded runs again in order, one per free slot. Each record is bound to the run id, head sha and run attempt; right before a cancel or a re-run the tool reads the run and its jobs again, and acts only when all three still match, the run is still queued and no job of it has started (otherwise it prints `left alone run N: <reason>`). No cancel is sent unless every job was queued at the re-read made immediately before the call; GitHub has no conditional cancel, so a job can still start inside that window. That case is handled: after the call the tool reads the run and its jobs again, prints `cancelled run N: cancel raced a start` (or `cancel pending` while the cancel has not landed, `cancel not confirmed` when that read fails) and keeps the record, which restarts the run once after the cancel lands. A recorded run is started again once, or dropped with `drop record run N: <reason>` (finished, superseded by a newer run of its pull request, closed, out of scope, or not matching); a record whose cancel has not landed yet is kept (`record kept run N: cancel pending`), and a record that waited `MAX_WAIT_CYCLES` (5) calls for a free slot goes ahead of new queue work. The class of a failed gh call comes from its HTTP status line, never from the message text. The state file is opened without following a symlink, must be a regular file owned by the caller and not group or world writable, in a directory under the same two rules, with at most 262144 bytes (`MAX_STATE_BYTES`) and 1000 records (`MAX_STATE_ENTRIES`); it is created with mode 0600 in a directory created with mode 0700 and replaced atomically (a temp file in the same directory, fsync, rename). Only queued `CI` runs of pull requests that wait on self-hosted labels are touched; in-progress runs and push runs of `chain/*`, `release/*` and `main` never are, and one run outside that scope is skipped and named rather than refusing the whole plan. Any input the tool cannot classify makes it cancel nothing and exit non-zero with the reason; the exit codes are 3 (refused input), 4 (state file), 5 (gh call), 6 (another call holds the lock). No workflow runs it with `--execute`.

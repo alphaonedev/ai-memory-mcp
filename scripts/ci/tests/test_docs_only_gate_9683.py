@@ -81,20 +81,28 @@ def guarded(old=None):
 
 
 # Hand-written expectations (rule d54c4b0e): every job of every touched workflow.
+PURGE_7748_GUARD = (
+    "runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository)"
+)
 EXPECTED = {
     "postgres-ignored.yml": {
         "jobs": {"postgres-ignored": "Postgres ignored tests (sal-postgres --ignored)"},
         "job_if": {"postgres-ignored": SAME_REPO_IF},
         "steps": {"postgres-ignored": [
+            ("Record job start (#7795)", None),
             ("actions/checkout", None),
             ("Prune stale runner TMPDIR (#8634)", SELF_HOSTED),
             (GATE_LABEL, None),
+            ("Purge runner TMPDIR leftovers (#7748)", guarded(PURGE_7748_GUARD)),
             (ASSERT_RUSTUP, guarded(NOT_HOSTED)),
             ("Install Rust 1.99.1 (matches rust-toolchain.toml pin)", guarded()),
             ("Point at the native enterprise-fed tier (per-job ephemeral db)", guarded()),
+            ("Load gate (#7795)", guarded()),
             ("cargo test --features sal-postgres -- --ignored", guarded()),
             ("Cleanup enterprise-fed ephemeral db", ALWAYS),
             ("Sweep target/debug to the size cap (self-hosted)", SWEEP_IF),
+            ("Purge runner TMPDIR leftovers (#7748) (post-job)", "always() && " + PURGE_7748_GUARD),
         ]},
         "tests": {"cargo test --features sal-postgres -- --ignored":
                   ["cargo test --features sal-postgres"]},
@@ -107,6 +115,7 @@ EXPECTED = {
             ("actions/checkout", None),
             ("Prune stale runner TMPDIR (#8634)", SELF_HOSTED),
             (GATE_LABEL, None),
+            ("Purge runner TMPDIR leftovers (#7748)", guarded(PURGE_7748_GUARD)),
             (ASSERT_RUSTUP, guarded(NOT_HOSTED)),
             ("Install Rust 1.99.1 (matches rust-toolchain.toml pin)", guarded()),
             ("Point at the native enterprise-fed tier (per-job ephemeral db)", guarded()),
@@ -122,6 +131,7 @@ EXPECTED = {
             ("Upload cert-bootstrap evidence on failure", FAILURE),
             ("Cleanup enterprise-fed ephemeral db", ALWAYS),
             ("Sweep target/debug to the size cap (self-hosted)", SWEEP_IF),
+            ("Purge runner TMPDIR leftovers (#7748) (post-job)", "always() && " + PURGE_7748_GUARD),
         ]},
         "tests": {
             CERT_RUN:
@@ -160,7 +170,13 @@ HOUSEKEEPING_PREFIXES = (ALWAYS, FAILURE)
 
 # The allowlist coverage uses, by hand (invariant 7: never wider).
 EXPECTED_DOCS_GLOBS = ["docs/**", "**/*.md"]
-EXPECTED_EXIT = {"EXIT_FULL_RUN": 0, "EXIT_USAGE": 2, "EXIT_DOCS_ONLY": 3, "EXIT_UNREADABLE": 4}
+EXPECTED_EXIT = {
+    "EXIT_FULL_RUN": 0,
+    "EXIT_USAGE": 2,
+    "EXIT_DOCS_ONLY": 3,
+    "EXIT_UNREADABLE": 4,
+    "SIBLING_EXIT_LOAD_REFUSED": 5,
+}
 EXPECTED_MAX_PATHS = 100_000
 BIG_LIST_SECONDS = 20.0
 EVENT_BASE_EXPR = "${{ github.event.pull_request.base.sha }}"
@@ -425,7 +441,8 @@ class WorkflowShape(unittest.TestCase):
                     else:
                         self.assertTrue(cond == GUARD or cond.endswith(" && " + GUARD),
                                         "%s:%s %s" % (name, label(step), cond))
-                        self.assertNotIn("||", cond, "an || would let the guard be bypassed")
+                        self.assertNotIn("||", cond.replace(SAME_REPO_TERM, ""),
+                                         "an || would let the guard be bypassed")
 
     def test_the_same_tests_still_run_9683(self):
         for name, spec in EXPECTED.items():
@@ -440,6 +457,7 @@ class WorkflowShape(unittest.TestCase):
 
 # The step-level `if:` terms the touched workflows may use, each evaluated by hand. A condition is
 # terms joined by " && "; a term outside this table fails the test, so a new form is never guessed.
+SAME_REPO_TERM = "(%s)" % SAME_REPO_IF
 DOCS_TERM = re.compile(r"^steps\.docs\.outputs\.docs_only (==|!=) '([^']*)'$")
 RUNNER_TERM = re.compile(r"^runner\.environment (==|!=) '([^']*)'$")
 RUNNER_ENVIRONMENTS = ("github-hosted", "self-hosted")
@@ -448,7 +466,9 @@ RUNNER_ENVIRONMENTS = ("github-hosted", "self-hosted")
 DOCS_ONLY_VALUES = ("true", "", "false")
 # The guarded steps that also carry a runner term (by hand); every other guarded step runs on both.
 RUNNER_ONLY = {
+    ("postgres-ignored.yml", "Purge runner TMPDIR leftovers (#7748)"): SELF_HOSTED,
     ("postgres-ignored.yml", ASSERT_RUSTUP): NOT_HOSTED,
+    ("cert-postgres-age.yml", "Purge runner TMPDIR leftovers (#7748)"): SELF_HOSTED,
     ("cert-postgres-age.yml", ASSERT_RUSTUP): NOT_HOSTED,
     ("cert-postgres-age.yml", "Swatinem/rust-cache"): HOSTED,
 }
@@ -463,6 +483,8 @@ def step_runs(cond, docs_only, runner_env, failed=False):
     for term in cond.split(" && "):
         if term in (ALWAYS, FAILURE):
             status = term
+            continue
+        if term == SAME_REPO_TERM:
             continue
         for pattern, actual in ((DOCS_TERM, docs_only), (RUNNER_TERM, runner_env)):
             match = pattern.match(term)
@@ -730,9 +752,11 @@ def git(repo, *args):
 GATE_REL = "scripts/ci/impact/docs_only_gate.py"
 RULES_REL = "scripts/ci/impact/rules.json"
 ACTION_REL = ".github/actions/docs-only-gate/action.yml"
-# Where a base-commit copy of the gate gets a stand-in decider: right after the gate's own imports, so
+# Where a base-commit copy of the gate gets a stand-in decider: right after the gate's own sibling loads, so
 # the `step` mode stays the real code and only `decide` is replaced.
-DECIDE_SHIM_ANCHOR = "from impact import common  # noqa: E402\n"
+DECIDE_SHIM_ANCHOR = (
+    '    _sibling_refusal(SIBLING_PROG, "cargo_skip.py", exc)\n'
+    "    sys.exit(SIBLING_EXIT_LOAD_REFUSED)\n")
 DECIDE_SHIM = "\nif sys.argv[1:2] == ['decide']:\n%s\n"
 UNKNOWN_EXITS = (1, 2, 4, 5, 7, 125, 255)
 OWNER_READ_EXEC_ONLY = 0o500  # a directory the owner cannot write into
@@ -745,7 +769,7 @@ ALL_DOCS_SECTION = {
     "test_read_globs": [], "ci_tree_globs": [], "ci_tree_exempt_globs": [], "full_ci_events": [],
     "full_ci_base_names": [], "full_ci_base_prefixes": []}
 FULL_RUN_LITERAL = "docs_only stays empty and the job runs in full"
-# Standard-library modules the gate's helpers import after the gate extends sys.path; a file of the
+# Standard-library modules the gate's helpers import; the gate never extends sys.path (#9399); a file of the
 # same name beside impact/ must never be the one imported.
 PLANTED_STDLIB_NAMES = ("json.py", "sqlite3.py")
 # A sitecustomize a job could reach through PYTHONPATH: it claims docs-only and exits before the
@@ -1046,7 +1070,7 @@ class StepDoubt(GateRepo):
                 self.assertIn("is not a pull request", out)
 
     def test_planted_stdlib_name_beside_impact_is_not_imported_9683(self):
-        """The gate appends its parent to sys.path, so a json.py or sqlite3.py planted beside impact/
+        """The gate loads its siblings by path (#9399), so a json.py or sqlite3.py planted beside impact/
         never shadows the standard library (REVIEW-9696 L2); the copy still decides a full run."""
         tree = self.top / "planted" / "ci"
         (tree / "impact").mkdir(parents=True)
