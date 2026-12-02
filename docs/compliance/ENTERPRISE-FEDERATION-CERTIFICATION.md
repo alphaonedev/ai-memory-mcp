@@ -2221,6 +2221,8 @@ ruling, ratified under adversarial review.
 
 ### Amendment 2026-12-02
 
+- path: src/handlers/federation_signing_check.rs
+
 - path: src/federation/dlq_class.rs
 - path: src/federation/erasure_outbox.rs
 - path: src/federation/identity/credential.rs
