@@ -244,7 +244,7 @@ pub(crate) fn run_with_curator(
     let db_path = db_path.as_path();
     let conn = db::open(db_path)?;
     let resolved_ttl = app_config.effective_ttl();
-    let _ = db::gc_if_needed(&conn, app_config.effective_archive_on_gc());
+    crate::cli::helpers::opportunistic_gc(&conn, app_config.effective_archive_on_gc());
     // v1.0.0 #3130 — already fail-closed; routed through the shared
     // `Tier::parse_strict` so the refusal wording is single-sourced.
     let tier = Tier::parse_strict(&args.tier).map_err(|e| anyhow::anyhow!(e))?;
@@ -1265,6 +1265,23 @@ mod tests {
         }
     }
 
+    /// #9730 — point `AI_MEMORY_KEY_DIR` at `dir` for one test, robustly.
+    ///
+    /// The process-wide key-dir sandbox binds `AI_MEMORY_KEY_DIR` to itself on
+    /// its FIRST `install()`, overwriting whatever a test set earlier. Under
+    /// `cargo test` a sibling had already triggered that; under nextest (one
+    /// process per test) the first `default_key_dir()` call inside `run` did,
+    /// redirecting the signing load to the sandbox where the test's key is
+    /// absent. Install the sandbox FIRST (idempotent), then set the override,
+    /// so the test's own value is the one that stays in force. The caller
+    /// holds [`locked_env`]. Every sign test goes through this helper; the
+    /// structural guard for that invariant is tracked under issues #9730 and
+    /// #9786 and is not in the tree at this commit.
+    fn bind_key_dir(dir: &std::path::Path) -> EnvVarGuard {
+        let _ = crate::identity::test_key_dir::install();
+        EnvVarGuard::set("AI_MEMORY_KEY_DIR", dir.as_os_str())
+    }
+
     #[test]
     fn test_store_sign_with_bound_key_stamps_agent_attested() {
         let _lock = locked_env();
@@ -1272,7 +1289,7 @@ mod tests {
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear): clearing would open a strict
         // required-default window that leaks into concurrent unsigned
         // store tests in this parallel lib-test binary.
@@ -1321,7 +1338,7 @@ mod tests {
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1371,7 +1388,7 @@ mod tests {
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1406,7 +1423,7 @@ mod tests {
         // process (nextest) otherwise lets `TestEnv::fresh()` overwrite the pin below.
         crate::cli::test_utils::ensure_no_config_env();
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",
             std::ffi::OsStr::new("0"),
@@ -1455,7 +1472,7 @@ mod tests {
         crate::cli::test_utils::ensure_no_config_env();
         // Empty key dir — no `<agent_id>.priv` to load.
         let key_dir = tempfile::tempdir().unwrap();
-        let _kd = EnvVarGuard::set("AI_MEMORY_KEY_DIR", key_dir.path().as_os_str());
+        let _kd = bind_key_dir(key_dir.path());
         // #1751 — pin "0" (never clear); see the sibling test above.
         let _req = EnvVarGuard::set(
             "AI_MEMORY_REQUIRE_AGENT_ATTESTATION",

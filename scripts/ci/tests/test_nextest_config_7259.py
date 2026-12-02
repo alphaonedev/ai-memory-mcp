@@ -142,7 +142,7 @@ class WorkflowWiring(unittest.TestCase):
             self.assertIn('--no-fail-fast', line)
 
     def test_doc_tests_stay_on_cargo_test(self):
-        self.assertIn('cargo test --doc --no-fail-fast "$@"', CI_YML)
+        self.assertIn('cargo test --locked --doc --no-fail-fast "$@"', CI_YML)
         self.assertNotRegex(CI_YML, r'nextest run[^\n]*--doc')
 
     def test_the_translator_is_used_for_the_libtest_tail(self):

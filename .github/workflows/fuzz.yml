@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@7c8d7d138f5c09cef361f8214cf96882cd029cdb # nightly
@@ -27,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
       - name: Fuzz validate
         # #1851 (security review S7, CWE-94) — route the untrusted
@@ -38,6 +40,7 @@ jobs:
         env:
           DURATION: ${{ github.event.inputs.duration }}
         run: |
+          cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
           cd fuzz
           cargo fuzz run fuzz_validate -- -max_len=512 -max_total_time="$DURATION"
 
@@ -45,6 +48,7 @@ jobs:
         env:
           DURATION: ${{ github.event.inputs.duration }}
         run: |
+          cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
           cd fuzz
           cargo fuzz run fuzz_namespace -- -max_len=512 -max_total_time="$DURATION"
 
