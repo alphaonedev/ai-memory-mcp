@@ -321,6 +321,10 @@ pub struct SinkMetricsSnapshot {
     pub bus_lagged: u64,
     /// Hints that had to shed a field to fit the metadata cap.
     pub meta_shed: u64,
+    /// Permanent dial security refusals (wrong owner, loose mode, symlink,
+    /// non-socket, or foreign/unreadable peer credential) that halted the UDS
+    /// forwarder (#9638).
+    pub dial_security_refused: u64,
 }
 
 impl SinkMetricsSnapshot {
@@ -355,6 +359,7 @@ pub struct SinkMetrics {
     dropped_hub_down: AtomicU64,
     bus_lagged: AtomicU64,
     meta_shed: AtomicU64,
+    dial_security_refused: AtomicU64,
 }
 
 macro_rules! bump {
@@ -381,6 +386,7 @@ impl SinkMetrics {
         dropped_transport_full,
         dropped_hub_down,
         meta_shed,
+        dial_security_refused,
     );
 
     /// Record `missed` frames the BUS dropped before this sink saw them.
@@ -404,6 +410,7 @@ impl SinkMetrics {
             dropped_hub_down: self.dropped_hub_down.load(Ordering::Relaxed),
             bus_lagged: self.bus_lagged.load(Ordering::Relaxed),
             meta_shed: self.meta_shed.load(Ordering::Relaxed),
+            dial_security_refused: self.dial_security_refused.load(Ordering::Relaxed),
         }
     }
 }

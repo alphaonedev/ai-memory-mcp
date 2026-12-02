@@ -86,6 +86,14 @@ pub fn merge_inbound_authorized(
     // `consolidate` / `size_gc`).
     let write_txn = connection::WriteTxn::begin(conn)?;
     let tx_result = (|| -> Result<Option<String>> {
+        // v1.0.0 #4029 — the G30 resurrection guard, under this write lock
+        // (postgres `merge_inbound` parity: the guard runs before any merge).
+        // A forgotten id is dropped whole — never merged, never re-inserted.
+        if memory_is_tombstoned(conn, &inbound.id)? {
+            log_forget_tombstone_drop(&inbound.id);
+            return Ok(Some(inbound.id.clone()));
+        }
+        crate::storage::admission_hook::checkpoint(&inbound.id);
         // Boids item 3 R2.2 (#3905) — `get_any`, not `get`: `get` hides
         // system-only rows, so a contaminated local row fell through to the
         // insert lane instead of reaching `merge_memory` (whose R2.1

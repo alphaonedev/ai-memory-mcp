@@ -283,8 +283,13 @@ pub fn export(db_path: &Path, args: &ExportArgs, out: &mut CliOutput<'_>) -> Res
     // operator disposition — `export | import` could not round-trip its own
     // bundle (#3405). The producer is the funnel: never claim an edge this
     // artifact cannot carry, and REPORT the ones dropped.
-    let (links, dangling_edges) =
-        export_scope::retain_resolvable_links(&memories, db::export_links(&conn)?);
+    // #10393 — the links carry their stored attest_level (omitted when
+    // `unsigned`, 3-agent vote (71472661) L-1) so the destination can prove it
+    // again; the federation wire keeps it absent (L-8).
+    let (links, dangling_edges) = export_scope::retain_resolvable_links(
+        &memories,
+        crate::portability::link_restore::export_links_with_attestation(&conn)?,
+    );
     ledger.dangling_link_edges = dangling_edges;
     // In-band, additive, non-breaking scope markers (critical: the stderr
     // WARN below is invisible to a pipe-to-file consumer).
@@ -529,7 +534,9 @@ pub(crate) fn import_from_str(
             + report.invalid_links_skipped
             + report.conflicts_skipped
             + report.forged_signature_skipped
-            + report.governance_rejected;
+            + report.governance_rejected
+            // #10388 — a link skipped for a forged signature is a refusal.
+            + report.links_attest_forged_skipped;
         // An endpoint-missing link skip is a reconstruction FAILURE only when
         // no covenant skip fired in this bundle. Otherwise it is the
         // downstream consequence of an honoured erasure / archival — and
@@ -892,6 +899,9 @@ pub(crate) fn import_from_str(
     let mut links_skipped_by_covenant = 0usize;
     // v1.0.0 #3405 — edges the BUNDLE cannot resolve (see `bundle_memory_ids`).
     let mut links_skipped_dangling = 0usize;
+    // #10393 — the attestation tally and its per-link warnings, in bundle order.
+    let mut link_tally = crate::portability::link_restore::LinkAdmission::default();
+    let mut link_warnings: Vec<String> = Vec::new();
     for reason in malformed_links.drain(..) {
         errors.push(reason);
         links_refused += 1;
@@ -960,15 +970,51 @@ pub(crate) fn import_from_str(
             }
             continue;
         }
+        // #10393 — the ONE link write and the ONE attestation rule
+        // (`portability::link_restore`), behind the gates `create_link` ran.
+        // valid_from, valid_until, observed_by, signature and both cids land
+        // verbatim; the level is the one this destination proves. An
+        // already-present edge counts as imported, as `create_link`'s
+        // `INSERT OR IGNORE` did; a forged one is counted and refused.
+        // #10414: an edge already present counts as imported only when the
+        // stored row equals the bundle row; a different stored row is kept
+        // and counted in `links_conflict_kept` (V-1). The gates check the
+        // resolved caller (N-2). Wrapped in `in_row_savepoint` (#10029) so a
+        // refused link rolls back cleanly inside the import transaction.
         match crate::portability::atom_columns::in_row_savepoint(&conn, || {
-            db::create_link(
+            crate::portability::link_restore::restore_live_link_gated(
                 &conn,
-                &link.source_id,
-                &link.target_id,
-                link.relation.as_str(),
+                &link,
+                &caller_id,
+                crate::portability::link_restore::LinkRestoreGates::Import,
+                &mut link_tally,
+                &mut link_warnings,
             )
         }) {
-            Ok(()) => links_imported += 1,
+            Ok(
+                crate::portability::link_restore::LinkRestoreOutcome::Written
+                | crate::portability::link_restore::LinkRestoreOutcome::AlreadyPresent,
+            ) => links_imported += 1,
+            Ok(
+                crate::portability::link_restore::LinkRestoreOutcome::ForgedSkipped
+                | crate::portability::link_restore::LinkRestoreOutcome::ConflictKept,
+            ) => {}
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Suppressed) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {}",
+                    link.source_id,
+                    link.target_id,
+                    crate::portability::link_restore::LINK_SUPPRESSED
+                ));
+                links_refused += 1;
+            }
+            Ok(crate::portability::link_restore::LinkRestoreOutcome::Refused(reason)) => {
+                errors.push(format!(
+                    "link {}->{}: refused — {reason}",
+                    link.source_id, link.target_id
+                ));
+                links_refused += 1;
+            }
             Err(e) => {
                 errors.push(format!(
                     "link {}->{}: refused — {e}",
@@ -1012,6 +1058,15 @@ pub(crate) fn import_from_str(
             (models::field_names::PUBKEY_BINDINGS_STRIPPED): pubkey_bindings_stripped,
             (models::field_names::ATTESTATION_DOWNGRADED): attestation_downgraded,
             (models::field_names::FORGED_SIGNATURE_SKIPPED): forged_signature_skipped,
+            // #10393 — links stored `unsigned` below their claim, links
+            // skipped for a forged signature, and one line naming each.
+            "links_attest_lowered": link_tally.lowered,
+            "links_attest_forged_skipped": link_tally.forged_skipped,
+            // #10414 — additive: claims the proof replaced, and stored
+            // rows kept because they differ from the bundle row.
+            "links_attest_relabeled": link_tally.relabeled,
+            "links_conflict_kept": link_tally.conflict_kept,
+            "link_warnings": crate::portability::link_restore::cap_link_warnings(&link_warnings),
             "errors": errors
         });
         // #10411 F1 (3-agent vote (71472661)) — atoms restored with atom_of
@@ -1048,10 +1103,16 @@ pub(crate) fn import_from_str(
                 writeln!(out.stderr, "  {e}")?;
             }
         }
+        for w in &link_warnings {
+            writeln!(out.stderr, "warning: {w}")?;
+        }
         write_parents_absent(&atoms.parents_absent, out)?;
     }
     let dangling_counted = account_dangling_links(links_skipped_dangling, args, out)?;
-    import_exit_code(refused + links_refused + dangling_counted, out)
+    import_exit_code(
+        refused + links_refused + link_tally.forged_skipped + dangling_counted,
+        out,
+    )
 }
 
 /// #10411 F1 (3-agent vote (71472661)) — the text-receipt rows for the atoms

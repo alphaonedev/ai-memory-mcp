@@ -370,7 +370,12 @@ pub async fn sync_since(
     // Vec+JSON allocation (10k rows × 64 KiB `content`) before the
     // response CompressionLayer runs — an asymmetric, peer-triggered
     // memory-amplification vector. The pull page now matches the push cap.
-    let limit = q.limit.unwrap_or(500).min(app.max_page_size);
+    // #8743 — the default is the one constant both pull loops use to tell a
+    // full page (more rows may share its newest timestamp) from a short one.
+    let limit = q
+        .limit
+        .unwrap_or(crate::federation::pull_cursor::SYNC_SINCE_DEFAULT_LIMIT)
+        .min(app.max_page_size);
 
     // #9996 / #10037 — the outbound namespace scope of the AUTHENTICATED
     // peer bounds every row this pull hands out, exactly as it bounds the
@@ -818,7 +823,7 @@ mod refusal_hint_8290_tests {
 #[cfg(test)]
 mod authenticated_pull_peer_9596_tests {
     use super::{
-        AuthenticatedPullPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
+        ClockAuthenticatedPeer, GetSignatureOutcome, SYNC_SINCE_PEER_MISMATCH,
         authenticated_pull_peer, clock_field_mismatch,
     };
     use crate::tls::ClientCertPeerId;
@@ -882,7 +887,7 @@ mod authenticated_pull_peer_9596_tests {
         for (case, &(cert, outcome, header, want)) in cases.iter().enumerate() {
             let got = authenticated_pull_peer(cert, outcome, header);
             assert_eq!(
-                got.as_ref().map(AuthenticatedPullPeer::as_str),
+                got.as_ref().map(ClockAuthenticatedPeer::as_str),
                 want,
                 "#9596 case {case}: authenticated_pull_peer outcome={outcome:?}"
             );
@@ -893,7 +898,7 @@ mod authenticated_pull_peer_9596_tests {
     /// names another principal in `?peer=` or `X-Agent-Id`.
     #[test]
     fn clock_field_mismatch_table_9596() {
-        let authn = AuthenticatedPullPeer(ASSERTED.to_string());
+        let authn = ClockAuthenticatedPeer(ASSERTED.to_string());
         let cases: &[(bool, Option<&str>, Option<&str>, bool)] = &[
             (true, Some(ASSERTED), None, false),
             (true, Some(ASSERTED), Some(ASSERTED), false),
