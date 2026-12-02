@@ -450,12 +450,7 @@ pub(super) async fn sync_push_via_store(
             skipped += 1;
             continue;
         }
-        if latest_seen
-            .as_deref()
-            .is_none_or(|current| mem.updated_at.as_str() > current)
-        {
-            latest_seen = Some(mem.updated_at.clone());
-        }
+        crate::models::write_clock::advance_clock_watermark(&mut latest_seen, &mem.updated_at);
         if body.dry_run {
             noop += 1;
             continue;
@@ -793,7 +788,11 @@ pub(super) async fn sync_push_via_store(
                         &to_insert,
                         &applied_id,
                     )
-                    && let Err(e) = app.store.dequarantine(target).await
+                    // #4208 — released only when the stored row IS the verified
+                    // signed unit (a verified inbound that lost the merge leaves
+                    // never-attested content behind); read + release under one
+                    // row lock.
+                    && let Err(e) = app.store.dequarantine_verified(target, &to_insert).await
                 {
                     // The merge is committed; the row simply stays
                     // quarantined (fail closed) — surface it, never swallow.
