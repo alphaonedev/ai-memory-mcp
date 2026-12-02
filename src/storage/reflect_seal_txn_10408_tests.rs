@@ -849,7 +849,7 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     }
 
     let expected_seal: std::collections::BTreeMap<String, usize> = [
-        ("src/mcp/tools/store/mod.rs".to_string(), 1),
+        ("src/mcp/tools/store/mod.rs".to_string(), 2),
         ("src/storage/mod.rs".to_string(), 3),
         ("src/storage/reflect.rs".to_string(), 1),
     ]
@@ -925,18 +925,26 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     );
     let store_fn = extract_fn_body(&store_prod, "handle_store_inner");
     assert!(
-        check_txn_enclosure_in_write_txn(store_fn, "seal_sync(", 1),
-        "#10408: handle_store_inner must call seal_sync inside in_write_txn"
+        check_txn_enclosure_in_write_txn(store_fn, "seal_sync(", 2),
+        "#10408: handle_store_inner must call both seal_sync sites (pending queue + insert) inside in_write_txn"
     );
     assert!(
         check_txn_enclosure_in_write_txn(store_fn, "reseal_merged_row(", 1),
         "#10408: handle_store_inner must call fallback reseal_merged_row inside in_write_txn"
     );
-    let seal_pos = call_offsets(store_fn, "seal_sync(")[0];
+    let seal_positions = call_offsets(store_fn, "seal_sync(");
+    let gov_pos = call_offsets(store_fn, "enforce_governance(")[0];
     let quota_pos = call_offsets(store_fn, "check_and_record(")[0];
+    let [pending_seal_pos, insert_seal_pos] = *seal_positions.as_slice() else {
+        panic!("#10408: expected exactly 2 seal_sync sites in handle_store_inner");
+    };
     assert!(
-        seal_pos > quota_pos,
-        "#10408: handle_store_inner must seal inside insert in_write_txn after quota/governance gates"
+        pending_seal_pos > gov_pos && pending_seal_pos < quota_pos,
+        "#10408: first handle_store_inner seal_sync must sit inside the governance Pending in_write_txn"
+    );
+    assert!(
+        insert_seal_pos > quota_pos,
+        "#10408: second handle_store_inner seal_sync must sit inside insert in_write_txn after quota/governance gates"
     );
 
     let synth_prod = prod_code_only(

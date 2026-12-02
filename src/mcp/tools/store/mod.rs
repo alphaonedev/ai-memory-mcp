@@ -785,18 +785,78 @@ fn handle_store_inner(
         // #2356 (W1A6-03) — `pre_governance_decision` mandatory-hook-presence
         // consult BEFORE the governance decision dispatches.
         crate::mcp::consult_pre_governance_decision_gate(&mem.namespace, "store", &agent_id, None)?;
-        match db::enforce_governance(
-            conn,
-            GovernedAction::Store,
-            &mem.namespace,
-            &agent_id,
-            None,
-            None,
-            &mem_payload,
-            capability.as_ref(),
-        )
-        .map_err(|e| crate::mcp::error_text::mcp_foreign_err("as_ref", e))?
-        {
+        let mut pending_seal_refusal: Option<String> = None;
+        let decision = if matches!(incoming, IncomingAttestation::SessionSealed) {
+            crate::storage::in_write_txn(conn, || {
+                let decision = db::enforce_governance(
+                    conn,
+                    GovernedAction::Store,
+                    &mem.namespace,
+                    &agent_id,
+                    None,
+                    None,
+                    &mem_payload,
+                    capability.as_ref(),
+                )?;
+                if let GovernanceDecision::Pending(ref pending_id) = decision {
+                    // #9953 F2 / #10408 — a keyed stdio session queuing a
+                    // governed `Pending` store must seal the queued payload
+                    // while the session key is held (a later CLI/HTTP approver
+                    // has no access to the requester's signing key), strictly
+                    // inside the same `in_write_txn` as the `pending_actions`
+                    // insert so any signing, validation, or SQL failure rolls
+                    // back both `attested_write_ledger` and `pending_actions`
+                    // atomically. `Allow` and `Deny` never seal here.
+                    use crate::identity::session_signer::{
+                        SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync,
+                    };
+                    match seal_sync(conn, &mut mem, &agent_id) {
+                        SealOutcome::Signed => {}
+                        SealOutcome::UnsignedOtherAgent => {
+                            anyhow::bail!(
+                                pending_seal_refusal
+                                    .insert(SEAL_REFUSAL_PREFIX.to_string())
+                                    .clone()
+                            );
+                        }
+                        SealOutcome::Refused(reason) => {
+                            anyhow::bail!(pending_seal_refusal.insert(reason).clone());
+                        }
+                    }
+                    if let Err(e) = crate::validate::validate_metadata(&mem.metadata) {
+                        anyhow::bail!(pending_seal_refusal.insert(e.to_string()).clone());
+                    }
+                    let signed_payload = serde_json::to_value(&mem)?;
+                    crate::storage::escalation_deferral::update_pending_action_payload(
+                        conn,
+                        pending_id,
+                        &signed_payload,
+                    )?;
+                }
+                Ok(decision)
+            })
+        } else {
+            db::enforce_governance(
+                conn,
+                GovernedAction::Store,
+                &mem.namespace,
+                &agent_id,
+                None,
+                None,
+                &mem_payload,
+                capability.as_ref(),
+            )
+        };
+        let decision = match decision {
+            Ok(d) => d,
+            Err(e) => {
+                if let Some(reason) = pending_seal_refusal {
+                    return Err(reason);
+                }
+                return Err(crate::mcp::error_text::mcp_foreign_err("as_ref", e));
+            }
+        };
+        match decision {
             GovernanceDecision::Allow => {}
             GovernanceDecision::Deny(refusal) => {
                 return Err(crate::governance::deny_message(

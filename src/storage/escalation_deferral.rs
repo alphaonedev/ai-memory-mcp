@@ -814,6 +814,31 @@ pub fn insert_pending_action_row(
     Ok(())
 }
 
+/// Update the `payload` JSON of a freshly queued `'pending'` row inside the
+/// caller's write transaction (#9953 F2 / #10408).
+///
+/// # Errors
+///
+/// Propagates the record-stop gate, JSON serialization errors, SQLite errors,
+/// and fails closed if the target row does not exist or is no longer
+/// `'pending'`.
+pub(crate) fn update_pending_action_payload(
+    conn: &Connection,
+    id: &str,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    super::record_stop::gate_storage_conn(conn)?;
+    let payload_json = serde_json::to_string(payload)?;
+    let updated = conn.execute(
+        "UPDATE pending_actions SET payload = ?1 WHERE id = ?2 AND status = 'pending'",
+        params![payload_json, id],
+    )?;
+    if updated != 1 {
+        anyhow::bail!("pending_actions payload update expected 1 row, updated {updated}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "escalation_frame_reporting_8184_tests.rs"]
 mod reporting_tests;

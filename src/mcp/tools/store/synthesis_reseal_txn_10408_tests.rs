@@ -576,12 +576,56 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     );
     install_approve_write_policy(&conn, ns);
 
-    // Queue a pending store carrying FORGED caller attestation keys.
-    let queued = call_mcp_store(
+    // Part 1 (#9953 F2 / #10408): keyed stdio `call_mcp_store` queuing a governed
+    // `Pending` store seals inside the SAME `in_write_txn` as the `pending_actions`
+    // row. A post-seal SQL failure updating `pending_actions` rolls back BOTH
+    // `attested_write_ledger` and `pending_actions` to 0 rows.
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER block_pending_payload_update_10408
+         BEFORE UPDATE ON pending_actions
+         BEGIN
+             SELECT RAISE(ABORT, 'pending payload update blocked 10408');
+         END;",
+    )
+    .expect("install pending update trigger");
+    let err_queue = call_mcp_store(
         &conn,
         &json!({
-            "title": "pending-store-10408",
-            "content": "Pending store body for #10408 SEC-1.",
+            "title": "pending-store-rollback-10408",
+            "content": "Pending queue rollback test for #10408.",
+            "namespace": ns,
+            "agent_id": AGENT_SYNTH_10408,
+        }),
+    )
+    .expect_err("blocked pending payload update must fail and roll back");
+    assert!(
+        !err_queue.is_empty(),
+        "expected non-empty error on blocked pending payload update"
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        0,
+        "#10408: failed pending-queue seal must roll back attested_write_ledger to 0 rows"
+    );
+    let pending_rows_after_rb: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pending_actions", [], |r| r.get(0))
+        .expect("count pending_actions");
+    assert_eq!(
+        pending_rows_after_rb, 0,
+        "#10408: failed pending-queue seal must roll back pending_actions to 0 rows"
+    );
+    conn.execute_batch("DROP TRIGGER temp.block_pending_payload_update_10408;")
+        .expect("drop pending update trigger");
+
+    // Clean keyed stdio queue carrying FORGED caller attestation keys scrubs the
+    // forged signature and seals with the real session key inside the queue txn,
+    // so approval via CLI/HTTP (without session signer) preserves `created_at`
+    // and lands a strictly verifiable `agent_attested` row (#9953 F2).
+    let queued_signed = call_mcp_store(
+        &conn,
+        &json!({
+            "title": "pending-store-signed-10408",
+            "content": "Pending store signed at queue time for #9953 F2 + #10408.",
             "namespace": ns,
             "agent_id": AGENT_SYNTH_10408,
             "metadata": {
@@ -590,33 +634,94 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
             }
         }),
     )
-    .expect("approve policy queues pending store");
-    assert_eq!(queued["status"].as_str(), Some("pending"));
-    let pending_id = queued["pending_id"]
+    .expect("approve policy queues signed pending store");
+    assert_eq!(queued_signed["status"].as_str(), Some("pending"));
+    let signed_pending_id = queued_signed["pending_id"]
         .as_str()
-        .expect("pending_id")
+        .expect("signed_pending_id")
         .to_string();
     assert_eq!(
         ledger_count(&conn),
-        0,
-        "#10408: queued pending store must leave 0 ledger rows"
+        1,
+        "#9953 F2 + #10408: committed signed pending store admits 1 ledger row atomically"
     );
-    let pa = db::get_pending_action(&conn, &pending_id)
-        .expect("get pending")
-        .expect("pending exists");
+    let signed_pa = db::get_pending_action(&conn, &signed_pending_id)
+        .expect("get signed pending")
+        .expect("signed pending exists");
     assert_eq!(
-        pa.payload["metadata"]["attest_level"].as_str(),
-        Some("claimed"),
-        "#10408: queued pending payload must scrub forged agent_attested to claimed"
+        signed_pa.payload["metadata"]["attest_level"].as_str(),
+        Some("agent_attested"),
+        "queued session-signed pending payload carries genuine agent_attested"
     );
-    assert!(
-        pa.payload["metadata"].get("write_signature").is_none(),
-        "#10408: queued pending payload must scrub forged write_signature"
+    assert_ne!(
+        signed_pa.payload["metadata"]["write_signature"].as_str(),
+        Some("Zm9yZ2VkLXNpZw=="),
+        "forged caller write_signature must be scrubbed and replaced by genuine session signature"
+    );
+    let queued_created_at = signed_pa.payload["created_at"]
+        .as_str()
+        .expect("queued created_at")
+        .to_string();
+    db::decide_pending_action(&conn, &signed_pending_id, true, approver)
+        .expect("approve signed pending");
+    let signed_stored_id = db::execute_pending_action(&conn, &signed_pending_id)
+        .expect("signed pending execute must succeed")
+        .expect("signed stored id");
+    let signed_stored = db::get(&conn, &signed_stored_id)
+        .expect("get signed stored")
+        .expect("signed stored exists");
+    assert_eq!(
+        signed_stored.created_at, queued_created_at,
+        "#9953 F2: signed pending store must preserve created_at verbatim"
+    );
+    assert_signature_verifies(
+        &conn,
+        &signed_stored,
+        "#9953 F2 queued session-signed store",
+    );
+
+    // Part 2 (#10408): an UNSIGNED pending store (e.g. queued via another surface
+    // or directly via `db::queue_pending_action`) approved under a covering session
+    // signer seals inside `in_write_txn` and rolls back on post-seal failure.
+    let mk_unsigned_payload = |title: &str, content: &str| {
+        let now = attest::now_attestable_rfc3339();
+        serde_json::to_value(Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Mid,
+            namespace: ns.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            metadata: json!({
+                crate::META_KEY_AGENT_ID: AGENT_SYNTH_10408,
+                "attest_level": "claimed",
+            }),
+            ..Memory::default()
+        })
+        .expect("serialize unsigned pending payload")
+    };
+    let pending_id = db::queue_pending_action(
+        &conn,
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &mk_unsigned_payload(
+            "pending-store-10408",
+            "Pending store body for #10408 SEC-1.",
+        ),
+    )
+    .expect("queue unsigned pending store");
+    assert_eq!(
+        ledger_count(&conn),
+        1,
+        "unsigned queued pending store adds 0 ledger rows"
     );
 
     db::decide_pending_action(&conn, &pending_id, true, approver).expect("approve pending");
 
-    // Post-seal failure during pending execution must roll back ledger to 0.
+    // Post-seal failure during pending execution must roll back ledger to prior count (1).
     conn.execute_batch(
         "CREATE TEMP TRIGGER block_pending_store_10408
          BEFORE INSERT ON memories
@@ -634,8 +739,8 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     );
     assert_eq!(
         ledger_count(&conn),
-        0,
-        "#10408: failed pending store execution must roll back ledger to 0"
+        1,
+        "#10408: failed pending store execution must roll back ledger to prior count"
     );
     conn.execute_batch("DROP TRIGGER temp.block_pending_store_10408;")
         .expect("drop pending trigger");
@@ -644,29 +749,27 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     let stored_id = db::execute_pending_action(&conn, &pending_id)
         .expect("pending store execute must succeed")
         .expect("stored id");
-    assert_eq!(ledger_count(&conn), 1);
+    assert_eq!(ledger_count(&conn), 2);
     let stored = db::get(&conn, &stored_id)
         .expect("get stored")
         .expect("stored exists");
     assert_signature_verifies(&conn, &stored, "SEC-1 approved pending store");
 
-    // P2-SEC-1 / HIGH-1: replaying the same approved store (or approving a second
-    // store with the same `(title, namespace)`) must re-seal over the surviving row's
-    // preserved `created_at` so strict cryptographic verification still passes.
-    let queued_dup = call_mcp_store(
+    // P2-SEC-1 / HIGH-1: replaying an unsigned approved store with the same
+    // `(title, namespace)` must re-seal over the surviving row's preserved
+    // `created_at` so strict cryptographic verification still passes.
+    let pending_dup_id = db::queue_pending_action(
         &conn,
-        &json!({
-            "title": "pending-store-10408",
-            "content": "Updated pending store body on collision 10408.",
-            "namespace": ns,
-            "agent_id": AGENT_SYNTH_10408,
-        }),
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &mk_unsigned_payload(
+            "pending-store-10408",
+            "Updated pending store body on collision 10408.",
+        ),
     )
-    .expect("queue duplicate-title pending store");
-    let pending_dup_id = queued_dup["pending_id"]
-        .as_str()
-        .expect("pending_dup_id")
-        .to_string();
+    .expect("queue duplicate-title unsigned pending store");
     db::decide_pending_action(&conn, &pending_dup_id, true, approver)
         .expect("approve duplicate pending store");
     let replayed_id = db::execute_pending_action(&conn, &pending_dup_id)
@@ -682,7 +785,7 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         "Updated pending store body on collision 10408."
     );
     assert_signature_verifies(&conn, &replayed, "P2-SEC-1 pending collision reseal");
-    assert_eq!(ledger_count(&conn), 2);
+    assert_eq!(ledger_count(&conn), 3);
 
     // Cross-agent `(title, namespace)` collision during pending store execute must fail closed.
     let foreign_now = attest::now_attestable_rfc3339();
@@ -698,20 +801,18 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         ..Memory::default()
     };
     let foreign_id = db::insert(&conn, &foreign_row).expect("seed foreign row");
-    let queued_foreign = call_mcp_store(
+    let pending_foreign_id = db::queue_pending_action(
         &conn,
-        &json!({
-            "title": "foreign-owned-pending-10408",
-            "content": "Attempted cross-owner overwrite via pending approval.",
-            "namespace": ns,
-            "agent_id": AGENT_SYNTH_10408,
-        }),
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &mk_unsigned_payload(
+            "foreign-owned-pending-10408",
+            "Attempted cross-owner overwrite via pending approval.",
+        ),
     )
     .expect("queue cross-owner pending store");
-    let pending_foreign_id = queued_foreign["pending_id"]
-        .as_str()
-        .expect("pending_foreign_id")
-        .to_string();
     db::decide_pending_action(&conn, &pending_foreign_id, true, approver)
         .expect("approve foreign collision pending");
     let err_foreign = db::execute_pending_action(&conn, &pending_foreign_id)
@@ -729,25 +830,23 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     );
     assert_eq!(
         ledger_count(&conn),
-        2,
+        3,
         "cross-owner refusal adds 0 ledger rows"
     );
 
-    // Revoking key before approving a second pending store must fail closed (0 new rows).
-    let queued2 = call_mcp_store(
+    // Revoking key before approving an unsigned pending store must fail closed (0 new rows).
+    let pending_id2 = db::queue_pending_action(
         &conn,
-        &json!({
-            "title": "pending-store-revoked-10408",
-            "content": "Must refuse on approval after key revoke 10408.",
-            "namespace": ns,
-            "agent_id": AGENT_SYNTH_10408,
-        }),
+        crate::models::GovernedAction::Store,
+        ns,
+        None,
+        AGENT_SYNTH_10408,
+        &mk_unsigned_payload(
+            "pending-store-revoked-10408",
+            "Must refuse on approval after key revoke 10408.",
+        ),
     )
-    .expect("queue second pending store");
-    let pending_id2 = queued2["pending_id"]
-        .as_str()
-        .expect("pending_id2")
-        .to_string();
+    .expect("queue second unsigned pending store");
     db::decide_pending_action(&conn, &pending_id2, true, approver).expect("approve pending 2");
     db::revoke_agent_pubkey(&conn, AGENT_SYNTH_10408).expect("revoke key");
     let err_revoked = db::execute_pending_action(&conn, &pending_id2)
@@ -756,7 +855,27 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
         format!("{err_revoked:#}").contains(session_signer::SEAL_REFUSAL_PREFIX),
         "expected SEAL_REFUSAL_PREFIX, got: {err_revoked:#}"
     );
-    assert_eq!(ledger_count(&conn), 2, "no new ledger row on revoked key");
+    assert_eq!(ledger_count(&conn), 3, "no new ledger row on revoked key");
+    // Revoked key at keyed stdio queue time must ALSO fail closed and leave 0 new pending/ledger rows.
+    let err_queue_revoked = call_mcp_store(
+        &conn,
+        &json!({
+            "title": "pending-store-queue-revoked-10408",
+            "content": "Must refuse at queue time after key revoke 10408.",
+            "namespace": ns,
+            "agent_id": AGENT_SYNTH_10408,
+        }),
+    )
+    .expect_err("revoked key must fail closed when queueing signed pending store");
+    assert!(
+        err_queue_revoked.contains(session_signer::SEAL_REFUSAL_PREFIX),
+        "expected SEAL_REFUSAL_PREFIX at queue time, got: {err_queue_revoked}"
+    );
+    assert_eq!(
+        ledger_count(&conn),
+        3,
+        "revoked-key queue refusal adds 0 ledger rows"
+    );
     crate::config::override_active_permissions_mode_for_test(crate::config::PermissionsMode::Off);
 }
 
