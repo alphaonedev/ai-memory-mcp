@@ -3666,7 +3666,9 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "runs-on": ('["ubuntu-latest"]', "ubuntu-latest"),
         },
         env_one_sided={"SELF_HOSTED_TARGET_CAP_BYTES": ONE_SIDED_PR,
-                       "LEG_SKIP": ONE_SIDED_PR},
+                       "LEG_SKIP": ONE_SIDED_PR,
+                       "LOAD_GATE_SELF_HOSTED": ONE_SIDED_PR,
+                       "LOAD_GATE_MIN_SUITE_SECS": ONE_SIDED_PR},
     ),
     ("coverage.yml", "per-module-thresholds"): PairTable(
         rows=(
@@ -4373,7 +4375,8 @@ class PairMirrorFixtures9770(unittest.TestCase):
                           "'ubuntu-latest,sqlite' && env.LEG_SKIP != 'true'", None))
         self.assertIn("Draft skip (#9821)", ci.pr_only)
         self.assertEqual(ci.env_one_sided,
-                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr"})
+                         {"SELF_HOSTED_TARGET_CAP_BYTES": "pr", "LEG_SKIP": "pr",
+                          "LOAD_GATE_SELF_HOSTED": "pr", "LOAD_GATE_MIN_SUITE_SECS": "pr"})
         cov = PAIR_TABLES[("coverage.yml", "per-module-thresholds")]
         self.assertEqual(cov.row_for("Install cargo-llvm-cov").allowed["if"],
                          (None, "steps.rust-cache.outputs.cache-hit != 'true'"))

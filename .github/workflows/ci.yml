@@ -1414,6 +1414,10 @@ jobs:
       # leg of the same run.
       CARGO_PROFILE_DEV_DEBUG: ${{ matrix.cargo_debug || 'line-tables-only' }}
       CARGO_PROFILE_TEST_DEBUG: ${{ matrix.cargo_debug || 'line-tables-only' }}
+      # #7795 admission reserves, not guaranteed minima. Evidence is in
+      # docs/ci/CARRIER-BRANCH-GATES.md; targeted subsets reserve no full suite.
+      LOAD_GATE_SELF_HOSTED: ${{ contains(matrix.runner, 'self-hosted') }}
+      LOAD_GATE_MIN_SUITE_SECS: ${{ (needs.classify.outputs.test_impact == '__ALL__' || needs.classify.outputs.test_impact == '') && (matrix.tier == 'enterprise-fed' && 3913 || 1500) || 0 }}
     strategy:
       fail-fast: false
       # #7188/#9682 - concurrency cap: N = 4 = the number of legs. The cap of 3
@@ -2090,10 +2094,11 @@ jobs:
       # Self-hosted legs only: hosted runners are dedicated VMs.
       - name: Load gate (#6795)
         if: needs.classify.outputs.cargo_skip != 'true' && contains(matrix.runner, 'self-hosted') && env.LEG_SKIP != 'true'
-        # #9879: the label via env (a gated job's run text holds no expression).
+        # #9879: label and timeout via env (a gated job's run text holds no expression).
         env:
           LOAD_GATE_LABEL: ${{ matrix.node }}/${{ matrix.tier }}
-        run: python3 -I scripts/ci/load_gate.py --label "$LOAD_GATE_LABEL"
+          LOAD_GATE_TIMEOUT_MIN: ${{ matrix.timeout }}
+        run: python3 -I scripts/ci/load_gate.py --label "$LOAD_GATE_LABEL" --job-timeout-minutes "$LOAD_GATE_TIMEOUT_MIN" --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS"
 
       # #9852 - the bound of the test step, computed when it starts: the whole
       # minutes left to the test step deadline (the leg timeout minus the 12-min
@@ -2391,6 +2396,14 @@ jobs:
           else
             echo "::notice::[#1492] watchdog disabled on ${RUNNER_OS:-unknown} — no coreutils gtimeout/timeout found (job-level timeout-minutes still applies)"
           fi
+          # #7795 compile can consume the budget after the initial load gate.
+          # Recheck immediately before test execution, without another wait,
+          # against the #9852 test step deadline.
+          check_suite_budget() {
+            if [ "${LOAD_GATE_SELF_HOSTED:-false}" = "true" ]; then
+              python3 -I scripts/ci/load_gate.py --label "$CI_NODE/$TIER pre-test" --max-wait-secs 0 --job-timeout-minutes "$TEST_STEP_DEADLINE_MIN" --min-suite-secs "$LOAD_GATE_MIN_SUITE_SECS" || return "$?"
+            fi
+          }
           # #6795 — seconds left to the test step deadline (#9852), minus 300 s,
           # so a watchdog always fires (named) before the step bound and GitHub's
           # nameless job cancel. Floor 60 s: `timeout 0` would mean no limit.
@@ -2428,6 +2441,10 @@ jobs:
             # step (#9852, leg timeout - 12) bounds the build. A genuine runtime hang still trips the
             # $WATCHDOG_SECS cap below.
             cargo test --no-run "$@" || return "$?"
+            # Sharded enterprise runs check once before the whole shard group.
+            if [ "${TIER:-sqlite}" != "enterprise-fed" ]; then
+              check_suite_budget || return "$?"
+            fi
             # `--no-fail-fast` (#2500) — see the identical rationale on
             # `pg_test` in the postgres-feature job below. Cargo otherwise
             # exits after the FIRST failing test executable, so on the
@@ -2695,6 +2712,7 @@ jobs:
                 echo "::notice::[#9592] serial shard --test binaries deferred to the isolated step: $(grep -c . "$sd/iso_targets.txt") targets"
               fi
             fi
+            check_suite_budget || return "$?"
             # #6795: the serial shard cannot be split further, so it gets the
             # whole job time left (job cap - time since the job started, which
             # includes the load-gate wait, setup, compile and partition - 300 s
