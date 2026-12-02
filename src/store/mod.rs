@@ -51,6 +51,9 @@
 
 pub mod sqlite;
 
+/// v1.0.0 #8907 — the compare-and-set vector write of a re-embed.
+pub mod embed_cas;
+
 /// v1.0.0 #10021 — the PostgreSQL-native backup artifact: signed manifest,
 /// the verifier that is the only constructor of a restorable backup, and the
 /// 0600 artifact file helper. Backend-agnostic so the CLI can verify before
@@ -2865,6 +2868,26 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10112 (C-F3 / Option B, R-1..R-14) — execute an armed guardian-quorum
+    /// key recovery rebind (`recovery_preconditions` + single-tx DB commit +
+    /// atomic anchor swap + seal advance).
+    ///
+    /// Default returns `UnsupportedCapability`; [`crate::store::sqlite::SqliteStore`]
+    /// delegates to the `storage::recovery_rebind` SSOT and
+    /// [`crate::store::postgres::PostgresStore`] refuses armed PG recovery with
+    /// [`crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED`].
+    async fn recover_rebind(
+        &self,
+        _ctx: &CallerContext,
+        _anchor_dir: &std::path::Path,
+        _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
+        _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
+    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "RECOVER_REBIND".to_string(),
+        })
+    }
+
     /// #1955 [P1][R45] — engage (`engage=true`) or release
     /// (`engage=false`) the substrate record-stop. Emits ONE signed
     /// `substrate.record_stop` / `substrate.record_resume` attestation
@@ -3012,6 +3035,30 @@ pub trait MemoryStore: Send + Sync {
         let rows = self.list_memories_updated_since(since, limit).await?;
         let n = rows.len();
         Ok((rows, n))
+    }
+
+    /// v1.0.0 #9082 - one page of the serving-assigned change-sequence walk
+    /// (`sync_seq > after_seq`, ascending, at most `limit` rows). The page's
+    /// `next_seq` is the highest sequence EXAMINED before the visibility and
+    /// decrypt filters (an empty page echoes the effective `after_seq`, never
+    /// the counter head); a request above the head walks from 0. The caller
+    /// applies the namespace and scope filters AFTER reading `next_seq`.
+    ///
+    /// Default implementation: `UnsupportedCapability`, so an adapter
+    /// without the column never answers a seq request with a since page.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for a negative `after_seq` and `Backend` when
+    /// the store reports an error.
+    async fn list_memories_after_seq(
+        &self,
+        _after_seq: i64,
+        _limit: usize,
+    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "FEDERATION_LIST_AFTER_SEQ".to_string(),
+        })
     }
 
     /// Apply a remote-origin memory through an idempotent

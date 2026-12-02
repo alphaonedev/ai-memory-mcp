@@ -970,6 +970,7 @@ pub use approval_depth::{
 pub mod a2a_tasks;
 /// #8341 - the `_agents` public-key projection every write funnel carries (v102).
 pub(crate) mod agent_projection;
+pub mod embed_cas;
 pub mod embed_skip;
 /// v1.0.0 #3288 — sqlite half of the bounded, keyset-paged admin export.
 pub mod export_page;
@@ -1029,6 +1030,7 @@ pub mod schema_integrity;
 /// accounting SQLite then skips, so every surface that asks "is this database
 /// sound?" gets the same fail-closed answer.
 pub mod sqlite_integrity;
+pub mod sync_seq;
 /// v1.0.0 #3675 — moves a `sync_state` row keyed by a RAW (credential-bearing)
 /// peer URL onto its allowlist-rendered key, cursors preserved, raw row deleted.
 pub mod sync_state_rekey;
@@ -2145,6 +2147,13 @@ fn emit_federation_newer_wins_supersede_leaf_if_enabled(
 /// non-naming conflict holds even against a quarantine that raced the
 /// admission probe). `prepare_cached` keys on this text, so the format runs
 /// once per process and the statement is re-parsed once per connection.
+/// #8907 — the upsert arm's vector clear: the stored row's content or
+/// envelope differs from the incoming one, so the vector describes a
+/// document that no longer exists. `IS NOT` is NULL-safe.
+const UPSERT_EMBEDDING_CLEAR: &str = "embedding = CASE WHEN memories.content IS NOT excluded.content OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope THEN NULL ELSE memories.embedding END,
+                embedding_dim = CASE WHEN memories.content IS NOT excluded.content OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope THEN NULL ELSE memories.embedding_dim END,
+                embedding_space = CASE WHEN memories.content IS NOT excluded.content OR memories.encrypted_envelope IS NOT excluded.encrypted_envelope THEN NULL ELSE memories.embedding_space END";
+
 static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948 / #3690) — this static IS the
     // COW-supersede statement `insert_inner` executes; the fn carries the
@@ -2371,9 +2380,15 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
                 -- carries a non-NULL upper bound sets it; else the existing value
                 -- is kept (COALESCE, matching the Form-4/5 provenance columns).
                 valid_from = memories.valid_from,
-                valid_until = COALESCE(excluded.valid_until, memories.valid_until)
+                valid_until = COALESCE(excluded.valid_until, memories.valid_until),
+                -- #8907 — a merge that changed the document (content or its
+                -- envelope; the title is the conflict key) drops the OLD
+                -- document's vector: absent, never stale. The caller embeds
+                -- the new document afterwards or reports it degraded.
+                {embedding_clear}
              {merge_backstop}
              RETURNING id",
+        embedding_clear = UPSERT_EMBEDDING_CLEAR,
         conflict_target = crate::models::TITLE_SLOT_CONFLICT_TARGET,
         merge_backstop = crate::models::title_slot_merge_backstop("memories"),
         reopen_lifecycle = crate::models::restore_reopen_lifecycle_assignment("memories"),
@@ -14965,6 +14980,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 
 mod pubkey_history;
 pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
+pub mod recovery_rebind;
 use pubkey_history::bind_agent_pubkey_no_tx;
 pub use pubkey_history::{
     AgentPubkeyVersion, AttestationPubkeyAt, agent_pubkey_at, agent_pubkey_for_attestation_at,
@@ -14979,6 +14995,10 @@ pub(crate) use pubkey_history::{
 #[cfg(feature = "sal-postgres")]
 pub(crate) use pubkey_history::{
     downgrade_registration_attestation, select_agent_pubkey_versions_for_attestation,
+};
+pub use recovery_rebind::{
+    RecoveryArm, RecoveryChecked, RecoveryOutcome, RecoveryRequest, execute_recovery_rebind,
+    recovery_preconditions, verify_anchor_against_lineage, verify_anchor_against_verified_lineage,
 };
 
 /// Fetch the Ed25519 public key bound to `agent_id`, if any (#626
@@ -15573,6 +15593,7 @@ fn revoke_agent_pubkey_no_tx(conn: &Connection, agent_id: &str) -> Result<()> {
                 json_remove(content,  '$.agent_pubkey', '$.pubkey_bound_at', '$.write_signature'),
                 '$.pubkey_revoked_at', ?3,
                 '$.attest_level', 'claimed'),
+            embedding = NULL, embedding_dim = NULL, embedding_space = NULL,
             updated_at = ?3
          WHERE namespace = ?1 AND title = ?2",
         params![AGENTS_NAMESPACE, &title, &now],
@@ -15766,38 +15787,8 @@ pub fn append_lineage_record(
     // (clone of the capture_turn_idempotent single-tx contract).
     let write_txn = connection::WriteTxn::begin(conn).context("append_lineage_record: begin tx")?;
     let tx_result = (|| -> Result<()> {
-        conn.execute(
-            "INSERT INTO agent_lineage \
-                (agent_id, epoch, reason, predecessor_pubkey, successor_pubkey, \
-                 recovery_pubkey, not_before, prev_record_hash, signature, \
-                 record_bytes, created_at, custody_class, suspected_compromise_from_seq, \
-                 guardian_set_id, recovery_threshold) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                record.agent_id,
-                i64::try_from(record.epoch).context("lineage epoch exceeds i64")?,
-                record.reason.as_str(),
-                record.predecessor_pubkey_b64,
-                record.successor_pubkey_b64,
-                record.recovery_pubkey_b64,
-                record.not_before,
-                record.prev_record_hash,
-                signature,
-                record_bytes,
-                now,
-                record.custody_class.as_str(),
-                record
-                    .suspected_compromise_from_seq
-                    .map(|s| i64::try_from(s).unwrap_or(i64::MAX)),
-                // v1.0.0 #1831 (G17) — committed recovery trust anchor
-                // (NULL on every non-recovery record).
-                record.guardian_set_id.as_deref(),
-                record
-                    .recovery_threshold
-                    .map(|m| i64::try_from(m).unwrap_or(i64::MAX)),
-            ],
-        )
-        .context("append_lineage_record: insert body (duplicate epoch is refused by the C5 PK)")?;
+        recovery_rebind::insert_agent_lineage_row(conn, record, signature, &record_bytes, &now)
+            .context("append_lineage_record: insert body")?;
 
         // Flat-binding sync — attest_write keeps trusting this key (C6).
         //
@@ -16040,19 +16031,33 @@ pub fn verify_agent_lineage(
         crate::identity::lineage::LineageError,
     >,
 > {
+    let recovery_policy = crate::identity::lineage::RecoveryPolicy::from_env();
+    verify_agent_lineage_with_policy(conn, agent_id, recovery_policy.as_ref())
+}
+
+/// Explicit-policy twin of [`verify_agent_lineage`] (#10112 / #10159): builds a
+/// [`crate::identity::lineage::VerifiedLineage`] using `recovery_policy`.
+///
+/// # Errors
+/// SQL / decode failures on the three reads.
+pub fn verify_agent_lineage_with_policy(
+    conn: &Connection,
+    agent_id: &str,
+    recovery_policy: Option<&crate::identity::lineage::RecoveryPolicy>,
+) -> Result<
+    std::result::Result<
+        crate::identity::lineage::VerifiedLineage,
+        crate::identity::lineage::LineageError,
+    >,
+> {
     let records = read_lineage(conn, agent_id)?;
     let witnesses = lineage_witness_hashes(conn, agent_id)?;
     let bound = agent_pubkey(conn, agent_id)?;
-    // v1.0.0 #1831 (G17) — resolve the M-of-N recovery guardian policy from
-    // the environment so a chain whose head arrived via a valid guardian
-    // quorum verifies. `None` (no guardians enrolled) fail-closes any
-    // recovery record, preserving the v0.9.0 posture.
-    let recovery_policy = crate::identity::lineage::RecoveryPolicy::from_env();
     Ok(crate::identity::lineage::verify_lineage_with_recovery(
         &records,
         &witnesses,
         bound.as_deref(),
-        recovery_policy.as_ref(),
+        recovery_policy,
     ))
 }
 
@@ -16207,9 +16212,9 @@ fn mint_recovery_record(
     recovery_pubkey_b64: Option<&str>,
     not_before: &str,
 ) -> Result<crate::identity::lineage::LineageRecord> {
-    let Some((head, _)) = lineage_head(conn, agent_id)? else {
+    if read_lineage(conn, agent_id)?.is_empty() {
         anyhow::bail!("no lineage enrolled for '{agent_id}' — nothing to recover");
-    };
+    }
     crate::identity::keypair::decode_public_base64(successor_pubkey_b64)
         .context("decoding recovery successor pubkey")?;
     if let Some(rec) = recovery_pubkey_b64 {
@@ -16221,20 +16226,20 @@ fn mint_recovery_record(
              (set AI_MEMORY_RECOVERY_GUARDIAN_PUBKEYS)"
         )
     })?;
-    let threshold = policy.threshold.ok_or_else(|| {
-        anyhow::anyhow!(
-            "cannot mint a recovery record — AI_MEMORY_RECOVERY_THRESHOLD is unset; \
-             set an explicit M-of-N threshold (a key-takeover primitive never defaults to 1)"
-        )
-    })?;
-    let guardian_set_id = policy.guardian_set_id();
-    let threshold_u64 = u64::try_from(threshold).unwrap_or(u64::MAX);
+    // #10159 (S-F1): verify the entire chain into `VerifiedLineage` before
+    // reading committed quorum or head.
+    let verified = verify_agent_lineage_with_policy(conn, agent_id, Some(&policy))?
+        .map_err(|e| anyhow::anyhow!("refusing recovery on unverified lineage chain: {e}"))?;
+    let head = verified.head_record();
+    // #10112 R-2: read quorum set and threshold from `&VerifiedLineage` only.
+    let (guardian_set_id, threshold_u64) =
+        recovery_rebind::resolve_committed_quorum(&verified, &policy)?;
     // None carries the existing recovery commitment forward.
     let recovery = recovery_pubkey_b64
         .map(str::to_string)
         .or_else(|| head.recovery_pubkey_b64.clone());
     crate::identity::lineage::LineageRecord::recovery(
-        &head,
+        head,
         successor_pubkey_b64,
         suspected_compromise_from_seq,
         recovery,
@@ -16303,6 +16308,15 @@ pub fn append_recovery(
     recovery_pubkey_b64: Option<&str>,
     not_before: &str,
 ) -> Result<crate::identity::lineage::LineageRecord> {
+    // #10112 (Option B, R-8 / C-F14): an armed store MUST route recovery through
+    // `recovery_preconditions` + `execute_recovery_rebind` with a `K_new`
+    // signing arm — never an unattested direct lineage/rebind write.
+    if row_attest::sqlite::was_armed(conn)? {
+        anyhow::bail!(
+            "{}",
+            row_attest::sqlite::REFUSE_DIRECT_RECOVERY_ON_ARMED_STORE
+        );
+    }
     let record = mint_recovery_record(
         conn,
         agent_id,
@@ -19008,7 +19022,11 @@ fn overwrite_full_row_by_id(conn: &Connection, mem: &Memory) -> Result<()> {
             lifecycle_state = ?27,
             encrypted_envelope = ?28,
             valid_from = ?29,
-            valid_until = ?30
+            valid_until = ?30,
+            -- #8907 — the merge changed the document: the old vector goes.
+            embedding = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding END,
+            embedding_dim = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_dim END,
+            embedding_space = CASE WHEN title IS NOT ?3 OR content IS NOT ?4 OR encrypted_envelope IS NOT ?28 THEN NULL ELSE embedding_space END
          WHERE id = ?31",
         params![
             mem.tier.as_str(),
@@ -19159,10 +19177,10 @@ pub fn dim_violations(conn: &Connection) -> Result<u64> {
 /// can never hold a vector from one space and a stamp from another.
 const SQL_UPDATE_EMBEDDING_WITH_DIM: &str =
     "UPDATE memories SET embedding = ?1, embedding_dim = ?2, embedding_space = ?3 WHERE id = ?4";
-/// Degenerate empty-vector sibling of [`SQL_UPDATE_EMBEDDING_WITH_DIM`]
-/// (legacy parity: empty embeddings persist with `embedding_dim = NULL`; the
-/// space stamp is NULLed too — no vector, no provenance).
-const SQL_UPDATE_EMBEDDING_NULL_DIM: &str = "UPDATE memories SET embedding = ?1, embedding_dim = NULL, embedding_space = NULL WHERE id = ?2";
+/// Empty-vector sibling of [`SQL_UPDATE_EMBEDDING_WITH_DIM`]: #8907 I-3 —
+/// "no vector" is SQL NULL only (never a header-only BLOB); dim and space
+/// are NULLed with it — no vector, no provenance.
+const SQL_UPDATE_EMBEDDING_NULL_DIM: &str = "UPDATE memories SET embedding = NULL, embedding_dim = NULL, embedding_space = NULL WHERE id = ?1";
 
 /// v1.0.0 #3085 — SQL fragment that selects a row carrying a vector with NO
 /// provenance.
@@ -19232,48 +19250,11 @@ pub fn reject_unattributed_embedding_space(op: &str, space: &str) -> Result<()> 
 ///
 /// Returns [`EmbeddingDimMismatch`] (boxed via anyhow) when the embedding's
 /// dimensionality differs from what the namespace established, or the
-/// underlying SQLite error on failure.
+/// underlying SQLite error on failure. An empty `embedding` clears the vector
+/// to SQL NULL (#8907 I-3). Unconditional: a re-embed of a row another
+/// writer can change uses [`embed_cas::write_embedding`] with a snapshot.
 pub fn set_embedding(conn: &Connection, id: &str, embedding: &[f32], space: &str) -> Result<()> {
-    crate::storage::record_stop::gate_storage_conn(conn)?;
-    // Resolve namespace + check the dim invariant before mutating.
-    let namespace: Option<String> = conn
-        .query_row(
-            "SELECT namespace FROM memories WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .ok();
-    let attempted = embedding.len();
-    if attempted == 0 {
-        // Empty embeddings are a degenerate case — earlier code accepted
-        // them; preserve that to avoid breaking legacy tests but skip the
-        // dim check. The space stamp is NULLed with the (absent) vector.
-        let bytes = crate::embeddings::encode_embedding_blob(embedding);
-        conn.execute(SQL_UPDATE_EMBEDDING_NULL_DIM, params![bytes, id])?;
-        return Ok(());
-    }
-    // #3085 — a REAL vector must carry a REAL space stamp. Fail closed before
-    // the write rather than persisting the unattributed `''` state.
-    reject_unattributed_embedding_space("set_embedding", space)?;
-    if let Some(ref ns) = namespace
-        && let Some(established) = namespace_embedding_dim(conn, ns)?
-        && established != attempted
-    {
-        return Err(EmbeddingDimMismatch {
-            namespace: ns.clone(),
-            established,
-            attempted,
-        }
-        .into());
-    }
-    let bytes = crate::embeddings::encode_embedding_blob(embedding);
-    let dim_i64 = i64::try_from(attempted).unwrap_or(i64::MAX);
-    // #2167 — vector + dim + space stamped atomically in one statement.
-    conn.execute(
-        SQL_UPDATE_EMBEDDING_WITH_DIM,
-        params![bytes, dim_i64, space, id],
-    )?;
-    Ok(())
+    embed_cas::write_embedding(conn, id, embedding, space, None).map(drop)
 }
 
 /// v0.7.0 Wave-2 A5 (issue #853) — batched embedding writer.
@@ -19369,8 +19350,7 @@ pub fn set_embeddings_batch(
         for (id, embedding) in entries {
             let attempted = embedding.len();
             if attempted == 0 {
-                let bytes = crate::embeddings::encode_embedding_blob(embedding);
-                rows_updated += update_empty.execute(params![bytes, id])?;
+                rows_updated += update_empty.execute(params![id])?;
                 continue;
             }
             if let Some(Some(ns)) = ns_by_id.get(id) {
@@ -20021,11 +20001,11 @@ pub fn set_embeddings_batch_reembed(
         let mut update = conn.prepare(SQL_UPDATE_EMBEDDING_WITH_DIM)?;
         let mut update_empty = conn.prepare(SQL_UPDATE_EMBEDDING_NULL_DIM)?;
         for (id, embedding) in entries {
-            let bytes = crate::embeddings::encode_embedding_blob(embedding);
             if embedding.is_empty() {
-                // Legacy degenerate-case parity with `set_embedding`.
-                rows_updated += update_empty.execute(params![bytes, id])?;
+                // #8907 I-3 — the clear is SQL NULL, as in `set_embedding`.
+                rows_updated += update_empty.execute(params![id])?;
             } else {
+                let bytes = crate::embeddings::encode_embedding_blob(embedding);
                 let dim_i64 = i64::try_from(embedding.len()).unwrap_or(i64::MAX);
                 // #2167 — RE-STAMP the target fingerprint atomically as the
                 // sanctioned G4-bypass replaces each vector (§7): interruption

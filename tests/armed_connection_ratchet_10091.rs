@@ -83,6 +83,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         10,
         WHY_TEST_FIXTURE,
     ),
+    ("src/cli/identity.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/cli/rules.rs", 0, 14, WHY_TEST_FIXTURE),
     ("src/cli/schema_init.rs", 1, 2, WHY_READ_ONLY),
     ("src/confidence/calibrate.rs", 0, 1, WHY_TEST_FIXTURE),
@@ -331,12 +332,6 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         WHY_TEST_FIXTURE,
     ),
     (
-        "tests/federation_cursor_peer_time_8743.rs",
-        1,
-        1,
-        WHY_TEST_FIXTURE,
-    ),
-    (
         "tests/federation_dlq_error_class_2672.rs",
         2,
         2,
@@ -531,6 +526,7 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
         5,
         WHY_TEST_FIXTURE,
     ),
+    ("tests/recovery_rebind_10112.rs", 10, 10, WHY_TEST_FIXTURE),
     (
         "tests/recursive_learning_task7_shipgate_chaos_migration.rs",
         2,

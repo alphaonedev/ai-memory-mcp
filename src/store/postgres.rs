@@ -47,6 +47,11 @@
 #[path = "postgres_hub.rs"]
 mod hub;
 
+/// Shared read-only repeatable-read snapshot isolation statement across
+/// `PostgresStore` read funnels (`list_after_seq`, native backup, legacy cutoff).
+const SQL_SET_TX_REPEATABLE_READ_ONLY: &str =
+    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
 use crate::models::ConfidenceSource;
 mod coordination_create;
 // #4024 — federated transition identity recorded atomically with the CAS (own
@@ -72,6 +77,8 @@ mod api_key_revoke_3529;
 mod api_key_bind_3535;
 // #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
 mod a2a_tasks;
+// #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).
+mod embed_cas;
 mod pubkey_history;
 // #3527 — the single funnel that allocates a hash-chain `sequence` and
 // appends the row claiming it, for BOTH postgres chains. Own module for the
@@ -314,6 +321,20 @@ async fn pg_replace_archive_snapshot_in_tx(
 /// the sqlite last-wins contract byte-for-byte. `id` (the conflict key) is not
 /// updated. Shared const so the identical clause is not duplicated across the
 /// four sites (also keeps `scripts/check-hardcoded-literals.sh` green).
+/// #8907 / #8948 — the `(title, namespace)` upsert arm's "the document
+/// changed" predicate (content or its at-rest envelope; the title is the
+/// conflict key). NULL-safe. Sqlite twin: `storage::UPSERT_EMBEDDING_CLEAR`.
+const PG_UPSERT_DOCUMENT_CHANGED: &str = "(memories.content IS DISTINCT FROM EXCLUDED.content \
+     OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope)";
+/// #8907 / #8948 — SET fragment for an upsert arm that writes no vector:
+/// a changed document drops the OLD document's vector and its space stamp
+/// (absent, never stale); the caller embeds the new document afterwards or
+/// reports the write degraded. The predicate is [`PG_UPSERT_DOCUMENT_CHANGED`]
+/// spelled out (const strings cannot be concatenated).
+const PG_UPSERT_EMBEDDING_CLEAR: &str = "embedding = CASE WHEN (memories.content IS DISTINCT FROM EXCLUDED.content \
+     OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope) THEN NULL ELSE memories.embedding END, \
+     embedding_space = CASE WHEN (memories.content IS DISTINCT FROM EXCLUDED.content \
+     OR memories.encrypted_envelope IS DISTINCT FROM EXCLUDED.encrypted_envelope) THEN NULL ELSE memories.embedding_space END";
 const SQL_ARCHIVE_ON_CONFLICT_LAST_WINS: &str = "ON CONFLICT (id) DO UPDATE SET \
      tier = EXCLUDED.tier, namespace = EXCLUDED.namespace, title = EXCLUDED.title, \
      content = EXCLUDED.content, tags = EXCLUDED.tags, priority = EXCLUDED.priority, \
@@ -866,7 +887,16 @@ static SQL_MERGE_INBOUND_FULL_ROW_UPDATE: std::sync::LazyLock<String> =
                 -- `content = $5` (both come from the already-resolved `merged`
                 -- row); an encryption-off merge writes plaintext + NULL,
                 -- clearing any stale ciphertext.
-                encrypted_envelope = $31
+                encrypted_envelope = $31,
+                -- #8907 / #8948 — the merge changed the document: the old
+                -- vector and its stamp go (sqlite twin
+                -- `overwrite_full_row_by_id`).
+                embedding = CASE WHEN title IS DISTINCT FROM $4 OR content IS DISTINCT FROM $5
+                                      OR encrypted_envelope IS DISTINCT FROM $31
+                                 THEN NULL ELSE embedding END,
+                embedding_space = CASE WHEN title IS DISTINCT FROM $4 OR content IS DISTINCT FROM $5
+                                            OR encrypted_envelope IS DISTINCT FROM $31
+                                       THEN NULL ELSE embedding_space END
              WHERE id = $1",
             metadata = crate::models::crdt_merge::pg_node_local_overlay("$15::jsonb"),
         )
@@ -1871,6 +1901,16 @@ const MIGRATION_V105_ACTION_TRANSITION_NONCES: &str =
 const MIGRATION_V106_NOTIFY_DEDUP: &str =
     include_str!("../../migrations/postgres/0062_v106_notify_dedup.sql");
 
+/// v107 (#9082): the serving-assigned change sequence (`memories.sync_seq`,
+/// the one-row `sync_seq_counter` bumped by `UPDATE ... RETURNING` at COMMIT
+/// from deferred constraint triggers, the negative in-flight placeholder, the
+/// UNIQUE index and the puller-side `sync_pull_seq` mirror). Split at
+/// `storage::sync_seq::MIGRATION_V102_ONCE_MARKER` into a run-once head and
+/// an idempotent tail. The sqlite twin is
+/// `migrations/sqlite/0090_v107_sync_seq.sql`. 5-agent vote (4d3ea1c5).
+const MIGRATION_V107_SYNC_SEQ: &str =
+    include_str!("../../migrations/postgres/0063_v107_sync_seq.sql");
+
 /// v0.7.0 Cluster G — shadow-mode retention + denormalised `source`
 /// column + compound `(namespace, source, observed_at)` index
 /// supporting the calibration scan (issue #767, PERF-4 + PERF-12).
@@ -2261,18 +2301,12 @@ const MIGRATION_V48_FEDERATION_PUSH_DLQ: &str =
 //       has carried these since v56, so its v88 is a no-op; doc twins
 //       migrations/{postgres/0045,sqlite/0072}_v88_list_composite_indexes.sql.
 //       CURRENT_SCHEMA_VERSION stays pinned in lockstep with sqlite.
-// v102: #8341 SQLite FTS projection guard; postgres version-stamp only
-//       (doc twin migrations/postgres/0059_v102_fts_projection_guard_noop.sql).
-// v103: #4371 clamp poisoned `version` counters above the replicated ceiling.
-// v104: #10040 additive `row_attestations` side table, column parity with
-//       the sqlite 0087 twin (migrations/postgres/0060_v104_row_attestations.sql).
-// v105 — #4024: `action_transition_nonces` (additive), the durable operation
-//       identity of a federated action transition, written in the CAS
-//       transaction.
 // v106 — #8487: `notify_dedup` (additive), backing the optional sender
-//       idempotency key on `memory_notify`. CURRENT_SCHEMA_VERSION stays pinned
+//       idempotency key on `memory_notify`.
+// v107 — #9082: `memories.sync_seq`, `sync_seq_counter`, `sync_pull_seq`
+//       (serving-assigned pull sequence). CURRENT_SCHEMA_VERSION stays pinned
 //       in lockstep with sqlite.
-const CURRENT_SCHEMA_VERSION: i32 = 106;
+const CURRENT_SCHEMA_VERSION: i32 = 107;
 
 /// PostgreSQL session-scoped advisory lock key used to serialize
 /// concurrent `migrate()` invocations across processes and across
@@ -3494,6 +3528,10 @@ impl PostgresStore {
                 // `Self::migrate` would cover the `ai-memory migrate` CLI and
                 // miss the daemon boot this issue is about.
                 store.migrate_locked_with_contention_retry().await?;
+                // #9176 F6: the boot twin of the bind in `migrate`, under the
+                // bootstrap advisory lock, so a daemon opening a restored
+                // database re-mints its epoch (both call sites, per #2614).
+                store.bind_sync_seq_node_identity().await?;
                 // v1.0.0 (#3172) — SCHEMA-masks-DATA-LOSS gate for append-only
                 // bootstrap relations (`agent_lineage`). Postgres re-creates a
                 // DROPPED bootstrap relation EMPTY via `INIT_SCHEMA`'s CREATE
@@ -4048,7 +4086,12 @@ impl PostgresStore {
 
         // Run the migration body, capturing the result so we can always
         // release the lock even on a per-migration failure.
-        let result = self.migrate_locked_with_contention_retry().await;
+        let mut result = self.migrate_locked_with_contention_retry().await;
+        if result.is_ok() {
+            // #9176 F6: under the same advisory lock, so two processes opening
+            // one restored database mint one epoch, not two.
+            result = self.bind_sync_seq_node_identity().await;
+        }
 
         // Release ALL advisory locks held in this session and CLOSE the
         // timeout-relaxed connection rather than returning it to the pool with
@@ -4056,6 +4099,82 @@ impl PostgresStore {
         release_migration_advisory_lock(lock_conn).await;
 
         result
+    }
+
+    /// #9176 F6: bind the `/sync/since` seq epoch to this database instance.
+    /// The identity is `system_identifier:timeline:database oid`; a restore
+    /// into another cluster, a PITR (new timeline) or a clone into another
+    /// database changes it, and the epoch is then re-minted so every puller
+    /// walks this peer again from seq 0 instead of skipping the rows a
+    /// lowered head re-assigns. A first bind (NULL) only records the value.
+    ///
+    /// Fails closed for data: an identity that cannot be read (a role without
+    /// `pg_control_system`) logs a WARN and keeps the epoch, which is the
+    /// pre-#9176 behaviour; it never blocks the open. Residual, documented in
+    /// the migration: a same-database `pg_restore --clean` keeps all three
+    /// parts; that restore re-mints when the operator sets `node_identity`
+    /// to any other non-NULL value (for example `'restored'`) before the
+    /// first reopen.
+    async fn bind_sync_seq_node_identity(&self) -> StoreResult<()> {
+        let identity: Option<String> = match sqlx::query_scalar(
+            "SELECT (SELECT system_identifier::text FROM pg_control_system()) \
+                 || ':' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8) \
+                 || ':' || (SELECT oid::text FROM pg_database \
+                            WHERE datname = current_database())",
+        )
+        .fetch_one(&self.pool)
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "sync_seq: node identity unreadable; epoch kept");
+                return Ok(());
+            }
+        };
+        let Some(identity) = identity else {
+            tracing::warn!("sync_seq: node identity unreadable; epoch kept");
+            return Ok(());
+        };
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin sync_seq identity tx", e))?;
+        let stored: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT node_identity FROM sync_seq_counter WHERE id = 1 FOR UPDATE",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("read sync_seq node identity", e))?;
+        match stored {
+            // No counter row: nothing to bind (the walk fails closed on it).
+            None => {}
+            Some(Some(prev)) if prev == identity => {}
+            Some(prev) => {
+                let remint = prev.is_some();
+                let sql = if remint {
+                    "UPDATE sync_seq_counter SET node_identity = $1, \
+                       epoch = replace(gen_random_uuid()::text, '-', '') WHERE id = 1"
+                } else {
+                    "UPDATE sync_seq_counter SET node_identity = $1 WHERE id = 1"
+                };
+                sqlx::query(sql)
+                    .bind(&identity)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| to_store_err("bind sync_seq node identity", e))?;
+                if remint {
+                    tracing::warn!(
+                        "sync_seq: database instance changed since the last open; \
+                         seq epoch re-minted, pullers rewalk from 0"
+                    );
+                }
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit sync_seq identity tx", e))?;
+        Ok(())
     }
 
     /// The actual migration ladder body. Held under the
@@ -4484,8 +4603,11 @@ impl PostgresStore {
         if current_version < 105 {
             self.migrate_v105().await?;
         }
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 106 {
             self.migrate_v106().await?;
+        }
+        if current_version < CURRENT_SCHEMA_VERSION {
+            self.migrate_v107().await?;
         }
 
         Ok(())
@@ -7818,6 +7940,58 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// v107 (#9082) - the serving-assigned change sequence. One transaction:
+    /// column and backfill (the part of the file above
+    /// `MIGRATION_V102_ONCE_MARKER`), then counter, UNIQUE index, placeholder
+    /// sequence and the triggers. Re-runnable (#9176 F1): the column add and
+    /// the backfill run only while `memories.sync_seq` is absent, the twin of
+    /// the sqlite `pragma_table_info` probe, so a ladder re-run never
+    /// re-numbers an assigned value; the tail is idempotent on its own.
+    async fn migrate_v107(&self) -> StoreResult<()> {
+        let marker = crate::storage::sync_seq::MIGRATION_V102_ONCE_MARKER;
+        let (once, always) = MIGRATION_V107_SYNC_SEQ.split_once(marker).ok_or_else(|| {
+            StoreError::IntegrityFailed {
+                detail: format!("v107 migration file lost its {marker} marker"),
+            }
+        })?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("begin v107 sync-seq migration tx", e))?;
+
+        let has_column: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+               WHERE table_schema = current_schema() AND table_name = 'memories' \
+                 AND column_name = 'sync_seq')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("probe memories.sync_seq", e))?;
+        if !has_column {
+            sqlx::raw_sql(once)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("apply v107 sync_seq column and backfill", e))?;
+        }
+        sqlx::raw_sql(always)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("apply v107 sync-seq migration", e))?;
+
+        record_schema_version(&mut tx, 107).await?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("commit v107 migration", e))?;
+
+        tracing::info!(
+            target: TRACE_TARGET,
+            "schema migration v107 applied (#9082: memories.sync_seq - the serving-assigned \
+             change sequence /sync/since walks by)"
+        );
+        Ok(())
+    }
+
     async fn migrate_v98(&self) -> StoreResult<()> {
         debug_assert!(
             MIGRATION_V98_CANONICAL_INBOX_NAMESPACE.contains("archived_memories"),
@@ -9497,7 +9671,13 @@ impl PostgresStore {
                     ELSE COALESCE($12, expires_at)
                 END,
                 updated_at = NOW(),
-                version = version + 1
+                version = version + 1,
+                -- #8907 / #8948 — the document changed ($15): the OLD
+                -- document's vector goes (sqlite twin in
+                -- `update_with_expected_version`); the caller re-embeds or
+                -- reports the write degraded.
+                embedding = CASE WHEN $15::BOOLEAN THEN NULL ELSE embedding END,
+                embedding_space = CASE WHEN $15::BOOLEAN THEN NULL ELSE embedding_space END
              WHERE id = $1
                AND ($11::BIGINT IS NULL OR version = $11::BIGINT)",
         )
@@ -9538,6 +9718,7 @@ impl PostgresStore {
         .bind(crate::validate::canonical_valid_time_opt(
             patch.valid_until.as_deref(),
         ))
+        .bind(content_changed)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("update_with_expected_version", e))?
@@ -15831,6 +16012,8 @@ impl PostgresStore {
                       $17, $18, $19, $20)
             {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
                 -- #2292 — content + envelope move together (store() parity).
                 encrypted_envelope = EXCLUDED.encrypted_envelope,
                 tier = CASE
@@ -17499,6 +17682,28 @@ impl PostgresStore {
             bound.as_deref(),
             recovery_policy.as_ref(),
         ))
+    }
+
+    /// #10112 (C-F2 / R-13) — whether the Postgres store carries any signed
+    /// `row_attestations` cutover watermark (the PG twin of `sqlite::was_armed`).
+    async fn pg_row_attestations_armed(&self) -> StoreResult<bool> {
+        let (present,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = 'row_attestations')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| to_store_err("pg_row_attestations_armed table check", e))?;
+        if !present {
+            return Ok(false);
+        }
+        let armed: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM row_attestations WHERE op = 'cutover' AND signature IS NOT NULL LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| to_store_err("pg_row_attestations_armed cutover check", e))?;
+        Ok(armed.is_some())
     }
 
     /// v0.9.0 G9 (#1826) — read the NEWEST role-separation checkpoint in
@@ -22638,6 +22843,8 @@ impl PostgresStore {
                   $26, $27, $28, $29, $30, $31, $32, $33)
         {conflict_target} DO UPDATE SET
             content = EXCLUDED.content,
+            -- #8907 / #8948 — a merge that changed the document drops the old vector.
+            {PG_UPSERT_EMBEDDING_CLEAR},
             -- #228 Commit B — content + envelope move together on upsert
             -- so a re-store replaces both the placeholder and ciphertext
             -- (encryption-off writes plaintext + NULL, clearing stale
@@ -23928,6 +24135,8 @@ impl MemoryStore for PostgresStore {
             &format!(
             " {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
                 -- #2288 — content + envelope move together on upsert (sqlite +
                 -- `store()` parity): a re-store replaces both the placeholder
                 -- and the ciphertext, and an encryption-off write clears any
@@ -24406,6 +24615,8 @@ impl MemoryStore for PostgresStore {
                       $24, $25, $26, $27, $28)
             {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
                 -- #2292 — content + envelope move together (store()/store_batch
                 -- parity); an encryption-off re-store clears any stale envelope.
                 encrypted_envelope = EXCLUDED.encrypted_envelope,
@@ -24826,6 +25037,8 @@ impl MemoryStore for PostgresStore {
                       $24, $25, $26, $27, $28)
             {conflict_target} DO UPDATE SET
                 content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
                 -- #2292 — content + envelope move together (store() parity).
                 encrypted_envelope = EXCLUDED.encrypted_envelope,
                 tier = CASE
@@ -25134,9 +25347,12 @@ impl MemoryStore for PostgresStore {
         space: &str,
     ) -> StoreResult<()> {
         self.gate_record_stop().await?;
+        // #8907 I-3 — an empty vector is "no vector": SQL NULL, never an
+        // empty value.
+        let embedding = embedding.filter(|v| !v.is_empty());
         // #3085 — a REAL vector must carry a REAL space stamp; refuse an
         // empty (unattributed) stamp before the write.
-        if embedding.is_some_and(|v| !v.is_empty()) {
+        if embedding.is_some() {
             crate::store::reject_unattributed_space("update_embedding", space)?;
         }
         let emb_pgvec = embedding.map(|v| pgvector::Vector::from(v.to_vec()));
@@ -25520,13 +25736,17 @@ impl MemoryStore for PostgresStore {
         // #2167 — one space stamps the whole batch (live-minted in one process).
         let space_str = space;
         for (id, vec) in entries {
-            let emb_pgvec = pgvector::Vector::from(vec.clone());
+            // #8907 I-3 — an empty vector is "no vector": SQL NULL for the
+            // vector and its space stamp (the sqlite twin's rule), never a
+            // zero-dim value.
+            let emb_pgvec = (!vec.is_empty()).then(|| pgvector::Vector::from(vec.clone()));
+            let space_val = emb_pgvec.as_ref().map(|_| space_str);
             let res = sqlx::query(
                 "UPDATE memories SET embedding = $2, embedding_space = $3 WHERE id = $1",
             )
             .bind(id)
             .bind(emb_pgvec)
-            .bind(space_str)
+            .bind(space_val)
             .execute(&mut *tx)
             .await
             .map_err(|e| to_store_err("set_embeddings_batch update", e))?;
@@ -25919,7 +26139,11 @@ impl MemoryStore for PostgresStore {
                 -- IMMUTABLE (absent from this SET). TEXT RFC3339.
                 valid_until = COALESCE($12, valid_until),
                 version = version + 1,
-                updated_at = NOW()
+                updated_at = NOW(),
+                -- #8907 / #8948 — the document changed ($14): the OLD
+                -- document's vector goes (twin of the If-Match funnel).
+                embedding = CASE WHEN $14::BOOLEAN THEN NULL ELSE embedding END,
+                embedding_space = CASE WHEN $14::BOOLEAN THEN NULL ELSE embedding_space END
              WHERE id = $1",
         )
         .bind(id)
@@ -25958,6 +26182,7 @@ impl MemoryStore for PostgresStore {
         // `$3 IS NULL` CASE leaves the existing envelope untouched on a
         // metadata-only patch, so this NULL only lands when content IS patched.
         .bind(upd_encrypted_envelope)
+        .bind(content_changed)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("update", e))?
@@ -26930,6 +27155,90 @@ impl MemoryStore for PostgresStore {
             .flatten()
             .collect();
         Ok((mems, raw_count))
+    }
+
+    async fn list_memories_after_seq(
+        &self,
+        after_seq: i64,
+        limit: usize,
+    ) -> StoreResult<crate::storage::sync_seq::SeqPage> {
+        // v1.0.0 #9082 — postgres twin of `storage::sync_seq::memories_after_seq`.
+        // The head, epoch and page are read in ONE repeatable-read snapshot so
+        // `effective_after` and the page agree. `memories_sync_seq_assign` runs
+        // as a deferred constraint trigger and bumps the counter at COMMIT, so
+        // every seq at or below the committed head belongs to a committed row
+        // (or a rolled-back gap), never to a row still in flight; an in-flight
+        // row carries a negative placeholder no walk (`> after_seq >= 0`) sees.
+        if after_seq < 0 {
+            return Err(StoreError::InvalidInput {
+                detail: crate::storage::sync_seq::negative_after_seq_detail(after_seq),
+            });
+        }
+        // #9176 S4: the one clamp both backends use (`1..=10_000`).
+        let limit_i: i64 = i64::try_from(crate::storage::sync_seq::clamp_seq_limit(limit))
+            .unwrap_or(STORE_LIST_MAX_LIMIT_SAL);
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| to_store_err("list after seq begin", e))?;
+        sqlx::query(SQL_SET_TX_REPEATABLE_READ_ONLY)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("list after seq isolation", e))?;
+        let head_row: Option<(i64, String)> =
+            sqlx::query_as("SELECT head, epoch FROM sync_seq_counter WHERE id = 1")
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("list after seq head", e))?;
+        let Some((head, epoch)) = head_row else {
+            return Err(StoreError::IntegrityFailed {
+                detail: crate::storage::sync_seq::SYNC_SEQ_COUNTER_MISSING.to_string(),
+            });
+        };
+        let effective_after = if after_seq > head { 0 } else { after_seq };
+        let cols = MEMORY_READ_COLUMNS;
+        let vis = crate::models::lifecycle_visible_clause("");
+        let vis_expr = vis.strip_prefix("AND ").unwrap_or(&vis);
+        let rows = sqlx::query(&format!(
+            "SELECT {cols}, sync_seq AS sync_seq_examined, \
+                    ({vis_expr}) AS sync_seq_visible \
+               FROM memories WHERE sync_seq > $1 ORDER BY sync_seq ASC LIMIT $2",
+        ))
+        .bind(effective_after)
+        .bind(limit_i)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| to_store_err("list memories after seq", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| to_store_err("list after seq commit", e))?;
+        let raw_count = rows.len();
+        let mut next_seq = effective_after;
+        let mut memories = Vec::with_capacity(raw_count);
+        let mut undecryptable = Vec::new();
+        let column_err = |e| to_store_err("list after seq column", e);
+        for row in &rows {
+            next_seq = row.try_get("sync_seq_examined").map_err(column_err)?;
+            let visible: bool = row.try_get("sync_seq_visible").map_err(column_err)?;
+            if !visible {
+                continue;
+            }
+            if let Some(mem) = Self::row_to_memory_scan(row)? {
+                memories.push(mem);
+            } else {
+                let id: String = row.try_get("id").map_err(column_err)?;
+                undecryptable.push((next_seq, id));
+            }
+        }
+        Ok(crate::storage::sync_seq::SeqPage {
+            memories,
+            undecryptable,
+            raw_count,
+            next_seq,
+            effective_after,
+            head: crate::storage::sync_seq::SeqHead { head, epoch },
+        })
     }
 
     async fn apply_remote_memory(
@@ -28570,7 +28879,10 @@ impl MemoryStore for PostgresStore {
         // UPDATE rewrites the registration row's content in the same tx as
         // the history append and identity-only SUPERSEDE leaf.
         sqlx::query(
-            "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz
+            "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz,
+                    -- #8907 — a rewritten document drops its old vector.
+                    embedding = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding END,
+                    embedding_space = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding_space END
              WHERE namespace = $1 AND title = $2",
         )
         .bind(AGENTS_NAMESPACE)
@@ -28975,7 +29287,10 @@ impl MemoryStore for PostgresStore {
         // revoke UPDATE rewrites the registration row's content; wrap it in
         // the same transaction as the history close and identity-only leaf.
         sqlx::query(
-            "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz
+            "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz,
+                    -- #8907 — a rewritten document drops its old vector.
+                    embedding = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding END,
+                    embedding_space = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding_space END
              WHERE namespace = $1 AND title = $2",
         )
         .bind(AGENTS_NAMESPACE)
@@ -29158,6 +29473,9 @@ impl MemoryStore for PostgresStore {
         // is the CBOR quorum, NOT a single Ed25519 sig); every other reason is a
         // single predecessor signature. Mirrors the sqlite SSOT branch.
         if record.reason == LineageReason::Recovery {
+            let prior_lineage = self.read_lineage(agent_id).await?;
+            let prior_witnesses = self.lineage_witness_hashes(agent_id).await?;
+            let bound = self.agent_pubkey(agent_id).await?;
             let policy = crate::identity::lineage::RecoveryPolicy::from_env().ok_or_else(|| {
                 invalid(
                     "cannot mint a recovery record — no recovery guardians enrolled \
@@ -29165,6 +29483,30 @@ impl MemoryStore for PostgresStore {
                         .to_string(),
                 )
             })?;
+            // #10159 (S-F1): verify the entire prior chain into `VerifiedLineage`
+            // before trusting any committed quorum from storage.
+            let verified = crate::identity::lineage::verify_lineage_with_recovery(
+                &prior_lineage,
+                &prior_witnesses,
+                bound.as_deref(),
+                Some(&policy),
+            )
+            .map_err(|e| {
+                invalid(format!(
+                    "refusing recovery on unverified lineage chain: {e}"
+                ))
+            })?;
+            // #10112 R-2: prior verified lineage record's committed quorum rules.
+            let (committed_gid, committed_thr) =
+                crate::storage::recovery_rebind::resolve_committed_quorum(&verified, &policy)
+                    .map_err(|e| invalid(format!("{e:#}")))?;
+            if record.guardian_set_id.as_deref() != Some(committed_gid.as_slice())
+                || record.recovery_threshold != Some(committed_thr)
+            {
+                return Err(invalid(
+                    crate::storage::row_attest::sqlite::REFUSE_RECOVERY_QUORUM_DRIFT.to_string(),
+                ));
+            }
             crate::identity::lineage::verify_recovery_record(record, signature, &policy).map_err(
                 |e| {
                     invalid(format!(
@@ -29172,6 +29514,16 @@ impl MemoryStore for PostgresStore {
                     ))
                 },
             )?;
+            // #10112 (C-F2 / R-13): unarmed PG stores (no signed `row_attestations`
+            // cutover) persist quorum-verified `Recovery` records as at base; armed
+            // PG stores refuse preflight with a PG-accurate named refusal (zero writes).
+            if self.pg_row_attestations_armed().await? {
+                return Err(StoreError::UnsupportedCapability {
+                    capability:
+                        crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
+                            .to_string(),
+                });
+            }
         } else {
             let predecessor =
                 crate::identity::keypair::decode_public_base64(&record.predecessor_pubkey_b64)
@@ -29318,7 +29670,10 @@ impl MemoryStore for PostgresStore {
                 // the SAME tx as the lineage body + witness (C4/C6 — the
                 // untouched attest_write gate keeps reading this key).
                 sqlx::query(
-                    "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz
+                    "UPDATE memories SET metadata = $3, content = $4, updated_at = $5::timestamptz,
+                            -- #8907 — a rewritten document drops its old vector.
+                            embedding = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding END,
+                            embedding_space = CASE WHEN content IS DISTINCT FROM $4 THEN NULL ELSE embedding_space END
                      WHERE namespace = $1 AND title = $2",
                 )
                 .bind(AGENTS_NAMESPACE)
@@ -29524,6 +29879,19 @@ impl MemoryStore for PostgresStore {
                 Ok(None)
             }
         }
+    }
+
+    async fn recover_rebind(
+        &self,
+        _ctx: &CallerContext,
+        _anchor_dir: &std::path::Path,
+        _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
+        _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
+    ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
+                .to_string(),
+        })
     }
 
     // v0.7.0 Wave-3 Continuation 3 — lifecycle write paths on postgres.
@@ -30129,6 +30497,8 @@ impl MemoryStore for PostgresStore {
                 END,
                 version = memories.version + 1,
                 content = EXCLUDED.content,
+                -- #8907 / #8948 — a merge that changed the document drops the old vector.
+                {PG_UPSERT_EMBEDDING_CLEAR},
                 -- #2292 — content + envelope move together (store() parity).
                 encrypted_envelope = EXCLUDED.encrypted_envelope,
                 tags = EXCLUDED.tags,
@@ -36209,15 +36579,23 @@ impl PostgresStore {
                                              ELSE memories.confidence_decayed_at END,
                 entity_id = COALESCE(memories.entity_id, EXCLUDED.entity_id),
                 persona_version = COALESCE(memories.persona_version, EXCLUDED.persona_version),
-                embedding = COALESCE(EXCLUDED.embedding, memories.embedding),
+                -- #8907 / #8948 — an incoming vector (the NEW document's)
+                -- wins; with none, a changed document drops the old vector
+                -- (absent, never stale) and an unchanged one keeps it.
+                embedding = CASE
+                    WHEN EXCLUDED.embedding IS NOT NULL THEN EXCLUDED.embedding
+                    WHEN {PG_UPSERT_DOCUMENT_CHANGED} THEN NULL
+                    ELSE memories.embedding
+                END,
                 -- #2167 — the stamp travels WITH the vector on the upsert-
                 -- merge arm too: when the incoming vector replaces the
                 -- stored one, its space replaces the stored stamp; when the
-                -- incoming vector is NULL (COALESCE keeps the old vector),
-                -- the old stamp is kept. A same-dim model swap-back can
-                -- therefore never leave a stamp attesting a foreign vector.
+                -- old vector is kept, the old stamp is kept. A same-dim
+                -- model swap-back can therefore never leave a stamp
+                -- attesting a foreign vector.
                 embedding_space = CASE
                     WHEN EXCLUDED.embedding IS NOT NULL THEN EXCLUDED.embedding_space
+                    WHEN {PG_UPSERT_DOCUMENT_CHANGED} THEN NULL
                     ELSE memories.embedding_space
                 END,
                 -- #1383 — preserve a previously-extracted attribution

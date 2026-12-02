@@ -719,6 +719,16 @@ Anything else is rejected with **400** (#1467 — this endpoint previously
 coerced an unknown `kind` to `observation`; it now rejects to match the
 CLI and MCP surfaces).
 
+The create receipt (including a re-store that upserts over a live
+`(title, namespace)` row) carries `embed_status` and `embed_status_reason`
+only when the write ends with no vector stored: `embed_status` is `skipped`
+or `failed`, and `embed_status_reason` is `embedding_failed` or the
+skip cause (`no embedder configured` on a content-changing update with no
+embedder). When the vector is stored, or
+there was nothing to embed, both keys are absent. The same two fields, with
+the same rule, appear on the `PUT` update receipt and on the MCP
+`memory_store` / `memory_update` receipts.
+
 #### Agent attestation (`signature` + `created_at`) — #626 Layer-3
 
 A caller MAY present a detached Ed25519 `signature` to upgrade the write
@@ -835,6 +845,7 @@ All fields optional. Tier never downgrades.
 ```
 
 - **200** on success, **409** on `(title, namespace)` collision, **404** on missing.
+- The receipt carries `embed_status` and `embed_status_reason` only when a `title` or `content` change leaves the row with no vector (`embed_status` is `skipped` or `failed`; `embed_status_reason` is `embedding_failed`, `no embedder configured`, or the skip cause). When the new vector is stored, or the document did not change, both keys are absent, exactly as on create.
 - A row the caller cannot read answers exactly like a missing id (**404**),
   on both backends; **403** `NOT_OWNER` is kept for a row the caller can read
   but does not own ([#8994](https://github.com/alphaonedev/ai-memory-mcp/issues/8994)).
@@ -1641,7 +1652,8 @@ signed-message gate over canonical GET bytes
 ### `GET /api/v1/sync/since`
 
 Query: `since` (RFC3339, optional), `limit` (default 500, max 10000),
-`peer` (optional; the peer id whose sync clock this pull records).
+`peer` (optional; the peer id whose sync clock this pull records),
+`after_seq` (decimal integer `>= 0`, optional; v1.0.0 #9082).
 
 ```json
 { "count": 5, "limit": 500, "memories": [ … ] }
@@ -1677,6 +1689,24 @@ Refusals specific to this route:
   ```
 
 A failed clock write is logged at WARN and the pull is still served.
+
+**Sequence walk (`after_seq`, #9082).** Every row carries `sync_seq`, a
+number the SERVING node assigns from a one-row counter on insert and on a
+real change of a replicated column (never from the row's own
+`updated_at`). With `after_seq` present the server filters by `sync_seq`
+only, so a row that arrived with an old or far-future `updated_at` is still
+served. The body then also carries `after_seq` (the value the walk started
+from: the sent value, or `0` after this node's numbering was reset),
+`next_seq` (the highest `sync_seq` the page examined before the namespace and
+visibility filters; an empty page echoes `after_seq`), `seq_epoch` (an opaque
+id of this node's numbering, regenerated on restore and re-init) and
+`next_since: null`. A puller stores `next_seq` with `seq_epoch` per peer in
+`sync_pull_seq` and restarts at `0` when the epoch changes. A malformed
+`after_seq` is refused with `400` and the exact text
+`invalid `after_seq` parameter — expected a decimal integer >= 0`. Without
+`after_seq` (or against a node built before v107, which answers without
+`next_seq`) the timestamp `since` path is unchanged. Hard deletes are not
+carried on either path.
 
 ## Import / export
 
