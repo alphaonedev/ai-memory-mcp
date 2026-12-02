@@ -29,6 +29,10 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+#[allow(clippy::duplicate_mod)]
+#[path = "pathpin.rs"]
+mod pathpin;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +65,7 @@ fn crate_root() -> &'static Path {
 }
 
 fn read_lf(path: &Path) -> String {
-    std::fs::read_to_string(crate::pathpin::pin_file(path))
+    std::fs::read_to_string(pathpin::pin_file(path))
         .unwrap_or_else(|e| panic!("pg_sources: read {}: {e}", path.display()))
         .replace("\r\n", "\n")
 }
@@ -195,7 +199,7 @@ pub fn pg_adapter_sources() -> Vec<PgSource> {
 
     let mut paths = Vec::new();
     collect_rs(
-        &crate::pathpin::pin_rs_root(crate_root().join(PG_CHILD_DIR_REL), 1),
+        &pathpin::pin_rs_root(crate_root().join(PG_CHILD_DIR_REL), 1),
         &mut paths,
     );
     paths.sort();

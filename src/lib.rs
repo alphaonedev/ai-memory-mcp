@@ -377,6 +377,11 @@ pub const META_KEY_MINED_FROM: &str = "mined_from";
 /// the named target to see otherwise-private rows alongside the owner.
 pub const META_KEY_TARGET_AGENT_ID: &str = "target_agent_id";
 
+/// `metadata.recipient_agent_id` — the legacy inbox recipient key. Read by
+/// the visibility predicate's legacy-inbox arm (a row in the recipient's
+/// `_inbox/` namespace with no `target_agent_id`) and by `memory_notify`.
+pub const META_KEY_RECIPIENT_AGENT_ID: &str = "recipient_agent_id";
+
 /// `metadata.family` — the MCP TOOL-family tag (`core` / `lifecycle` /
 /// `graph` / `governance` / `power` / `meta` / `archive` / `other`, per
 /// `crate::profile::Family`; issue #864 — NOT the `memory_kind`
@@ -822,6 +827,8 @@ pub mod erasure;
 pub mod storage;
 /// #1927/#2444/#2679 — store-URL channel resolution + fail-closed postgres scheme guard.
 pub mod store_url;
+/// #4600 — the one-shot writer verbs' store-URL funnel (flag/channel conflict refusal).
+pub mod store_url_writer;
 /// v1.0.0 #3711 family — allowlist rendering of URLs (scheme / host / port /
 /// database) and the closed-vocabulary transport-failure class, for every
 /// log line, refusal, doctor fact and stored record that used to print a
@@ -942,6 +949,9 @@ pub mod mcp;
 pub mod metrics;
 pub mod mine;
 pub mod models;
+// #7029: active fault evidence lives only in the private library test harness.
+#[cfg(all(test, unix))]
+mod failure_hook_tests;
 pub mod mtls_agent_binding;
 /// Crate-internal, test-only isolation helpers: process-wide env lock +
 /// snapshot/restore `EnvGuard` (#3301, #2905 class) and `LineageDagIsolation`
@@ -1053,6 +1063,7 @@ pub mod stop_signal;
 // signed `process.spawn_audited` row per production `Command` spawn (argv0 +
 // caller), routing every production subprocess launch through one audited
 // helper so a new un-audited spawn site fails the CI gate.
+mod eval_clock;
 pub mod spawn_audit;
 pub mod subscriptions;
 pub mod synthesis;
@@ -1068,6 +1079,8 @@ pub mod transit_encryption;
 // generated into the key directory on first boot, renewed automatically.
 /// #4356 — the ancestor-owner gate on the first bind of a namespace standard.
 pub mod ns_standard_ancestor;
+/// #8758 — the `(namespace, owner, scope)` partition autonomous passes group by.
+pub(crate) mod partition;
 pub mod tls_bootstrap;
 pub mod trust;
 pub mod validate;
@@ -1084,9 +1097,10 @@ pub mod visibility;
 /// `notify` kinds at all. Holds no durable truth and never touches the store:
 /// the ai-memory inbox row is the record, the wake is a hint, and the <=60 s
 /// backstop poll stays the guarantee, so losing the hub degrades wake LATENCY
-/// and nothing else. Identity verification is a trait boundary whose shipped
-/// default REFUSES every hello until the scoped `a2a-hub/join/v1` delegation
-/// lands in #3468.
+/// and nothing else. Identity verification is a trait boundary: the live hub
+/// wires the scoped `a2a-hub/join/v1` delegation verifier (#3468) when an
+/// allowlist is configured; `DenyAllVerifier` is the fallback otherwise and in
+/// tests.
 /// v1.0.0 #3470 (EPIC #3466) — the wake-hub CLIENT half: bundle loading,
 /// one authenticated UDS session, and the state machine that turns a hint
 /// into exactly ONE catch-up inbox read. Loads the scoped delegation
@@ -1728,6 +1742,11 @@ pub fn build_router_with_timeout(
         // `issue_1579_b4_*` router tests.
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(CorsLayer::new())
+        // #9864 — a response to a request that can mutate waits for its
+        // forensic audit rows to be durable (bounded; inside the timeout).
+        .layer(axum::middleware::from_fn(
+            handlers::ack_barrier::ack_barrier_layer,
+        ))
         // H7 (v0.7.0 round-2) — per-request wall-clock timeout.
         // Applied outermost (last in the layer stack) so it bounds
         // every other middleware: the API-key auth, the postgres

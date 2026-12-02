@@ -50,12 +50,28 @@ supplements `--help` with examples and context.
 | `AI_MEMORY_EMBED_MODEL` | #1598 — embedding model id (e.g. `google/gemini-embedding-001`). Dim resolves from `KNOWN_EMBEDDING_DIMS`; set `[embeddings].dim` (env `AI_MEMORY_EMBED_DIM`) for models outside the table or to pin a Matryoshka model to the `dim = 768` fleet width (#2626). |
 | `AI_MEMORY_EMBED_API_KEY` | #1598 — **secret.** Bearer key for API embedding backends; highest-precedence layer over the per-vendor alias env, `[embeddings].api_key_env`, and `[embeddings].api_key_file` (0400 enforced). |
 | `AI_MEMORY_STORE_URL` | #1927 — **secret.** Non-argv channel for the `serve --store-url` connection URL (e.g. `postgres://user:pass@host/db`), read from the owner-only environment instead of argv so a userinfo password is not exposed via `/proc/<pid>/cmdline` or `ps auxww`. |
-| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg. |
+| `AI_MEMORY_STORE_URL_FILE` | #1927 — **secret.** Path to a `0600`-enforced file holding the `--store-url` connection URL; takes precedence over `AI_MEMORY_STORE_URL`, which in turn takes precedence over the CLI arg; on `schema-init`, `quarantine` and `recover-previous-session` any two set channels that differ are refused instead (#4600; table below). |
 | `RUST_LOG` | Tracing filter, e.g. `RUST_LOG=ai_memory=debug`. (Standard Rust ecosystem env, not product-specific.) |
 
 Most scalar settings use **CLI flag > `AI_MEMORY_*` env var > config
-file > compiled default**; check the setting's resolver contract. Store
-URL uses `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`.
+file > compiled default**; check the setting's resolver contract. The store
+URL has three behaviours under `AI_MEMORY_STORE_URL_FILE`,
+`AI_MEMORY_STORE_URL` and `--store-url` (#4600, 3-agent vote 71472661):
+
+| Verbs | Behaviour |
+|---|---|
+| `migrate` | Reads neither env channel. Each side takes `--from` / `--to` or `--from-url-file` / `--to-url-file` (a `0600` file); both or neither fails at parse time. |
+| One-shot writers: `schema-init`, `quarantine`, `recover-previous-session` | Every set channel must name the same store, byte for byte (only the file's trailing newline is trimmed; no URL normalisation). Any two set channels that differ, the flag included or not, are refused before any connection with `` refusing to open a store: <CHANNEL> and <CHANNEL> name different stores (#4600); unset the channel you do not mean, for example `env -u AI_MEMORY_STORE_URL ...`, and run again ``. A set file that is unreadable, lax or empty is refused and never falls through; an empty env value is unset. |
+| `serve`, the other daemon verbs and the read verbs | `AI_MEMORY_STORE_URL_FILE` > `AI_MEMORY_STORE_URL` > `--store-url`: the first set channel wins (one order for all callers is tracked in #9202). |
+
+Runbook: on a host whose service unit exports `AI_MEMORY_STORE_URL_FILE`
+or `AI_MEMORY_STORE_URL`, run `quarantine` / `recover-previous-session`
+with that same channel and no other (no `--store-url`, no second variable);
+if the shell exports a channel you do not mean, drop it for the one command
+with `env -u AI_MEMORY_STORE_URL ...` (or `env -u AI_MEMORY_STORE_URL_FILE ...`).
+There is no override flag.
+
+
 Application content encryption is enabled by a true config/seed OR a
 truthy `AI_MEMORY_ENCRYPT_AT_REST` value; a falsy env value does not
 override an enabled config. Removed downgrade controls and explicit
@@ -420,16 +436,21 @@ See `docs/API_REFERENCE.md` and the MCP section of `USER_GUIDE.md`.
 
 ### `serve`
 
-Axum-based HTTP daemon on port 9077. There is **no `--tier` flag**
+Axum-based HTTPS daemon on port 9077 (TLS on every bind, loopback
+included; it never serves plaintext HTTP). There is **no `--tier` flag**
 (tier comes from `config.toml`, #703) and **no `--api-key` flag** (the
-API key comes from the `api_key` field in `config.toml`).
+API key comes from the `api_key` field in `config.toml`). Without
+`api_key` the daemon authenticates no HTTP request: a keyless loopback
+bind serves and logs a WARN, a keyless non-loopback bind is refused at
+boot (exit 75), and `AI_MEMORY_REQUIRE_API_KEY=1` refuses a keyless bind
+on every address. The default-on API key is #2046.
 
 | Flag | Type | Default | Notes |
 |------|------|---------|-------|
-| `--host` | string | `127.0.0.1` | |
+| `--host` | string | `127.0.0.1` | Loopback by default. Without `api_key` a non-loopback address is refused at boot (exit 75) and a loopback address serves with a WARN. |
 | `--port` | u16 | `9077` | |
-| `--tls-cert`/`--tls-key` | path | — | Operator-supplied in-process HTTPS material (rustls, no OpenSSL): full chain PEM + PKCS#8 key, SANs covering every bind host. TLS itself is REQUIRED since v1.0.0 (#3705, "only encrypted data in transit"). On a SINGLETON the flags are optional — first boot generates a local CA + server certificate under `<key_dir>/tls/` and renews it (#3709 item 1). On a FLEET-shaped deployment (production / federated / hive, per #3700) they are REQUIRED: enterprise PKI is the first-class path and a fleet without operator material is refused (3x7 audit ruling — an unmanaged CA in an enterprise estate is an audit finding). A plaintext listener is refused everywhere, loopback included. |
-| `--mtls-allowlist` | path | — | SHA-256 cert-fingerprint allowlist (requires `--tls-cert`). |
+| `--tls-cert`/`--tls-key` | path | — | Operator-supplied in-process HTTPS material (rustls, no OpenSSL): full chain PEM + a PKCS#8, PKCS#1 RSA or SEC1 EC key, SANs covering every bind host. TLS itself is REQUIRED since v1.0.0 (#3705, "only encrypted data in transit"). On a SINGLETON the flags are optional — first boot generates a local CA + server certificate under `<key_dir>/tls/` and renews it (#3709 item 1). On a declared non-singleton shape (`[deployment] shape` = team / production / federated / hive, per #3700) operator material is REQUIRED, supplied through these flags or installed with `ai-memory tls import`: enterprise PKI is the first-class path and a fleet without operator material is refused (3x7 audit ruling — an unmanaged CA in an enterprise estate is an audit finding). A plaintext listener is refused everywhere, loopback included. |
+| `--mtls-allowlist` | path | — | SHA-256 cert-fingerprint allowlist (requires `--tls-cert`). When set, the TLS handshake fails for a client without an allowlisted certificate; the gate is the handshake, not TCP accept. Without it no client certificate is requested and `serve` logs a WARN; the sync endpoints still refuse a peer that is not enrolled (#1789). |
 | `--shutdown-grace-secs` | u64 | `30` | SIGINT grace period. |
 | `--quorum-writes` | usize | `0` | v0.7 federation: W, the acknowledgements required **including the local commit** (a write returns OK after the local commit plus `W-1` distinct peer acks within `--quorum-timeout-ms`; W=1 requires no remote acknowledgement). `0` = federation off. |
 | `--quorum-peers` | comma-list | — | Peer base URLs; each must expose `POST /api/v1/sync/push`. |
@@ -445,7 +466,7 @@ API key comes from the `api_key` field in `config.toml`).
 ai-memory serve
 ```
 
-For a declared non-singleton shape (`[deployment] shape = team / production / federated / hive`), enterprise PKI is REQUIRED:
+For a declared non-singleton shape (`[deployment] shape = team / production / federated / hive`), enterprise PKI is REQUIRED, and a non-loopback bind also needs top-level `api_key` in `config.toml` (without it `serve` exits 75):
 
 ```bash
 ai-memory serve --host 0.0.0.0 --port 9077 \
@@ -470,17 +491,18 @@ declared shape is not `singleton` gets no local CA at all**: `serve` refuses
 without operator material. The declaration decides — a node whose signals
 or agent registry look like a fleet is WARNED by the #3700 detector, never
 re-postured (promotion is an operator act) — see
-`docs/SECURITY.md` "Bring your own certificate". The `ai-memory tls
-init|import|renew` and `ai-memory db check-tls` verbs are v1.0.1 (#3709 items 2-4); until they ship the refusals name only what exists — `--tls-cert/--tls-key`, `sslmode=verify-full&sslrootcert=<ca.crt>`, the files under `<key_dir>/tls/` — and are
-#3709 items 2–4 (a separate branch); until they land, first-boot generation
-and `--tls-cert`/`--tls-key` are the two paths.
+`docs/SECURITY.md` "Bring your own certificate". v1.0.0 ships
+`ai-memory tls init`, `tls import`, and `tls status` (#3709 item 2; see
+the `tls` section below); `tls renew` and `ai-memory db
+check-tls` are not shipped in v1.0.0, and the refusals never name them
+(#4006).
 
 ### `sync`, `sync-daemon`
 
 ```bash
 ai-memory sync /path/to/remote.db --direction merge --dry-run
 ai-memory sync-daemon \
-  --peers http://peer-a:9077,http://peer-b:9077 \
+  --peers https://peer-a:9077,https://peer-b:9077 \
   --interval 30 --batch-size 500
 ```
 
@@ -1264,9 +1286,12 @@ see the `*[advisory]*` rows in `PERFORMANCE.md`.
 **10-section** health dashboard (v0.7.x post-#1146/#1598): Storage /
 Index / Recall / Governance / Sync / Webhook / Capabilities /
 Reflection Health / **LLM Reachability (#1146)** / **Embeddings
-Reachability (#1598)**. Each section is severity-tagged. Read-only —
-never mutates the database. A missing `--db` is reported as Critical
-Storage and is never created (#3434). A `--db` whose schema stamp is
+Reachability (#1598)**. Each section is severity-tagged. It never changes
+a memory, the schema or the file set. Its one write: an LLM or embeddings
+probe that the `AI_MEMORY_INFERENCE_EGRESS` posture refuses appends one
+signed `egress.inference_refused` row to the existing database, the same
+audit row boot and `reembed` append (#4121, #4122). A missing `--db` is
+reported as Critical Storage and is never created (#3434). A `--db` whose schema stamp is
 behind this binary is Critical Storage naming `ai-memory --db <path> stats`
 (or start the daemon); the file is not migrated. Identity reports the resolved
 caller id and whether a signing key for THAT id is enrolled.
@@ -1452,7 +1477,9 @@ malformed secret refuses `exec` instead of booting a keyless daemon.
 |------|------|---------|-------|
 | `--file PATH` | path | resolved `~/.config/ai-memory/config.toml` | File to validate. |
 
-Exit codes: `0` valid TOML; `2` file not found; `3` not valid TOML
+Exit codes: `0` valid TOML, or no `--file` and no file at the default
+path (stderr `OK: no config file at <path>; the daemon starts on compiled
+defaults (nothing to check)`, #9620); `2` the `--file` path not found; `3` not valid TOML
 (error line names the path only — never the toml crate's `Display`,
 which can echo the offending source); `4` unreadable.
 
@@ -1499,19 +1526,27 @@ One-shot bidirectional migration between SAL backends.
 
 | Flag | Type | Default | Notes |
 |------|------|---------|-------|
-| `--from <URL>` | string | required | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). |
-| `--to <URL>` | string | required | Same shapes. |
+| `--from <URL>` | string | one of `--from` / `--from-url-file` | `sqlite:///path.db` or `postgres://…` (needs `sal-postgres`). A password here is readable through `ps`: a credential-bearing value logs a warning naming `--from-url-file`. |
+| `--from-url-file <PATH>` | path | one of the pair | Read the source URL from a one-line file, mode `0600` (group/world-readable refused; opt out with `AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS=1`). Conflicts with `--from`. |
+| `--to <URL>` | string | one of `--to` / `--to-url-file` | Same shapes as `--from`. |
+| `--to-url-file <PATH>` | path | one of the pair | Same as `--from-url-file`, for the destination. Conflicts with `--to`. |
 | `--batch` | usize | `1000` (`MIGRATE_BATCH_DEFAULT`) | Page-size **hint**, retained for API compatibility — the current migrator reads one page capped at `MAX_ROWS` (1,000,000) and refuses loudly past it (see `src/migrate.rs`). |
 | `--namespace` | string | — | Restrict to one namespace. |
 | `--dry-run` | bool | — | Report only, no writes. |
 | `--json` | bool | — | Machine-parseable report. |
 
+Each side takes exactly one of the plain flag or its `*-url-file` twin; both, or neither, exits 2 at parse time. `migrate` never reads `AI_MEMORY_STORE_URL` / `AI_MEMORY_STORE_URL_FILE` (an exported variable cannot redirect a bulk write; [#4600](https://github.com/alphaonedev/ai-memory-mcp/issues/4600)). Keep the password off argv:
+
 ```bash
+# /etc/ai-memory/store-url: one line, mode 0600:
+#   postgres://ai_memory:PASSWORD@pg:5432/ai_memory
 ai-memory migrate \
   --from sqlite:///var/lib/ai-memory/ai-memory.db \
-  --to postgres://ai_memory:pass@pg:5432/ai_memory \
+  --to-url-file /etc/ai-memory/store-url \
   --dry-run
 ```
+
+CI and Kubernetes examples (secret written to a `0600` file, or mounted as a Secret volume with `defaultMode: 0400`) are in [`docs/migration-v0.7.0-postgres.md`](migration-v0.7.0-postgres.html) Step 2.
 
 ## v0.7.0 net-new CLI subcommands
 
@@ -1813,7 +1848,10 @@ or its anchor already exists. See
 ### `schema-init` — postgres + AGE bootstrap (`--features sal`)
 
 Idempotent schema bootstrap for a fresh SAL store by URL
-(`--store-url <URL>`; flags: `--json`, `--embedding-dim`). When
+(`--store-url <URL>` or, to keep a password off argv, `AI_MEMORY_STORE_URL_FILE` /
+`AI_MEMORY_STORE_URL`, read FILE, then ENV, then flag; a `--store-url` that differs
+from a set channel is refused by channel name: `src/store_url_writer.rs::resolve`;
+flags: `--json`, `--embedding-dim`). When
 `--embedding-dim` is omitted it resolves from the SAME config-driven
 source the daemon uses to pick its embedder (the effective tier's
 embedder dim; 384 for the keyword / no-embedder case) — so `schema-init`
@@ -2441,6 +2479,12 @@ the durable record.
 | `--exec <CMD>` | run `sh -c CMD` per wake with the metadata in the environment |
 | `--once` | exit after the first catch-up read |
 | `--no-hub` | do not dial a hub; the bounded poll is the delivery mechanism |
+
+**Exit status.** `wake-listen` exits `0` only after a requested stop (SIGINT or
+SIGTERM) or after `--once` finished its catch-up read. If every wake producer
+stops with no stop requested, it exits non-zero with the error `wake listener:
+every wake producer stopped without a stop request`, so a supervisor restarts
+it instead of treating a dead listener as a clean shutdown.
 
 **The exec hook receives metadata, never a body.** The hub structurally carries
 no message body, so neither does the hook: it gets the row id to read and the

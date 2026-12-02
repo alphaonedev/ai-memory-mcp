@@ -333,9 +333,12 @@ enum SyncDisposition {
     Covenant,
 }
 
-/// #8912 — the ONE newer-wins verdict for a sync write (live run AND preview).
-/// The tie-break mirrors `db::insert_if_newer`: an equal `updated_at` keeps the
-/// destination unless the incoming id sorts strictly after it.
+/// #8912 / #10403 — the ONE newer-wins verdict for a sync write (live run AND
+/// preview). Orders by instant (`rfc3339_epoch_micros`), refusing an
+/// unparseable `incoming.updated_at` rather than silently classifying it as
+/// `KeptDestination`. The tie-break mirrors `db::insert_if_newer`: an equal
+/// instant keeps the destination unless the incoming id sorts strictly after
+/// it.
 fn sync_disposition(
     dest: &rusqlite::Connection,
     incoming: &models::Memory,
@@ -345,18 +348,25 @@ fn sync_disposition(
     {
         return Ok(SyncDisposition::Covenant);
     }
+    let incoming_micros = crate::models::write_clock::WriteClock::from_caller(
+        models::field_names::UPDATED_AT,
+        &incoming.updated_at,
+    )?
+    .instant()
+    .timestamp_micros();
+    let epoch_fn = crate::storage::connection::SQL_FN_RFC3339_EPOCH_MICROS;
     let dest_newer: bool = dest.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM memories \
              WHERE (id = ?1 OR (title = ?2 AND namespace = ?3 AND {})) \
-             AND (updated_at > ?4 OR (updated_at = ?4 AND id >= ?1)))",
+             AND ({epoch_fn}(updated_at) > ?4 OR ({epoch_fn}(updated_at) = ?4 AND id >= ?1)))",
             models::TITLE_SLOT_INDEX_PREDICATE
         ),
         rusqlite::params![
             incoming.id,
             incoming.title,
             incoming.namespace,
-            incoming.updated_at
+            incoming_micros
         ],
         |r| r.get(0),
     )?;

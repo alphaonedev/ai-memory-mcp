@@ -650,8 +650,11 @@ pub fn resolve_auth_level(
 }
 
 /// [`resolve_auth_level`] over an already-taken registry snapshot, so a caller
-/// that also needs the registry's emptiness (the #8574 credential-route gate)
-/// decides from the SAME view (#3418 single-snapshot rule).
+/// that also needs the registry's emptiness (the #7707 admin-elevation gate and
+/// the #8574 credential-route gate) decides from the SAME view (#3418
+/// single-snapshot rule). An empty map resolves to [`AuthLevel::Claimed`]
+/// (nothing is enrolled, so nothing can be key-attested); callers that need to
+/// distinguish "inert" from "claimed" use [`attested_level_snapshot`].
 #[must_use]
 pub fn resolve_auth_level_in(
     enrolled: &std::collections::HashMap<String, String>,
@@ -660,6 +663,11 @@ pub fn resolve_auth_level_in(
 ) -> AuthLevel {
     if enrolled.is_empty() {
         return AuthLevel::Claimed;
+    }
+    // #8590 — a mapped mTLS certificate proved THIS principal at the
+    // authority chokepoint; it is a server-verified secret like the key.
+    if cert_proven_principal_is(caller) {
+        return AuthLevel::KeyAuthenticated;
     }
     let token = headers
         .get(crate::HEADER_API_KEY)
@@ -674,19 +682,113 @@ pub fn resolve_auth_level_in(
     }
 }
 
+/// #7707 — emptiness AND level from ONE snapshot of the enrolled map.
+///
+/// Returns `None` when no per-agent key is enrolled (the inert, keyless
+/// single-operator posture) and `Some(level)` otherwise. Because both facts
+/// come from the same `Arc` snapshot, a live refresh that enrols the first keys
+/// mid-request cannot make the emptiness check see an empty map while the level
+/// lookup sees an armed one (or the reverse): the request is decided against
+/// exactly one registry state (#3418).
+#[must_use]
+pub fn attested_level_snapshot(
+    enrolled: &EnrolledAgentKeys,
+    headers: &axum::http::HeaderMap,
+    caller: &str,
+) -> Option<AuthLevel> {
+    let map = enrolled.snapshot();
+    if map.is_empty() {
+        return None;
+    }
+    Some(resolve_auth_level_in(&map, headers, caller))
+}
+
+/// #7707 (HIGH, authorization) — the ONE decision both admin-admission paths
+/// ([`crate::handlers::admin_role::is_admin_caller_trusted`] and
+/// [`crate::handlers::admin_role::require_admin`]) share.
+///
+/// `true` when admin elevation may be granted on this identity:
+///
+///   * no per-agent key is enrolled (inert, keyless daemon: unchanged), or
+///   * the caller is key-attested ([`AuthLevel::is_key_bound`]).
+///
+/// `false` when keys are enrolled and the caller is only `Claimed`. This is
+/// independent of [`HttpIdentityMode`]: `advisory` keeps its WARN-only
+/// behaviour for ordinary identity decisions, but admin elevation is never
+/// granted on a self-asserted identity once the operator enrolled keys.
+#[must_use]
+pub fn admin_identity_attested(
+    enrolled: &EnrolledAgentKeys,
+    headers: &axum::http::HeaderMap,
+    caller: &str,
+) -> bool {
+    attested_level_snapshot(enrolled, headers, caller).is_none_or(AuthLevel::is_key_bound)
+}
+
+/// #2044 / #7707 — the closed-vocabulary 403 for an unattested named principal
+/// on non-admin IDOR-sensitive surfaces (consumed by
+/// [`enforce_sensitive_identity`] under `enforce`). Admin admission in
+/// [`crate::handlers::admin_role::require_admin`] uses
+/// [`admin_identity_attested`] and returns the generic
+/// `403 {"error":"admin role required"}` instead so callers cannot enumerate
+/// the admin allowlist (#7707 r2 S1).
+#[must_use]
+pub fn attested_identity_required_response(endpoint: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "attested_identity_required",
+            "message": "X-Agent-Id is self-asserted; present the agent's \
+                        enrolled per-agent api-key (X-API-Key) to act as \
+                        this principal",
+            "endpoint": endpoint,
+        })),
+    )
+        .into_response()
+}
+
+tokio::task_local! {
+    /// #8590 — the principal a mapped mTLS client certificate proved for the
+    /// request now running. Set ONLY by
+    /// [`crate::handlers::authority::authority_layer`] (via
+    /// [`with_cert_proven_principal`]) from the verified certificate binding;
+    /// no request header or body can reach it.
+    static CERT_PROVEN_PRINCIPAL: String;
+}
+
+/// Run `fut` (the rest of the request) with `principal` recorded as proven
+/// by a mapped client certificate.
+pub(crate) async fn with_cert_proven_principal<F: std::future::Future>(
+    principal: String,
+    fut: F,
+) -> F::Output {
+    CERT_PROVEN_PRINCIPAL.scope(principal, fut).await
+}
+
+/// `true` iff a mapped client certificate proved exactly `caller` for the
+/// running request. Outside a scoped request (MCP, CLI, tests) it is `false`.
+fn cert_proven_principal_is(caller: &str) -> bool {
+    CERT_PROVEN_PRINCIPAL
+        .try_with(|p| p == caller)
+        .unwrap_or(false)
+}
+
 /// #2044 — convenience wrapper: re-derive the caller's [`AuthLevel`] from the
 /// request + enrolled map ([`resolve_auth_level`]) and apply the posture gate
 /// ([`enforce_sensitive_identity`]) in one call. Returns `Some(403)` to refuse.
-/// This is the single line every IDOR-sensitive read/mutate handler and
-/// [`crate::handlers::admin_role::require_admin`] invokes.
+/// This is the single line every non-admin IDOR-sensitive read/mutate handler
+/// invokes (`require_admin` and `is_admin_caller_trusted` consume
+/// [`admin_identity_attested`] instead per #7707).
 ///
 /// **Fully inert when no per-agent keys are enrolled** (in EVERY mode): the
 /// feature is off until an operator opts in by enrolling keys. This is what
 /// keeps `advisory` (the v1.0.0 default) zero-WARN for a single-operator
 /// deployment AND stops `enforce` from bricking every named caller when nobody
 /// could possibly be key-attested (the #1985 unsatisfiable-default trap).
-/// Enforcement (advisory WARN / enforce 403) only engages once at least one
-/// per-agent key exists.
+/// This per-handler gate (advisory WARN / enforce 403) only engages once at
+/// least one per-agent key exists. Since #9341 B-1 (3-agent vote (71472661))
+/// the authority-layer funnel refuses an unproven named caller under
+/// `enforce` with zero keys enrolled, before any handler runs.
 #[must_use]
 pub fn enforce_for_request(
     enrolled: &EnrolledAgentKeys,
@@ -695,27 +797,23 @@ pub fn enforce_for_request(
     caller: &str,
     endpoint: &str,
 ) -> Option<Response> {
-    if enrolled.is_empty() {
-        return None;
-    }
-    let level = resolve_auth_level(enrolled, headers, caller);
+    // #7707 — emptiness and level from ONE snapshot.
+    let level = attested_level_snapshot(enrolled, headers, caller)?;
     enforce_sensitive_identity(mode, level, caller, endpoint)
 }
 
 /// #3155 (v1.0.0, security) — boot-time verdict on whether an `enforce`
 /// identity gate is actually ARMED.
 ///
-/// [`enforce_for_request`] returns `None` on an EMPTY enrolled map in every
-/// mode, and that is deliberate (the #1985 unsatisfiable-default trap: an
-/// `enforce` posture that bricked every named caller when nobody COULD be
-/// key-attested would be worse than useless). The defect #3155 closes is that
-/// an operator who DELIBERATELY selected `enforce` got no signal whatsoever
-/// that the control was disarmed — no boot WARN, no readiness flag — so a
-/// deployment could believe it was refusing spoofed `X-Agent-Id` headers while
-/// serving every one of them `200`.
+/// [`enforce_for_request`] (the per-handler gate) returns `None` on an EMPTY
+/// enrolled map in every mode. Since #9341 (3-agent vote (71472661) B-1) the
+/// authority-layer funnel refuses an unproven named caller under `enforce`
+/// with zero keys enrolled too, so this posture serves only the anonymous
+/// principal and certificate-mapped callers. #3155 made the posture visible
+/// at boot; the verdict now says what the posture does.
 ///
-/// Returns `Some(reason)` only for the one silently-disarmed combination
-/// (`enforce` + zero enrolled per-agent keys). The caller decides severity by
+/// Returns `Some(reason)` only for the `enforce` + zero enrolled per-agent
+/// keys combination. The caller decides severity by
 /// posture: WARN under the default (this changes NO request-path behaviour and
 /// must not silently tighten a documented contract), REFUSE under `asi-hard`,
 /// whose contract is that no security control may be disabled. Pure, so the
@@ -726,13 +824,13 @@ pub fn inert_enforce_boot_reason(mode: HttpIdentityMode, enrolled_count: usize) 
         return None;
     }
     Some(format!(
-        "{}=enforce is set but ZERO per-agent api-keys are enrolled, so the identity gate \
-         is INERT: every IDOR-sensitive read/mutate and every admin request is served on a \
-         self-asserted X-Agent-Id header exactly as it would be with the gate off. \
-         Enforcement engages only once at least one per-agent key exists (#1985 — an \
-         enforce posture that refused every caller when nobody could be key-attested would \
-         brick the deployment). Enrol keys with `ai-memory agents bind-api-key <agent-id>`, \
-         or set {}=advisory to match the posture you actually have (#3155).",
+        "{}=enforce is set but ZERO per-agent api-keys are enrolled, so no caller can prove \
+         a named identity with a key: every request that names a principal (X-Agent-Id) \
+         without a mapped client certificate is refused 403 attested_identity_required, and \
+         only the anonymous principal (which owns nothing) is served (#9341). Enrol keys \
+         with `ai-memory agents bind-api-key --agent-id <agent-id> --token-file <0600 path>`, \
+         map client certificates, or set {}=advisory to serve and report named callers \
+         instead (#3155).",
         crate::config::ENV_HTTP_ATTESTED_IDENTITY,
         crate::config::ENV_HTTP_ATTESTED_IDENTITY,
     ))
@@ -786,10 +884,12 @@ pub fn admit_idor_identity(
     }
 }
 
-/// #2044 — the shared IDOR/admin identity gate.
+/// #2044 — the shared IDOR identity gate.
 ///
-/// Consumed at the top of every IDOR-sensitive read/mutate handler and by
-/// [`crate::handlers::admin_role::require_admin`]. Given the resolved posture,
+/// Consumed at the top of every non-admin IDOR-sensitive read/mutate handler
+/// (admin admission in [`crate::handlers::admin_role::require_admin`] and
+/// [`crate::handlers::admin_role::is_admin_caller_trusted`] uses
+/// [`admin_identity_attested`] directly per #7707). Given the resolved posture,
 /// the caller's re-derived [`AuthLevel`] (see [`resolve_auth_level`]), and the
 /// `caller` id the handler is about to act as, returns:
 ///
@@ -850,19 +950,7 @@ pub fn enforce_sensitive_identity(
                 caller,
                 "#2044 enforce: refused unattested named principal {caller:?} on {endpoint}"
             );
-            Some(
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "attested_identity_required",
-                        "message": "X-Agent-Id is self-asserted; present the agent's \
-                                    enrolled per-agent api-key (X-API-Key) to act as \
-                                    this principal",
-                        "endpoint": endpoint,
-                    })),
-                )
-                    .into_response(),
-            )
+            Some(attested_identity_required_response(endpoint))
         }
     }
 }
@@ -881,6 +969,26 @@ mod tests {
         assert_ne!(h, api_key_sha256_hex("hunter3"));
     }
 
+    #[tokio::test]
+    async fn attested_identity_required_response_message_is_single_spaced() {
+        // #7707 r2 (L1): the wire text must stay the single-spaced base string.
+        let resp = attested_identity_required_response("run_gc");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            v["message"],
+            "X-Agent-Id is self-asserted; present the agent's enrolled per-agent api-key \
+             (X-API-Key) to act as this principal"
+        );
+        assert!(!v["message"].as_str().unwrap().contains("  "));
+        assert_eq!(v["error"], "attested_identity_required");
+        assert_eq!(v["endpoint"], "run_gc");
+        assert_eq!(bytes.len(), 183, "body length is the base 183 B");
+    }
+
     #[test]
     fn auth_level_ordering_and_key_bound() {
         assert!(AuthLevel::Claimed < AuthLevel::KeyAuthenticated);
@@ -888,6 +996,76 @@ mod tests {
         assert!(!AuthLevel::Claimed.is_key_bound());
         assert!(AuthLevel::KeyAuthenticated.is_key_bound());
         assert!(AuthLevel::SignatureAttested.is_key_bound());
+    }
+
+    fn headers_with(api_key: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(crate::HEADER_API_KEY, api_key.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn attested_level_snapshot_reads_emptiness_and_level_from_one_map() {
+        // #7707 (f): empty map is inert (None), never `Some(Claimed)`.
+        let empty = EnrolledAgentKeys::empty();
+        assert_eq!(
+            attested_level_snapshot(&empty, &headers_with("k"), "root"),
+            None
+        );
+        assert!(admin_identity_attested(&empty, &headers_with("k"), "root"));
+
+        let mut map = std::collections::HashMap::new();
+        map.insert(api_key_sha256_hex("root-key"), "root".to_string());
+        let armed = EnrolledAgentKeys::from_map(map);
+        // Bound key for this caller -> key-authenticated.
+        assert_eq!(
+            attested_level_snapshot(&armed, &headers_with("root-key"), "root"),
+            Some(AuthLevel::KeyAuthenticated)
+        );
+        // Shared / unknown key, or another principal's key -> claimed, not attested.
+        assert_eq!(
+            attested_level_snapshot(&armed, &headers_with("shared"), "root"),
+            Some(AuthLevel::Claimed)
+        );
+        assert_eq!(
+            attested_level_snapshot(&armed, &headers_with("root-key"), "other"),
+            Some(AuthLevel::Claimed)
+        );
+        assert_eq!(
+            attested_level_snapshot(&armed, &axum::http::HeaderMap::new(), "root"),
+            Some(AuthLevel::Claimed)
+        );
+        assert!(admin_identity_attested(
+            &armed,
+            &headers_with("root-key"),
+            "root"
+        ));
+        assert!(!admin_identity_attested(
+            &armed,
+            &headers_with("shared"),
+            "root"
+        ));
+    }
+
+    #[test]
+    fn enforce_for_request_follows_the_single_snapshot_decision() {
+        // #7707: empty -> inert in every mode; armed + claimed -> mode decides.
+        let empty = EnrolledAgentKeys::empty();
+        let h = headers_with("shared");
+        for mode in [
+            HttpIdentityMode::Off,
+            HttpIdentityMode::Advisory,
+            HttpIdentityMode::Enforce,
+        ] {
+            assert!(enforce_for_request(&empty, mode, &h, "root", "ep").is_none());
+        }
+        let mut map = std::collections::HashMap::new();
+        map.insert(api_key_sha256_hex("root-key"), "root".to_string());
+        let armed = EnrolledAgentKeys::from_map(map);
+        assert!(
+            enforce_for_request(&armed, HttpIdentityMode::Advisory, &h, "root", "ep").is_none()
+        );
+        assert!(enforce_for_request(&armed, HttpIdentityMode::Enforce, &h, "root", "ep").is_some());
     }
 
     #[test]

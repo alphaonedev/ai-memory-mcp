@@ -564,6 +564,15 @@ pub mod msg {
     /// principal (it would hide that skill from its readers).
     pub const SKILL_VISIBILITY_SHADOWS_EXISTING: &str = "memory_skill_register refused: a current skill with this namespace and name is not bound to the registering principal, and a '_visibility' binding may not supersede it; register under another name, or remove the binding";
 
+    /// `"already decided: status={status}"` — the refusal an approve surface
+    /// returns for a pending action that is no longer `pending`. #4025: one
+    /// builder for the approve surface and the federated approve-then-effect
+    /// unit on both backends.
+    #[must_use]
+    pub fn pending_already_decided(status: impl std::fmt::Display) -> String {
+        format!("already decided: status={status}")
+    }
+
     /// `"pending action not found: {pending_id}"`.
     #[must_use]
     pub fn pending_action_not_found(pending_id: impl std::fmt::Display) -> String {
@@ -1247,6 +1256,13 @@ impl From<anyhow::Error> for MemoryError {
         // unchanged; the HTTP register route downcasts the type first.
         if let Some(r) = e.downcast_ref::<crate::mcp::RegisterMetadataRefusal>() {
             return Self::Refused(r.message().to_owned());
+        }
+        // #10061 - a sealed-at-rest export refusal is our own typed root
+        // (table, count and first id only, never content): it reaches the
+        // MCP caller as itself, `SEALED_EXPORT_REFUSED: ...`, not as the
+        // foreign storage constant.
+        if let Some(r) = e.downcast_ref::<crate::export_sealed::SealedExportRefused>() {
+            return Self::Refused(r.to_string());
         }
         // #3713 — the optimistic-concurrency conflict (`memory_update`'s
         // `expected_version`) is our own typed root; keep its text.

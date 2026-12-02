@@ -317,3 +317,12 @@ pub fn write_line_or_report_with(
         );
     }
 }
+
+/// Write `payload` to a taken `ChildStdin` and flush, discarding I/O errors.
+/// For burst-writer threads whose child is intentionally cut by a signal
+/// mid-burst (so `BrokenPipe` is an expected outcome).
+pub fn write_burst_ignoring_signal_eof(mut stdin: ChildStdin, payload: &[u8]) -> ChildStdin {
+    let _ = stdin.write_all(payload);
+    let _ = stdin.flush();
+    stdin
+}

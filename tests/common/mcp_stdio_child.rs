@@ -103,11 +103,31 @@ pub struct Mcp {
 }
 
 impl Mcp {
+    /// OS process id of the direct child (#7029 H3), so a test can signal or
+    /// inspect the real server process.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Start the child bound to `agent` (`AI_MEMORY_AGENT_ID`), or with no
     /// configured identity (the local-operator posture) when `None`.
     #[must_use]
     pub fn start(fixture: &Fixture, agent: Option<&str>) -> Self {
+        Self::spawn(fixture.command(), agent)
+    }
+
+    /// `start`, but the child loads `<sandbox>/config/ai-memory/config.toml`
+    /// (`AI_MEMORY_NO_CONFIG` removed), so a suite can drive config-driven
+    /// behaviour such as `[[permissions.rules]]` (#8760).
+    #[must_use]
+    pub fn start_with_config(fixture: &Fixture, agent: Option<&str>) -> Self {
         let mut cmd = fixture.command();
+        cmd.env_remove("AI_MEMORY_NO_CONFIG");
+        Self::spawn(cmd, agent)
+    }
+
+    fn spawn(mut cmd: Command, agent: Option<&str>) -> Self {
         if let Some(agent) = agent {
             cmd.env("AI_MEMORY_AGENT_ID", agent);
         }
@@ -137,7 +157,10 @@ impl Mcp {
             output,
             next_id: 1,
         };
-        let response = mcp.request(&json!({"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"fit4059","version":"1"}}}));
+        // #6157 — the handshake asks for the server's own newest supported
+        // revision (SSOT), not a hand-copied literal that drifts.
+        let revision = ai_memory::mcp::jsonrpc::NEWEST_PROTOCOL_REVISION;
+        let response = mcp.request(&json!({"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":revision,"capabilities":{},"clientInfo":{"name":"fit4059","version":"1"}}}));
         assert!(response.get("error").is_none(), "initialize: {response}");
         mcp
     }

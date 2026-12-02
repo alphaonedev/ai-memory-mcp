@@ -282,8 +282,8 @@ async fn claimed_admin_header_cannot_mint_under_advisory_8535() {
 
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains(MINT_ACTION) && audit.contains(DENY_REASON),
-        "the refusal must land on the durable audit chain: {audit}"
+        audit.contains(MINT_ACTION) && audit.contains("rejected_unattested_admin_identity"),
+        "the #7707 enrolled-registry refusal must land on the durable audit chain: {audit}"
     );
     let _ = &fx.state;
 }
@@ -304,10 +304,13 @@ async fn claimed_admin_header_cannot_mint_under_enforce_empty_registry_8535() {
         0,
         "registry stays empty"
     );
+    // 3-agent vote (71472661) B-1: under Enforce the authority layer refuses
+    // the self-asserted admin header before the mint handler runs, keys
+    // enrolled or not, so the recorded denial is the funnel's.
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains(MINT_ACTION) && audit.contains(DENY_REASON),
-        "{audit}"
+        audit.contains("\"attested_identity_required\""),
+        "funnel refusal reason must be recorded exactly: {audit}"
     );
 }
 
@@ -360,17 +363,19 @@ async fn claimed_admin_header_cannot_revoke_8535() {
     assert_eq!(enrolled_count(&fx.store).await, before, "nothing revoked");
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains(REVOKE_ACTION) && audit.contains(DENY_REASON),
+        audit.contains(REVOKE_ACTION) && audit.contains("rejected_unattested_admin_identity"),
         "{audit}"
     );
 }
 
 /// (7a) #8536 on the mint route: a malformed id is a 400 that writes no audit
-/// row (the id never reaches the signed chain).
+/// row (the id never reaches the signed chain). Runs against an empty registry
+/// so a claimed admin passes `require_admin` (#7707) and reaches
+/// `validate_agent_id` before `require_key_bound_admin`.
 #[tokio::test]
 async fn malformed_id_on_a_claimed_mint_writes_no_audit_row_8536() {
     let _g = serial().await;
-    let fx = fixture("ord-mint", HttpIdentityMode::Advisory, true, false);
+    let fx = fixture("ord-mint", HttpIdentityMode::Advisory, false, false);
     let audit_dir = scratch("audit-ord-mint");
     ai_memory::governance::audit::init(audit_dir.path(), None).expect("forensic init");
 
@@ -384,11 +389,13 @@ async fn malformed_id_on_a_claimed_mint_writes_no_audit_row_8536() {
     );
 }
 
-/// (7b) #8536 on the #8494 pubkey-bind helper: same ordering.
+/// (7b) #8536 on the #8494 pubkey-bind helper: same ordering (empty registry so
+/// `require_admin` admits the claimed admin into `validate_agent_id` ahead of
+/// `require_key_bound_admin`).
 #[tokio::test]
 async fn malformed_id_on_a_claimed_pubkey_bind_writes_no_audit_row_8536() {
     let _g = serial().await;
-    let fx = fixture("ord-bind", HttpIdentityMode::Advisory, true, false);
+    let fx = fixture("ord-bind", HttpIdentityMode::Advisory, false, false);
     let audit_dir = scratch("audit-ord-bind");
     ai_memory::governance::audit::init(audit_dir.path(), None).expect("forensic init");
 
@@ -459,7 +466,7 @@ async fn postgres_claimed_admin_cannot_mint_but_env_principal_can_8535() {
     assert_eq!(enrolled_count(&store).await, before, "no key on postgres");
     let audit = forensic_text(&audit_dir);
     assert!(
-        audit.contains(MINT_ACTION) && audit.contains(DENY_REASON),
+        audit.contains(MINT_ACTION) && audit.contains("rejected_unattested_admin_identity"),
         "{audit}"
     );
 

@@ -412,10 +412,10 @@ async fn concurrent_duplicate_signal_refunded_pg_4026() {
     if !run_in_posture_child("concurrent_duplicate_signal_refunded_pg_4026") {
         return;
     }
-    let _scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4026b")
+    let scratch = common::pg_barrier::ScratchDb::create(&admin_url, "sig4026b")
         .await
         .expect("create scratch db");
-    let url = _scratch.url().to_string();
+    let url = scratch.url().clone();
     let (router, store, db) = pg_router(&url).await;
     let ns = format!("ns-4026c-{}", &uuid::Uuid::new_v4().to_string()[..8]);
     let sig = make_signal(&ns);
@@ -693,6 +693,21 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
         _signal: &Signal,
     ) -> ai_memory::store::StoreResult<ai_memory::store::RemoteSignalApply> {
         Ok(ai_memory::store::RemoteSignalApply::AlreadyPresent)
+    }
+    async fn read_atom_columns(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _ids: &[String],
+    ) -> ai_memory::store::StoreResult<Vec<ai_memory::portability::dto::AtomColumnsDto>> {
+        Ok(Vec::new())
+    }
+    async fn apply_atom_columns(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _entries: &[ai_memory::portability::dto::AtomColumnsDto],
+    ) -> ai_memory::store::StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied>
+    {
+        Ok(ai_memory::portability::atom_columns::AtomColumnsApplied::default())
     }
 }
 
