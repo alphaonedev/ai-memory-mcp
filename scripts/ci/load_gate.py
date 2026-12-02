@@ -66,6 +66,30 @@ TAG = '[#6795 load gate]'
 SECONDS_PER_MINUTE = 60
 TEARDOWN_RESERVE_SECS = 300
 BUDGET_REFUSED = 3
+SUMMARY_HEADER = '| gate | label | waited s | ended by |\n|---|---|---|---|\n'
+SUMMARY_LABEL_MAX = 80
+OUTCOME_CONDITION = 'condition'
+OUTCOME_TIMEOUT = 'timeout'
+OUTCOME_UNREADABLE = 'unreadable'
+OUTCOME_BUDGET_REFUSED = 'budget-refused'
+
+
+def summary_cell(text):
+    """One table cell: printable ASCII only, no pipe, at most SUMMARY_LABEL_MAX chars."""
+    return ''.join(c if ' ' <= c <= '~' and c != '|' else '?' for c in text)[:SUMMARY_LABEL_MAX]
+
+
+def record_summary(label, waited, outcome, environ=None):
+    """Append the gate's row to $GITHUB_STEP_SUMMARY (#9733). Unset: nothing. A failed write is noted."""
+    path = (os.environ if environ is None else environ).get('GITHUB_STEP_SUMMARY', '')
+    if not path:
+        return
+    try:
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write('\n' + SUMMARY_HEADER + '| load gate | %s | %d | %s |\n' % (summary_cell(label), waited, outcome))
+    except OSError as exc:
+        print(wa.log_line('%s note: job summary row not written (%s); proceeding' % (TAG, type(exc).__name__)),
+              file=sys.stderr, flush=True)
 
 
 def should_wait(load, cores, ratio):
@@ -91,6 +115,7 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
     """Bound waiting by real elapsed time; reserve test time before admission."""
     started = clock_fn()
     first = True
+    outcome = OUTCOME_CONDITION
     while True:
         # Charge load sampling and scheduling delays as well as requested sleep.
         load_error = None
@@ -106,12 +131,14 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
                 "%s '%s': remaining budget %d s < configured suite reserve %d s; "
                 "refusing admission (waited=%.0fs)"
                 % (TAG, label, int(remaining // 1), min_suite_secs, waited)), flush=True)
+            record_summary(label, int(waited), OUTCOME_BUDGET_REFUSED)
             return BUDGET_REFUSED
         if load_error is not None:
             print(wa.annotation(
                 "warning",
                 "%s '%s': cannot read the load average (%s); proceeding without the gate"
                 % (TAG, label, load_error)), flush=True)
+            record_summary(label, int(waited), OUTCOME_UNREADABLE)
             return 0
         if first:
             print(format_notice(label, load, cores, max_ratio, waited), flush=True)
@@ -127,11 +154,13 @@ def run(label, max_ratio, max_wait_secs, poll_secs, cores, load_fn, sleep_fn,
                 "%s '%s': load=%.2f still above %s x %d cores after %.0fs; "
                 "proceeding anyway (the gate never fails on load alone)"
                 % (TAG, label, load, max_ratio, cores, waited)), flush=True)
+            outcome = OUTCOME_TIMEOUT
             break
         if waited:
             print(_plain(label, load, cores, max_ratio, waited), flush=True)
         sleep_fn(min(poll_secs, wait_left))
     print(format_notice(label, load, cores, max_ratio, waited), flush=True)
+    record_summary(label, int(waited), outcome)
     return 0
 
 
