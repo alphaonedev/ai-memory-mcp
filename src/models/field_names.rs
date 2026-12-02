@@ -107,6 +107,22 @@ pub const ATOM_OF: &str = "atom_of";
 pub const MENTIONED_ENTITY_ID: &str = "mentioned_entity_id";
 /// `attest_level` — wire/row field name.
 pub const ATTEST_LEVEL: &str = "attest_level";
+/// `shared_from` — id of the source row a `memory_share` copy was cloned from
+/// (#8513 re-owned-row provenance).
+pub const SHARED_FROM: &str = "shared_from";
+/// `shared_from_agent_id` — owner of the source row of a shared copy.
+pub const SHARED_FROM_AGENT_ID: &str = "shared_from_agent_id";
+/// `atomised_from` — id of the source row an atom was decomposed from (#8513).
+pub const ATOMISED_FROM: &str = "atomised_from";
+/// `atomised_from_agent_id` — owner of the source row of an atom (#8513).
+pub const ATOMISED_FROM_AGENT_ID: &str = "atomised_from_agent_id";
+/// `promoted_from` — id of the source row a promotion clone was built from.
+pub const PROMOTED_FROM: &str = "promoted_from";
+/// `promoted_from_agent_id` — owner of the source row of a promotion clone.
+pub const PROMOTED_FROM_AGENT_ID: &str = "promoted_from_agent_id";
+/// `attest_reset_reason` — why a re-owned clone dropped the source row's
+/// attestation (#8513): the clone path that re-owned it.
+pub const ATTEST_RESET_REASON: &str = "attest_reset_reason";
 /// `attestation_downgraded` — import/sync report field name.
 pub const ATTESTATION_DOWNGRADED: &str = "attestation_downgraded";
 /// `resolved_at` — wire/row field name for a checkpoint's resolution timestamp
@@ -499,6 +515,9 @@ pub const SENDER_POLICY_SEQ: &str = "sender_policy_seq";
 pub const SHAPE: &str = "shape";
 /// `signing_agent` — wire/row field name.
 pub const SIGNING_AGENT: &str = "signing_agent";
+/// `signature_verified` — skill / memory read payload flag (#8834): whether the
+/// stored signature was verified on this read.
+pub const SIGNATURE_VERIFIED: &str = "signature_verified";
 /// `similar_count` — boot / session_start payload annotation (#3352): how
 /// many other near-duplicate rows were collapsed into this representative.
 /// Absent when the cluster is a singleton (no wire noise on the common path).
@@ -581,6 +600,9 @@ pub const TRANSCRIPTS: &str = "transcripts";
 pub const TRANSITIVE_COUNT: &str = "transitive_count";
 /// `transitive_suspects` — MCP/HTTP `memory_dependents_of_invalidated`.
 pub const TRANSITIVE_SUSPECTS: &str = "transitive_suspects";
+/// `truncated` — `memory_skill_list` response flag (#8834): the listing
+/// reached `SKILL_LIST_PAGE_LIMIT` and more rows matched.
+pub const TRUNCATED: &str = "truncated";
 /// `unread_only` — wire/row field name.
 pub const UNREAD_ONLY: &str = "unread_only";
 /// `unretired` — #2024 skill-retire lifecycle response flag (bool; the
