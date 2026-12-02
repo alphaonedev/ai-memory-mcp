@@ -29,19 +29,19 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = Path(os.environ.get("TMPDIR_PURGE_WORKFLOWS") or str(REPO / ".github" / "workflows"))
 PRE_NAME = "Purge runner TMPDIR leftovers (#7748)"
 POST_NAME = PRE_NAME + " (post-job)"
-RUN = "python3 scripts/ci/clean_job_tmpdir.py --apply"
+RUN = "python3 -I scripts/ci/clean_job_tmpdir.py --apply"
 GUARD = (
     "runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || "
     "github.event.pull_request.head.repo.full_name == github.repository)"
 )
-DOCS_ONLY = "needs.classify.outputs.docs_only != 'true' && "
-# (workflow file, job id, docs-only clause on BOTH steps: ci.yml `check` needs classify and
-# required-contexts rule (b3) demands the guard on every non-checkout step)
+CI_PREFIX = "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && "
+DOCS_SUFFIX = " && steps.docs.outputs.docs_only != 'true'"
+# (workflow file, job id, pre-step expected if, post-step expected if, preceding step label)
 JOBS = (
-    ("ci.yml", "check", DOCS_ONLY),
-    ("cert-postgres-age.yml", "cert-postgres-age", ""),
-    ("postgres-ignored.yml", "postgres-ignored", ""),
-    ("session-boot-lifetime.yml", "lifetime-tests", ""),
+    ("ci.yml", "check", CI_PREFIX + GUARD, "always() && " + CI_PREFIX + GUARD, "Prune stale runner TMPDIR (#8634)"),
+    ("cert-postgres-age.yml", "cert-postgres-age", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
+    ("postgres-ignored.yml", "postgres-ignored", GUARD + DOCS_SUFFIX, "always() && " + GUARD, "Docs-only short-circuit (#9683)"),
+    ("session-boot-lifetime.yml", "lifetime-tests", GUARD, "always() && " + GUARD, "actions/checkout"),
 )
 SELF_HOSTED_RE = re.compile(r"^\s*(?:runs-on:.*|runner:.*)(self-hosted|linux-fed|macos-fed)")
 
@@ -93,32 +93,35 @@ def named(all_steps, name):
 
 class PurgeSteps(unittest.TestCase):
     def each_job(self):
-        for wf, job, docs in JOBS:
+        for wf, job, pre_if, post_if, after_label in JOBS:
             all_steps = steps(job_lines(read(WORKFLOWS / wf), job))
             self.assertTrue(all_steps, "%s %s: no steps parsed" % (wf, job))
-            yield wf, job, docs, all_steps
+            yield wf, job, pre_if, post_if, after_label, all_steps
 
     def test_pre_and_post_steps_exist_once_7748(self):
-        for wf, job, _, all_steps in self.each_job():
+        for wf, job, _, _, _, all_steps in self.each_job():
             self.assertEqual(len(named(all_steps, PRE_NAME)), 1, "%s %s pre" % (wf, job))
             self.assertEqual(len(named(all_steps, POST_NAME)), 1, "%s %s post" % (wf, job))
 
     def test_pre_step_is_first_after_checkout_with_exact_guard_7748(self):
-        for wf, job, docs, all_steps in self.each_job():
-            checkout = [i for i, s in enumerate(all_steps) if "uses: actions/checkout@" in s[0]]
-            self.assertEqual(len(checkout), 1, "%s %s checkout" % (wf, job))
+        for wf, job, pre_if, _, after_label, all_steps in self.each_job():
+            if after_label == "actions/checkout":
+                anchor = [i for i, s in enumerate(all_steps) if "uses: actions/checkout@" in s[0]]
+            else:
+                anchor = [i for i, s in enumerate(all_steps) if field(s, "name") == after_label]
+            self.assertEqual(len(anchor), 1, "%s %s anchor %s" % (wf, job, after_label))
             pre = named(all_steps, PRE_NAME)[0]
-            self.assertIs(all_steps[checkout[0] + 1], pre, "%s %s pre not right after checkout" % (wf, job))
-            self.assertEqual(field(pre, "if"), docs + GUARD, "%s %s" % (wf, job))
+            self.assertIs(all_steps[anchor[0] + 1], pre, "%s %s pre not right after %s" % (wf, job, after_label))
+            self.assertEqual(field(pre, "if"), pre_if, "%s %s" % (wf, job))
 
     def test_post_step_is_last_with_always_guard_7748(self):
-        for wf, job, docs, all_steps in self.each_job():
+        for wf, job, _, post_if, _, all_steps in self.each_job():
             post = named(all_steps, POST_NAME)[0]
             self.assertIs(all_steps[-1], post, "%s %s post is not the last step" % (wf, job))
-            self.assertEqual(field(post, "if"), "always() && " + docs + GUARD, "%s %s" % (wf, job))
+            self.assertEqual(field(post, "if"), post_if, "%s %s" % (wf, job))
 
     def test_steps_run_the_script_and_cannot_fail_silently_7748(self):
-        for wf, job, _, all_steps in self.each_job():
+        for wf, job, _, _, _, all_steps in self.each_job():
             for name in (PRE_NAME, POST_NAME):
                 step = named(all_steps, name)[0]
                 self.assertEqual(field(step, "run"), RUN, "%s %s %s" % (wf, job, name))
@@ -128,13 +131,13 @@ class PurgeSteps(unittest.TestCase):
         """Exactly one unconditional, fail-loud ``classify`` step runs this file (the SweepTestsRunInCi shape, #7160)."""
         me = "scripts/test/test_workflow_tmpdir_purge_7748.py"
         classify = steps(job_lines(read(WORKFLOWS / "ci.yml"), "classify"))
-        found = [s for s in classify if "unittest" in field(s, "run") and me in field(s, "run")]
+        found = [s for s in classify if "python3 -I" in field(s, "run") and me in field(s, "run")]
         self.assertEqual(len(found), 1, "no single classify step runs %s" % me)
         self.assertEqual(field(found[0], "if"), "", "the pin must run on every event")
         self.assertEqual(field(found[0], "continue-on-error"), "")
 
     def test_no_other_workflow_has_an_unpaired_self_hosted_job_7748(self):
-        covered = set(wf for wf, _, _ in JOBS)
+        covered = set(wf for wf, *_ in JOBS)
         for path in sorted(WORKFLOWS.glob("*.yml")):
             if path.name in covered:
                 continue

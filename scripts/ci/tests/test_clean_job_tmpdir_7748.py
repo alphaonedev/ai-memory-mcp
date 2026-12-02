@@ -10,6 +10,7 @@ live under <repo>/.local-runs/7748-<pid>/, never a tmp path.
 Run: python3 -m unittest discover -s scripts/ci/tests -p "test_clean_job_tmpdir_7748.py" -t scripts/ci/tests
 Python 3.9+, standard library only.
 """
+import importlib.util
 import io
 import os
 import shutil
@@ -20,8 +21,18 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "scripts" / "ci"))
-import clean_job_tmpdir as cjt  # noqa: E402
+
+
+def _load_cjt():
+    path = REPO / "scripts" / "ci" / "clean_job_tmpdir.py"
+    spec = importlib.util.spec_from_file_location("clean_job_tmpdir", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["clean_job_tmpdir"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+cjt = _load_cjt()
 
 MARKER = ".ai-memory-ci-purgeable"
 HOME = "/Users/fixture-home"
@@ -231,18 +242,42 @@ class Purge(Base):
         if os.geteuid() == 0:
             self.skipTest("root ignores directory modes")
         self.mark()
-        locked = self.tmp / "locked"
-        (locked / "inner").mkdir(parents=True)
-        (locked / "inner" / "f").write_text("x", encoding="utf-8")
+        # A directory deeper than safe_remove.MAX_TREE_DEPTH is refused before any unlink.
+        deep = self.tmp / "too-deep"
+        cur = deep
+        for i in range(cjt.safe_remove.MAX_TREE_DEPTH + 3):
+            cur = cur / ("d%d" % (i % 10))
+        cur.mkdir(parents=True)
+        (cur / "f").write_text("x", encoding="utf-8")
         (self.tmp / "ok.db").write_text("x", encoding="utf-8")
-        os.chmod(str(locked / "inner"), 0o500)
         rc, out, _ = run_main(["--apply", "--tmpdir", str(self.tmp)], {})
         self.assertEqual(rc, 0)
         self.assertNotIn("failed=0", out)
-        self.assertIn("failed=", out)
+        self.assertIn("failed=1", out)
         self.assertTrue((self.tmp / MARKER).exists())
         self.assertFalse((self.tmp / "ok.db").exists())
         self.assertTrue(self.tmp.is_dir())
+
+    def test_uses_safe_remove_nofollow_and_no_shutil_rmtree_7748(self):
+        import ast
+        src = (REPO / "scripts" / "ci" / "clean_job_tmpdir.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        imported = {alias.name for n in ast.walk(tree) if isinstance(n, ast.Import) for alias in n.names}
+        imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+        self.assertNotIn("shutil", imported)
+        self.assertIn("safe_remove.check_and_remove", src)
+        self.assertIn("safe_remove.DIR_OPEN_FLAGS", src)
+        # Read-only subdir inside tmpdir is healed via fchmod through O_NOFOLLOW dir_fd and removed cleanly.
+        self.mark()
+        ro_tree = self.tmp / "ro-tree"
+        (ro_tree / "inner").mkdir(parents=True)
+        (ro_tree / "inner" / "f").write_text("x", encoding="utf-8")
+        os.chmod(str(ro_tree / "inner"), 0o500)
+        rc, out, _ = run_main(["--apply", "--tmpdir", str(self.tmp)], {})
+        self.assertEqual(rc, 0)
+        self.assertIn("removed=1", out)
+        self.assertIn("failed=0", out)
+        self.assertEqual(self.names(), [MARKER])
 
     def test_unlistable_dir_is_a_notice_not_a_traceback_7748(self):
         if os.geteuid() == 0:
@@ -287,10 +322,9 @@ class Purge(Base):
 
 
 class Escaping(Base):
-    """Every print site that embeds a name or a path goes through ``_esc`` (#7748, review r2 F7)."""
+    """Every print site that embeds a name or a path goes through ``workflow_annotation`` (#7748, #9365)."""
 
     NAME = "x\n::error::y%0A\r"
-    ESCAPED = "x%0A::error::y%250A%0D"
 
     def lf_dir(self, marked=True):
         path = self.root / "runner" / ("t" + self.NAME)
@@ -309,31 +343,38 @@ class Escaping(Base):
                 self.assertTrue(line.startswith("::notice::clean_job_tmpdir:"), text)
         self.assertNotIn("\n::error::", text)
         self.assertNotIn("\r", text)
+        self.assertNotIn("##[", text)
         self.assertIn(needle, text)
 
-    def test_esc_escapes_percent_first_7748(self):
-        self.assertEqual(cjt._esc("a%0A\n"), "a%250A%0A")
-        self.assertEqual(cjt._esc("\r%"), "%0D%25")
+    def test_workflow_annotation_escapes_percent_newlines_and_v1_7748(self):
+        escaped = cjt.wa.safe_text("a%0A\n::error::##[cmd]\r")
+        self.assertNotIn("%", escaped)
+        self.assertNotIn("\n", escaped)
+        self.assertNotIn("\r", escaped)
+        self.assertNotIn("::", escaped)
+        self.assertNotIn("##[", escaped)
 
     def test_removal_line_escaped_7748(self):
         self.mark()
         (self.tmp / self.NAME).write_text("x", encoding="utf-8")
         rc, out, err = run_main(["--tmpdir", str(self.tmp)], {})
         self.assertEqual(rc, 0)
-        self.assert_no_injection(out, err, "would remove " + self.ESCAPED)
+        self.assert_no_injection(out, err, cjt.wa.log_line("would remove " + self.NAME))
 
     def test_failed_removal_line_escaped_7748(self):
         if os.geteuid() == 0:
             self.skipTest("root ignores directory modes")
         self.mark()
-        locked = self.tmp / self.NAME
-        (locked / "inner").mkdir(parents=True)
-        (locked / "inner" / "f").write_text("x", encoding="utf-8")
-        os.chmod(str(locked / "inner"), 0o500)
+        deep = self.tmp / self.NAME
+        cur = deep
+        for i in range(cjt.safe_remove.MAX_TREE_DEPTH + 3):
+            cur = cur / ("d%d" % (i % 10))
+        cur.mkdir(parents=True)
+        (cur / "f").write_text("x", encoding="utf-8")
         rc, out, err = run_main(["--apply", "--tmpdir", str(self.tmp)], {})
         self.assertEqual(rc, 0)
         self.assertIn("failed=1", out)
-        self.assert_no_injection(out, err, "failed " + self.ESCAPED + ":")
+        self.assert_no_injection(out, err, cjt.wa.log_line("failed " + self.NAME + ":"))
 
     def test_noncanonical_notice_escaped_7748(self):
         real = self.lf_dir()
@@ -342,7 +383,7 @@ class Escaping(Base):
         rc, out, err = run_main(["--apply", "--tmpdir", str(link)], {})
         self.assertEqual(rc, 0)
         self.assertIn("non-canonical", out)
-        self.assert_no_injection(out, err, "l" + self.ESCAPED)
+        self.assert_no_injection(out, err, cjt.wa.safe_text("l" + self.NAME))
         self.assertEqual(sorted(p.name for p in real.iterdir()), [MARKER])
 
     def test_refusal_notice_escaped_7748(self):
@@ -350,7 +391,7 @@ class Escaping(Base):
         rc, out, err = run_main(["--apply", "--tmpdir", str(path)], {})
         self.assertEqual(rc, 0)
         self.assertIn("refusing", out)
-        self.assert_no_injection(out, err, "t" + self.ESCAPED)
+        self.assert_no_injection(out, err, cjt.wa.safe_text("t" + self.NAME))
 
     def test_summary_line_escaped_7748(self):
         path = self.lf_dir()
@@ -358,7 +399,7 @@ class Escaping(Base):
         rc, out, err = run_main(["--apply", "--tmpdir", str(path)], {})
         self.assertEqual(rc, 0)
         self.assertIn("removed=1", out)
-        self.assert_no_injection(out, err, "dir=" + cjt._esc(path))
+        self.assert_no_injection(out, err, cjt.wa.log_line("dir=" + str(path)))
 
     def test_cannot_list_notice_escaped_7748(self):
         if os.geteuid() == 0:
@@ -371,7 +412,7 @@ class Escaping(Base):
             os.chmod(str(path), 0o755)
         self.assertEqual(rc, 0)
         self.assertIn("cannot list", out)
-        self.assert_no_injection(out, err, "t" + self.ESCAPED)
+        self.assert_no_injection(out, err, cjt.wa.safe_text("t" + self.NAME))
 
 
 if __name__ == "__main__":
