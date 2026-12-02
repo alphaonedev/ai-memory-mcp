@@ -1094,7 +1094,7 @@ pub fn unlink_gate(
     caller: &str,
     site: crate::identity::owner_stamp::MutationSite,
 ) -> Option<axum::response::Response> {
-    use crate::identity::owner_stamp::unlink_admitted;
+    use crate::identity::owner_stamp::{LinkEndpoint, UnlinkVerdict, unlink_verdict};
     if caller == crate::identity::sentinels::DAEMON_PRINCIPAL {
         return None;
     }
@@ -1105,13 +1105,13 @@ pub fn unlink_gate(
     let Some(src) = source else {
         return Some(not_visible_refusal(resource));
     };
-    let admitted = unlink_admitted(
-        &src.metadata,
-        target.map(|(t, _)| &t.metadata),
+    let admitted = unlink_verdict(
+        LinkEndpoint::of(&src.metadata),
+        target.map_or(LinkEndpoint::Absent, |(t, _)| LinkEndpoint::of(&t.metadata)),
         source_id,
         caller,
         site,
-    );
+    ) == UnlinkVerdict::Admit;
     if admitted {
         return None;
     }
