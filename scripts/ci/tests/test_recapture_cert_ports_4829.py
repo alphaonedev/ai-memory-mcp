@@ -51,10 +51,11 @@ OLD_SCRIPT_NAMES = (
     'recapture-cert-eba96b307-posture.sh', 'recapture-cert-f32c-posture.sh')
 PORT_NOTE = 'since ported to `scripts/recapture-cert-3607-posture.py --cert %s`'
 # Docs that cite an old script by name -> (old script name, cert id it ports to).
+# Note (#6124): `docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md` has a
+# frozen pre-marker region while `STATUS=VOID` (and its append-only Amendment
+# ledger accepts only section 7 watched paths), so the #4829 port notes live in
+# the per-bundle SANITIZATION.md records below.
 CITING_DOCS = {
-    'docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md': (
-        ('recapture-cert-eba96b307-posture.sh', 'eba96b307'),
-        ('recapture-cert-f32c-posture.sh', 'f32c18dad')),
     'docs/compliance/evidence/cert-92209ad91/SANITIZATION.md': (
         ('recapture-cert-9220-posture.sh', '92209ad91'),
         ('recapture-cert-f32c-posture.sh', 'f32c18dad')),
@@ -356,9 +357,16 @@ class Records4829(unittest.TestCase):
         self.assertNotIn('no number changed', row)
 
     def test_certification_doc_points_at_the_amendment(self):
-        text = self.read('docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md')
-        self.assertIn('The recapture script was amended after this issue', text)
-        self.assertIn('`recapture-posture.sh` row of `cert-385da3a05/SANITIZATION.md`', text)
+        # #6124: the pre-marker region of ENTERPRISE-FEDERATION-CERTIFICATION.md
+        # is frozen while STATUS=VOID, so the #4829/#4830 recapture amendment is
+        # recorded in cert-385da3a05/SANITIZATION.md rather than modifying the
+        # frozen pre-marker text.
+        cert_doc = self.read('docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md')
+        self.assertIn('## Amendment ledger (rule B, append-only)', cert_doc)
+        sanitization = self.read('docs/compliance/evidence/cert-385da3a05/SANITIZATION.md')
+        self.assertIn('`recapture-posture.sh`', sanitization)
+        self.assertIn('#4829', sanitization)
+        self.assertIn('#4830', sanitization)
 
 
 if __name__ == '__main__':
