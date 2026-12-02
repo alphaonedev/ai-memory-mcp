@@ -578,11 +578,25 @@ fn handle_store_inner(
             crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
             IncomingAttestation::CallerSigned
         } else if crate::identity::session_signer::covers(&agent_id) {
-            // #9926 / #10408 — defer `seal_sync` into the write transaction
-            // that persists the row (or let merge/synthesis detours re-seal
-            // inside their own write transaction). Sealing before permissions,
-            // governance, conflict, quota, or insert would commit a spent
-            // `attested_write_ledger` row on every refusal or merge detour.
+            // #9926 / #10408 — defer `seal_sync` (and its `attested_write_ledger`
+            // admission) into the write transaction that persists the row, while
+            // running the pure, ledger-free pre-seal normalizations up front:
+            // 1. scrub caller-supplied `attest_level` / `write_signature` and
+            //    stamp `claimed` so `mem_payload` entering K9 / governance /
+            //    `pending_actions` can never carry forged attestation metadata;
+            // 2. normalize `created_at` to storage-stable µs-RFC3339 so synthesis
+            //    provenance rows pass `reseal_row_sync`'s stability check;
+            // 3. run `redact_before_sign` so exact-dup merges and cached
+            //    `source_embedding` vectors operate on the storage-redacted form.
+            if let Some(obj) = mem.metadata.as_object_mut() {
+                obj.remove(crate::models::field_names::ATTEST_LEVEL);
+                obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+            }
+            crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
+            if !crate::identity::attest::created_at_is_storage_stable(&mem.created_at) {
+                mem.created_at = crate::identity::attest::now_attestable_rfc3339();
+            }
+            crate::identity::attest::redact_before_sign(&mut mem);
             IncomingAttestation::SessionSealed
         } else {
             // #3018 — stamp `attest_level` UNCONDITIONALLY on the unsigned
@@ -1137,11 +1151,58 @@ fn handle_store_inner(
     // same viewer every MCP read lane resolves), so a `(title, namespace)`
     // holder this caller cannot read is refused typed and unnamed.
     let store_viewer = crate::identity::resolve_read_visibility_caller();
-    // #10408 — run `seal_sync` and the row insert inside ONE write transaction
-    // so any post-seal insert refusal/failure rolls back the replay-ledger
+    // #10408 — run `seal_sync` (or fallback merge `reseal_merged_row`),
+    // post-seal metadata validation, and row persistence inside ONE write
+    // transaction so any post-seal refusal/failure rolls back the replay-ledger
     // admission atomically.
     let mut seal_refusal: Option<String> = None;
     let insert_result = crate::storage::in_write_txn(conn, || {
+        // Under `on_conflict=merge` for a signed write, an existing `(title,
+        // namespace)` holder may have been missed by the 5-row FTS5 `exact_dup`
+        // probe (or raced in). Re-check under the write lock so we update +
+        // `reseal_merged_row` over the surviving row's real `created_at`
+        // instead of signing a fresh `mem.created_at` and letting SQLite's
+        // `ON CONFLICT DO UPDATE` keep the old `created_at`.
+        if matches!(on_conflict, OnConflict::Merge)
+            && matches!(
+                incoming,
+                IncomingAttestation::SessionSealed | IncomingAttestation::CallerSigned
+            )
+            && let Some(existing_id) =
+                db::find_by_title_namespace(conn, &mem.title, &mem.namespace, None)?
+            && let Some(dup) = db::get(conn, &existing_id)?
+        {
+            if let Some(caller) = mutation_caller.as_deref()
+                && !synthesis::caller_may_mutate(&dup, caller)
+            {
+                synthesis::audit_mutation_refusal(crate::audit::AuditAction::Update, &dup, caller);
+                anyhow::bail!(
+                    seal_refusal
+                        .insert(crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY.to_string())
+                        .clone()
+                );
+            }
+            crate::storage::consult_why_trace_gate(&mem)?;
+            let preserved_metadata =
+                crate::identity::preserve_provenance_keys_for_merge(&dup.metadata, &mem.metadata);
+            let _ = db::update(
+                conn,
+                &dup.id,
+                None,
+                Some(mem.content.as_str()),
+                Some(&mem.tier),
+                None,
+                Some(&mem.tags),
+                Some(mem.priority),
+                Some(mem.confidence),
+                None,
+                Some(&preserved_metadata),
+            )?;
+            if let Err(reason) = incoming.reseal_merged_row(conn, &dup.id, &agent_id) {
+                anyhow::bail!(seal_refusal.insert(reason).clone());
+            }
+            return Ok(dup.id);
+        }
         if matches!(incoming, IncomingAttestation::SessionSealed) {
             use crate::identity::session_signer::{SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync};
             // The unsigned gate was skipped because the signer covers this
@@ -1155,8 +1216,16 @@ fn handle_store_inner(
                     anyhow::bail!(seal_refusal.insert(reason).clone());
                 }
             }
+            if let Err(e) = crate::validate::validate_metadata(&mem.metadata) {
+                anyhow::bail!(seal_refusal.insert(e.to_string()).clone());
+            }
         }
-        if matches!(on_conflict, OnConflict::Error) {
+        if matches!(on_conflict, OnConflict::Error)
+            || matches!(
+                incoming,
+                IncomingAttestation::SessionSealed | IncomingAttestation::CallerSigned
+            )
+        {
             db::insert_no_overwrite_as(conn, &mem, store_viewer.as_deref())
         } else {
             db::insert_as(conn, &mem, store_viewer.as_deref())

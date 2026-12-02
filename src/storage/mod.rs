@@ -12293,6 +12293,8 @@ pub fn entity_register(
                     }
                     SealOutcome::Refused(reason) => return Err(crate::errors::refusal(reason)),
                 }
+                crate::validate::validate_metadata(&mem.metadata)
+                    .context("entity metadata exceeds size limit")?;
             }
             let id = insert(conn, &mem).context("insert entity memory")?;
             (id, true)
@@ -24312,11 +24314,45 @@ pub fn execute_pending_action_gated(
                 })?;
                 // Stamp fresh id + timestamps so the execution is idempotent on replay.
                 mem.id = uuid::Uuid::new_v4().to_string();
-                let now = Utc::now().to_rfc3339();
-                mem.created_at.clone_from(&now);
-                mem.updated_at = now;
                 mem.access_count = 0;
-                let actual_id = insert(conn, &mem)?;
+                // #4357 / #10408 — scrub substrate-stamped attestation keys from the
+                // queued payload before persisting (any prior signature would not verify
+                // against the re-stamped `created_at` and caller metadata must never
+                // smuggle `agent_attested`).
+                if let Some(obj) = mem.metadata.as_object_mut() {
+                    obj.remove(field_names::ATTEST_LEVEL);
+                    obj.remove(field_names::WRITE_SIGNATURE);
+                }
+                let session_agent = crate::identity::session_signer::covers(&pa.requested_by)
+                    .then_some(pa.requested_by.as_str());
+                let actual_id = if let Some(agent) = session_agent {
+                    let now = crate::identity::attest::now_attestable_rfc3339();
+                    mem.created_at.clone_from(&now);
+                    mem.updated_at = now;
+                    connection::in_write_txn(conn, || {
+                        use crate::identity::session_signer::{
+                            SEAL_REFUSAL_PREFIX, SealOutcome, seal_sync,
+                        };
+                        match seal_sync(conn, &mut mem, agent) {
+                            SealOutcome::Signed => {}
+                            SealOutcome::UnsignedOtherAgent => {
+                                return Err(crate::errors::refusal(SEAL_REFUSAL_PREFIX));
+                            }
+                            SealOutcome::Refused(reason) => {
+                                return Err(crate::errors::refusal(reason));
+                            }
+                        }
+                        crate::validate::validate_metadata(&mem.metadata)
+                            .context("pending store metadata exceeds size limit")?;
+                        insert(conn, &mem)
+                    })?
+                } else {
+                    let now = Utc::now().to_rfc3339();
+                    mem.created_at.clone_from(&now);
+                    mem.updated_at = now;
+                    crate::identity::attest::stamp_claimed_if_absent(&mut mem.metadata);
+                    insert(conn, &mem)?
+                };
                 Some(actual_id)
             }
         }
