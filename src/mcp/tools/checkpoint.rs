@@ -341,6 +341,7 @@ pub fn handle_checkpoint_resolve(
                 principal,
                 crate::coordination_guard::RESOLVE_CHECKPOINT_OP,
             )
+            .map_err(String::from)
         })?;
     }
 

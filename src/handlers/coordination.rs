@@ -821,13 +821,17 @@ pub async fn resolve_checkpoint(
             )
                 .into_response();
         }
-        if let Err(msg) = crate::coordination_guard::bind_claimed_identity(
+        if let Err(err) = crate::coordination_guard::bind_claimed_identity(
             crate::mcp::param_names::RESOLVED_BY,
             claimed,
             crate::coordination_guard::ActingPrincipal::Authenticated(&node_agent_id),
             crate::coordination_guard::RESOLVE_CHECKPOINT_OP,
         ) {
-            return (StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": err.to_string()})),
+            )
+                .into_response();
         }
     }
     // Only the two terminal resolution states are accepted — same filter as the

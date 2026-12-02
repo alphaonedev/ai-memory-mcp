@@ -500,6 +500,7 @@ pub(crate) fn forward_action_transition_to_http(
                 principal,
                 crate::coordination_guard::TRANSITION_ACTION_OP,
             )
+            .map_err(String::from)
         })?;
     }
     let agent_id = crate::identity::resolve_governance_subject(

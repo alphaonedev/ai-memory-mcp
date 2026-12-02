@@ -192,6 +192,26 @@ pub fn with_mcp_principal<T>(
     f(ActingPrincipal::from_mcp_caller(caller.as_deref()))
 }
 
+/// #8759 — typed refusal returned by [`bind_claimed_identity`] when a
+/// caller-supplied identity field does not match the authenticated acting
+/// principal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActingIdentityMismatchError(String);
+
+impl std::fmt::Display for ActingIdentityMismatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ActingIdentityMismatchError {}
+
+impl From<ActingIdentityMismatchError> for String {
+    fn from(err: ActingIdentityMismatchError) -> Self {
+        err.0
+    }
+}
+
 /// #8759 — the ONE comparison between a caller-supplied holder / claimant
 /// field and the authenticated acting principal. A coordination mutation
 /// never takes its acting identity from a request field: the field may only
@@ -204,6 +224,7 @@ pub fn with_mcp_principal<T>(
 /// `identity::resolve_http_agent_id` precedent).
 ///
 /// # Errors
+/// [`ActingIdentityMismatchError`] formatting as
 /// `"acting_identity_mismatch: caller '<principal>' may only <op> as itself
 /// (<field> '<claimed>')"` when `claimed` differs from an authenticated
 /// principal.
@@ -212,12 +233,14 @@ pub fn bind_claimed_identity(
     claimed: &str,
     principal: ActingPrincipal<'_>,
     op: &str,
-) -> Result<(), String> {
+) -> Result<(), ActingIdentityMismatchError> {
     match principal {
-        ActingPrincipal::Authenticated(caller) if caller != claimed => Err(format!(
-            "{ACTING_IDENTITY_MISMATCH}: caller '{caller}' may only {op} as itself \
-             ({field} '{claimed}')"
-        )),
+        ActingPrincipal::Authenticated(caller) if caller != claimed => {
+            Err(ActingIdentityMismatchError(format!(
+                "{ACTING_IDENTITY_MISMATCH}: caller '{caller}' may only {op} as itself \
+                 ({field} '{claimed}')"
+            )))
+        }
         ActingPrincipal::Authenticated(_) | ActingPrincipal::SingleOperator => Ok(()),
     }
 }
