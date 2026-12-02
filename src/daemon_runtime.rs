@@ -8823,6 +8823,8 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
             "links_read": report.links_read,
             "links_written": report.links_written,
             "links_skipped": report.links_skipped,
+            "atom_parents_absent": report.atom_parents_absent, // #10411 F1
+            "atom_parents_absent_warnings": report.atom_parents_absent_warnings,
             "batches": report.batches,
             "errors": report.errors,
             "dry_run": report.dry_run,
@@ -8842,6 +8844,7 @@ async fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         println!("  links_read:        {}", report.links_read);
         println!("  links_written:     {}", report.links_written);
         println!("  links_skipped:     {}", report.links_skipped);
+        println!("{}", report.atom_parents_absent_text());
         println!("  batches:           {}", report.batches);
         println!("  dry_run:           {}", report.dry_run);
         println!("  errors:            {}", report.errors.len());

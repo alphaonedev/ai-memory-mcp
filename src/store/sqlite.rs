@@ -3489,6 +3489,32 @@ impl MemoryStore for SqliteStore {
         db::export_links(&conn).map_err(box_err)
     }
 
+    async fn read_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        ids: &[String],
+    ) -> StoreResult<Vec<crate::portability::dto::AtomColumnsDto>> {
+        super::require_atom_columns_admin(ctx, super::OP_READ_ATOM_COLUMNS)?;
+        let conn = self.state.lock().await;
+        crate::portability::atom_columns::read(&conn, ids).map_err(box_err)
+    }
+
+    async fn apply_atom_columns(
+        &self,
+        ctx: &CallerContext,
+        entries: &[crate::portability::dto::AtomColumnsDto],
+    ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
+        super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
+        let conn = self.state.lock().await;
+        // ONE BEGIN IMMEDIATE transaction for the whole sidecar: a refusal
+        // drops the guard (ROLLBACK) and leaves every column as it was.
+        let txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let applied = crate::portability::atom_columns::apply(&conn, entries, &|_| true)
+            .map_err(|e| super::atom_columns_store_err(&e))?;
+        txn.commit().map_err(box_err)?;
+        Ok(applied)
+    }
+
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,
