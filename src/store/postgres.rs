@@ -149,6 +149,8 @@ mod link_audit_7095;
 mod archive_purge_9945;
 // #9946 — full-row paged reader and idempotent writer for `archived_memories` migration.
 mod archive_migrate_9946;
+// #9466 — PostgreSQL `delete_link` owner-read gate helper (`qual_10` budget).
+mod delete_link_owner_9466;
 // v1.0.0 #10021 — PostgreSQL-native exact backup and restore (qual_10 budget).
 mod native_backup;
 // v1.0.0 #5035 — the lifetime schema-ahead write gate (qual_10 budget).
@@ -26335,83 +26337,12 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("begin delete_link tx", e))?;
 
-        // v1.0.0 #3275 — SAL-side caller-owns gate (defense-in-depth with the
-        // #939 HTTP `delete_link` gate; closes the latent owner-blind funnel a
-        // future SAL caller could reach). Pre-fix this discarded `_ctx` and let
-        // any caller sever any edge by (source, target). A non-owner gets
-        // `Ok(false)` — the same "no edge removed" a truly-absent edge gives,
-        // so there is no existence oracle. Endpoint owners are read INSIDE the
-        // tx (raw metadata, unfiltered by lifecycle). Operator lanes
-        // (`ctx.bypass_visibility`) skip the gate.
-        // #9466 — each owner is read with its JSON type, so a present
-        // non-string `agent_id` refuses with a named error, and an absent row
-        // is `LinkEndpoint::Absent` (a refusal, never an unstamped row): the
-        // ONE shared predicate (`delete_link_gate`). Both endpoint rows are
-        // read `FOR SHARE` inside the DELETE's transaction (E-6), so no
-        // writer can re-stamp or delete an endpoint between the decision and
-        // the DELETE.
-        if !ctx.bypass_visibility {
-            /// `(jsonb_typeof(field), field text)` of one owner field.
-            type OwnerCols = (Option<String>, Option<String>);
-            /// The source row's owner and addressee [`OwnerCols`], flattened.
-            type SourceCols = (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            );
-            let source: Option<SourceCols> = sqlx::query_as(crate::store::delete_link_owner_sql(
-                source_id,
-                "SELECT jsonb_typeof(metadata->'agent_id'), metadata->>'agent_id', \
-                     jsonb_typeof(metadata->'target_agent_id'), metadata->>'target_agent_id' \
-                     FROM memories WHERE id = $1 FOR SHARE",
-            ))
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(crate::store::DELETE_LINK_SOURCE_LOOKUP, e))?;
-            let target: Option<OwnerCols> = sqlx::query_as(crate::store::delete_link_owner_sql(
-                target_id,
-                "SELECT jsonb_typeof(metadata->'agent_id'), metadata->>'agent_id' \
-                 FROM memories WHERE id = $1 FOR SHARE",
-            ))
-            .bind(target_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| to_store_err(crate::store::DELETE_LINK_TARGET_LOOKUP, e))?;
-            let source = source.as_ref().map_or(
-                crate::store::LinkEndpoint::Absent,
-                |(owner_type, owner, addressee_type, addressee)| {
-                    crate::store::LinkEndpoint::of_pg(
-                        owner_type.as_deref(),
-                        owner.as_deref(),
-                        addressee_type.as_deref(),
-                        addressee.as_deref(),
-                    )
-                },
-            );
-            let target = target.as_ref().map_or(
-                crate::store::LinkEndpoint::Absent,
-                |(owner_type, owner)| {
-                    crate::store::LinkEndpoint::of_pg(
-                        owner_type.as_deref(),
-                        owner.as_deref(),
-                        None,
-                        None,
-                    )
-                },
-            );
-            if !crate::store::delete_link_gate(
-                source,
-                target,
-                source_id,
-                ctx.effective_principal(),
-                crate::identity::owner_stamp::MutationSite::postgres(
-                    crate::identity::owner_stamp::funnel::UNLINK,
-                ),
-            )? {
-                return Ok(false);
-            }
+        // #9466 / #3275 — SAL-side caller-owns gate (`FOR SHARE` inside the
+        // DELETE tx via `delete_link_gate`; extracted for `qual_10` budget).
+        if !delete_link_owner_9466::check_delete_link_owner(&mut tx, ctx, source_id, target_id)
+            .await?
+        {
+            return Ok(false);
         }
 
         let res = sqlx::query("DELETE FROM memory_links WHERE source_id = $1 AND target_id = $2")
