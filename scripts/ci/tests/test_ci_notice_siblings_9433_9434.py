@@ -137,11 +137,18 @@ IMPACT_RC_TABLE = {
 # Exceptions that are not OSError, raised at the open and at a read of the log: never mapped to READ_FAIL_RC.
 NOT_OSERROR_CLASSES = ("ValueError", "RuntimeError", "UnicodeDecodeError", "MemoryError", "TypeError")
 INJECT_POINTS = ("open", "read")
-# A python3 stand-in that runs the REAL impact program text (argv: -I -c <program> <log>) with the open or the
-# reads of the log raising the exception named in the environment.
+# A python3 stand-in that runs the REAL impact program (either inline ``-I -c <program> <log>`` or script
+# ``-I <script> <log>``) with the open or the reads of the log raising the exception named in the environment.
 IMPACT_INJECT_SHIM = '''import builtins, os
-program = sys.argv[3]
-sys.argv = ["-c"] + sys.argv[4:]
+if sys.argv[2] == "-c":
+    program = sys.argv[3]
+    filename = "<impact-step>"
+    sys.argv = ["-c"] + sys.argv[4:]
+else:
+    filename = sys.argv[2]
+    with open(filename, "r", encoding="utf-8") as _fh:
+        program = _fh.read()
+    sys.argv = sys.argv[2:]
 kind = os.environ["INJECT_CLASS"]
 point = os.environ["INJECT_AT"]
 def make():
@@ -172,13 +179,20 @@ def fake_open(path, *args, **kwargs):
         raise make()
     return FailingLog(real_open(path, *args, **kwargs))
 builtins.open = fake_open
-exec(compile(program, "<impact-step>", "exec"), {"__name__": "__main__"})'''
-# A python3 stand-in that runs the REAL impact program text and replaces the log with the form named in SWAP_TO
+exec(compile(program, filename, "exec"), {"__name__": "__main__", "__file__": filename})'''
+# A python3 stand-in that runs the REAL impact program and replaces the log with the form named in SWAP_TO
 # right after the program's type check of it returns: the change of type between the check and the open, made
 # deterministic.
 IMPACT_SWAP_SHIM = '''import os
-program = sys.argv[3]
-sys.argv = ["-c"] + sys.argv[4:]
+if sys.argv[2] == "-c":
+    program = sys.argv[3]
+    filename = "<impact-step>"
+    sys.argv = ["-c"] + sys.argv[4:]
+else:
+    filename = sys.argv[2]
+    with open(filename, "r", encoding="utf-8") as _fh:
+        program = _fh.read()
+    sys.argv = sys.argv[2:]
 swap_to = os.environ["SWAP_TO"]
 real_stat = os.stat
 def stat_then_swap(path, *args, **kwargs):
@@ -191,7 +205,7 @@ def stat_then_swap(path, *args, **kwargs):
             os.mkdir(path)
     return result
 os.stat = stat_then_swap
-exec(compile(program, "<impact-step>", "exec"), {"__name__": "__main__"})'''
+exec(compile(program, filename, "exec"), {"__name__": "__main__", "__file__": filename})'''
 IMPACT_SWAP_FORMS = ("fifo", "directory")
 TRUST_DIR_MODE = 0o700
 TRUST_FILES = {"__init__.py": b"", "common.py": b"# trusted common 9434\n",
@@ -863,6 +877,9 @@ class ClassSiblings9433(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.box = Sandbox()
+        impact_helper = cls.box.root / "scripts" / "ci" / "print_impact_log.py"
+        impact_helper.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / "scripts" / "ci" / "print_impact_log.py", impact_helper)
 
     @classmethod
     def tearDownClass(cls):

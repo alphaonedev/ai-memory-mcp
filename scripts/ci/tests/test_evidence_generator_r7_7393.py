@@ -157,11 +157,19 @@ class GateInMemory7618(GatesRun):
         with mock.patch.object(r, "run", side_effect=spy):
             r.gates("0" * 40, "")
         runs = spy.python_runs()
-        self.assertEqual(len(runs), 3)
+        self.assertEqual(len(runs), 5)
         for argv in runs:
+            self.assertEqual(argv[1], "-I", argv)
+        expiry_calls = [(a, kw) for a, kw in spy.calls if a[0] == sys.executable and a[2] == "-c"]
+        self.assertEqual(len(expiry_calls), 3)
+        for argv, _kw in expiry_calls:
             self.assertEqual(argv[1:3], ["-I", "-c"], argv)
-        stdin = [kw.get("stdin_data") for a, kw in spy.calls if a[0] == sys.executable]
+        stdin = [kw.get("stdin_data") for _a, kw in expiry_calls]
         self.assertTrue(all(isinstance(s, bytes) and b"REAL-GATE" in s for s in stdin), stdin)
+        script_calls = [a for a, _kw in spy.calls if a[0] == sys.executable and a[2] != "-c"]
+        self.assertEqual(len(script_calls), 2)
+        for argv in script_calls:
+            self.assertTrue(argv[2].endswith(".py"), argv)
 
     def test_a_module_planted_beside_the_checkout_never_replaces_the_gate_7618(self):
         rc, r, wt, tip = self.prepare()
