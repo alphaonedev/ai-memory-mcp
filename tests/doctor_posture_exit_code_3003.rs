@@ -177,6 +177,45 @@ fn unrecognised_posture_gate_tokens_refuse_boot_and_fail_doctor_8752() {
 
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let home = scratch_home();
+        let bad_bytes = std::ffi::OsStr::from_bytes(b"\xff\xfe");
+        let mut cmd = armed_failing_cmd(&home);
+        cmd.env("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", bad_bytes);
+        let out = cmd.args(["boot"]).output().expect("spawn ai-memory boot");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "non-UTF-8 posture gate token must refuse boot (exit 1); stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE")
+                && stderr.contains("not valid UTF-8"),
+            "refusal for non-UTF-8 must name env var and UTF-8 reason; stderr:\n{stderr}"
+        );
+
+        let mut doc_cmd = armed_failing_cmd(&home);
+        doc_cmd.env("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", bad_bytes);
+        let doc_out = doc_cmd
+            .args(["doctor", "--posture", "enterprise-federation"])
+            .output()
+            .expect("spawn ai-memory doctor --posture");
+        let doc_stdout = String::from_utf8_lossy(&doc_out.stdout);
+        assert_eq!(
+            doc_out.status.code(),
+            Some(2),
+            "doctor --posture with non-UTF-8 token must exit 2; stdout:\n{doc_stdout}"
+        );
+        assert!(
+            doc_stdout.contains("not valid UTF-8"),
+            "doctor --posture with non-UTF-8 token must flag UTF-8 reason; stdout:\n{doc_stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 #[test]

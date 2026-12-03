@@ -863,10 +863,19 @@ pub fn parse_enterprise_federation_posture_required(raw: Option<&str>) -> anyhow
 /// environment using [`parse_enterprise_federation_posture_required`] (#8752).
 ///
 /// # Errors
-/// Propagates the parse error for any unrecognised token (fail-closed).
+/// Propagates the parse error for any unrecognised or non-UTF-8 token
+/// (fail-closed).
 pub fn resolve_enterprise_federation_posture_required() -> anyhow::Result<bool> {
-    let raw = std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE).ok();
-    parse_enterprise_federation_posture_required(raw.as_deref())
+    match std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE) {
+        Ok(raw) => parse_enterprise_federation_posture_required(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!(
+            "{ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE} is not valid UTF-8 \
+             (expected a truthy token: \"1\", \"true\", \"yes\", \"on\" to arm the \
+             enterprise-federation boot gate, or a falsy token: \"0\", \"false\", \"no\", \
+             \"off\" / unset to disarm it)"
+        ),
+    }
 }
 
 /// `true` when the operator has opted into the boot-refusing
