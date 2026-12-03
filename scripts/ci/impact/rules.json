@@ -26,6 +26,7 @@
       "scripts/ci/tests/test_pg_isolated_binary.py",
       "scripts/ci/tests/test_retired_alias_walk_3627.py",
       "scripts/ci/tests/test_docs_crypto_erase_census_walk_8346.py",
+      "scripts/ci/tests/test_mcp_protocol_revision_walk_6157.py",
       "scripts/ci/tests/test_check_no_cn_ai_vendor.py",
       "scripts/ci/tests/test_debt_doc_anchors_8599.py"
     ],
@@ -43,6 +44,11 @@
       {
         "rust": "src/encryption/mod.rs",
         "guard": "scripts/ci/tests/test_docs_crypto_erase_census_walk_8346.py",
+        "roots": ["docs"]
+      },
+      {
+        "rust": "tests/mcp_protocol_revision_ssot_6157.rs",
+        "guard": "scripts/ci/tests/test_mcp_protocol_revision_walk_6157.py",
         "roots": ["docs"]
       }
     ],
@@ -78,7 +84,19 @@
       "docs/reviews/gpt6-astra-20260905-evidence/issues-coverage.csv",
       "docs/superpowers/handoff/2026-09-03-codex-conductor-handoff.md",
       "docs/v0.7.0/test-campaign-2026-05-18-dogfood/a2a-non-corpus-round1.md",
-      "scripts/ci/tests/test_check_pg_isolate_invariants.py"
+      "scripts/ci/tests/test_check_pg_isolate_invariants.py",
+      "benchmarks/**",
+      "changelog.d/10176.fixed.md",
+      "docs/batman-active-mode.md",
+      "docs/v0.7.0/audit/sections/05-governance-policy-audit.md",
+      "scripts/ci/tests/fixtures/**",
+      "scripts/ci/tests/test_census_rows_10286.py",
+      "scripts/ci/tests/test_cf_browser_7634.py",
+      "scripts/ci/tests/test_check_test_env_mutation_7347.py",
+      "scripts/ci/tests/test_ga_signoff_9941.py",
+      "scripts/ci/tests/test_nextest_config_7259.py",
+      "scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py",
+      "scripts/ci/tests/test_pgbouncer_smoke_compose_4734.py"
     ]
   },
   "job_map": {
