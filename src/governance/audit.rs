@@ -5536,10 +5536,22 @@ fn anchor_log_has_a_line(path: &Path) -> bool {
 /// Evidence — never suppression). `db_id = None` (an opener with no genesis /
 /// empty chain) counts EVERY pinned line, preserving the head-0-below-anchor
 /// Evidence contract.
+/// #10384 — maximum tail byte window read per store open from the off-table
+/// `head-anchor.log`. Logs larger than this bound seek to the tail and fail
+/// closed (`AnchorScan::BudgetExceeded`) unless the tail itself already proves
+/// a rollback (`tail_high > db_head`).
+pub const HEAD_ANCHOR_LOG_MAX_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
+/// #10384 — maximum non-empty lines parsed per store open from
+/// `head-anchor.log`. Exceeding this bound stops scanning and fails closed
+/// (`AnchorScan::BudgetExceeded`), bounding per-open CPU and wall-clock work.
+pub const HEAD_ANCHOR_LOG_MAX_SCAN_LINES: usize = 8_192;
+
 #[must_use]
 pub fn read_head_anchor_high_water(db_id: Option<&str>) -> Option<i64> {
     match scan_head_anchor_log(db_id) {
         AnchorScan::High(h) => Some(h),
+        AnchorScan::BudgetExceeded { tail_high } => tail_high,
         AnchorScan::Unpinnable | AnchorScan::NoPinnedLines | AnchorScan::ForeignOnly => None,
     }
 }
@@ -5560,11 +5572,19 @@ enum AnchorScan {
     ForeignOnly,
     /// The per-database-filtered high-water mark.
     High(i64),
+    /// #10384 — the log exceeded [`HEAD_ANCHOR_LOG_MAX_SCAN_BYTES`] or
+    /// [`HEAD_ANCHOR_LOG_MAX_SCAN_LINES`]. Scanning stopped inside the tail
+    /// window; callers MUST fail closed (never treat as clean/`NotApplicable`)
+    /// unless `tail_high` itself already proves rollback (`Evidence`).
+    BudgetExceeded { tail_high: Option<i64> },
 }
 
-/// Single-pass scan of the head-anchor log under the K1 pin + signature gate
-/// with #2370 per-database filtering (see [`read_head_anchor_high_water`]).
+/// Single-pass bounded scan of the head-anchor log under the K1 pin + signature
+/// gate with #2370 per-database filtering (see [`read_head_anchor_high_water`])
+/// and #10384 per-open byte/line bounds.
 fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
+    use std::io::{Seek as _, SeekFrom};
+
     let Ok(dir) = witness_key_dir() else {
         return AnchorScan::Unpinnable;
     };
@@ -5575,43 +5595,91 @@ fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
     };
     let enrolled_bytes = enrolled.to_bytes();
     // #4303 — never through a link, never blocking on a FIFO.
-    let Ok(f) = open_forensic_file_for_read(&path) else {
+    let Ok(mut f) = open_forensic_file_for_read(&path) else {
         return AnchorScan::NoPinnedLines;
     };
+    let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut truncated = false;
+    if file_len > HEAD_ANCHOR_LOG_MAX_SCAN_BYTES {
+        if f.seek(SeekFrom::Start(file_len - HEAD_ANCHOR_LOG_MAX_SCAN_BYTES))
+            .is_err()
+        {
+            return AnchorScan::BudgetExceeded { tail_high: None };
+        }
+        truncated = true;
+    }
+    let mut reader = BufReader::new(f);
+    let mut raw = Vec::new();
+    if truncated {
+        // Discard the partial line landed on by the mid-file seek; fail closed on I/O error.
+        if reader.read_until(b'\n', &mut raw).is_err() {
+            return AnchorScan::BudgetExceeded { tail_high: None };
+        }
+        raw.clear();
+    }
     let mut high: Option<i64> = None;
     let mut any_pinned = false;
     let mut legacy_counted = false;
-    for line in BufReader::new(f).lines() {
-        let Ok(line) = line else { continue };
-        if line.trim().is_empty() {
+    let mut lines_scanned: usize = 0;
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => {
+                // Fail closed on read error rather than treating a partial scan as complete.
+                truncated = true;
+                break;
+            }
+        }
+        if lines_scanned >= HEAD_ANCHOR_LOG_MAX_SCAN_LINES {
+            truncated = true;
+            break;
+        }
+        lines_scanned += 1;
+        let Ok(line) = std::str::from_utf8(&raw) else {
+            // Preserve pre-#10384 skip semantics for invalid UTF-8 lines so a malformed
+            // prefix cannot hide subsequent valid signed anchors.
+            continue;
+        };
+        let line = line.trim();
+        if line.is_empty() {
             continue;
         }
-        let Ok(cp) = serde_json::from_str::<crate::models::Checkpoint>(&line) else {
+        let Ok(cp) = serde_json::from_str::<crate::models::Checkpoint>(line) else {
             continue;
         };
         // K1 pin: the anchor's resolver_pubkey MUST be the enrolled witness.
         if cp.resolver_pubkey.as_slice() != enrolled_bytes.as_slice() {
             continue;
         }
-        // Signature must verify against the pinned pubkey (re-derive bytes).
-        if !crate::checkpoints::verify(&cp) {
-            continue;
-        }
         let Some(wire) = parse_witness_wire(&cp) else {
             continue;
         };
-        any_pinned = true;
-        match (wire.db_id.as_deref(), db_id) {
-            // #2370 — a v3 line for a DIFFERENT database never counts against
-            // this opener (the two-DB false-positive fix).
-            (Some(line_id), Some(mine)) if line_id != mine => continue,
-            // C3 legacy window — an id-less v1/v2 line is counted for EVERY
-            // opener (conservative: over-detect toward Evidence, never used
-            // to suppress). WARN below names the operator remediation.
-            (None, Some(_)) => legacy_counted = true,
-            _ => {}
+        let is_foreign = matches!(
+            (wire.db_id.as_deref(), db_id),
+            (Some(line_id), Some(mine)) if line_id != mine
+        );
+        if is_foreign {
+            // Only need one verified foreign line to record `any_pinned`.
+            if !any_pinned && crate::checkpoints::verify(&cp) {
+                any_pinned = true;
+            }
+            continue;
         }
+        let is_legacy = matches!((wire.db_id.as_deref(), db_id), (None, Some(_)));
         let seq = wire.signed_events.head_sequence;
+        // If `high` already holds a verified sequence >= `seq`, skip redundant
+        // Ed25519 verification unless we still need to verify `legacy_counted`.
+        let needs_verify =
+            high.is_none_or(|h| seq > h) || !any_pinned || (is_legacy && !legacy_counted);
+        if needs_verify && !crate::checkpoints::verify(&cp) {
+            continue;
+        }
+        any_pinned = true;
+        if is_legacy {
+            legacy_counted = true;
+        }
         high = Some(high.map_or(seq, |h| h.max(seq)));
     }
     if legacy_counted {
@@ -5622,6 +5690,18 @@ fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
              Re-emit current v3 anchors (open each DB and let the witness emit, or run a graceful \
              shutdown to force-emit) so anchors filter per-database."
         );
+    }
+    if truncated {
+        tracing::warn!(
+            target: AUDIT_TRACE_TARGET,
+            file_len,
+            lines_scanned,
+            max_bytes = HEAD_ANCHOR_LOG_MAX_SCAN_BYTES,
+            max_lines = HEAD_ANCHOR_LOG_MAX_SCAN_LINES,
+            "off-table head-anchor log exceeded per-open scan bound (#10384); failing closed \
+             unless the bounded tail window proves rollback. Rotate or compact head-anchor.log."
+        );
+        return AnchorScan::BudgetExceeded { tail_high: high };
     }
     match high {
         Some(h) => AnchorScan::High(h),
@@ -5858,6 +5938,26 @@ pub fn compute_rollback_verdict_for_report(
             if db_head == 0 && db_id.is_none() && !off_table_head_anchor_present() =>
         {
             RollbackCheck::NotApplicable
+        }
+        AnchorScan::BudgetExceeded { tail_high } => {
+            // #10384 — never fail open toward clean/`NotApplicable` when the
+            // scan bound truncated earlier lines. If the bounded tail window
+            // already proves a rollback (`tail_high > db_head`), preserve
+            // `Evidence` (subject to an operator-signed restore sanction);
+            // otherwise fail closed to `Missing` / `Withheld`.
+            if let Some(anchor) = tail_high
+                && anchor > db_head
+            {
+                let sanctioned = restore_sanction_clears(anchor, db_head, db_id);
+                crate::signed_events::compute_rollback_verdict(
+                    db_head,
+                    Some(anchor),
+                    sanctioned,
+                    require,
+                )
+            } else {
+                crate::signed_events::compute_rollback_verdict(db_head, None, false, require)
+            }
         }
         AnchorScan::NoPinnedLines | AnchorScan::Unpinnable => {
             crate::signed_events::compute_rollback_verdict(db_head, None, false, require)
@@ -8646,3 +8746,7 @@ mod witness_key_dir_isolation_10421_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "audit/head_anchor_scan_bound_10384_tests.rs"]
+mod head_anchor_scan_bound_10384_tests;
