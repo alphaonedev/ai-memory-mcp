@@ -34,6 +34,24 @@ pub(super) fn local_derived_stamped_metadata(
     stamped
 }
 
+/// #10397 / #9944 — preserve an exported/imported row's `metadata.version_vector`
+/// verbatim when already present; only stamp a legacy row that carries no
+/// `version_vector` (bounded against far-future clock skew like local writes).
+pub(super) fn preserve_source_stamped_metadata(
+    metadata: &serde_json::Value,
+    updated_at: PgWriteClock,
+    write_now: PgWriteClock,
+) -> serde_json::Value {
+    let has_valid_vv = metadata
+        .get(crate::models::field_names::VERSION_VECTOR)
+        .and_then(|v| serde_json::from_value::<crate::models::VectorClock>(v.clone()).ok())
+        .is_some_and(|vc| !vc.entries.is_empty());
+    if has_valid_vv {
+        return metadata.clone();
+    }
+    local_derived_stamped_metadata(metadata, None, updated_at, write_now)
+}
+
 /// #10397 — look up the existing stored row's `metadata` for `(title, namespace)`.
 pub(super) async fn pg_existing_metadata_by_title_ns(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

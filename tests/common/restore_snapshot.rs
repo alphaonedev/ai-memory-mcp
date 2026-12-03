@@ -180,6 +180,9 @@ pub enum Expect {
     /// An RFC 3339 timestamp the destination stamped itself: it parses and
     /// differs from the paired source row's value.
     Restamped,
+    /// A positive integer assigned locally by the destination store (e.g.,
+    /// node-local monotonic `sync_seq`, #9082 v107).
+    PositiveInteger,
 }
 
 impl Expect {
@@ -192,6 +195,7 @@ impl Expect {
                         .as_str()
                         .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
             }
+            Self::PositiveInteger => matches!(restored, SqlValue::Integer(n) if *n > 0),
         }
     }
 
@@ -199,6 +203,7 @@ impl Expect {
         match self {
             Self::Text(want) => format!("TEXT {want:?}"),
             Self::Restamped => "an RFC 3339 stamp other than the source value".to_string(),
+            Self::PositiveInteger => "a positive integer (> 0)".to_string(),
         }
     }
 }

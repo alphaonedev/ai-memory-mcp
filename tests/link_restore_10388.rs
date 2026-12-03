@@ -1325,6 +1325,7 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
     let mut files = Vec::new();
     rust_sources(&root.join("src"), &mut files);
     let mut loop_callers = Vec::new();
+    let mut import_rows_callers = Vec::new();
     let mut migrate_calls = 0_usize;
     for file in &files {
         let text = std::fs::read_to_string(file).expect("read source");
@@ -1371,6 +1372,12 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
                 }
             }
         }
+        for (at, _) in text.match_indices(".import_rows(") {
+            let forwards = text[..at].trim_end().ends_with("self.inner");
+            if !forwards && at < test_start {
+                import_rows_callers.push((rel.clone(), at));
+            }
+        }
     }
     assert_eq!(
         migrate_calls, 1,
@@ -1391,7 +1398,24 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
         .find("require_admin(&app, &headers, \"import_memories\")")
         .map(|i| start + i)
         .expect("import_memories keeps its require_admin gate");
+    let sqlite = std::fs::read_to_string(root.join("src/store/sqlite.rs")).expect("sqlite.rs");
+    let sqlite_import_start = sqlite
+        .find("async fn import_rows(")
+        .expect("SqliteStore::import_rows");
+    let sqlite_import_end = sqlite[sqlite_import_start + 1..]
+        .find("\n    async fn ")
+        .or_else(|| sqlite[sqlite_import_start + 1..].find("\n    fn "))
+        .map_or(sqlite.len(), |i| sqlite_import_start + 1 + i);
+    let mut sqlite_import_calls = 0_usize;
     for (rel, at) in &loop_callers {
+        if rel == "src/store/sqlite.rs" {
+            assert!(
+                *at > sqlite_import_start && *at < sqlite_import_end,
+                "a link loop call in sqlite.rs sits outside SqliteStore::import_rows"
+            );
+            sqlite_import_calls += 1;
+            continue;
+        }
         assert_eq!(
             rel, "src/handlers/admin.rs",
             "a link loop is called outside the admin import"
@@ -1400,6 +1424,22 @@ fn only_the_admin_import_reaches_restore_mode_10388() {
             *at > gate && *at < end,
             "a link loop call in admin.rs sits outside import_memories behind its gate"
         );
+    }
+    if sqlite_import_calls > 0 {
+        assert!(
+            !import_rows_callers.is_empty(),
+            "SqliteStore::import_rows calls restore_links_on_conn but has no caller"
+        );
+        for (rel, at) in &import_rows_callers {
+            assert_eq!(
+                rel, "src/handlers/admin.rs",
+                "import_rows (which restores links) is called outside the admin import"
+            );
+            assert!(
+                *at > gate && *at < end,
+                "import_rows call in admin.rs sits outside import_memories behind its gate"
+            );
+        }
     }
 }
 

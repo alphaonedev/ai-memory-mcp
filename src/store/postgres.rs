@@ -116,7 +116,7 @@ mod import_10400;
 mod version_vector_10397;
 use version_vector_10397::{
     PgVersionVectorMode, local_derived_stamped_metadata, pg_existing_metadata_by_title_ns,
-    pg_local_stamped_for_upsert,
+    pg_local_stamped_for_upsert, preserve_source_stamped_metadata,
 };
 mod lineage;
 mod link_raise_attest_10410;
@@ -22720,9 +22720,11 @@ impl PostgresStore {
             PgVersionVectorMode::LocalDerived => {
                 pg_local_stamped_for_upsert(tx, memory, write_clock).await?
             }
-            PgVersionVectorMode::PreserveSource => {
-                local_stamped_metadata(&memory.metadata, write_clock)
-            }
+            PgVersionVectorMode::PreserveSource => preserve_source_stamped_metadata(
+                &memory.metadata,
+                write_clock,
+                PgWriteClock::now()?,
+            ),
         };
 
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
