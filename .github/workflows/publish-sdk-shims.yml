@@ -45,7 +45,25 @@ on:
 permissions: {}
 
 jobs:
+  ga-signoff-gate:
+    name: GA 5-standards sign-off gate (#9941)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Enforce GA 5-standards sign-off gate (#9941)
+        shell: bash
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/check_ga_signoff.py --enforce --sha "$SHA"
+
   publish-anthropic-shim-py:
+    needs: [ga-signoff-gate]
     if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'pypi' || github.event.inputs.target == 'anthropic-shim-py' }}
     name: publish ai-memory-anthropic-shim to PyPI
     runs-on: ubuntu-latest
@@ -86,6 +104,7 @@ jobs:
           skip-existing: true
 
   publish-openai-shim-py:
+    needs: [ga-signoff-gate]
     if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'pypi' || github.event.inputs.target == 'openai-shim-py' }}
     name: publish ai-memory-openai-shim to PyPI
     runs-on: ubuntu-latest
@@ -124,6 +143,7 @@ jobs:
           skip-existing: true
 
   publish-anthropic-shim-ts:
+    needs: [ga-signoff-gate]
     if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'npm' || github.event.inputs.target == 'anthropic-shim-ts' }}
     name: publish @alphaone/ai-memory-anthropic-shim to npm
     runs-on: ubuntu-latest
@@ -157,6 +177,7 @@ jobs:
         run: npm publish --provenance --access public
 
   publish-openai-shim-ts:
+    needs: [ga-signoff-gate]
     if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'npm' || github.event.inputs.target == 'openai-shim-ts' }}
     name: publish @alphaone/ai-memory-openai-shim to npm
     runs-on: ubuntu-latest

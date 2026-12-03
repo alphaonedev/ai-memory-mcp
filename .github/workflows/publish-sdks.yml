@@ -68,7 +68,25 @@ on:
 permissions: {}
 
 jobs:
+  ga-signoff-gate:
+    name: GA 5-standards sign-off gate (#9941)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Enforce GA 5-standards sign-off gate (#9941)
+        shell: bash
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/check_ga_signoff.py --enforce --sha "$SHA"
+
   publish-pypi:
+    needs: [ga-signoff-gate]
     # #2467 — PRERELEASE GUARD. `github.event_name == 'push'` alone is true for
     # EVERY `v*` tag, so before this guard `git push origin v1.0.0-rc.1` published
     # the STABLE slot: the SDK versions are hardcoded in the manifests
@@ -121,6 +139,7 @@ jobs:
           skip-existing: true
 
   publish-npm:
+    needs: [ga-signoff-gate]
     # #2467 — PRERELEASE GUARD; see the rationale on `publish-pypi` above.
     if: ${{ (github.event_name == 'push' && !contains(github.ref_name, '-')) || github.event.inputs.target == 'both' || github.event.inputs.target == 'npm' }}
     name: publish @alphaone/ai-memory to npm

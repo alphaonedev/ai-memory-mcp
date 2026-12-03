@@ -1,0 +1,12 @@
+# docs/certification/allowed_signers — SSH keys allowed to sign GA 5-standards sign-off records (#9941).
+#
+# Read by `scripts/ci/check_ga_signoff.py` through `ssh-keygen -Y verify`
+# with namespace `ai-memory-ga-signoff-v1`.
+#
+# HAND-ENROLLED, NEVER GENERATED FROM A LIVE API CALL. Adding or rotating a
+# signer key requires a reviewed PR to this file.
+#
+# Format: OpenSSH `allowed_signers(5)`:
+#   <principal> namespaces="ai-memory-ga-signoff-v1" <key-type> <base64-pubkey> [comment]
+Justin@alpha-one.mobi namespaces="ai-memory-ga-signoff-v1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKk0uf7SeLEm8MsXJ7ej93DcIbwC2VDzNIaQEMy3Ccj7 alphaonedev (operator-bound identity)
+alphaonedev@users.noreply.github.com namespaces="ai-memory-ga-signoff-v1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKk0uf7SeLEm8MsXJ7ej93DcIbwC2VDzNIaQEMy3Ccj7 alphaonedev (GitHub-anonymized noreply alias, same account/key)

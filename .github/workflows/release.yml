@@ -181,6 +181,17 @@ jobs:
           set -euo pipefail
           bash scripts/release/assert-tag-ruleset.sh --repo "$REPO"
 
+      - name: Enforce GA 5-standards sign-off gate (#9941)
+        # Fail-closed: every release must carry a verified signed sign-off
+        # record under docs/certification/ naming all 5 GA trust standards
+        # as PASS for this exact tagged commit SHA. Zero env/flag bypasses.
+        shell: bash
+        env:
+          SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/check_ga_signoff.py --enforce --sha "$SHA"
+
   # --------------------------------------------------------------------
   # #3546 — refuse to release a commit CI did not qualify.
   #
