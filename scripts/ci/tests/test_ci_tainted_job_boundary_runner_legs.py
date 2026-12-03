@@ -64,10 +64,10 @@ class OpenLegRow(NamedTuple):
 # issuecomment-7017025012): ci.yml check needs a hosted-aware shared cargo target, the two
 # postgres jobs need a PG 19 + AGE + pgvector tier a hosted run reaches.
 OPEN_RUNNER_LEG_ROWS = (
-    OpenLegRow("cert-postgres-age.yml", "cert-postgres-age", '["self-hosted","linux-fed"]', RUNNER_ISSUE),
+    OpenLegRow("cert-postgres-age.yml", "cert-postgres-age", '["self-hosted","fed"]', RUNNER_ISSUE),
     OpenLegRow("ci.yml", "check", '["self-hosted","linux-fed"]', RUNNER_ISSUE),
     OpenLegRow("ci.yml", "check", '["self-hosted","macos-fed"]', RUNNER_ISSUE),
-    OpenLegRow("postgres-ignored.yml", "postgres-ignored", '["self-hosted","linux-fed"]', RUNNER_ISSUE),
+    OpenLegRow("postgres-ignored.yml", "postgres-ignored", '["self-hosted","fed"]', RUNNER_ISSUE),
 )
 OPEN_RUNNER_LEG_PIN = 4
 

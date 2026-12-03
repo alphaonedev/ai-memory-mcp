@@ -339,26 +339,24 @@ jobs:
           # certified stack versions" step below is the load-bearing check and
           # HARD-FAILS if any extension is actually absent or off-version.
           url_file="$HOME/.ai-memory-ci-fed-url"
-          PSQL=(python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=0)
-          "${PSQL[@]}" -c "CREATE EXTENSION IF NOT EXISTS vector;" || echo "vector: pre-provisioned or no CREATE priv (asserted below)"
-          "${PSQL[@]}" -c "CREATE EXTENSION IF NOT EXISTS age;" || echo "age: pre-provisioned or no CREATE priv (asserted below)"
-          "${PSQL[@]}" -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');" || echo "memory_graph already exists / no priv / AGE init handled by ladder"
+          python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS vector;" || echo "vector: pre-provisioned or no CREATE priv (asserted below)"
+          python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=0 -c "CREATE EXTENSION IF NOT EXISTS age;" || echo "age: pre-provisioned or no CREATE priv (asserted below)"
+          python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=0 -c "LOAD 'age'; SET search_path = ag_catalog, \"\$user\", public; SELECT ag_catalog.create_graph('memory_graph');" || echo "memory_graph already exists / no priv / AGE init handled by ladder"
 
       - name: Assert certified stack versions (cert evidence, hard-fail on drift)
         if: steps.docs.outputs.docs_only != 'true'
         run: |
           set -euo pipefail
           url_file="$HOME/.ai-memory-ci-fed-url"
-          PSQL=(python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -tAX)
           # split_part(...,' ',1) strips the "(Debian 19.0-2.pgdg13+1)" build
           # metadata SHOW server_version / current_setting append after the
           # bare version — without this, tr -d '[:space:]' collapses that
           # into "19.0(Debian19.0-2.pgdg13+1)", which never equals the exact
           # SSOT string and false-reds the assert below even when the
           # server IS the certified 19.0.
-          pg_ver=$("${PSQL[@]}" -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | tr -d '[:space:]')
-          age_ver=$("${PSQL[@]}" -c "SELECT extversion FROM pg_extension WHERE extname='age';" | tr -d '[:space:]')
-          vec_ver=$("${PSQL[@]}" -c "SELECT extversion FROM pg_extension WHERE extname='vector';" | tr -d '[:space:]')
+          pg_ver=$(python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -tAX -c "SELECT split_part(current_setting('server_version'), ' ', 1);" | tr -d '[:space:]')
+          age_ver=$(python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -tAX -c "SELECT extversion FROM pg_extension WHERE extname='age';" | tr -d '[:space:]')
+          vec_ver=$(python3 -I scripts/ci/tier_credential.py run --url-file "$url_file" --database "$CI_FED_DB" -- psql -tAX -c "SELECT extversion FROM pg_extension WHERE extname='vector';" | tr -d '[:space:]')
           echo "::notice::certified stack — PostgreSQL=$pg_ver  Apache AGE=$age_ver  pgvector=$vec_ver"
           {
             echo "### Certified Postgres + AGE + pgvector tier"

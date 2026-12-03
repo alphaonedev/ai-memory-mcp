@@ -216,6 +216,11 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow("ci.yml", "check", "Cleanup enterprise-fed ephemeral db", (CLASS_SECRET,), 9455),
     AllowRow("cert-postgres-age.yml", "cert-postgres-age", "Point at the native enterprise-fed tier (per-job ephemeral db)",
              (CLASS_SECRET,), 9455),
+    AllowRow("cert-postgres-age.yml", "cert-postgres-age", "Wait for native tier readiness", (CLASS_SECRET,), 9455),
+    AllowRow("cert-postgres-age.yml", "cert-postgres-age",
+             "Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)", (CLASS_SECRET,), 9455),
+    AllowRow("cert-postgres-age.yml", "cert-postgres-age",
+             "Assert certified stack versions (cert evidence, hard-fail on drift)", (CLASS_SECRET,), 9455),
     AllowRow("cert-postgres-age.yml", "cert-postgres-age", "Cleanup enterprise-fed ephemeral db", (CLASS_SECRET,), 9455),
     AllowRow("postgres-ignored.yml", "postgres-ignored", "Point at the native enterprise-fed tier (per-job ephemeral db)",
              (CLASS_SECRET,), 9455),
@@ -223,6 +228,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     # #9553: classify and select set a job output after a step counted as pull-request code
     # (reached once the covered forms no longer stop the job); gate steps.
     AllowRow("ci.yml", "classify", "id:cls", (CLASS_GATE_OUTPUT,), 9553, True),
+    AllowRow("ci.yml", "classify", "Decide the Check tiers (#8174)", (CLASS_GATE_OUTPUT,), 9553, True),
     AllowRow("ci.yml", "select", "Select jobs", (CLASS_GATE_OUTPUT,), 9553, True),
     AllowRow("ci.yml", "select", "Select the full matrix (base selector unavailable)", (CLASS_GATE_OUTPUT,), 9553, True),
     AllowRow("coverage.yml", "classify", "id:cls", (CLASS_GATE_OUTPUT,), 9553, True),
@@ -232,7 +238,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow(_RELEASE, 'copr', 'Configure copr-cli', (CLASS_SECRET,), 9570),
     AllowRow(_RELEASE, 'crates-io', 'Publish to crates.io (with retry)', (CLASS_SECRET,), 9570),
     AllowRow(_RELEASE, 'homebrew', 'Checkout Homebrew tap', (CLASS_SECRET,), 9570),
-    AllowRow(_RELEASE, 'homebrew', 'Download release assets, verify, and pin SHA256', (CLASS_SECRET,), 9570),
+    AllowRow(_RELEASE, 'homebrew', 'Verify release assets and pin SHA256', (CLASS_SECRET,), 9570),
     AllowRow(_RELEASE, 'mobile-android', 'Attest build provenance (Android JNI bundle)',
              (CLASS_SECRET, CLASS_WRITE_TOKEN), 9570),
     AllowRow(_RELEASE, 'mobile-android', 'Upload to GitHub Release', (CLASS_SECRET,), 9570),
@@ -253,7 +259,7 @@ TAINT_ALLOW: tuple[AllowRow, ...] = (
     AllowRow(_RELEASE, 'docker', 'Attest build provenance (Docker image)', (CLASS_SECRET, CLASS_WRITE_TOKEN), 9570),
     AllowRow(_RELEASE, 'docker', 'Log in to GitHub Container Registry', (CLASS_SECRET,), 9570),
 )
-TAINT_ALLOW_PIN = 34
+TAINT_ALLOW_PIN = 38
 # The open fix issues a violation row may name (the fixed set of that kind); a row naming any
 # other value is a finding.
 FIX_ISSUES = frozenset({9454, 9455, 9456, 9471, 9553, 9570})
@@ -278,7 +284,7 @@ NO_OPERAND = "-"
 # 9561 (python module workflow_annotation) came with the baseline of the landing tree (merge of
 # chain tip 902faa04). The pre-scan of #9566 leaves no row of 9534, 9547, 9559 or 9560.
 OPEN_ROW_LANDING_TREE_ISSUES = frozenset({9561})
-OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9535, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
+OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9536, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
                    | OPEN_ROW_LANDING_TREE_ISSUES)
 NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551, 9552})
 NOT_ANALYSED_MARKER = "rest-not-analysed"
@@ -294,7 +300,11 @@ NOT_ANALYSED_MARKER = "rest-not-analysed"
 # decision: violation pin and ceiling 32 -> 34 once over leaving the docker results unrowed, because
 # the full analysis of every job (9566 item 3) reaches release.yml/docker, whose two results are
 # the #9570 class, and the pin is the allow-table row count after that merge (34).
-PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 33, KIND_VIOLATION: 34, KIND_NOT_ANALYSED: 3}
+# decision: violation pin and ceiling 34 -> 38 after #8236 (tier_credential.py --url-file on
+# cert-postgres-age.yml's 3 psql steps, tracked under #9455) and #8174 (Decide the Check tiers
+# output step in ci.yml/classify, tracked under #9553); unclassifiable ceiling lowered 33 -> 31
+# as the two #9535 $PSQL rows in cert-postgres-age.yml were eliminated by direct literal calls.
+PIN_CEILINGS = {KIND_UNCLASSIFIABLE: 31, KIND_VIOLATION: 38, KIND_NOT_ANALYSED: 3}
 # Characters no workflow, job, step or operand of a row may hold: a row names one place.
 ROW_GLOB_CHARS = frozenset("*?[]{}")
 # A braced parameter reference of one plain name, the only brace an operand may hold: the shell
@@ -398,9 +408,6 @@ _PY, _IP = FORM_PY_MODULE, FORM_INTERP_PATH
 # OPEN_ROW_PIN in the same commit.
 OPEN_ROWS: tuple[OpenRow, ...] = (
     _o(_BATMAN, "rust-integration", "Assert binary refuses /tmp write under R001 end-to-end", _NL, "$BIN", 9533),
-    _o(_CERT, _CERT[:-4], "Assert certified stack versions (cert evidence, hard-fail on drift)", _NL, "$PSQL", 9535),
-    _o(_CERT, _CERT[:-4], "Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)", _NL,
-       "$PSQL", 9535),
     _o(_CI, "check", _CHECK_FREE, _NC, "fallocate", 9544),
     _o(_CI, "check", _CHECK_FREE, _NC, "mkswap", 9544),
     _o(_CI, "check", _CHECK_FREE, _NC, "swapon", 9544),
@@ -432,7 +439,7 @@ OPEN_ROWS: tuple[OpenRow, ...] = (
     _o(_MOBILE, _IOS, "Run mobile_runtime tests on iOS Simulator", _NC, "xcrun", 9538),
     _o(_MOBILE, _IOS, "Shut down simulator", _NC, "xcrun", 9538),
 )
-OPEN_ROW_PIN = 33
+OPEN_ROW_PIN = 31
 # Kind not-analysed: one row per form that stops the rest of its command or substitution. The
 # list of forms behind these rows is NOT complete: the checker does not read that text.
 NOT_ANALYSED_ROWS: tuple[NotAnalysedRow, ...] = (
@@ -2068,7 +2075,7 @@ def _shells(words: list[_Word], cmd: _Cmd, ctx: _ShellCtx) -> bool:
 PY_INERT_MODULES = frozenset({"json.tool"})
 PY_MODULES = frozenset({
     "json", "sys", "re", "pathlib", "collections", "itertools", "functools", "math", "string", "textwrap",
-    "hashlib", "base64", "datetime", "time", "argparse", "csv", "fnmatch", "typing", "dataclasses", "enum",
+    "hashlib", "base64", "secrets", "datetime", "time", "argparse", "csv", "fnmatch", "typing", "dataclasses", "enum",
     "statistics", "decimal", "struct", "binascii", "shlex", "glob", "unicodedata", "difflib", "operator",
 })
 PY_RUN_NAMES = frozenset({"exec", "eval", "compile", "execfile", "breakpoint", "__import__"})
@@ -3451,11 +3458,40 @@ FLIP_AND = "&&"
 FLIP_OR = "||"
 
 
-def _flip_literal(body: str) -> tuple[str, str] | None:
-    """`<cond> && '<json>' || matrix.<axis>` (PR 9838): (axis, literal arm text), else None.
+def _has_top_level_or(cond: str) -> bool:
+    """True when `cond` holds `||` at parenthesis depth 0 (or has unbalanced parens)."""
+    depth = 0
+    in_quote = False
+    i = 0
+    n = len(cond)
+    while i < n:
+        ch = cond[i]
+        if in_quote:
+            if ch == "'":
+                if i + 1 < n and cond[i + 1] == "'":
+                    i += 2
+                    continue
+                in_quote = False
+        elif ch == "'":
+            in_quote = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif depth == 0 and cond[i : i + 2] == FLIP_OR:
+            return True
+        i += 1
+    return in_quote or depth != 0
 
-    The condition holds no `||` (otherwise the grouping is not the flip and the whole
-    expression stays one opaque leg); the literal is one single-quoted string.
+
+def _flip_literal(body: str) -> tuple[str, str] | None:
+    """`<cond> && '<json>' || matrix.<axis>` (PR 9838 / #8174): (axis, literal arm text), else None.
+
+    The condition holds no top-level `||` (parenthesised `(A || B)` inside `<cond>` is
+    permitted because grouping is still strictly `<cond> && '<json>' || matrix.<axis>`);
+    the literal is one single-quoted string.
     """
     head, sep, tail = body.rpartition(FLIP_OR)
     if not sep:
@@ -3465,7 +3501,7 @@ def _flip_literal(body: str) -> tuple[str, str] | None:
         return None
     cond, sep, literal = head.rpartition(FLIP_AND)
     literal = literal.strip()
-    if not sep or not cond.strip() or FLIP_OR in cond:
+    if not sep or not cond.strip() or _has_top_level_or(cond):
         return None
     if len(literal) < 2 or not (literal.startswith("'") and literal.endswith("'")):
         return None

@@ -182,7 +182,7 @@ env:
   # `.env` supplying it.
   CARGO_INCREMENTAL: "0"
   # #7259 — the ONE place the cargo-nextest pin is written. scripts/ci/install_nextest.py
-  # reads it; test_nextest_config_7259.py pins that this literal
+  # reads it; the #7259 nextest config test pins that this literal
   # appears once in this file.
   NEXTEST_VERSION: "0.9.146"
 
@@ -953,43 +953,7 @@ jobs:
           # and the open is non-blocking, so a FIFO never holds the step.
           # Only the type checks, the open and the reads are guarded: no other failure is mapped.
           impact_print_rc=0
-          python3 -I -c 'if True:
-            import os, stat, sys
-            LOG_READ_FAIL_RC = 2
-            out = sys.stdout.buffer
-            last = b"\n"
-            def read_failed(why):
-                sys.stderr.write("[#9433] impact log not readable: %s\n" % why)
-                sys.exit(LOG_READ_FAIL_RC)
-            def open_regular(path, flags):
-                fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOCTTY)
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    os.close(fd)
-                    read_failed("not a regular file when opened")
-                os.set_blocking(fd, True)
-                return fd
-            try:
-                try:
-                    if not stat.S_ISREG(os.stat(sys.argv[1]).st_mode):
-                        read_failed("not a regular file")
-                    log = open(sys.argv[1], "rb", opener=open_regular)
-                except OSError as err:
-                    read_failed(err.strerror)
-                with log:
-                    for _ in range(200):
-                        try:
-                            line = log.readline()
-                        except OSError as err:
-                            read_failed(err.strerror)
-                        if not line:
-                            break
-                        line = line.replace(b"##[", b"# #[").replace(b"::", b": :")
-                        out.write(line)
-                        last = line[-1:]
-            finally:
-                if last != b"\n":
-                    out.write(b"\n")
-                out.flush()' "$impact_log" || impact_print_rc=$?
+          python3 -I scripts/ci/print_impact_log.py "$impact_log" || impact_print_rc=$?
           (exit "$impact_print_rc")
           # Allow-list: four keys, plain values. Any other line (a multi-line
           # value opener, a blank line, a foreign key, a control character)
@@ -2097,7 +2061,7 @@ jobs:
           leg_sanitized="$(printf '%s' "$LEG" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '_')"
           # #9433 sibling: cut in BYTES by Python (the PG name bound is bytes; uutils
           # `cut -c` counts characters, GNU `cut -c` bytes).
-          CI_FED_DB="$(python3 -I -c 'import os, sys; sys.stdout.buffer.write(os.fsencode(sys.argv[1])[:59])' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
+          CI_FED_DB="$(python3 -I -c 'import sys; sys.stdout.buffer.write(sys.argv[1].encode("utf-8", "surrogateescape")[:59])' "ai_memory_test_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}_${leg_sanitized}")"
           # Compute-once, pass to the cleanup step via $GITHUB_ENV so create
           # and drop use the byte-identical name.
           echo "CI_FED_DB=$CI_FED_DB" >> "$GITHUB_ENV"
