@@ -21,7 +21,7 @@ class Wiring7795(unittest.TestCase):
 
     def test_7795_shard_recheck_after_build_and_before_launch(self):
         body = CI[CI.index('          run_sharded() {'):]
-        build = body.index('cargo test --no-run')
+        build = body.index('cargo test --locked --no-run')
         check = body.index('check_suite_budget || return "$?"')
         launch = body.index('( run_shard serial')
         self.assertLess(build, check)
@@ -44,9 +44,9 @@ class Wiring7795(unittest.TestCase):
 
     def test_7795_ignored_budget_checks_surround_prebuild(self):
         gate = IGNORED.index('- name: Load gate (#7795)')
-        build = IGNORED.index('cargo test --features sal-postgres -- --ignored --list |')
+        build = IGNORED.index('cargo test --locked --features sal-postgres -- --ignored --list |')
         check = IGNORED.index('--max-wait-secs 0')
-        execute = IGNORED.index('cargo test --features sal-postgres -- --ignored --test-threads=1')
+        execute = IGNORED.index('cargo test --locked --features sal-postgres -- --ignored --test-threads=1')
         self.assertLess(gate, build)
         self.assertLess(build, check)
         self.assertLess(check, execute)
@@ -70,7 +70,7 @@ class Wiring7795(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
             self.assertEqual((root / 'calls').read_text().splitlines(),
-                             ['test --features sal-postgres -- --ignored --list'])
+                             ['test --locked --features sal-postgres -- --ignored --list'])
             self.assertIn('configured suite reserve 400', result.stdout)
 
 

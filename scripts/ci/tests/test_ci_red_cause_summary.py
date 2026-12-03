@@ -78,25 +78,25 @@ WIRING = {
         "reads": (LOG_DIR_ARG,),
         "steps": (
             ("Clippy (sal feature)", red_log("sal-clippy.log"),
-             "cargo clippy --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
+             "cargo clippy --locked --features sal -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
              + red_log("sal-clippy.log"), LOG_DIR_ARG, None),
             ("Build release (sal feature)", red_log("sal-build.log"),
-             "cargo build --release --features sal 2>&1 | tee " + red_log("sal-build.log"), LOG_DIR_ARG, None),
+             "cargo build --locked --release --features sal 2>&1 | tee " + red_log("sal-build.log"), LOG_DIR_ARG, None),
             ("Run lib tests (sal feature)", red_log("sal-lib.log"),
-             "cargo test --features sal --lib 2>&1 | tee " + red_log("sal-lib.log"), LOG_DIR_ARG, None),
+             "cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib 2>&1 | tee " + red_log("sal-lib.log"), LOG_DIR_ARG, None),
         ),
     },
     ("ci.yml", "vectorlite-feature"): {
         "reads": (LOG_DIR_ARG,),
         "steps": (
             ("Clippy (vectorlite feature, all targets)", red_log("vectorlite-clippy.log"),
-             "cargo clippy --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
+             "cargo clippy --locked --all-targets --features vectorlite -- -D warnings -D clippy::all -D clippy::pedantic 2>&1 | tee "
              + red_log("vectorlite-clippy.log"), LOG_DIR_ARG, None),
             ("Run vectorlite no-native-lib seam tests (#1860)", red_log("vectorlite-1860.log"),
-             "cargo test --features vectorlite --test vectorlite_1860 2>&1 | tee " + red_log("vectorlite-1860.log"),
+             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee " + red_log("vectorlite-1860.log"),
              LOG_DIR_ARG, None),
             ("Run config-precedence under vectorlite (#2256 feature-gated pin)", red_log("config-precedence.log"),
-             "cargo test --features vectorlite --test config_precedence 2>&1 | tee " + red_log("config-precedence.log"),
+             "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee " + red_log("config-precedence.log"),
              LOG_DIR_ARG, None),
         ),
     },
@@ -132,7 +132,10 @@ def expected_if(workflow, job):
 
 EXPECTED_JOBS = {
     "ci.yml": {
-        "check": (("Run tests (impact-aware)",), expected_command("ci.yml", "check")),
+        "check": (
+            ("Run tests (impact-aware)", "Serial shard isolated binaries (linux-fed enterprise-fed, issue 9592)"),
+            expected_command("ci.yml", "check"),
+        ),
         "sal-feature": (("Run lib tests (sal feature)",), expected_command("ci.yml", "sal-feature")),
         "vectorlite-feature": (
             ("Run vectorlite no-native-lib seam tests (#1860)", "Run config-precedence under vectorlite (#2256 feature-gated pin)"),
@@ -989,9 +992,9 @@ class WorkflowInvariant(unittest.TestCase):
 
     def test_the_test_steps_keep_their_cargo_command_lines(self):
         pinned = {
-            ("ci.yml", "sal-feature"): ("cargo test --features sal --lib 2>&1 | tee ",),
-            ("ci.yml", "vectorlite-feature"): ("cargo test --features vectorlite --test vectorlite_1860 2>&1 | tee ",
-                                               "cargo test --features vectorlite --test config_precedence 2>&1 | tee "),
+            ("ci.yml", "sal-feature"): ("cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib 2>&1 | tee ",),
+            ("ci.yml", "vectorlite-feature"): ("cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test vectorlite_1860 2>&1 | tee ",
+                                               "cargo nextest run --locked --profile ci --no-fail-fast --features vectorlite --test config_precedence 2>&1 | tee "),
         }
         for (workflow, job), prefixes in pinned.items():
             commands = [line for item in self.workflows[workflow][job] for line in item["run"]]
@@ -1087,15 +1090,15 @@ PLANTED_EDITS = (
      "      - name: Run config-precedence under vectorlite (#2256 feature-gated pin)\n        shell: bash\n",
      "      - name: Run config-precedence under vectorlite (#2256 feature-gated pin)\n"),
     ("R15 sal lib tests lose mkdir", ("ci.yml", "sal-feature"),
-     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo test --features sal --lib',
-     "          set +e\n          cargo test --features sal --lib"),
+     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib',
+     "          set +e\n          cargo nextest run --locked --profile ci --no-fail-fast --features sal --lib"),
     # #9759 r1 L7: the best-effort capture and cargo's own status, one planted edit per line of the shape.
     ("L7 sal build mkdir is not best effort", ("ci.yml", "sal-feature"),
-     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo build --release',
-     '          mkdir -p "${RUNNER_TEMP}/red-cause"\n          set +e\n          cargo build --release'),
+     '          mkdir -p "${RUNNER_TEMP}/red-cause" || true\n          set +e\n          cargo build --locked --release',
+     '          mkdir -p "${RUNNER_TEMP}/red-cause"\n          set +e\n          cargo build --locked --release'),
     ("L7 vectorlite clippy keeps errexit", ("ci.yml", "vectorlite-feature"),
-     "          set +e\n          cargo clippy --all-targets --features vectorlite",
-     "          cargo clippy --all-targets --features vectorlite"),
+     "          set +e\n          cargo clippy --locked --all-targets --features vectorlite",
+     "          cargo clippy --locked --all-targets --features vectorlite"),
     ("L7 vectorlite 1860 status is the pipe's", ("ci.yml", "vectorlite-feature"),
      red_log("vectorlite-1860.log") + '\n          status="${PIPESTATUS[0]}"\n',
      red_log("vectorlite-1860.log") + '\n          status="$?"\n'),

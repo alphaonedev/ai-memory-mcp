@@ -1103,7 +1103,8 @@ WORKFLOW_ENV_VALUES = {"CARGO_TERM_COLOR": "always",
                        # a loader or a path, so the pre-trust window stays an exact allow-list.
                        "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
                        "CARGO_PROFILE_TEST_DEBUG": "line-tables-only",
-                       "CARGO_INCREMENTAL": "0"}
+                       "CARGO_INCREMENTAL": "0",
+                       "NEXTEST_VERSION": "0.9.146"}
 WORKFLOW_ENV_ALLOW = set(WORKFLOW_ENV_VALUES)
 JOB_ENV_VALUES = {SELECT_JOB: {"RUSTUP_TOOLCHAIN": "stable"}, GATE_JOB: {}}
 JOB_ENV_ALLOW = {job: set(values) for job, values in JOB_ENV_VALUES.items()}
@@ -4814,9 +4815,9 @@ def _workflow_forms():
     m["f2-reorder-wf-env"] = [
         rep(
             "env:\n  CARGO_TERM_COLOR: always\n",
-            'env:\n  CARGO_INCREMENTAL: "0"\n  CARGO_TERM_COLOR: always\n',
+            'env:\n  NEXTEST_VERSION: "0.9.146"\n  CARGO_TERM_COLOR: always\n',
         ),
-        rep('  CARGO_INCREMENTAL: "0"\n\njobs:\n', "\njobs:\n"),
+        rep('  NEXTEST_VERSION: "0.9.146"\n\njobs:\n', "\njobs:\n"),
     ]
     m["f2-reorder-mat-env"] = [
         rep("          CONTEXT_SHA: ${{ github.sha }}\n", "", 2),
@@ -5503,7 +5504,7 @@ class WorkflowFormMutants(unittest.TestCase):
         self.assertEqual(pre_trust_problems(live), [])
         jobs = yaml_subset_load(live)["jobs"]
         names = [d["name"] for d in jobs.values() if "name" in d]
-        self.assertEqual((len(jobs), len(names)), (14, 14))
+        self.assertEqual((len(jobs), len(names)), (16, 16))
         self.assertEqual({n for n in names if "${{" in n}, JOB_NAME_EXPRESSIONS)
         self.assertEqual(_fold_name("  CI-\tGate "), "ci- gate")
 

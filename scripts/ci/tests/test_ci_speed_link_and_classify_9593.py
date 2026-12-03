@@ -137,11 +137,19 @@ ALLOWED_SETTING_SITES = (
 # scripts/test/pg_isolated_binary.py, none of which mentions debuginfo.
 ALLOWED_DYNAMIC_ENV_WRITERS = frozenset({
     ("ci.yml", "check", "printf '%s=\\n' \"$name\" >> \"$GITHUB_ENV\""),
-    ("ci.yml", "check", ('run: python3 scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" '
+    ("ci.yml", "check", ('run: python3 -I scripts/ci/shared_cargo_target.py --github-env "$GITHUB_ENV" '
                          '--runner-name "$RUNNER_NAME_ARG"')),
-    ("ci.yml", "check", 'run: python3 scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"'),
-    ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 scripts/test/pg_isolated_binary.py '
+    ("ci.yml", "check", 'run: python3 -I scripts/ci/sccache_env.py --github-env "$GITHUB_ENV"'),
+    ("ci.yml", "check", ('AI_MEMORY_TEST_POSTGRES_URL="$new_url" python3 -I scripts/test/pg_isolated_binary.py '
                          'setup --db "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"')),
+    ("ci.yml", "check", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                         '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("ci.yml", "sal-feature", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                               '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("coverage.yml", "per-module-thresholds", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                                               '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
+    ("rust-cache-warm.yml", "coverage", ('run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" '
+                                         '--workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"')),
 })
 # What can set a debuginfo level: the cargo profile variables, rustc's -C debuginfo, RUSTFLAGS in any
 # spelling, a cargo --config profile key.
@@ -150,7 +158,7 @@ SETTING_RE = re.compile(
 ENV_ECHO_RE = re.compile(r'^(?:run: )?echo "[A-Za-z_][A-Za-z0-9_]*=[^"]*" >> "\$GITHUB_ENV"$')
 GROUP_ECHO_RE = re.compile(r'^echo "[A-Za-z_][A-Za-z0-9_]*=[^"]*"$')
 GROUP_CLOSE = '} >> "$GITHUB_ENV"'
-UNIT_COMMAND = "python3 scripts/ci/run_unit_modules.py"
+UNIT_COMMAND = "python3 -I scripts/ci/run_unit_modules.py"
 UNIT_JOB = "build-script-vetting"
 UNIT_STEP = "All scripts/ci unit tests (#9734)"
 # (e) The checkout line a push needs: the Resolve step anchors the ratchet on HEAD^.
@@ -180,6 +188,7 @@ PINNED_JOBS = (
     ("lint", "Lint (fmt + clippy)"),
     ("build-script-vetting", "Build-script custom-build ledger gate (#2635)"),
     ("actionlint", "actionlint (workflow-injection guard)"),
+    ("dependency-floors", "Dependency floors (OSV)"),
     ("msrv", "MSRV (Rust 1.98)"),
     ("check", "Check (${{ matrix.leg }})"),
     ("postgres-feature", "Postgres feature gate"),
@@ -187,6 +196,8 @@ PINNED_JOBS = (
     ("sal-feature", "SAL-only feature gate"),
     ("vectorlite-feature", "vectorlite feature gate"),
     ("dockerfile-validate", "Dockerfile build (no push)"),
+    ("tier-credential-pins", "Tier credential pins (#8187)"),
+    ("tier-credential-canary", "Tier credential canary (#8187)"),
     ("ci-gate", "ci-gate"),
 )
 
@@ -764,7 +775,7 @@ SITE_MUTANTS = (
      '  CARGO_PROFILE_TEST_DEBUG: "0"\n  RUSTFLAGS: "-C debuginfo=2"\n',
      [_BAD_SITE % ("postgres-ignored.yml", "", 2, 'RUSTFLAGS: "-C debuginfo=2"', 1, 0)]),
     ("M21_cargo_config_profile_key",
-     CERT, "          cargo build --features sal-postgres --bin ai-memory\n", "          " + CARGO_CONFIG + "\n",
+     CERT, "          cargo build --locked --features sal-postgres --bin ai-memory\n", "          " + CARGO_CONFIG + "\n",
      [_BAD_SITE % (CERT, CERT_JOB, 10, CARGO_CONFIG, 1, 0)]),
     ("M22_flow_style_job_env",
      CERT, "    steps:\n", "    " + FLOW_ENV + "\n    steps:\n",

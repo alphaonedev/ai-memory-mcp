@@ -131,7 +131,10 @@ DISPATCH_ARMS = ('__ALL__|"")', "*)")
 STEP_IF = re.compile(r"^        if:\s*(.*)$")
 CONSUMER_IF = ("needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
                " && contains(needs.classify.outputs.check_tiers, matrix.tier)")  # LEG_SKIP: #9821, check_tiers: #8174
-EXPECTED_READER = ("ci.yml", "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}")
+EXPECTED_READERS = [
+    ("ci.yml", "LOAD_GATE_MIN_SUITE_SECS: ${{ (needs.classify.outputs.test_impact == '__ALL__' || needs.classify.outputs.test_impact == '') && (matrix.tier == 'enterprise-fed' && 3913 || 1500) || 0 }}"),
+    ("ci.yml", "TEST_IMPACT: ${{ needs.classify.outputs.test_impact }}"),
+]
 REJECTED = "impact-selection-rejected-at-consumer"
 WHOLE_STEP_NAMES = ("alpha_test", "beta_test")
 # Any spacing or index form of a property access: `.name` or `['name']`.
@@ -916,8 +919,8 @@ def consumer_shape_problems():
     if ifs != [CONSUMER_IF]:
         problems.append("Run tests if: is %r, want exactly [%r]" % (ifs, CONSUMER_IF))
     readers = consumer_readers()
-    if readers != [EXPECTED_READER]:
-        problems.append("test_impact readers are %r, want only %r" % (readers, EXPECTED_READER))
+    if readers != EXPECTED_READERS:
+        problems.append("test_impact readers are %r, want only %r" % (readers, EXPECTED_READERS))
     body = consumer_step_body()
     before, boundary, arms = dispatch_region(body)
     for line in code_lines(before):
@@ -1016,7 +1019,7 @@ SHARD_BUILD = ["test", "--locked", "--no-run", "--message-format=json-render-dia
 EXPECTED_ARGV = {
     # #9229: the full suite first asks cargo metadata for its shard list; the fake cargo prints
     # none, so the step warns and runs the one unsharded invocation (the fail-closed fallback).
-    ("sqlite", "full"): [["metadata", "--no-deps", "--format-version", "1"], ["test", "--locked", "--no-run"],
+    ("sqlite", "full"): [["metadata", "--locked", "--no-deps", "--format-version", "1"], ["test", "--locked", "--no-run"],
                          ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast"]],
     ("sqlite", "names"): [["test", "--locked", "--no-run", "--lib"],
                           ["nextest", "run", "--locked", "--profile", "ci", "--no-fail-fast", "--lib"],
@@ -1119,7 +1122,7 @@ class ConsumerBoundary(unittest.TestCase):
 
     def test_every_test_impact_consumer_is_the_guarded_step(self):
         """s19 twin: one reader in any spacing or index form, if:, env: or with:."""
-        self.assertEqual(consumer_readers(), [EXPECTED_READER])
+        self.assertEqual(consumer_readers(), EXPECTED_READERS)
         for form in ("if: ${{ needs.classify.outputs['test_impact'] == 'x' }}",
                      "X: ${{ needs . classify . outputs . test_impact }}",
                      "with: { a: \"${{ needs['classify']['outputs'][\"test_impact\"] }}\" }",

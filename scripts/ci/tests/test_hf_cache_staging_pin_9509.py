@@ -56,7 +56,10 @@ SAL_JOB = "sal-feature"
 COVERAGE_JOB = "per-module-thresholds"
 CHECK_TEST_STEP = "Run tests (impact-aware)"
 SAL_TEST_STEP = "Run lib tests (sal feature)"
-CHECK_GUARD = "needs.classify.outputs.cargo_skip != 'true'"
+CHECK_GUARD = (
+    "needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true'"
+    " && contains(needs.classify.outputs.check_tiers, matrix.tier)"
+)
 CACHE_SHA = "0057852bfaa89a56745cba8c7296529d2fc39830"
 RESTORE_ID = "hf_restore"
 HUB_PATH = "${{ env.HF_HOME }}/hub"
@@ -214,7 +217,7 @@ def staging_block(cache_guard: str | None) -> list[str]:
         f"      - name: {STAGE_STEP}", *guard, *env,
         f"        run: python3 -I {STAGE_REL} --models all {args}",
         f"      - name: {SAVE_STEP}",
-        f"        if: {save_if}steps.{RESTORE_ID}.outputs.cache-hit != 'true'",
+        f"        if: github.event_name == 'push' && {save_if}steps.{RESTORE_ID}.outputs.cache-hit != 'true'",
         f"        uses: actions/cache/save@{CACHE_SHA} # v4", *cache_with,
     ]
 

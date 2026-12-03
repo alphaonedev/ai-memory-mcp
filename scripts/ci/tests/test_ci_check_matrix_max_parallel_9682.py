@@ -54,6 +54,7 @@ EXPECTED_JOB_NAMES = {
     "lint": "Lint (fmt + clippy)",
     "build-script-vetting": "Build-script custom-build ledger gate (#2635)",
     "actionlint": "actionlint (workflow-injection guard)",
+    "dependency-floors": "Dependency floors (OSV)",
     "msrv": "MSRV (Rust 1.98)",
     "check": "Check (${{ matrix.leg }})",
     "postgres-feature": "Postgres feature gate",
@@ -61,6 +62,8 @@ EXPECTED_JOB_NAMES = {
     "sal-feature": "SAL-only feature gate",
     "vectorlite-feature": "vectorlite feature gate",
     "dockerfile-validate": "Dockerfile build (no push)",
+    "tier-credential-pins": "Tier credential pins (#8187)",
+    "tier-credential-canary": "Tier credential canary (#8187)",
     "ci-gate": "ci-gate",
 }
 

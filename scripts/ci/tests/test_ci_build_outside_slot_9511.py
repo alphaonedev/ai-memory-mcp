@@ -57,6 +57,7 @@ COPIED_SCRIPTS = (
     'scripts/ci/watchdog_margin.py',
     'scripts/ci/workflow_annotation.py',
     'scripts/ci/load_gate.py',
+    'scripts/ci/nextest_args.py',
 )
 TEST_NAMES = ('alpha_test', 'beta_test', 'gamma_test')
 COMPILER_ERROR = 'error[E0425]: fake compile error from the #9511 stub'
