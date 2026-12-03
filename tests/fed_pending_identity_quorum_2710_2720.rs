@@ -214,6 +214,7 @@ fn upsert_fresh_insert_drops_wire_approvals_2710() {
                 approved_at: chrono::Utc::now().to_rfc3339(),
             },
         ],
+        decision_attestation: None,
     };
     ai_memory::db::upsert_pending_action(&conn, &pa).unwrap();
 

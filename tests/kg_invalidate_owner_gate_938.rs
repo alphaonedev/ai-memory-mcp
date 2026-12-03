@@ -294,7 +294,7 @@ fn fold_id_938(body: &Value, id: &str) -> String {
 async fn bob_cannot_invalidate_visible_alice_link_938() {
     let tmp_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp");
     std::fs::create_dir_all(&tmp_root).expect("create .local-runs/tmp");
-    let f = NamedTempFile::new_in(&tmp_root).expect("tempfile");
+    let f = tempfile::NamedTempFile::new_in(&tmp_root).expect("tempfile");
     let db_path = f.path();
     // A collective row is readable by bob but owned by alice: the refusal is
     // the #938 owner gate, 403 NOT_OWNER, never the #8994 404.

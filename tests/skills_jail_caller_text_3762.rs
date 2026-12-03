@@ -616,8 +616,13 @@ fn zstd_9174(bytes: &[u8]) -> Vec<u8> {
 /// Register one inline skill; return its id.
 async fn seed_9174(app: &AppState, name: &str) -> String {
     let db = app.db.lock().await;
-    let v = ai_memory::mcp::handle_skill_register(&db.0, &inline_skill(name), None)
-        .expect("seed register");
+    let v = ai_memory::mcp::handle_skill_register(
+        &db.0,
+        &inline_skill(name),
+        None,
+        &ai_memory::identity::object_owner::MutationPrincipal::from_process_env(),
+    )
+    .expect("seed register");
     v["id"].as_str().expect("id").to_owned()
 }
 
