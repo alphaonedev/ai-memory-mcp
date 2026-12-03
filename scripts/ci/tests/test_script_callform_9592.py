@@ -31,9 +31,13 @@ CONSUMER_LINE = "consumer-check rows=17 problems=0"
 # Every `python3 -I "$ROOT/<file>"` call form in the gate script, written out by hand.
 GATE_ISOLATED_TARGETS = (
     CONSUMER_FILE,
+    "scripts/ci/check_pg_isolate_invariants.py",
+    "scripts/ci/check_shared_test_db_refs.py",
     "scripts/ci/tests/test_coverage_classify_9263.py",
-    "scripts/test/test_workflow_edited_cancel_8332.py",
+    "scripts/test/check_ci_floor_gate_step_8473.py",
     "scripts/test/test_pr_retarget_check_8332.py",
+    "scripts/test/test_workflow_edited_cancel_8332.py",
+    "scripts/test/test_workflow_pr_triggers_5447.py",
 )
 # The scripts/ci/tests modules that import the sibling module workflow_text and load in isolated mode,
 # written out by hand: the gate target plus every other importer this PR edits.

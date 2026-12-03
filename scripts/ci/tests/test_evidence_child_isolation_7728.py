@@ -29,15 +29,16 @@ PROBE = (
 PLANT = "raise RuntimeError('PLANTED-MODULE-7728')\n"
 ROOT = Path(__file__).resolve().parents[3]
 SHELL_CHILDREN = (
-    'check-cert-removal-proof.sh', 'check-docs-vs-ssot.sh', 'check-doc-symbol-anchors.sh',
+    'check-cert-removal-proof.sh', 'check-docs-vs-ssot.sh',
     'check-ci-job-claims.sh', 'check-hardcoded-literals.sh', 'check-vendor-literals.sh',
-    'qc-codegraph-precheck.sh', 'check-test-env-lock.sh', 'check-count-assertion-declared.sh',
+    'check-test-env-lock.sh', 'check-count-assertion-declared.sh',
     'check-foreign-text-to-caller.sh', 'check-bootstrap-cert-gate.sh',
     'check-migration-ladder.sh', 'lib/production-lines.sh',
 )
 PYTHON_CHILDREN = (
-    'check-claude-md-size.py', 'check-foreign-text-to-caller.py', 'check-sqlite-write-txn-immediate.py',
-    'cert_gate_evidence.py', 'recapture-cert-3607-posture.py', 'tests/gate-production-3623.py', 'tests/for-admin-checked-literal-3943.py',
+    'check-claude-md-size.py', 'check-doc-symbol-anchors.py', 'check-foreign-text-to-caller.py',
+    'check-sqlite-write-txn-immediate.py',
+    'cert_gate_evidence.py', 'qc-codegraph-precheck.py', 'recapture-cert-3607-posture.py', 'tests/gate-production-3623.py', 'tests/for-admin-checked-literal-3943.py',
 )
 
 

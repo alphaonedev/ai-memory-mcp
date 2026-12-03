@@ -42,6 +42,12 @@ const NS_10410: &str = "link-raise-10410";
 const SIGNER_AGENT: &str = "ai:signer-10410";
 const TEST_CREATED_AT: &str = "2026-06-01T12:00:00+00:00";
 
+async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+    LOCK.lock().await
+}
+
 fn mkdir_0700(path: &std::path::Path) {
     #[cfg(unix)]
     {
@@ -126,6 +132,7 @@ fn make_req(
 
 #[tokio::test]
 async fn sqlite_link_raise_attest_full_contract_10410() {
+    let _env_lock = env_lock().await;
     let _sandbox = key_dir_sandbox::pin();
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("raise-10410.db");
@@ -355,6 +362,7 @@ async fn http_raise_link_attest_enforces_admin_and_raises_10410() {
     use std::sync::Arc;
     use tower::ServiceExt as _;
 
+    let _env_lock = env_lock().await;
     let sandbox_dir = key_dir_sandbox::pin();
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("http-raise-10410.db");
@@ -538,6 +546,7 @@ mod pg {
 
     #[tokio::test]
     async fn pg_link_raise_attest_full_contract_10410() {
+        let _env_lock = super::env_lock().await;
         let _sandbox = key_dir_sandbox::pin();
         let Some(admin) = admin_url() else { return };
         let (_db, store) = scratch_store(&admin).await;

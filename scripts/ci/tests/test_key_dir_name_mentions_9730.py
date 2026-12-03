@@ -76,6 +76,7 @@ REASONS = (DOCS, DATA, REVIEW_DATA, TOOLING)
 # out, never computed from the files.
 EXPECTED_ROWS = (
     ("CHANGELOG.md", 4, DOCS),
+    ("changelog.d/10156.fixed.md", 1, DOCS),
     ("changelog.d/3584.fixed.md", 6, DOCS),
     ("changelog.d/7181.fixed.md", 1, DOCS),
     ("changelog.d/7229.fixed.md", 1, DOCS),
@@ -110,7 +111,7 @@ EXPECTED_ROWS = (
     ("sdk/python/README.md", 4, DOCS),
     ("sdk/typescript/README.md", 4, DOCS),
 )
-EXPECTED_ROW_COUNT = 34
+EXPECTED_ROW_COUNT = 35
 
 
 def is_judged(path: str) -> bool:

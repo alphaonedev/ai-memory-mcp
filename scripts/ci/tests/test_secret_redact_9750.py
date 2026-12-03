@@ -193,6 +193,7 @@ class FunnelMissingFailsClosed(unittest.TestCase):
         for sub in ("ci", "test"):
             (root / sub).mkdir(parents=True, exist_ok=True)
         (root / "ci" / "workflow_annotation.py").write_bytes((CI / "workflow_annotation.py").read_bytes())
+        (root / "ci" / "nextest_args.py").write_bytes((CI / "nextest_args.py").read_bytes())
         (root / "test" / WRAPPER.name).write_bytes(WRAPPER.read_bytes())
         (root / "ci" / STEP.name).write_bytes(STEP.read_bytes())
         funnel = root / "ci" / FUNNEL.name

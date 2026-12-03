@@ -838,7 +838,7 @@ def string_list(clean, name):
     return found
 
 
-LOOP_HEAD = "for rel in stdout.lines() {"
+LOOP_HEAD = r"for rel in stdout.split('\0').filter(|rel| !rel.is_empty()) {"
 ENDS_TERM = r'rel\.ends_with\("[^"]+"\)'
 ENDS_SLOT = "<ENDS>"
 FOLDER_SLOT = "<FOLDER>"
@@ -905,8 +905,10 @@ CENSUS_REGION = (
         'docs_census_git_on(root,args,None)}',
     )),
     ('fn docs_census_git_on', (
-        ('fndocs_census_git_on(root:&std::path::Path,args:&[&str],path:Option<&std::ffi:'
-            ':OsStr>,)->std::io::Result<std::process::Output>{'),
+        ('#[expect(clippy::disallowed_methods,reason="runs the system tool git, a binary'
+            ' not built from this repo, so outside the #10176 isolation gate")]fndocs_cens'
+            'us_git_on(root:&std::path::Path,args:&[&str],path:Option<&std::ffi::OsStr>,)-'
+            '>std::io::Result<std::process::Output>{'),
         'letmutgit=std::process::Command::new("git");',
         ('git.args(args).current_dir(root).env_remove("GIT_DIR").env_remove("GIT_WORK_TR'
             'EE").env_remove("GIT_INDEX_FILE");'),
@@ -954,16 +956,16 @@ CENSUS_REGION = (
         '_=>returnErr(docs_census_skip(ci,DOCS_CENSUS_FOREIGN_TOPLEVEL)),}',
         ('assert!(root.join(DOCS_CENSUS_ERASE_DOC).is_file(),"inside a git checkout the '
             'census must reach {DOCS_CENSUS_ERASE_DOC}, but it is missing or not a file");'),
-        ('letlisting=docs_census_git_on(root,&["ls-files","--",<FOLDER>],path).expect("r'
-            'un `git ls-files -- <FOLDER>`");'),
-        ('assert!(listing.status.success(),"`git ls-files -- <FOLDER>` failed: {}",Strin'
-            'g::from_utf8_lossy(&listing.stderr));'),
+        ('letlisting=docs_census_git_on(root,&["ls-files","-z","--",<FOLDER>],path).expe'
+            'ct("run `git ls-files -z -- <FOLDER>`");'),
+        ('assert!(listing.status.success(),"`git ls-files -z -- <FOLDER>` failed: {}",St'
+            'ring::from_utf8_lossy(&listing.stderr));'),
         'letstdout=String::from_utf8_lossy(&listing.stdout);',
         ('letbytes:Vec<String>=CRYPTO_ERASABLE_ENVELOPE_VERSIONS.iter().map(|version|for'
             'mat!("0x{version:02x}")).collect();'),
         'letmutcensus:Vec<String>=Vec::new();',
         'letmutfailures:Vec<String>=Vec::new();',
-        'forrelinstdout.lines(){',
+        r"forrelinstdout.split('\0').filter(|rel|!rel.is_empty()){",
         'if!(<ENDS>)||DOCS_CENSUS_DATED_RECORDS.iter().any(|dir|rel.starts_with(dir)){',
         'continue;',
         '}',
@@ -1057,6 +1059,9 @@ CENSUS_REGION = (
         ('assert!(!found.failures.iter().any(|f|f.starts_with(DOCS_CENSUS_ERASE_DOC)),"t'
             'he complete doc must pass: {:?}",found.failures);'),
         '}',
+    )),
+    ('mod docs_census_8350_tests', (
+        'moddocs_census_8350_tests;',
     )),
     ('fn docs_census_git_init', (
         'fndocs_census_git_init(root:&std::path::Path)->bool{',
@@ -1310,7 +1315,8 @@ def slotted(chunk, folder):
     """Return `chunk` with the parsed variable parts (constant values, folder, ends_with) slotted."""
     chunk = re.sub(r"^(const(?:%s):).*;$" % "|".join(PARSED_CONSTS), r"\1" + DECL_SLOT + ";",
                    chunk, flags=re.S)
-    chunk = re.sub(r'("ls-files","--",)"[^"]+"', r"\1" + FOLDER_SLOT, chunk)
+    chunk = re.sub(r'("ls-files",(?:"-z",)?"--",)"[^"]+"', r"\1" + FOLDER_SLOT, chunk)
+    chunk = chunk.replace("ls-files -z -- %s`" % folder, "ls-files -z -- %s`" % FOLDER_SLOT)
     chunk = chunk.replace("ls-files -- %s`" % folder, "ls-files -- %s`" % FOLDER_SLOT)
     return re.sub(r"if!\((%s(\|\|%s)*)\)\|\|" % (ENDS_TERM, ENDS_TERM),
                   "if!(%s)||" % ENDS_SLOT, chunk, count=1)
@@ -1336,14 +1342,19 @@ def census_identifiers(clean):
     return found
 
 
+PINNED_CENSUS_MODS = ("docs_census_8350_tests",)
+
+
 def close_call_graph(clean):
-    """Raise unless every census identifier of the stripped source is pinned and each fn is declared once."""
+    """Raise unless every census identifier of the stripped source is pinned and each fn/mod is declared once."""
     masked = mask_literals(clean)
     for name in PINNED_FNS:
         declared_once(masked, r"\bfn %s\b" % name, "fn " + name)
+    for name in PINNED_CENSUS_MODS:
+        declared_once(masked, r"\bmod %s\b" % name, "mod " + name)
     names = census_identifiers(clean)
     for found, pinned, what in (
-            ({n for n in names if n.startswith("docs_census_")}, PINNED_FNS, "docs_census_"),
+            ({n for n in names if n.startswith("docs_census_")}, PINNED_FNS + PINNED_CENSUS_MODS, "docs_census_"),
             ({n for n in names if n.startswith("DOCS_CENSUS_")}, PINNED_CONSTS, "DOCS_CENSUS_")):
         stray = sorted(found - set(pinned))
         if stray:
@@ -1354,8 +1365,8 @@ def close_call_graph(clean):
 
 # The root modules of mod.rs, in order: (name, brace depth, terminator) and the compact header of each (the
 # attributes included), so `#[cfg_attr(test, path = ...)]` or a `#[cfg(not(test))]` on one is a changed header.
-MODULE_SET = (("escrow", 0, ";"), ("scope", 0, ";"), ("tests", 0, "{"))
-MODULE_HEADERS = ("pubmodescrow;", "pubmodscope;", "#[cfg(test)]modtests{")
+MODULE_SET = (("escrow", 0, ";"), ("scope", 0, ";"), ("tests", 0, "{"), ("docs_census_8350_tests", 1, ";"))
+MODULE_HEADERS = ("pubmodescrow;", "pubmodscope;", "#[cfg(test)]modtests{", "moddocs_census_8350_tests;")
 # The item right before the census region (#8392), by compact header, and the macros of src/lib.rs (#8346 r8 L3).
 REGION_BEFORE = "#[test]fndoc_erase_scope_names_erasable_versions_8278(){"
 LIB_KNOWN_MACROS = {
@@ -1366,7 +1377,7 @@ LIB_KNOWN_MACROS = {
 LIB_MOD = "pubmodencryption;"
 # The names the census region resolves outside itself are DERIVED from the region text (`derive_external_names`);
 # only their count is pinned, so a region edit that adds or drops one is reviewed against the item names of mod.rs.
-EXTERNAL_NAMES_COUNT = 124
+EXTERNAL_NAMES_COUNT = 124 + len(("clippy", "disallowed_methods", "docs_census_8350_tests"))
 # The one external name that is legitimately declared outside the region: the const the census reads.
 OUTSIDE_RESOLVED = ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",)
 # Attribute words that change how a name resolves or where a module's code comes from, in any spelling.
@@ -1880,8 +1891,12 @@ UNICODE_SPACE = frozenset(
     + [0x2028, 0x2029, 0xFEFF, 0x00A0, 0x1680, 0x205F, 0x3000, 0x0085])
 # The only module declarations src/lib.rs may carry for the names the mirror resolves, as compact headers.
 LIB_PINNED_MODS = {"encryption": "pubmodencryption;", "test_support": "#[cfg(test)]modtest_support;"}
+# Exact pinned #[path] mod declarations in src/lib.rs (unrelated to encryption/test_support, e.g. #6122 tmp_retain).
+LIB_ALLOWED_PATH_MODS = {
+    "test_tmp_retain": '#[cfg(any(test,feature="test-support"))]#[path="../tests/common/tmp_retain.rs"]pub(crate)modtest_tmp_retain;',
+}
 # The inner attributes src/lib.rs carries today, compact: any other `#![...]` changes how the whole crate is read.
-LIB_INNER_ATTRIBUTES = ('recursion_limit="512"', "allow(clippy::pedantic,clippy::all)")
+LIB_INNER_ATTRIBUTES = ('recursion_limit="512"', "allow(clippy::pedantic,clippy::all)", "deny(clippy::disallowed_methods)")
 
 
 def reject_unicode_space(masked, rel):
@@ -1981,6 +1996,7 @@ def read_lib_whole(lib_clean):
             raise AssertionError("%s must declare `mod %s;` exactly once at the top level (found %r at the top "
                                  "level, %d at any depth, in every spelling): the mirror reads one module file"
                                  % (LIB_SRC, name, top_level_found, anywhere))
+    masked_for_attrs = masked
     for name, terminator, header, begin, mod_at in items:
         if name in LIB_PINNED_MODS:
             try:
@@ -1991,7 +2007,9 @@ def read_lib_whole(lib_clean):
                 raise AssertionError("%s: the declaration of `mod %s` is `%s`, expected `%s` (any other attribute, "
                                      "visibility or body loads other code, compiles it out or hides a second "
                                      "declaration)" % (LIB_SRC, name, header, LIB_PINNED_MODS[name]))
-    reject_attributes(masked, LIB_SRC, CRATE_DENIED_ATTRIBUTE_WORDS)
+        elif name in LIB_ALLOWED_PATH_MODS and header == LIB_ALLOWED_PATH_MODS[name]:
+            masked_for_attrs = masked_for_attrs[:begin] + (" " * (mod_at - begin)) + masked_for_attrs[mod_at:]
+    reject_attributes(masked_for_attrs, LIB_SRC, CRATE_DENIED_ATTRIBUTE_WORDS)
     for found in re.finditer(r"#\s*!\s*\[", masked):
         depth = 0
         for pos in range(found.end() - 1, len(masked)):
@@ -2070,7 +2088,10 @@ def reject_module_file(rel, text, macros):
     region invokes (`macros`) would replace it inside mod.rs. Without `macro_use` the module's macros stay
     inside it (`#[macro_export]` is path-scoped, not textual).
     """
-    masked = masked_ascii_source(strip_comments(text, rel), rel)
+    clean_target = strip_comments(text, rel)
+    for pinned_decl in TARGET_ALLOWED_PATH_DECLS.get(rel, ()):
+        clean_target = clean_target.replace(pinned_decl, "", 1)
+    masked = masked_ascii_source(clean_target, rel)
     if "macro_use" not in text:
         return
     for content, pos in attributes(masked, rel):
@@ -2176,9 +2197,31 @@ PINNED_CRATES_COUNT = 8
 CARGO_CONFIG_DENIED = ("env", "runner", "rustc-wrapper", "rustc-workspace-wrapper", "rustc", "rustflags",
                        "linker", "include", "patch", "source")
 NEXTEST_HEADERS = frozenset({("profile", "default"), ("profile", "default", "junit"), ("profile", "macos"),
-                             ("profile", "ci"), ("profile", "ci", "junit")})
+                             ("profile", "ci"), ("profile", "ci", "junit"),
+                             ("test-groups",)})
 NEXTEST_KEYS = frozenset({"retries", "fail-fast", "slow-timeout", "status-level", "final-status-level",
-                          "test-threads", "path", "period", "terminate-after"})
+                          "test-threads", "path", "period", "terminate-after",
+                          "pg-lib-serial", "max-threads"})
+# Exact pinned [[profile.ci.overrides]] blocks in .config/nextest.toml (#7259 serialisation only; never skip/filter out census).
+NEXTEST_PINNED_OVERRIDES = (
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'kind(lib) & (test(~store::postgres) | test(~store::update_atomicity_3152_tests) | "
+        "test(~background::auto_tag_worker) | test(~cli::schema_init) | "
+        "test(~curator::bench_6043_tests::bench_6043_postgres_default_threshold_shrinks_and_rolls_back) | "
+        "test(~curator::compaction) | "
+        "test(~daemon_runtime::cov_boot_degrade_arms_3521::curator_store_handle_connects_postgres_without_an_embedder) | "
+        "test(~failure_hook_tests) | "
+        "test(~mcp::store::transport::forward_key_daemon_9367_tests::postgres_daemon_keyed_forward_9367) | "
+        "test(~test_support))'\n"
+        "test-group = 'pg-lib-serial'"
+    ),
+    (
+        "[[profile.ci.overrides]]\n"
+        "filter = 'binary(handlers_concurrent_http_no_block)'\n"
+        "threads-required = 'num-cpus'"
+    ),
+)
 
 
 BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
@@ -2790,7 +2833,10 @@ def reject_nextest_config(overrides):
     """Allow only today's headers and keys in .config/nextest.toml (a filter or script can skip the census test)."""
     if NEXTEST_CONFIG not in overrides and real_file(NEXTEST_CONFIG) is None:
         return
-    for path, value in toml_entries(read_input(NEXTEST_CONFIG, overrides), NEXTEST_CONFIG):
+    text = read_input(NEXTEST_CONFIG, overrides)
+    for pinned_override in NEXTEST_PINNED_OVERRIDES:
+        text = text.replace(pinned_override, "", 1)
+    for path, value in toml_entries(text, NEXTEST_CONFIG):
         if value is None and path not in NEXTEST_HEADERS:
             raise AssertionError("%s has the table `[%s]`: only %s are allowed (a filter, override or script can "
                                  "skip or reconfigure the census test)"
@@ -2935,6 +2981,10 @@ TARGET_DERIVES = frozenset("""Clone Copy Debug Default PartialEq Eq Hash Partial
 TARGET_MODULES = {
     "src/test_support.rs": ("#[cfg(test)]modtests{",),
     SCOPE_SRC: ("pubmodstore;", "#[cfg(test)]modtests;"),
+}
+# Exact pinned #[path] mod declarations in a use-target file (unrelated to the imported names, e.g. #10176).
+TARGET_ALLOWED_PATH_DECLS = {
+    "src/test_support.rs": ('#[path = "../tests/common/proptest_guard.rs"]\npub(crate) mod proptest_guard;',),
 }
 # The only traits and top-level macro invocations below src/encryption: pinned per file, none anywhere else.
 TREE_TRAITS = {"src/encryption/scope/store.rs": ("ScopeKeyStore",)}
@@ -3284,7 +3334,10 @@ def reject_import_target(rel, text, names):
     `pub use`, only the pinned `mod` headers, every `impl` on a local type, and each imported name declared exactly
     once of any kind, as the one item kind the pinned `use` line expects. Every error names `rel`.
     """
-    masked = masked_ascii_source(strip_comments(text, rel), rel)
+    clean_target = strip_comments(text, rel)
+    for pinned_decl in TARGET_ALLOWED_PATH_DECLS.get(rel, ()):
+        clean_target = clean_target.replace(pinned_decl, "", 1)
+    masked = masked_ascii_source(clean_target, rel)
     if MACRO_RULES_CALL.search(masked):
         raise AssertionError("%s defines a `macro_rules!` macro: a macro can emit a trait or an item named like an "
                              "imported name" % rel)
@@ -3373,7 +3426,7 @@ class Census:
         reject_rebinding(clean)
         pin_modules(clean)
         masked = masked_ascii_source(clean, RUST_SRC)
-        declared_once(masked, re.escape(LOOP_HEAD), "the `%s` census loop" % LOOP_HEAD)
+        declared_once(masked, re.escape(mask_literals(LOOP_HEAD)), "the `%s` census loop" % LOOP_HEAD)
         for name in PARSED_CONSTS + ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",):
             declared_name_once(masked, name, "const " + name)
         self.phrases = string_list(clean, "DOCS_CENSUS_ERASE_PHRASES")
@@ -3621,7 +3674,7 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
     def test_stale_commented_listing_call_is_not_read(self):
         """An old call with folder `doc` commented above the live `docs` call must not win."""
         # These anchors are exact Rust texts: a rustfmt rewrap or a fifth phrase breaks this test at assertIn, loudly and never silently.
-        live = 'let listing = docs_census_git_on(root, &["ls-files", "--", "docs"], path)'
+        live = 'let listing = docs_census_git_on(root, &["ls-files", "-z", "--", "docs"], path)'
         text = self.mutated(live, '// ' + live.replace('"docs"', '"doc"') + "\n        " + live)
         self.assertIn('"doc"]', text)
         self.assertEqual(Census(text).folder, "docs")
@@ -3742,13 +3795,13 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, r"const DOCS_CENSUS_ERASE_PHRASES exactly once"):
             Census(self.mutated(live, stale + live))
         with self.assertRaisesRegex(AssertionError, r"census loop exactly once"):
-            Census(self.text + "\n#[cfg(any())]\nfn dup() { for rel in stdout.lines() { } }\n")
+            Census(self.text + "\n#[cfg(any())]\nfn dup() { " + LOOP_HEAD + " } }\n")
 
     def test_every_parsed_name_is_declared_once_in_live_code(self):
         masked = mask_literals(self.census.clean)
         for name in PARSED_CONSTS + ("CRYPTO_ERASABLE_ENVELOPE_VERSIONS",):
             self.assertEqual(len(re.findall(declaration(name), masked)), 1, name)
-        self.assertEqual(masked.count(LOOP_HEAD), 1)
+        self.assertEqual(masked.count(mask_literals(LOOP_HEAD)), 1)
 
     def test_function_rejects_an_extra_failure_after_the_loop(self):
         text = self.mutated("        Ok(DocsCensus { census, failures })",
@@ -4415,13 +4468,13 @@ class DocsCryptoEraseCensusWalk8346(unittest.TestCase):
     def test_git_mirror_follows_the_pinned_region(self):
         """code r9 I1: env and arguments come from the pinned text; `-z` switches to the NUL reader."""
         self.assertEqual(self.census.env_removed, ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"))
-        self.assertEqual(self.census.git_args, ("ls-files", "--", "docs"))
+        self.assertEqual(self.census.git_args, ("ls-files", "-z", "--", "docs"))
         wider = self.mutated('.env_remove("GIT_INDEX_FILE")',
                              '.env_remove("GIT_INDEX_FILE").env_remove("GIT_CEILING_DIRECTORIES")')
         self.assertEqual(census_env_removed(strip_comments(wider))[-1], "GIT_CEILING_DIRECTORIES")
-        zed = self.mutated('&["ls-files", "--", "docs"]', '&["ls-files", "-z", "--", "docs"]')
-        self.assertEqual(census_git_args(strip_comments(zed)), ("ls-files", "-z", "--", "docs"))
-        for text in (wider, zed):
+        unzed = self.mutated('&["ls-files", "-z", "--", "docs"]', '&["ls-files", "--", "docs"]')
+        self.assertEqual(census_git_args(strip_comments(unzed)), ("ls-files", "--", "docs"))
+        for text in (wider, unzed):
             with self.assertRaisesRegex(AssertionError, r"census region"):
                 Census(text)
         with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": "x", "GIT_DIR": "y"}):

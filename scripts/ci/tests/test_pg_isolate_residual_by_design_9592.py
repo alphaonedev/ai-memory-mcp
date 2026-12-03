@@ -30,16 +30,13 @@ RESIDUAL = REPO / 'scripts' / 'ci' / 'pg_isolate_serial_residual.txt'
 POSTGRES_RS = REPO / 'src' / 'store' / 'postgres.rs'
 
 # name -> (test file, the source text that makes isolation impossible by design)
+# Note: pg_health_probe_constant_cost_2617 now seeds its own SEED_CORPUS rows
+# in probe_pool() and was retired from the residual list.
 BY_DESIGN = {
-    'pg_health_probe_constant_cost_2617': (
-        'tests/pg_health_probe_constant_cost_2617.rs',
-        ('"SELECT COUNT(*)::BIGINT FROM memories"',
-         'point AI_MEMORY_TEST_POSTGRES_URL at a populated database'),
-    ),
     'pg_record_stop_write_gate_ttl_3276': (
         'tests/pg_record_stop_write_gate_ttl_3276.rs',
         ('within the TTL window the write gate must ride the local cache',
-         'PostgresStore::connect(&url).await.expect("connect store_a")'),
+         'PostgresStore::connect(url).await.expect("connect store_a")'),
     ),
 }
 CLOCK_SEED = 'std::sync::atomic::AtomicU64::new(record_stop_refresh_now_ms())'

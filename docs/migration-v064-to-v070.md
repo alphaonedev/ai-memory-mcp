@@ -713,7 +713,7 @@ cp -r ~/.config/ai-memory/keys.bak.pre-v07 ~/.config/ai-memory/keys
 chmod 0700 ~/.config/ai-memory/keys
 chmod 0400 ~/.config/ai-memory/keys/*.priv 2>/dev/null
 chmod 0644 ~/.config/ai-memory/keys/*.pub 2>/dev/null
-ai-memory identity list                                         # confirm visible
+ai-memory identity list
 ```
 
 If you have no backup, generate a fresh keypair — but be aware that links

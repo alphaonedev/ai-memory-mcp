@@ -361,6 +361,7 @@ TRUST_PEER_MENTIONS = [
     ('docs/federation.md', '9114c40302e2a16b'),  # | `AI_MEMORY_FED_SYNC_TRUST_PEER` | unset (deny)
     ('docs/federation.md', 'd1c14ba729644f29'),  # Constants: the `*_ENV` consts in [`src/federatio
     ('docs/federation.md', '47076363d44ce9d9'),  # The default posture is **strict**: an inbound wr
+    ('docs/federation.md', '589e406df42d3312'),  # - `/sync/since` (the pull) is scoped the same wa
     (CHANGELOG_REL, 'c00c189f9edbbc01'),  # REFUTED and deliberately not changed: `peer_atte
     (CHANGELOG_REL, '745185d8613bdd20'),  # - **`ai-memory doctor --posture enterprise-feder
     (CHANGELOG_REL, '929585960b7f29d5'),  # - **sqlite — silently LOSSY (#2491).** The `#193

@@ -207,7 +207,7 @@ class Children:
                 try:
                     os.killpg(child.pid, signal.SIGTERM)
                 except ProcessLookupError:
-                    pass
+                    pass  # process group already exited before SIGTERM
         deadline = time.monotonic() + TERM_GRACE_SECONDS
         survivors = []
         for child in children:
@@ -219,7 +219,7 @@ class Children:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
-                    pass
+                    pass  # process group already exited before SIGKILL
         deadline = time.monotonic() + KILL_GRACE_SECONDS
         for child in survivors:
             child.wait(timeout=max(0, deadline - time.monotonic()))
@@ -294,7 +294,7 @@ def wait_server(child: subprocess.Popen, port: int, ca: Path) -> Http:
             if client.call("GET", "/api/v1/health")[0] == 200:
                 return client
         except (OSError, ssl.SSLError, http.client.HTTPException):
-            pass
+            pass  # daemon still starting up; retry until readiness deadline
         time.sleep(0.1)
     raise TimeoutError("private daemon readiness deadline")
 
