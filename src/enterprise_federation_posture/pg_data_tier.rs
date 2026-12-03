@@ -414,7 +414,7 @@ mod tests {
         );
 
         // 8. Postgres probe error -> FAIL closed, never echoes credentials (even if probe_error itself contained a URL/password).
-        let obs_err_with_secret = LivePgDataTierObservation {
+        let obs_err_with_pw = LivePgDataTierObservation {
             probe_error: Some(format!(
                 "connect error on postgres://app:{SECRET_PW}@db.example:5432/aimem password={SECRET_PW}"
             )),
@@ -425,7 +425,7 @@ mod tests {
         assert!(c_err.actual.contains("probe failed: connection refused"));
         assert!(!c_err.actual.contains(SECRET_PW));
 
-        let c_err_scrubbed = check_data_tier(Some(&dsn_good), Some(&obs_err_with_secret));
+        let c_err_scrubbed = check_data_tier(Some(&dsn_good), Some(&obs_err_with_pw));
         assert!(!c_err_scrubbed.pass);
         assert!(
             !c_err_scrubbed.actual.contains(SECRET_PW),
