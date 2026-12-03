@@ -758,18 +758,6 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: SANDBOX_USER,
     },
     SiteRow {
-        file: "src/test_support.rs",
-        site: "#[cfg(test)] mod test_support::#[cfg(test)] fn run_env_isolated_child_or_spawn_home",
-        op: Op::Use,
-        reason: SANDBOX_USER,
-    },
-    SiteRow {
-        file: "src/test_support.rs",
-        site: "#[cfg(test)] mod test_support::#[cfg(test)] fn run_env_isolated_child_or_spawn_scrubbing",
-        op: Op::Use,
-        reason: SANDBOX_USER,
-    },
-    SiteRow {
         file: "tests/acceptance/acceptance_nhi_sqlite.rs",
         site: "fn embedder_offline_empty_cache_reports_fallback_miss_not_coldfetch_3788",
         op: Op::Child,
@@ -2623,6 +2611,390 @@ const ALLOWED_SITES: &[SiteRow] = &[
         op: Op::Child,
         reason: CHILD,
     },
+    SiteRow {
+        file: "src/cli/audit.rs",
+        site: "mod cli::mod audit::#[cfg(test)] mod restore_attest_1946_tests::fn sign_happy_path_appends_sanction_text_and_json",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/audit.rs",
+        site: "mod cli::mod audit::#[cfg(test)] mod restore_attest_1946_tests::fn sign_missing_operator_key_errors",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/audit.rs",
+        site: "mod cli::mod audit::#[cfg(test)] mod witness_isolation_10117::fn set_key_dir_refuses_empty_and_outside_sandbox_paths_10119",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/audit.rs",
+        site: "mod cli::mod audit::#[cfg(test)] mod witness_isolation_10117::impl < 'a > IsolatedWitnessCustody < 'a >::fn arm_inner",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod tests::fn fresh_env",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod tests::fn recovery_rebind_arms_k_new_archives_k_old_and_verifies_history_10112",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod tests::fn succeed_refusals_precede_attestation_arming_10118",
+        op: Op::Read,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "src/cli/identity.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod tests::fn succeed_refusals_precede_attestation_arming_10118",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity/import_10110_tests.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod import_10110_tests::fn import_refuses_different_key_and_preserves_anchor_and_signed_row_10110",
+        op: Op::Read,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "src/cli/identity/succession_txn_10141_tests.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod succession_txn_10141_tests::fn succeed_post_commit_seal_failure_still_rotates_disk_key_10141",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity/succession_txn_10141_tests.rs",
+        site: "mod cli::mod identity::#[cfg(test)] mod succession_txn_10141_tests::fn succeed_two_conn_race_refuses_not_head_and_leaves_conn_unarmed_10141",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/identity_delegate.rs",
+        site: "mod cli::mod identity_delegate::#[cfg(test)] mod tests::fn a_freshly_minted_bundle_is_valid_against_a_second_truncated_clock_3511",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/link.rs",
+        site: "mod cli::mod link::#[cfg(test)] mod tests::fn cli_link_signs_edge_when_keypair_present_parity_3036",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/link.rs",
+        site: "mod cli::mod link::#[cfg(test)] mod tests::fn cli_link_warns_on_non_notfound_keypair_error_3051",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/test_utils.rs",
+        site: "mod cli::#[cfg(test)] mod test_utils::impl TestEnv::fn fresh",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/verify.rs",
+        site: "mod cli::mod verify::#[cfg(test)] mod tests::fn tampered_sig_edge_marked_failed",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/cli/verify.rs",
+        site: "mod cli::mod verify::#[cfg(test)] mod tests::fn verify_edge_signed_with_unknown_agent_fails",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/config.rs",
+        site: "mod config::#[cfg(test)] mod tests::fn load_capability_config_is_a_closed_allowlist_that_only_shrinks",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/config.rs",
+        site: "mod config::#[cfg(test)] mod tests::fn r9_default_on_is_additive_deny_terminal_pending_widens_adds_no_denial",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/config.rs",
+        site: "mod config::#[cfg(test)] mod tests::fn r9_owner_issuer_auto_enroll_is_zero_config",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/enterprise_federation_posture/hardened_env_fixture_tests.rs",
+        site: "mod enterprise_federation_posture::#[cfg(test)] mod hardened_env_fixture_tests::#[cfg(test)] mod tests::const KNOB_TABLE",
+        op: Op::Use,
+        reason: NAMES,
+    },
+    SiteRow {
+        file: "src/enterprise_federation_posture/hardened_env_fixture_tests.rs",
+        site: "mod enterprise_federation_posture::#[cfg(test)] mod hardened_env_fixture_tests::impl < 'lock > PostureEnv < 'lock >::fn fully_hardened",
+        op: Op::Use,
+        reason: MULTI,
+    },
+    SiteRow {
+        file: "src/enterprise_federation_posture/hardened_env_fixture_tests.rs",
+        site: "mod enterprise_federation_posture::#[cfg(test)] mod hardened_env_fixture_tests::use",
+        op: Op::Use,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "src/identity/hub_cache.rs",
+        site: "mod identity::mod hub_cache::#[cfg(test)] mod tests::fn key_dir_with_daemon_key",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/keypair.rs",
+        site: "mod identity::mod keypair::#[cfg(test)] mod tests::fn tmp_dir",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::#[cfg(unix)] fn forged_link_skipped_when_peer_priv_mode_loose",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn end_to_end_no_pubkey_returns_none_for_caller_to_handle",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn end_to_end_peer_a_signs_peer_b_verifies",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn lookup_peer_public_key_in_finds_enrolled_pubkey",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn lookup_peer_public_key_in_finds_full_keypair_pub",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn lookup_peer_public_key_in_returns_none_for_empty_id",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn lookup_peer_public_key_in_returns_none_for_unknown",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/identity/verify.rs",
+        site: "mod identity::mod verify::#[cfg(test)] mod tests::fn lookup_peer_public_key_in_skips_invalid_agent_id",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/storage/row_attest/recall_cost_10144.rs",
+        site: "mod storage::mod row_attest::#[cfg(test)] mod tests::mod recall_cost_10144::fn armed_recall_statement_cost_10144",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(any(test, unix))] fn read_child_capture_surfaces_io_error_10122",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_is_built_from_nothing_10176",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refusal_texts_and_builder_routing_10176",
+        op: Op::Use,
+        reason: MULTI,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refusals_are_exact_10176",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refuses_outside_link_into_sandbox_10176",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn test_sandbox_layout_is_private_and_off_home_10176",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::const CHILD_ENV_EXPECTED_10176",
+        op: Op::Use,
+        reason: NAMES,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::const CHILD_ENV_CUSTODY",
+        op: Op::Use,
+        reason: NAMES,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::fn child_sandbox_base",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::fn run_env_isolated_child_or_spawn",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/wake_client/bundle.rs",
+        site: "mod wake_client::mod bundle::#[cfg(test)] mod tests::fn staged",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/wake_sink/producer_identity.rs",
+        site: "mod wake_sink::mod producer_identity::#[cfg(test)] mod tests::fn a_public_only_daemon_key_is_refused_with_an_actionable_message_3469",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/federation_nonce_claims_9192.rs",
+        site: "fn enrol_alice",
+        op: Op::Write,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/federation_sync_seq_9082.rs",
+        site: "fn set_posture",
+        op: Op::Write,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/federation_transition_nonce_4024.rs",
+        site: "impl FedEnv::fn new",
+        op: Op::Use,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/federation_transition_nonce_4024.rs",
+        site: "impl FedEnv::fn new",
+        op: Op::Write,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/federation_transition_nonce_4024.rs",
+        site: "impl FedEnv::fn new::use",
+        op: Op::Use,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/notify_idempotency_key_8487.rs",
+        site: "fn cli",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "fn cf1_sf2_bare_anchor_swap_refused_by_production_verify_and_arm_10160",
+        op: Op::Use,
+        reason: MULTI,
+    },
+    SiteRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "impl RecoveryFixture::fn new",
+        op: Op::Use,
+        reason: MULTI,
+    },
+    SiteRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "impl RecoveryFixture::fn set_env_overrides",
+        op: Op::Use,
+        reason: MULTI,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "#[cfg(feature = \"sal\")] fn bound_but_unanchored_key_refused_at_install_and_verify_reports_defect_10171",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "#[cfg(feature = \"sal\")] fn store_verdict",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "fn audit_verify_rows_reports_unanchored_distinct_from_clean_10086",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "fn doctor_posture_check_23_reflects_row_attest_anchor_10086",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "fn http_bind_pubkey_armed_child_10109",
+        op: Op::Read,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "fn http_bind_pubkey_armed_store_same_key_noop_and_different_key_refused_10109",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "fn verify_rows",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/row_attestations_10040.rs",
+        site: "impl Sandbox::fn base_command",
+        op: Op::Child,
+        reason: CHILD,
+    },
+    SiteRow {
+        file: "tests/wake_hub_publish_snapshot_3971.rs",
+        site: "fn w10_no_environment_variable_changes_the_publish_mode_3971",
+        op: Op::Use,
+        reason: MULTI,
+    },
 ];
 
 /// Every literal or identifier that may hold a piece of the variable name.
@@ -2819,6 +3191,96 @@ const ALLOWED_FRAGMENTS: &[FragmentRow] = &[
         text: "AI_MEMORY_WITNESS_@K@",
         reason: SIBLING,
     },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn assert_child_sees_isolated_sandbox_values",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refusals_are_exact_10176",
+        text: "@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refusals_are_exact_10176",
+        text: "AI_MEMORY_OTHER_@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::const CHILD_ENV_EXPECTED_10176",
+        text: "AI_MEMORY_JUDGE_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::const CHILD_ENV_EXPECTED_10176",
+        text: "AI_MEMORY_RECORDER_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::const CHILD_ENV_EXPECTED_10176",
+        text: "AI_MEMORY_STOPPER_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::const CHILD_ENV_EXPECTED_10176",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::const CHILD_ENV_CUSTODY",
+        text: "AI_MEMORY_JUDGE_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::const CHILD_ENV_CUSTODY",
+        text: "AI_MEMORY_RECORDER_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::const CHILD_ENV_CUSTODY",
+        text: "AI_MEMORY_STOPPER_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::fn child_env_name_is_custody",
+        text: "@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "fn cf14_direct_append_recovery_refused_when_key_dir_unset_10112",
+        text: "@K@",
+        reason: PREFIX_GUARD,
+    },
+    FragmentRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "impl RecoveryFixture::fn new",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "tests/recovery_rebind_10112.rs",
+        site: "impl RecoveryFixture::fn set_env_overrides",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: SIBLING,
+    },
+    FragmentRow {
+        file: "tests/test_child_spawner_isolation_10176.rs",
+        site: "fn only_the_builder_spawns_the_test_executable_10176",
+        text: "AI_MEMORY_WITNESS_@K@",
+        reason: PREFIX_GUARD,
+    },
 ];
 
 /// Every tracked non-Rust file that names the variable, with its mention count,
@@ -2964,6 +3426,26 @@ const NON_RUST: &[NonRustRow] = &[
     NonRustRow {
         path: "scripts/test/test_cert_gate_evidence_7181.py",
         mentions: 3,
+        reason: TOOLING,
+    },
+    NonRustRow {
+        path: "scripts/check-docs-no-argv-secrets.py",
+        mentions: 2,
+        reason: TOOLING,
+    },
+    NonRustRow {
+        path: "scripts/qc-allowlists/exec-secret-argv-allow.txt",
+        mentions: 15,
+        reason: TOOLING,
+    },
+    NonRustRow {
+        path: "scripts/wake_hub_publish_root_3971.py",
+        mentions: 1,
+        reason: TOOLING,
+    },
+    NonRustRow {
+        path: "tests/store_url_env_guard_8168_statics.tsv",
+        mentions: 6,
         reason: TOOLING,
     },
 ];
@@ -5665,11 +6147,11 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 398;
+const ALLOWED_SITES_COUNT: usize = 460;
 /// Rows of `ALLOWED_FRAGMENTS`.
-const ALLOWED_FRAGMENTS_COUNT: usize = 32;
+const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.
-const NON_RUST_COUNT: usize = 28;
+const NON_RUST_COUNT: usize = 32;
 /// Rows of `known_green_rows`, the forms tracked at `KNOWN_GREEN_TRACKER`.
 const KNOWN_GREEN_COUNT: usize = 10;
 /// Entries of `DOCTEST_SKIPPED_INFO`.
