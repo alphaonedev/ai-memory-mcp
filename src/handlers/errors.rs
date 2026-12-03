@@ -57,6 +57,30 @@ pub(crate) const VALIDATION_FAILED_LABEL: &str = "validation failed";
 /// crate (`tests/handler_error_sanitization.rs`) can pin the
 /// classifier's allowlist directly without going through the router.
 #[must_use]
+/// #10400 — Shared per-row admin-import diagnostic formatters (one SSOT across
+/// `handlers::admin`, `store::sqlite`, and `store::postgres::import_10400`).
+pub(crate) fn import_pubkey_stripped_warning(id: &str) -> String {
+    format!(
+        "{id}: warning — imported agent_pubkey binding stripped; admin role is not target-agent key possession"
+    )
+}
+
+pub(crate) fn import_key_history_unavailable_msg() -> String {
+    "import refused: destination key history unavailable".to_string()
+}
+
+pub(crate) fn import_attest_refused_msg(cause: &dyn std::fmt::Display) -> String {
+    format!("import refused: {cause}")
+}
+
+pub(crate) fn import_pre_governance_refusal_msg(id: &str, reason: &str) -> String {
+    format!("{id}: {reason}")
+}
+
+pub(crate) fn import_governance_error_msg(id: &str, err: &dyn std::fmt::Display) -> String {
+    format!("{id}: governance error: {err}")
+}
+
 pub fn sanitize_bulk_row_error(raw: &str) -> &'static str {
     classify_bulk_row_error(raw).label
 }

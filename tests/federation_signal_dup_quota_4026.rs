@@ -713,6 +713,16 @@ impl ai_memory::store::MemoryStore for AlreadyPresentStore {
     {
         Ok(ai_memory::portability::atom_columns::AtomColumnsApplied::default())
     }
+
+    async fn import_rows(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _req: ai_memory::store::AdminImportRequest,
+    ) -> ai_memory::store::StoreResult<ai_memory::store::AdminImportOutcome> {
+        Err(ai_memory::store::StoreError::UnsupportedCapability {
+            capability: "IMPORT_ROWS".to_string(),
+        })
+    }
 }
 
 #[tokio::test]

@@ -256,8 +256,6 @@ async fn memory_count(store: &PostgresStore) -> i64 {
         .expect("count memories")
 }
 
-const ALL_NULL: AtomRow = (None, None, None, None);
-
 fn want_parent() -> AtomRow {
     (Some(1), None, None, None)
 }
@@ -363,12 +361,13 @@ async fn pg_admin_import_refuses_an_out_of_range_atomised_into_10034() {
     assert_eq!(memory_count(&dst).await, 0, "a refused import wrote a row");
 }
 
-/// Ruling points 3 and 4: the parent the sidecar needs is refused by the
-/// per-row validator after the sibling and the child are written. The answer
-/// is 409 with the exact reason, both written rows keep every atom column
-/// NULL (the sibling's entry needs no other row, so only one transaction for
-/// the whole sidecar keeps it NULL), and a retry
-/// after the cause is removed restores all four columns exactly.
+/// #10034 / #10400 — the parent the sidecar needs is refused by the per-row
+/// validator after the sibling and the child were staged inside the single
+/// import transaction. Because PostgreSQL admin import now runs in ONE
+/// transaction with per-row savepoints (#10400), the sidecar refusal rolls
+/// back EVERY row (zero partial state, matching SQLite) and answers `400` with
+/// the exact reason. A retry after the cause is removed restores all three
+/// rows and all four atomisation columns exactly.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
     let Some(admin) = admin_url() else { return };
@@ -389,21 +388,22 @@ async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
         SIDECAR_KEY: entries.clone(),
     });
     let (status, resp) = import(&router, &refused).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["error"].as_str(),
         Some(
-            "memory_atom_columns not applied: the row(s) a0000000-0000-4000-8000-000000000001 \
-             it needs were refused by this import; 2 row(s) were written without atomisation \
-             columns; remove the cause and run the import again"
+            "import REJECTED: memory_atom_columns entry a0000000-0000-4000-8000-000000000001 \
+             names a row that is not present at the destination; NO rows were applied"
         ),
         "{resp}"
     );
-    assert_eq!(resp["code"].as_str(), Some("CONFLICT"), "{resp}");
-    assert_eq!(resp["imported"].as_u64(), Some(2), "{resp}");
-    assert_eq!(memory_count(&dst).await, 2, "written-row count");
-    assert_eq!(atom_columns(&dst, SIBLING_ID).await, Some(ALL_NULL));
-    assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(ALL_NULL));
+    assert_eq!(
+        memory_count(&dst).await,
+        0,
+        "#10400: failed PG admin import must roll back ALL rows (zero partial store)"
+    );
+    assert_eq!(atom_columns(&dst, SIBLING_ID).await, None);
+    assert_eq!(atom_columns(&dst, CHILD_ID).await, None);
     assert_eq!(atom_columns(&dst, PARENT_ID).await, None);
 
     let fixed = json!({
@@ -422,6 +422,74 @@ async fn pg_admin_import_leftover_answers_409_then_a_retry_restores_10034() {
     );
     assert_eq!(atom_columns(&dst, PARENT_ID).await, Some(want_parent()));
     assert_eq!(atom_columns(&dst, CHILD_ID).await, Some(want_child()));
+}
+
+/// #10400 — a refused row in the MIDDLE of a PostgreSQL admin import batch
+/// (with valid rows both before and after it, plus a link referencing them)
+/// rolls back the ENTIRE single transaction so ZERO memories and ZERO links
+/// remain persisted. Also pins the pre-#10400 per-row commit mutant: writing
+/// rows individually leaves 2 partial rows behind, proving the single-tx
+/// rollback is load-bearing.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_admin_import_mid_batch_refusal_leaves_zero_rows_and_links_10400() {
+    let Some(admin) = admin_url() else { return };
+    let (_db, dst) = scratch_store(&admin).await;
+    enable_admin_header_trust();
+    let router = router_for(dst.clone());
+
+    let mut entries = sidecar();
+    entries
+        .as_array_mut()
+        .expect("sidecar array")
+        .push(json!({ "id": SIBLING_ID, "atomised_into": 2 }));
+
+    // Valid row BEFORE, refused row IN THE MIDDLE, valid row AFTER, plus a link.
+    let body = json!({
+        "memories": [
+            row(SIBLING_ID, "sibling-before", 5),
+            row(PARENT_ID, "parent-middle-refused", REFUSED_PRIORITY),
+            row(CHILD_ID, "child-after", 5),
+        ],
+        "links": [{
+            "source_id": SIBLING_ID,
+            "target_id": CHILD_ID,
+            "relation": "related_to",
+            "created_at": "2031-04-01T10:00:00.000000+00:00",
+        }],
+        SIDECAR_KEY: entries,
+    });
+    let (status, resp) = import(&router, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(
+        memory_count(&dst).await,
+        0,
+        "#10400: mid-batch refusal must leave ZERO memories (neither row before nor row after)"
+    );
+    let link_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory_links")
+        .fetch_one(dst.pool())
+        .await
+        .expect("count memory_links");
+    assert_eq!(
+        link_count, 0,
+        "#10400: mid-batch refusal must leave ZERO links"
+    );
+
+    // Red-mutant pin: committing each valid row in its own `store()` tx (the
+    // pre-#10400 defect) leaves 2 partial rows behind instead of 0.
+    let (_db_mut, dst_mut) = scratch_store(&admin).await;
+    let ctx = CallerContext::for_agent(ADMIN).with_server_stamped_principal();
+    for raw in [
+        row(SIBLING_ID, "sibling-before", 5),
+        row(CHILD_ID, "child-after", 5),
+    ] {
+        let mem: Memory = serde_json::from_value(raw).expect("memory");
+        dst_mut.store(&ctx, &mem).await.expect("per-row store");
+    }
+    assert_eq!(
+        memory_count(&dst_mut).await,
+        2,
+        "mutant pin: per-row commits leave a 2-row partial store when atomic tx is absent"
+    );
 }
 
 /// Vote A-5 / A-6, the cross-backend cell: `migrate` from a SQLite store into

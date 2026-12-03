@@ -111,6 +111,7 @@ mod ns_standard_bind; // #4478 SET body, caller + federated gate (qual_10 budget
 // same qual_10 budget reason as `parity_3064` above: a pure MOVE (rule l),
 // taken when the #3614 quarantine predicate would otherwise have crossed the
 // ceiling this file sat one line under.
+mod import_10400;
 mod lineage;
 // v1.0.0 #3756 — the pure Apache AGE `extversion` comparator (floor /
 // canonical pins mirroring the SSOT) shared by `ai-memory doctor` and the
@@ -33137,6 +33138,14 @@ impl MemoryStore for PostgresStore {
     ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied> {
         super::require_atom_columns_admin(ctx, "apply_atom_columns")?;
         crate::store::postgres_atom_columns::apply(&self.pool, entries).await
+    }
+
+    async fn import_rows(
+        &self,
+        ctx: &CallerContext,
+        req: super::AdminImportRequest,
+    ) -> StoreResult<super::AdminImportOutcome> {
+        self.import_rows_pg(ctx, req).await
     }
 
     async fn export_memories_page(

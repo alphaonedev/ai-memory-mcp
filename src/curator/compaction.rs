@@ -1793,6 +1793,16 @@ mod tests {
                 })
             }
 
+            async fn import_rows(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _req: crate::store::AdminImportRequest,
+            ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "IMPORT_ROWS".to_string(),
+                })
+            }
+
             fn capabilities(&self) -> crate::store::Capabilities {
                 self.inner.capabilities()
             }
@@ -3075,6 +3085,16 @@ mod tests {
             {
                 Err(crate::store::StoreError::UnsupportedCapability {
                     capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn import_rows(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _req: crate::store::AdminImportRequest,
+            ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "IMPORT_ROWS".to_string(),
                 })
             }
 

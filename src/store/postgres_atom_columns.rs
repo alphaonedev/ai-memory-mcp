@@ -23,6 +23,7 @@ use crate::store::postgres::to_store_err;
 use crate::store::{StoreError, StoreResult};
 
 const OP_READ_ATOM_COLUMNS_DECODE: &str = "read_atom_columns decode";
+const COL_KIND_PROVENANCE: &str = "kind_provenance";
 
 /// Read the four columns of the live rows `ids` names, in `ids` order. Absent
 /// rows and rows whose four columns are all NULL get no entry (vote A-2).
@@ -54,7 +55,7 @@ pub(crate) async fn read(pool: &PgPool, ids: &[String]) -> StoreResult<Vec<AtomC
                 .try_get(crate::models::field_names::MENTIONED_ENTITY_ID)
                 .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
             kind_provenance: row
-                .try_get("kind_provenance")
+                .try_get(COL_KIND_PROVENANCE)
                 .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
         };
         if !entry.is_all_null() {
@@ -64,28 +65,60 @@ pub(crate) async fn read(pool: &PgPool, ids: &[String]) -> StoreResult<Vec<AtomC
     Ok(out)
 }
 
-/// Write every entry in ONE transaction, or none. A missing row refuses the
-/// whole call ([`StoreError::InvalidInput`] with the exact reason) and the
-/// transaction rolls back on drop. #10411 F1 (3-agent vote (71472661)): an
-/// entry whose `atom_of` parent is not recall-visible is written with
-/// `atom_of` NULL, its other three columns intact, and is counted and named
-/// in the outcome, with the same rule and words as the `SQLite` apply.
+/// Whether the live row `id` has all four atomisation columns NULL (or is absent),
+/// checked on a caller-provided executor (such as an open import transaction /
+/// savepoint for #10400).
+pub(crate) async fn read_all_null_on<'e, E>(executor: E, id: &str) -> StoreResult<bool>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let row = sqlx::query(
+        "SELECT atomised_into::BIGINT AS atomised_into, atom_of, \
+         mentioned_entity_id, kind_provenance FROM memories WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(executor)
+    .await
+    .map_err(|e| to_store_err(super::OP_READ_ATOM_COLUMNS, e))?;
+    let Some(row) = row else {
+        return Ok(true);
+    };
+    let entry = AtomColumnsDto {
+        id: id.to_string(),
+        atomised_into: row
+            .try_get(crate::models::field_names::ATOMISED_INTO)
+            .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
+        atom_of: row
+            .try_get("atom_of")
+            .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
+        mentioned_entity_id: row
+            .try_get(crate::models::field_names::MENTIONED_ENTITY_ID)
+            .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
+        kind_provenance: row
+            .try_get(COL_KIND_PROVENANCE)
+            .map_err(|e| to_store_err(OP_READ_ATOM_COLUMNS_DECODE, e))?,
+    };
+    Ok(entry.is_all_null())
+}
+
+/// Write every entry on a caller-owned transaction (#10400). A missing row
+/// refuses the whole call ([`StoreError::InvalidInput`] with the exact reason)
+/// so the caller's transaction rolls back on drop. #10411 F1 (3-agent vote
+/// (71472661)): an entry whose `atom_of` parent is not recall-visible is
+/// written with `atom_of` NULL, its other three columns intact, and is counted
+/// and named in the outcome, with the same rule and words as the `SQLite` apply.
 ///
 /// # Errors
 ///
 /// [`StoreError::InvalidInput`] on a refusal, otherwise the backend error.
-pub(crate) async fn apply(
-    pool: &PgPool,
+pub(crate) async fn apply_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     entries: &[AtomColumnsDto],
 ) -> StoreResult<AtomColumnsApplied> {
     let mut out = AtomColumnsApplied::default();
     if entries.is_empty() {
         return Ok(out);
     }
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| to_store_err("apply_atom_columns begin", e))?;
     for e in entries {
         let atomised_into = match e.atomised_into {
             None => None,
@@ -98,14 +131,14 @@ pub(crate) async fn apply(
             // #10411 F3b — the shared rule: present only when visible.
             let present = sqlx::query(&parent_present_sql("$1"))
                 .bind(target)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(|err| to_store_err("apply_atom_columns parent", err))?
                 .is_some();
             if !present {
                 let found: Option<String> = sqlx::query_scalar(&parent_state_sql("$1"))
                     .bind(target)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|err| to_store_err("apply_atom_columns parent state", err))?;
                 record_absent(
@@ -127,7 +160,7 @@ pub(crate) async fn apply(
         .bind(atom_of)
         .bind(e.mentioned_entity_id.as_deref())
         .bind(e.kind_provenance.as_deref())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| to_store_err("apply_atom_columns update", err))?
         .rows_affected();
@@ -138,6 +171,28 @@ pub(crate) async fn apply(
         }
         out.applied = out.applied.saturating_add(1);
     }
+    Ok(out)
+}
+
+/// Write every entry in ONE transaction, or none. A missing row refuses the
+/// whole call ([`StoreError::InvalidInput`] with the exact reason) and the
+/// transaction rolls back on drop.
+///
+/// # Errors
+///
+/// [`StoreError::InvalidInput`] on a refusal, otherwise the backend error.
+pub(crate) async fn apply(
+    pool: &PgPool,
+    entries: &[AtomColumnsDto],
+) -> StoreResult<AtomColumnsApplied> {
+    if entries.is_empty() {
+        return Ok(AtomColumnsApplied::default());
+    }
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| to_store_err("apply_atom_columns begin", e))?;
+    let out = apply_in_tx(&mut tx, entries).await?;
     tx.commit()
         .await
         .map_err(|e| to_store_err("apply_atom_columns commit", e))?;

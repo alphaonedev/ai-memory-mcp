@@ -350,6 +350,16 @@ impl MemoryStore for RacingSource {
     ) -> StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied> {
         self.inner.apply_atom_columns(ctx, entries).await
     }
+
+    async fn import_rows(
+        &self,
+        _ctx: &ai_memory::store::CallerContext,
+        _req: ai_memory::store::AdminImportRequest,
+    ) -> ai_memory::store::StoreResult<ai_memory::store::AdminImportOutcome> {
+        Err(ai_memory::store::StoreError::UnsupportedCapability {
+            capability: "IMPORT_ROWS".to_string(),
+        })
+    }
 }
 
 async fn admin_rows(store: &dyn MemoryStore) -> Vec<Memory> {
