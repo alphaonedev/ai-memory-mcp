@@ -781,6 +781,10 @@ fn reflect_with_source_read(
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
+    // #10397 — reflect is a LOCAL write funnel: drop any caller-supplied
+    // `version_vector` so forged local counters or foreign-peer entries never
+    // survive into `insert_with_conflict(ConflictMode::Error)`.
+    metadata.remove(field_names::VERSION_VECTOR);
     // Always stamp agent_id (the resolver already validated it).
     metadata.insert(
         "agent_id".to_string(),

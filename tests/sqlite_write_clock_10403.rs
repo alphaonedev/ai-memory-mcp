@@ -630,8 +630,8 @@ mod pg {
     /// `metadata.version_vector` entry.
     #[tokio::test]
     async fn sqlite_to_pg_restore_of_leap_row_is_exact_10403() {
-        const LEAP_IN: &str = "2031-06-30T23:59:60.500+00:00";
-        const LEAP_FOLDED: &str = "2031-07-01T00:00:00.500+00:00";
+        const LEAP_IN: &str = "2016-12-31T23:59:60.500+00:00";
+        const LEAP_FOLDED: &str = "2017-01-01T00:00:00.500+00:00";
         let Some(admin) = admin_url() else { return };
         let (_dir, tmp) = super::scratch_sqlite_file();
         let sqlite =
