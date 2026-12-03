@@ -2784,7 +2784,7 @@ fn a_wrong_count_and_a_stale_row_of_the_token_tables_are_red_10176() {
         got,
         vec![
             "tests/common/tls_serve.rs: 1 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 6; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
-            "src/daemon_runtime.rs: 0 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 179; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
+            "src/daemon_runtime.rs: 0 watched process, libc, nix or proptest tokens, TOKEN_ROWS has 180; every reference under any cfg, in any macro or by any path needs its exact row (#10176)".to_string(),
             "src/daemon_runtime.rs: 0 forms the census does not model, SHAPE_ROWS has 1; each needs its exact row with its reason (#10176)".to_string(),
             "tests/common/tls_serve.rs: 0 forms the census does not model, SHAPE_ROWS has 3; each needs its exact row with its reason (#10176)".to_string(),
         ]

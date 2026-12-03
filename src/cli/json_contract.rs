@@ -165,6 +165,7 @@ pub fn json_support(command: &Command) -> JsonSupport {
         | Command::DependentsOfInvalidated(..)
         | Command::SwarmRewind(..)
         | Command::ReflectionOrigin(..)
+        | Command::Links(..)
         | Command::QuotaStatus(..) => JsonSupport::Local,
 
         // `sal`-gated twins of the Local arm above. An or-pattern cannot

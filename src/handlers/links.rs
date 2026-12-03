@@ -1668,6 +1668,113 @@ pub async fn get_lineage(
     }
 }
 
+/// JSON body for `POST /api/v1/links/raise-attest` (#10410 Option B).
+#[derive(Debug, Deserialize)]
+pub struct RaiseLinkAttestHttpRequest {
+    pub source_id: String,
+    pub target_id: String,
+    pub relation: String,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub expected_observed_by: Option<String>,
+    #[serde(default)]
+    pub expected_signature_hex: Option<String>,
+}
+
+/// `POST /api/v1/links/raise-attest` (#10410 Option B, R-1..R-5) —
+/// admin-authenticated explicit operator verb to raise a lowered link's
+/// `attest_level` after enrolling its signer's key on this node.
+pub async fn raise_link_attest_handler(
+    State(app): State<AppState>,
+    headers: IdentityHeaders,
+    Json(body): Json<RaiseLinkAttestHttpRequest>,
+) -> axum::response::Response {
+    let (caller, is_admin) = match crate::handlers::admin_role::require_admin(
+        &app,
+        &headers,
+        crate::handlers::routes::LINKS_RAISE_ATTEST,
+    ) {
+        Ok(c) => (c, true),
+        Err(resp) => return resp,
+    };
+    #[cfg(not(feature = "sal"))]
+    let _ = is_admin;
+
+    let expected_signature = match body.expected_signature_hex.as_deref() {
+        Some(h) => match hex::decode(h.trim()) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("invalid expected_signature_hex: {e}") })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+
+    let req = crate::storage::RaiseLinkAttestRequest {
+        source_id: body.source_id,
+        target_id: body.target_id,
+        relation: body.relation,
+        archived: body.archived,
+        expected_signature,
+        expected_observed_by: body.expected_observed_by,
+        actor: caller.clone(),
+        key_dir: None,
+    };
+
+    #[cfg(feature = "sal")]
+    {
+        let ctx = crate::store::CallerContext::for_admin_checked(caller, is_admin);
+        return match app.store.raise_link_attestation(&ctx, &req).await {
+            Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
+            Err(crate::store::StoreError::NotFound { .. }) => (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "link not found" })),
+            )
+                .into_response(),
+            Err(crate::store::StoreError::Conflict { id }) => {
+                (StatusCode::CONFLICT, Json(json!({ "error": id }))).into_response()
+            }
+            Err(crate::store::StoreError::InvalidInput { detail }) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": detail })),
+            )
+                .into_response(),
+            Err(e) => store_err_to_response(e),
+        };
+    }
+
+    #[cfg(not(feature = "sal"))]
+    {
+        let conn = app.db.lock().await;
+        match crate::db::raise_link_attestation(&conn, &req) {
+            Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
+            Err(crate::storage::RaiseLinkAttestError::NotFound) => (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "link not found" })),
+            )
+                .into_response(),
+            Err(crate::storage::RaiseLinkAttestError::Conflict(detail)) => {
+                (StatusCode::CONFLICT, Json(json!({ "error": detail }))).into_response()
+            }
+            Err(crate::storage::RaiseLinkAttestError::InvalidInput(detail)) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": detail })),
+            )
+                .into_response(),
+            Err(crate::storage::RaiseLinkAttestError::Database(detail)) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": detail })),
+            )
+                .into_response(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod lm3_require_nonce_carrier_tests {
     use super::{verify_require_nonce_flip_notice, warn_verify_require_nonce_default_once};

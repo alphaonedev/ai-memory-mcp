@@ -337,6 +337,10 @@ pub mod event_types {
     /// `verify_audit_trail` like every other signed event; the honest
     /// crypto-erase-vs-delete boundary lives in the erasure-kind field.
     pub const SUBSTRATE_CRYPTO_ERASE: &str = "substrate.crypto_erase";
+    /// #10410 (R-4) — operator/admin raised a lowered link's `attest_level`
+    /// after enrolling its signer's key on the destination. Node-local audit
+    /// row committed in the same transaction as the CAS `UPDATE`.
+    pub const LINK_ATTEST_RAISED: &str = "link.attest_raised";
 
     /// v1.0.0 #3322 (#3266 MVG) — `signed_events.event_type` for a
     /// `memory_swarm_rewind`: ONE atomic, resumable operator command that

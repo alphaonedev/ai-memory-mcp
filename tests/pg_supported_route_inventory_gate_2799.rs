@@ -122,6 +122,7 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::KG_TIMELINE,
         routes::LINKS,
         routes::LINKS_ID,
+        routes::LINKS_RAISE_ATTEST,
         routes::LINKS_VERIFY,
         routes::MEMORIES,
         routes::MEMORIES_BULK,
@@ -374,9 +375,14 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // actuator implemented on PG with no way to call it. Proof:
 // `tests/swarm_rewind_pg_item3_3266.rs` (store) and
 // `tests/swarm_rewind_route_item3_3266.rs` (route, both backends).
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 78;
+// 2026-12-03 (#10410 Option B) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/links/raise-attest`. Admin-gated (`require_admin`), dispatches
+// through `app.store.raise_link_attestation` (`PostgresStore` impl in
+// `src/store/postgres/link_raise_attest_10410.rs`), never `app.db.lock()`.
+// Proof: `tests/link_raise_attest_10410.rs`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 79;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 91;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 92;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -420,6 +426,7 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     "KG_QUERY",
     "KG_TIMELINE",
     "LINKS",
+    "LINKS_RAISE_ATTEST",
     "LINKS_VERIFY",
     "MEMORIES",
     "MEMORIES_BULK",
