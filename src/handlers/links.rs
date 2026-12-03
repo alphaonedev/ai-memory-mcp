@@ -1690,14 +1690,16 @@ pub async fn raise_link_attest_handler(
     headers: IdentityHeaders,
     Json(body): Json<RaiseLinkAttestHttpRequest>,
 ) -> axum::response::Response {
-    let caller = match crate::handlers::admin_role::require_admin(
+    let (caller, is_admin) = match crate::handlers::admin_role::require_admin(
         &app,
         &headers,
         crate::handlers::routes::LINKS_RAISE_ATTEST,
     ) {
-        Ok(c) => c,
+        Ok(c) => (c, true),
         Err(resp) => return resp,
     };
+    #[cfg(not(feature = "sal"))]
+    let _ = is_admin;
 
     let expected_signature = match body.expected_signature_hex.as_deref() {
         Some(h) => match hex::decode(h.trim()) {
@@ -1726,7 +1728,7 @@ pub async fn raise_link_attest_handler(
 
     #[cfg(feature = "sal")]
     {
-        let ctx = crate::store::CallerContext::for_admin_checked(caller, true);
+        let ctx = crate::store::CallerContext::for_admin_checked(caller, is_admin);
         return match app.store.raise_link_attestation(&ctx, &req).await {
             Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
             Err(crate::store::StoreError::NotFound { .. }) => (
