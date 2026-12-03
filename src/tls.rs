@@ -857,6 +857,31 @@ fn server_name_host_key(server_name: &rustls::pki_types::ServerName<'_>) -> Opti
     }
 }
 
+/// Extract the canonical pin-map host key from a federation peer URL using the
+/// exact same `ServerName` -> [`server_name_host_key`] conversion that
+/// `FingerprintPinServerVerifier::verify_server_cert` uses at runtime (#10378).
+///
+/// # Errors
+/// Returns an error if `raw_url` is not a valid URL, has no host, or its host
+/// cannot form a `rustls::pki_types::ServerName`.
+pub(crate) fn peer_url_host_key(raw_url: &str) -> Result<String> {
+    let url = reqwest::Url::parse(raw_url)
+        .with_context(|| format!("invalid federation peer URL {raw_url:?}"))?;
+    let host_str = url
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("federation peer URL has no host: {raw_url:?}"))?;
+    // `Url::host_str()` wraps IPv6 literals in `[...]`; `ServerName::try_from`
+    // expects the bare address.
+    let bare = host_str
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_str);
+    let server_name = rustls::pki_types::ServerName::try_from(bare.to_string())
+        .map_err(|e| anyhow::anyhow!("invalid TLS server name {bare:?}: {e}"))?;
+    server_name_host_key(&server_name)
+        .ok_or_else(|| anyhow::anyhow!("unsupported TLS server name variant for {bare:?}"))
+}
+
 /// Parse a peer server-cert pin file: one `<host> <sha256-hex>` per line.
 /// `#` comments and blank lines are skipped; inline trailing `# …` comments
 /// are dropped (mirrors the allowlist parser). A host may appear on several
@@ -997,6 +1022,11 @@ impl PinnedFingerprints {
     #[must_use]
     pub fn pin_count(&self) -> usize {
         self.map.values().map(HashSet::len).sum()
+    }
+
+    /// Iterate over every normalized pinned host key (#10378).
+    pub fn host_keys(&self) -> impl Iterator<Item = &str> {
+        self.map.keys().map(String::as_str)
     }
 }
 
@@ -2099,48 +2129,77 @@ mod tests {
         );
     }
 
-    /// #9954 / #8950 census guard: the one raw open `read_pin_file_capped`
-    /// adds is READ-only. Behaviour: a read-only (0o400) pin file loads and
-    /// its bytes and length are unchanged afterwards (a write, create or
-    /// truncate flag would fail the open for a non-root runner or change the
-    /// file). Contract pin (the `key_file_open_is_read_only_8950_9367`
-    /// precedent): the function body opens once, reads, and sets no write
-    /// flag.
+    /// #9954 / #8950 / #10381 behavioural read-only proof for
+    /// `read_pin_file_capped`:
+    /// 1. A `0o400` read-only pin file inside a `0o500` read-only directory
+    ///    loads cleanly and its bytes, length, and mtime are unchanged
+    ///    (any `O_WRONLY`/`O_RDWR`/`O_APPEND`/`O_TRUNC` flag fails on a `0o400`
+    ///    file for a non-root runner, and any `O_CREAT`/temp-file write fails
+    ///    in a `0o500` directory).
+    /// 2. A missing path inside both a `0o500` read-only directory and a
+    ///    writable `0o700` directory returns `Err` without creating any file
+    ///    (proving no `O_CREAT`/`create_new` flag is set).
     #[cfg(unix)]
     #[test]
     fn pin_file_open_is_read_only_8950_9954() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let body = pin_file_cases::valid_pin_line();
-        let tmp = write_tmp(&body);
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o400))
-            .expect("chmod 0400");
-        let pins = load_peer_fingerprint_map(tmp.path()).expect("read-only pin file loads");
+
+        // 1. Read-only file (0o400) inside a read-only directory (0o500).
+        let ro_dir = tempfile::tempdir().expect("ro tempdir");
+        let pin_path = ro_dir.path().join("pins.txt");
+        std::fs::write(&pin_path, &body).expect("write pins");
+        std::fs::set_permissions(&pin_path, std::fs::Permissions::from_mode(0o400))
+            .expect("chmod 0400 pin file");
+        let meta_before = std::fs::metadata(&pin_path).expect("metadata before");
+        std::fs::set_permissions(ro_dir.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("chmod 0500 dir");
+
+        let pins =
+            load_peer_fingerprint_map(&pin_path).expect("read-only pin file in 0500 dir loads");
         assert_eq!((pins.len(), pins.pin_count()), (1, 1));
         assert_eq!(
-            std::fs::read_to_string(tmp.path()).expect("re-read"),
+            std::fs::read_to_string(&pin_path).expect("re-read"),
             body,
-            "the pin file is unchanged"
+            "the pin file bytes must be unchanged"
+        );
+        let meta_after = std::fs::metadata(&pin_path).expect("metadata after");
+        assert_eq!(meta_before.len(), meta_after.len(), "length unchanged");
+        assert_eq!(
+            meta_before.modified().ok(),
+            meta_after.modified().ok(),
+            "mtime unchanged"
         );
 
-        let src = include_str!("tls.rs");
-        let start = src
-            .find("fn read_pin_file_capped(")
-            .expect("reader present");
-        let len = src[start..].find("\n}\n").expect("reader body ends");
-        let reader = &src[start..start + len];
-        let count = |needle: &str| reader.matches(needle).count();
-        assert_eq!(count("opts.open(path)"), 1, "one open");
-        assert_eq!(count("opts.read(true);"), 1, "the open reads");
-        for flag in [
-            ".write(",
-            ".append(",
-            ".create(",
-            ".create_new(",
-            ".truncate(",
-        ] {
-            assert_eq!(count(flag), 0, "`{flag}`: the pin-file open never writes");
-        }
+        // 2a. Missing file in 0o500 directory fails without creating anything.
+        let missing_ro = ro_dir.path().join("does-not-exist.txt");
+        assert!(
+            load_peer_fingerprint_map(&missing_ro).is_err(),
+            "missing pin file in 0500 dir must fail"
+        );
+        assert!(
+            !missing_ro.exists(),
+            "read-only open must never create a missing file in 0500 dir"
+        );
+
+        // Restore writable perms so TempDir cleanup succeeds.
+        std::fs::set_permissions(ro_dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore dir perms");
+        std::fs::set_permissions(&pin_path, std::fs::Permissions::from_mode(0o600))
+            .expect("restore file perms");
+
+        // 2b. Missing file in a writable 0o700 directory also fails and is never created.
+        let rw_dir = tempfile::tempdir().expect("rw tempdir");
+        let missing_rw = rw_dir.path().join("must-not-be-created.txt");
+        assert!(
+            load_peer_fingerprint_map(&missing_rw).is_err(),
+            "missing pin file in 0700 dir must fail"
+        );
+        assert!(
+            !missing_rw.exists(),
+            "read-only open must never create a missing file in 0700 dir"
+        );
     }
 
     #[test]

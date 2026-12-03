@@ -51,6 +51,7 @@ pub(super) const FED_ENV_VARS: &[&str] = &[
     AppConfig::ENV_PERMISSIONS_MODE,
     crate::daemon_runtime::ENV_GOVERNANCE_FAIL_OPEN,
     crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
+    crate::federation::shared_source::PEERS_ENV,
     crate::tls::FED_PEER_FINGERPRINTS_ENV,
     PEER_ATTESTATION_ENV,
     crate::federation::peer_attestation::SYNC_TRUST_PEER_ENV,
@@ -209,10 +210,14 @@ impl<'lock> PostureEnv<'lock> {
         std::fs::write(key_dir.path().join(OPERATOR_PUBKEY_FILE), &pubkey).expect("operator key");
         super::row_attest_anchor::seed_anchor_key(key_dir.path()); // #10086 check #23
         let fp_path = fp_file.path().to_str().expect("utf-8 temp path").to_owned();
-        let settings: [(&str, &std::ffi::OsStr); 8] = [
+        let settings: [(&str, &std::ffi::OsStr); 9] = [
             (
                 crate::federation::identity::trust_bundle::TRUST_DOMAIN_ENV,
                 "test-fleet".as_ref(),
+            ),
+            (
+                crate::federation::shared_source::PEERS_ENV,
+                concat!("https:", "/", "/peer.example:9077").as_ref(),
             ),
             (crate::tls::FED_PEER_FINGERPRINTS_ENV, fp_path.as_ref()),
             (
@@ -392,6 +397,10 @@ mod tests {
             Expect::Rows(&["AI_MEMORY_FED_TRUST_DOMAIN"]),
         ),
         (
+            "AI_MEMORY_FED_QUORUM_PEERS",
+            Expect::Rows(&["AI_MEMORY_FED_PEER_FINGERPRINTS"]),
+        ),
+        (
             "AI_MEMORY_FED_PEER_FINGERPRINTS",
             Expect::Rows(&["AI_MEMORY_FED_PEER_FINGERPRINTS"]),
         ),
@@ -542,10 +551,10 @@ mod tests {
             .collect()
     }
 
-    /// Rows of [`KNOB_TABLE`], written out (8 load-bearing by removal, 5
+    /// Rows of [`KNOB_TABLE`], written out (9 load-bearing by removal, 5
     /// default-strict, 1 shadowed, 25 redundant, 1 sqlcipher): never computed
     /// from the fixture.
-    const KNOB_TABLE_ROWS: usize = 40;
+    const KNOB_TABLE_ROWS: usize = 41;
 
     fn table_names(table: &[(&'static str, Expect)]) -> Vec<&'static str> {
         table.iter().map(|(n, _)| *n).collect()
@@ -726,13 +735,13 @@ mod tests {
                 }
             }
         }
-        // Profile, key dir, synchronous, trust domain, peer fingerprints, peer
-        // attestation, boot-refusal env and append-only (8 by removal), the 5
-        // default-strict knobs proven by a weak value and the approver keys
-        // proven with the operator key removed (6, N4 of #10124), plus
-        // encrypt-at-rest on a sqlcipher build: a knob that stops mattering
-        // must be noticed.
-        let expected_load_bearing = 8 + 6 + usize::from(sqlcipher);
+        // Profile, key dir, synchronous, trust domain, quorum peers, peer
+        // fingerprints, peer attestation, boot-refusal env and append-only
+        // (9 by removal), the 5 default-strict knobs proven by a weak value
+        // and the approver keys proven with the operator key removed (6, N4
+        // of #10124), plus encrypt-at-rest on a sqlcipher build: a knob that
+        // stops mattering must be noticed.
+        let expected_load_bearing = 9 + 6 + usize::from(sqlcipher);
         assert_eq!(load_bearing, expected_load_bearing);
     }
 
