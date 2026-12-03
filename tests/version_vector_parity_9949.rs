@@ -290,41 +290,50 @@ impl Funnel {
 /// What the stored `version_vector` must be after the funnel ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expect {
-    LocalStamp,
+    /// #10397: local write funnel — caller-supplied `version_vector` is
+    /// dropped, only the local node's stamp is derived (bounded by
+    /// `write_now + LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS`).
+    LocalDerived,
+    /// #9949 / #10397: source-row restore funnel (`RestoreOrConflict`) —
+    /// source peer entry is preserved AND the local node's entry is stamped at
+    /// the row's `updated_at`.
+    SourceAndLocalStamp,
+    /// #9949: federation receive (`ApplyRemoteMemory`) — source clock kept
+    /// verbatim with no local entry.
     SourceKept,
     Unsupported,
 }
 
 /// SQLite: `store_with_embedding` is deliberately unimplemented (the sqlite
-/// create funnel writes the vector out of band); every other local write
-/// lands in `storage::insert_inner` or `insert_with_conflict(Error)` and
-/// stamps; the federation apply keeps the source clock.
+/// create funnel writes the vector out of band); local writes derive only the
+/// local stamp (#10397); `RestoreOrConflict` preserves source + stamps local;
+/// `ApplyRemoteMemory` keeps the source clock verbatim.
 const SQLITE_EXPECTED: [(Funnel, Expect); 10] = [
-    (Funnel::Store, Expect::LocalStamp),
+    (Funnel::Store, Expect::LocalDerived),
     (Funnel::StoreWithEmbedding, Expect::Unsupported),
-    (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalStamp),
-    (Funnel::RestoreOrConflict, Expect::LocalStamp),
-    (Funnel::StoreBatch, Expect::LocalStamp),
-    (Funnel::CaptureTurn, Expect::LocalStamp),
-    (Funnel::RecoverTurn, Expect::LocalStamp),
+    (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalDerived),
+    (Funnel::RestoreOrConflict, Expect::SourceAndLocalStamp),
+    (Funnel::StoreBatch, Expect::LocalDerived),
+    (Funnel::CaptureTurn, Expect::LocalDerived),
+    (Funnel::RecoverTurn, Expect::LocalDerived),
     (Funnel::ApplyRemoteMemory, Expect::SourceKept),
-    (Funnel::Supersede, Expect::LocalStamp),
-    (Funnel::Reflect, Expect::LocalStamp),
+    (Funnel::Supersede, Expect::LocalDerived),
+    (Funnel::Reflect, Expect::LocalDerived),
 ];
 
 /// PostgreSQL: the same rule for the same operation.
 #[cfg(feature = "sal-postgres")]
 const PG_EXPECTED: [(Funnel, Expect); 10] = [
-    (Funnel::Store, Expect::LocalStamp),
-    (Funnel::StoreWithEmbedding, Expect::LocalStamp),
-    (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalStamp),
-    (Funnel::RestoreOrConflict, Expect::LocalStamp),
-    (Funnel::StoreBatch, Expect::LocalStamp),
-    (Funnel::CaptureTurn, Expect::LocalStamp),
-    (Funnel::RecoverTurn, Expect::LocalStamp),
+    (Funnel::Store, Expect::LocalDerived),
+    (Funnel::StoreWithEmbedding, Expect::LocalDerived),
+    (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalDerived),
+    (Funnel::RestoreOrConflict, Expect::SourceAndLocalStamp),
+    (Funnel::StoreBatch, Expect::LocalDerived),
+    (Funnel::CaptureTurn, Expect::LocalDerived),
+    (Funnel::RecoverTurn, Expect::LocalDerived),
     (Funnel::ApplyRemoteMemory, Expect::SourceKept),
-    (Funnel::Supersede, Expect::LocalStamp),
-    (Funnel::Reflect, Expect::LocalStamp),
+    (Funnel::Supersede, Expect::LocalDerived),
+    (Funnel::Reflect, Expect::LocalDerived),
 ];
 
 fn ctx() -> CallerContext {
@@ -427,7 +436,7 @@ where
     let mut restored = BTreeMap::new();
     let mut failures = Vec::new();
     for mem in &memories {
-        match dst.store(&ctx, mem).await {
+        match dst.restore_or_conflict(&ctx, mem).await {
             Ok(id) => {
                 let row = dst.get(&ctx, &id).await.expect("read restored row");
                 restored.insert(mem.id.clone(), stored_clock(&row).cloned());
@@ -618,6 +627,29 @@ fn supersede_patch() -> ai_memory::store::UpdatePatch {
 /// round-trip through a backup and restore. A refused input must fail with
 /// the exact reason on every funnel that takes the caller clock (the
 /// supersede takes the wall clock, so the case's clock never reaches it).
+fn local_only_clock(at: &str) -> Value {
+    let node = local_node_identity();
+    assert!(
+        !node.is_empty(),
+        "local_node_identity must resolve a node id"
+    );
+    assert_ne!(
+        node, SOURCE_PEER,
+        "the local node must differ from the source peer"
+    );
+    json!({ ENTRIES: { node: at } })
+}
+
+fn is_far_future_10397(rfc3339: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(rfc3339).is_ok_and(|dt| {
+        dt.with_timezone(&chrono::Utc)
+            > chrono::Utc::now()
+                + chrono::Duration::seconds(
+                    ai_memory::models::LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS,
+                )
+    })
+}
+
 fn assert_cell(
     backend: &str,
     (funnel, case, stored): (Funnel, usize, Stored),
@@ -639,9 +671,10 @@ fn assert_cell(
                 )),
             };
         }
-        (Expect::LocalStamp | Expect::SourceKept, Stored::Refused(reason))
-            if !funnel.uses_wall_clock() =>
-        {
+        (
+            Expect::LocalDerived | Expect::SourceAndLocalStamp | Expect::SourceKept,
+            Stored::Refused(reason),
+        ) if !funnel.uses_wall_clock() => {
             return match outcome {
                 Err(StoreError::IntegrityFailed { detail }) if detail == reason => None,
                 other => Some(format!(
@@ -649,8 +682,14 @@ fn assert_cell(
                 )),
             };
         }
-        (Expect::LocalStamp | Expect::SourceKept, Stored::At(at)) => Some(at),
-        (Expect::LocalStamp | Expect::SourceKept, Stored::Refused(_)) => None,
+        (
+            Expect::LocalDerived | Expect::SourceAndLocalStamp | Expect::SourceKept,
+            Stored::At(at),
+        ) => Some(at),
+        (
+            Expect::LocalDerived | Expect::SourceAndLocalStamp | Expect::SourceKept,
+            Stored::Refused(_),
+        ) => None,
     };
     if let Err(e) = outcome {
         return Some(format!("{label}: funnel failed: {e:?}"));
@@ -659,7 +698,7 @@ fn assert_cell(
         return Some(format!("{label}: no stored row read back"));
     };
     if let Some(stored_at) = stored_at
-        && expect == Expect::LocalStamp
+        && matches!(expect, Expect::LocalDerived | Expect::SourceAndLocalStamp)
         && !funnel.uses_wall_clock()
         && row.updated_at != stored_at
     {
@@ -668,13 +707,55 @@ fn assert_cell(
             row.updated_at
         ));
     }
-    let want = if expect == Expect::SourceKept {
-        source_clock()
-    } else {
-        stamped_clock(&row.updated_at)
-    };
     let got = stored_clock(row);
-    (got != Some(&want)).then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
+    match expect {
+        Expect::SourceKept => {
+            let want = source_clock();
+            (got != Some(&want))
+                .then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
+        }
+        Expect::SourceAndLocalStamp => {
+            let want = stamped_clock(&row.updated_at);
+            (got != Some(&want))
+                .then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
+        }
+        Expect::LocalDerived => {
+            // Supersede seeds from `seed_memory` (`SEED_AT`), which is itself a
+            // local write, so no foreign peer exists on either fresh or supersede.
+            if is_far_future_10397(&row.updated_at) {
+                let node = local_node_identity();
+                let Some(entries) = got.and_then(|v| v.get(ENTRIES)).and_then(Value::as_object)
+                else {
+                    return Some(format!(
+                        "{label}: missing version_vector.entries in {got:?}"
+                    ));
+                };
+                if entries.len() != 1 || !entries.contains_key(node) {
+                    return Some(format!(
+                        "{label}: local write must contain only {node}, got {entries:?}"
+                    ));
+                }
+                let stamp_str = entries.get(node).and_then(Value::as_str).unwrap_or("");
+                let parsed = chrono::DateTime::parse_from_rfc3339(stamp_str)
+                    .map(|dt| dt.with_timezone(&chrono::Utc));
+                let ceiling = chrono::Utc::now()
+                    + chrono::Duration::seconds(
+                        ai_memory::models::LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS,
+                    );
+                match parsed {
+                    Ok(dt) if dt <= ceiling => None,
+                    _ => Some(format!(
+                        "{label}: far-future local stamp {stamp_str:?} not bounded by {ceiling}"
+                    )),
+                }
+            } else {
+                let want = local_only_clock(&row.updated_at);
+                (got != Some(&want))
+                    .then(|| format!("{label}: stored version_vector {got:?}, expected {want}"))
+            }
+        }
+        Expect::Unsupported => unreachable!(),
+    }
 }
 
 fn report(backend: &str, failures: &[String]) {
@@ -739,7 +820,9 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
             &outcome,
             row.as_ref(),
         ));
-        if let (Expect::LocalStamp, Some(row)) = (expect, row) {
+        if let (Expect::SourceAndLocalStamp | Expect::LocalDerived, Some(row)) = (expect, row)
+            && (expect == Expect::SourceAndLocalStamp || !is_far_future_10397(&row.updated_at))
+        {
             stamped.push((funnel, case, row));
         }
     }
@@ -751,6 +834,196 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
     failures.extend(restore_failures);
     failures.extend(assert_round_trip("sqlite", &stamped, &restored));
     report("sqlite", &failures);
+}
+
+/// #10397 — adversarial local write metadata: carries a forged local counter
+/// (year 9999) and a foreign-peer entry (year 2099).
+fn forged_local_metadata() -> Value {
+    let node = local_node_identity();
+    json!({
+        "agent_id": AGENT,
+        VERSION_VECTOR: {
+            ENTRIES: {
+                node: "9999-12-31T23:59:59+00:00",
+                "peer:forged-10397": "2099-01-01T00:00:00+00:00",
+            }
+        }
+    })
+}
+
+const FAR_FUTURE_AT_10397: &str = "2099-06-15T12:00:00+00:00";
+const REAL_REMOTE_PEER_10397: &str = "peer:real-remote-10397";
+const REAL_REMOTE_AT_10397: &str = "2024-05-01T00:00:00+00:00";
+
+fn assert_local_derived_clock_10397(
+    label: &str,
+    row: &Memory,
+    expected_prior_peer: Option<(&str, &str)>,
+    before: chrono::DateTime<chrono::Utc>,
+    after: chrono::DateTime<chrono::Utc>,
+) {
+    let node = local_node_identity();
+    let entries = row
+        .metadata
+        .get(VERSION_VECTOR)
+        .and_then(|v| v.get(ENTRIES))
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| {
+            panic!(
+                "{label}: missing version_vector.entries in {:?}",
+                row.metadata
+            )
+        });
+    assert!(
+        !entries.contains_key("peer:forged-10397"),
+        "{label}: forged foreign peer survived local write: {entries:?}"
+    );
+    let expected_len = if expected_prior_peer.is_some() { 2 } else { 1 };
+    assert_eq!(
+        entries.len(),
+        expected_len,
+        "{label}: unexpected version_vector entries {entries:?}"
+    );
+    if let Some((peer, at)) = expected_prior_peer {
+        assert_eq!(
+            entries.get(peer).and_then(Value::as_str),
+            Some(at),
+            "{label}: prior stored peer {peer} lost: {entries:?}"
+        );
+    }
+    let local_raw = entries
+        .get(node)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{label}: missing local node {node} in {entries:?}"));
+    let local_dt = chrono::DateTime::parse_from_rfc3339(local_raw)
+        .unwrap_or_else(|e| panic!("{label}: unparseable local stamp {local_raw}: {e}"))
+        .with_timezone(&chrono::Utc);
+    let lower = before - chrono::Duration::seconds(2);
+    let upper = after + chrono::Duration::seconds(2);
+    assert!(
+        local_dt >= lower && local_dt <= upper,
+        "{label}: local stamp {local_raw} outside write-clock window [{lower}, {upper}]"
+    );
+}
+
+/// #10397 (SQLite): every local write funnel drops caller-supplied
+/// `metadata.version_vector` (forged local counter + foreign peer) and bounds
+/// far-future `updated_at` by the node's write clock, while preserving prior
+/// stored row vectors on upsert/supersede.
+#[tokio::test]
+async fn sqlite_local_writes_strip_forged_version_vector_and_bound_future_clock_10397() {
+    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
+    let store = ai_memory::store::sqlite::SqliteStore::open(tmp.path()).expect("open SqliteStore");
+    let ctx = ctx();
+
+    let local_funnels = [
+        Funnel::Store,
+        Funnel::StoreWithEmbeddingNoOverwrite,
+        Funnel::StoreBatch,
+        Funnel::CaptureTurn,
+        Funnel::RecoverTurn,
+    ];
+    for (idx, funnel) in local_funnels.into_iter().enumerate() {
+        let mut mem = memory(funnel, 900 + idx, FAR_FUTURE_AT_10397);
+        mem.metadata = forged_local_metadata();
+        let before = chrono::Utc::now();
+        let id = match funnel {
+            Funnel::Store => store.store(&ctx, &mem).await.expect("store"),
+            Funnel::StoreWithEmbeddingNoOverwrite => store
+                .store_with_embedding_no_overwrite(&ctx, &mem, None, None)
+                .await
+                .expect("store_with_embedding_no_overwrite"),
+            Funnel::StoreBatch => store
+                .store_batch(&ctx, std::slice::from_ref(&mem))
+                .await
+                .expect("store_batch")
+                .into_iter()
+                .next()
+                .expect("batch id"),
+            Funnel::CaptureTurn => {
+                store
+                    .capture_turn_idempotent(&ctx, &capture_write(mem))
+                    .await
+                    .expect("capture_turn")
+                    .memory_id
+            }
+            Funnel::RecoverTurn => {
+                store
+                    .recover_turn_idempotent(&ctx, &recover_write(mem))
+                    .await
+                    .expect("recover_turn")
+                    .memory_id
+            }
+            _ => unreachable!(),
+        };
+        let after = chrono::Utc::now();
+        let row = store.get(&ctx, &id).await.expect("read back");
+        assert_local_derived_clock_10397(
+            &format!("sqlite fresh {funnel:?}"),
+            &row,
+            None,
+            before,
+            after,
+        );
+    }
+
+    // Prior-stored-row preservation on local upsert + supersede:
+    let mut remote = memory(Funnel::ApplyRemoteMemory, 950, REAL_REMOTE_AT_10397);
+    remote.title = "vv-10397-prior-preserved".to_string();
+    remote.metadata = json!({
+        "agent_id": AGENT,
+        VERSION_VECTOR: { ENTRIES: { REAL_REMOTE_PEER_10397: REAL_REMOTE_AT_10397 } }
+    });
+    let remote_id = store
+        .apply_remote_memory(&ctx, &remote)
+        .await
+        .expect("seed remote row");
+
+    let mut upsert = remote.clone();
+    upsert.id = uuid::Uuid::new_v4().to_string();
+    upsert.updated_at = FAR_FUTURE_AT_10397.to_string();
+    upsert.metadata = forged_local_metadata();
+    let before_upsert = chrono::Utc::now();
+    let upserted_id = store.store(&ctx, &upsert).await.expect("local upsert");
+    let after_upsert = chrono::Utc::now();
+    let upserted_row = store.get(&ctx, &upserted_id).await.expect("read upsert");
+    assert_local_derived_clock_10397(
+        "sqlite upsert over remote row",
+        &upserted_row,
+        Some((REAL_REMOTE_PEER_10397, REAL_REMOTE_AT_10397)),
+        before_upsert,
+        after_upsert,
+    );
+
+    let conn = ai_memory::db::open(tmp.path()).expect("open sqlite connection");
+    let forged = forged_local_metadata();
+    let before_sup = chrono::Utc::now();
+    let sup = ai_memory::db::update_with_archive_on_supersede(
+        &conn,
+        &remote_id,
+        None,
+        Some("superseded 10397"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&forged),
+        None,
+        None,
+        EditSource::Llm,
+    )
+    .expect("supersede");
+    let after_sup = chrono::Utc::now();
+    let sup_row = store.get(&ctx, &sup.new_id).await.expect("read supersede");
+    assert_local_derived_clock_10397(
+        "sqlite supersede over remote row",
+        &sup_row,
+        Some((REAL_REMOTE_PEER_10397, REAL_REMOTE_AT_10397)),
+        before_sup,
+        after_sup,
+    );
 }
 
 /// Both tables cover every funnel exactly once, in the same order.
@@ -770,8 +1043,8 @@ fn the_parity_tables_cover_every_funnel_9949() {
 mod pg {
     use super::{
         CLOCK_CASES, Expect, Funnel, PG_EXPECTED, assert_cell, assert_round_trip, ctx,
-        export_then_import, refused_rows_left, report, seed_memory, supersede_patch,
-        write_via_trait,
+        export_then_import, is_far_future_10397, refused_rows_left, report, seed_memory,
+        supersede_patch, write_via_trait,
     };
     use crate::common::{pg_barrier, pg_isolate};
     use ai_memory::models::EditSource;
@@ -860,7 +1133,9 @@ mod pg {
                 &outcome,
                 row.as_ref(),
             ));
-            if let (Expect::LocalStamp, Some(row)) = (expect, row) {
+            if let (Expect::SourceAndLocalStamp | Expect::LocalDerived, Some(row)) = (expect, row)
+                && (expect == Expect::SourceAndLocalStamp || !is_far_future_10397(&row.updated_at))
+            {
                 stamped.push((funnel, case, row));
             }
         }
@@ -871,5 +1146,126 @@ mod pg {
         failures.extend(restore_failures);
         failures.extend(assert_round_trip("postgres", &stamped, &restored));
         report("postgres", &failures);
+    }
+
+    /// #10397 (PostgreSQL): every local write funnel drops caller-supplied
+    /// `metadata.version_vector` (forged local counter + foreign peer) and
+    /// bounds far-future `updated_at` by the node's write clock, while
+    /// preserving prior stored row vectors on upsert/supersede.
+    #[tokio::test]
+    async fn pg_local_writes_strip_forged_version_vector_and_bound_future_clock_10397() {
+        let Some(admin) = admin_url() else { return };
+        let (_db, store) = scratch_store(&admin).await;
+        let ctx = ctx();
+
+        let local_funnels = [
+            Funnel::Store,
+            Funnel::StoreWithEmbedding,
+            Funnel::StoreWithEmbeddingNoOverwrite,
+            Funnel::StoreBatch,
+            Funnel::CaptureTurn,
+            Funnel::RecoverTurn,
+        ];
+        for (idx, funnel) in local_funnels.into_iter().enumerate() {
+            let mut mem = super::memory(funnel, 900 + idx, super::FAR_FUTURE_AT_10397);
+            mem.metadata = super::forged_local_metadata();
+            let before = chrono::Utc::now();
+            let id = match funnel {
+                Funnel::Store => store.store(&ctx, &mem).await.expect("store"),
+                Funnel::StoreWithEmbedding => store
+                    .store_with_embedding(&ctx, &mem, None, None)
+                    .await
+                    .expect("store_with_embedding"),
+                Funnel::StoreWithEmbeddingNoOverwrite => store
+                    .store_with_embedding_no_overwrite(&ctx, &mem, None, None)
+                    .await
+                    .expect("store_with_embedding_no_overwrite"),
+                Funnel::StoreBatch => store
+                    .store_batch(&ctx, std::slice::from_ref(&mem))
+                    .await
+                    .expect("store_batch")
+                    .into_iter()
+                    .next()
+                    .expect("batch id"),
+                Funnel::CaptureTurn => {
+                    store
+                        .capture_turn_idempotent(&ctx, &super::capture_write(mem))
+                        .await
+                        .expect("capture_turn")
+                        .memory_id
+                }
+                Funnel::RecoverTurn => {
+                    store
+                        .recover_turn_idempotent(&ctx, &super::recover_write(mem))
+                        .await
+                        .expect("recover_turn")
+                        .memory_id
+                }
+                _ => unreachable!(),
+            };
+            let after = chrono::Utc::now();
+            let row = store.get(&ctx, &id).await.expect("read back");
+            super::assert_local_derived_clock_10397(
+                &format!("postgres fresh {funnel:?}"),
+                &row,
+                None,
+                before,
+                after,
+            );
+        }
+
+        // Prior-stored-row preservation on local upsert + supersede:
+        let mut remote = super::memory(Funnel::ApplyRemoteMemory, 950, super::REAL_REMOTE_AT_10397);
+        remote.title = "vv-10397-prior-preserved".to_string();
+        remote.metadata = serde_json::json!({
+            "agent_id": super::AGENT,
+            ai_memory::models::field_names::VERSION_VECTOR: {
+                super::ENTRIES: { super::REAL_REMOTE_PEER_10397: super::REAL_REMOTE_AT_10397 }
+            }
+        });
+        let remote_id = store
+            .apply_remote_memory(&ctx, &remote)
+            .await
+            .expect("seed remote row");
+
+        let mut upsert = remote.clone();
+        upsert.id = uuid::Uuid::new_v4().to_string();
+        upsert.updated_at = super::FAR_FUTURE_AT_10397.to_string();
+        upsert.metadata = super::forged_local_metadata();
+        let before_upsert = chrono::Utc::now();
+        let upserted_id = store.store(&ctx, &upsert).await.expect("local upsert");
+        let after_upsert = chrono::Utc::now();
+        let upserted_row = store.get(&ctx, &upserted_id).await.expect("read upsert");
+        super::assert_local_derived_clock_10397(
+            "postgres upsert over remote row",
+            &upserted_row,
+            Some((super::REAL_REMOTE_PEER_10397, super::REAL_REMOTE_AT_10397)),
+            before_upsert,
+            after_upsert,
+        );
+
+        let before_sup = chrono::Utc::now();
+        let (_old, sup_id) = store
+            .update_with_archive_on_supersede(
+                &remote_id,
+                ai_memory::store::UpdatePatch {
+                    content: Some("superseded 10397".to_string()),
+                    metadata: Some(super::forged_local_metadata()),
+                    ..ai_memory::store::UpdatePatch::default()
+                },
+                None,
+                EditSource::Llm,
+            )
+            .await
+            .expect("supersede");
+        let after_sup = chrono::Utc::now();
+        let sup_row = store.get(&ctx, &sup_id).await.expect("read supersede");
+        super::assert_local_derived_clock_10397(
+            "postgres supersede over remote row",
+            &sup_row,
+            Some((super::REAL_REMOTE_PEER_10397, super::REAL_REMOTE_AT_10397)),
+            before_sup,
+            after_sup,
+        );
     }
 }

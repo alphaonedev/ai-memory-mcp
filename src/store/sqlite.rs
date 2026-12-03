@@ -4323,7 +4323,7 @@ impl MemoryStore for SqliteStore {
                         atom_columns::columns_all_null(&conn, &mem.id)?,
                     )),
                 };
-                let stored = db::insert(&conn, &mem)?;
+                let stored = db::insert_with_source_clock(&conn, &mem)?;
                 let takes = match before {
                     None => true,
                     Some((before_same, before_all_null)) => {

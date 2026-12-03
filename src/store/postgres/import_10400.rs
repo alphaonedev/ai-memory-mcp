@@ -265,7 +265,15 @@ impl PostgresStore {
                     None
                 };
                 let (prepared, binds) = pg_store_prepare(ctx, &mem)?;
-                let stored_id = self.pg_store_in_tx(&mut sp, ctx, &prepared, binds).await?;
+                let stored_id = self
+                    .pg_store_in_tx(
+                        &mut sp,
+                        ctx,
+                        &prepared,
+                        binds,
+                        super::PgVersionVectorMode::PreserveSource,
+                    )
+                    .await?;
                 let takes = if stored_id != mem.id {
                     false
                 } else if let Some((before_same, before_all_null)) = before {
