@@ -611,8 +611,16 @@ async fn pre_seeded_row_for_unscoped_peer_names_the_no_scope_reason_9996() {
     let rows = raw_rows(&path);
     assert_eq!(rows.len(), 1);
     assert_eq!(
+        REASON_NO_OUTBOUND_SCOPE,
+        "outbound scope: peer has no outbound namespace scope"
+    );
+    assert_eq!(
+        REASON_NOTHING_IN_SCOPE,
+        "outbound scope: no item of this push is in the peer's scope"
+    );
+    assert_eq!(
         rows[0].last_error,
-        quarantined_reason(REASON_NO_OUTBOUND_SCOPE)
+        quarantined_reason("outbound scope: peer has no outbound namespace scope")
     );
     assert!(!rows[0].replayed);
 }
@@ -1150,9 +1158,10 @@ async fn per_peer_cap_exempts_deletions_and_counts_refusals_9996() {
         .await
         .expect_err("a non-delete past the cap is refused");
     assert_eq!(
-        err,
-        format!("{REASON_DLQ_PEER_CAP} ({MAX_PENDING_DLQ_ROWS_PER_PEER})")
+        REASON_DLQ_PEER_CAP,
+        "push DLQ: per-peer pending-row cap reached"
     );
+    assert_eq!(err, "push DLQ: per-peer pending-row cap reached (50000)");
     assert_eq!(
         push_dlq_cap::cap_refusals_for(&peer_id),
         refusals_before + 1,
