@@ -22,8 +22,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const GATE: &str = "check-posture-ladder.py";
-const RECAPTURE: &str = "recapture-cert-3607-posture.py";
+const GATE: &str = "scripts/check-posture-ladder.py";
+const RECAPTURE: &str = "scripts/recapture-cert-3607-posture.py";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -45,11 +45,14 @@ fn scratch(tag: &str) -> PathBuf {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         ));
-    fs::create_dir_all(dir.join("scripts")).expect("scratch scripts dir");
     let evidence = dir.join("docs/compliance/evidence/cert-3607");
     fs::create_dir_all(&evidence).expect("scratch evidence");
     for d in [
-        dir.join("docs"),
+        evidence
+            .ancestors()
+            .nth(3)
+            .expect("scratch docs ancestor")
+            .to_path_buf(),
         dir.join("docs/compliance"),
         dir.join("docs/compliance/evidence"),
         evidence.clone(),
@@ -77,9 +80,13 @@ fn scratch(tag: &str) -> PathBuf {
     )
     .expect("chmod manifest");
     for name in [RECAPTURE, GATE] {
-        let src = repo().join("scripts").join(name);
+        let src = repo().join(name);
         if src.is_file() {
-            fs::copy(&src, dir.join("scripts").join(name)).expect("copy script");
+            let dst = dir.join(name);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).expect("scratch script parent dir");
+            }
+            fs::copy(&src, dst).expect("copy script");
         }
     }
     let git_init = Command::new("git")
@@ -190,7 +197,7 @@ fn run_recapture(root: &Path, default_mode: &str, with_sqlcipher: bool) -> Outpu
         stub(&sqlcipher_bin, default_mode, "sqlcipher build");
     }
     Command::new("python3")
-        .arg(root.join("scripts").join(RECAPTURE))
+        .arg(root.join(RECAPTURE))
         .current_dir(root)
         .env("PYTHONPATH", crypto_stub(root))
         .env("DEFAULT_BIN", &default_bin)
@@ -291,7 +298,7 @@ fn transcript_header_carries_run_date_5039a() {
     reason = "test fixture: runs python3 CI checker script under test (child env isolation: #10183)"
 )]
 fn committed_evidence_satisfies_gate_and_self_test_rejects_all_mutants_5036() {
-    let gate = repo().join("scripts").join(GATE);
+    let gate = repo().join(GATE);
     let ev = repo().join("docs/compliance/evidence/cert-3607");
     let live = Command::new("python3")
         .arg(&gate)
