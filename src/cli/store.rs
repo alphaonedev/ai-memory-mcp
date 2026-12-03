@@ -505,11 +505,18 @@ pub(crate) fn run_with_curator(
         {
             anyhow::bail!("{}", sign_unbound_refusal(&agent_id));
         }
-        // #1801→#1954 item 2 — sender EMIT: persist the author's detached
-        // signature into `metadata.write_signature` so it propagates verbatim
-        // across every federation relay hop. Self-authored + non-clobbering.
-        if let Some(sig) = signature.as_deref() {
+        // #1801→#1954 item 2 + #9510 — persist the author's detached signature
+        // ONLY when attestation reached `agent_attested`; a `claimed` row
+        // (e.g. `--sign --allow-claimed` with no bound key) stores no signature.
+        if level == identity::verify::AttestLevel::AgentAttested
+            && let Some(sig) = signature.as_deref()
+        {
+            if let Some(obj) = mem.metadata.as_object_mut() {
+                obj.remove(models::field_names::WRITE_SIGNATURE);
+            }
             identity::attest::persist_write_signature(&mut mem, sig);
+        } else if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(models::field_names::WRITE_SIGNATURE);
         }
     }
 

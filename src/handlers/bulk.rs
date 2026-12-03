@@ -1180,27 +1180,27 @@ async fn bulk_create_sqlite(
                         // the gate verifies (and before EMIT) so the signed
                         // bytes equal the persisted bytes.
                         crate::identity::attest::redact_before_sign(&mut row.mem);
-                        if let Err(e) = crate::identity::attest::stamp_attestation_sync(
+                        let attest_level = match crate::identity::attest::stamp_attestation_sync(
                             &lock.0,
                             &mut row.mem,
                             caller,
                             Some(&sig_bytes),
                             crate::identity::attest::WriteSurface::HttpDirect,
                         ) {
-                            ledger.reject(row.index, "signature", &e.to_string());
-                            continue;
-                        }
-                        // #3419 (security-high) — admit-once replay guard. The
-                        // signature has VERIFIED; consult the durable ledger
-                        // before the row is persisted or fanned out, so a
-                        // captured signed row cannot be re-submitted inside the
-                        // ±300 s freshness window. A ledger fault rejects the
-                        // row (fail-closed) rather than admitting a replay.
-                        match crate::identity::attest::admit_attested_write_sync(
+                            Ok(level) => level,
+                            Err(e) => {
+                                ledger.reject(row.index, "signature", &e.to_string());
+                                continue;
+                            }
+                        };
+                        // #3419 + #9510 — admit to replay ledger and persist
+                        // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
+                        match crate::identity::attest::finalize_signed_write_sync(
                             &lock.0,
+                            &mut row.mem,
                             caller,
-                            &row.mem.created_at,
                             &sig_bytes,
+                            attest_level,
                         ) {
                             Ok(crate::identity::attest::AttestedWriteAdmission::Fresh) => {}
                             Ok(crate::identity::attest::AttestedWriteAdmission::Replay) => {
@@ -1216,9 +1216,6 @@ async fn bulk_create_sqlite(
                                 continue;
                             }
                         }
-                        // #1801→#1954 item 2 — sender EMIT so the author's
-                        // signature propagates verbatim across relay hops.
-                        crate::identity::attest::persist_write_signature(&mut row.mem, &sig_bytes);
                     }
                     Err(msg) => {
                         ledger.reject(row.index, "signature", &msg);
@@ -1480,7 +1477,7 @@ async fn bulk_create_postgres(
                 Ok((sig_bytes, signed_created_at)) => {
                     row.mem.created_at = signed_created_at.to_string();
                     crate::identity::attest::redact_before_sign(&mut row.mem);
-                    if let Err(e) = crate::identity::attest::stamp_attestation_async(
+                    let attest_level = match crate::identity::attest::stamp_attestation_async(
                         app.store.as_ref(),
                         &mut row.mem,
                         caller,
@@ -1489,17 +1486,19 @@ async fn bulk_create_postgres(
                     )
                     .await
                     {
-                        ledger.reject(row.index, "signature", &e.to_string());
-                        continue;
-                    }
-                    // #3419 — admit-once replay guard, SAL twin of the sqlite
-                    // branch above (same ledger contract, same fail-closed
-                    // disposition, same refusal string).
-                    match crate::identity::attest::admit_attested_write_async(
+                        Ok(level) => level,
+                        Err(e) => {
+                            ledger.reject(row.index, "signature", &e.to_string());
+                            continue;
+                        }
+                    };
+                    // #3419 + #9510 — SAL twin of the sqlite branch above.
+                    match crate::identity::attest::finalize_signed_write_async(
                         app.store.as_ref(),
+                        &mut row.mem,
                         caller,
-                        &row.mem.created_at,
                         &sig_bytes,
+                        attest_level,
                     )
                     .await
                     {
@@ -1517,7 +1516,6 @@ async fn bulk_create_postgres(
                             continue;
                         }
                     }
-                    crate::identity::attest::persist_write_signature(&mut row.mem, &sig_bytes);
                 }
                 Err(msg) => {
                     ledger.reject(row.index, "signature", &msg);
