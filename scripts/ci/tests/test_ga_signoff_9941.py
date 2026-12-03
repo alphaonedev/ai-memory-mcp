@@ -24,8 +24,8 @@ import check_ga_signoff as gate  # noqa: E402
 
 SAMPLE_SHA = "a" * 40
 OTHER_SHA = "b" * 40
-PRINCIPAL = "ai-nhi-test@alphaone.invalid"
-UNTRUSTED_PRINCIPAL = "untrusted-signer@alphaone.invalid"
+PRINCIPAL = "ai-nhi:test-signer"
+UNTRUSTED_PRINCIPAL = "ai-nhi:untrusted-signer"
 
 # Workflows that carry tag/release/docker triggers for CI/verification/cache only
 # (never publish product binaries, crates, SDKs, or shims).
