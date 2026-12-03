@@ -106,12 +106,16 @@ def _gen_ssh_key(directory: Path, name: str = "id_ed25519") -> tuple[Path, str]:
 
 
 def _sign_file(key_path: Path, target: Path, namespace: str = gate.NAMESPACE) -> Path:
+    sig_path = Path(f"{target}.sig")
+    if sig_path.exists():
+        sig_path.unlink()
     subprocess.run(
         ["ssh-keygen", "-Y", "sign", "-f", str(key_path), "-n", namespace, str(target)],
         check=True,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
     )
-    return Path(f"{target}.sig")
+    return sig_path
 
 
 class TestGaSignoffGate9941(unittest.TestCase):

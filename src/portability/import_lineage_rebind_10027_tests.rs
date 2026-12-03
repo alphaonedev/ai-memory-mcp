@@ -131,21 +131,26 @@ fn assert_created_at_anchored(conn: &Connection) {
     );
 }
 
-/// The `_agents` registration row for `agent`, every column, as text.
+/// The `_agents` registration row for `agent`, every semantic/lineage column
+/// as text (excluding node-local `sync_seq`, which advances monotonically per
+/// local write independently of imported lineage state).
 fn agents_row(conn: &Connection, agent: &str) -> Option<Vec<String>> {
     use rusqlite::OptionalExtension as _;
     let mut stmt = conn
         .prepare("SELECT * FROM memories WHERE namespace = ?1 AND title = ?2")
         .expect("prepare");
-    let width = stmt.column_count();
+    let keep_cols: Vec<usize> = (0..stmt.column_count())
+        .filter(|&i| stmt.column_name(i) != Ok("sync_seq"))
+        .collect();
     stmt.query_row(
         params![
             crate::models::AGENTS_NAMESPACE,
             crate::models::agent_registration_title(agent)
         ],
         |row| {
-            (0..width)
-                .map(|i| {
+            keep_cols
+                .iter()
+                .map(|&i| {
                     let v: rusqlite::types::Value = row.get(i)?;
                     Ok(format!("{v:?}"))
                 })
