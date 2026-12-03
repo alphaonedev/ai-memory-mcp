@@ -189,6 +189,60 @@ fn parse_version_vector(metadata: &Value) -> VectorClock {
         .unwrap_or_default()
 }
 
+/// #10397 — maximum forward clock skew (seconds) a local write's caller-supplied
+/// `updated_at` may carry above the node's own write clock before the local
+/// `version_vector` stamp is clamped to the node's write clock.
+///
+/// Prevents a local caller from forging a far-future `updated_at` (e.g. year
+/// 2099 / 9999) into `metadata.version_vector` to permanently win later
+/// federation conflicts, while permitting normal minor clock skew (up to 5
+/// minutes) and preserving exact historical/past timestamps.
+pub const LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS: i64 = 300;
+
+/// #10397 — derive `metadata.version_vector` on a LOCAL write funnel.
+///
+/// Unlike [`stamp_version_vector`] (which preserves source-row vector entries
+/// for import/restore paths), this function:
+/// 1. Drops any caller-supplied `metadata.version_vector` (forged local
+///    counters and foreign-peer entries cannot enter via a local write).
+/// 2. Seeds the clock solely from `prior_stored_metadata`'s `version_vector`
+///    (the existing stored row in the database when updating/superseding;
+///    `None` on a fresh row).
+/// 3. Bounds `at` against `write_now + LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS`:
+///    any timestamp strictly beyond that ceiling (or unparseable) is clamped
+///    to `write_now` (the node's own canonical microsecond UTC write clock).
+/// 4. Advances `node_id` via monotonic [`VectorClock::observe`].
+pub fn stamp_local_version_vector(
+    metadata: &mut Value,
+    prior_stored_metadata: Option<&Value>,
+    node_id: &str,
+    at: &str,
+    write_now: chrono::DateTime<chrono::Utc>,
+) {
+    let Some(obj) = metadata.as_object_mut() else {
+        return;
+    };
+    obj.remove(field_names::VERSION_VECTOR);
+    if node_id.is_empty() {
+        return;
+    }
+    let mut clock = prior_stored_metadata
+        .map(parse_version_vector)
+        .unwrap_or_default();
+    let max_allowed =
+        write_now + chrono::Duration::seconds(LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS);
+    let bounded_at: std::borrow::Cow<'_, str> = match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(parsed) if parsed.with_timezone(&chrono::Utc) <= max_allowed => {
+            std::borrow::Cow::Borrowed(at)
+        }
+        _ => std::borrow::Cow::Owned(write_now.to_rfc3339()),
+    };
+    clock.observe(node_id, bounded_at.as_ref());
+    if let Ok(vc_value) = serde_json::to_value(&clock) {
+        obj.insert(field_names::VERSION_VECTOR.to_string(), vc_value);
+    }
+}
+
 /// #1757 / #1719 item 2b — advance the LOCAL node's component of a row's
 /// per-memory vector clock at local-authorship write time, in place on
 /// `metadata.version_vector`.

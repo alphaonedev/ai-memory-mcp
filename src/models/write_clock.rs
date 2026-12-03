@@ -101,6 +101,17 @@ impl std::fmt::Display for WriteClockError {
 
 impl std::error::Error for WriteClockError {}
 
+/// #10407 — `true` iff a `StoreError::IntegrityFailed { detail }` string was
+/// rendered by [`WriteClockError`] (permanent peer-row clock refusal, as
+/// opposed to a local operational/at-rest seal failure).
+#[must_use]
+pub fn is_write_clock_refusal_detail(detail: &str) -> bool {
+    detail.contains("ceiling of an RFC 3339 timestamp")
+        || detail.starts_with("invalid rfc3339 timestamp ")
+        || detail.contains("names no instant a timestamptz column stores")
+        || detail.contains("outside the years 0000 to 9999 an RFC 3339 timestamp can name")
+}
+
 /// A normalised write instant (CBC-03: the field is private and every
 /// constructor normalises in [`WriteClock::from_instant`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

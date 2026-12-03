@@ -922,26 +922,49 @@ pub fn run_posture(
         return Ok(2);
     }
 
-    let live_synchronous = match db_path {
-        None => None,
-        Some(path) => match db::open_existing_read_only(path)
-            .and_then(|conn| crate::storage::live_synchronous(&conn))
-        {
-            Ok(level) => Some(level),
-            Err(e) => {
-                writeln!(
-                    out.stderr,
-                    "ai-memory doctor --posture: live PRAGMA synchronous not observed on {}: {e:#}",
-                    crate::url_display::db_path_display(path)
-                )?;
-                None
-            }
-        },
+    let resolved_store_url = crate::store_url::resolve_store_url(None).ok().flatten();
+    let backend_is_postgres = resolved_store_url
+        .as_deref()
+        .is_some_and(crate::store_url::is_postgres_url);
+
+    let live_synchronous = if backend_is_postgres {
+        None
+    } else {
+        match db_path {
+            None => None,
+            Some(path) => match db::open_existing_read_only(path)
+                .and_then(|conn| crate::storage::live_synchronous(&conn))
+            {
+                Ok(level) => Some(level),
+                Err(e) => {
+                    writeln!(
+                        out.stderr,
+                        "ai-memory doctor --posture: live PRAGMA synchronous not observed on {}: {e:#}",
+                        crate::url_display::db_path_display(path)
+                    )?;
+                    None
+                }
+            },
+        }
     };
 
+    #[cfg(feature = "sal-postgres")]
+    let live_pg = if backend_is_postgres {
+        resolved_store_url
+            .as_deref()
+            .map(crate::enterprise_federation_posture::pg_data_tier::probe_live_pg_data_tier)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "sal-postgres"))]
+    let live_pg: Option<crate::enterprise_federation_posture::LivePgDataTierObservation> = None;
+
     let app_config = crate::config::AppConfig::load();
-    let checks =
-        crate::enterprise_federation_posture::evaluate_with_live(&app_config, live_synchronous);
+    let checks = crate::enterprise_federation_posture::evaluate_with_live_observations(
+        &app_config,
+        live_synchronous,
+        live_pg.as_ref(),
+    );
     let overall_pass = crate::enterprise_federation_posture::all_pass(&checks);
 
     if json {

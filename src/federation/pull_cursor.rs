@@ -98,6 +98,10 @@ pub enum RefusalReason {
     /// A transient failure held the cursor for [`PULL_HOLD_STALL_PASSES`]
     /// healthy windows (#8788).
     HoldStalled,
+    /// The storage apply funnel refused the row for a permanent reason (e.g.
+    /// `IntegrityFailed` write-clock out-of-range or `InvalidInput` residual
+    /// secret refusal) that re-pulling cannot fix (#10407).
+    PermanentApply,
 }
 
 impl RefusalReason {
@@ -111,6 +115,7 @@ impl RefusalReason {
             Self::NamespaceScope => "namespace_scope",
             Self::Attestation => "content_attestation",
             Self::HoldStalled => "hold_stalled",
+            Self::PermanentApply => "permanent_apply",
         }
     }
 }
@@ -654,21 +659,91 @@ pub(crate) fn apply_sync_cycle_window(
             );
             continue;
         }
-        // #2714 (CB-10) — a non-durable apply holds the cursor below the row.
+        // #2714 (CB-10) / #10407 — permanent apply refusals settle and advance
+        // the cursor; transient apply errors hold the cursor below the row.
         match crate::db::insert_if_newer(conn, &to_insert) {
             Ok(_) => tracker.applied(&mem.updated_at, &mem.id),
-            Err(e) => {
-                tracker.deferred(&mem.updated_at, &mem.id);
-                tracing::warn!(
-                    target: crate::federation::SCOPE_TRACE_TARGET,
-                    peer = %peer_key,
-                    memory_id = %to_insert.id,
-                    error = %e,
-                    "sync-daemon: non-durable apply — holding the cursor so the \
-                     un-applied row is re-pulled next cycle (#2714 row-loss guard)"
-                );
-            }
+            Err(e) => record_apply_failure(
+                tracker,
+                "sync-daemon",
+                peer_key,
+                &to_insert.id,
+                &mem.updated_at,
+                is_permanent_apply_sqlite_error(&e),
+                &e,
+            ),
         }
+    }
+}
+
+/// #10407 — `true` iff a SAL `apply_remote_memory_outcome` failure is
+/// permanent (re-pulling the exact same row can never succeed).
+///
+/// Permanent classes: `IntegrityFailed` ONLY when rendered by a
+/// [`crate::models::write_clock::WriteClockError`] (out-of-range, too-long,
+/// unparseable, or unrepresentable write clock) and `InvalidInput` (e.g.
+/// post-redaction secret-screen refusal). Local operational `IntegrityFailed`
+/// errors (such as `"at-rest seal_content failed: ..."` during a local key or
+/// seal outage) and every other variant (`BackendUnavailable`, `Stopped`,
+/// `QuotaExceeded`, `PermissionDenied`, `Conflict`, or any future variant)
+/// stay transient so the pull cursor holds fail-closed.
+#[cfg(feature = "sal")]
+#[must_use]
+pub(crate) fn is_permanent_apply_store_error(err: &crate::store::StoreError) -> bool {
+    match err {
+        crate::store::StoreError::IntegrityFailed { detail } => {
+            crate::models::write_clock::is_write_clock_refusal_detail(detail)
+        }
+        crate::store::StoreError::InvalidInput { .. } => true,
+        _ => false,
+    }
+}
+
+/// #10407 — `true` iff a direct-SQLite `insert_if_newer_outcome` /
+/// `insert_if_newer` failure is permanent (the SQLite twin of
+/// [`is_permanent_apply_store_error`]).
+#[must_use]
+pub(crate) fn is_permanent_apply_sqlite_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<crate::models::write_clock::WriteClockError>()
+        .is_some()
+        || err
+            .downcast_ref::<crate::secret_screen::ResidualRefusal>()
+            .is_some()
+}
+
+/// #10407 — classify one apply failure: permanent refusals are logged with
+/// their exact error, counted, recorded in [`PullOutcome::refused`] as
+/// [`RefusalReason::PermanentApply`], and settled so the cursor advances past
+/// the row; transient errors hold the cursor via [`PullCursorTracker::deferred`].
+pub(crate) fn record_apply_failure(
+    tracker: &mut PullCursorTracker,
+    label: &str,
+    peer: &str,
+    memory_id: &str,
+    row_ts: &str,
+    permanent: bool,
+    err: &impl std::fmt::Display,
+) {
+    if permanent {
+        tracing::warn!(
+            target: crate::federation::SCOPE_TRACE_TARGET,
+            peer = %peer,
+            memory_id = %memory_id,
+            updated_at = %row_ts,
+            error = %err,
+            "{label}: permanent apply refusal; recording and advancing cursor (#10407)"
+        );
+        tracker.refused(peer, memory_id, Some(row_ts), RefusalReason::PermanentApply);
+    } else {
+        tracker.deferred(row_ts, memory_id);
+        tracing::warn!(
+            target: crate::federation::SCOPE_TRACE_TARGET,
+            peer = %peer,
+            memory_id = %memory_id,
+            error = %err,
+            "{label}: non-durable apply — holding the cursor so the \
+             un-applied row is re-pulled next cycle (#2714 row-loss guard)"
+        );
     }
 }
 
@@ -1017,5 +1092,132 @@ mod tests {
         };
         assert_eq!(refused.memory_id, "bad");
         assert_eq!(refused.reason, RefusalReason::HoldStalled);
+    }
+
+    #[cfg(feature = "sal")]
+    #[test]
+    fn permanent_apply_store_error_classification_10407() {
+        use crate::models::write_clock::WriteClock;
+        use crate::store::StoreError;
+        let clock_err = WriteClock::from_caller("updated_at", "0000-01-01T00:00:00+02:00")
+            .expect_err("year -1 must fail");
+        assert!(is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: clock_err.to_string(),
+            }
+        ));
+        let unparseable = WriteClock::from_caller("updated_at", "not-a-timestamp")
+            .expect_err("unparseable must fail");
+        assert!(is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: unparseable.to_string(),
+            }
+        ));
+        assert!(is_permanent_apply_store_error(&StoreError::InvalidInput {
+            detail: "residual secret".into(),
+        }));
+        // #10407 M2 — local operational / at-rest seal failures wrapped in
+        // `IntegrityFailed` MUST stay transient so a local key outage never
+        // advances the cursor past valid peer rows.
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: "at-rest seal_content failed: key unavailable".into(),
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: "local checksum mismatch".into(),
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::BackendUnavailable {
+                backend: "postgres".into(),
+                detail: "connection reset".into(),
+                sqlstate: None,
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(&StoreError::Stopped {
+            issued_by: "op".into(),
+            scope: "all".into(),
+        }));
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::QuotaExceeded {
+                agent_id: "a".into(),
+                namespace: "ns".into(),
+                limit: "memories_per_day".into(),
+                current: 10,
+                max: 10,
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::PermissionDenied {
+                action: "write".into(),
+                target: "ns".into(),
+                reason: "governance".into(),
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(&StoreError::Conflict {
+            id: "m1".into(),
+        }));
+    }
+
+    #[test]
+    fn permanent_apply_sqlite_error_classification_10407() {
+        let clock_err = crate::models::write_clock::WriteClock::from_caller(
+            "updated_at",
+            "0000-01-01T00:00:00+02:00",
+        )
+        .expect_err("year -1 must fail");
+        assert!(is_permanent_apply_sqlite_error(&anyhow::Error::new(
+            clock_err
+        )));
+        assert!(!is_permanent_apply_sqlite_error(&anyhow::anyhow!(
+            "database is locked"
+        )));
+    }
+
+    #[test]
+    fn record_apply_failure_permanent_advances_transient_holds_10407() {
+        let peer = "peer-10407-unit";
+        let (ts_bad, ts_good) = (at(-40), at(-20));
+        let mut t = PullCursorTracker::new_at(None, SYNC_SINCE_DEFAULT_LIMIT, now());
+        assert_eq!(t.admit(Some(&ts_bad), peer, "bad"), RowAdmission::Admit);
+        record_apply_failure(
+            &mut t,
+            "catchup",
+            peer,
+            "bad",
+            &ts_bad,
+            true,
+            &"out of range",
+        );
+        assert_eq!(t.admit(Some(&ts_good), peer, "good"), RowAdmission::Admit);
+        t.applied(&ts_good, "good");
+        let adv = t.resolve(Some(&ts_good), 2, peer);
+        assert_eq!(adv.as_deref(), Some(ts_good.as_str()));
+        let o = t.outcome();
+        assert_eq!(o.deferred, 0);
+        assert_eq!(
+            o.refused,
+            vec![RefusedRow {
+                memory_id: "bad".into(),
+                reason: RefusalReason::PermanentApply,
+            }]
+        );
+
+        // Transient error holds the cursor strictly below the failed row.
+        let mut t2 = PullCursorTracker::new_at(None, SYNC_SINCE_DEFAULT_LIMIT, now());
+        assert_eq!(t2.admit(Some(&ts_bad), peer, "tr"), RowAdmission::Admit);
+        record_apply_failure(&mut t2, "catchup", peer, "tr", &ts_bad, false, &"db busy");
+        assert_eq!(t2.admit(Some(&ts_good), peer, "good"), RowAdmission::Admit);
+        t2.applied(&ts_good, "good");
+        let adv2 = t2.resolve(Some(&ts_good), 2, peer);
+        assert_eq!(
+            adv2, None,
+            "transient failure must hold cursor below ts_bad"
+        );
+        let o2 = t2.outcome();
+        assert_eq!(o2.deferred, 1);
+        assert!(o2.refused.is_empty());
     }
 }

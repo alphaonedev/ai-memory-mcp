@@ -443,15 +443,22 @@ fn slot_conflict_or_backend(e: anyhow::Error) -> StoreError {
     }
 }
 
-/// #10403 — a write funnel error: a refused write clock is the ONE
+/// #10403 / #10407 — a write funnel error: a refused write clock is the ONE
 /// `IntegrityFailed` envelope with the shared reason text the postgres twin
-/// returns (`PgWriteClock`); anything else stays a backend detail.
+/// returns (`PgWriteClock`), and a post-redaction secret-screen refusal is
+/// `InvalidInput` matching the postgres twin; anything else stays a backend
+/// detail.
 fn write_funnel_err(e: anyhow::Error) -> StoreError {
     match e.downcast::<crate::models::write_clock::WriteClockError>() {
         Ok(refused) => StoreError::IntegrityFailed {
             detail: refused.to_string(),
         },
-        Err(other) => box_err(other),
+        Err(other) => match other.downcast::<crate::secret_screen::ResidualRefusal>() {
+            Ok(refused) => StoreError::InvalidInput {
+                detail: refused.to_string(),
+            },
+            Err(rest) => box_err(rest),
+        },
     }
 }
 
@@ -2591,7 +2598,7 @@ impl MemoryStore for SqliteStore {
     ) -> StoreResult<crate::storage::InboundMergeOutcome> {
         self.gate_record_stop()?;
         let conn = self.state.lock().await;
-        db::insert_if_newer_outcome(&conn, memory).map_err(box_err)
+        db::insert_if_newer_outcome(&conn, memory).map_err(write_funnel_err)
     }
 
     async fn merge_inbound(
@@ -4342,7 +4349,7 @@ impl MemoryStore for SqliteStore {
                         atom_columns::columns_all_null(&conn, &mem.id)?,
                     )),
                 };
-                let stored = db::insert(&conn, &mem)?;
+                let stored = db::insert_with_source_clock(&conn, &mem)?;
                 let takes = match before {
                     None => true,
                     Some((before_same, before_all_null)) => {
@@ -4454,7 +4461,7 @@ impl MemoryStore for SqliteStore {
                 )
                 .map_err(box_err)?;
             if exists == 0 {
-                db::insert(&conn, &mem).map_err(write_funnel_err)?;
+                db::insert_with_source_clock(&conn, &mem).map_err(write_funnel_err)?;
             }
         }
         let (agent_lineage_staged, signed_events_staged, rebound, lineage_verdict, warnings) =

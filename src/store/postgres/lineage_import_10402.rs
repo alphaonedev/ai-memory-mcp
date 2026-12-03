@@ -526,7 +526,15 @@ impl PostgresStore {
             .map_err(|e| to_store_err("import_lineage probe existing memory", e))?;
             if !exists {
                 let (prepared, binds) = pg_store_prepare(ctx, &mem)?;
-                let _ = self.pg_store_in_tx(&mut tx, ctx, &prepared, binds).await?;
+                let _ = self
+                    .pg_store_in_tx(
+                        &mut tx,
+                        ctx,
+                        &prepared,
+                        binds,
+                        super::PgVersionVectorMode::PreserveSource,
+                    )
+                    .await?;
             }
         }
 

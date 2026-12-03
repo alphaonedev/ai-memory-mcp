@@ -1027,6 +1027,9 @@ pub mod bind_chain_depth;
 /// #4356 — sqlite reader for the ancestor-owner bind gate.
 pub mod ns_standard_ancestor;
 pub(crate) mod reflect;
+mod version_vector_10397;
+use version_vector_10397::VersionVectorStampMode as VvMode;
+pub use version_vector_10397::insert_with_source_clock;
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
 /// The existence-probe arms in [`migrations::migrate`] skip when a
@@ -1888,7 +1891,13 @@ const ENVELOPE_OWNER_RECONCILED_MSG: &str = "upsert-merge landed on a row that r
 /// and the `SELECT` would return the wrong row id. `SQLite` 3.35+
 /// supports `RETURNING`; it executes atomically within the `INSERT`.
 pub fn insert(conn: &Connection, mem: &Memory) -> Result<String> {
-    insert_inner(conn, mem, true, InsertConflictArm::Merge, None)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::LocalDerived,
+        InsertConflictArm::Merge,
+        None,
+    )
 }
 
 /// v1.0.0 #2771/#2887 — the `(title, namespace)` conflict-resolution arm the
@@ -1932,7 +1941,13 @@ pub enum InsertConflictArm {
 ///   already exists — the existing row is left byte-identical.
 /// * Otherwise identical to [`insert`].
 pub fn insert_no_overwrite(conn: &Connection, mem: &Memory) -> Result<String> {
-    insert_inner(conn, mem, true, InsertConflictArm::Refuse, None)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::LocalDerived,
+        InsertConflictArm::Refuse,
+        None,
+    )
 }
 
 /// #3696 — [`insert`] with the caller's READ-visibility identity: a
@@ -1948,7 +1963,13 @@ pub fn insert_no_overwrite(conn: &Connection, mem: &Memory) -> Result<String> {
 /// As [`insert`], plus the typed [`ConflictError`] (empty `existing_id`) for
 /// a holder hidden from `viewer` on either axis.
 pub fn insert_as(conn: &Connection, mem: &Memory, viewer: Option<&str>) -> Result<String> {
-    insert_inner(conn, mem, true, InsertConflictArm::Merge, viewer)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::LocalDerived,
+        InsertConflictArm::Merge,
+        viewer,
+    )
 }
 
 /// #3696 — [`insert_no_overwrite`] with the caller's READ-visibility
@@ -1963,7 +1984,13 @@ pub fn insert_no_overwrite_as(
     mem: &Memory,
     viewer: Option<&str>,
 ) -> Result<String> {
-    insert_inner(conn, mem, true, InsertConflictArm::Refuse, viewer)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::LocalDerived,
+        InsertConflictArm::Refuse,
+        viewer,
+    )
 }
 
 /// v1.0.0 #2887 — RESTORE-SAFE atomic re-store for the reversible rollback
@@ -1986,7 +2013,13 @@ pub fn insert_no_overwrite_as(
 ///   `(mem.title, mem.namespace)` — the existing row is left byte-identical.
 /// * Otherwise identical to [`insert`].
 pub fn insert_restore_same_id(conn: &Connection, mem: &Memory) -> Result<String> {
-    insert_inner(conn, mem, true, InsertConflictArm::RestoreSameId, None)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::PreserveSourceAndStamp,
+        InsertConflictArm::RestoreSameId,
+        None,
+    )
 }
 
 /// v1.0.0 #2211 — REMOTE-ADMISSION insert for the Portability-v2 importer.
@@ -2005,7 +2038,13 @@ pub fn insert_restore_same_id(conn: &Connection, mem: &Memory) -> Result<String>
 ///
 /// Identical to [`insert`].
 pub fn insert_imported(conn: &Connection, mem: &Memory) -> Result<String> {
-    insert_inner(conn, mem, false, InsertConflictArm::Merge, None)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::RemoteKeepVerbatim,
+        InsertConflictArm::Merge,
+        None,
+    )
 }
 
 /// v1.0.0 #2878 — FAIL-CLOSED remote-admission insert: the no-overwrite twin
@@ -2026,7 +2065,13 @@ pub fn insert_imported(conn: &Connection, mem: &Memory) -> Result<String> {
 ///   already exists — the existing row is left byte-identical.
 /// * Otherwise identical to [`insert_imported`].
 pub fn insert_imported_no_overwrite(conn: &Connection, mem: &Memory) -> Result<String> {
-    insert_inner(conn, mem, false, InsertConflictArm::Refuse, None)
+    insert_inner(
+        conn,
+        mem,
+        VvMode::RemoteKeepVerbatim,
+        InsertConflictArm::Refuse,
+        None,
+    )
 }
 
 /// Shared body of [`insert`] / [`insert_imported`] / [`insert_no_overwrite`] /
@@ -2412,7 +2457,7 @@ static INSERT_UPSERT_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new
 fn insert_inner(
     conn: &Connection,
     mem: &Memory,
-    stamp_local_clock: bool,
+    vv_mode: VvMode<'_>,
     conflict_arm: InsertConflictArm,
     viewer: Option<&str>,
 ) -> Result<String> {
@@ -2468,29 +2513,8 @@ fn insert_inner(
     let mem = projected.as_ref().unwrap_or(mem);
 
     let tags_json = serde_json::to_string(&mem.tags)?;
-    // #1757 / #1719 item 2b — populate-on-write: advance THIS node's own
-    // component of the per-memory vector clock. `db::insert` is the
-    // LOCAL-authorship sqlite chokepoint (SAL `store()` + MCP
-    // `handle_store` + CLI all land here); the federation RECEIVE writes
-    // use the separate `insert_if_newer` / `overwrite_full_row_by_id`, so
-    // a remote-applied row never falsely bumps this node. Stamp a cloned
-    // metadata so the in-memory `mem` is untouched; the ON CONFLICT arm
-    // updates `metadata = excluded.metadata`, so a re-store persists the
-    // advanced clock too.
-    // #2211 — `insert_imported` skips the stamp entirely (remote admission:
-    // the row was authored elsewhere; bumping this node's component here
-    // would misattribute clock authorship).
-    let stamped_metadata = if stamp_local_clock {
-        let mut m = mem.metadata.clone();
-        crate::models::stamp_version_vector(
-            &mut m,
-            crate::federation::identity::resolver::local_node_identity(),
-            &mem.updated_at,
-        );
-        m
-    } else {
-        mem.metadata.clone()
-    };
+    let stamped_metadata =
+        version_vector_10397::derive_insert_metadata(conn, mem, vv_mode, conflict_arm)?;
     let metadata_json = serde_json::to_string(&stamped_metadata)?;
     // v0.7.0 Form 4 — encode citations/source_span to JSON for the
     // schema v38 TEXT columns. citations always lands as a JSON array
@@ -2839,7 +2863,7 @@ fn insert_inner(
         // metering error can NEVER fail or roll back the durable write (the
         // memory text is the source of truth; the cost counter is disposable
         // derived data — North Star).
-        if stamp_local_clock {
+        if !matches!(vv_mode, VvMode::RemoteKeepVerbatim) {
             crate::cost::record_write_sqlite(conn, mem, &actual_id);
         }
         Ok(actual_id)
@@ -3472,19 +3496,15 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
                     .into());
                 }
                 let tags_json = serde_json::to_string(&mem.tags)?;
-                // #10391 — mirror `insert_inner`'s local version-vector stamp on
-                // the ConflictMode::Error branch (used by `storage::reflect`,
-                // approved `pending_actions` replay, and CLI `--on-conflict error`
-                // import; `Merge` and `Version` already stamp via `insert`).
-                // `mem.updated_at` was canonicalised above by
-                // `canonical_memory_clocks`, so the stamped instant matches the
-                // stored `updated_at` column and round-trips through export/import.
-                let mut stamped_metadata = mem.metadata.clone();
-                crate::models::stamp_version_vector(
-                    &mut stamped_metadata,
-                    crate::federation::identity::resolver::local_node_identity(),
-                    &mem.updated_at,
-                );
+                // #10391 / #10397 — derive local `version_vector` on
+                // `ConflictMode::Error` (dropping forged caller entries and
+                // clamping far-future clocks, parity with `insert_inner`).
+                let stamped_metadata = version_vector_10397::derive_insert_metadata(
+                    conn,
+                    mem,
+                    VvMode::LocalDerived,
+                    InsertConflictArm::Refuse,
+                )?;
                 let metadata_json = serde_json::to_string(&stamped_metadata)?;
                 // v0.7.0 Form 4 — encode citations + source_span for the
                 // schema v38 TEXT columns. Mirrors the encode in
@@ -4662,8 +4682,14 @@ pub fn update_with_archive_on_supersede(
                 archived_id: archived_id.clone(),
             }));
         }
-        // Step 2: insert the NEW row carrying the patched content.
-        insert(conn, &new_mem)?;
+        // Step 2: insert the NEW row (#10397: drop caller version_vector, keep archived prior).
+        insert_inner(
+            conn,
+            &new_mem,
+            VvMode::LocalDerivedWithPrior(&existing.metadata),
+            InsertConflictArm::Merge,
+            None,
+        )?;
 
         // Step 3: the supersede edge from new→archived id is preserved
         // in the new row's `metadata.superseded_id` (see above). A

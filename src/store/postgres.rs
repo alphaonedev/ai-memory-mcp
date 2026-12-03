@@ -113,6 +113,11 @@ mod ns_standard_bind; // #4478 SET body, caller + federated gate (qual_10 budget
 // taken when the #3614 quarantine predicate would otherwise have crossed the
 // ceiling this file sat one line under.
 mod import_10400;
+mod version_vector_10397;
+use version_vector_10397::{
+    PgVersionVectorMode, local_derived_stamped_metadata, pg_existing_metadata_by_title_ns,
+    pg_local_stamped_for_upsert,
+};
 mod lineage;
 // v1.0.0 #3756 — the pure Apache AGE `extversion` comparator (floor /
 // canonical pins mirroring the SSOT) shared by `ai-memory doctor` and the
@@ -10052,11 +10057,16 @@ impl PostgresStore {
                 new_metadata = reconciled;
             }
         }
-        // #9949 — the superseding row is a LOCAL write: stamp this node's
-        // version-vector component at the new row's `updated_at` (the sqlite
-        // twin stamps the same row in `storage::insert_inner`). Applied
-        // before `candidate` so the hooks and the INSERT see one blob.
-        let new_metadata = local_stamped_metadata(&new_metadata, now_clock);
+        // #9949 / #10397 — the superseding row is a LOCAL write: drop any
+        // caller-supplied `version_vector` from the patch, preserve the
+        // archived prior row's stored `version_vector`, and stamp this node's
+        // component at `now_clock`.
+        let new_metadata = local_derived_stamped_metadata(
+            &new_metadata,
+            Some(&existing.metadata),
+            now_clock,
+            now_clock,
+        );
         let candidate = Memory {
             id: new_id.clone(),
             tier: new_tier.clone(),
@@ -16118,9 +16128,14 @@ impl PostgresStore {
         .bind(0_i64)
         .bind(created_at_dt)
         .bind(created_at_dt)
-        // #10391 — stamp local `version_vector` at `reflect_clock` (parity with
-        // every other local write funnel and SQLite `insert_with_conflict`).
-        .bind(local_stamped_metadata(&metadata_value, reflect_clock))
+        // #10391 / #10397 — reflect is a LOCAL write funnel: drop any
+        // caller-supplied `version_vector` and stamp this node at `reflect_clock`.
+        .bind(local_derived_stamped_metadata(
+            &metadata_value,
+            None,
+            reflect_clock,
+            reflect_clock,
+        ))
         .bind(new_depth_i32)
         .bind(crate::models::MemoryKind::Reflection.as_str())
         .bind(mentioned_entity_id.as_deref())
@@ -22545,7 +22560,15 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin promote tx", e))?;
-        let clone_id = self.pg_store_in_tx(&mut tx, ctx, clone, binds).await?;
+        let clone_id = self
+            .pg_store_in_tx(
+                &mut tx,
+                ctx,
+                clone,
+                binds,
+                PgVersionVectorMode::LocalDerived,
+            )
+            .await?;
         // Clone → source: derived_from. Distinct ids (fresh uuid), so the link
         // layer's self-link short-circuit can never fire.
         let (_attest, _outcome, audit_anchor) = self
@@ -22582,11 +22605,11 @@ impl PostgresStore {
 struct PgStoreBinds {
     created_at: chrono::DateTime<Utc>,
     updated_at: chrono::DateTime<Utc>,
+    write_clock: PgWriteClock,
     last_accessed_at: Option<chrono::DateTime<Utc>>,
     expires_at: Option<chrono::DateTime<Utc>>,
     confidence_decayed_at: Option<String>,
     tags_json: serde_json::Value,
-    store_stamped_metadata: serde_json::Value,
 }
 
 /// #8890 — the store funnel's pre-transaction preamble (credential screen,
@@ -22655,24 +22678,16 @@ fn pg_store_prepare<'m>(
             detail: serialize_err("tags", e),
         })?;
 
-    // #1757 / #1719 item 2b — populate-on-write: advance THIS node's
-    // own component of the per-memory vector clock on the LOCAL store
-    // path (postgres twin of the sqlite `db::insert` stamp). The
-    // federation RECEIVE writes are the separate `apply_remote_memory`
-    // / `merge_inbound`, so a remote-applied row never bumps this node.
-    // ON CONFLICT updates `metadata = EXCLUDED.metadata` (agent_id
-    // preserved), so a re-store persists the advanced clock too.
-    let store_stamped_metadata = local_stamped_metadata(&memory.metadata, write_clock);
     Ok((
         memory,
         PgStoreBinds {
             created_at,
             updated_at,
+            write_clock,
             last_accessed_at,
             expires_at,
             confidence_decayed_at,
             tags_json,
-            store_stamped_metadata,
         },
     ))
 }
@@ -22688,17 +22703,26 @@ impl PostgresStore {
         ctx: &CallerContext,
         memory: &Memory,
         binds: PgStoreBinds,
+        vv_mode: PgVersionVectorMode,
     ) -> StoreResult<String> {
         self.gate_record_stop().await?;
         let PgStoreBinds {
             created_at,
             updated_at,
+            write_clock,
             last_accessed_at,
             expires_at,
             confidence_decayed_at,
             tags_json,
-            store_stamped_metadata,
         } = binds;
+        let store_stamped_metadata = match vv_mode {
+            PgVersionVectorMode::LocalDerived => {
+                pg_local_stamped_for_upsert(tx, memory, write_clock).await?
+            }
+            PgVersionVectorMode::PreserveSource => {
+                local_stamped_metadata(&memory.metadata, write_clock)
+            }
+        };
 
         // APPEND-ONLY-SANCTIONED (#1823 G6 / #2948) — COW SUPERSEDE: probe the
         // existing (title, namespace) row's version BEFORE the upsert so a
@@ -23797,7 +23821,15 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin store tx", e))?;
-        let id = self.pg_store_in_tx(&mut tx, ctx, memory, binds).await?;
+        let id = self
+            .pg_store_in_tx(
+                &mut tx,
+                ctx,
+                memory,
+                binds,
+                PgVersionVectorMode::LocalDerived,
+            )
+            .await?;
         tx.commit()
             .await
             .map_err(|e| to_store_err("commit store tx", e))?;
@@ -24023,6 +24055,16 @@ impl MemoryStore for PostgresStore {
         // statement. Any per-row serialization failure aborts the whole
         // (atomic) batch — these are infallible-in-practice serde
         // encodings of already-validated `Memory` fields.
+        let batch_now = PgWriteClock::now()?;
+        let mut batch_prior_metadata: Vec<Option<serde_json::Value>> = vec![None; memories.len()];
+        for &idx in &keep {
+            batch_prior_metadata[idx] = pg_existing_metadata_by_title_ns(
+                &mut tx,
+                &memories[idx].title,
+                &memories[idx].namespace,
+            )
+            .await?;
+        }
         let mut push_err: Option<StoreError> = None;
         builder.push_values(keep.iter().copied(), |mut row, idx| {
             let memory = &memories[idx];
@@ -24149,7 +24191,12 @@ impl MemoryStore for PostgresStore {
                 .push_bind(updated_at)
                 .push_bind(last_accessed_at)
                 .push_bind(expires_at)
-                .push_bind(local_stamped_metadata(&memory.metadata, write_clock))
+                .push_bind(local_derived_stamped_metadata(
+                    &memory.metadata,
+                    batch_prior_metadata[idx].as_ref(),
+                    write_clock,
+                    batch_now,
+                ))
                 .push_bind(memory.reflection_depth)
                 .push_bind(memory.memory_kind.as_str().to_string())
                 .push_bind(citations_json)
@@ -24658,6 +24705,8 @@ impl MemoryStore for PostgresStore {
         // upsert, so the pre-read + write are one atomic unit.
         let capture_seal = seal_content_for_upsert(&mut *tx, memory).await?;
         let (capture_content, capture_envelope) = (capture_seal.content(), capture_seal.envelope());
+        let capture_stamped_metadata =
+            pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
 
         let inserted_id: String = sqlx::query(
             &format!(
@@ -24804,7 +24853,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(local_stamped_metadata(&memory.metadata, write_clock))
+        .bind(&capture_stamped_metadata)
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -25080,6 +25129,8 @@ impl MemoryStore for PostgresStore {
         // upsert, so the pre-read + write are one atomic unit.
         let recover_seal = seal_content_for_upsert(&mut *tx, memory).await?;
         let (recover_content, recover_envelope) = (recover_seal.content(), recover_seal.envelope());
+        let recover_stamped_metadata =
+            pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?;
 
         let inserted_id: String = sqlx::query(
             &format!(
@@ -25222,7 +25273,7 @@ impl MemoryStore for PostgresStore {
         .bind(updated_at)
         .bind(last_accessed_at)
         .bind(expires_at)
-        .bind(local_stamped_metadata(&memory.metadata, write_clock))
+        .bind(&recover_stamped_metadata)
         .bind(memory.reflection_depth)
         .bind(memory.memory_kind.as_str())
         .bind(&citations_json)
@@ -36044,7 +36095,9 @@ impl MemoryStore for PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("begin entity_register tx", e))?;
-        let written_id = self.pg_store_in_tx(&mut tx, ctx, mem, binds).await?;
+        let written_id = self
+            .pg_store_in_tx(&mut tx, ctx, mem, binds, PgVersionVectorMode::LocalDerived)
+            .await?;
         let created = prior.is_none();
 
         // #1654 — populate the `entity_aliases` join table. The SAL
@@ -36768,6 +36821,20 @@ impl PostgresStore {
                 )
             }
         };
+        let embed_stamped_metadata = match conflict_arm {
+            crate::storage::InsertConflictArm::RestoreSameId => {
+                local_stamped_metadata(&memory.metadata, write_clock)
+            }
+            crate::storage::InsertConflictArm::Refuse => local_derived_stamped_metadata(
+                &memory.metadata,
+                None,
+                write_clock,
+                PgWriteClock::now()?,
+            ),
+            crate::storage::InsertConflictArm::Merge => {
+                pg_local_stamped_for_upsert(&mut tx, memory, write_clock).await?
+            }
+        };
         let id: Option<String> = sqlx::query(&embed_sql)
             .bind(&memory.id)
             .bind(memory.tier.as_str())
@@ -36784,7 +36851,7 @@ impl PostgresStore {
             .bind(updated_at)
             .bind(last_accessed_at)
             .bind(expires_at)
-            .bind(local_stamped_metadata(&memory.metadata, write_clock))
+            .bind(&embed_stamped_metadata)
             .bind(memory.reflection_depth)
             .bind(memory.memory_kind.as_str())
             .bind(&citations_json)

@@ -999,7 +999,8 @@ impl Metrics {
             "ai_memory_federation_pull_rows_refused_total",
             "Delivered /sync/since rows refused and recorded by the receiver; the pull \
                  cursor passes them. reason=unparseable_ts|unparseable_body|invalid_memory|\
-                 namespace_scope|content_attestation|hold_stalled (#8788/#8789).",
+                 namespace_scope|content_attestation|hold_stalled|permanent_apply \
+                 (#8788/#8789/#10407).",
             &["reason"],
             &mut err,
         );
