@@ -1,0 +1,27 @@
+name: GA Sign-Off Report (#9941)
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "release/**"
+
+permissions: {}
+
+jobs:
+  ga-signoff-report:
+    name: GA 5-standards sign-off status (report mode)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Report GA 5-standards sign-off status (#9941)
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/check_ga_signoff.py --report --sha "$SHA"
