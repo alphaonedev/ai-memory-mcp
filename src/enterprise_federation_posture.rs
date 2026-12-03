@@ -105,8 +105,12 @@ mod outbound_scope; // #9996 — the outbound scope posture row (check #23) and 
 /// #9954 — the peer server-cert pin-file posture row (check #10) and its tests.
 mod peer_pins;
 
-/// #10086 A-4 — the row-attestation trust-anchor posture row (check #23).
+/// #10086 A-4 — the row-attestation trust-anchor posture row (check #24).
 mod row_attest_anchor;
+
+/// #9921 — the storage data-tier posture row (check #25).
+pub mod pg_data_tier;
+pub use pg_data_tier::{CONTROL_DATA_TIER, LivePgDataTierObservation};
 
 /// #10121 — the one hardened-posture test fixture.
 #[cfg(test)]
@@ -154,7 +158,9 @@ pub const ENV_PG_AT_REST_ATTESTED: &str = "AI_MEMORY_PG_AT_REST_ATTESTED";
 /// 21 → 22 (check #22: backup manifests verify against the operator key).
 /// #9996 raised it 22 → 23 (check #23: every peer has a narrowed outbound scope).
 /// #10086 raised it 23 → 24 (check #24: row attestation trust anchor).
-pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 24;
+/// #9921 raised it 24 → 25 (check #25: storage data tier — sqlite N/A or live
+/// postgres `sslmode=verify-full` + `sslrootcert` + `vector` & `age` extensions).
+pub const ENTERPRISE_FEDERATION_CHECK_COUNT: usize = 25;
 
 /// `tracing` target for the §5.3 boot-banner rows
 /// (`daemon_runtime::run`, the B2 fix — see module docs). Hoisted to a
@@ -264,6 +270,18 @@ pub fn evaluate(app_config: &AppConfig) -> Vec<PostureCheck> {
 pub fn evaluate_with_live(
     app_config: &AppConfig,
     live_synchronous: Option<crate::storage::SynchronousLevel>,
+) -> Vec<PostureCheck> {
+    evaluate_with_live_observations(app_config, live_synchronous, None)
+}
+
+/// [`evaluate_with_live`] extended with an optional live PostgreSQL data-tier
+/// observation (#9921) collected by `doctor --posture` when the resolved store
+/// URL targets PostgreSQL. Still touches no database itself.
+#[must_use]
+pub fn evaluate_with_live_observations(
+    app_config: &AppConfig,
+    live_synchronous: Option<crate::storage::SynchronousLevel>,
+    live_pg: Option<&LivePgDataTierObservation>,
 ) -> Vec<PostureCheck> {
     let mut out = Vec::with_capacity(ENTERPRISE_FEDERATION_CHECK_COUNT);
 
@@ -812,6 +830,11 @@ pub fn evaluate_with_live(
     out.push(outbound_scope::check_outbound_scope());
     // ---- 24. row attestation trust anchor (#10086 A-4) -----------------
     out.push(row_attest_anchor::check_row_attest_anchor());
+    // ---- 25. storage data tier (#9921) ---------------------------------
+    out.push(pg_data_tier::check_data_tier(
+        resolved_store_url.as_deref(),
+        live_pg,
+    ));
 
     debug_assert_eq!(
         out.len(),
