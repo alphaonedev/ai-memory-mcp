@@ -73,6 +73,7 @@ use crate::cli::identity::IdentityArgs;
 use crate::cli::install::InstallArgs;
 use crate::cli::io::{ImportArgs, MineArgs};
 use crate::cli::link::{LinkArgs, ResolveArgs};
+use crate::cli::links::LinksArgs;
 use crate::cli::logs::LogsArgs;
 use crate::cli::model_attest::ModelAttestArgs;
 use crate::cli::promote::PromoteArgs;
@@ -460,6 +461,8 @@ pub enum Command {
     Mine(MineArgs),
     /// Manage the memory archive (list, restore, purge, stats)
     Archive(ArchiveArgs),
+    /// Manage memory links (explicit attestation raise)
+    Links(LinksArgs),
     /// Register or list agents (Task 1.3)
     Agents(AgentsArgs),
     /// v0.7 (Track H, Task H1) — per-agent Ed25519 keypair lifecycle.
@@ -2103,6 +2106,14 @@ pub async fn run(
             let mut se = stderr;
             let mut out = cli::CliOutput::from_std(&mut so, &mut se);
             cli::archive::run(&db_path, a, j, &mut out)
+        }
+        Command::Links(a) => {
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
+            let mut so = stdout;
+            let mut se = stderr;
+            let mut out = cli::CliOutput::from_std(&mut so, &mut se);
+            cli::links::run(&db_path, a, j, &mut out)
         }
         Command::Agents(a) => {
             // #2095 MAJOR 1 — the HTTP per-agent api-key enrollment/revocation

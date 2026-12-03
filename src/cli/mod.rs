@@ -70,6 +70,7 @@ pub mod io_writer;
 pub mod json_contract;
 pub mod keys;
 pub mod link;
+pub mod links;
 pub mod logs;
 pub mod model_attest;
 /// v0.7.0 (issue #800) — `ai-memory namespace` subcommand. CRUD over

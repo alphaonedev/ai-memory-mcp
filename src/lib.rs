@@ -1491,6 +1491,11 @@ pub fn build_router_with_timeout(
             handlers::routes::LINKS_VERIFY,
             post(handlers::verify_link_handler),
         )
+        // #10410 (Option B) — admin-gated explicit link attestation raise.
+        .route(
+            handlers::routes::LINKS_RAISE_ATTEST,
+            post(handlers::raise_link_attest_handler),
+        )
         // v0.7.0 Continuation 6 — per-agent quota status (S61).
         .route(
             handlers::routes::QUOTA_STATUS,

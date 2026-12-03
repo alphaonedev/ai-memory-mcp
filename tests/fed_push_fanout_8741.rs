@@ -1550,6 +1550,7 @@ const ROWS: &[(&str, &str, Fed)] = &[
     ("post", "KG_FIND_PATHS", Fed::ReadOnly),
     ("post", "FIND_PATHS", Fed::ReadOnly),
     ("post", "LINKS_VERIFY", Fed::ReadOnly),
+    ("post", "LINKS_RAISE_ATTEST", Fed::Pending(10410)),
     ("post", "QUOTA_STATUS", Fed::ReadOnly),
     ("post", "ADMIN_QUARANTINE_ID_RELEASE", Fed::Pending(9154)),
     ("post", "GC", Fed::Pending(9154)),

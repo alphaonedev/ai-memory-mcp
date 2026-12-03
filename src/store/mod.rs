@@ -4204,6 +4204,19 @@ pub trait MemoryStore: Send + Sync {
     /// consolidated row so the STORED origin row byte-matches the broadcast copy.
     /// Deliberately does NOT touch `updated_at`/`version` — see the sqlite
     /// twin's doc. Default returns `UnsupportedCapability`.
+    /// #10410 (Option B, R-1..R-5) — explicit operator/admin verb to raise a
+    /// lowered link's `attest_level` atomically with a `link.attest_raised`
+    /// signed-event row. Default returns `UnsupportedCapability`.
+    async fn raise_link_attestation(
+        &self,
+        _ctx: &CallerContext,
+        _req: &crate::storage::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "LINK_RAISE_ATTEST".to_string(),
+        })
+    }
+
     async fn set_row_metadata(
         &self,
         _ctx: &CallerContext,

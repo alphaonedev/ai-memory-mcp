@@ -65,6 +65,7 @@ pub const KG_INVALIDATE: &str = "/api/v1/kg/invalidate";
 pub const KG_QUERY: &str = "/api/v1/kg/query";
 pub const KG_TIMELINE: &str = "/api/v1/kg/timeline";
 pub const LINKS: &str = "/api/v1/links";
+pub const LINKS_RAISE_ATTEST: &str = "/api/v1/links/raise-attest";
 pub const LINKS_VERIFY: &str = "/api/v1/links/verify";
 pub const LINKS_ID: &str = "/api/v1/links/{id}";
 pub const MEMORIES: &str = "/api/v1/memories";
