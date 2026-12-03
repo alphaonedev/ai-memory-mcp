@@ -269,9 +269,11 @@ sqlite3 ~/.local/share/ai-memory/memory.db \
    UNION ALL SELECT 'namespaces', COUNT(*) FROM namespaces
    UNION ALL SELECT 'signed_events', COUNT(*) FROM signed_events
    UNION ALL SELECT 'memory_transcripts', COUNT(*) FROM memory_transcripts;"
+```
 
-# The password never goes on the psql argv: libpq reads it from ~/.pgpass (mode 0600),
-# one line `HOST:5432:aimemory:aimemory:PASSWORD` (or the file named by PGPASSFILE).
+The password never goes on the `psql` argv: libpq reads it from `~/.pgpass` (mode `0600`), one line `HOST:5432:aimemory:aimemory:PASSWORD` (or the file named by `PGPASSFILE`).
+
+```bash
 psql -h HOST -p 5432 -U aimemory -d aimemory -c "
   SELECT 'memories' AS tbl, COUNT(*) FROM memories
   UNION ALL SELECT 'memory_links', COUNT(*) FROM memory_links

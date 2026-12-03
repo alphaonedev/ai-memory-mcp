@@ -258,6 +258,18 @@ HISTORY_REGION_FILES = {
 REQUIRED_CERT_CONTEXT = "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"
 # (path, the FULL stripped line): reason.
 LINE_ALLOW = {
+    ('changelog.d/7130.fixed.md',
+     "The Certified postgres+AGE cells no longer fail with XX000 `failed to re-find shared lock object` on the shared native tier (#7130). Root cause: Apache AGE 1.8.0 (apache/age#2580) runs its parse hook on the ROLLBACK of an aborted transaction and, after a shared-invalidation reset, reads `pg_extension` there; the ROLLBACK fails with `ResourceOwnerEnlarge called after release started` and leaks fast-path locks into the backend's PGPROC, so every later connection on that slot fails until the server restarts. The tier now runs AGE 1.8.0 with the upstream fix (apache/age 06ce678) and a new cert cell, `tests/age_rollback_lock_leak_7130.rs`, reproduces the race on every run and fails if the certified install's AGE build lacks the fix. The cell races on a private, throwaway postmaster it builds from the certified install (same server build and AGE version as the tier, checked), so a red run can never poison a connection slot on the shared tier; under CI it fails when its prerequisites are missing instead of skipping. Deployments on stock AGE 1.8.0 are exposed to the same leak; the install-path requirement is tracked separately."):
+        'historical #7130 changelog note describing the upstream AGE 1.8.0 lock-leak incident',
+    ('src/identity/replay.rs',
+     '// `dbstat`), PostgreSQL 18 235 bytes per row (`pg_total_relation_size`, heap'):
+        'historical benchmark measurement comment on PG 18 row size',
+    ('tests/age_rollback_lock_leak_7130.rs',
+     '//! Defect class: Apache AGE 1.8.0 (apache/age#2580) runs its'):
+        'historical defect description citing upstream apache/age#2580',
+    ('tests/age_rollback_lock_leak_7130.rs',
+     'assert!(preloads_age("/usr/lib/postgresql/18/lib/age.so"));'):
+        'unit-test string fixture checking preloads_age() path parsing',
     ('.github/workflows/cert-postgres-age.yml',
      'name: "Certified pg+AGE cells (live PG 18.6 + AGE 1.8.0 + pgvector 0.8.6)"'):
         'the required-check context name branch protection holds for the cert job',

@@ -375,8 +375,11 @@ ai-memory verify-signed-events-chain --since "$((START_SEQ - 1))" --format json
 # 3. Cross-reference with the on-disk audit log for the same window
 jq -c 'select(.timestamp >= "2026-05-15T08:00:00Z" and .timestamp < "2026-05-15T09:00:00Z")' \
   /var/log/ai-memory/audit.log
+```
 
-# 4. Diff the SQL count against the JSONL count — they MUST match
+Step 4. Diff the SQL count against the JSONL count — they MUST match:
+
+```bash
 SQL_COUNT=$(sqlite3 "$AI_MEMORY_DB" \
   "SELECT COUNT(*) FROM signed_events WHERE timestamp BETWEEN '2026-05-15T08:00:00Z' AND '2026-05-15T09:00:00Z';")
 JSONL_COUNT=$(jq -c 'select(.timestamp >= "2026-05-15T08:00:00Z" and .timestamp < "2026-05-15T09:00:00Z")' \

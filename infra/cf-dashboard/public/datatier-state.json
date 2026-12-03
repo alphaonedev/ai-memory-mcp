@@ -66,10 +66,10 @@
         },
         {
           "name": "signed writes to pg",
-          "desc": "GLM swarm wrote Ed25519-signed memories to pg (verified)",
+          "desc": "Agent swarm wrote Ed25519-signed memories to pg (verified)",
           "status": "ok",
           "cls": "validated",
-          "note": "GLM swarm wrote Ed25519-signed memories to pg (verified)"
+          "note": "Agent swarm wrote Ed25519-signed memories to pg (verified)"
         },
         {
           "name": "pgvector HNSW recall",

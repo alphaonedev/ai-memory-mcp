@@ -1023,21 +1023,34 @@ class OneConstant(unittest.TestCase):
         self.assertEqual(need(self, hs, 'IDLE_SEAT_CEILING_SECS'), IDLE_SEAT_CEILING_SECS)
         self.assertEqual(need(self, hsc, 'IDLE_SEAT_CEILING_SECS'), IDLE_SEAT_CEILING_SECS)
 
+    # Exact non-slot-limit constants in production scripts that legitimately equal 900.
+    UNRELATED_900_ASSIGN = {
+        ('scripts/ci/stage_hf_cache.py', 'FETCH_TIMEOUT_SECONDS'),
+    }
+
     def test_no_other_script_holds_the_value_or_binds_the_name(self):
-        """Allowlist over every .py under scripts/ outside a tests directory: only host_slot_limits.py."""
+        """Allowlist over every .py under scripts/ outside a test/tests directory: only host_slot_limits.py."""
         offenders = []
         for path in sorted((REPO / 'scripts').rglob('*.py')):
             rel = path.relative_to(REPO).as_posix()
-            if 'tests' in path.relative_to(REPO).parts or path == LIMITS_MODULE:
+            parts = path.relative_to(REPO).parts
+            if 'tests' in parts or 'test' in parts or path == LIMITS_MODULE:
                 continue
             try:
                 tree = ast.parse(path.read_text(encoding='utf-8'))
             except (SyntaxError, UnicodeDecodeError, ValueError) as exc:
                 offenders.append('%s: unparsable (%s)' % (rel, type(exc).__name__))
                 continue
+            allowed_900_nodes = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+                    names = [getattr(t, 'id', None) for t in node.targets]
+                    if len(names) == 1 and (rel, names[0]) in self.UNRELATED_900_ASSIGN:
+                        allowed_900_nodes.add(id(node.value))
             for node in ast.walk(tree):
                 if (isinstance(node, ast.Constant) and type(node.value) in (int, float)
-                        and node.value == IDLE_SEAT_CEILING_SECS):
+                        and node.value == IDLE_SEAT_CEILING_SECS
+                        and id(node) not in allowed_900_nodes):
                     offenders.append('%s:%d: the value %r' % (rel, node.lineno, node.value))
                 targets = []
                 if isinstance(node, ast.Assign):
@@ -1456,7 +1469,7 @@ class ScanSegmentAndFlags(unittest.TestCase):
             + CI_CALL_ARGS.replace('--name g --slots 1', '--name linux-fed-tests --slots 2')
             + CI_CALL_TAIL,
             'python3 -I scripts/ci/host_semaphore.py --name linux-fed-tests --slots 2 --max-wait-secs 600 '
-            '--label linux-fed/enterprise-fed/iso -- python3 scripts/ci/pg_isolate_serial_step.py run',
+            '--label linux-fed/enterprise-fed/iso -- python3 -I scripts/ci/pg_isolate_serial_step.py run',
         ])
         self.assertEqual(hsc.call_site_violations(hsc.load_config(), hsc.github_all_texts()), [])
 
@@ -1579,14 +1592,20 @@ class NoTestPathInProduction(unittest.TestCase):
         '.github/workflows/c8-precheck.yml': 'a workflow step runs the named tests',
         '.github/workflows/ci.yml': 'a workflow step runs the named tests',
         '.github/workflows/coverage.yml': 'a workflow step runs the named tests',
+        'scripts/check-docs-no-argv-secrets.py': 'carve-out table naming a test file under scripts/ci/tests/',
         'scripts/check_cert_expiry.py': 'names its corpus test; classified by the cargo_skip guard tests',
         'scripts/ci/impact/cargo_skip.py': 'defines the skippable test directory',
         'scripts/ci/impact/read_set.py': 'defines the skippable test directory',
         'scripts/ci/impact/rules.json': 'impact rules for the test directory',
         'scripts/qc-allowlists/cert-expiry-corpus-manifest.txt': 'allowlist data that lists test paths',
+        'scripts/qc-allowlists/exec-secret-argv-allow.txt': 'allowlist data that lists test paths',
+        'scripts/qc-allowlists/exec-secret-argv-pending.txt': 'allowlist data that lists test paths',
+        'scripts/qc-allowlists/shared-test-db-allow.txt': 'allowlist data that lists test paths',
+        'scripts/qc-allowlists/src-path-literals-baseline.txt': 'allowlist data that lists test paths',
         'scripts/ci/pg_isolate_serial_residual.txt': 'residual binary allowlist naming test paths',
         'scripts/qc-allowlists/docs-shell-paste-baseline-8311.txt': 'allowlist data that lists test paths',
         'scripts/test/test-ci-workflow-invariants.sh': 'a test script, not production',
+        'scripts/test/test_check_shared_test_db_refs_7031.py': 'a test script, not production',
     }
 
     def test_only_listed_files_name_a_test_path(self):

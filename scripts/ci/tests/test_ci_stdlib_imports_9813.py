@@ -124,6 +124,73 @@ THIRD_PARTY_ALLOW: dict[tuple[str, str], tuple[int, str, int]] = {
            "no CI job runs it", 3607),
     ("scripts/render-a2a-integration.py", "markdown"): (
         1, "operator-run docs renderer whose docstring states it requires Python-Markdown; no CI job runs it", 3636),
+    # #9399 fd-pinned sibling-module loader (exec(compile(source, path, "exec"), module.__dict__))
+    ("scripts/bench/host-facts.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/bench/mesh_probe.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/bench/ops_producer.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/bench/wake_latency.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/check-exec-secret-argv.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/build_index.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/cargo_skip.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/docs_only_gate.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/gate.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/read_set.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/impact/select.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/pg_isolate_split.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/prune_runner_artifacts.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/sccache_env.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/sibling_load.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/tests/cf_pages_harness_7313.py", "playwright"): (
+        1, "browser XSS test harness; optional playwright dependency, skips when absent", 7313),
+    ("scripts/ci/tests/test_cf_origin_probe_7693.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/tests/test_check_legs_chain_only.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/ci/tests/test_check_test_env_mutation_7347.py", NONLITERAL % "exec"): (
+        8, "test harness executing mutated repository checker copies in scratch trees", 7347),
+    ("scripts/ci/tests/test_ci_notice_siblings_9433_9434.py", "yaml"): (
+        1, "CI workflow notice-sibling test suite parsing ci.yml via PyYAML", 9433),
+    ("scripts/ci/tests/test_ga_signoff_9941.py", "yaml"): (
+        1, "GA signoff workflow test suite parsing ga-signoff-report.yml via PyYAML", 9941),
+    ("scripts/ci/tests/test_pg_workflows_fed_label_8174.py", "yaml"): (
+        1, "optional PyYAML differential cross-check (guarded by try/except ImportError)", 8174),
+    ("scripts/ci/tests/test_prune_runner_tmp_8634.py", NONLITERAL % "import_module"): (
+        1, "imports repository test helper modules dynamically by name", 8634),
+    ("scripts/ci/tests/test_scratch_isolation_8024.py", NONLITERAL % "import_module"): (
+        1, "imports repository CI modules by name from the test table", 8024),
+    ("scripts/ci/tests/test_sibling_load_9399.py", NONLITERAL % "exec"): (
+        2, "tests the fd-pinned sibling-module loader by executing repository fixtures", 9399),
+    ("scripts/ci/tests/test_slot_wait_outcome_9231.py", NONLITERAL % "exec"): (
+        1, "executes a repository helper snippet in the slot-wait test harness", 9231),
+    ("scripts/ci/tests/test_testcase_names_9859.py", NONLITERAL % "import_module"): (
+        2, "imports repository CI test modules by name to verify test-case names", 9859),
+    ("scripts/evidence/continuity-cycle.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/regen-argv-secrets-allow.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/regen-exec-secret-argv-allow.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/test/test_ci_tier_password_check_6181.py", NONLITERAL % "exec"): (
+        2, "executes mutated repository workflow-check copies in scratch trees", 6181),
+    ("scripts/test/test_overload_campaign_7028.py", NONLITERAL % "exec"): (
+        1, "fd-pinned sibling-module loader executing a verified repository file", 9399),
+    ("scripts/test/tier_yaml_8187.py", "yaml"): (
+        1, "tier workflow YAML pin oracle requiring scripts/test/requirements-ci.txt", 8187),
 }
 
 # Repository module path (a .py file, or a package directory with a trailing "/") -> (reason, issue).

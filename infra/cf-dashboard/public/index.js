@@ -111,7 +111,7 @@ const SCOL={working:'--good',idle:'--run',recovered:'--viol',error:'--bad'};
 function safeUrl(u){return /^https:\/\//.test(String(u||''))?String(u):'#';}
 function swarmFabric(sw){
   sw=sw||{}; const D=window.__D||{}; const legs=((D.comms||{}).legs)||[];
-  const model=sw.model||"GLM-5.3-Flash";
+  const model=sw.model||"LLM";
   for(const id of ["swarmModelSec","swarmModelCap","swarmModelHero"]){const e=document.getElementById(id); if(e) e.textContent=model;}
   const host=document.getElementById("swarm"); if(!host) return;
   const leg=(pfx)=>legs.find(l=>(l.name||"").startsWith(pfx))||{};
@@ -424,7 +424,7 @@ function federation(f){
   ];
   const W=460,H=224;
   const N={
-    agents:{x:58,y:112,label:"Agents",sub:"GLM swarm"},
+    agents:{x:58,y:112,label:"Agents",sub:"Agent swarm"},
     daemon:{x:212,y:74,label:"ai-memory",sub:"f2 daemon"},
     pg:{x:402,y:74,label:"PG · AGE",sub:"pgvector"},
     peer:{x:212,y:170,label:"ai-memory",sub:"f1 peer"}

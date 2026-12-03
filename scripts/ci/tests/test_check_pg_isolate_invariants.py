@@ -532,11 +532,16 @@ MODE_TABLE_9753 = (
 )
 
 
-def mode_block():
-    """The lines of the Run tests step body that decide the kill switch, the deferral and the mode file."""
+def _load_workflow_text():
     spec = importlib.util.spec_from_file_location('workflow_text_9753', WORKFLOW_TEXT)
     wt = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(wt)
+    return wt
+
+
+def mode_block():
+    """The lines of the Run tests step body that decide the kill switch, the deferral and the mode file."""
+    wt = _load_workflow_text()
     (step,) = [s for s in wt.read_steps(REPO / CI_REL, 'check') if s['name'] == RUN_TESTS_STEP]
     lines = step['run'].split('\n')
     first = [i for i, line in enumerate(lines) if line.strip() == MODE_BLOCK_FIRST]

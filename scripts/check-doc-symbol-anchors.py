@@ -293,7 +293,7 @@ def load_allowlist(root):
 
 def run_gate(root):
     check = SCRIPTS_DIR / "check-claude-md-size.py"
-    ref = subprocess.run([sys.executable, str(check), str(root), "--refs-only"],
+    ref = subprocess.run([sys.executable, "-I", str(check), str(root), "--refs-only"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     sys.stderr.write(ref.stdout + ref.stderr)
     if ref.returncode != 0:
@@ -376,7 +376,7 @@ def self_test():
         env[ENV_ROOT] = str(fix)
         env.pop(ENV_FAULT, None)
         env.update(extra_env or {})
-        p = subprocess.run([sys.executable, str(SCRIPT)], env=env, stdout=subprocess.PIPE,
+        p = subprocess.run([sys.executable, "-I", str(SCRIPT)], env=env, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, universal_newlines=True)
         return p.returncode, p.stdout
 

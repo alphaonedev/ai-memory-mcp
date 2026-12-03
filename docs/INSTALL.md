@@ -42,10 +42,10 @@ layout: doc
    cargo binstall ai-memory
    ```
 
-   **Ubuntu/Debian (.deb manual install):**
+   **Ubuntu/Debian (.deb manual install, amd64 or arm64):**
    ```bash
    # Download from https://github.com/alphaonedev/ai-memory-mcp/releases/latest
-   sudo dpkg -i ai-memory_0.9.0_amd64.deb   # or arm64
+   sudo dpkg -i ai-memory_0.9.0_amd64.deb
    ```
 
    **Fedora/RHEL (COPR — recommended):**

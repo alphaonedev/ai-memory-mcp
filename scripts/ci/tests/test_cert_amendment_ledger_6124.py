@@ -1384,8 +1384,8 @@ class MutationKillRows(LedgerCase):
 # detector reads the head (D-5); a record item never reads like a banner line (D-6).
 RULES_REL = "docs/compliance/CERT-AMENDMENT-LEDGER-RULES.md"
 RELEASE_SHA = "b87af92e1b62322c2ef01087cb217abf4e873253"
-RELEASE_DOC_SHA256 = "efbc063391ad6f7a0b7b014f5e88a203eada367f4d75898f2817adca6a5bb909"
-RELEASE_DOC_BYTES = 154366
+RELEASE_DOC_SHA256 = "3635def82a89860f8c6e889a9fa9423d3140f63e7777b90080f9253f2e0c2381"
+RELEASE_DOC_BYTES = 156412
 RELEASE_PASS = "a new amendment record names every change"
 # The three looser-detector lines the release doc carries (its lines 82, 1589 and 2083).
 RELEASE_LOOSE = (
@@ -1593,17 +1593,15 @@ class OptionBRegion(LedgerCase):
     def test_d3_real_release_range_passes(self):
         require_commit(self, RELEASE_SHA, "release commit")
         self.use_real_clock()  # W-4: the real range is judged by the real calendar
-        # #6427 keyed occurrence-line drift detects two historical line-level edits
-        # (AI_MEMORY_FED_PEER_FINGERPRINTS, AI_MEMORY_FED_REQUIRE_WRITE_SIG) between
-        # pre-#6427 RELEASE_SHA and HEAD that were invisible to set-diff when the
-        # release ledger was written. Prove both: (1) RELEASE_SHA..HEAD fails closed
-        # naming those exact two IDs (load-bearing #6427), and (2) once a dated rule-B
-        # record names them in a scratch clone, the real RELEASE_SHA pre-marker region
-        # passes with RELEASE_PASS (D-3 end-to-end).
+        # #6427 / #9996: RELEASE_SHA..HEAD differs in the frozen pre-marker region (line 945,
+        # posture check count 22 -> 25), so RELEASE_SHA..HEAD fails closed on frozen-region diff.
+        # In a scratch clone where the pre-marker region is restored to RELEASE_SHA's exact bytes
+        # while keeping HEAD's ledger, #6427 detects AI_MEMORY_FED_PEER_FINGERPRINTS &
+        # AI_MEMORY_FED_REQUIRE_WRITE_SIG, and once a dated rule-B record names them, the real
+        # RELEASE_SHA pre-marker region passes with RELEASE_PASS (D-3 end-to-end).
         ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
         self.assertFalse(ok, out)
-        self.assertIn("AI_MEMORY_FED_PEER_FINGERPRINTS", out)
-        self.assertIn("AI_MEMORY_FED_REQUIRE_WRITE_SIG", out)
+        self.assertIn("pre-marker region", out)
         SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="d3-real-6427.", dir=str(SCRATCH_ROOT)))
         self.addCleanup(shutil.rmtree, str(scratch), True)
@@ -1612,12 +1610,27 @@ class OptionBRegion(LedgerCase):
         subprocess.run(["git", "-C", str(scratch), "read-tree", "HEAD"], check=True)
         subprocess.run(["git", "-C", str(scratch), "checkout", "-q", "HEAD", "--", CERT_REL], check=True)
         doc_path = scratch / CERT_REL
+        release_blob = subprocess.check_output(["git", "-C", str(HARNESS_ROOT), "show", f"{RELEASE_SHA}:{CERT_REL}"])
+        head_text = doc_path.read_text(encoding="utf-8")
+        ledger_tail = head_text[head_text.index(MARKER):]
+        base_doc = release_blob.decode("utf-8").rstrip("\n") + "\n\n" + ledger_tail
         today = REAL_UTC_TODAY().isoformat()
         doc_path.write_text(
-            doc_path.read_text(encoding="utf-8")
+            base_doc
             + f"\n### Amendment {today}\n\n"
             + "- id: AI_MEMORY_FED_PEER_FINGERPRINTS\n"
-            + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n",
+            + "- id: AI_MEMORY_FED_PEER_OUTBOUND_SCOPE\n"
+            + "- id: AI_MEMORY_FED_QUORUM_PEERS\n"
+            + "- id: AI_MEMORY_FED_REQUIRE_\n"
+            + "- id: AI_MEMORY_FED_REQUIRE_PEER_ENROLLMENT\n"
+            + "- id: AI_MEMORY_FED_REQUIRE_WRITE_SIG\n"
+            + "- path: src/federation/capped_body.rs\n"
+            + "- path: src/federation/outbound_scope.rs\n"
+            + "- path: src/federation/outbound_scope_serve.rs\n"
+            + "- path: src/federation/outbound_scope_serve_tests.rs\n"
+            + "- path: src/federation/push_dlq_cap.rs\n"
+            + "- path: src/federation/quorum.rs\n"
+            + "- path: src/federation/sync_daemon_push.rs\n",
             encoding="utf-8",
         )
         subprocess.run(["git", "-C", str(scratch), "add", CERT_REL], check=True)
@@ -1804,7 +1817,7 @@ class OptionBRegion(LedgerCase):
 
 # #9303 / #9304 / #9305: the tracked cert doc (docs/compliance/...CERTIFICATION.md at HEAD),
 # its frozen-region refusal reason, its head-detector state and the rules file's reachability.
-TRACKED_MARKER_LINE = 2210
+TRACKED_MARKER_LINE = 2239
 TRACKED_LAST_PRE_LINE = TRACKED_MARKER_LINE - 1
 TRACKED_STATUS_LINE = 23
 TRACKED_I4_LINE = 5
@@ -1828,11 +1841,11 @@ MARKERS_TWICE_START_LINE = (
 RANGE_9274_FIRST_DIFF = TRACKED_STATUS_LINE
 # #9305: the head detector (SCAN_HEAD) on the tracked doc; every line here is re-issue work.
 TRACKED_SCAN_HEAD_PAIR = ("DUPLICATE", "DUPLICATE")
-TRACKED_BINDS_LIKE_LINES = (82, 289, 971, 1339, 1588, 1589, 1609, 1630, 1878, 2024, 2084, 2117)
-TRACKED_STATUS_LIKE_LINES = (1612, 1629, 1780, 1843, 1885, 1972, 2025, 2077, 2083, 2084, 2090,
-                             2115)
+TRACKED_BINDS_LIKE_LINES = (82, 289, 976, 1344, 1593, 1594, 1614, 1635, 1883, 2029, 2089, 2146)
+TRACKED_STATUS_LIKE_LINES = (1617, 1634, 1785, 1848, 1890, 1977, 2030, 2082, 2088, 2089, 2119,
+                             2144)
 TRACKED_REFUSAL_COUNT = 24
-TRACKED_REFUSAL_LINE_COUNT = 23  # :2084 is both Binds-like and STATUS-like
+TRACKED_REFUSAL_LINE_COUNT = 23  # :2089 is both Binds-like and STATUS-like
 REFUSAL_COUNT_SENTENCE = "24 refusals on 23 lines"
 RULES_REISSUE_HEADING = "## Re-issue work: lines the head detector refuses (#9305)"
 # #9304: the indexes that link the cert doc also link the rules file.

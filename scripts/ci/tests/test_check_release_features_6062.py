@@ -408,7 +408,7 @@ class PerAction8030(unittest.TestCase):
 
     @pins(8030)
     def test_every_checkout_repin_refused_in_all_four_workflows(self):
-        """#8030: each of the 49 actions/checkout refs repinned to another sha is refused, one at a time."""
+        """#8030: each of the 53 actions/checkout refs repinned to another sha is refused, one at a time."""
         survivors, total = [], 0
         for path, label in ((REL, "release.yml"), (SHAPE, "release-shape.yml"), (C8, "c8-precheck.yml"),
                             (PUBLISH, "publish-ci-image.yml")):
@@ -424,7 +424,7 @@ class PerAction8030(unittest.TestCase):
                     errs = rep.errors
                 if not errs:
                     survivors.append((label, text.count("\n", 0, m.start()) + 1))
-        self.assertEqual(total, 49)
+        self.assertEqual(total, 53)
         self.assertEqual(survivors, [])
 
     @pins(8030)

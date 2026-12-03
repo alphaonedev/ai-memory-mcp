@@ -1861,7 +1861,7 @@ def _show_or_absent(root: Path, mb: str, path: str) -> str:
     try:
         return _git(root, "show", "--no-textconv", spec)
     except subprocess.CalledProcessError:
-        pass
+        pass  # expected when path is absent at merge-base; verified by ls-tree below
     # show failed: it is "absent" only if the base tree has no such path (a failing ls-tree raises)
     if _git(root, "ls-tree", "--name-only", mb, "--", path).strip():
         raise RuntimeError("cannot read %s although the merge base lists it (fail closed)" % spec)
@@ -3621,7 +3621,7 @@ def _git_funnel_cases(t: Path) -> Tuple[List[str], int]:
         base_state(arepo, "base")
         bad.append("an object missing from the repository was supplied by GIT_ALTERNATE_OBJECT_DIRECTORIES (#5581)")
     except RuntimeError:
-        pass
+        pass  # expected fail-closed refusal of GIT_ALTERNATE_OBJECT_DIRECTORIES
     finally:
         os.environ.pop("GIT_ALTERNATE_OBJECT_DIRECTORIES", None)
     decoy = t / "decoy"
@@ -3708,7 +3708,7 @@ def _git_funnel_cases(t: Path) -> Tuple[List[str], int]:
     try:
         _show_or_absent(repo, "HEAD", PENDING_FILE)
     except (RuntimeError, subprocess.CalledProcessError, OSError):
-        pass
+        pass  # only testing that repo-local textconv does not execute (tmark check below)
     if tmark.exists():
         bad.append("a repo-local textconv program ran during the gate's git reads (#5693)")
     # the history log passes --no-ext-diff: a repo-local diff.external program does not run (#5825)
@@ -4055,7 +4055,7 @@ def _terminator_cases(root: Path, t: Path) -> Tuple[List[str], int]:
             parse_git_list("#1 | b.sh | many | export SERVICE_PASSWORD\n", "base-pending", True)
             bad.append("a malformed row read from git was skipped instead of raised (#5501)")
         except RuntimeError:
-            pass
+            pass  # expected fail-closed parse refusal on malformed base-pending row
     finally:
         for k, v in saved.items():
             if v is None:
@@ -4081,7 +4081,7 @@ def hardening_cases(root: Path, dl) -> Tuple[List[str], int]:
         join_logical(_numbered("A=(\n" + "x # (\n" * (ARRAY_JOIN_MAX + 5)))
         bad.append("a runaway array was joined without a fault (#4901)")
     except RuntimeError:
-        pass
+        pass  # expected fail-closed refusal on runaway array join
     # #5420: the rename map keeps an unchanged entry of a renamed file out of the judgement
     n += 1
     moved = [("reason: r", "e.sh", 1, "x --token $T", 5)]
@@ -4217,14 +4217,14 @@ def hardening_cases(root: Path, dl) -> Tuple[List[str], int]:
             read_tracked(t, "big.sh")
             bad.append("an over-size .sh was skipped without a fault (#4909)")
         except RuntimeError:
-            pass
+            pass  # expected fail-closed refusal on over-size tracked file
         if "x-api-key" not in (read_tracked(t, "bad.sh") or ""):
             bad.append("a non-UTF-8 .sh was not read (#4909)")
         try:
             read_tracked(t, "out.sh")
             bad.append("a symlink out of the tree was skipped without a fault (#4909)")
         except RuntimeError:
-            pass
+            pass  # expected fail-closed refusal on out-of-tree symlink
         if read_tracked(t, "in.sh") != "#!/bin/bash\ntrue\n":
             bad.append("a symlink inside the tree was not followed (#4909)")
     # the real gate path applies every control, not only its helper (#4910)

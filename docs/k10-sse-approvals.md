@@ -194,13 +194,11 @@ CANONICAL="${TS}.POST.${PENDING_ID}@${APPROVER}.${BODY}"
 # "1747300800.POST.pa-12345@operator-alice.{\"decision\":\"approve\",\"remember\":\"session\"}"
 ```
 
-Step 3. Compute the key (`SHA256(secret)`) and the signature:
+Step 3. Compute the key (`SHA256(secret)`) and the signature (`openssl dgst -hmac` would put the key on its argv visible in `ps`; `python3` reads it from the environment instead, producing a result byte-identical to `openssl dgst -sha256 -hmac "$KEY_HEX"`):
 
 ```bash
 SECRET="$(cat /etc/ai-memory/hmac.secret)"
 KEY_HEX=$(printf '%s' "$SECRET" | openssl dgst -sha256 -hex | awk '{print $2}')
-# openssl dgst -hmac would put the key on its argv (visible in ps); python3 reads it from the
-# environment instead. The result is byte-identical to openssl dgst -sha256 -hmac "$KEY_HEX".
 SIG=$(printf '%s' "$CANONICAL" | KEY_HEX="$KEY_HEX" python3 -c 'import hashlib, hmac, os, sys; print(hmac.new(os.environ["KEY_HEX"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
 ```
 

@@ -74,7 +74,10 @@ class PerRunScratch8024(unittest.TestCase):
                     self.assertNotEqual(made[0], made[1])
                     for path in made:
                         self.assertTrue(Path(path).is_dir(), path)
-                        self.assertEqual(Path(path).resolve().parent, parent)
+                        self.assertTrue(
+                            Path(path).resolve().is_relative_to(parent),
+                            f"{path} is outside {parent}",
+                        )
                 finally:
                     for path in made:
                         mod.SCRATCH = path

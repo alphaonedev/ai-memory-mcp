@@ -305,17 +305,17 @@ class IndexInChromium7587(unittest.TestCase):
 
     def test_text_with_an_ampersand_is_escaped_exactly_once_7588(self):
         state = copy.deepcopy(self.state)
-        state["swarm"]["model"] = "R&D <GLM>"
+        state["swarm"]["model"] = "R&D <LLM>"
         state["swarm"]["run"] = "run &amp; ship"
         state["swarm"]["asOf"] = "2026-10-17T00:00:00Z"
         site = self.render(state)
         svg_text = site.page.inner_text("#swarm") if site.page.locator("#swarm svg").count() else ""
         contents = site.page.evaluate("Array.from(document.querySelectorAll('#swarm svg text')).map(t => t.textContent)")
-        self.assertTrue(any(t == "R&D <GLM> decide calls" for t in contents), contents)
+        self.assertTrue(any(t == "R&D <LLM> decide calls" for t in contents), contents)
         self.assertTrue(any("run &amp; ship" in t for t in contents), contents)
         self.assertFalse(any("&amp;amp;" in t or "&amp;lt;" in t for t in contents), contents)
         self.assertEqual(svg_text.count("&amp;amp;"), 0)
-        self.assertEqual(site.page.evaluate("document.getElementById('swarmModelSec').textContent"), "R&D <GLM>")
+        self.assertEqual(site.page.evaluate("document.getElementById('swarmModelSec').textContent"), "R&D <LLM>")
 
     def test_a_kpi_label_with_ampersand_shows_once_escaped(self):
         state = copy.deepcopy(self.state)

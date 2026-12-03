@@ -285,8 +285,11 @@ Pre-built binaries require no dependencies. Building from source needs Rust and 
 ```bash
 # macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/alphaonedev/ai-memory-mcp/main/install.sh | sh
+```
 
-# Fedora/RHEL (COPR)
+Fedora/RHEL (COPR):
+
+```bash
 sudo dnf copr enable alpha-one-ai/ai-memory && sudo dnf install ai-memory
 ```
 

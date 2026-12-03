@@ -172,8 +172,7 @@ def _steps(text: str) -> List[str]:
     return [text[a:b] for a, b in zip(starts, starts[1:])]
 
 
-def _parse_yaml(text: str, label: str) -> object:
-    """The repository's stdlib YAML subset (taint_boundary.py): an unparseable workflow is a failure."""
+def _load_taint_boundary():
     spec = importlib.util.spec_from_file_location('taint_boundary_pg_isolate', TAINT_BOUNDARY)
     if spec is None or spec.loader is None:
         raise ImportError('cannot load %s' % TAINT_BOUNDARY.name)
@@ -181,7 +180,12 @@ def _parse_yaml(text: str, label: str) -> object:
         module = importlib.util.module_from_spec(spec)
         sys.modules['taint_boundary_pg_isolate'] = module
         spec.loader.exec_module(module)
-    return sys.modules['taint_boundary_pg_isolate'].parse_yaml(text, label)
+    return sys.modules['taint_boundary_pg_isolate']
+
+
+def _parse_yaml(text: str, label: str) -> object:
+    """The repository's stdlib YAML subset (taint_boundary.py): an unparseable workflow is a failure."""
+    return _load_taint_boundary().parse_yaml(text, label)
 
 
 def workflow_files(repo: Path) -> List[str]:

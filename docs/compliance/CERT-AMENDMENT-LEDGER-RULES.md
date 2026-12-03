@@ -110,15 +110,15 @@ src/federation/peer.rs`.
 
 The head detector (the scan a LIVE end gets) refuses lines of the tracked
 `docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md` above the ledger marker (24
-refusals on 23 lines: `:2084` is both Binds-like and STATUS-like), so its
+refusals on 23 lines: `:2089` is both Binds-like and STATUS-like), so its
 result on that document is DUPLICATE at both banner fields. While the document is VOID at
 both ends these lines are frozen and excused as inherited; they are not edited here. The
 re-issue of the certification as LIVE (#6063) must rewrite each of them first, or the head
 detector refuses the re-issue. The test `test_9305_tracked_scan_head_pinned` pins this list,
 so any change to it is seen.
 
-- Binds-to-like lines: `:82`, `:289`, `:971`, `:1339`, `:1588`, `:1589`, `:1609`, `:1630`, `:1878`, `:2024`, `:2084`, `:2117`.
-- STATUS-like lines: `:1612`, `:1629`, `:1780`, `:1843`, `:1885`, `:1972`, `:2025`, `:2077`, `:2083`, `:2084`, `:2090`, `:2115`.
+- Binds-to-like lines: `:82`, `:289`, `:976`, `:1344`, `:1593`, `:1594`, `:1614`, `:1635`, `:1883`, `:2029`, `:2089`, `:2146`.
+- STATUS-like lines: `:1617`, `:1634`, `:1785`, `:1848`, `:1890`, `:1977`, `:2030`, `:2082`, `:2088`, `:2089`, `:2119`, `:2144`.
 
 ## Firing records written before the ledger
 

@@ -26,27 +26,56 @@ MOD_COMMON = re.compile(r'^\s*mod\s+common\s*;', re.M)
 MOD_DECL = re.compile(r'^\s*(?:pub\s+)?mod\s+([A-Za-z0-9_]+)\s*;', re.M)
 
 
-def common_loaded_files():
-    """Files a crate with `mod common;` already loads: mod.rs children and any
-    file a tests/common file pulls in through `#[path]`."""
-    out = set()
+def common_mod_children():
+    """Direct child files declared by tests/common/mod.rs."""
     common = TESTS / 'common'
+    out = set()
     for m in MOD_DECL.finditer((common / 'mod.rs').read_text(encoding='utf-8')):
-        out.add((common / (m.group(1) + '.rs')).resolve())
-    for f in common.rglob('*.rs'):
+        child = common / (m.group(1) + '.rs')
+        if child.exists():
+            out.add(child.resolve())
+        child_dir = common / m.group(1) / 'mod.rs'
+        if child_dir.exists():
+            out.add(child_dir.resolve())
+    return out
+
+
+def common_loaded_files():
+    """Files a crate with `mod common;` actually loads: mod.rs children and any
+    file those children pull in through `#[path]`."""
+    out = set(common_mod_children())
+    for f in list(out):
         for m in PATH_ATTR.finditer(f.read_text(encoding='utf-8')):
             out.add((f.parent / m.group(1)).resolve())
     return out
 
 
+ALLOW_DUP_MOD_PATH = re.compile(
+    r'^\s*#\[allow\(clippy::duplicate_mod\)\]\s*\n\s*#\[path\s*=\s*"([^"]+)"\s*\]',
+    re.M,
+)
+
+
 class NoDuplicateMod(unittest.TestCase):
     def test_common_files_do_not_path_load_siblings(self):
         bad = []
+        children = common_mod_children()
         for f in sorted((TESTS / 'common').rglob('*.rs')):
-            for m in PATH_ATTR.finditer(f.read_text(encoding='utf-8')):
-                bad.append(f'{f.relative_to(REPO)}: #[path = "{m.group(1)}"]')
-        self.assertEqual(bad, [], 'tests/common files must not #[path]-load siblings; '
-                                  'declare them once in tests/common/mod.rs (#6569)')
+            text = f.read_text(encoding='utf-8')
+            is_common_child = f.resolve() in children or f.name == 'mod.rs'
+            guarded_offsets = {m.end() for m in ALLOW_DUP_MOD_PATH.finditer(text)}
+            for m in PATH_ATTR.finditer(text):
+                if is_common_child:
+                    bad.append(f'{f.relative_to(REPO)}: #[path = "{m.group(1)}"]')
+                elif m.end() not in guarded_offsets:
+                    bad.append(
+                        f'{f.relative_to(REPO)}: #[path = "{m.group(1)}"] '
+                        '(standalone leaf must guard with #[allow(clippy::duplicate_mod)])'
+                    )
+        self.assertEqual(bad, [], 'tests/common/mod.rs children must not #[path]-load siblings '
+                                  '(declare them once in tests/common/mod.rs), and standalone '
+                                  'leaf helpers must guard sibling #[path] with '
+                                  '#[allow(clippy::duplicate_mod)] (#6569)')
 
     def test_users_of_common_do_not_path_load_into_common(self):
         bad = []
