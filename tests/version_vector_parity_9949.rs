@@ -1024,6 +1024,29 @@ async fn sqlite_local_writes_strip_forged_version_vector_and_bound_future_clock_
         before_sup,
         after_sup,
     );
+
+    // #10397 M1 — `insert_with_conflict(ConflictMode::Error)` (used by
+    // `approve_pending_action` "store" replay and `storage::reflect`) must
+    // also strip forged entries and clamp far-future clocks.
+    let mut err_mem = memory(Funnel::Store, 990, FAR_FUTURE_AT_10397);
+    err_mem.title = "vv-10397-conflict-mode-error".to_string();
+    err_mem.metadata = forged_local_metadata();
+    let before_err = chrono::Utc::now();
+    let err_id =
+        ai_memory::db::insert_with_conflict(&conn, &err_mem, ai_memory::db::ConflictMode::Error)
+            .expect("insert_with_conflict(Error)");
+    let after_err = chrono::Utc::now();
+    let err_row = store
+        .get(&ctx, &err_id)
+        .await
+        .expect("read conflict-mode-error row");
+    assert_local_derived_clock_10397(
+        "sqlite insert_with_conflict(Error)",
+        &err_row,
+        None,
+        before_err,
+        after_err,
+    );
 }
 
 /// Both tables cover every funnel exactly once, in the same order.

@@ -3496,19 +3496,15 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
                     .into());
                 }
                 let tags_json = serde_json::to_string(&mem.tags)?;
-                // #10391 — mirror `insert_inner`'s local version-vector stamp on
-                // the ConflictMode::Error branch (used by `storage::reflect`,
-                // approved `pending_actions` replay, and CLI `--on-conflict error`
-                // import; `Merge` and `Version` already stamp via `insert`).
-                // `mem.updated_at` was canonicalised above by
-                // `canonical_memory_clocks`, so the stamped instant matches the
-                // stored `updated_at` column and round-trips through export/import.
-                let mut stamped_metadata = mem.metadata.clone();
-                crate::models::stamp_version_vector(
-                    &mut stamped_metadata,
-                    crate::federation::identity::resolver::local_node_identity(),
-                    &mem.updated_at,
-                );
+                // #10391 / #10397 — derive local `version_vector` on
+                // `ConflictMode::Error` (dropping forged caller entries and
+                // clamping far-future clocks, parity with `insert_inner`).
+                let stamped_metadata = version_vector_10397::derive_insert_metadata(
+                    conn,
+                    mem,
+                    VvMode::LocalDerived,
+                    InsertConflictArm::Refuse,
+                )?;
                 let metadata_json = serde_json::to_string(&stamped_metadata)?;
                 // v0.7.0 Form 4 — encode citations + source_span for the
                 // schema v38 TEXT columns. Mirrors the encode in
