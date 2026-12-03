@@ -1081,6 +1081,11 @@ const SILENCE_ROWS: &[Row] = &[
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
     },
     Row {
+        path: "tests/cross_build_db_compat_8677.rs",
+        count: 1,
+        reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
+    },
+    Row {
         path: "tests/curator_once_bounded_8779.rs",
         count: 2,
         reason: "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)",
