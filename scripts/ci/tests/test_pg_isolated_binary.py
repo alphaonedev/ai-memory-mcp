@@ -31,6 +31,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / 'scripts' / 'test' / 'pg_isolated_binary.py'
 SHARED_MODULE = REPO / 'scripts' / 'ci' / 'workflow_annotation.py'
 SECRET_FUNNEL = REPO / 'scripts' / 'ci' / 'secret_redact.py'
+NEXTEST_ARGS_MODULE = REPO / 'scripts' / 'ci' / 'nextest_args.py'
 SPEC = importlib.util.spec_from_file_location('pg_isolated_binary', SCRIPT)
 pib = importlib.util.module_from_spec(SPEC)
 sys.modules['pg_isolated_binary'] = pib
@@ -1479,6 +1480,7 @@ class TemplateOwnership(unittest.TestCase):
         (Path(folder) / 'ci').mkdir()
         shutil.copyfile(str(SHARED_MODULE), str(Path(folder) / 'ci' / 'workflow_annotation.py'))
         shutil.copyfile(str(SECRET_FUNNEL), str(Path(folder) / 'ci' / 'secret_redact.py'))
+        shutil.copyfile(str(NEXTEST_ARGS_MODULE), str(Path(folder) / 'ci' / 'nextest_args.py'))
         path = Path(folder) / 'test' / 'pib_copy.py'
         path.write_text(source, encoding='utf-8')
         name = 'pib_copy_' + uuid.uuid4().hex

@@ -137,7 +137,7 @@ if args[:1] == ["metadata"]:
     sys.exit(rc)
 if args[:1] == ["test"] and "--no-run" in args:
     sys.exit(int(pop("prebuild.plan", "0")))
-if args[:1] == ["test"]:
+if args[:1] == ["test"] or args[:2] == ["nextest", "run"]:
     fields = pop("run.plan", "10 0").split()
     secs, rc = int(fields[0]), int(fields[1])
     if "tamper" in fields[2:]:
@@ -147,7 +147,7 @@ if args[:1] == ["test"]:
     clock = d / "clock"
     clock.write_text(str(int(clock.read_text()) + secs))
     runs = sum(1 for line in (d / "cargo.calls").read_text().splitlines()
-               if line.startswith("test") and "--no-run" not in line.split())
+               if (line.startswith("test") or line.startswith("nextest run")) and "--no-run" not in line.split())
     marked = d / "timer.index"
     if marked.exists() and runs == int(marked.read_text()):
         # The stubbed timer of this invocation fires "during" the run: the run ends only once it has
@@ -294,15 +294,15 @@ MUTATIONS = (
     ("run_doc_tests: return rc overwritten with 0", "run_doc_tests", 'return "$rc"', "replace", "return 0",
      "fail4"),
     ("run_tests: watchdog rc overwritten with 0", "run_tests",
-     '"$WATCHDOG_SECS" cargo test --no-fail-fast "$@" || rc=$?', "replace",
-     '"$WATCHDOG_SECS" cargo test --no-fail-fast "$@" || rc=0', "fail2"),
+     '"$WATCHDOG_SECS" cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"} || rc=$?', "replace",
+     '"$WATCHDOG_SECS" cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"} || rc=0', "fail2"),
     ("run_doc_tests: watchdog rc overwritten with 0", "run_doc_tests",
-     '"$WATCHDOG_SECS" cargo test --doc --no-fail-fast "$@" || rc=$?', "replace",
-     '"$WATCHDOG_SECS" cargo test --doc --no-fail-fast "$@" || rc=0', "fail4"),
-    ("run_tests: prebuild failure dropped (|| true)", "run_tests", 'cargo test --no-run "$@" || return "$?"',
-     "replace", 'cargo test --no-run "$@" || true', "prebuild1"),
+     '"$WATCHDOG_SECS" cargo test --locked --doc --no-fail-fast "$@" || rc=$?', "replace",
+     '"$WATCHDOG_SECS" cargo test --locked --doc --no-fail-fast "$@" || rc=0', "fail4"),
+    ("run_tests: prebuild failure dropped (|| true)", "run_tests", 'cargo test --locked --no-run "$@" || return "$?"',
+     "replace", 'cargo test --locked --no-run "$@" || true', "prebuild1"),
     ("run_doc_tests: prebuild failure dropped (|| true)", "run_doc_tests",
-     'cargo test --no-run "$@" || return "$?"', "replace", 'cargo test --no-run "$@" || true', "prebuild4"),
+     'cargo test --locked --no-run "$@" || return "$?"', "replace", 'cargo test --locked --no-run "$@" || true', "prebuild4"),
     ("run_tests: seconds row not kept", "run_tests", "SUITE_SECONDS+=(", "delete-line", None, "sum4000"),
     ("run_doc_tests: seconds row not kept", "run_doc_tests", "SUITE_SECONDS+=(", "delete-line", None, "sum4000"),
     ("shard 1/4: failure dropped (|| true)", "run_sqlite_full_suite", "--lib $TAIL || rc=$?", "replace",
@@ -330,9 +330,9 @@ MUTATIONS = (
     ("full suite: return rc overwritten with 0", "run_sqlite_full_suite", 'return "$rc"', "replace", "return 0",
      "fail2"),
     ("impact path: lib failure dropped (|| true appended)", None,
-     'SUITE_MARGIN_GATE=1 run_tests "cargo test --lib" $FEAT --lib $TAIL', "append", " || true", "impact_lib_fail"),
+     'SUITE_MARGIN_GATE=1 run_tests "cargo nextest --lib" $FEAT --lib $TAIL', "append", " || true", "impact_lib_fail"),
     ("impact path: lib gate red dropped (|| true appended)", None,
-     'SUITE_MARGIN_GATE=1 run_tests "cargo test --lib" $FEAT --lib $TAIL', "append", " || true", "impact_lib_slow"),
+     'SUITE_MARGIN_GATE=1 run_tests "cargo nextest --lib" $FEAT --lib $TAIL', "append", " || true", "impact_lib_slow"),
     ("impact path: bins failure dropped (|| true appended)", None, '$FEAT "${ARGS[@]}" $TAIL\n', "replace",
      '$FEAT "${ARGS[@]}" $TAIL || true\n', "impact_bins_fail"),
 )
@@ -399,7 +399,7 @@ class StepResultIntegrity(unittest.TestCase):
                 rc, out, calls, _ = results[("step", "fail%d" % k)]
                 self.assertEqual(rc, EXIT_TEST_FAILED, out[-3000:])
                 # A failed shard does not stop the later ones (#2500 evidence).
-                self.assertEqual(len([c for c in calls if c.startswith("test ") and "--no-run" not in c]), 4)
+                self.assertEqual(len([c for c in calls if (c.startswith("test ") or c.startswith("nextest run ")) and "--no-run" not in c]), 4)
 
     def test_mutation_table_every_propagation_site_is_pinned(self):
         results = _scenario_results()
@@ -971,7 +971,8 @@ os.execv(%(real)r, [%(real)r] + sys.argv[1:])
 def run_real_time(cargo_secs):
     """run_tests of the step, gated, under a REAL_TIME_BUDGET watchdog budget and a cargo of ``cargo_secs``."""
     text = base.step_script()
-    functions = "".join("%s() {\n%s\n}\n" % (fn, base.function_body(text, fn)) for fn in ("cap_to_job_left", "run_tests"))
+    functions = "".join("%s() {\n%s\n}\n" % (fn, base.function_body(text, fn))
+                        for fn in ("cap_to_job_left", "check_suite_budget", "nextest_translate", "run_tests"))
     with base.scratch() as d:
         d = Path(d)
         bindir = d / "bin"
@@ -1105,7 +1106,7 @@ class TelemetryEveryPath(unittest.TestCase):
 
     def test_impact_early_return_prints_its_notices(self):
         _, out, _, _ = _scenario_results()[("step", "impact_lib_slow")]
-        self.assertIn("::notice::[#1492] 'cargo test --lib' ran %ds" % SLOW, out)
+        self.assertIn("::notice::[#1492] 'cargo nextest --lib' ran %ds" % SLOW, out)
 
     def test_a_failed_metadata_derivation_warns_before_the_gated_fallback(self):
         results = _scenario_results()
@@ -1117,8 +1118,8 @@ class TelemetryEveryPath(unittest.TestCase):
                 self.assertEqual(rc, rc_expected, out[-3000:])
                 self.assertIn(warning, out)
                 self.assertLess(out.index(warning), out.index("'%s'" % LABEL_FALLBACK))
-                self.assertEqual([c for c in calls if c.startswith("test ") and "--no-run" not in c],
-                                 ["test --no-fail-fast"])
+                self.assertEqual([c for c in calls if (c.startswith("test ") or c.startswith("nextest run ")) and "--no-run" not in c],
+                                 ["nextest run --locked --profile ci --no-fail-fast"])
                 self.assertIn("whole sqlite suite: 1 invocations ran" if rc_expected == 0
                               else "'%s' lost the suite margin" % LABEL_FALLBACK, out)
 

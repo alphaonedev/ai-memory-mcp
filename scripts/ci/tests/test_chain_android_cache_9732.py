@@ -49,8 +49,8 @@ TOOLCHAIN_ACTION = "dtolnay/rust-toolchain"
 NDK_STEPS = ("Install Android NDK r26d", "Configure NDK toolchain for cargo")
 # Written by hand from the android leg (independent of the reader): the cargo lines rust-cache keeps.
 EXPECTED_COMMANDS = (
-    "cargo build --release",
-    "cargo check --target aarch64-linux-android --no-default-features --features "
+    "cargo build --locked --release",
+    "cargo check --locked --target aarch64-linux-android --no-default-features --features "
     "sqlite-bundled --lib",
     "cargo install cargo-audit --locked --force --version 0.22.2",
 )
@@ -104,11 +104,15 @@ JOB_KEYS_KNOWN = ("runs-on", "env", *JOB_KEYS_COMPARED, *JOB_KEYS_MAY_DIFFER)
 WORKFLOW_KEYS_COMPARED = ("defaults",)
 # An env name one workflow carries and the other does not, by workflow. The cap only sizes the
 # self-hosted runner target directory; the hosted android leg and the warm job never read it.
-ENV_ONE_SIDED = {PR_NAME: ("SELF_HOSTED_TARGET_CAP_BYTES",), base.WARM: ()}
+ENV_ONE_SIDED = {
+    PR_NAME: ("SELF_HOSTED_TARGET_CAP_BYTES", "NEXTEST_VERSION"),
+    base.WARM: ("AI_MEMORY_EMBED_OFFLINE",),
+}
 
 SKIP_GATE = "needs.classify.outputs.cargo_skip != 'true'"
 CACHE_GATE = "steps.rust-cache.outputs.cache-hit != 'true'"
 ONCE_GATE = f"{SKIP_GATE} && matrix.once"
+AUDIT_ONCE_GATE = f"${{{{ !cancelled() && {ONCE_GATE} }}}}"
 NDK_GATE = f"{SKIP_GATE} && matrix.target == 'aarch64-linux-android'"
 CARGO_CHECK_STEP = "cargo check (--lib --features sqlite-bundled)"
 AUDIT_PR_STEP = "Security audit"
@@ -140,13 +144,16 @@ MIRRORS = (
     Row(CARGO_CHECK_STEP, CARGO_CHECK_STEP, {"if": (SKIP_GATE, CACHE_GATE)}),
     Row("actions/setup-python", "actions/setup-python", {"if": (ONCE_GATE, CACHE_GATE)}),
     Row(AUDIT_PR_STEP, AUDIT_WARM_STEP,
-        {"name": (AUDIT_PR_STEP, AUDIT_WARM_STEP), "if": (ONCE_GATE, CACHE_GATE),
+        {"name": (AUDIT_PR_STEP, AUDIT_WARM_STEP), "if": (AUDIT_ONCE_GATE, CACHE_GATE),
          "run": (ANY, AUDIT_WARM_RUN)}),
     Row(BUILD_PR_STEP, BUILD_WARM_STEP,
         {"name": (BUILD_PR_STEP, BUILD_WARM_STEP), "if": (ONCE_GATE, CACHE_GATE)}),
 )
 # Steps of the PR job that have no warm counterpart (they run no cargo and write no cache input).
-PR_ONLY_STEPS = ("cargo_skip short-circuit",)
+PR_ONLY_STEPS = (
+    "cargo_skip short-circuit",
+    "Wake-hub publish hand-off as real root (two uids, #3971)",
+)
 
 # Literal 40-hex pins of every mirrored action (review r2 F7). Written by hand: a swap of the sha on
 # both sides at once, or a tag form, passes a side-to-side compare and fails this table.
@@ -172,6 +179,7 @@ EXPRESSION_ALLOWED = tuple(re.compile(pattern) for pattern in (
     r"steps\.setup-ndk\.outputs\.[A-Za-z0-9_-]+",
     r"needs\.classify\.outputs\.[A-Za-z0-9_-]+",
     r"github\.event_name == 'push'",
+    r"!cancelled\(\) && needs\.classify\.outputs\.cargo_skip != 'true' && matrix\.once",
 ))
 EXPRESSION_OPEN = "${{"
 EXPRESSION_CLOSE = "}}"
@@ -180,9 +188,9 @@ EXPRESSION_CLOSE = "}}"
 # hand table is edited too (review r2 F6; the audit rows differ by design and are pinned above).
 RUN_DIGESTS = {
     NDK_STEPS[1]: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
-    CARGO_CHECK_STEP: "e1a8f32dfdab13b237924fcd22429686dd6e20e16d0bd530f4587cc8b354d4ca",
-    BUILD_PR_STEP: "41b46c923a09a351323dedf1a264a76c88fe9659886a061e6688e4b2aec4b8fb",
-    BUILD_WARM_STEP: "41b46c923a09a351323dedf1a264a76c88fe9659886a061e6688e4b2aec4b8fb",
+    CARGO_CHECK_STEP: "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
+    BUILD_PR_STEP: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
+    BUILD_WARM_STEP: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
 }
 
 
@@ -765,11 +773,11 @@ class MirrorInputs9732(unittest.TestCase):
     def test_a_changed_run_of_the_build_release_step_is_refused_on_either_side(self) -> None:
         for side in SIDES:
             with self.subTest(side=side):
-                got = _on_side(side, (("sub", "run: cargo build --release",
-                                       "run: cargo build --release --locked"),))
-                pr_val, warm_val = (("cargo build --release --locked", "cargo build --release")
+                got = _on_side(side, (("sub", "run: cargo build --locked --release",
+                                       "run: cargo build --locked --release --features sal"),))
+                pr_val, warm_val = (("cargo build --locked --release --features sal", "cargo build --locked --release")
                                     if side == "pr"
-                                    else ("cargo build --release", "cargo build --release --locked"))
+                                    else ("cargo build --locked --release", "cargo build --locked --release --features sal"))
                 self.assertEqual(got, [_step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", pr_val,
                                                   warm_val)])
 
@@ -954,7 +962,10 @@ class MirrorInputs9732(unittest.TestCase):
             self.assertNotIn("uses", row.allowed, row.pr_id)
             self.assertNotIn("with", row.allowed, row.pr_id)
             self.assertNotIn("env", row.allowed, row.pr_id)
-        self.assertEqual(PR_ONLY_STEPS, ("cargo_skip short-circuit",))
+        self.assertEqual(PR_ONLY_STEPS, (
+            "cargo_skip short-circuit",
+            "Wake-hub publish hand-off as real root (two uids, #3971)",
+        ))
         self.assertEqual(PINNED_USES, LITERAL_SHAS)
         self.assertEqual(PINNED_WITH, {("actions/setup-python", "python-version"): "3.12"})
         self.assertEqual(JOB_ENV_PINNED, {"CARGO_AUDIT_VERSION": AUDIT_PIN})
@@ -962,16 +973,18 @@ class MirrorInputs9732(unittest.TestCase):
         self.assertEqual(RUN_DIGESTS, {
             NDK_CONFIGURE: "00650e036555d79d37b5bbfff4ef135b02a338704da1cd0ac7f6198e2ea08d5a",
             "cargo check (--lib --features sqlite-bundled)":
-                "e1a8f32dfdab13b237924fcd22429686dd6e20e16d0bd530f4587cc8b354d4ca",
-            BUILD_PR_LABEL: "41b46c923a09a351323dedf1a264a76c88fe9659886a061e6688e4b2aec4b8fb",
-            BUILD_WARM_LABEL: "41b46c923a09a351323dedf1a264a76c88fe9659886a061e6688e4b2aec4b8fb"})
+                "2f00f397597c0a1efaafca33b4f78981c17ee0fa5dcf54e95e525c474a1517d9",
+            BUILD_PR_LABEL: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70",
+            BUILD_WARM_LABEL: "5b28776f1756fee3da74170d331353f4f00c0543bc7c52332c931b9ce7b69c70"})
         self.assertEqual(JOB_KEYS_MAY_DIFFER, ("name", "needs", "timeout-minutes", "strategy",
                                                "steps"))
         self.assertEqual(set(JOB_KEYS_COMPARED), {"defaults", "container", "services",
                                                   "permissions", "if", "concurrency", "outputs",
                                                   "environment", "continue-on-error"})
-        self.assertEqual(ENV_ONE_SIDED, {"ci.yml": ("SELF_HOSTED_TARGET_CAP_BYTES",),
-                                         "rust-cache-warm.yml": ()})
+        self.assertEqual(ENV_ONE_SIDED, {
+            "ci.yml": ("SELF_HOSTED_TARGET_CAP_BYTES", "NEXTEST_VERSION"),
+            "rust-cache-warm.yml": ("AI_MEMORY_EMBED_OFFLINE",),
+        })
         self.assertEqual(WORKFLOW_KEYS_COMPARED, ("defaults",))
 
 
@@ -993,7 +1006,7 @@ EVENT_BODY = "github.event.head_commit.message"
 SIDE_WF = {"pr": (PR_NAME, PR_JOB_ID), "warm": (base.WARM, WARM_JOB_ID)}
 NDK_CONFIGURE = NDK_STEPS[1]
 LS_ANCHOR = 'ls "$TC" | head -40'
-BUILD_RUN_ANCHOR = "run: cargo build --release"
+BUILD_RUN_ANCHOR = "run: cargo build --locked --release"
 BUILD_WARM_ANCHOR = "- name: Build release (release-profile smoke)"
 BUILD_PR_ANCHOR = "- name: Build release (once leg"
 CHECK_STEP_ANCHOR = "- name: cargo check (--lib --features sqlite-bundled)"
@@ -1115,7 +1128,7 @@ class ClassInvariants9732(unittest.TestCase):
         for side in SIDES:
             with self.subTest(side=side):
                 got = _on_side(side, (("sub", BUILD_RUN_ANCHOR, f"{BUILD_RUN_ANCHOR} # keep"),))
-                bare, kept = "cargo build --release", "cargo build --release # keep"
+                bare, kept = "cargo build --locked --release", "cargo build --locked --release # keep"
                 pr_val, warm_val = (kept, bare) if side == "pr" else (bare, kept)
                 self.assertEqual(got, [_step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", pr_val,
                                                   warm_val)])
@@ -1124,8 +1137,8 @@ class ClassInvariants9732(unittest.TestCase):
         line = f"{BUILD_RUN_ANCHOR} # {EVENT_EXPR}"
         got = _on_side("warm", (("sub", BUILD_RUN_ANCHOR, line),))
         self.assertEqual(got, [
-            _step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", "cargo build --release",
-                       f"cargo build --release # {EVENT_EXPR}"),
+            _step_diff(BUILD_PR_LABEL, BUILD_WARM_LABEL, "run", "cargo build --locked --release",
+                       f"cargo build --locked --release # {EVENT_EXPR}"),
             _expr_msg("warm", BUILD_WARM_LABEL, line, EVENT_BODY)])
 
     def test_h08_the_same_expression_comment_in_both_ndk_blocks_is_refused(self) -> None:

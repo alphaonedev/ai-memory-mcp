@@ -2306,7 +2306,7 @@ jobs:
         run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
 
       - name: Save HuggingFace models (#9509)
-        if: needs.classify.outputs.cargo_skip != 'true' && steps.hf_restore.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && needs.classify.outputs.cargo_skip != 'true' && steps.hf_restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.HF_HOME }}/hub
@@ -3452,14 +3452,6 @@ jobs:
           du -sh target 2>/dev/null || true
           echo "::endgroup::"
 
-      # #3971 W-5 — the wake-hub snapshot hand-off runs as REAL root across
-      # two uids, exactly as the packaged refresher unit runs it (`env -i`),
-      # with a symlink swap, a stalled FIFO and a polluted environment. Only
-      # on the GitHub-hosted once leg: the runner VM is disposable and has
-      # passwordless sudo; a self-hosted runner is never given root here.
-      - name: Wake-hub publish hand-off as real root (two uids, #3971)
-        if: ${{ needs.classify.outputs.cargo_skip != 'true' && matrix.once && runner.os == 'Linux' && runner.environment == 'github-hosted' }}
-        run: sudo python3 -I scripts/wake_hub_publish_root_3971.py --bin target/release/ai-memory
       # Drop the per-job ephemeral db (created by "Configure enterprise-fed
       # tier" above). always() so a failed/cancelled test run still reclaims
       # it. The #9592 isolation cleanup runs FIRST on every leg (G11) and its
@@ -3852,6 +3844,16 @@ jobs:
         if: needs.classify.outputs.cargo_skip != 'true' && matrix.once
         run: cargo build --locked --release
 
+      # #3971 W-5 — the wake-hub snapshot hand-off runs as REAL root across
+      # two uids, exactly as the packaged refresher unit runs it (`env -i`),
+      # with a symlink swap, a stalled FIFO and a polluted environment. Only
+      # on the GitHub-hosted once leg (where target/release/ai-memory was
+      # just built above): the runner VM is disposable and has passwordless
+      # sudo; a self-hosted runner is never given root here.
+      - name: "Wake-hub publish hand-off as real root (two uids, #3971)"
+        if: ${{ needs.classify.outputs.cargo_skip != 'true' && matrix.once && runner.os == 'Linux' && runner.environment == 'github-hosted' }}
+        run: sudo python3 -I scripts/wake_hub_publish_root_3971.py --bin target/release/ai-memory
+
   # v0.7.0 Phase D regression closeout — `sal`-only feature gate. The
   # `check` matrix above builds the default (sqlite-bundled only) and
   # `postgres-feature` builds `sal-postgres` (which transitively enables
@@ -3977,7 +3979,7 @@ jobs:
         run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
 
       - name: Save HuggingFace models (#9509)
-        if: steps.hf_restore.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.hf_restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.HF_HOME }}/hub

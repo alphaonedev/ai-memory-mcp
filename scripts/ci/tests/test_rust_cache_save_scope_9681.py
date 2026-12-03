@@ -177,6 +177,7 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         "build-script-vetting": ("Verify every custom-build package is ledgered",
                                  "Self-test (prove the gate is load-bearing)",
                                  "Shard partition and wiring unit tests (#6344)",
+                                 "src path-literal ratchet, fail-closed on a missing scan root (#7260)",
                                  "Fetch the corpus replay objects (#7988)",
                                  "Fetch the amendment ledger replay objects (#9303)",
                                  "All scripts/ci unit tests (#9734)",
@@ -195,6 +196,8 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   # #9852: the test step's timeout-minutes is the output of this step.
                   "Test step bound (#9852)",
                   "Install cargo-nextest (#7259)",
+                  "Private HF home (#9509)",
+                  "Stage HF model cache (#9509)",
                   "Run tests (impact-aware)",
                   # #9592 runs the deferred serial set per binary on isolated clones, then redacts
                   # the per-binary logs before upload.
@@ -212,9 +215,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
         # #9680 moved `Security audit` and the release smoke from `check` to the android entry.
         "mobile-cross-compile": ("cargo check (--lib --features sqlite-bundled)",
                                  "Security audit",
-                                 "Build release (once leg — release-profile smoke)"),
+                                 "Build release (once leg — release-profile smoke)",
+                                 "Wake-hub publish hand-off as real root (two uids, #3971)"),
         "sal-feature": ("Clippy (sal feature)", "Build release (sal feature)",
                         "Install cargo-nextest (#7259)",
+                        "Private HF home (#9509)",
+                        "Stage HF model cache (#9509)",
                         "Run lib tests (sal feature)", "Red cause summary (#9709)"),
         "vectorlite-feature": ("Clippy (vectorlite feature, all targets)",
                                "Install cargo-nextest (#7259)",
@@ -230,7 +236,9 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "coverage.yml": {
         "classify": ("run: # LOAD-BEARING (#2496): on `pull_request` this base is the PR",),
-        "per-module-thresholds": ("PostgreSQL package repair + preflight (#9235)",
+        "per-module-thresholds": ("Private HF home (#9509)",
+                                  "Stage HF model cache (#9509)",
+                                  "PostgreSQL package repair + preflight (#9235)",
                                   "Generate coverage JSON", "Red cause summary (#9709)"),
     },
     "batman-mode-acceptance.yml": {
@@ -332,10 +340,10 @@ MIRRORED_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
 
 # HuggingFace model cache of coverage.yml: restore on every event, save on push only.
 HF_CACHE_SITES = {
-    ("coverage.yml", "per-module-thresholds"): ("Restore HuggingFace models (#2019)",
-                                                "Save HuggingFace models (#2019, push only)"),
-    (WARM, "coverage"): ("Restore HuggingFace models (#2019)",
-                         "Save HuggingFace models (#2019, push only)"),
+    ("coverage.yml", "per-module-thresholds"): ("Restore HuggingFace models (#9509)",
+                                                "Save HuggingFace models (#9509)"),
+    (WARM, "coverage"): ("Restore HuggingFace models (#9509)",
+                         "Save HuggingFace models (#9509)"),
 }
 
 # --- vote V2-9681 conditions (whole-repository scans, no per-file hand table) --------------------
@@ -3689,6 +3697,10 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
             "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
             "Scrub inherited passphrase env (self-hosted only, issue 3539 hygiene)",
+            "Private HF home (#9509)",
+            "Restore HuggingFace models (#9509)",
+            "Stage HF model cache (#9509)",
+            "Save HuggingFace models (#9509)",
             "Load gate (#6795)",
             "Test step bound (#9852)",
             "Upload test results (durable audit history)",
@@ -3724,12 +3736,10 @@ PAIR_TABLES: dict[tuple[str, str], PairTable] = {
             Row("Install mold linker (#1148, pinned+bounded",
                 "Install mold linker (#1148, pinned+bounded"),
             Row(RUST_CACHE, RUST_CACHE, COV_RUST_CACHE_ALLOWED),
-            Row("Restore HuggingFace models (#2019)", "Restore HuggingFace models (#2019)"),
-            Row("Pre-stage HF models with retry (#2019)", "Pre-stage HF models with retry (#2019)"),
-            Row("Verify staged HF cache is hf-hub-resolvable (#2019)",
-                "Verify staged HF cache is hf-hub-resolvable (#2019)"),
-            Row("Save HuggingFace models (#2019, push only)",
-                "Save HuggingFace models (#2019, push only)"),
+            Row("Private HF home (#9509)", "Private HF home (#9509)"),
+            Row("Restore HuggingFace models (#9509)", "Restore HuggingFace models (#9509)"),
+            Row("Stage HF model cache (#9509)", "Stage HF model cache (#9509)"),
+            Row("Save HuggingFace models (#9509)", "Save HuggingFace models (#9509)"),
             Row("Install cargo-llvm-cov", "Install cargo-llvm-cov",
                 {"if": (None, WARM_IF_CACHE_MISS)}),
             Row("Generate coverage JSON",
