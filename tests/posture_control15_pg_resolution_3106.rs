@@ -391,17 +391,28 @@ fn certified_pg_config_reaches_all_pass() {
     );
 
     let rows = control_rows(&out);
-    // #10059: check #23 judges the shared source the daemon is bound to, so
-    // the certified env satisfies EVERY control — a control added without
-    // extending the certified env shows up here.
-    let failing: Vec<&String> = rows
+    // #9921: `PG_DSN_VERIFY_FULL` targets a fictional unreachable host
+    // (`db.internal`), so check #25 (`data tier`) MUST fail closed when
+    // `doctor --posture` probes it; every other control in the certified pg
+    // config MUST pass. (Live PG 19.0 PASS is proven in
+    // `tests/posture_pg_data_tier_9921.rs`.)
+    let failing: Vec<&str> = rows
         .iter()
         .filter(|(_, pass)| !*pass)
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.as_str())
         .collect();
+    assert_eq!(
+        failing,
+        vec![ai_memory::enterprise_federation_posture::CONTROL_DATA_TIER],
+        "on unreachable fictional db.internal, only check #25 (data tier) may fail; failing={failing:?}"
+    );
+    let tier_actual = check_actual(
+        &out,
+        ai_memory::enterprise_federation_posture::CONTROL_DATA_TIER,
+    );
     assert!(
-        failing.is_empty(),
-        "the certified pg config must satisfy every control; failing={failing:?}"
+        tier_actual.contains("probe failed:"),
+        "unreachable db.internal must fail closed with probe error: {tier_actual}"
     );
     let actual = check_actual(&out, OUTBOUND_SCOPE_CONTROL);
     assert!(
@@ -420,8 +431,8 @@ fn certified_pg_config_reaches_all_pass() {
     );
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "an all-pass posture must exit 0; stderr={}",
+        Some(2),
+        "unreachable data-tier probe must fail closed with contracted exit 2; stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
