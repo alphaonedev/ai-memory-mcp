@@ -287,7 +287,8 @@ pub fn links_page(
         "SELECT ml.source_id, ml.target_id, ml.relation, ml.created_at, \
                 ml.signature, ml.observed_by, ml.valid_from, ml.valid_until, \
                 ml.source_cid, ml.target_cid, \
-                {s_before}, {s_after}, {s_exp}, {t_before}, {t_after}, {t_exp} \
+                {s_before}, {s_after}, {s_exp}, {t_before}, {t_after}, {t_exp}, \
+                ml.attest_level \
          FROM memory_links ml \
          JOIN memories ms ON ms.id = ml.source_id \
          JOIN memories mt ON mt.id = ml.target_id \
@@ -300,7 +301,13 @@ pub fn links_page(
     let in_page: HashSet<&str> = scope.raw_ids.iter().map(String::as_str).collect();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(binds.as_slice(), |row| {
-        let link = super::export_link_from_row(row)?;
+        let mut link = super::export_link_from_row(row)?;
+        // #10409 / #10388 L-1 — match Postgres `export_links_page` and
+        // `export_links_with_attestation`: omit `"unsigned"` while preserving
+        // non-unsigned levels (`self_signed`, `peer_attested`, …).
+        let stored_level: Option<String> = row.get(16)?;
+        link.attest_level =
+            stored_level.filter(|lvl| lvl != crate::models::AttestLevel::Unsigned.as_str());
         let flag = |i: usize| -> rusqlite::Result<bool> { Ok(row.get::<_, i64>(i)? != 0) };
         Ok((
             link,

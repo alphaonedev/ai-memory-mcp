@@ -33117,9 +33117,18 @@ impl MemoryStore for PostgresStore {
     }
 
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
-        // Delegate to the existing `list_links` trait method (no
-        // namespace filter ⇒ full graph).
-        self.list_links(None).await
+        // #10409 / #10388 L-1 — match `export_links_with_attestation` and
+        // `SqliteStore::export_links`: omit `"unsigned"` (`attest_level: None`)
+        // while keeping non-unsigned levels (`self_signed`, `peer_attested`, …)
+        // so both backends emit identical link shapes (while `list_links` keeps
+        // surfacing the stored level verbatim for read APIs).
+        let mut links = self.list_links(None).await?;
+        for link in &mut links {
+            if link.attest_level.as_deref() == Some(crate::models::AttestLevel::Unsigned.as_str()) {
+                link.attest_level = None;
+            }
+        }
+        Ok(links)
     }
 
     async fn read_atom_columns(
