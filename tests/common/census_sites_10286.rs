@@ -2098,6 +2098,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
     ]),
     ("tests/cross_build_db_compat_8677.rs", &[
         "56f1504e5da97bba74c9837114eb1501",
+        "52dd20b734679fd14d48cf688cf12354",
+        "52dd20b734679fd14d48cf688cf12354",
     ]),
     ("tests/curator_once_bounded_8779.rs", &[
         "65cf9a1b61ae423b7f61b754e34d1918",
@@ -3013,6 +3015,12 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "56f1504e5da97bba74c9837114eb1501",
         "f560c762ad51ff6e835f083c64c3a337",
         "106522052f3f6c1fb393b101a5f799d0",
+        "56f1504e5da97bba74c9837114eb1501",
+        "56f1504e5da97bba74c9837114eb1501",
+        "d8553687a553b26709930772d21cf8e2",
+        "56f1504e5da97bba74c9837114eb1501",
+        "56f1504e5da97bba74c9837114eb1501",
+        "46a84d541eea8228d651d635328bd450",
         "56f1504e5da97bba74c9837114eb1501",
     ]),
     ("tests/posture_control15_pg_resolution_3106.rs", &[
