@@ -98,6 +98,7 @@ pub const ROUTE_TABLE: &[RouteRow] = &[
     row!(KG_FIND_PATHS, "post", PrincipalRequired),
     row!(FIND_PATHS, "post", PrincipalRequired),
     row!(LINKS_VERIFY, "post", PrincipalRequired),
+    row!(LINKS_RAISE_ATTEST, "post", PrincipalRequired),
     row!(QUOTA_STATUS, "post", PrincipalRequired),
     row!(ADMIN_QUARANTINE, "get", PrincipalRequired),
     row!(ADMIN_QUARANTINE_ID_RELEASE, "post", PrincipalRequired),

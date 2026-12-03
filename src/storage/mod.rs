@@ -1024,8 +1024,13 @@ pub(crate) mod snapshot_file;
 // verdict is shared verbatim by the sqlite and postgres funnels.
 /// #4492 — sqlite reader for the bind-time chain-depth refusal.
 pub mod bind_chain_depth;
+pub mod link_raise_attest_10410;
 /// #4356 — sqlite reader for the ancestor-owner bind gate.
 pub mod ns_standard_ancestor;
+pub use link_raise_attest_10410::{
+    RaiseLinkAttestError, RaiseLinkAttestOutcome, RaiseLinkAttestRequest, RaiseLinkTestFault,
+    raise_link_attestation, raise_link_attestation_with_fault,
+};
 pub(crate) mod reflect;
 mod version_vector_10397;
 use version_vector_10397::VersionVectorStampMode as VvMode;

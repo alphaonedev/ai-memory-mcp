@@ -1959,6 +1959,7 @@ router in `src/lib.rs`.
 | `POST` | `/api/v1/kg/find_paths` | KG chain-walk over HTTP; relational recursive-CTE (bounded BFS) on SQLite **and** Postgres (not AGE Cypher — #2582 / #3297). |
 | `POST` | `/api/v1/find_paths` | Alias for `/api/v1/kg/find_paths` (#934 — legacy callers). |
 | `POST` | `/api/v1/links/verify` | Ed25519 link verification surface — wire shape: `{verified, attest_level, signature_present, observed_by, source_id, target_id, relation, findings}`. |
+| `POST` | `/api/v1/links/raise-attest` | Admin-authenticated explicit link attestation raise (#10410): re-verifies a stored live or archived link's signature against the destination-enrolled key for `observed_by`, strictly raises `attest_level` under a full-row CAS guard, and appends a `link.attest_raised` signed event in the same transaction. |
 | `DELETE` | `/api/v1/links` | Delete a link. Returns `{"deleted": true}` (bool — at least one row removed) or `{"deleted": false}`; `404 {"error": "not found"}` when the caller can read neither endpoint (#8994). |
 | `GET`  | `/api/v1/contradictions` | Detect contradiction candidates (similar titles in a namespace). |
 | `POST` | `/api/v1/memory_load_family` | HTTP parity for the always-on `memory_load_family` MCP loader. |

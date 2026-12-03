@@ -109,6 +109,25 @@ impl AttestLevel {
         }
     }
 
+    /// #10410 (R-2) — single shared closed monotonic trust rank for link
+    /// attestation raising (`Unsigned < PeerAttested < SelfSigned < ...`).
+    ///
+    /// A raise strictly requires `new.link_raise_rank() > stored.link_raise_rank()`
+    /// so a stored level can never be lowered, and unknown strings return `None`
+    /// from [`Self::from_str`] (fail-closed).
+    #[must_use]
+    pub const fn link_raise_rank(self) -> u8 {
+        match self {
+            Self::Unsigned => 0,
+            Self::PeerAttested => 1,
+            Self::SelfSigned => 2,
+            Self::SignedByPeer => 3,
+            Self::DaemonSigned => 4,
+            Self::RecorderSigned => 5,
+            Self::LineageSigned => 6,
+        }
+    }
+
     /// Canonical wire string for this variant. Mirrors the `serde`
     /// rename_all and the literals every writer (H2/H3/L4/governance-
     /// audit) already writes to the DB.

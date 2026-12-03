@@ -1575,6 +1575,7 @@ jobs:
       # supplies the evaluator; it does not keep the token on disk.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - name: Self-test the external-PR approval evaluator (#6193)
         run: python3 -I scripts/check_external_pr_approval.py --self-test

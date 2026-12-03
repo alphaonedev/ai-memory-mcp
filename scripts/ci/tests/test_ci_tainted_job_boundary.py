@@ -37,11 +37,11 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 # Kind violation: the 13 rows before PR 9508 less the lifetime-tests R2 row (stage 1 of #9455), 4 class
 # (iii) rows of #9553 and the 18 release.yml rows of #9570 (two of them the docker job, reached by the full
 # analysis of 9566 item 3): 12 + 4 + 18 = 34.
-ALLOW_PIN_EXPECTED = 34
-ALLOW_ROW_COUNT = 12
-NEW_VIOLATION_ROW_COUNT = 4
+ALLOW_PIN_EXPECTED = 38
+ALLOW_ROW_COUNT = 15
+NEW_VIOLATION_ROW_COUNT = 5
 RELEASE_ROW_COUNT = 18
-OPEN_PIN_EXPECTED = 33
+OPEN_PIN_EXPECTED = 31
 NOT_ANALYSED_PIN_EXPECTED = 3
 JOB_COUNT_LARGE = 200
 LARGE_SCAN_CEILING_S = 10.0
@@ -643,19 +643,22 @@ def r2_workflow(on_block: str, runs_on: str) -> str:
 # postgres-ignored job shares its runs-on and classifies.
 HIT_WORKFLOW = "postgres-ignored.yml"
 HIT_JOB = "postgres-ignored"
-HIT_RUNS_ON = "    runs-on: [self-hosted, linux-fed]\n"
+HIT_RUNS_ON = "    runs-on: [self-hosted, fed]\n"
 HIT_SPLITS = {
-    "path split": HIT_RUNS_ON + (
+    "path split": (
+        "    runs-on: [self-hosted, fed]\n",
+        "    env:\n",
         "    env:\n"
         "      CARGO_HOME: ${{ runner.temp }}/pr-cargo\n"
         "      RUSTUP_HOME: ${{ runner.temp }}/pr-rustup\n"
         "      TMPDIR: ${{ runner.temp }}/pr-tmp\n"
         "      CARGO_TARGET_DIR: ${{ runner.temp }}/pr-target\n"
-        "      PR_TIER_ISOLATED: 'true'\n"),
-    "label split": "    runs-on: [self-hosted, linux-fed-pr, ephemeral]\n",
-    "hosted label added": "    runs-on: [ubuntu-latest, self-hosted, linux-fed-pr]\n",
-    "group split": "    runs-on:\n      group: pr-tier\n      labels: [self-hosted, ephemeral]\n",
-    "group with a hosted label": "    runs-on:\n      group: pr-tier\n      labels: [ubuntu-latest]\n",
+        "      PR_TIER_ISOLATED: 'true'\n",
+    ),
+    "label split": (HIT_RUNS_ON, "    runs-on: [self-hosted, linux-fed-pr, ephemeral]\n"),
+    "hosted label added": (HIT_RUNS_ON, "    runs-on: [ubuntu-latest, self-hosted, linux-fed-pr]\n"),
+    "group split": (HIT_RUNS_ON, "    runs-on:\n      group: pr-tier\n      labels: [self-hosted, ephemeral]\n"),
+    "group with a hosted label": (HIT_RUNS_ON, "    runs-on:\n      group: pr-tier\n      labels: [ubuntu-latest]\n"),
 }
 
 # The allow rows R2 keeps open under #9455 (ruling abf38892 section 7).
@@ -731,16 +734,6 @@ REAL_UNCLASSIFIABLE = (
     (
         'batman-mode-acceptance.yml', 'rust-integration', 'Assert binary refuses /tmp write under R001 end-to-end',
         "command word '$BIN' is not a literal word",
-    ),
-    (
-        'cert-postgres-age.yml', 'cert-postgres-age',
-        'Assert certified stack versions (cert evidence, hard-fail on drift)',
-        "command word '$PSQL' is not a literal word",
-    ),
-    (
-        'cert-postgres-age.yml', 'cert-postgres-age',
-        'Ensure AGE + vector extensions present (best-effort — tier is pre-provisioned)',
-        "command word '$PSQL' is not a literal word",
     ),
     (
         'ci.yml', 'check', 'Free disk before tests (hosted image only,',
@@ -866,6 +859,7 @@ REAL_NOT_ANALYSED = (
 # The four violations reached once the covered forms no longer stop their jobs, without a row
 # before PR 9508: (workflow, job, step label, class, detail); kind violation, #9553, gate step.
 REAL_NEW_VIOLATIONS = (
+    ('ci.yml', 'classify', 'Decide the Check tiers (#8174)', 'iii', 'job output set at or after pull-request code ran'),
     ('ci.yml', 'classify', 'id:cls', 'iii', 'job output set at or after pull-request code ran'),
     ('ci.yml', 'select', 'Select jobs', 'iii', 'job output set at or after pull-request code ran'),
     (
@@ -902,7 +896,7 @@ REAL_RELEASE_VIOLATIONS = (
         'secret held before pull-request code ran can persist into it',
     ),
     (
-        'release.yml', 'homebrew', 'Download release assets, verify, and pin SHA256', 'i',
+        'release.yml', 'homebrew', 'Verify release assets and pin SHA256', 'i',
         'secret held before pull-request code ran can persist into it',
     ),
     (
@@ -961,7 +955,7 @@ REAL_RELEASE_VERDICTS = {
     ('release.yml', 'sbom'): 'i,ii',
 }
 REAL_UNCLASSIFIABLE_JOBS = frozenset((wf, job) for wf, job, _, _ in REAL_UNCLASSIFIABLE)
-REAL_FORM_JOB_COUNT = 10
+REAL_FORM_JOB_COUNT = 9
 PRUNE_STEP = "Prune stale runner TMPDIR (#8634)"
 WORKFLOW_CALL_ONLY = "workflow_call-only workflow has no caller in this repository"
 
@@ -1266,7 +1260,7 @@ class AllowTable(unittest.TestCase):
                        | {("ci.yml", "classify", "id:impact")})
         self.assertEqual([r.gate_step for r in tb.TAINT_ALLOW],
                          [(r.workflow, r.job, r.step) in gate_places for r in tb.TAINT_ALLOW])
-        self.assertEqual(sum(r.gate_step for r in tb.TAINT_ALLOW), 5)
+        self.assertEqual(sum(r.gate_step for r in tb.TAINT_ALLOW), 6)
 
     def test_9452_new_workflow_with_a_violating_job_and_no_row_fails(self) -> None:
         _need_module(self)
@@ -1325,9 +1319,14 @@ class PersistentRunnerTrustedTrigger(unittest.TestCase):
         _need_module(self)
         workflows, actions, files = _real()
         self.assertIn(HIT_RUNS_ON, workflows[HIT_WORKFLOW])
-        for split, replacement in HIT_SPLITS.items():
+        for split, spec in HIT_SPLITS.items():
             with self.subTest(split=split):
-                text = workflows[HIT_WORKFLOW].replace(HIT_RUNS_ON, replacement, 1)
+                if len(spec) == 3:
+                    _, old_env, new_env = spec
+                    text = workflows[HIT_WORKFLOW].replace(old_env, new_env, 1)
+                else:
+                    old_pat, replacement = spec
+                    text = workflows[HIT_WORKFLOW].replace(old_pat, replacement, 1)
                 self.assertNotEqual(text, workflows[HIT_WORKFLOW])
                 result = tb.scan_texts(dict(workflows, **{HIT_WORKFLOW: text}), actions, files)
                 self.assertEqual([u for u in result.unclassifiable if u.startswith(HIT_WORKFLOW)], [])
@@ -1357,9 +1356,8 @@ class PersistentRunnerTrustedTrigger(unittest.TestCase):
                     self.assertEqual(result.verdicts[key], "unclassifiable")
                 else:
                     self.assertIn(CLASS_IV, result.verdicts[key].split(","))
-        # Hosted on every leg: no R2 violation, and no row may cover it. Its suite step runs the
-        # checked-out tree, so the pre-scan of #9566 sends it to the full analysis: no PR code.
-        self.assertEqual(result.verdicts[HOSTED_SESSION_BOOT], "no-pr-code")
+        # Hosted on every leg: no R2 violation, and no row may cover it.
+        self.assertEqual(result.verdicts[HOSTED_SESSION_BOOT], "clean")
         self.assertNotIn(HOSTED_SESSION_BOOT, rows)
 
     def test_9452_r2_stale_row_for_a_gone_job_is_a_failure(self) -> None:
@@ -1557,6 +1555,7 @@ class RealWorkflows(unittest.TestCase):
         hits = {key: v for key, v in result.verdicts.items() if v not in ("clean", "no-pr-code", "trusted-only")}
         self.assertEqual(hits, {
             ("c8-precheck.yml", "required-contexts-gate"): "i",
+            ("cert-postgres-age.yml", "cert-postgres-age"): "i,iv",
             ("postgres-ignored.yml", "postgres-ignored"): "i,iv",
         } | REAL_RELEASE_VERDICTS | {key: "unclassifiable" for key in REAL_UNCLASSIFIABLE_JOBS})
 

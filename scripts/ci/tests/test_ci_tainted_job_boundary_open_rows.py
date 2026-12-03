@@ -69,20 +69,21 @@ OPERAND_PARAM_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 KIND_UNCLASSIFIABLE = "unclassifiable"
 KIND_VIOLATION = "violation"
 KIND_NOT_ANALYSED = "not-analysed"
-OPEN_PIN = 33
+OPEN_PIN = 31
 NOT_ANALYSED_PIN = 3
-# 33 after the pre-scan of #9566, 32 after stage 1 of #9455 removed the lifetime-tests R2 row, then 34 for
-# the two docker rows of #9570 the full analysis of every job reaches (9566 item 3).
-VIOLATION_PIN = 34
+# 33 after the pre-scan of #9566, 32 after stage 1 of #9455 removed the lifetime-tests R2 row, 34 for
+# the two docker rows of #9570 (9566 item 3), then 38 after #8236 (cert-postgres-age.yml tier_credential.py
+# --url-file, #9455) and #8174 (ci.yml/classify Decide the Check tiers, #9553).
+VIOLATION_PIN = 38
 PIN_CEILINGS = {KIND_UNCLASSIFIABLE: OPEN_PIN, KIND_VIOLATION: VIOLATION_PIN, KIND_NOT_ANALYSED: NOT_ANALYSED_PIN}
 # The name each kind's table carries in a pin line.
 TABLE_NAMES = {KIND_UNCLASSIFIABLE: "unclassifiable", KIND_VIOLATION: "allow", KIND_NOT_ANALYSED: "not-analysed"}
-PINS_LINE = "unclassifiable 33; not-analysed 3; violation 34"
+PINS_LINE = "unclassifiable 31; not-analysed 3; violation 38"
 
 # The fixed issue set of each kind; a row naming any other value is a finding.
 # 9561: the issue of a form the merge of the chain tip brought (baseline of the landing tree); the pre-scan
 # of #9566 leaves no row of 9534, 9547, 9559 or 9560.
-OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9535, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
+OPEN_ROW_ISSUES = (frozenset({9533}) | frozenset(range(9536, 9540)) | frozenset({9544, 9545, 9546, 9548, 9549})
                    | frozenset({9561}))
 NOT_ANALYSED_ROW_ISSUES = frozenset({9550, 9551, 9552})
 VIOLATION_ROW_ISSUES = frozenset({9454, 9455, 9456, 9471, 9553, 9570})
@@ -257,7 +258,6 @@ INSERT_AT_END = "end"
 # The issue of each row group (FACTS groups, ruling f367b2f1): (form, operand or NO-CLASS reason).
 GROUP_ISSUES = {
     (FORM_NOT_LITERAL, "$BIN"): 9533,
-    (FORM_NOT_LITERAL, "$PSQL"): 9535,
     (FORM_PY_MODULE, "os"): 9536,
     (FORM_PY_MODULE, "shutil"): 9536,
     (FORM_PY_MODULE, "subprocess"): 9536,
@@ -780,10 +780,11 @@ class KindsNeverMix(unittest.TestCase):
         _need_module(self)
         result = _real_scan()
         real = _tables()
-        # The four #9553 steps also hold an open row: that row never covers their violation.
+        # The four #9553 steps that also hold an open row: that row never covers their violation.
         for wf, job, step, klass, detail in REAL_NEW_VIOLATIONS:
+            if not any((r.workflow, r.job, r.step) == (wf, job, step) for r in tb.OPEN_ROWS):
+                continue
             with self.subTest(step=(wf, job, step)):
-                self.assertTrue(any((r.workflow, r.job, r.step) == (wf, job, step) for r in tb.OPEN_ROWS))
                 tables = dict(real)
                 tables[KIND_VIOLATION] = tuple(r for r in real[KIND_VIOLATION]
                                                if (r.workflow, r.job, r.step) != (wf, job, step))
