@@ -323,7 +323,13 @@ pub(crate) async fn export_links_page(
     };
     let mut planned: Vec<(MemoryLink, EdgePlan)> = Vec::with_capacity(rows.len());
     for r in &rows {
-        let link = pg_export_link_from_row(r)?;
+        let mut link = pg_export_link_from_row(r)?;
+        // #10409 / #10388 L-1 — match SQLite `export_page::links_page` and
+        // `export_links_with_attestation`: omit `"unsigned"` (`None`) while
+        // preserving non-unsigned levels so both backends emit identical link keys.
+        if link.attest_level.as_deref() == Some(crate::models::AttestLevel::Unsigned.as_str()) {
+            link.attest_level = None;
+        }
         let source = EndpointPos {
             in_page: in_page.contains(link.source_id.as_str()),
             before_page: flag(r, "s_before")?,

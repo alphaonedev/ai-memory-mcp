@@ -4148,7 +4148,10 @@ impl MemoryStore for SqliteStore {
 
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
         let conn = self.state.lock().await;
-        db::export_links(&conn).map_err(box_err)
+        // #10409 — match `PostgresStore::export_links` (L-1): omit `"unsigned"`
+        // while preserving non-unsigned levels so both backends emit identical
+        // link shapes (`db::export_links` keeps `attest_level: None` for L-8).
+        crate::portability::link_restore::export_links_with_attestation(&conn).map_err(box_err)
     }
 
     async fn read_atom_columns(
