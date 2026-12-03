@@ -467,3 +467,95 @@ fn second_build_same_schema_only_repairs_derived_state_after_a_snapshot_8677() {
     assert_eq!(triggers(image), 0, "snapshot predates the repair");
     assert_eq!(seeded_content(image), SEED_CONTENT);
 }
+
+// ---------------------------------------------------------------- GA Std 2 G-3
+
+/// GA Std 2 gap G-3: invoke the real compiled `ai-memory` CLI binary across
+/// `store`, `recall`, and `serve` against a schema-ahead SQLite database and
+/// assert every subcommand exits non-zero with actionable stderr naming both
+/// schema versions while leaving the DB file byte-identical (SHA-256) and
+/// creating zero `-wal`, `-shm`, or snapshot sidecars.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration child: runs the ai-memory binary built from this repo (child env isolation: #10183)"
+)]
+fn cli_binary_store_recall_serve_refuse_schema_ahead_byte_identical_std2() {
+    let _g = env_lock();
+    no_hatch();
+    let db_dir = fixture_dir();
+    let path = current_build_db(db_dir.path());
+    let ahead = current_schema_version() + NEWER_BUILD_SCHEMA_LEAD;
+    stamp(&path, ahead);
+
+    let hash_before = sha256_hex(&path);
+    let listing_before = dir_listing(db_dir.path());
+
+    // Isolated scratch HOME / XDG / TMPDIR in a separate directory so
+    // `dir_listing(db_dir.path())` inspects only the DB directory.
+    let child_env_dir = fixture_dir();
+    let home = child_env_dir.path().join("home");
+    let xdg = child_env_dir.path().join("xdg");
+    let tmp = child_env_dir.path().join("tmp");
+    for d in [&home, &xdg, &tmp] {
+        std::fs::create_dir_all(d).expect("mkdir child sandbox dir");
+    }
+
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "store",
+            &[
+                "store",
+                "--title",
+                "std2-refused-write",
+                "--content",
+                "must never be written to a schema-ahead DB",
+                "--namespace",
+                "std2",
+            ],
+        ),
+        ("recall", &["recall", "durable"]),
+        ("serve", &["serve", "--port", "0"]),
+    ];
+
+    let cur_str = current_schema_version().to_string();
+    let ahead_str = ahead.to_string();
+
+    for (label, subargs) in cases {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("TMPDIR", &tmp)
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .arg("--db")
+            .arg(&path)
+            .args(*subargs);
+        let out = cmd.output().expect("spawn ai-memory CLI binary");
+        assert!(
+            !out.status.success(),
+            "GA Std 2 G-3: `ai-memory {label}` must exit non-zero on schema-ahead DB (v{ahead} > v{cur_str})"
+        );
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains(&ahead_str) && combined.contains(&cur_str),
+            "GA Std 2 G-3: `ai-memory {label}` refusal must name both schema versions (v{ahead_str} and v{cur_str}); got:\n{combined}"
+        );
+        assert_eq!(
+            sha256_hex(&path),
+            hash_before,
+            "GA Std 2 G-3: `ai-memory {label}` must leave schema-ahead DB byte-identical"
+        );
+        assert_eq!(
+            dir_listing(db_dir.path()),
+            listing_before,
+            "GA Std 2 G-3: `ai-memory {label}` must create zero -wal/-shm/snapshot sidecars"
+        );
+    }
+    assert_eq!(seeded_content(&path), SEED_CONTENT);
+}

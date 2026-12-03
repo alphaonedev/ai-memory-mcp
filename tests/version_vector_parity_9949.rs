@@ -39,6 +39,7 @@
 #![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
+use ai_memory::db::ReflectInput;
 use ai_memory::federation::identity::resolver::local_node_identity;
 use ai_memory::models::field_names::VERSION_VECTOR;
 use ai_memory::models::{CaptureTurnWrite, EditSource, Memory, RecoverTurnWrite, Tier};
@@ -249,9 +250,12 @@ enum Funnel {
     RecoverTurn,
     ApplyRemoteMemory,
     Supersede,
+    Reflect,
 }
 
 impl Funnel {
+    /// The nine funnels shipped in #9949 (kept verbatim because the repo-wide
+    /// `count-assertion-declared` gate resolves `const ALL` globally).
     const ALL: [Self; 9] = [
         Self::Store,
         Self::StoreWithEmbedding,
@@ -263,6 +267,19 @@ impl Funnel {
         Self::ApplyRemoteMemory,
         Self::Supersede,
     ];
+
+    /// Every funnel in the parity contract (#9949 + #10391 `Reflect`).
+    fn parity_funnels() -> Vec<Self> {
+        let mut out = Self::ALL.to_vec();
+        out.push(Self::Reflect);
+        out
+    }
+
+    /// Whether this funnel mints its own wall-clock `updated_at` rather than
+    /// accepting the caller's clock.
+    const fn uses_wall_clock(self) -> bool {
+        matches!(self, Self::Supersede | Self::Reflect)
+    }
 
     /// Unique per clock case: `(title, namespace)` is the upsert key.
     fn title(self, case: usize) -> String {
@@ -280,9 +297,9 @@ enum Expect {
 
 /// SQLite: `store_with_embedding` is deliberately unimplemented (the sqlite
 /// create funnel writes the vector out of band); every other local write
-/// lands in `storage::insert_inner` and stamps; the federation apply keeps
-/// the source clock.
-const SQLITE_EXPECTED: [(Funnel, Expect); 9] = [
+/// lands in `storage::insert_inner` or `insert_with_conflict(Error)` and
+/// stamps; the federation apply keeps the source clock.
+const SQLITE_EXPECTED: [(Funnel, Expect); 10] = [
     (Funnel::Store, Expect::LocalStamp),
     (Funnel::StoreWithEmbedding, Expect::Unsupported),
     (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalStamp),
@@ -292,11 +309,12 @@ const SQLITE_EXPECTED: [(Funnel, Expect); 9] = [
     (Funnel::RecoverTurn, Expect::LocalStamp),
     (Funnel::ApplyRemoteMemory, Expect::SourceKept),
     (Funnel::Supersede, Expect::LocalStamp),
+    (Funnel::Reflect, Expect::LocalStamp),
 ];
 
 /// PostgreSQL: the same rule for the same operation.
 #[cfg(feature = "sal-postgres")]
-const PG_EXPECTED: [(Funnel, Expect); 9] = [
+const PG_EXPECTED: [(Funnel, Expect); 10] = [
     (Funnel::Store, Expect::LocalStamp),
     (Funnel::StoreWithEmbedding, Expect::LocalStamp),
     (Funnel::StoreWithEmbeddingNoOverwrite, Expect::LocalStamp),
@@ -306,6 +324,7 @@ const PG_EXPECTED: [(Funnel, Expect); 9] = [
     (Funnel::RecoverTurn, Expect::LocalStamp),
     (Funnel::ApplyRemoteMemory, Expect::SourceKept),
     (Funnel::Supersede, Expect::LocalStamp),
+    (Funnel::Reflect, Expect::LocalStamp),
 ];
 
 fn ctx() -> CallerContext {
@@ -361,6 +380,33 @@ fn seed_memory(case: usize) -> Memory {
     Memory {
         created_at: SEED_AT.to_string(),
         ..memory(Funnel::Supersede, case, SEED_AT)
+    }
+}
+
+/// A source memory for `Funnel::Reflect` (#10391), seeded per clock case
+/// with a distinct title so it never collides with the reflection's own title.
+fn reflect_source_memory(case: usize) -> Memory {
+    Memory {
+        title: format!("vv-parity-9949 ReflectSource case {case}"),
+        created_at: SEED_AT.to_string(),
+        ..memory(Funnel::Reflect, case, SEED_AT)
+    }
+}
+
+/// Reflection input carrying the source peer clock (#10391).
+fn reflect_input(case: usize, source_id: String) -> ReflectInput {
+    ReflectInput {
+        source_ids: vec![source_id],
+        title: Funnel::Reflect.title(case),
+        content: format!("reflection content case {case}"),
+        namespace: Some(NAMESPACE.to_string()),
+        tier: Tier::Long,
+        tags: vec!["vv-9949".to_string()],
+        priority: 5,
+        confidence: 0.75,
+        source: "import".to_string(),
+        agent_id: AGENT.to_string(),
+        metadata: source_metadata(),
     }
 }
 
@@ -420,9 +466,9 @@ async fn refused_rows_left<S: MemoryStore + ?Sized>(
         .enumerate()
         .filter(|(_, c)| matches!(stored(c), Stored::Refused(_)))
         .flat_map(|(case, _)| {
-            Funnel::ALL
+            Funnel::parity_funnels()
                 .into_iter()
-                .filter(|f| *f != Funnel::Supersede)
+                .filter(|f| !f.uses_wall_clock())
                 .map(move |f| f.title(case))
         })
         .collect();
@@ -534,6 +580,17 @@ async fn write_via_trait<S: MemoryStore + ?Sized>(
             .map(|r| r.memory_id),
         Funnel::ApplyRemoteMemory => store.apply_remote_memory(&ctx, &mem).await,
         Funnel::Supersede => unreachable!("supersede is a backend-inherent funnel"),
+        Funnel::Reflect => {
+            let source_id = store.store(&ctx, &reflect_source_memory(case)).await?;
+            let input = reflect_input(case, source_id);
+            store
+                .reflect(&ctx, &input, None)
+                .await
+                .map(|r| r.id)
+                .map_err(|e| StoreError::InvalidInput {
+                    detail: e.to_string(),
+                })
+        }
     }
 }
 
@@ -583,7 +640,7 @@ fn assert_cell(
             };
         }
         (Expect::LocalStamp | Expect::SourceKept, Stored::Refused(reason))
-            if funnel != Funnel::Supersede =>
+            if !funnel.uses_wall_clock() =>
         {
             return match outcome {
                 Err(StoreError::IntegrityFailed { detail }) if detail == reason => None,
@@ -603,7 +660,7 @@ fn assert_cell(
     };
     if let Some(stored_at) = stored_at
         && expect == Expect::LocalStamp
-        && funnel != Funnel::Supersede
+        && !funnel.uses_wall_clock()
         && row.updated_at != stored_at
     {
         return Some(format!(
@@ -699,12 +756,13 @@ async fn sqlite_every_write_funnel_stamps_the_version_vector_by_the_shared_rule_
 /// Both tables cover every funnel exactly once, in the same order.
 #[test]
 fn the_parity_tables_cover_every_funnel_9949() {
+    let expected = Funnel::parity_funnels();
     let sqlite: Vec<Funnel> = SQLITE_EXPECTED.iter().map(|(f, _)| *f).collect();
-    assert_eq!(sqlite, Funnel::ALL.to_vec());
+    assert_eq!(sqlite, expected);
     #[cfg(feature = "sal-postgres")]
     {
         let pg: Vec<Funnel> = PG_EXPECTED.iter().map(|(f, _)| *f).collect();
-        assert_eq!(pg, Funnel::ALL.to_vec());
+        assert_eq!(pg, expected);
     }
 }
 

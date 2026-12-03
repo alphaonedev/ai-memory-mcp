@@ -356,3 +356,227 @@ async fn pg_exact_version_hatch_admits_and_skips_the_bootstrap_replay_2445() {
 
     scratch.destroy().await;
 }
+
+/// Seed one durable memory row in the scratch PG store and return its count.
+async fn seed_durable_row(url: &str, id: &str) {
+    let pool = admin_pool(url).await;
+    sqlx::query(
+        "INSERT INTO memories (id, title, content, namespace, tier, source, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'std2-guard', 'long', 'std2-guard', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+    )
+    .bind(id)
+    .bind("std2 durable row")
+    .bind("durable payload that must survive refused schema-guard connects")
+    .execute(&pool)
+    .await
+    .expect("seed durable memory row");
+    pool.close().await;
+}
+
+async fn count_seeded_row(url: &str, id: &str) -> i64 {
+    let pool = admin_pool(url).await;
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .expect("count seeded row");
+    pool.close().await;
+    n
+}
+
+/// GA Std 2 gap G-2 (#2555 PG parity): a poisoned `schema_version` above
+/// `MAX_SCHEMA_VERSION` is refused even if `AI_MEMORY_ALLOW_SCHEMA_AHEAD`
+/// names that poisoned number, leaving the schema and durable rows untouched.
+#[tokio::test]
+async fn pg_poisoned_schema_version_refused_and_leaves_store_untouched_2555() {
+    let Some(admin_url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
+        return;
+    };
+    let _g = env_lock().await;
+    let scratch = ScratchDb::create(&admin_url, "poison").await;
+    drop(
+        PostgresStore::connect(&scratch.url)
+            .await
+            .expect("greenfield connect"),
+    );
+    seed_durable_row(&scratch.url, "m-std2-poison-2555").await;
+
+    // Above `src/storage/migrations.rs::MAX_SCHEMA_VERSION` (100_000).
+    let poisoned: i64 = 100_001;
+    // Drop any CHECK constraint on schema_version if present so we can inject
+    // a poisoned stamp directly (matching the SQLite #2555 test posture).
+    {
+        let pool = admin_pool(&scratch.url).await;
+        let constraints: Vec<String> = sqlx::query_scalar(
+            "SELECT conname::text FROM pg_constraint \
+             WHERE conrelid = 'schema_version'::regclass AND contype = 'c'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("list schema_version check constraints");
+        for con in constraints {
+            sqlx::query(&format!(
+                "ALTER TABLE schema_version DROP CONSTRAINT \"{con}\""
+            ))
+            .execute(&pool)
+            .await
+            .expect("drop check constraint for poison injection");
+        }
+        pool.close().await;
+    }
+    stamp(&scratch.url, poisoned).await;
+    let before = column_fingerprint(&scratch.url).await;
+
+    // Refused without hatch.
+    // SAFETY: serialised by `_g`.
+    unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
+    let err = PostgresStore::connect(&scratch.url)
+        .await
+        .err()
+        .expect("poisoned schema_version must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&poisoned.to_string()),
+        "refusal must name the poisoned version {poisoned}: {msg}"
+    );
+
+    // Refused EVEN when the hatch names the exact poisoned version.
+    // SAFETY: serialised by `_g`.
+    unsafe { std::env::set_var(ENV_ALLOW_SCHEMA_AHEAD, poisoned.to_string()) };
+    let err_with_hatch = PostgresStore::connect(&scratch.url)
+        .await
+        .err()
+        .expect("poisoned schema_version must ignore AI_MEMORY_ALLOW_SCHEMA_AHEAD");
+    let msg_hatch = err_with_hatch.to_string();
+    assert!(
+        msg_hatch.contains(&poisoned.to_string()),
+        "hatched refusal must still name the poisoned version {poisoned}: {msg_hatch}"
+    );
+    // SAFETY: serialised by `_g`.
+    unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
+
+    assert_eq!(column_fingerprint(&scratch.url).await, before);
+    assert_eq!(
+        count_seeded_row(&scratch.url, "m-std2-poison-2555").await,
+        1
+    );
+    scratch.destroy().await;
+}
+
+/// GA Std 2 gap G-2 (#2564 PG parity): a populated PG store whose
+/// `schema_version` row is deleted, zeroed, or negative MUST be refused
+/// fail-closed without mutating schema or durable rows.
+#[tokio::test]
+async fn pg_zeroed_or_deleted_schema_stamp_on_populated_store_refused_2564() {
+    let Some(admin_url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
+        return;
+    };
+    let _g = env_lock().await;
+    // SAFETY: serialised by `_g`.
+    unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
+    let scratch = ScratchDb::create(&admin_url, "zeroed").await;
+    drop(
+        PostgresStore::connect(&scratch.url)
+            .await
+            .expect("greenfield connect"),
+    );
+    seed_durable_row(&scratch.url, "m-std2-zeroed-2564").await;
+    let before = column_fingerprint(&scratch.url).await;
+
+    // 1. Deleted schema_version rows on populated store.
+    {
+        let pool = admin_pool(&scratch.url).await;
+        sqlx::query("DELETE FROM schema_version")
+            .execute(&pool)
+            .await
+            .expect("delete schema_version rows");
+        pool.close().await;
+    }
+    assert!(
+        PostgresStore::connect(&scratch.url).await.is_err(),
+        "deleted schema_version on populated PG store must be refused"
+    );
+
+    // 2. Zeroed and negative schema_version on populated store.
+    for bad_ver in [0_i64, -1_i64] {
+        stamp(&scratch.url, bad_ver).await;
+        assert!(
+            PostgresStore::connect(&scratch.url).await.is_err(),
+            "schema_version={bad_ver} on populated PG store must be refused"
+        );
+    }
+
+    assert_eq!(column_fingerprint(&scratch.url).await, before);
+    assert_eq!(
+        count_seeded_row(&scratch.url, "m-std2-zeroed-2564").await,
+        1
+    );
+    scratch.destroy().await;
+}
+
+/// GA Std 2 gap G-2 (#2445 negative hatch PG parity): boolean tokens, typos,
+/// and off-by-one version numbers in `AI_MEMORY_ALLOW_SCHEMA_AHEAD` MUST all
+/// fail closed on live PostgreSQL, leaving schema and rows untouched.
+#[tokio::test]
+async fn pg_negative_hatch_values_fail_closed_and_leave_store_untouched_2445() {
+    let Some(admin_url) = postgres_url() else {
+        eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL unset");
+        return;
+    };
+    let _g = env_lock().await;
+    let scratch = ScratchDb::create(&admin_url, "neghatch").await;
+    drop(
+        PostgresStore::connect(&scratch.url)
+            .await
+            .expect("greenfield connect"),
+    );
+    seed_durable_row(&scratch.url, "m-std2-neghatch-2445").await;
+
+    let ahead = tip() + 5;
+    stamp(&scratch.url, ahead).await;
+    let before = column_fingerprint(&scratch.url).await;
+
+    let wrong_low = (ahead - 1).to_string();
+    let wrong_high = (ahead + 1).to_string();
+    for bad_hatch in [
+        "1",
+        "true",
+        "yes",
+        "all",
+        "",
+        wrong_low.as_str(),
+        wrong_high.as_str(),
+    ] {
+        // SAFETY: serialised by `_g`.
+        unsafe { std::env::set_var(ENV_ALLOW_SCHEMA_AHEAD, bad_hatch) };
+        let err = PostgresStore::connect(&scratch.url)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("negative hatch {bad_hatch:?} must fail closed"));
+        assert!(
+            matches!(err, StoreError::SchemaAheadOfBinary { .. }),
+            "negative hatch {bad_hatch:?} must return SchemaAheadOfBinary; got {err:?}"
+        );
+        assert_eq!(
+            err.code(),
+            ai_memory::errors::error_codes::SCHEMA_AHEAD_OF_BINARY
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&format!("v{ahead}")) && msg.contains(&format!("v{}", tip())),
+            "negative hatch {bad_hatch:?} refusal must name v{ahead} and v{}: {msg}",
+            tip()
+        );
+    }
+    // SAFETY: serialised by `_g`.
+    unsafe { std::env::remove_var(ENV_ALLOW_SCHEMA_AHEAD) };
+
+    assert_eq!(column_fingerprint(&scratch.url).await, before);
+    assert_eq!(
+        count_seeded_row(&scratch.url, "m-std2-neghatch-2445").await,
+        1
+    );
+    scratch.destroy().await;
+}

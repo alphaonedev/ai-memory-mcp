@@ -262,6 +262,14 @@ impl Command {
         matches!(self, Command::Serve(_) | Command::Curator(_))
     }
 
+    /// #3003 / #8752 — true for `ai-memory doctor --posture <name>`, which
+    /// renders the posture report and exits with the contracted code 2 even
+    /// when `AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE` is failing or
+    /// holds an unrecognised token.
+    const fn is_posture_doctor(&self) -> bool {
+        matches!(self, Self::Doctor(a) if a.posture.is_some())
+    }
+
     /// The `--store-url` value as typed on argv, for a command that
     /// [`Command::binds_store_url`]. `None` on a build without
     /// `--features sal` (the flag does not exist there) — the environment
@@ -1329,7 +1337,7 @@ pub(crate) async fn enforce_admin_header_trust_boot_gate(
     mtls_allowlist: Option<&std::path::Path>,
 ) -> Result<()> {
     let posture_engaged = crate::security_profile::is_asi_hard()
-        || crate::enterprise_federation_posture::enterprise_federation_posture_required();
+        || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?;
     if !(posture_engaged && crate::handlers::admin_role::admin_header_trust_enabled()) {
         return Ok(());
     }
@@ -1381,7 +1389,7 @@ pub(crate) fn enforce_unattested_admin_boot_gate(
         return Ok(());
     };
     let posture_engaged = crate::security_profile::is_asi_hard()
-        || crate::enterprise_federation_posture::enterprise_federation_posture_required();
+        || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?;
     crate::handlers::admin_role::unattested_admin_boot_decision(Some(reason), posture_engaged)
 }
 
@@ -1497,7 +1505,15 @@ pub async fn run(
     // `main.rs` already ran the REFUSAL half of this same evaluation.
     // Gated on the opt-in require-flag so a deployment that never opted
     // into §5.3 certification gets a byte-identical boot log.
-    if crate::enterprise_federation_posture::enterprise_federation_posture_required() {
+    let ef_posture_armed = if cli.command.is_posture_doctor() {
+        matches!(
+            crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required(),
+            Ok(true)
+        )
+    } else {
+        crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()?
+    };
+    if ef_posture_armed {
         let checks = crate::enterprise_federation_posture::evaluate(app_config);
         let mut fail_count = 0usize;
         for c in &checks {

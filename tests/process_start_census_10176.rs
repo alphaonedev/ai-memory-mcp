@@ -258,6 +258,7 @@ const START_ROWS: &[(&str, usize)] = &[
     ("tests/crdt_merge_convergence_4030_4031_4032.rs", 1),
     ("tests/credential_display_funnel_8741.rs", 1),
     ("tests/credential_to_sink_3711.rs", 1),
+    ("tests/cross_build_db_compat_8677.rs", 1),
     ("tests/curator_once_bounded_8779.rs", 2),
     ("tests/daemon_signer_ratchet_10074.rs", 1),
     ("tests/deployment_shape_posture_3700.rs", 1),

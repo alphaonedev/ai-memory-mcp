@@ -15815,7 +15815,13 @@ impl PostgresStore {
         .await?;
 
         // ─── 6. Atomic insert + N links inside a single tx ──────────
-        let now = Utc::now().to_rfc3339();
+        // #10391 — mint one `PgWriteClock` so `created_at`, `updated_at`,
+        // `reflection_created_at`, and the local `version_vector` stamp all
+        // bind the exact same microsecond-normalised UTC instant.
+        let reflect_clock = PgWriteClock::now()
+            .map_err(|e| ReflectError::Database(format!("reflect clock: {e}")))?;
+        let created_at_dt = reflect_clock.instant();
+        let now = created_at_dt.to_rfc3339();
         let mut metadata = match input.metadata.clone() {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
@@ -15850,9 +15856,6 @@ impl PostgresStore {
             .map_err(|e| ReflectError::Validation(e.to_string()))?;
 
         let new_id = uuid::Uuid::new_v4().to_string();
-        let created_at_dt = chrono::DateTime::parse_from_rfc3339(&now)
-            .map_err(|e| ReflectError::Database(format!("parse now: {e}")))?
-            .with_timezone(&Utc);
         let tags_json = serde_json::to_value(&input.tags)
             .map_err(|e| ReflectError::Database(serialize_err("tags", e)))?;
 
@@ -16114,7 +16117,9 @@ impl PostgresStore {
         .bind(0_i64)
         .bind(created_at_dt)
         .bind(created_at_dt)
-        .bind(&metadata_value)
+        // #10391 — stamp local `version_vector` at `reflect_clock` (parity with
+        // every other local write funnel and SQLite `insert_with_conflict`).
+        .bind(local_stamped_metadata(&metadata_value, reflect_clock))
         .bind(new_depth_i32)
         .bind(crate::models::MemoryKind::Reflection.as_str())
         .bind(mentioned_entity_id.as_deref())
@@ -33117,9 +33122,18 @@ impl MemoryStore for PostgresStore {
     }
 
     async fn export_links(&self) -> StoreResult<Vec<MemoryLink>> {
-        // Delegate to the existing `list_links` trait method (no
-        // namespace filter ⇒ full graph).
-        self.list_links(None).await
+        // #10409 / #10388 L-1 — match `export_links_with_attestation` and
+        // `SqliteStore::export_links`: omit `"unsigned"` (`attest_level: None`)
+        // while keeping non-unsigned levels (`self_signed`, `peer_attested`, …)
+        // so both backends emit identical link shapes (while `list_links` keeps
+        // surfacing the stored level verbatim for read APIs).
+        let mut links = self.list_links(None).await?;
+        for link in &mut links {
+            if link.attest_level.as_deref() == Some(crate::models::AttestLevel::Unsigned.as_str()) {
+                link.attest_level = None;
+            }
+        }
+        Ok(links)
     }
 
     async fn read_atom_columns(

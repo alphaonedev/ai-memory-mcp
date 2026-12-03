@@ -1796,45 +1796,144 @@ async fn pg_the_comparison_catches_every_mutation_class_9944() {
 
 // ── 3-agent vote (71472661) T-3 / T-5 / T-7 and the unsigned == absent pin ──
 
-/// The SQLite export shape of the same links: an `unsigned` level is omitted,
-/// where the Postgres export sends it (conductor ruling on L-1).
-fn strip_unsigned_levels(body: &mut Value) {
+/// Stamp an explicit `"attest_level": "unsigned"` onto every unsigned link in
+/// an exported bundle so the L-1 equivalence test proves an explicit
+/// `"unsigned"` claim and an absent `attest_level` (now the unified export
+/// shape on both SQLite and Postgres since #10409) land identical rows.
+fn add_explicit_unsigned_levels(body: &mut Value) -> usize {
+    let mut added = 0usize;
     for l in body_links(body).iter_mut() {
-        if l.get("attest_level").and_then(Value::as_str) == Some(UNSIGNED_ATTEST_LEVEL) {
+        if !is_signed(l) {
             l.as_object_mut()
                 .expect("link object")
-                .remove("attest_level");
+                .insert("attest_level".to_string(), json!(UNSIGNED_ATTEST_LEVEL));
+            added += 1;
         }
     }
+    added
 }
 
 /// Conductor ruling on L-1: the attestation rule treats an explicit
-/// "unsigned" level and an absent one identically, so a Postgres-made bundle
-/// (levels sent) and a SQLite-made bundle (unsigned levels omitted) of the
-/// same links land equal rows on Postgres.
+/// "unsigned" level and an absent one identically, so a bundle carrying
+/// explicit `"attest_level": "unsigned"` and a native export (level omitted
+/// on both SQLite and Postgres since #10409) land equal rows on Postgres.
 #[tokio::test(flavor = "multi_thread")]
 async fn pg_import_treats_unsigned_and_absent_levels_alike_10388() {
     let Some(admin) = admin_url() else { return };
     let (_src_db, src) = scratch_store(&admin).await;
-    let (_pg_db, pg_made) = scratch_store(&admin).await;
-    let (_sq_db, sqlite_made) = scratch_store(&admin).await;
+    let (_pg_db, absent_dst) = scratch_store(&admin).await;
+    let (_sq_db, explicit_dst) = scratch_store(&admin).await;
     let _corpus = seed(&src, MAIN_CELL_SEALED).await;
-    let mut stripped = 0usize;
-    router_export_import(&src, &pg_made).await;
-    router_export_import_with(&src, &sqlite_made, |body| {
-        let before = body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
-        strip_unsigned_levels(body);
-        stripped = before - body.to_string().matches(UNSIGNED_ATTEST_LEVEL).count();
+    let mut added = 0usize;
+    router_export_import(&src, &absent_dst).await;
+    router_export_import_with(&src, &explicit_dst, |body| {
+        added += add_explicit_unsigned_levels(body);
     })
     .await;
-    assert!(stripped > 0, "the corpus carries no unsigned link to strip");
-    let (a, b) = (snapshot(&pg_made).await, snapshot(&sqlite_made).await);
+    assert!(added > 0, "the corpus carries no unsigned link to stamp");
+    let (a, b) = (snapshot(&absent_dst).await, snapshot(&explicit_dst).await);
     assert!(!restored_links(&a).is_empty(), "no link landed");
     assert_eq!(
         restored_links(&a),
         restored_links(&b),
         "an absent level landed differently from an explicit unsigned one"
     );
+}
+
+/// #10409 — SQLite and PostgreSQL export identical link shapes: neither
+/// `export_links()` nor `GET /api/v1/export` emits `attest_level` on any link
+/// (unsigned or signed), and exporting the same corpus from both backends
+/// yields identical JSON key sets per link.
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_and_postgres_export_identical_link_keys_10409() {
+    let Some(admin) = admin_url() else { return };
+    let (_pg_db, pg_store) = scratch_store(&admin).await;
+    let _corpus = seed(&pg_store, MAIN_CELL_SEALED).await;
+
+    // Seed the exact same memories & links into a SQLite store via `migrate`.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let sq_path = dir.path().join("sqlite-10409.db");
+    let sq_store = ai_memory::store::sqlite::SqliteStore::open(&sq_path).expect("open sqlite");
+    let report = ai_memory::migrate::migrate(&pg_store, &sq_store, 50, None, false).await;
+    assert!(
+        report.errors.is_empty(),
+        "migrate pg->sqlite errors: {:?}",
+        report.errors
+    );
+
+    // 1. Compare `MemoryStore::export_links()` shapes across both backends.
+    let mut pg_links = pg_store.export_links().await.expect("pg export_links");
+    let mut sq_links = sq_store.export_links().await.expect("sq export_links");
+    assert!(!pg_links.is_empty(), "corpus must have links");
+    assert_eq!(pg_links.len(), sq_links.len(), "same link count");
+    pg_links.sort_by(|a, b| {
+        (&a.source_id, &a.target_id, a.relation.as_str()).cmp(&(
+            &b.source_id,
+            &b.target_id,
+            b.relation.as_str(),
+        ))
+    });
+    sq_links.sort_by(|a, b| {
+        (&a.source_id, &a.target_id, a.relation.as_str()).cmp(&(
+            &b.source_id,
+            &b.target_id,
+            b.relation.as_str(),
+        ))
+    });
+    for (pg_l, sq_l) in pg_links.iter().zip(sq_links.iter()) {
+        assert_eq!(
+            pg_l.attest_level, sq_l.attest_level,
+            "#10409: Postgres and SQLite export_links must agree on attest_level"
+        );
+        assert_ne!(
+            pg_l.attest_level.as_deref(),
+            Some(UNSIGNED_ATTEST_LEVEL),
+            "#10409: exported links must omit explicit 'unsigned' attest_level"
+        );
+        let pg_val = serde_json::to_value(pg_l).expect("pg json");
+        let sq_val = serde_json::to_value(sq_l).expect("sq json");
+        let pg_keys: std::collections::BTreeSet<&str> = pg_val
+            .as_object()
+            .expect("pg obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let sq_keys: std::collections::BTreeSet<&str> = sq_val
+            .as_object()
+            .expect("sq obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            pg_keys, sq_keys,
+            "#10409: link JSON keys must match across Postgres and SQLite"
+        );
+    }
+
+    // 2. Compare `GET /api/v1/export` paged export links on Postgres: unsigned
+    //    links omit `attest_level`, signed links carry their attested level.
+    ai_memory::handlers::admin_role::mark_request_authn_configured(true);
+    let pg_router = router_for(pg_store.clone());
+    let req = admin_request("GET", "/api/v1/export?limit=100")
+        .body(Body::empty())
+        .expect("export req");
+    let (status, page) = send(&pg_router, req).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let page_links = page["links"].as_array().expect("links array");
+    assert!(!page_links.is_empty(), "export page must carry links");
+    for l in page_links {
+        if is_signed(l) {
+            assert!(
+                l.get("attest_level").and_then(Value::as_str).is_some(),
+                "#10409: signed link on GET /api/v1/export must carry its attested level: {l}"
+            );
+        } else {
+            assert!(
+                l.get("attest_level").is_none(),
+                "#10409: unsigned link on GET /api/v1/export must omit attest_level: {l}"
+            );
+        }
+    }
 }
 
 /// T-5 / T-7: the Postgres admin receipt counts every link the request
