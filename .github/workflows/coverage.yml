@@ -537,7 +537,7 @@ jobs:
         run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
 
       - name: Save HuggingFace models (#9509)
-        if: steps.hf_restore.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && steps.hf_restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.HF_HOME }}/hub

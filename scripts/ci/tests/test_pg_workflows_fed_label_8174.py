@@ -273,6 +273,7 @@ KEY_RX = re.compile(r"^([A-Za-z_][\w-]*)\s*:")
 ENV_KEYS_BY_WORKFLOW = {
     "postgres-ignored.yml": (
         (
+            "AI_MEMORY_EMBED_OFFLINE",
             "CARGO_TERM_COLOR",
             "SELF_HOSTED_TARGET_CAP_BYTES",
             "CARGO_INCREMENTAL",
@@ -283,6 +284,7 @@ ENV_KEYS_BY_WORKFLOW = {
     ),
     "cert-postgres-age.yml": (
         (
+            "AI_MEMORY_EMBED_OFFLINE",
             "CARGO_TERM_COLOR",
             "SELF_HOSTED_TARGET_CAP_BYTES",
             "CARGO_INCREMENTAL",
@@ -317,6 +319,7 @@ EXPECTED_SKELETON_IGNORED = (
     '  group: pg-ignored-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || github.event.pull_request.number || github.ref_name }}',
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
     'env:',
+    '  AI_MEMORY_EMBED_OFFLINE: "1"',
     '  CARGO_TERM_COLOR: always',
     '  SELF_HOSTED_TARGET_CAP_BYTES: 42949672960',
     '  CARGO_INCREMENTAL: "0"',
@@ -345,6 +348,7 @@ EXPECTED_SKELETON_CERT = (
     '  group: cert-pg-age-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref || github.event.pull_request.number || github.ref_name }}',
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
     'env:',
+    '  AI_MEMORY_EMBED_OFFLINE: "1"',
     '  CARGO_TERM_COLOR: always',
     '  SELF_HOSTED_TARGET_CAP_BYTES: 42949672960',
     '  CARGO_INCREMENTAL: "0"',
@@ -1241,8 +1245,8 @@ MUTATIONS = {
         STEP_HEAD + "        if: steps.docs.outputs.docs_only != 'true'\n        shell: bash -e {0}\n        run: |\n",
     ),
     "M35 RUNNER_OS in the workflow-level env block": (
-        "env:\n  CARGO_TERM_COLOR: always\n",
-        "env:\n  CARGO_TERM_COLOR: always\n  RUNNER_OS: macOS\n",
+        '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n',
+        '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n  RUNNER_OS: macOS\n',
     ),
     "M12 nproc added": (GUARD_END, GUARD_END + "          nproc\n"),
     "M13 /proc/meminfo added": (GUARD_END, GUARD_END + "          cat /proc/meminfo\n"),
@@ -1434,8 +1438,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 "workflow-level env key added: RUNNER_OS",
                 self._added(
                     0,
-                    "env:\n  CARGO_TERM_COLOR: always\n",
-                    "env:\n  CARGO_TERM_COLOR: always\n  RUNNER_OS: macOS\n",
+                    '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n',
+                    '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n  RUNNER_OS: macOS\n',
                     "  RUNNER_OS: macOS",
                 ),
                 "RUNNER_OS outside the Point-at run block: RUNNER_OS: macOS",
@@ -1509,8 +1513,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
 
     def test_heal_script_named_outside_the_point_at_run_block_is_refused(self):
         got = self._defects(
-            "env:\n  CARGO_TERM_COLOR: always\n",
-            "env:\n  CARGO_TERM_COLOR: always\n  HEAL: scripts/ci/ensure-age-extension.py\n",
+            '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n',
+            '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n  HEAL: scripts/ci/ensure-age-extension.py\n',
         )
         self.assertEqual(
             got,
@@ -1518,8 +1522,8 @@ class PgWorkflowsRunOnEitherFedNode(unittest.TestCase):
                 "workflow-level env key added: HEAL",
                 self._added(
                     0,
-                    "env:\n  CARGO_TERM_COLOR: always\n",
-                    "env:\n  CARGO_TERM_COLOR: always\n  HEAL: scripts/ci/ensure-age-extension.py\n",
+                    '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n',
+                    '  AI_MEMORY_EMBED_OFFLINE: "1"\n  CARGO_TERM_COLOR: always\n  HEAL: scripts/ci/ensure-age-extension.py\n',
                     "  HEAL: scripts/ci/ensure-age-extension.py",
                 ),
                 "ensure-age-extension.py outside the Point-at run block: HEAL: scripts/ci/ensure-age-extension.py",
