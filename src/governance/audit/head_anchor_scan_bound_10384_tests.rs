@@ -186,3 +186,40 @@ fn head_anchor_scan_budget_exceeded_preserves_tail_rollback_evidence_10384() {
         },
     );
 }
+
+#[test]
+fn head_anchor_scan_skips_invalid_utf8_prefix_and_reports_evidence_10384() {
+    run_10384_child(
+        "invalid_utf8_prefix",
+        "governance::audit::head_anchor_scan_bound_10384_tests::head_anchor_scan_skips_invalid_utf8_prefix_and_reports_evidence_10384",
+        || {
+            let (dir, kp) = enrol_sandbox_witness();
+            let log_path = dir.join(HEAD_ANCHOR_LOG_FILENAME);
+            let foreign = signed_anchor_line(&kp, FOREIGN_DB_ID, 1);
+            let valid_target = signed_anchor_line(&kp, TARGET_DB_ID, 17);
+            {
+                let f = std::fs::File::create(&log_path).expect("create invalid-utf8 log");
+                let mut w = std::io::BufWriter::new(f);
+                // Place a foreign anchor and a non-UTF-8 line BEFORE the valid signed anchor
+                // in a small (< 4 MiB) log: neither may abort the scan or fail open.
+                writeln!(w, "{foreign}").expect("write foreign");
+                w.write_all(b"\xff\xfe\xfd not valid utf8\n")
+                    .expect("write invalid utf8");
+                writeln!(w, "{valid_target}").expect("write valid target");
+                w.flush().expect("flush");
+            }
+
+            assert_eq!(read_head_anchor_high_water(Some(TARGET_DB_ID)), Some(17));
+            let rolled_back = compute_rollback_verdict_for_report(5, Some(TARGET_DB_ID));
+            assert!(
+                matches!(rolled_back, RollbackCheck::Evidence { .. }),
+                "#10384: valid anchor after invalid UTF-8 line must report Evidence for (5, Some(TARGET_DB_ID)); got {rolled_back:?}"
+            );
+            let wiped_db = compute_rollback_verdict_for_report(0, None);
+            assert!(
+                matches!(wiped_db, RollbackCheck::Evidence { .. }),
+                "#10384: valid anchor after invalid UTF-8 line must report Evidence for wiped DB (0, None), never NotApplicable; got {wiped_db:?}"
+            );
+        },
+    );
+}

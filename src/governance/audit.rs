@@ -5609,33 +5609,44 @@ fn scan_head_anchor_log(db_id: Option<&str>) -> AnchorScan {
         truncated = true;
     }
     let mut reader = BufReader::new(f);
-    let mut line = String::new();
+    let mut raw = Vec::new();
     if truncated {
-        // Discard the partial line landed on by the mid-file seek.
-        let _ = reader.read_line(&mut line);
-        line.clear();
+        // Discard the partial line landed on by the mid-file seek; fail closed on I/O error.
+        if reader.read_until(b'\n', &mut raw).is_err() {
+            return AnchorScan::BudgetExceeded { tail_high: None };
+        }
+        raw.clear();
     }
     let mut high: Option<i64> = None;
     let mut any_pinned = false;
     let mut legacy_counted = false;
     let mut lines_scanned: usize = 0;
     loop {
-        line.clear();
-        let Ok(n) = reader.read_line(&mut line) else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        if line.trim().is_empty() {
-            continue;
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => {
+                // Fail closed on read error rather than treating a partial scan as complete.
+                truncated = true;
+                break;
+            }
         }
         if lines_scanned >= HEAD_ANCHOR_LOG_MAX_SCAN_LINES {
             truncated = true;
             break;
         }
         lines_scanned += 1;
-        let Ok(cp) = serde_json::from_str::<crate::models::Checkpoint>(&line) else {
+        let Ok(line) = std::str::from_utf8(&raw) else {
+            // Preserve pre-#10384 skip semantics for invalid UTF-8 lines so a malformed
+            // prefix cannot hide subsequent valid signed anchors.
+            continue;
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(cp) = serde_json::from_str::<crate::models::Checkpoint>(line) else {
             continue;
         };
         // K1 pin: the anchor's resolver_pubkey MUST be the enrolled witness.
