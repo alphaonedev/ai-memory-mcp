@@ -1714,6 +1714,72 @@ pub async fn admit_attested_write_async(
     }
 }
 
+/// #9510 — finish a caller-signed write after [`stamp_attestation_sync`].
+///
+/// A write signature is admitted to the replay ledger and persisted into
+/// `mem.metadata.write_signature` ONLY when `level == AttestLevel::AgentAttested`
+/// (verified against a locally bound public key). When `level` is anything else
+/// (e.g. `AttestLevel::Claimed` because the agent has no bound key and
+/// attestation is not required on the surface), the signature is NEITHER
+/// admitted to the replay ledger NOR persisted, and any caller-supplied
+/// `metadata.write_signature` is scrubbed so a `claimed` row never carries a
+/// stored write signature.
+///
+/// # Errors
+///
+/// Propagates [`admit_attested_write_sync`] failures when `level == AgentAttested`.
+pub fn finalize_signed_write_sync(
+    conn: &rusqlite::Connection,
+    mem: &mut Memory,
+    agent_id: &str,
+    signature: &[u8],
+    level: crate::identity::verify::AttestLevel,
+) -> std::result::Result<AttestedWriteAdmission, String> {
+    if level != crate::identity::verify::AttestLevel::AgentAttested {
+        if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+        }
+        return Ok(AttestedWriteAdmission::Fresh);
+    }
+    let admission = admit_attested_write_sync(conn, agent_id, &mem.created_at, signature)?;
+    if matches!(admission, AttestedWriteAdmission::Fresh) {
+        if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+        }
+        persist_write_signature(mem, signature);
+    }
+    Ok(admission)
+}
+
+/// #9510 — SAL async twin of [`finalize_signed_write_sync`].
+///
+/// # Errors
+///
+/// Propagates [`admit_attested_write_async`] failures when `level == AgentAttested`.
+#[cfg(feature = "sal")]
+pub async fn finalize_signed_write_async(
+    store: &dyn crate::store::MemoryStore,
+    mem: &mut Memory,
+    agent_id: &str,
+    signature: &[u8],
+    level: crate::identity::verify::AttestLevel,
+) -> std::result::Result<AttestedWriteAdmission, String> {
+    if level != crate::identity::verify::AttestLevel::AgentAttested {
+        if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+        }
+        return Ok(AttestedWriteAdmission::Fresh);
+    }
+    let admission = admit_attested_write_async(store, agent_id, &mem.created_at, signature).await?;
+    if matches!(admission, AttestedWriteAdmission::Fresh) {
+        if let Some(obj) = mem.metadata.as_object_mut() {
+            obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+        }
+        persist_write_signature(mem, signature);
+    }
+    Ok(admission)
+}
+
 // ---------------------------------------------------------------------------
 // #3420 — attestation reconciliation across an UPDATE
 // ---------------------------------------------------------------------------

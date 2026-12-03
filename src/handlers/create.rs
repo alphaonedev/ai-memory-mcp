@@ -1241,7 +1241,7 @@ async fn create_memory_postgres(
             crate::identity::attest::redact_before_sign(&mut mem);
             // #1985 — HTTP direct-write is the network surface (HttpDirect):
             // required by default.
-            if let Err(e) = crate::identity::attest::stamp_attestation_async(
+            let attest_level = match crate::identity::attest::stamp_attestation_async(
                 app.store.as_ref(),
                 &mut mem,
                 agent_id,
@@ -1250,41 +1250,40 @@ async fn create_memory_postgres(
             )
             .await
             {
-                tracing::warn!(error = %e, "attestation failed (signed path)");
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                        // #3707 — `stamp_attestation_async` returns
-                        // `anyhow::Result` and takes the store, so its chain can
-                        // wrap a `StoreError` and carry driver text out here.
-                        // The machine-readable `code` IS the contract and is
-                        // unchanged; the detail goes to the operator log.
-                        "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
-                    })),
-                )
-                    .into_response();
-            }
-            // #3419 (security-high) — admit-once replay guard. The signature has
-            // now VERIFIED; consult the durable ledger before the row is stored.
-            // An Ed25519 signature is re-verifiable forever, so without this a
-            // captured signed body re-POSTed inside the ±300 s freshness window
-            // mints duplicate rows (or resurrects a deleted memory) as
-            // `agent_attested`. A ledger fault refuses the write (fail-closed).
+                Ok(level) => level,
+                Err(e) => {
+                    tracing::warn!(error = %e, "attestation failed (signed path)");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                            // #3707 — `stamp_attestation_async` returns
+                            // `anyhow::Result` and takes the store, so its chain can
+                            // wrap a `StoreError` and carry driver text out here.
+                            // The machine-readable `code` IS the contract and is
+                            // unchanged; the detail goes to the operator log.
+                            "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            // #3419 + #9510 — admit to the replay ledger and persist
+            // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
+            // A `claimed` outcome scrubs any caller-supplied signature and
+            // neither admits to the ledger nor persists the unverified bytes.
             if let Some(resp) = crate::handlers::errors::attested_write_admission_response(
-                &crate::identity::attest::admit_attested_write_async(
+                &crate::identity::attest::finalize_signed_write_async(
                     app.store.as_ref(),
+                    &mut mem,
                     agent_id,
-                    &mem.created_at,
                     &sig_bytes,
+                    attest_level,
                 )
                 .await,
             ) {
                 return resp;
             }
-            // #1801→#1954 item 2 — sender EMIT: persist the author's presented
-            // signature so it propagates verbatim across federation relay hops.
-            crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
         } else if crate::identity::attest::require_agent_attestation_for(
             crate::identity::attest::WriteSurface::HttpDirect,
         ) && let Err(e) = crate::identity::attest::stamp_attestation_async(
@@ -1826,44 +1825,43 @@ async fn create_memory_write(
             crate::identity::attest::redact_before_sign(&mut mem);
             // #1985 — HTTP direct-write is the network surface (HttpDirect):
             // required by default.
-            if let Err(e) = crate::identity::attest::stamp_attestation_sync(
+            let attest_level = match crate::identity::attest::stamp_attestation_sync(
                 &lock.0,
                 &mut mem,
                 &agent_id,
                 Some(&sig_bytes),
                 crate::identity::attest::WriteSurface::HttpDirect,
             ) {
-                tracing::warn!(error = %e, "attestation failed (sync signed path)");
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "code": crate::errors::error_codes::ATTESTATION_FAILED,
-                        // #3707 — `stamp_attestation_async` returns
-                        // `anyhow::Result` and takes the store, so its chain can
-                        // wrap a `StoreError` and carry driver text out here.
-                        // The machine-readable `code` IS the contract and is
-                        // unchanged; the detail goes to the operator log.
-                        "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
-                    })),
-                )
-                    .into_response();
-            }
-            // #3419 (security-high) — admit-once replay guard, sqlite twin of
-            // the postgres branch above. Same durable ledger contract, same
-            // fail-closed disposition, same wire refusal helper.
+                Ok(level) => level,
+                Err(e) => {
+                    tracing::warn!(error = %e, "attestation failed (sync signed path)");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "code": crate::errors::error_codes::ATTESTATION_FAILED,
+                            // #3707 — `stamp_attestation_async` returns
+                            // `anyhow::Result` and takes the store, so its chain can
+                            // wrap a `StoreError` and carry driver text out here.
+                            // The machine-readable `code` IS the contract and is
+                            // unchanged; the detail goes to the operator log.
+                            "error": crate::handlers::errors::ATTESTATION_FAILED_MSG,
+                        })),
+                    )
+                        .into_response();
+                }
+            };
+            // #3419 + #9510 — sqlite twin of the async branch above.
             if let Some(resp) = crate::handlers::errors::attested_write_admission_response(
-                &crate::identity::attest::admit_attested_write_sync(
+                &crate::identity::attest::finalize_signed_write_sync(
                     &lock.0,
+                    &mut mem,
                     &agent_id,
-                    &mem.created_at,
                     &sig_bytes,
+                    attest_level,
                 ),
             ) {
                 return resp;
             }
-            // #1801→#1954 item 2 — sender EMIT: persist the author's presented
-            // signature so it propagates verbatim across federation relay hops.
-            crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
         } else if crate::identity::attest::require_agent_attestation_for(
             crate::identity::attest::WriteSurface::HttpDirect,
         ) && let Err(e) = crate::identity::attest::stamp_attestation_sync(

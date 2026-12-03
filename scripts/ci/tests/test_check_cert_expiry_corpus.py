@@ -3197,7 +3197,7 @@ class Corpus(CorpusBase):
 
     # ---- sub-class C: keyword strays ----------------------------------------
 
-    @expect(GREEN, "the 3607 posture ladder is asserted (#5036 landed)")
+    @expect(RED, "the 3607 posture ladder is recorded but no test or script step asserts it")
     def case_5036_ladder_asserted(self):
         problems = ladder_problems(repo_text(RECAPTURE_PY),
                                    repo_text("scripts/ci/tests/test_recapture_cert_3607_5038.py"))

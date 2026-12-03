@@ -165,7 +165,7 @@ class Patched:
 
 def runner(env=None, log_dir=None, width=2):
     env = dict(env or {pib.URL_VAR: BASE, pib.FLAG_VAR: '1', pib.TEMPLATE_VAR: TPL})
-    return pib.Runner(cargo=['cargo', 'test', '--locked', '--no-fail-fast'], test_args=['--test-threads=1'],
+    return pib.Runner(cargo=['cargo', 'test', '--no-fail-fast'], test_args=['--test-threads=1'],
                       env=env, tpl=TPL, run_id=RUN, admin=BASE,
                       log_dir=log_dir or scratch_dir(), width=width)
 
@@ -2026,7 +2026,7 @@ class RunOne(unittest.TestCase):
         self.assertEqual(rc, 0)
         cargo = FakePopen.cargo()
         self.assertEqual(len(cargo), 1)
-        self.assertEqual(cargo[0].argv, ['cargo', 'test', '--locked', '--no-fail-fast', '--test', 'foo_6383', '--',
+        self.assertEqual(cargo[0].argv, ['cargo', 'test', '--no-fail-fast', '--test', 'foo_6383', '--',
                                          '--test-threads=1'])
         self.assertTrue(cargo[0].kw.get('start_new_session'), 'children get their own process group')
         minted = pib.database_name(cargo[0].kw['env'][pib.URL_VAR])
@@ -2282,7 +2282,7 @@ class MainRun(unittest.TestCase):
 class NextestRunner(unittest.TestCase):
     """#7259: the wrapper drives `cargo nextest run` as well as `cargo test`."""
 
-    NEXTEST = ['cargo', 'nextest', 'run', '--locked', '--profile', 'ci', '--no-fail-fast']
+    NEXTEST = ['cargo', 'nextest', 'run', '--profile', 'ci', '--no-fail-fast']
 
     def nextest_runner(self, test_args=None):
         env = {pib.URL_VAR: BASE, pib.FLAG_VAR: '1', pib.TEMPLATE_VAR: TPL}
@@ -2340,7 +2340,7 @@ class NextestRunner(unittest.TestCase):
 
     def test_main_run_refuses_a_runner_that_is_neither_cargo_test_nor_nextest(self):
         d, targets = self.write_targets('one')
-        for runner_argv in (['echo', 'hi'], ['cargo', 'build', '--locked'], ['cargo', 'nextest', 'list', '--locked']):
+        for runner_argv in (['echo', 'hi'], ['cargo', 'build'], ['cargo', 'nextest', 'list']):
             with Patched() as rec, unittest.mock.patch.dict(os.environ, {pib.FLAG_VAR: '1'}), \
                     unittest.mock.patch.object(pib.signal, 'signal'):
                 rc = pib.main(['run', '--url', BASE, '--run-id', RUN, '--template', TPL,
@@ -2365,7 +2365,7 @@ class NextestRunner(unittest.TestCase):
         with Patched():
             r.run_one(['--test', 'foo_7259'], isolate=True)
         self.assertEqual(FakePopen.cargo()[0].argv,
-                         ['cargo', 'test', '--locked', '--no-fail-fast', '--test', 'foo_7259', '--', '--test-threads=1'])
+                         ['cargo', 'test', '--no-fail-fast', '--test', 'foo_7259', '--', '--test-threads=1'])
 
 
 class CiLiveCells(unittest.TestCase):

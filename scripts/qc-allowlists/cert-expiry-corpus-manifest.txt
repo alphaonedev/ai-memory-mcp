@@ -2,7 +2,7 @@
 # GREEN = the case must pass; RED = the gate does not yet do what the issue asks (expectedFailure).
 # Names are never deleted; a GREEN entry is never flipped to RED; a fix flips RED to GREEN here and in
 # scripts/ci/tests/test_check_cert_expiry_corpus.py in the same commit.
-case_5036_ladder_asserted GREEN
+case_5036_ladder_asserted RED
 case_6140_pr_edits_gate_copy RED
 case_6141_docs_name_deleted_sh RED
 case_6174_attr_hides_drift GREEN

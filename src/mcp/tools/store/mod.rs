@@ -673,7 +673,7 @@ fn handle_store_inner(
             // surface (Mcp), never transport. The require value is moot on
             // the signed branch (a valid sig attests, a forged one rejects,
             // regardless), but pass Mcp so the wrapper resolves consistently.
-            crate::identity::attest::stamp_attestation_sync(
+            let attest_level = crate::identity::attest::stamp_attestation_sync(
                 conn,
                 &mut mem,
                 &agent_id,
@@ -681,35 +681,25 @@ fn handle_store_inner(
                 crate::identity::attest::WriteSurface::Mcp,
             )
             .map_err(|e| crate::mcp::error_text::mcp_foreign_err(SITE_HANDLE_STORE_INNER, e))?;
-            // #3419 (security-high) — admit-once replay guard. The signature has
-            // now VERIFIED, so consult the durable ledger before the row is
-            // stored: an Ed25519 signature is re-verifiable forever, so without
-            // this a captured signed call re-submitted inside the ±300 s
-            // freshness window mints duplicate rows (or resurrects a deleted
-            // memory) as `agent_attested`. A ledger fault refuses the write
-            // (fail-closed) rather than admitting a possible replay.
-            match crate::identity::attest::admit_attested_write_sync(
+            // #3419 + #9510 — admit to replay ledger and persist
+            // `metadata.write_signature` ONLY when `attest_level == AgentAttested`.
+            match crate::identity::attest::finalize_signed_write_sync(
                 conn,
+                &mut mem,
                 &agent_id,
-                &mem.created_at,
                 &sig_bytes,
+                attest_level,
             )? {
                 crate::identity::attest::AttestedWriteAdmission::Fresh => {}
                 crate::identity::attest::AttestedWriteAdmission::Replay => {
                     return Err(crate::identity::attest::ATTESTED_WRITE_REPLAY_REFUSAL.to_string());
                 }
             }
-            // #1801→#1954 item 2 — sender EMIT: persist the author's presented
-            // signature so it propagates verbatim across federation relay hops.
-            // Strip any pre-existing caller metadata key first so a forged
-            // `metadata.write_signature` cannot shadow the verified top-level
-            // `params["signature"]` (`persist_write_signature` preserves an
-            // already-present key).
-            if let Some(obj) = mem.metadata.as_object_mut() {
-                obj.remove(crate::models::field_names::WRITE_SIGNATURE);
+            if attest_level == crate::identity::verify::AttestLevel::AgentAttested {
+                IncomingAttestation::CallerSigned
+            } else {
+                IncomingAttestation::Unsigned
             }
-            crate::identity::attest::persist_write_signature(&mut mem, &sig_bytes);
-            IncomingAttestation::CallerSigned
         } else if crate::identity::session_signer::covers(&agent_id) {
             prepare_session_sealed_memory(&mut mem);
             IncomingAttestation::SessionSealed

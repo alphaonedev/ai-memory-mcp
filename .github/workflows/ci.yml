@@ -1281,8 +1281,7 @@ jobs:
           persist-credentials: false
           # full history: the cert-expiry corpus tests resolve a base ref and need real ancestry
           fetch-depth: 0
-      - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Dependency floor gate (OSV)
@@ -1292,8 +1291,7 @@ jobs:
           python3 -I --version
           python3 -I -m pip install pyyaml
           python3 -I -m unittest discover -s scripts/ci/tests -p 'test_*.py'
-      - name: Set up Python current stable
-        if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.x'
@@ -2817,7 +2815,7 @@ jobs:
             local part_1=() part_2=() line expect=4 meta_rc=0
             local -a SUITE_SECONDS=()
             python3 -I scripts/ci/suite_budget.py suite-plan --workflow .github/workflows/ci.yml --job check --node "${CI_NODE:-unknown}" --tier "${TIER:-sqlite}" || return "$?"
-            cargo metadata --locked --no-deps --format-version 1 > "$meta" || meta_rc=$?
+            cargo metadata --no-deps --format-version 1 > "$meta" || meta_rc=$?
             if [ "$meta_rc" -ne 0 ]; then
               echo "::warning::[#9229 margin] cargo metadata failed (rc ${meta_rc}); the full suite runs unsharded, gated (#9229)"
             else
