@@ -117,12 +117,13 @@ pub fn check_data_tier(
     };
 
     if let Some(err) = &obs.probe_error {
+        let safe_err = redact_probe_error(err);
         return check(
             CONTROL_DATA_TIER,
             REQUIRED,
             format!(
                 "backend=postgres; transport={transport}; sslmode=verify-full={tls_verify_full}; \
-                 sslrootcert={root_cert_label}; probe failed: {err}"
+                 sslrootcert={root_cert_label}; probe failed: {safe_err}"
             ),
             false,
             REMEDIATION,
@@ -170,9 +171,20 @@ pub fn check_data_tier(
     )
 }
 
-/// Connect read-only to PostgreSQL (5s timeout, 1 connection) and observe
-/// `server_version`, `synchronous_commit`, and installed `vector`/`age`
-/// extensions. Never echoes the raw DSN in `probe_error`.
+/// Redact any DSN URLs or libpq `password=`/`sslpassword=` options from a
+/// probe diagnostic string before surfacing it in `LivePgDataTierObservation`
+/// or `PostureCheck.actual`.
+fn redact_probe_error(msg: &str) -> String {
+    crate::logging::map_urls_in_message(msg, crate::url_display::store_url_display)
+}
+
+#[cfg(feature = "sal-postgres")]
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Connect read-only to PostgreSQL (bounded 5s total probe timeout, 1
+/// connection) and observe `server_version`, `synchronous_commit`, and
+/// installed `vector`/`age` extensions. Never echoes raw DSN credentials in
+/// `probe_error`.
 #[cfg(feature = "sal-postgres")]
 #[must_use]
 pub fn probe_live_pg_data_tier(dsn: &str) -> LivePgDataTierObservation {
@@ -185,7 +197,9 @@ pub fn probe_live_pg_data_tier(dsn: &str) -> LivePgDataTierObservation {
             Ok(rt) => rt,
             Err(e) => {
                 return LivePgDataTierObservation {
-                    probe_error: Some(format!("failed to build probe runtime: {e}")),
+                    probe_error: Some(redact_probe_error(&format!(
+                        "failed to build probe runtime: {e}"
+                    ))),
                     ..LivePgDataTierObservation::default()
                 };
             }
@@ -200,19 +214,31 @@ pub fn probe_live_pg_data_tier(dsn: &str) -> LivePgDataTierObservation {
 
 #[cfg(feature = "sal-postgres")]
 async fn probe_live_pg_data_tier_async(dsn: &str) -> LivePgDataTierObservation {
+    tokio::time::timeout(PROBE_TIMEOUT, probe_live_pg_data_tier_inner(dsn))
+        .await
+        .unwrap_or_else(|_| LivePgDataTierObservation {
+            probe_error: Some(format!(
+                "live postgres data-tier probe timed out after {}s",
+                PROBE_TIMEOUT.as_secs()
+            )),
+            ..LivePgDataTierObservation::default()
+        })
+}
+
+#[cfg(feature = "sal-postgres")]
+async fn probe_live_pg_data_tier_inner(dsn: &str) -> LivePgDataTierObservation {
     use sqlx::Row as _;
-    use std::time::Duration;
 
     let pool = match sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_secs(5))
+        .acquire_timeout(PROBE_TIMEOUT)
         .connect(dsn)
         .await
     {
         Ok(p) => p,
         Err(e) => {
             return LivePgDataTierObservation {
-                probe_error: Some(format!("connect error: {e}")),
+                probe_error: Some(redact_probe_error(&format!("connect error: {e}"))),
                 ..LivePgDataTierObservation::default()
             };
         }
@@ -253,7 +279,9 @@ async fn probe_live_pg_data_tier_async(dsn: &str) -> LivePgDataTierObservation {
             return LivePgDataTierObservation {
                 server_version,
                 synchronous_commit,
-                probe_error: Some(format!("pg_extension query error: {e}")),
+                probe_error: Some(redact_probe_error(&format!(
+                    "pg_extension query error: {e}"
+                ))),
                 ..LivePgDataTierObservation::default()
             };
         }
@@ -385,10 +413,70 @@ mod tests {
             c_unobserved.actual
         );
 
-        // 8. Postgres probe error -> FAIL closed, never echoes credentials.
+        // 8. Postgres probe error -> FAIL closed, never echoes credentials (even if probe_error itself contained a URL/password).
+        let obs_err_with_secret = LivePgDataTierObservation {
+            probe_error: Some(format!(
+                "connect error on postgres://app:{SECRET_PW}@db.example:5432/aimem password={SECRET_PW}"
+            )),
+            ..LivePgDataTierObservation::default()
+        };
         let c_err = check_data_tier(Some(&dsn_good), Some(&obs_err));
         assert!(!c_err.pass);
         assert!(c_err.actual.contains("probe failed: connection refused"));
         assert!(!c_err.actual.contains(SECRET_PW));
+
+        let c_err_scrubbed = check_data_tier(Some(&dsn_good), Some(&obs_err_with_secret));
+        assert!(!c_err_scrubbed.pass);
+        assert!(
+            !c_err_scrubbed.actual.contains(SECRET_PW),
+            "check_data_tier must scrub credentials from probe_error: {}",
+            c_err_scrubbed.actual
+        );
+    }
+
+    #[cfg(feature = "sal-postgres")]
+    #[test]
+    fn probe_live_pg_data_tier_redacts_credentials_9921() {
+        const URL_PW: &str = "super-secret-url-pw-9921";
+        const QUERY_PW: &str = "super-secret-query-pw-9921";
+        const KV_PW: &str = "super-secret-kv-pw-9921";
+
+        let malformed_url = format!(
+            "postgres://app:{URL_PW}@db.invalid:notaport/aimem?password={QUERY_PW}&sslmode=verify-full"
+        );
+        let malformed_kv =
+            format!("host=db.invalid port=notaport user=app password={KV_PW} dbname=aimem");
+
+        for (dsn, check_url, secrets) in [
+            (
+                malformed_url.as_str(),
+                malformed_url.as_str(),
+                &[URL_PW, QUERY_PW][..],
+            ),
+            (
+                malformed_kv.as_str(),
+                "postgres://db.invalid/aimem?sslmode=verify-full",
+                &[KV_PW][..],
+            ),
+        ] {
+            let obs = probe_live_pg_data_tier(dsn);
+            let err = obs
+                .probe_error
+                .as_deref()
+                .expect("malformed DSN must fail closed with probe_error");
+            let row = check_data_tier(Some(check_url), Some(&obs));
+            assert!(!row.pass, "malformed DSN must fail check_data_tier");
+            for secret in secrets {
+                assert!(
+                    !err.contains(secret),
+                    "probe_error leaked secret `{secret}`: {err}"
+                );
+                assert!(
+                    !row.actual.contains(secret),
+                    "PostureCheck.actual leaked secret `{secret}`: {}",
+                    row.actual
+                );
+            }
+        }
     }
 }
