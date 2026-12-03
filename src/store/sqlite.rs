@@ -4203,6 +4203,8 @@ impl MemoryStore for SqliteStore {
             memories,
             links,
             atom_entries,
+            agent_lineage,
+            signed_events,
         } = req;
         let atom_bundle_ids: HashSet<String> = if atom_entries.is_empty() {
             HashSet::new()
@@ -4220,6 +4222,23 @@ impl MemoryStore for SqliteStore {
 
         let conn = self.state.lock().await;
         let import_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let prior_lineage = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            crate::portability::lineage_rebind::sqlite_prior_lineage_state(&conn, &agent_lineage)
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })?
+        };
+        let claimed_agent_memories: Vec<Memory> = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            memories
+                .iter()
+                .filter(|m| m.namespace == crate::models::AGENTS_NAMESPACE)
+                .cloned()
+                .collect()
+        };
         let mut imported = 0usize;
         let mut stored_ids: Vec<String> = Vec::new();
         let mut atom_written: HashSet<String> = HashSet::new();
@@ -4382,6 +4401,23 @@ impl MemoryStore for SqliteStore {
             atoms_absent = Some(applied.parents_absent);
         }
 
+        let (agent_lineage_staged, lineage_rebound, lineage_warnings) = if agent_lineage.is_empty()
+        {
+            (0, 0, Vec::new())
+        } else {
+            let (staged, _, rebound, _, warnings) =
+                crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                    &conn,
+                    &prior_lineage,
+                    &claimed_agent_memories,
+                    &agent_lineage,
+                    &signed_events,
+                )
+                .map_err(|e| StoreError::IntegrityFailed {
+                    detail: e.to_string(),
+                })?;
+            (staged, rebound, warnings)
+        };
         import_txn.commit().map_err(box_err)?;
         Ok(super::AdminImportOutcome {
             imported,
@@ -4392,6 +4428,60 @@ impl MemoryStore for SqliteStore {
             pending,
             pubkey_bindings_stripped,
             atoms_absent,
+            agent_lineage_staged,
+            lineage_rebound,
+            lineage_warnings,
+        })
+    }
+
+    async fn import_lineage(
+        &self,
+        _ctx: &CallerContext,
+        req: super::LineageImportRequest,
+    ) -> StoreResult<super::LineageImportOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        let import_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let prior = crate::portability::lineage_rebind::sqlite_prior_lineage_state(
+            &conn,
+            &req.agent_lineage,
+        )
+        .map_err(|e| StoreError::IntegrityFailed {
+            detail: e.to_string(),
+        })?;
+        let claimed_memories = req.memories.clone();
+        for mut mem in req.memories {
+            let _ = super::restamp_imported_agent_id(&mut mem, &req.caller);
+            let _ = crate::storage::strip_unproven_agent_pubkey_binding(&mut mem);
+            let exists: i64 = conn
+                .query_row(
+                    crate::storage::SQL_COUNT_MEMORY_BY_NS_TITLE,
+                    rusqlite::params![&mem.namespace, &mem.title],
+                    |r| r.get(0),
+                )
+                .map_err(box_err)?;
+            if exists == 0 {
+                db::insert_with_source_clock(&conn, &mem).map_err(write_funnel_err)?;
+            }
+        }
+        let (agent_lineage_staged, signed_events_staged, rebound, lineage_verdict, warnings) =
+            crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+                &conn,
+                &prior,
+                &claimed_memories,
+                &req.agent_lineage,
+                &req.signed_events,
+            )
+            .map_err(|e| StoreError::IntegrityFailed {
+                detail: e.to_string(),
+            })?;
+        import_txn.commit().map_err(box_err)?;
+        Ok(super::LineageImportOutcome {
+            agent_lineage_staged,
+            signed_events_staged,
+            rebound,
+            lineage_verdict,
+            warnings,
         })
     }
 

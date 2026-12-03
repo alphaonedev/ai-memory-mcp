@@ -68,6 +68,8 @@ impl PostgresStore {
             memories,
             links,
             atom_entries,
+            agent_lineage,
+            signed_events,
         } = req;
 
         // Pre-check sidecar bundle membership, self/cycle links, and INTEGER
@@ -103,6 +105,24 @@ impl PostgresStore {
             .begin()
             .await
             .map_err(|e| to_store_err("import_rows begin tx", e))?;
+
+        // #10402 (L-3) — read & lock prior identity state BEFORE staging any
+        // memory row when the request carries `agent_lineage`.
+        let prior_lineage = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            self.prior_lineage_state_in_tx(&mut tx, &agent_lineage)
+                .await?
+        };
+        let claimed_agent_memories: Vec<Memory> = if agent_lineage.is_empty() {
+            Vec::new()
+        } else {
+            memories
+                .iter()
+                .filter(|m| m.namespace == crate::models::AGENTS_NAMESPACE)
+                .cloned()
+                .collect()
+        };
 
         let atom_entry_ids: HashSet<String> = atom_entries.iter().map(|e| e.id.clone()).collect();
         let mut imported = 0usize;
@@ -404,6 +424,22 @@ impl PostgresStore {
             }
         }
 
+        // #10402 (L-1/L-2/L-4) — stage `signed_events` + `agent_lineage`,
+        // replay verified bindings, and enforce the post-stage `LineageCheck`
+        // verdict inside the SAME outer transaction.
+        let lineage_outcome = if agent_lineage.is_empty() {
+            crate::store::LineageImportOutcome::default()
+        } else {
+            self.stage_and_rebind_lineage_in_tx(
+                &mut tx,
+                &prior_lineage,
+                &claimed_agent_memories,
+                &agent_lineage,
+                &signed_events,
+            )
+            .await?
+        };
+
         tx.commit()
             .await
             .map_err(|e| to_store_err("import_rows commit tx", e))?;
@@ -425,6 +461,9 @@ impl PostgresStore {
             pending,
             pubkey_bindings_stripped,
             atoms_absent,
+            agent_lineage_staged: lineage_outcome.agent_lineage_staged,
+            lineage_rebound: lineage_outcome.rebound,
+            lineage_warnings: lineage_outcome.warnings,
         })
     }
 }

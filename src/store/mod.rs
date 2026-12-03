@@ -1458,6 +1458,11 @@ pub struct AdminImportRequest {
     pub links: Vec<MemoryLink>,
     /// Optional `memory_atom_columns[]` sidecar entries (already bundle-checked).
     pub atom_entries: Vec<crate::portability::dto::AtomColumnsDto>,
+    /// #10402 — Optional `agent_lineage` records to stage & verify atomically
+    /// inside the same transaction (empty when omitted).
+    pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
+    /// #10402 — Optional `signed_events` witness rows accompanying `agent_lineage`.
+    pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
 }
 
 /// #10400 — Result of one committed [`MemoryStore::import_rows`] transaction.
@@ -1479,6 +1484,44 @@ pub struct AdminImportOutcome {
     pub pubkey_bindings_stripped: usize,
     /// Absent `atom_of` parents summary when `atom_entries` was non-empty (#10411).
     pub atoms_absent: Option<crate::portability::atom_columns::AtomParentsAbsent>,
+    /// #10402 — Number of `agent_lineage` rows staged when `agent_lineage` was provided.
+    pub agent_lineage_staged: usize,
+    /// #10402 — Number of `_agents` key bindings rebound from verified `agent_lineage`.
+    pub lineage_rebound: usize,
+    /// #10402 — Lineage rebind audit warnings (agent id + verified key fingerprint).
+    pub lineage_warnings: Vec<String>,
+}
+
+/// #10402 — Input to [`MemoryStore::import_lineage`]: one atomic identity-lineage
+/// restore batch (`_agents` memories carrying pre-strip claimed bindings, raw
+/// `agent_lineage` records, and their `signed_events` witness rows).
+#[derive(Debug, Clone)]
+pub struct LineageImportRequest {
+    /// Authenticated admin caller (`CallerContext::agent_id`).
+    pub caller: String,
+    /// `_agents` memories carrying pre-strip claimed `agent_pubkey` /
+    /// `pubkey_bound_at` (stripped before insert per `#3464` and rebound ONLY
+    /// from a verified `agent_lineage` chain walk).
+    pub memories: Vec<Memory>,
+    /// Raw `agent_lineage` DTOs to stage byte-for-byte.
+    pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
+    /// Raw `signed_events` witness rows carrying the lineage payload hashes.
+    pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+}
+
+/// #10402 — Result of one committed [`MemoryStore::import_lineage`] transaction.
+#[derive(Debug, Clone, Default)]
+pub struct LineageImportOutcome {
+    /// Number of `agent_lineage` rows staged (including idempotent matches).
+    pub agent_lineage_staged: usize,
+    /// Number of `signed_events` witness rows staged (including idempotent matches).
+    pub signed_events_staged: usize,
+    /// Number of `_agents` key bindings rebound from verified `agent_lineage`.
+    pub rebound: usize,
+    /// Post-stage `LineageCheck` verdict label (`not_detected` / `revoked`).
+    pub lineage_verdict: String,
+    /// Rebind warnings naming each rebound agent id and verified key fingerprint.
+    pub warnings: Vec<String>,
 }
 
 /// #956 / #8443 — Shared provenance restamp for `POST /api/v1/import` on both
@@ -5148,6 +5191,29 @@ pub trait MemoryStore: Send + Sync {
         ctx: &CallerContext,
         req: AdminImportRequest,
     ) -> StoreResult<AdminImportOutcome>;
+
+    /// #10402 — Atomic identity-lineage restore lane (GA Standard 4, L-1..L-6).
+    ///
+    /// Inside ONE transaction: reads the destination's prior identity state
+    /// fail-closed (`SELECT ... FOR UPDATE` on PostgreSQL) before staging any
+    /// row, strips unverified flat `_agents` key bindings (`#3464`), stages
+    /// `signed_events` witnesses and `agent_lineage` records byte-for-byte,
+    /// runs the ONE backend-agnostic `plan_verified_lineage_rebind` rule
+    /// (`#10027` V-1..V-6, destination `RecoveryPolicy`), replays verified
+    /// transitions through `agent_pubkey_history` and `_agents`, and enforces
+    /// the post-stage `LineageCheck` verdict before commit. Any refusal rolls
+    /// the entire transaction back with zero partial state.
+    ///
+    /// Default returns `UnsupportedCapability`.
+    async fn import_lineage(
+        &self,
+        _ctx: &CallerContext,
+        _req: LineageImportRequest,
+    ) -> StoreResult<LineageImportOutcome> {
+        Err(StoreError::UnsupportedCapability {
+            capability: "IMPORT_LINEAGE".to_string(),
+        })
+    }
 
     /// v1.0.0 #3288 — one BOUNDED page of the admin export walk: at most
     /// `limit` memory rows strictly after `cursor` in `(created_at, id)`
