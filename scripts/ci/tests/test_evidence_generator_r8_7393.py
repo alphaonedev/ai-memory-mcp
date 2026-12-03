@@ -53,6 +53,7 @@ GATE_SCRIPTS = (
     "check-cert-removal-proof", "check-docs-vs-ssot", "check-doc-symbol-anchors", "check-ci-job-claims",
     "check-hardcoded-literals", "check-vendor-literals", "qc-codegraph-precheck", "check-test-env-lock",
     "check-count-assertion-declared", "check-foreign-text-to-caller")
+PY_GATE_SCRIPTS = ("check-doc-symbol-anchors", "qc-codegraph-precheck")
 # What a repository gate looks like to the runner: it prints where it started, then does what the real ones do (cd to
 # its own root and start python3), so an inner python3 sees the checkout as its working directory unless the
 # environment stops it.
@@ -68,6 +69,25 @@ PROBE_GATE = (
     "print('JSON', json.__file__)\n"
     "PY\n"
     "python3 -c \"import base64; print('B64C', base64.__file__)\"\n")
+PROBE_GATE_PY = (
+    "#!/usr/bin/env python3\n"
+    "import base64, json, os, stat, subprocess, sys\n"
+    "cwd = os.path.realpath(os.getcwd())\n"
+    "count = len(os.listdir('.'))\n"
+    "mode = f'{stat.S_IMODE(os.stat(\".\").st_mode):o}'\n"
+    "print(f'START {cwd} COUNT {count} MODE {mode}')\n"
+    "env = os.environ\n"
+    "print('ENV '\n"
+    "      f'PP={env.get(\"PYTHONPATH\", \"unset\")} '\n"
+    "      f'HOME={env.get(\"PYTHONHOME\", \"unset\")} '\n"
+    "      f'STARTUP={env.get(\"PYTHONSTARTUP\", \"unset\")} '\n"
+    "      f'UB={env.get(\"PYTHONUSERBASE\", \"unset\")} '\n"
+    "      f'SAFE={env.get(\"PYTHONSAFEPATH\", \"unset\")} '\n"
+    "      f'NOUSER={env.get(\"PYTHONNOUSERSITE\", \"unset\")}')\n"
+    "os.chdir(os.path.dirname(os.path.abspath(__file__)) + '/..')\n"
+    "print('B64', base64.__file__)\n"
+    "print('JSON', json.__file__)\n"
+    "subprocess.run([sys.executable, '-c', \"import base64; print('B64C', base64.__file__)\"], check=True)\n")
 PLANT_NAMES = ("base64.py", "json.py", "sitecustomize.py", "usercustomize.py")
 
 
@@ -153,7 +173,11 @@ class DiskFloor7661(RunnerCase):
 class SandboxedChildren7663(RunnerCase):
     def gates_with_probes(self, plant=True):
         files = {GATE_FILE: REAL_GATE}
-        files.update({f"scripts/{g}.sh": PROBE_GATE for g in GATE_SCRIPTS})
+        for g in GATE_SCRIPTS:
+            if g in PY_GATE_SCRIPTS:
+                files[f"scripts/{g}.py"] = PROBE_GATE_PY
+            else:
+                files[f"scripts/{g}.sh"] = PROBE_GATE
         rc, r, wt, tip = self.make(files)
         (wt / ".local-runs").mkdir(exist_ok=True)
         (wt / ".local-runs").chmod(0o700)
