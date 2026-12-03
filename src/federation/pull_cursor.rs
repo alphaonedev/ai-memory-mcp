@@ -679,19 +679,24 @@ pub(crate) fn apply_sync_cycle_window(
 /// #10407 — `true` iff a SAL `apply_remote_memory_outcome` failure is
 /// permanent (re-pulling the exact same row can never succeed).
 ///
-/// Permanent classes: `IntegrityFailed` (e.g. out-of-range or unrepresentable
-/// write clock) and `InvalidInput` (e.g. post-redaction secret-screen refusal).
-/// Every other variant (`BackendUnavailable`, `Stopped`, `QuotaExceeded`,
-/// `PermissionDenied`, `Conflict`, or any future variant) stays transient so
-/// the pull cursor holds fail-closed.
+/// Permanent classes: `IntegrityFailed` ONLY when rendered by a
+/// [`crate::models::write_clock::WriteClockError`] (out-of-range, too-long,
+/// unparseable, or unrepresentable write clock) and `InvalidInput` (e.g.
+/// post-redaction secret-screen refusal). Local operational `IntegrityFailed`
+/// errors (such as `"at-rest seal_content failed: ..."` during a local key or
+/// seal outage) and every other variant (`BackendUnavailable`, `Stopped`,
+/// `QuotaExceeded`, `PermissionDenied`, `Conflict`, or any future variant)
+/// stay transient so the pull cursor holds fail-closed.
 #[cfg(feature = "sal")]
 #[must_use]
 pub(crate) fn is_permanent_apply_store_error(err: &crate::store::StoreError) -> bool {
-    matches!(
-        err,
-        crate::store::StoreError::IntegrityFailed { .. }
-            | crate::store::StoreError::InvalidInput { .. }
-    )
+    match err {
+        crate::store::StoreError::IntegrityFailed { detail } => {
+            crate::models::write_clock::is_write_clock_refusal_detail(detail)
+        }
+        crate::store::StoreError::InvalidInput { .. } => true,
+        _ => false,
+    }
 }
 
 /// #10407 — `true` iff a direct-SQLite `insert_if_newer_outcome` /
@@ -1092,15 +1097,38 @@ mod tests {
     #[cfg(feature = "sal")]
     #[test]
     fn permanent_apply_store_error_classification_10407() {
+        use crate::models::write_clock::WriteClock;
         use crate::store::StoreError;
+        let clock_err = WriteClock::from_caller("updated_at", "0000-01-01T00:00:00+02:00")
+            .expect_err("year -1 must fail");
         assert!(is_permanent_apply_store_error(
             &StoreError::IntegrityFailed {
-                detail: "year out of range".into(),
+                detail: clock_err.to_string(),
+            }
+        ));
+        let unparseable = WriteClock::from_caller("updated_at", "not-a-timestamp")
+            .expect_err("unparseable must fail");
+        assert!(is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: unparseable.to_string(),
             }
         ));
         assert!(is_permanent_apply_store_error(&StoreError::InvalidInput {
             detail: "residual secret".into(),
         }));
+        // #10407 M2 — local operational / at-rest seal failures wrapped in
+        // `IntegrityFailed` MUST stay transient so a local key outage never
+        // advances the cursor past valid peer rows.
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: "at-rest seal_content failed: key unavailable".into(),
+            }
+        ));
+        assert!(!is_permanent_apply_store_error(
+            &StoreError::IntegrityFailed {
+                detail: "local checksum mismatch".into(),
+            }
+        ));
         assert!(!is_permanent_apply_store_error(
             &StoreError::BackendUnavailable {
                 backend: "postgres".into(),
