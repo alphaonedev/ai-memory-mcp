@@ -245,11 +245,32 @@ class TestGaSignoffGate9941(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertEqual(res.reason, gate.REASON_RECORD_TOO_LARGE)
 
-        # 5. Invalid JSON
+        # 5. Invalid JSON (syntax + duplicate top-level & nested keys)
         (self.cert_dir / f"signoff-{SAMPLE_SHA}.json").write_text("{not-json", encoding="utf-8")
         res = gate.verify_ga_signoff(SAMPLE_SHA, self.cert_dir, self.allowed_signers)
         self.assertFalse(res.ok)
         self.assertEqual(res.reason, gate.REASON_INVALID_JSON)
+
+        base_json = json.dumps(make_valid_payload(), indent=2)
+        dup_top = base_json.replace(
+            f'"release_sha": "{SAMPLE_SHA}",',
+            f'"release_sha": "{OTHER_SHA}",\n  "release_sha": "{SAMPLE_SHA}",',
+            1,
+        )
+        dup_nested = base_json.replace(
+            '"status": "PASS",',
+            '"status": "FAIL",\n      "status": "PASS",',
+            1,
+        )
+        for label, raw_json in (("duplicate_top_level_key", dup_top), ("duplicate_nested_status_key", dup_nested)):
+            with self.subTest(case=label):
+                rec = self.cert_dir / f"signoff-{SAMPLE_SHA}.json"
+                rec.write_text(raw_json + "\n", encoding="utf-8")
+                _sign_file(self.key_path, rec)
+                res = gate.verify_ga_signoff(SAMPLE_SHA, self.cert_dir, self.allowed_signers)
+                self.assertFalse(res.ok, f"{label} unexpectedly passed")
+                self.assertEqual(res.reason, gate.REASON_INVALID_JSON)
+                self.assertIn("duplicate JSON key", res.detail)
 
         # 6. Payload refusal table
         def mutate(fn):
@@ -409,8 +430,19 @@ class TestGaSignoffGate9941(unittest.TestCase):
             fn(p)
             return p
 
+        def _write_dup_nested() -> None:
+            raw = json.dumps(make_valid_payload(), indent=2).replace(
+                '"status": "PASS",',
+                '"status": "FAIL",\n      "status": "PASS",',
+                1,
+            )
+            rec = self.cert_dir / f"signoff-{SAMPLE_SHA}.json"
+            rec.write_text(raw + "\n", encoding="utf-8")
+            _sign_file(self.key_path, rec)
+
         # (check_code, setup_fn) where setup_fn writes a fixture that fails ONLY that check.
         mutants: list[tuple[str, object]] = [
+            (gate.REASON_INVALID_JSON, _write_dup_nested),
             (
                 gate.REASON_UNKNOWN_TOP_LEVEL_FIELD,
                 lambda: self._write_signed(_mut_payload(lambda p: p.__setitem__("extra", 1))),

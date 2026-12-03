@@ -347,6 +347,15 @@ def validate_signoff_payload(
     )
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        out[key] = value
+    return out
+
+
 def verify_ga_signoff(
     sha: str,
     cert_dir: Path,
@@ -373,8 +382,12 @@ def verify_ga_signoff(
     assert record_bytes is not None
 
     try:
-        payload = json.loads(record_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        pairs_hook = None if REASON_INVALID_JSON in skip_checks else _reject_duplicate_keys
+        payload = json.loads(
+            record_bytes.decode("utf-8"),
+            object_pairs_hook=pairs_hook,
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
         return GateResult(
             ok=False,
             reason=REASON_INVALID_JSON,
