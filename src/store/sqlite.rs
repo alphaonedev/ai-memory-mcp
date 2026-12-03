@@ -4177,6 +4177,214 @@ impl MemoryStore for SqliteStore {
         Ok(applied)
     }
 
+    #[allow(clippy::too_many_lines)]
+    async fn import_rows(
+        &self,
+        ctx: &CallerContext,
+        req: super::AdminImportRequest,
+    ) -> StoreResult<super::AdminImportOutcome> {
+        use std::collections::{HashMap, HashSet};
+
+        use crate::models::{GovernanceDecision, field_names};
+        use crate::portability::{atom_columns, link_restore};
+
+        let super::AdminImportRequest {
+            caller,
+            memories,
+            links,
+            atom_entries,
+        } = req;
+        let atom_bundle_ids: HashSet<String> = if atom_entries.is_empty() {
+            HashSet::new()
+        } else {
+            memories.iter().map(|m| m.id.clone()).collect()
+        };
+        if !atom_entries.is_empty() {
+            let view: HashSet<&str> = atom_bundle_ids.iter().map(String::as_str).collect();
+            if let Err(refused) = atom_columns::check_bundle(&atom_entries, &view) {
+                return Err(StoreError::InvalidInput {
+                    detail: refused.reason,
+                });
+            }
+        }
+
+        let conn = self.state.lock().await;
+        let import_txn = crate::storage::connection::WriteTxn::begin(&conn).map_err(box_err)?;
+        let mut imported = 0usize;
+        let mut stored_ids: Vec<String> = Vec::new();
+        let mut atom_written: HashSet<String> = HashSet::new();
+        let mut atom_merged: HashMap<String, String> = HashMap::new();
+        let mut pubkey_bindings_stripped = 0usize;
+        let mut errors = Vec::new();
+        let mut pending: Vec<serde_json::Value> = Vec::new();
+
+        for mut mem in memories {
+            let original_claim = super::restamp_imported_agent_id(&mut mem, &caller);
+            if crate::storage::strip_unproven_agent_pubkey_binding(&mut mem) {
+                pubkey_bindings_stripped += 1;
+                errors.push(crate::handlers::errors::import_pubkey_stripped_warning(
+                    &mem.id,
+                ));
+            }
+            let resolved_pubkeys = if let Some(author) =
+                crate::identity::attest::presented_attestation_author_needing_bound_key(
+                    &mem,
+                    original_claim.as_deref(),
+                ) {
+                match db::agent_pubkey_for_attestation_at(&conn, author, &mem.created_at) {
+                    Ok(bound) => Some(bound),
+                    Err(_) => {
+                        errors.push(crate::handlers::errors::import_key_history_unavailable_msg());
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            let attest = crate::identity::attest::reconcile_imported_attestation(
+                &mut mem,
+                original_claim.as_deref(),
+                true,
+                resolved_pubkeys.as_ref(),
+            );
+            if let Some(cause) = attest.skipped() {
+                errors.push(crate::handlers::errors::import_attest_refused_msg(&cause));
+                continue;
+            }
+            if let Err(e) = crate::validate::RequestValidator::validate_memory(&mem) {
+                errors.push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                continue;
+            }
+            let agent_id = mem
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(caller.as_str());
+            let payload_for_pending =
+                serde_json::to_value(&mem).unwrap_or_else(|_| serde_json::json!({}));
+            if let Err(reason) = crate::mcp::consult_pre_governance_decision_gate(
+                &mem.namespace,
+                "store",
+                agent_id,
+                None,
+            ) {
+                errors.push(crate::handlers::errors::import_pre_governance_refusal_msg(
+                    &mem.id, &reason,
+                ));
+                continue;
+            }
+            match db::enforce_governance(
+                &conn,
+                crate::models::GovernedAction::Store,
+                &mem.namespace,
+                agent_id,
+                None,
+                None,
+                &payload_for_pending,
+                ctx.capability.as_ref(),
+            ) {
+                Ok(GovernanceDecision::Allow) => {}
+                Ok(GovernanceDecision::Deny(refusal)) => {
+                    let mut msg =
+                        String::with_capacity(mem.id.len() + 2 + 50 + refusal.reason.len());
+                    msg.push_str(&mem.id);
+                    msg.push_str(": ");
+                    msg.push_str(&crate::governance::deny_message(
+                        "import",
+                        crate::governance::DenyGate::Governance,
+                        &refusal.reason,
+                    ));
+                    errors.push(msg);
+                    continue;
+                }
+                Ok(GovernanceDecision::Pending(pending_id)) => {
+                    pending.push(serde_json::json!({
+                        "id": mem.id,
+                        "namespace": mem.namespace,
+                        (field_names::PENDING_ID): pending_id,
+                    }));
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(crate::handlers::errors::import_governance_error_msg(
+                        &mem.id, &e,
+                    ));
+                    continue;
+                }
+            }
+            match atom_columns::in_row_savepoint(&conn, || {
+                let before = match db::get(&conn, &mem.id)? {
+                    None => None,
+                    Some(existing) => Some((
+                        !db::imported_row_diverges(&existing, &mem),
+                        atom_columns::columns_all_null(&conn, &mem.id)?,
+                    )),
+                };
+                let stored = db::insert(&conn, &mem)?;
+                let takes = match before {
+                    None => true,
+                    Some((before_same, before_all_null)) => {
+                        let after_same = db::get(&conn, &mem.id)?
+                            .is_some_and(|after| !db::imported_row_diverges(&after, &mem));
+                        atom_columns::written_row_takes_entry(
+                            before_same,
+                            before_all_null,
+                            after_same,
+                        )
+                    }
+                };
+                Ok((takes, stored))
+            }) {
+                Ok((takes, stored_id)) => {
+                    imported += 1;
+                    if stored_id != mem.id {
+                        atom_merged.insert(mem.id.clone(), stored_id.clone());
+                    } else if takes {
+                        atom_written.insert(stored_id.clone());
+                    }
+                    stored_ids.push(stored_id);
+                }
+                Err(e) => {
+                    errors
+                        .push(crate::handlers::sanitize_bulk_row_error(&e.to_string()).to_string());
+                }
+            }
+        }
+
+        let (link_receipt, landed_links) = link_restore::restore_links_on_conn(
+            &conn,
+            links,
+            &caller,
+            crate::handlers::sanitize_bulk_row_error,
+        );
+
+        let mut atoms_absent = None;
+        if !atom_entries.is_empty() {
+            if let Err(refused) = atom_columns::check_merged(&atom_entries, &atom_merged) {
+                drop(import_txn);
+                return Err(StoreError::InvalidInput {
+                    detail: refused.reason,
+                });
+            }
+            let applied =
+                atom_columns::apply(&conn, &atom_entries, &|id| atom_written.contains(id))
+                    .map_err(|e| super::atom_columns_store_err(&e))?;
+            atoms_absent = Some(applied.parents_absent);
+        }
+
+        import_txn.commit().map_err(box_err)?;
+        Ok(super::AdminImportOutcome {
+            imported,
+            stored_ids,
+            landed_links,
+            link_receipt,
+            errors,
+            pending,
+            pubkey_bindings_stripped,
+            atoms_absent,
+        })
+    }
+
     async fn export_memories_page(
         &self,
         cursor: Option<&crate::export_paging::ExportCursor>,

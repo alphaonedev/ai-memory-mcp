@@ -420,6 +420,16 @@ mod sal {
             })
         }
 
+        async fn import_rows(
+            &self,
+            _ctx: &ai_memory::store::CallerContext,
+            _req: ai_memory::store::AdminImportRequest,
+        ) -> ai_memory::store::StoreResult<ai_memory::store::AdminImportOutcome> {
+            Err(ai_memory::store::StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }

@@ -88,10 +88,10 @@ const REASON_CYCLE: &str = "import REJECTED: memory_atom_columns entry \
      were applied";
 const PARENTS_ABSENT_KEY: &str = "atom_parents_absent";
 const PARENTS_ABSENT_WARNINGS_KEY: &str = "atom_parents_absent_warnings";
-const REASON_ADMIN_MERGED: &str = "memory_atom_columns not applied: memory_atom_columns entry \
+const REASON_ADMIN_MERGED: &str = "import REJECTED: memory_atom_columns entry \
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
-     c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it; 2 row(s) \
-     were written without atomisation columns; remove the cause and run the import again";
+     c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it; NO rows were \
+     applied";
 const REASON_MIGRATE_MERGED: &str = "atomisation columns not applied: memory_atom_columns entry \
      c0000000-0000-4000-8000-000000000002 names a row this import merged into the existing row \
      c0000000-0000-4000-8000-0000000000ee; its atomisation columns cannot follow it";
@@ -384,10 +384,10 @@ async fn pg_admin_import_refuses_a_merged_row_10411() {
     enable_admin_header_trust();
     seed(&dst, &[(OTHER_ID, CHILD_TITLE)]).await;
     let (status, resp) = import(&dst, &body()).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(resp["error"].as_str(), Some(REASON_ADMIN_MERGED), "{resp}");
     assert_eq!(atom_columns(&dst, OTHER_ID).await, Some(ALL_NULL));
-    assert_eq!(atom_columns(&dst, PARENT_ID).await, Some(ALL_NULL));
+    assert_eq!(atom_columns(&dst, PARENT_ID).await, None);
     assert_eq!(atom_columns(&dst, CHILD_ID).await, None);
 }
 
@@ -520,8 +520,8 @@ async fn pg_admin_import_retry_after_a_merged_409_converges_10411() {
     enable_admin_header_trust();
     seed(&dst, &[(OTHER_ID, CHILD_TITLE)]).await;
     let (status, resp) = import(&dst, &body()).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
-    assert_eq!(atom_columns(&dst, PARENT_ID).await, Some(ALL_NULL));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{resp}");
+    assert_eq!(atom_columns(&dst, PARENT_ID).await, None);
     exec(&dst, "DELETE FROM memories WHERE id = $1", OTHER_ID).await;
     let (status, resp) = import(&dst, &body()).await;
     assert_eq!(status, StatusCode::OK, "{resp}");

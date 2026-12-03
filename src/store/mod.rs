@@ -1446,6 +1446,74 @@ impl Filter {
 /// this filter — either by accepting a `&CallerContext` and routing
 /// through `is_visible_to_caller`, or by documenting an
 /// admin-/operator-only contract that bypasses the filter.
+/// #10400 — Input to [`MemoryStore::import_rows`]: one atomic admin import
+/// batch (memories, links, and optional `memory_atom_columns[]` sidecar).
+#[derive(Debug, Clone)]
+pub struct AdminImportRequest {
+    /// Authenticated admin caller (`X-Agent-Id` after `require_admin`).
+    pub caller: String,
+    /// Raw wire memories (before restamp / attestation reconcile / validation / governance).
+    pub memories: Vec<Memory>,
+    /// Links to restore inside the same transaction.
+    pub links: Vec<MemoryLink>,
+    /// Optional `memory_atom_columns[]` sidecar entries (already bundle-checked).
+    pub atom_entries: Vec<crate::portability::dto::AtomColumnsDto>,
+}
+
+/// #10400 — Result of one committed [`MemoryStore::import_rows`] transaction.
+#[derive(Debug)]
+pub struct AdminImportOutcome {
+    /// Number of memories imported.
+    pub imported: usize,
+    /// IDs of stored memories (for post-commit federation fan-out read-back).
+    pub stored_ids: Vec<String>,
+    /// Links landed (for post-commit federation fan-out).
+    pub landed_links: Vec<MemoryLink>,
+    /// Link restoration receipt (applied / lowered / relabeled / skipped / warnings).
+    pub link_receipt: crate::portability::link_restore::LinkReceipt,
+    /// Per-row non-fatal errors (validation, governance deny, forged sig, insert error).
+    pub errors: Vec<String>,
+    /// Rows parked pending governance approval.
+    pub pending: Vec<serde_json::Value>,
+    /// Count of unproven `_agents` pubkey bindings stripped (#3464).
+    pub pubkey_bindings_stripped: usize,
+    /// Absent `atom_of` parents summary when `atom_entries` was non-empty (#10411).
+    pub atoms_absent: Option<crate::portability::atom_columns::AtomParentsAbsent>,
+}
+
+/// #956 / #8443 — Shared provenance restamp for `POST /api/v1/import` on both
+/// SQLite and PostgreSQL backends. Stamps `metadata.agent_id = caller`,
+/// preserves a differing original claim under `metadata.imported_from_agent_id`,
+/// and re-derives `content_principal` via `role_grounding::restamp_untrusted_import`.
+/// Returns the original `metadata.agent_id` claim before restamping.
+pub(crate) fn restamp_imported_agent_id(mem: &mut Memory, caller: &str) -> Option<String> {
+    if !mem.metadata.is_object() {
+        mem.metadata = serde_json::json!({});
+    }
+    let mut original: Option<String> = None;
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        original = obj
+            .get("agent_id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string);
+        obj.insert(
+            "agent_id".to_string(),
+            serde_json::Value::String(caller.to_string()),
+        );
+        if let Some(orig) = original.as_ref()
+            && orig != caller
+        {
+            obj.insert(
+                crate::models::field_names::IMPORTED_FROM_AGENT_ID.to_string(),
+                serde_json::Value::String(orig.clone()),
+            );
+        }
+        // #8443 (arXiv 2610.38209) - never keep a claimed content_principal.
+        crate::role_grounding::restamp_untrusted_import(obj, original.as_deref(), caller);
+    }
+    original
+}
+
 #[async_trait::async_trait]
 pub trait MemoryStore: Send + Sync {
     /// Capability bits advertised by this adapter. Stable across the
@@ -5062,6 +5130,25 @@ pub trait MemoryStore: Send + Sync {
         entries: &[crate::portability::dto::AtomColumnsDto],
     ) -> StoreResult<crate::portability::atom_columns::AtomColumnsApplied>;
 
+    /// v1.0.0 #10400 — atomic admin import (`POST /api/v1/import`): runs every
+    /// per-row gate (restamp, unproven pubkey strip, destination attestation
+    /// reconcile, validation, pre-governance & namespace governance), inserts
+    /// each admitted memory under a per-row savepoint, restores all links, and
+    /// applies any `memory_atom_columns[]` sidecar inside ONE database
+    /// transaction.
+    ///
+    /// A sidecar refusal (merged row, needed row refused by per-row rules,
+    /// missing row, or out-of-range `atomised_into`) or commit error rolls back
+    /// the ENTIRE transaction so zero rows and zero links are persisted.
+    ///
+    /// Deliberately NO default body (#10400): every backend MUST provide one
+    /// atomic transaction rather than falling back to per-row commits.
+    async fn import_rows(
+        &self,
+        ctx: &CallerContext,
+        req: AdminImportRequest,
+    ) -> StoreResult<AdminImportOutcome>;
+
     /// v1.0.0 #3288 — one BOUNDED page of the admin export walk: at most
     /// `limit` memory rows strictly after `cursor` in `(created_at, id)`
     /// order, under the expiry cutoff `as_of`, plus the page's range, raw ids,
@@ -7016,6 +7103,16 @@ mod tests {
             })
         }
 
+        async fn import_rows(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _req: crate::store::AdminImportRequest,
+        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -7377,6 +7474,16 @@ mod tests {
             {
                 Err(crate::store::StoreError::UnsupportedCapability {
                     capability: "APPLY_ATOM_COLUMNS".to_string(),
+                })
+            }
+
+            async fn import_rows(
+                &self,
+                _ctx: &crate::store::CallerContext,
+                _req: crate::store::AdminImportRequest,
+            ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+                Err(crate::store::StoreError::UnsupportedCapability {
+                    capability: "IMPORT_ROWS".to_string(),
                 })
             }
 
@@ -8034,6 +8141,16 @@ mod tests {
             })
         }
 
+        async fn import_rows(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _req: crate::store::AdminImportRequest,
+        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
+            })
+        }
+
         fn capabilities(&self) -> Capabilities {
             Capabilities::DURABLE
         }
@@ -8255,6 +8372,16 @@ mod tests {
         {
             Err(crate::store::StoreError::UnsupportedCapability {
                 capability: "APPLY_ATOM_COLUMNS".to_string(),
+            })
+        }
+
+        async fn import_rows(
+            &self,
+            _ctx: &crate::store::CallerContext,
+            _req: crate::store::AdminImportRequest,
+        ) -> crate::store::StoreResult<crate::store::AdminImportOutcome> {
+            Err(crate::store::StoreError::UnsupportedCapability {
+                capability: "IMPORT_ROWS".to_string(),
             })
         }
 

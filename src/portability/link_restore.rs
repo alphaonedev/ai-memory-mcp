@@ -864,7 +864,7 @@ impl LinkReceipt {
 
     /// Refuse `link` when its triple does not validate. Returns whether the
     /// link may go on to the store.
-    fn admit_triple(&mut self, link: &MemoryLink) -> bool {
+    pub(crate) fn admit_triple(&mut self, link: &MemoryLink) -> bool {
         let valid = crate::validate::RequestValidator::validate_link_triple(
             &link.source_id,
             &link.target_id,
@@ -881,7 +881,7 @@ impl LinkReceipt {
     /// after its write reported (`LinkAdmission::record`), so a link the
     /// write refused or errored on is counted once, here, as refused. Returns
     /// whether the link is now in the destination exactly as exported.
-    fn settle(
+    pub(crate) fn settle(
         &mut self,
         link: &MemoryLink,
         result: std::result::Result<LinkRestoreOutcome, &str>,
