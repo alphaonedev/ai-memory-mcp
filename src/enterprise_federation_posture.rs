@@ -89,9 +89,10 @@
 
 use crate::config::{AppConfig, PermissionsMode};
 use crate::federation::peer_attestation::{PEER_ATTESTATION_ENV, PeerScope};
-// The house truthy grammar (`1`/`true`/`yes`/`on`, case-insensitive, trimmed),
-// shared crate-wide (#3200, #2967); this module keeps no private copy.
-use crate::security_profile::is_truthy;
+// The house truthy/falsy grammar (`1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`,
+// case-insensitive, trimmed), shared crate-wide (#3200, #2967, #8752); this module
+// keeps no private copy.
+use crate::security_profile::{is_falsy, is_truthy};
 use std::collections::HashMap;
 
 /// #3553 — the `PRAGMA synchronous` posture row (check #21) and its test.
@@ -691,14 +692,27 @@ pub fn evaluate_with_live(
     // `evaluate` previously never read this knob, so `doctor --posture`
     // could PASS a process whose daemon would NOT refuse boot on later
     // drift (`enforce_at_boot_pre_runtime` returns Ok when unset).
-    // Reuses the real reader — the same `is_truthy` grammar the boot
-    // gate itself uses.
-    let boot_gate_armed = enterprise_federation_posture_required();
+    // Reuses the real tri-state resolver (#8752) so an unrecognised token
+    // (e.g. `enforce`, `required`) renders as FAIL with the exact refusal reason
+    // instead of looking like an inert unset gate.
+    let (boot_gate_armed, boot_gate_actual) = match resolve_enterprise_federation_posture_required()
+    {
+        Ok(true) => (
+            true,
+            std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+                .unwrap_or_else(|_| "1".to_string()),
+        ),
+        Ok(false) => (
+            false,
+            std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
+                .unwrap_or_else(|_| "(unset — boot gate inert)".to_string()),
+        ),
+        Err(err) => (false, format!("invalid ({err})")),
+    };
     out.push(check(
         ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
         "truthy (boot-refusal gate armed so future posture drift cannot silently boot)",
-        std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
-            .unwrap_or_else(|_| "(unset — boot gate inert)".to_string()),
+        boot_gate_actual,
         boot_gate_armed,
         "set AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1",
     ));
@@ -814,18 +828,61 @@ pub fn all_pass(checks: &[PostureCheck]) -> bool {
     checks.iter().all(|c| c.pass)
 }
 
+/// Parse the tri-state [`ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`] opt-in
+/// gate (#8752):
+/// - `None` (unset) or an exact falsy token (`0`, `false`, `no`, `off`,
+///   case-insensitive, trimmed) -> `Ok(false)` (boot gate disarmed);
+/// - an exact truthy token (`1`, `true`, `yes`, `on`, case-insensitive,
+///   trimmed) -> `Ok(true)` (boot gate armed);
+/// - any other value (e.g. `""`, `"enforce"`, `"required"`, `"enabled"`,
+///   typos) -> `Err(...)` (fail-closed boot refusal naming the variable,
+///   the rejected value, and the accepted tokens).
+///
+/// # Errors
+/// Returns an error when `raw` is `Some(v)` and `v` is neither a recognised
+/// truthy nor falsy token.
+pub fn parse_enterprise_federation_posture_required(raw: Option<&str>) -> anyhow::Result<bool> {
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    if is_truthy(raw) {
+        return Ok(true);
+    }
+    if is_falsy(raw) {
+        return Ok(false);
+    }
+    anyhow::bail!(
+        "unrecognised {ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE} value {raw:?} \
+         (expected a truthy token: \"1\", \"true\", \"yes\", \"on\" to arm the \
+         enterprise-federation boot gate, or a falsy token: \"0\", \"false\", \"no\", \
+         \"off\" / unset to disarm it)"
+    );
+}
+
+/// Resolve [`ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`] from the process
+/// environment using [`parse_enterprise_federation_posture_required`] (#8752).
+///
+/// # Errors
+/// Propagates the parse error for any unrecognised token (fail-closed).
+pub fn resolve_enterprise_federation_posture_required() -> anyhow::Result<bool> {
+    let raw = std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE).ok();
+    parse_enterprise_federation_posture_required(raw.as_deref())
+}
+
 /// `true` when the operator has opted into the boot-refusing
-/// enterprise-federation posture gate.
+/// enterprise-federation posture gate — or set an unrecognised non-falsy
+/// value (fail-closed; boot paths call
+/// [`resolve_enterprise_federation_posture_required`] to refuse startup
+/// explicitly).
 #[must_use]
 pub fn enterprise_federation_posture_required() -> bool {
-    std::env::var(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE)
-        .map(|v| is_truthy(&v))
-        .unwrap_or(false)
+    resolve_enterprise_federation_posture_required().unwrap_or(true)
 }
 
 /// Pre-runtime boot gate (§5.3 "validates and refuses to boot
-/// against"). No-op (`Ok(())`, byte-identical legacy boot) unless
-/// [`ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`] is truthy.
+/// against"). No-op (`Ok(())`, byte-identical legacy boot) when
+/// [`ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`] is unset or an exact falsy
+/// token; fails closed on any unrecognised token (#8752).
 ///
 /// MUST be called from the SAME synchronous, still-single-threaded
 /// pre-runtime phase of the binary's `fn main()` as
@@ -838,12 +895,13 @@ pub fn enterprise_federation_posture_required() -> bool {
 /// kept in the pre-runtime phase for a single boot-refusal call site.
 ///
 /// # Errors
-/// Returns an aggregated error naming EVERY failing [`PostureCheck`]
-/// (not merely the first) — an operator standing up a certified
-/// deployment gets the complete remediation list in one refusal
+/// Returns an error if [`ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE`] holds an
+/// unrecognised value (#8752), or an aggregated error naming EVERY failing
+/// [`PostureCheck`] (not merely the first) — an operator standing up a
+/// certified deployment gets the complete remediation list in one refusal
 /// instead of a fix-one-fail-again loop.
 pub fn enforce_at_boot_pre_runtime(app_config: &AppConfig) -> anyhow::Result<()> {
-    if !enterprise_federation_posture_required() {
+    if !resolve_enterprise_federation_posture_required()? {
         return Ok(());
     }
     let checks = evaluate(app_config);
@@ -2042,6 +2100,38 @@ mod tests {
         } else {
             let err = result.unwrap_err();
             assert!(format!("{err}").contains("sqlcipher"));
+        }
+    }
+
+    #[test]
+    fn parse_posture_gate_flag_is_tristate_and_fails_closed_on_unknown_8752() {
+        assert!(!parse_enterprise_federation_posture_required(None).expect("unset disarms"));
+        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(
+                parse_enterprise_federation_posture_required(Some(truthy)).expect("truthy arms"),
+                "expected {truthy:?} to arm"
+            );
+        }
+        for falsy in ["0", "false", "FALSE", " no ", "Off"] {
+            assert!(
+                !parse_enterprise_federation_posture_required(Some(falsy)).expect("falsy disarms"),
+                "expected {falsy:?} to disarm"
+            );
+        }
+        for bad in [
+            "enforce", "required", "enabled", "y", "", "   ", "2", "strict",
+        ] {
+            let err = parse_enterprise_federation_posture_required(Some(bad))
+                .expect_err(&format!("expected {bad:?} to fail closed"));
+            let msg = format!("{err}");
+            assert!(
+                msg.contains(ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE),
+                "error must name the env var for {bad:?}: {msg}"
+            );
+            assert!(
+                msg.contains("\"1\"") && msg.contains("\"0\""),
+                "error must list accepted tokens for {bad:?}: {msg}"
+            );
         }
     }
 }

@@ -133,3 +133,72 @@ fn non_diagnostic_command_still_refuses_with_actionable_remediation() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn unrecognised_posture_gate_tokens_refuse_boot_and_fail_doctor_8752() {
+    for bad in ["enforce", "required", "enabled", ""] {
+        let home = scratch_home();
+        let mut cmd = armed_failing_cmd(&home);
+        cmd.env("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", bad);
+        let out = cmd.args(["boot"]).output().expect("spawn ai-memory boot");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "unrecognised posture gate token {bad:?} must refuse boot (exit 1), got {:?}\n\
+             stderr:\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE"),
+            "refusal for {bad:?} must name env var; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("\"1\"") && stderr.contains("\"0\""),
+            "refusal for {bad:?} must name accepted tokens; stderr:\n{stderr}"
+        );
+
+        let mut doc_cmd = armed_failing_cmd(&home);
+        doc_cmd.env("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", bad);
+        let doc_out = doc_cmd
+            .args(["doctor", "--posture", "enterprise-federation"])
+            .output()
+            .expect("spawn ai-memory doctor --posture");
+        let doc_stdout = String::from_utf8_lossy(&doc_out.stdout);
+        assert_eq!(
+            doc_out.status.code(),
+            Some(2),
+            "doctor --posture with invalid token {bad:?} must exit 2; stdout:\n{doc_stdout}"
+        );
+        assert!(
+            doc_stdout.contains("invalid"),
+            "doctor --posture with invalid token {bad:?} must flag invalid value; stdout:\n{doc_stdout}"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[test]
+fn explicit_falsy_or_unset_posture_gate_disarms_boot_gate_8752() {
+    for val in [None, Some("0"), Some("false"), Some("off")] {
+        let home = scratch_home();
+        let mut cmd = armed_failing_cmd(&home);
+        match val {
+            Some(v) => {
+                cmd.env("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE", v);
+            }
+            None => {
+                cmd.env_remove("AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE");
+            }
+        }
+        let out = cmd.args(["boot"]).output().expect("spawn ai-memory boot");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("enterprise-federation certified posture")
+                && !stderr.contains("unrecognised AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE"),
+            "falsy/unset posture gate {val:?} must not trigger posture refusal; stderr:\n{stderr}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
