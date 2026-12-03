@@ -1525,6 +1525,9 @@ pub async fn import_memories(
     // name a row of this body's `memories[]`, once, BEFORE any write; a miss
     // refuses the whole request with zero rows written.
     let atom_entries = body.memory_atom_columns;
+    let agent_lineage = body.agent_lineage;
+    let signed_events = body.signed_events;
+    let has_lineage = !agent_lineage.is_empty();
     let atom_bundle_ids: std::collections::HashSet<String> = if atom_entries.is_empty() {
         std::collections::HashSet::new()
     } else {
@@ -1617,6 +1620,8 @@ pub async fn import_memories(
                     memories: body.memories,
                     links: body.links.unwrap_or_default(),
                     atom_entries,
+                    agent_lineage,
+                    signed_events,
                 },
             )
             .await
@@ -1624,6 +1629,16 @@ pub async fn import_memories(
             Ok(outcome) => outcome,
             Err(crate::store::StoreError::InvalidInput { detail }) => {
                 return atom_columns_refused(detail);
+            }
+            Err(crate::store::StoreError::IntegrityFailed { detail }) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": detail,
+                        "code": crate::errors::error_codes::VALIDATION_FAILED,
+                    })),
+                )
+                    .into_response();
             }
             Err(err) => {
                 tracing::error!("import_memories(postgres): atomic import failed: {err}");
@@ -1673,6 +1688,14 @@ pub async fn import_memories(
         if let Some(absent) = outcome.atoms_absent {
             absent.insert_into(&mut receipt);
         }
+        if has_lineage {
+            insert_lineage_receipt(
+                &mut receipt,
+                outcome.agent_lineage_staged,
+                outcome.lineage_rebound,
+                &outcome.lineage_warnings,
+            );
+        }
         return import_delivered(&app, effects, &unread, receipt).await;
     }
 
@@ -1691,6 +1714,36 @@ pub async fn import_memories(
             )
                 .into_response();
         }
+    };
+    let prior_lineage = if has_lineage {
+        match crate::portability::lineage_rebind::sqlite_prior_lineage_state(
+            &lock.0,
+            &agent_lineage,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                drop(import_txn);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": e.to_string(),
+                        "code": crate::errors::error_codes::VALIDATION_FAILED,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let claimed_agent_memories: Vec<Memory> = if has_lineage {
+        body.memories
+            .iter()
+            .filter(|m| m.namespace == crate::models::AGENTS_NAMESPACE)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
     };
     let mut imported = 0usize;
     let mut stored_ids: Vec<String> = Vec::new();
@@ -1942,6 +1995,30 @@ pub async fn import_memories(
             }
         }
     }
+    let (agent_lineage_staged, lineage_rebound, lineage_warnings) = if has_lineage {
+        match crate::portability::lineage_rebind::sqlite_stage_and_rebind_lineage(
+            &lock.0,
+            &prior_lineage,
+            &claimed_agent_memories,
+            &agent_lineage,
+            &signed_events,
+        ) {
+            Ok((staged, _, rebound, _, warnings)) => (staged, rebound, warnings),
+            Err(e) => {
+                drop(import_txn);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": e.to_string(),
+                        "code": crate::errors::error_codes::VALIDATION_FAILED,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        (0, 0, Vec::new())
+    };
     if let Err(e) = import_txn.commit() {
         tracing::error!("import_memories: import commit failed: {e}");
         return (
@@ -1981,7 +2058,28 @@ pub async fn import_memories(
     if let Some(absent) = atoms_absent {
         absent.insert_into(&mut receipt);
     }
+    if has_lineage {
+        insert_lineage_receipt(
+            &mut receipt,
+            agent_lineage_staged,
+            lineage_rebound,
+            &lineage_warnings,
+        );
+    }
     import_delivered(&app, effects, &unread, receipt).await
+}
+
+fn insert_lineage_receipt(
+    receipt: &mut serde_json::Value,
+    staged: usize,
+    rebound: usize,
+    warnings: &[String],
+) {
+    receipt["agent_lineage_staged"] = json!(staged);
+    receipt["lineage_rebound"] = json!(rebound);
+    if !warnings.is_empty() {
+        receipt["lineage_warnings"] = json!(warnings);
+    }
 }
 
 /// 3-agent vote (71472661) L-8 — the federation wire never carries a link's
@@ -2024,6 +2122,13 @@ pub struct ImportBody {
     /// `memories` (the admin export's sidecar). Absent means none.
     #[serde(default)]
     pub memory_atom_columns: Vec<crate::portability::dto::AtomColumnsDto>,
+    /// #10402 — optional `agent_lineage` succession records to restore
+    /// atomically alongside `memories` and rebind verified `_agents` keys.
+    #[serde(default)]
+    pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
+    /// #10402 — optional `signed_events` witness rows accompanying `agent_lineage`.
+    #[serde(default)]
+    pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
 }
 
 /// #10031 / #10034 — the exact sidecar refusal, before any write: `400` with
