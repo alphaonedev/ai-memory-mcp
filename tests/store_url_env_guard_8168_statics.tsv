@@ -631,6 +631,7 @@ tests/lineage_boot_seed_2233.rs	BOOT_LOCK	lock: test-binary lock; a tests/ binar
 tests/lineage_dag_g13.rs	FLAG_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (Serializes the tests so one test's flag writes cannot race another's expectation (the lineage flags are ...)
 tests/lineage_schema_masks_loss_3172.rs	ENV_LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (The override env var is process-global;)
 tests/link_invalidate_payload_hash_parity_3281.rs	ONCE	once: value computed once; no lock is held after init
+tests/link_raise_attest_10410.rs	LOCK	lock: test-binary lock; a tests/ binary is its own process, so it orders only that binary's threads (#10559 r2: serializes key_dir_sandbox::pin() env mutation across async tests)
 tests/link_restore_10388.rs	DAG_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/link_restore_10414.rs	DAG_LOCK	lock: shared state behind a lock; guards data or test serialisation, not the store-url environment
 tests/lost_update_8890_4034.rs	SUPERSEDE_WAITING	atomic: atomic value; single atomic operations, not a lock over the environment
