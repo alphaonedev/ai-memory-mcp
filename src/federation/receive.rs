@@ -830,13 +830,15 @@ pub(super) async fn catchup_once_with_store(
                         )
                         .await;
                     }
-                    Err(e) => {
-                        tracker.deferred(&row_ts, &mem.id);
-                        tracing::warn!(
-                            "catchup: apply_remote_memory failed for peer {}: {e}",
-                            peer.id
-                        );
-                    }
+                    Err(e) => super::pull_cursor::record_apply_failure(
+                        &mut tracker,
+                        "catchup",
+                        &peer.id,
+                        &mem.id,
+                        &row_ts,
+                        super::pull_cursor::is_permanent_apply_store_error(&e),
+                        &e,
+                    ),
                 }
             }
             // #2714 + #2441 — advance to the peer's examined-watermark on a clean
@@ -973,7 +975,15 @@ pub(super) async fn catchup_once_with_store(
                             &applied_id,
                         );
                     }
-                    Err(_) => tracker.deferred(&row_ts, &mem.id),
+                    Err(e) => super::pull_cursor::record_apply_failure(
+                        &mut tracker,
+                        "catchup",
+                        &peer.id,
+                        &mem.id,
+                        &row_ts,
+                        super::pull_cursor::is_permanent_apply_sqlite_error(&e),
+                        &e,
+                    ),
                 }
             }
             // #2714 + #2441 — halt-gated, validated cursor advance.
@@ -1238,7 +1248,15 @@ async fn catchup_once_legacy(
                             &applied_id,
                         );
                     }
-                    Err(_) => tracker.deferred(&row_ts, &mem.id),
+                    Err(e) => super::pull_cursor::record_apply_failure(
+                        &mut tracker,
+                        "catchup",
+                        &peer.id,
+                        &mem.id,
+                        &row_ts,
+                        super::pull_cursor::is_permanent_apply_sqlite_error(&e),
+                        &e,
+                    ),
                 }
             }
             // #2714 + #2441 — halt-gated, validated cursor advance.
