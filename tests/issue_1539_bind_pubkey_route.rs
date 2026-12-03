@@ -4524,3 +4524,300 @@ async fn postgres_flat_only_missing_bound_at_falls_back_to_created_at_10370() {
         "#10370 (PG): pre-backfill signed memory must remain verifiable under created_at bound_at"
     );
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BindRefusalWireFingerprint10377 {
+    status: StatusCode,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
+}
+
+fn normalize_wire_headers_10377(headers: &axum::http::HeaderMap) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = headers
+        .iter()
+        .filter(|(name, _)| !name.as_str().eq_ignore_ascii_case("date"))
+        .map(|(name, value)| {
+            (
+                name.as_str().to_ascii_lowercase(),
+                value.as_bytes().to_vec(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+async fn capture_bind_403_fingerprint_10377(
+    router: &axum::Router,
+    req: Request<Body>,
+    cause: &str,
+) -> BindRefusalWireFingerprint10377 {
+    let resp = router
+        .clone()
+        .oneshot(req)
+        .await
+        .unwrap_or_else(|e| panic!("#10377 {cause}: HTTP oneshot failed: {e}"));
+    let status = resp.status();
+    let headers = normalize_wire_headers_10377(resp.headers());
+    let body = axum::body::to_bytes(resp.into_body(), ai_memory::TEST_BODY_READ_CAP)
+        .await
+        .unwrap_or_else(|e| panic!("#10377 {cause}: read response body: {e}"))
+        .to_vec();
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "#10377 {cause}: expected HTTP 403 FORBIDDEN, got {status}"
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&body)
+        .unwrap_or_else(|e| panic!("#10377 {cause}: invalid JSON body: {e}"));
+    assert_eq!(
+        parsed,
+        serde_json::json!({"error": ai_memory::errors::msg::BIND_PROOF_REFUSED}),
+        "#10377 {cause}: body must carry opaque BIND_PROOF_REFUSED"
+    );
+    BindRefusalWireFingerprint10377 {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn check_403_fingerprints_equal_10377(
+    rows: &[(&str, BindRefusalWireFingerprint10377)],
+) -> Result<(), String> {
+    let Some((baseline_cause, baseline)) = rows.first() else {
+        return Err("empty refusal matrix".to_string());
+    };
+    for (cause, fp) in &rows[1..] {
+        if fp.status != baseline.status {
+            return Err(format!(
+                "status mismatch between {baseline_cause} ({}) and {cause} ({})",
+                baseline.status, fp.status
+            ));
+        }
+        if fp.body != baseline.body {
+            return Err(format!(
+                "body byte mismatch between {baseline_cause} and {cause}"
+            ));
+        }
+        if fp.headers != baseline.headers {
+            return Err(format!(
+                "header set mismatch (minus date) between {baseline_cause} ({:?}) and {cause} ({:?})",
+                baseline.headers, fp.headers
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #10377 — every HTTP 403 refusal cause on `PUT /api/v1/agents/{id}/pubkey`
+/// must emit the exact same status, body bytes, and full header set (minus
+/// `date`) on both SQLite and PostgreSQL so callers cannot distinguish causes.
+async fn assert_bind_pubkey_403_wire_equality_10377(
+    state: AppState,
+    #[cfg(feature = "sal-postgres")] pg_pool: Option<&sqlx::PgPool>,
+) {
+    let router = router_for_state(state.clone());
+    register_target_agent(&router).await;
+    let owner = valid_keypair();
+    let attacker = ai_memory::identity::keypair::generate("ai:hdr-10377-attacker").expect("key");
+    let mut rows: Vec<(&'static str, BindRefusalWireFingerprint10377)> = Vec::new();
+
+    // 1. Missing proof fields on unbound agent.
+    rows.push((
+        "no_proof",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey(TARGET_AGENT, ADMIN_CALLER, &owner.public_base64()),
+            "no_proof",
+        )
+        .await,
+    ));
+
+    // 2. Challenge signed by a different keypair than the advertised pubkey.
+    let challenge =
+        take_challenge(&router, TARGET_AGENT, ADMIN_CALLER, &owner.public_base64()).await;
+    let wrong_sig = ai_memory::identity::pubkey_bind::sign_bind_challenge(
+        attacker.private.as_ref().expect("attacker private key"),
+        &challenge,
+    );
+    let wrong_key_body = serde_json::json!({
+        "pubkey_b64": owner.public_base64(),
+        "nonce": challenge.nonce_b64,
+        "expires_at": challenge.expires_at,
+        "signature_b64": wrong_sig,
+    });
+    rows.push((
+        "wrong_key_signature",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &wrong_key_body),
+            "wrong_key_signature",
+        )
+        .await,
+    ));
+
+    // Bootstrap the agent's live keypair so subsequent causes test replay,
+    // existing-identity succession refusal, wrong-agent challenge, stale
+    // challenge, and closed-history refusal.
+    let bootstrap = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &owner).await;
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &bootstrap))
+            .await
+            .expect("bootstrap bind")
+            .status(),
+        StatusCode::OK
+    );
+
+    // 3. Replay of already-consumed single-use challenge.
+    rows.push((
+        "replay_consumed_challenge",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &bootstrap),
+            "replay_consumed_challenge",
+        )
+        .await,
+    ));
+
+    // 4. Existing live identity refuses different candidate keypair
+    //    (`StorageAuthRefusal::ExistingIdentityRequiresLineage`).
+    let hijack = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &attacker).await;
+    rows.push((
+        "existing_identity_requires_lineage",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &hijack),
+            "existing_identity_requires_lineage",
+        )
+        .await,
+    ));
+
+    // 5. Challenge bound to a different agent id.
+    let wrong_agent = proved_bind_body(&router, "ai:hdr-10377-other", ADMIN_CALLER, &owner).await;
+    rows.push((
+        "wrong_agent_challenge",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &wrong_agent),
+            "wrong_agent_challenge",
+        )
+        .await,
+    ));
+
+    // 6. Stale (expired) durable challenge.
+    let expired_body = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, &owner).await;
+    let nonce = expired_body["nonce"].as_str().expect("nonce");
+    let past = ai_memory::validate::canonical_rfc3339(
+        &(chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339(),
+    );
+    match state.storage_backend {
+        ai_memory::handlers::StorageBackend::Sqlite => {
+            let conn = state.db.lock().await;
+            conn.0
+                .execute(
+                    "UPDATE agent_pubkey_challenges SET expires_at = ?1 WHERE nonce = ?2",
+                    rusqlite::params![past, nonce],
+                )
+                .expect("expire challenge");
+        }
+        ai_memory::handlers::StorageBackend::Postgres => {
+            #[cfg(feature = "sal-postgres")]
+            {
+                let pool = pg_pool.expect("own PG pool required");
+                sqlx::query("UPDATE agent_pubkey_challenges SET expires_at = $1 WHERE nonce = $2")
+                    .bind(&past)
+                    .bind(nonce)
+                    .execute(pool)
+                    .await
+                    .expect("expire challenge");
+            }
+            #[cfg(not(feature = "sal-postgres"))]
+            panic!("PostgreSQL fixture requires sal-postgres");
+        }
+    }
+    rows.push((
+        "stale_expired_challenge",
+        capture_bind_403_fingerprint_10377(
+            &router,
+            put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &expired_body),
+            "stale_expired_challenge",
+        )
+        .await,
+    ));
+
+    // Revoke keypair to exercise `StorageAuthRefusal::ClosedIdentityRequiresRecovery`.
+    #[cfg(feature = "sal")]
+    {
+        let ctx = ai_memory::store::CallerContext::for_admin(ADMIN_CALLER);
+        state
+            .store
+            .revoke_agent_pubkey(&ctx, TARGET_AGENT)
+            .await
+            .expect("revoke");
+    }
+    #[cfg(not(feature = "sal"))]
+    {
+        let conn = state.db.lock().await;
+        ai_memory::db::revoke_agent_pubkey(&conn.0, TARGET_AGENT).expect("revoke");
+    }
+
+    // 7 & 8. Closed/revoked history refuses both prior owner and new attacker.
+    for (cause, candidate) in [
+        ("closed_identity_owner_reopen", &owner),
+        ("closed_identity_attacker_reopen", &attacker),
+    ] {
+        let reopen = proved_bind_body(&router, TARGET_AGENT, ADMIN_CALLER, candidate).await;
+        rows.push((
+            cause,
+            capture_bind_403_fingerprint_10377(
+                &router,
+                put_pubkey_body(TARGET_AGENT, ADMIN_CALLER, &reopen),
+                cause,
+            )
+            .await,
+        ));
+    }
+
+    assert!(
+        !rows[0].1.headers.is_empty(),
+        "#10377: expected non-empty response header set (e.g., content-type)"
+    );
+    check_403_fingerprints_equal_10377(&rows)
+        .unwrap_or_else(|err| panic!("#10377 403 wire equality violated: {err}"));
+
+    // Mutant proof: adding a single header on one cause MUST fail the equality check.
+    let mut mutated = rows;
+    mutated[3]
+        .1
+        .headers
+        .push(("x-refusal-cause".to_string(), b"existing_identity".to_vec()));
+    mutated[3].1.headers.sort();
+    assert!(
+        check_403_fingerprints_equal_10377(&mutated).is_err(),
+        "#10377 mutant check: adding an extra header on one refusal cause must fail red"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_bind_pubkey_403_headers_and_body_equal_across_causes_10377() {
+    let (state, _file) = build_app_fixture();
+    assert_bind_pubkey_403_wire_equality_10377(
+        state,
+        #[cfg(feature = "sal-postgres")]
+        None,
+    )
+    .await;
+}
+
+#[cfg(feature = "sal-postgres")]
+#[tokio::test]
+async fn postgres_bind_pubkey_403_headers_and_body_equal_across_causes_10377() {
+    let (mut state, _file) = build_app_fixture();
+    let (_scratch, store, pool) = open_scratch_pg_10109().await;
+    state.store = Arc::new(store);
+    state.storage_backend = ai_memory::handlers::StorageBackend::Postgres;
+    assert_bind_pubkey_403_wire_equality_10377(state, Some(&pool)).await;
+}
