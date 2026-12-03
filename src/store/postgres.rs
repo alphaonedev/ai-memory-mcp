@@ -119,6 +119,7 @@ use version_vector_10397::{
     pg_local_stamped_for_upsert,
 };
 mod lineage;
+mod link_raise_attest_10410;
 // v1.0.0 #3756 — the pure Apache AGE `extversion` comparator (floor /
 // canonical pins mirroring the SSOT) shared by `ai-memory doctor` and the
 // `serve` boot WARN. Own module: pure, no sqlx, unit-tested without a cluster.
@@ -30991,6 +30992,15 @@ impl MemoryStore for PostgresStore {
             .await
             .map_err(|e| to_store_err("set_row_metadata", e))?;
         Ok(())
+    }
+
+    async fn raise_link_attestation(
+        &self,
+        _ctx: &CallerContext,
+        req: &crate::storage::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        self.raise_link_attestation_with_fault(req, crate::storage::RaiseLinkTestFault::None)
+            .await
     }
 
     async fn reflect(

@@ -169,6 +169,7 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         | ("POST", super::routes::KG_INVALIDATE) => true,
         // Continuation 6 — three new HTTP endpoints (S52, S61, S65).
         ("POST", super::routes::KG_FIND_PATHS)
+        | ("POST", super::routes::LINKS_RAISE_ATTEST)
         | ("POST", super::routes::LINKS_VERIFY)
         | ("POST", super::routes::QUOTA_STATUS) => true,
         // #3064 family F1 — the bare `/api/v1/find_paths` alias. `src/lib.rs`
@@ -609,7 +610,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", super::routes::KG_FIND_PATHS) => true,
         // #934 — bare /find_paths alias.
         ("POST", super::routes::FIND_PATHS) => true,
-        // Continuation 6 — link verify + quota status.
+        // Continuation 6 — link verify + quota status + #10410 link raise-attest.
+        ("POST", super::routes::LINKS_RAISE_ATTEST) => true,
         ("POST", super::routes::LINKS_VERIFY) => true,
         ("POST", super::routes::QUOTA_STATUS) => true,
         // Admin / stats / GC.

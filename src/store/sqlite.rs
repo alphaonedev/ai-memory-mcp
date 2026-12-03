@@ -3321,6 +3321,33 @@ impl MemoryStore for SqliteStore {
         db::set_row_metadata(&conn, id, metadata_json).map_err(box_err)
     }
 
+    async fn raise_link_attestation(
+        &self,
+        _ctx: &CallerContext,
+        req: &crate::storage::RaiseLinkAttestRequest,
+    ) -> StoreResult<crate::storage::RaiseLinkAttestOutcome> {
+        self.gate_record_stop()?;
+        let conn = self.state.lock().await;
+        db::raise_link_attestation(&conn, req).map_err(|e| match e {
+            crate::storage::RaiseLinkAttestError::NotFound => StoreError::NotFound {
+                id: format!("{}|{}|{}", req.source_id, req.target_id, req.relation),
+            },
+            crate::storage::RaiseLinkAttestError::Conflict(detail) => {
+                StoreError::Conflict { id: detail }
+            }
+            crate::storage::RaiseLinkAttestError::InvalidInput(detail) => {
+                StoreError::InvalidInput { detail }
+            }
+            crate::storage::RaiseLinkAttestError::Database(detail) => {
+                StoreError::BackendUnavailable {
+                    backend: "sqlite".to_string(),
+                    detail,
+                    sqlstate: None,
+                }
+            }
+        })
+    }
+
     async fn reflect(
         &self,
         ctx: &CallerContext,
