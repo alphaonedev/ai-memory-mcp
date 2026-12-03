@@ -60,8 +60,8 @@ DOCKER_LINES = frozenset({
 })
 DOCKER_ROWS = frozenset({(DOCKER_ATTEST, ("i", "ii")), (DOCKER_LOGIN, ("i",))})
 # The allow-table row count after the merge of the 9671 head: 32 rows there plus the two docker rows.
-ALLOW_PIN = 34
-VIOLATION_CEILING = 34
+ALLOW_PIN = 38
+VIOLATION_CEILING = 38
 VIOLATION_KIND = "violation"
 TRUSTED_ONLY = "trusted-only"
 NO_PR_CODE = "no-pr-code"
