@@ -225,6 +225,10 @@ static EXPORT_IMPORT: Classification = Classification {
         ("a2a_task_memories", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("a2a_tasks", Carry::NotCarried(A2A_NOT_IMPORTED)),
         ("action_edges", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        (
+            "action_transition_nonces",
+            Carry::NotCarried(NOT_EXPORT_CLASS),
+        ),
         ("actions", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("agent_api_keys", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("agent_lineage", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -249,6 +253,10 @@ static EXPORT_IMPORT: Classification = Classification {
         ),
         ("embed_skip", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("entity_aliases", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        (
+            "federation_nonce_claims",
+            Carry::NotCarried(NOT_EXPORT_CLASS),
+        ),
         ("federation_push_dlq", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("forget_tombstones", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("kg_projection_outbox", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -278,11 +286,13 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memory_transcripts", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("model_attestations", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("namespace_meta", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("notify_dedup", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("offloaded_blobs", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("pending_actions", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("recall_observations", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("routine_runs", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("routines", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("row_attestations", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("schema_version", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("signals", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("signed_events", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -291,6 +301,8 @@ static EXPORT_IMPORT: Classification = Classification {
         ("subscription_events", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("subscriptions", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("sync_peer_contact", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("sync_pull_seq", Carry::NotCarried(NOT_EXPORT_CLASS)),
+        ("sync_seq_counter", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("sync_state", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("token_cost_counters", Carry::NotCarried(NOT_EXPORT_CLASS)),
         ("transcript_line_dedup", Carry::NotCarried(NOT_EXPORT_CLASS)),
@@ -300,7 +312,12 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_dim", VECTOR_DIM_NOT_EXPORTED),
     ],
-    rederived: &[],
+    rederived: &[restore_snapshot::Rederived {
+        table: "memories",
+        column: "sync_seq",
+        reason: "node-local monotonic sync cursor (#9082 v107); each store assigns its own sequence",
+        expect: restore_snapshot::Expect::PositiveInteger,
+    }],
     sparse: &[],
     null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
     schema: SchemaBaseline::Destination,
@@ -373,7 +390,11 @@ fn corpus_memory(title: &str, ns: &str, tier: Tier, content: &str, tags: &[&str]
         source: "import".to_string(),
         created_at: CREATED_AT.to_string(),
         updated_at: UPDATED_AT.to_string(),
-        metadata: serde_json::json!({ "agent_id": CORPUS_AGENT, "note": "ünïcode ✓" }),
+        metadata: serde_json::json!({
+            "agent_id": CORPUS_AGENT,
+            "content_principal": "unknown",
+            "note": "ünïcode ✓"
+        }),
         ..Memory::default()
     }
 }
@@ -421,7 +442,7 @@ static DAG_LOCK: Mutex<()> = Mutex::const_new(());
 async fn seed(store: &PostgresStore, sealed: Sealed) -> Corpus {
     let dag = DAG_LOCK.lock().await;
     ai_memory::config::set_lineage_dag(false);
-    let ctx = ctx();
+    let ctx = ctx().with_server_stamped_principal();
     let mut live = Vec::new();
     for (i, (title, ns, tier, content, tags, with_emb)) in LIVE_ROWS.iter().enumerate() {
         let mem = corpus_memory(title, ns, tier.clone(), content, tags);
@@ -853,36 +874,34 @@ async fn export_import(src: &PostgresStore, dst: &PostgresStore) {
         cursor.is_none(),
         "the export walk did not finish in {EXPORT_PAGE_CAP} pages"
     );
-    let ctx = ctx();
-    for mem in &memories {
-        dst.store(&ctx, mem).await.expect("import row");
-    }
-    // #10034 — after the live inserts, in one call, as the admin import does.
-    dst.apply_atom_columns(&admin, &atoms)
+    let ctx = ctx().with_server_stamped_principal();
+    // #10400/#10397 — import through the single-transaction PG admin import
+    // funnel (`import_rows`, which uses `PgVersionVectorMode::PreserveSource`)
+    // rather than `store()` (`LocalWrite`, which re-stamps the destination
+    // node's own clock).
+    let outcome = dst
+        .import_rows(
+            &ctx,
+            ai_memory::store::AdminImportRequest {
+                caller: CORPUS_AGENT.to_string(),
+                memories,
+                links,
+                atom_entries: atoms,
+                agent_lineage: Vec::new(),
+                signed_events: Vec::new(),
+            },
+        )
         .await
-        .expect("apply the atom columns");
-    let mut tally = ai_memory::portability::link_restore::LinkAdmission::default();
-    let mut warnings = Vec::new();
-    for link in &links {
-        let outcome = dst
-            .restore_link(
-                &ctx,
-                link,
-                ai_memory::portability::link_restore::LinkRestoreGates::Import,
-                &mut tally,
-                &mut warnings,
-            )
-            .await
-            .expect("import link");
-        assert_eq!(
-            outcome,
-            ai_memory::portability::link_restore::LinkRestoreOutcome::Written,
-            "every corpus link lands once: {warnings:?}"
-        );
-    }
+        .expect("import_rows");
     assert_eq!(
-        tally.forged_skipped, 0,
-        "no corpus link is forged: {warnings:?}"
+        outcome.errors,
+        Vec::<String>::new(),
+        "every corpus row lands without error"
+    );
+    assert_eq!(
+        outcome.link_receipt.admission.forged_skipped, 0,
+        "no corpus link is forged: {:?}",
+        outcome.link_receipt.warnings
     );
 }
 
@@ -1562,8 +1581,10 @@ async fn pg_router_import_keeps_carried_cids_dag_on_10386() {
 
 /// The one `memories` column an archive restore rewrites.
 const RESTAMPED_COLUMN: &str = "updated_at";
-/// Columns `archive_restore` rewrites on the restored row, and why.
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[RESTAMPED_COLUMN];
+/// Columns `archive_restore` rewrites on the restored row: `updated_at`
+/// (restore timestamp) and `sync_seq` (node-local monotonic sync cursor,
+/// #9082 v107, so federation peers pull the restored row).
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &["sync_seq", RESTAMPED_COLUMN];
 
 /// The `memories` row and the `memory_links` rows touching `id`.
 fn row_image(s: &StoreSnapshot, id: &str) -> (Vec<Row>, Vec<Row>) {
@@ -1583,7 +1604,7 @@ async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_
     let Some(admin) = admin_url() else { return };
     let (_db, store) = scratch_store(&admin).await;
     let corpus = seed(&store, Sealed::Present).await;
-    let ctx = ctx();
+    let ctx = ctx().with_server_stamped_principal();
     assert!(
         store
             .archive_restore(&ctx, &corpus.archived)
@@ -1636,6 +1657,16 @@ async fn pg_archive_then_restore_reproduces_the_row_its_embedding_and_its_links_
     );
     chrono::DateTime::parse_from_rfc3339(&restamped)
         .unwrap_or_else(|e| panic!("{RESTAMPED_COLUMN} {restamped:?} is not RFC 3339: {e}"));
+    let sync_seq_of = |rows: &[Row]| match rows[0].get("sync_seq") {
+        Some(SqlValue::Integer(n)) => *n,
+        other => panic!("sync_seq is not an integer: {other:?}"),
+    };
+    assert!(
+        sync_seq_of(&after.0) > sync_seq_of(&before.0),
+        "archive_restore must advance node-local sync_seq: before={} after={}",
+        sync_seq_of(&before.0),
+        sync_seq_of(&after.0)
+    );
     assert_eq!(
         before.1, after.1,
         "the restored row's links differ from their pre-archive image"
