@@ -2222,6 +2222,60 @@ jobs:
           done
           echo "::notice::[#3539] passphrase env scrubbed for this job (AI_MEMORY_NO_CONFIG kept)"
 
+      # #7259 — cargo-nextest, from crates.io only, pinned (NEXTEST_VERSION) and
+      # locked, built into a root THIS JOB owns ($RUNNER_TEMP/cargo-nextest, put on
+      # PATH through GITHUB_PATH). Never ~/.cargo/bin: some self-hosted runners keep
+      # it write-protected, and a binary an earlier job left there is not trusted.
+      # Hosted runners restore the root through the rust-cache step above
+      # (`cache-directories`). Doc tests stay on `cargo test --doc` because nextest
+      # does not run them.
+      - name: Install cargo-nextest (#7259)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        run: python3 -I scripts/ci/install_nextest.py
+
+      # #9509 — the staged offline model cache is a prerequisite of the tests
+      # below (named failure "prerequisite missing: offline embedder cache").
+      # The four steps are the one staging form shared with job sal-feature and
+      # coverage.yml (vote 9531-staging-posture, 3-agent vote (71472661)):
+      #   1. a job-private HF_HOME under runner.temp, outside the checkout and
+      #      the runner user's home, written to GITHUB_ENV fail-closed (D2-1);
+      #   2. an exact-key restore of that hub, the key naming both pinned
+      #      revisions, no restore-keys (D1-2, D1-4);
+      #   3. the stage script, which exits 0 only on a byte-verified cache at
+      #      the pinned revisions and otherwise ends HERE with a named reason
+      #      and exit code before any test runs (D1-1);
+      #   4. a save only after a verified stage on a cache miss (D1-2).
+      # The job-level AI_MEMORY_EMBED_OFFLINE then keeps every test
+      # offline, so no test can fetch a model from the network (#9515).
+      - name: Private HF home (#9509)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        env:
+          RUNNER_TEMP_ARG: ${{ runner.temp }}
+          WORKSPACE_ARG: ${{ github.workspace }}
+        run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"
+
+      - name: Restore HuggingFace models (#9509)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        id: hf_restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.HF_HOME }}/hub
+          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
+
+      - name: Stage HF model cache (#9509)
+        if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
+        env:
+          RUNNER_TEMP_ARG: ${{ runner.temp }}
+          WORKSPACE_ARG: ${{ github.workspace }}
+        run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
+
+      - name: Save HuggingFace models (#9509)
+        if: github.event_name == 'push' && needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier) && steps.hf_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.HF_HOME }}/hub
+          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
+
       # #6795 — per-runner load gate. The 7800 s shard budgets were derived on an
       # idle host; on f1 at load ~100 the single-threaded serial shard ran 5-6x
       # slower and was killed by the #1492 watchdog. Wait (bounded, default 20
@@ -2257,60 +2311,6 @@ jobs:
           TIER: ${{ matrix.tier }}
         run: |
           python3 -I scripts/ci/suite_budget.py step-bound --workflow .github/workflows/ci.yml --job check --node "$CI_NODE" --tier "$TIER" --job-start "$JOB_T0" --github-output "$GITHUB_OUTPUT"
-
-      # #7259 — cargo-nextest, from crates.io only, pinned (NEXTEST_VERSION) and
-      # locked, built into a root THIS JOB owns ($RUNNER_TEMP/cargo-nextest, put on
-      # PATH through GITHUB_PATH). Never ~/.cargo/bin: some self-hosted runners keep
-      # it write-protected, and a binary an earlier job left there is not trusted.
-      # Hosted runners restore the root through the rust-cache step above
-      # (`cache-directories`). Doc tests stay on `cargo test --doc` because nextest
-      # does not run them.
-      - name: Install cargo-nextest (#7259)
-        if: needs.classify.outputs.docs_only != 'true'
-        run: python3 -I scripts/ci/install_nextest.py
-
-      # #9509 — the staged offline model cache is a prerequisite of the tests
-      # below (named failure "prerequisite missing: offline embedder cache").
-      # The four steps are the one staging form shared with job sal-feature and
-      # coverage.yml (vote 9531-staging-posture, 3-agent vote (71472661)):
-      #   1. a job-private HF_HOME under runner.temp, outside the checkout and
-      #      the runner user's home, written to GITHUB_ENV fail-closed (D2-1);
-      #   2. an exact-key restore of that hub, the key naming both pinned
-      #      revisions, no restore-keys (D1-2, D1-4);
-      #   3. the stage script, which exits 0 only on a byte-verified cache at
-      #      the pinned revisions and otherwise ends HERE with a named reason
-      #      and exit code before any test runs (D1-1);
-      #   4. a save only after a verified stage on a cache miss (D1-2).
-      # The job-level AI_MEMORY_EMBED_OFFLINE then keeps every test
-      # offline, so no test can fetch a model from the network (#9515).
-      - name: Private HF home (#9509)
-        if: needs.classify.outputs.cargo_skip != 'true'
-        env:
-          RUNNER_TEMP_ARG: ${{ runner.temp }}
-          WORKSPACE_ARG: ${{ github.workspace }}
-        run: python3 -I scripts/ci/hf_home_private.py --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG" --github-env "$GITHUB_ENV"
-
-      - name: Restore HuggingFace models (#9509)
-        if: needs.classify.outputs.cargo_skip != 'true'
-        id: hf_restore
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.HF_HOME }}/hub
-          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
-
-      - name: Stage HF model cache (#9509)
-        if: needs.classify.outputs.cargo_skip != 'true'
-        env:
-          RUNNER_TEMP_ARG: ${{ runner.temp }}
-          WORKSPACE_ARG: ${{ github.workspace }}
-        run: python3 -I scripts/ci/stage_hf_cache.py --models all --runner-temp "$RUNNER_TEMP_ARG" --workspace "$WORKSPACE_ARG"
-
-      - name: Save HuggingFace models (#9509)
-        if: github.event_name == 'push' && needs.classify.outputs.cargo_skip != 'true' && steps.hf_restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ env.HF_HOME }}/hub
-          key: hf-hub-minilm-l6-v2-1110a243fdf4706b3f48f1d95db1a4f5529b4d41-marco-l6-v2-233902d25c440f23af6f7d6e94d2946bac0bee0a-v3
 
       - name: Run tests (impact-aware)
         if: needs.classify.outputs.cargo_skip != 'true' && env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)
@@ -3403,7 +3403,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # #9592 SD — the per-binary logs carry --show-output test bodies and the
+      # #9592 SD — the per-binary logs carry captured test bodies and the
       # artifact is public: every log is rewritten through the redaction of
       # the step's printed lines before the upload below (the isolated step
       # also redacts in its own finally; this step covers a cancel or a

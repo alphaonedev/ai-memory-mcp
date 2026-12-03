@@ -105,7 +105,7 @@ EXPECTED = {
             ("Purge runner TMPDIR leftovers (#7748) (post-job)", "always() && " + PURGE_7748_GUARD),
         ]},
         "tests": {"cargo test --features sal-postgres -- --ignored":
-                  ["cargo test --features sal-postgres"]},
+                  ["cargo test --locked --features sal-postgres"]},
     },
     "cert-postgres-age.yml": {
         "jobs": {"cert-postgres-age":
@@ -135,9 +135,9 @@ EXPECTED = {
         ]},
         "tests": {
             CERT_RUN:
-                ["cargo test --features sal-postgres", "check-cert-leg-nonvacuity.sh"],
+                ["cargo test --locked --features sal-postgres", "check-cert-leg-nonvacuity.sh"],
             CERT_ARM:
-                ["cargo build --features sal-postgres --bin ai-memory",
+                ["cargo build --locked --features sal-postgres --bin ai-memory",
                  "check-bootstrap-cert-gate.sh"],
         },
     },
@@ -158,11 +158,11 @@ EXPECTED = {
         ]},
         "tests": {
             "per-tool ceiling (1500 tokens cl100k_base)":
-                ["cargo test --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact"],
+                ["cargo test --locked --lib sizes::tests::no_tool_exceeds_1500_tokens -- --exact"],
             "full-profile honest range (5K–8K cl100k_base)":
-                ["cargo test --lib sizes::tests::full_profile_total_in_honest_measured_range"],
+                ["cargo test --locked --lib sizes::tests::full_profile_total_in_honest_measured_range"],
             "doctor --tokens default-profile-is-core":
-                ["cargo test --lib cli::doctor::tests::run_tokens_human_default_profile_is_core"],
+                ["cargo test --locked --lib cli::doctor::tests::run_tokens_human_default_profile_is_core"],
         },
     },
 }

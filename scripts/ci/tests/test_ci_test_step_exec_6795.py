@@ -56,7 +56,7 @@ class StepExec(unittest.TestCase):
             r = subprocess.run(['bash', str(script)], cwd=str(REPO), env=env,
                                capture_output=True, text=True, timeout=120)
             lines = calls.read_text().splitlines() if calls.exists() else []
-            test_calls = [line for line in lines if line.startswith('test ')]
+            test_calls = [line for line in lines if line.startswith(('test ', 'nextest run '))]
             return r, len(test_calls)
 
     def test_sqlite_full_suite_runs_cargo_with_fresh_job_start(self):

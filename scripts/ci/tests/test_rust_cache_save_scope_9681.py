@@ -192,12 +192,12 @@ TEST_STEPS: dict[str, dict[str, tuple[str, ...]]] = {
                   "Prebuild t0 orchestrator (macOS e1 anti-flake,",
                   "Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)",
                   "Run the pg_isolated_binary live cells (enterprise-fed legs only)",
-                  "Load gate (#6795)",
-                  # #9852: the test step's timeout-minutes is the output of this step.
-                  "Test step bound (#9852)",
                   "Install cargo-nextest (#7259)",
                   "Private HF home (#9509)",
                   "Stage HF model cache (#9509)",
+                  "Load gate (#6795)",
+                  # #9852: the test step's timeout-minutes is the output of this step.
+                  "Test step bound (#9852)",
                   "Run tests (impact-aware)",
                   # #9592 runs the deferred serial set per binary on isolated clones, then redacts
                   # the per-binary logs before upload.

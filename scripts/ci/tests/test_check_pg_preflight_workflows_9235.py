@@ -107,7 +107,7 @@ class WorkflowCheckerTests(unittest.TestCase):
         start, end = self.preflight_block()
         block = self.text[start:end]
         self.assertIn(
-            "run: python3 scripts/ci/pg_env_preflight.py --container pg-age --restart --label coverage-pg",
+            "run: python3 -I scripts/ci/pg_env_preflight.py --container pg-age --restart --label coverage-pg",
             block,
         )
         self.assertNotIn("continue-on-error", block.replace("`continue-on-error`", ""))

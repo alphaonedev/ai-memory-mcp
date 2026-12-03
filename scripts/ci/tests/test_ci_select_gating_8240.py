@@ -136,7 +136,8 @@ class CiGateNeeds(unittest.TestCase):
         # needs a required job carrying a job-level `if:`, so those seven stay
         # out of ci-gate until (b4) exempts an `if: always()` aggregate.
         jobs = workflow_text.read_jobs(CI_YML)
-        expected = set(jobs) - {GATE_JOB} - EXPECTED_GATED
+        # Standalone #8187 tier-credential verification jobs run independently of ci-gate.
+        expected = set(jobs) - {GATE_JOB, "tier-credential-pins", "tier-credential-canary"} - EXPECTED_GATED
         self.assertEqual(set(jobs[GATE_JOB]["needs"]), expected)
 
     def test_the_b4_set_is_exactly_the_jobs_with_a_job_level_if(self):

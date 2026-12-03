@@ -46,6 +46,7 @@ class OwnedPathsSelectionTest(unittest.TestCase):
             "tests/fixtures/wake_manifest.json": '[{"path": "%s", "sha256": "0"}]' % SDK_PATH,
             "tests/%s.rs" % PIN: 'const M: &str = include_str!("fixtures/wake_manifest.json");\n',
             GATE_REL: GATE.read_text(encoding="utf-8"),
+            "scripts/ci/workflow_annotation.py": (REPO / "scripts/ci/workflow_annotation.py").read_text(encoding="utf-8"),
             SDK_PATH: "a\n",
         })
         self.base = self.git("rev-parse", "HEAD").strip()

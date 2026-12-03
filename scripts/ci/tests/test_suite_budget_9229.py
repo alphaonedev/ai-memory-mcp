@@ -796,8 +796,8 @@ class Wiring(unittest.TestCase):
     """Text pins: the gate wraps every sqlite invocation and never the enterprise shard chains."""
 
     def test_timer_before_the_watchdog_and_gate_after_it(self):
-        for fn, watchdog in (("run_tests", 'cargo test --no-fail-fast "$@" || rc=$?'),
-                             ("run_doc_tests", 'cargo test --doc --no-fail-fast "$@" || rc=$?')):
+        for fn, watchdog in (("run_tests", 'cargo nextest run --locked --profile ci --no-fail-fast ${NX_ARGS[@]+"${NX_ARGS[@]}"} || rc=$?'),
+                             ("run_doc_tests", 'cargo test --locked --doc --no-fail-fast "$@" || rc=$?')):
             with self.subTest(fn=fn):
                 body = function_body(CI, fn)
                 timer = body.index("scripts/ci/suite_budget.py timer")
@@ -848,7 +848,7 @@ import sys
 from pathlib import Path
 with open(%(calls)r, "a", encoding="utf-8") as calls:
     calls.write(" ".join(sys.argv[1:]) + "\\n")
-if sys.argv[1:2] == ["test"] and "--no-run" not in sys.argv[1:]:
+if (sys.argv[1:2] == ["test"] or sys.argv[1:3] == ["nextest", "run"]) and "--no-run" not in sys.argv[1:]:
     clock = Path(%(clock)r)
     clock.write_text(str(int(clock.read_text()) + %(secs)d))
 if sys.argv[1:2] == ["metadata"] and Path(%(meta)r).is_file():
@@ -930,11 +930,11 @@ class StepExec(unittest.TestCase):
     def test_full_suite_runs_four_gated_shards(self):
         r, calls = self.run_step(meta=metadata())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        timed = [c for c in calls if c.startswith("test ") and "--no-run" not in c]
-        self.assertEqual(timed, ["test --no-fail-fast --lib",
-                                 "test --no-fail-fast --bin ai-memory --test beta_9229",
-                                 "test --no-fail-fast --test alpha --example ex_tested",
-                                 "test --doc --no-fail-fast"])
+        timed = [c for c in calls if (c.startswith("test ") or c.startswith("nextest run ")) and "--no-run" not in c]
+        self.assertEqual(timed, ["nextest run --locked --profile ci --no-fail-fast --lib",
+                                 "nextest run --locked --profile ci --no-fail-fast --bin ai-memory --test beta_9229",
+                                 "nextest run --locked --profile ci --no-fail-fast --test alpha --example ex_tested",
+                                 "test --locked --doc --no-fail-fast"])
         for label in ("full suite shard 1/4: lib unit tests",
                       "full suite shard 2/4: bins, integration tests and tested examples, part 1/2",
                       "full suite shard 3/4: bins, integration tests and tested examples, part 2/2",
@@ -958,8 +958,8 @@ class StepExec(unittest.TestCase):
     def test_underivable_shards_fall_back_to_the_one_gated_invocation(self):
         r, calls = self.run_step(meta=None)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        timed = [c for c in calls if c.startswith("test ") and "--no-run" not in c]
-        self.assertEqual(timed, ["test --no-fail-fast"])
+        timed = [c for c in calls if (c.startswith("test ") or c.startswith("nextest run ")) and "--no-run" not in c]
+        self.assertEqual(timed, ["nextest run --locked --profile ci --no-fail-fast"])
         self.assertIn("::warning::[#9229 margin] shard-args: ", r.stdout + r.stderr)
         self.assertIn("::notice::[#9229 margin] 'full suite (cargo test)': margin held: wall 10s of the 2100s budget", r.stdout)
         # The fallback keeps the gate, the doc tests (inside the one cargo test) and the whole-suite ceiling.
@@ -972,15 +972,15 @@ class StepExec(unittest.TestCase):
         lib = {"kind": ["lib"], "name": "ai_memory", "test": True, "doctest": True}
         r, calls = self.run_step(meta=metadata(targets=[lib, {"kind": ["test"], "name": "only", "test": True}]))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        timed = [c for c in calls if c.startswith("test ") and "--no-run" not in c]
-        self.assertEqual(timed, ["test --no-fail-fast"])
+        timed = [c for c in calls if (c.startswith("test ") or c.startswith("nextest run ")) and "--no-run" not in c]
+        self.assertEqual(timed, ["nextest run --locked --profile ci --no-fail-fast"])
         self.assertIn("::warning::[#9229 margin] shard-args: the second shard part 2/2 selects no target",
                       r.stdout + r.stderr)
 
     def test_impact_path_is_gated_too(self):
         r, _ = self.run_step(meta=metadata(), impact="recall_observability")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("::notice::[#9229 margin] 'cargo test --lib': margin held: wall 10s of the 2100s budget", r.stdout)
+        self.assertIn("::notice::[#9229 margin] 'cargo nextest --lib': margin held: wall 10s of the 2100s budget", r.stdout)
 
     def test_a_red_gate_fails_the_step_even_when_cargo_passed(self):
         r, calls = self.run_step(meta=metadata(), red_gate=True)

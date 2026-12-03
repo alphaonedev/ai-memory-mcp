@@ -51,6 +51,7 @@ EXPECTED_JOB_NAMES = {
     "lint": "Lint (fmt + clippy)",
     "build-script-vetting": "Build-script custom-build ledger gate (#2635)",
     "actionlint": "actionlint (workflow-injection guard)",
+    "dependency-floors": "Dependency floors (OSV)",
     "msrv": "MSRV (Rust 1.98)",
     "check": "Check (${{ matrix.leg }})",
     "postgres-feature": "Postgres feature gate",
@@ -58,6 +59,8 @@ EXPECTED_JOB_NAMES = {
     "sal-feature": "SAL-only feature gate",
     "vectorlite-feature": "vectorlite feature gate",
     "dockerfile-validate": "Dockerfile build (no push)",
+    "tier-credential-pins": "Tier credential pins (#8187)",
+    "tier-credential-canary": "Tier credential canary (#8187)",
     "ci-gate": "ci-gate",
 }
 
@@ -68,6 +71,7 @@ EXPECTED_NEEDS = {
     "lint": CLASSIFY_SELECT,
     "build-script-vetting": (),
     "actionlint": CLASSIFY_SELECT,
+    "dependency-floors": ("classify",),
     "msrv": CLASSIFY_SELECT,
     "check": ("classify",),
     "postgres-feature": CLASSIFY_SELECT,
@@ -75,11 +79,13 @@ EXPECTED_NEEDS = {
     "sal-feature": CLASSIFY_SELECT,
     "vectorlite-feature": CLASSIFY_SELECT,
     "dockerfile-validate": CLASSIFY_SELECT,
-    "ci-gate": ("select", "classify", "build-script-vetting", "check", "mobile-cross-compile"),
+    "tier-credential-pins": (),
+    "tier-credential-canary": (),
+    "ci-gate": ("select", "classify", "build-script-vetting", "dependency-floors", "check", "mobile-cross-compile"),
 }
 
 # Jobs whose check-runs are required contexts, and the jobs that are not.
-REQUIRED_JOBS = frozenset(EXPECTED_JOB_NAMES) - {"select", "ci-gate"}
+REQUIRED_JOBS = frozenset(EXPECTED_JOB_NAMES) - {"select", "ci-gate", "dependency-floors", "tier-credential-pins", "tier-credential-canary"}
 # Matrix jobs: a job-level `if:` is evaluated before expansion and would hide
 # the expanded required names (#2494), so these two never carry one.
 MATRIX_JOBS = {"check": "leg", "mobile-cross-compile": "target"}
@@ -103,6 +109,7 @@ EXPECTED_CI_CONTEXTS = frozenset({
     "Lint (fmt + clippy)",
     "Build-script custom-build ledger gate (#2635)",
     "actionlint (workflow-injection guard)",
+    "Dependency floors (OSV)",
     "MSRV (Rust 1.98)",
     "Check (ubuntu-latest,sqlite)",
     "Check (linux-fed,enterprise-fed)",
@@ -114,10 +121,18 @@ EXPECTED_CI_CONTEXTS = frozenset({
     "SAL-only feature gate",
     "vectorlite feature gate",
     "Dockerfile build (no push)",
+    "Tier credential pins (#8187)",
+    "Tier credential canary (#8187)",
     "ci-gate",
 })
 # Contexts of this workflow that branch protection requires (live pin).
-EXPECTED_REQUIRED_CI_CONTEXTS = EXPECTED_CI_CONTEXTS - {"Impact selection", "ci-gate"}
+EXPECTED_REQUIRED_CI_CONTEXTS = EXPECTED_CI_CONTEXTS - {
+    "Impact selection",
+    "ci-gate",
+    "Dependency floors (OSV)",
+    "Tier credential pins (#8187)",
+    "Tier credential canary (#8187)",
+}
 
 # 2./3. Gate steps: name -> the job that must hold it.
 SECURITY_AUDIT = "Security audit"
@@ -164,16 +179,16 @@ EXPECTED_STEP_IFS = {
     ("check", RUN_TESTS): (CARGO_SKIP_GUARD + " && env.LEG_SKIP != 'true'"
                            " && contains(needs.classify.outputs.check_tiers, matrix.tier)"),
     ("mobile-cross-compile", "cargo check (--lib --features sqlite-bundled)"): CARGO_SKIP_GUARD,
-    ("mobile-cross-compile", SECURITY_AUDIT): ONCE_GUARD,
+    ("mobile-cross-compile", SECURITY_AUDIT): f"${{{{ !cancelled() && {ONCE_GUARD} }}}}",
     ("mobile-cross-compile", RELEASE_SMOKE): ONCE_GUARD,
 }
-RELEASE_SMOKE_RUN = "cargo build --release"
+RELEASE_SMOKE_RUN = "cargo build --locked --release"
 SETUP_PYTHON_USES = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5"
 
 # The audit gate lines the Security audit step runs after the install (base form).
 AUDIT_GATE_LINES = (
-    "python3 -m unittest discover -s scripts/ci/tests -p test_check_cargo_audit_8615.py",
-    "python3 scripts/ci/check_cargo_audit.py",
+    "python3 -I -m unittest discover -s scripts/ci/tests -p test_check_cargo_audit_8615.py",
+    "python3 -I scripts/ci/check_cargo_audit.py",
 )
 
 DOWNLOAD_ARTIFACT_RE = re.compile(r"actions/download-artifact@")
