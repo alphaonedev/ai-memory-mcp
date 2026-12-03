@@ -210,7 +210,7 @@ class IsolatedPath(Base):
         host = FakeHost(self.e, write_logs=all_good)
         self.step(host)
         prebuild = [argv for kind, argv, _ in host.calls if '--no-run' in argv]
-        self.assertEqual(prebuild, [['cargo', 'test', '--no-run', '--features', 'sal-postgres',
+        self.assertEqual(prebuild, [['cargo', 'test', '--locked', '--no-run', '--features', 'sal-postgres',
                                      '--test', 'alpha_9592', '--test', 'beta_9592', '--test', 'resid_9592']])
 
     def assert_red(self, host, reason):

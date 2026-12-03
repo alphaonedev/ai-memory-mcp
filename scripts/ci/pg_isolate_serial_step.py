@@ -198,7 +198,7 @@ def watchdog_secs(env: dict, now: float) -> int:
 
 
 def prebuild_argv(selection: list[str]) -> list[str]:
-    return ['cargo', 'test', '--no-run'] + FEATURES + list(selection)
+    return ['cargo', 'test', '--locked', '--no-run'] + FEATURES + list(selection)
 
 
 def killswitch(env: dict) -> bool:

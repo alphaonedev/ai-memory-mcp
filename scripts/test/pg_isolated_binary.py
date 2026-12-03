@@ -1827,7 +1827,7 @@ def _cmd_run(args: argparse.Namespace, url: str) -> int:
     cargo = args.cargo[1:] if args.cargo[:1] == ['--'] else args.cargo
     if not cargo:
         raise WrapperError('missing the cargo command after "--"')
-    if not (cargo[:2] == ['cargo', 'test'] or nextest_args.is_nextest(cargo)):
+    if not ((len(cargo) >= 2 and cargo[0] == 'cargo' and cargo[1] == 'test') or nextest_args.is_nextest(cargo)):
         raise WrapperError('the runner after "--" must be `cargo test ...` or `cargo nextest run ...`')
     try:
         # Validate the libtest -> runner mapping once, before any clone is minted.
