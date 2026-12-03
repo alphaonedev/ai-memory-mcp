@@ -554,6 +554,8 @@ class ImpactStepOutputAllowList(unittest.TestCase):
         work = scratch_dir()
         try:
             (work / "scripts" / "ci").mkdir(parents=True)
+            shutil.copyfile(REPO / "scripts" / "ci" / "print_impact_log.py",
+                            work / "scripts" / "ci" / "print_impact_log.py")
             script = work / "scripts" / "ci" / "test_impact.py"
             ran = work / "selector-ran"
             body = [
