@@ -635,6 +635,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "CI per-binary isolation: drops the scratch databases it minted",
     ),
     (
+        "scripts/test/test_run_parity_tests_7086.py",
+        NO_SYMBOL,
+        4,
+        "unit tests of run-parity-tests.py: mocked SQL drop assertions (#7086)",
+    ),
+    (
         "scripts/ci/tests/test_pg_isolated_binary.py",
         NO_SYMBOL,
         18,
