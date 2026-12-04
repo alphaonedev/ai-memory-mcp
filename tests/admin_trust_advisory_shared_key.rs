@@ -259,11 +259,22 @@ fn assert_indistinguishable(
         String::from_utf8_lossy(&unknown.2),
         "{label}: body bytes differ"
     );
-    assert_eq!(
-        String::from_utf8_lossy(&admin.2),
-        GENERIC_ADMIN_REFUSAL,
-        "{label}: body is not the generic refusal"
-    );
+    if label.contains("Enforce") {
+        // #9341 — under Enforce, the authority chokepoint refuses every
+        // unproven named principal before `require_admin`, with one identical
+        // `attested_identity_required` body for both unknown and admin ids.
+        let body = String::from_utf8_lossy(&admin.2);
+        assert!(
+            body.contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
+            "{label}: expected #9341 attested_identity_required refusal, got {body}"
+        );
+    } else {
+        assert_eq!(
+            String::from_utf8_lossy(&admin.2),
+            GENERIC_ADMIN_REFUSAL,
+            "{label}: body is not the generic refusal"
+        );
+    }
 }
 
 /// `DELETE /api/v1/archive` — feeds `is_admin_caller_trusted` into the purge
@@ -387,7 +398,12 @@ async fn admin_trust_7707_b_enforce_shared_key_forged_admin_is_403() {
     assert!(!is_admin_caller_trusted(&app, &shared, ADMIN_ID));
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
-    assert_eq!(body, GENERIC_ADMIN_REFUSAL, "S1: generic wire body");
+    // #9341 — under Enforce the authority chokepoint refuses the unproven
+    // named principal before `require_admin` runs.
+    assert!(
+        body.contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
+        "#9341: enforce refusal body: {body}"
+    );
 }
 
 #[tokio::test]
@@ -401,11 +417,37 @@ async fn admin_trust_7707_b_enforce_forged_admin_refusal_audited_as_unattested()
     let (router, _app, _f) = build(dir.path(), HttpIdentityMode::Enforce, true);
     let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body, GENERIC_ADMIN_REFUSAL);
-    forensic::shutdown();
     assert!(
-        !admin_role_rows(dir.path(), UNATTESTED_OUTCOME).is_empty(),
-        "S1: the specific reason is in the audit row {UNATTESTED_OUTCOME}"
+        body.contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
+        "#9341: enforce refusal body: {body}"
+    );
+    forensic::shutdown();
+    // #9341 — the authority chokepoint records its own `authority` denial with
+    // `attested_identity_required` before `require_admin` runs.
+    use std::io::BufRead as _;
+    let mut authority_hits = 0usize;
+    for entry in std::fs::read_dir(dir.path())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let Some(n) = name.to_str() else { continue };
+        if !n.starts_with("forensic-") || !n.to_ascii_lowercase().ends_with(".jsonl") {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(entry.path()) else {
+            continue;
+        };
+        for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+            if line.contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED) {
+                authority_hits += 1;
+            }
+        }
+    }
+    assert!(
+        authority_hits > 0,
+        "#9341: enforce chokepoint refusal must be audited in forensic log"
     );
 }
 
@@ -458,11 +500,25 @@ async fn admin_trust_7707_d_keyless_daemon_allowlisted_admin_header_unchanged() 
             "#7707: with NO enrolled keys the predicate is unchanged ({mode:?})"
         );
         let (status, body) = post_gc(router, SHARED_KEY, Some(ADMIN_ID)).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "#7707: keyless daemon + allowlisted admin header stays 200 ({mode:?}), body: {body}"
-        );
+        if mode == HttpIdentityMode::Enforce {
+            // #9341 B-1 — under Enforce, even with zero enrolled keys, any
+            // unproven named principal is refused at the authority chokepoint.
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "#9341 B-1: keyless daemon + Enforce refuses unproven named admin, body: {body}"
+            );
+            assert!(
+                body.contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
+                "#9341 B-1: expected attested_identity_required, body: {body}"
+            );
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "#7707: keyless daemon + allowlisted admin header stays 200 ({mode:?}), body: {body}"
+            );
+        }
     }
 }
 
