@@ -525,9 +525,17 @@ async fn stale_same_id_attested_push_keeps_row_quarantined(backend: &Backend) {
 
     let (status, report) = push(&router, &author, signed_wire(&kp, &y, &ns, &title, &author)).await;
     assert_eq!(status, StatusCode::OK, "{report}");
+    // #9150 — the receiver merge barrier drops a stale inbound push onto a
+    // locally quarantined row (`applied == 0`, `merge_barrier_dropped == 1`)
+    // rather than merging over it, preserving both the local content and the
+    // quarantine hold.
     assert_eq!(
-        report["applied"], 1,
-        "the merge itself still applies: {report}"
+        report["applied"], 0,
+        "#9150: merge barrier drops stale push onto quarantined row: {report}"
+    );
+    assert_eq!(
+        report["merge_barrier_dropped"], 1,
+        "#9150: merge barrier must report the drop: {report}"
     );
     assert_eq!(
         content(backend, &db, &store, &y).await.as_deref(),

@@ -1097,7 +1097,11 @@ fn store_verdict(sb: &Sandbox, db: &Path, id: &str) -> bool {
 fn store_verdict_child_10040() {
     use ai_memory::store::sqlite::SqliteStore;
     use ai_memory::store::{CallerContext, MemoryStore as _};
-    let db = std::env::var_os(ENV_VERDICT_DB).expect("store-verdict child: no store path");
+    let Some(db) = std::env::var_os(ENV_VERDICT_DB) else {
+        // Invoked directly by `cargo test -- --ignored` without the parent
+        // sandbox environment; parent callers assert `VERDICT_LINE` on stdout.
+        return;
+    };
     let id = std::env::var(ENV_VERDICT_ID).expect("store-verdict child: no memory id");
     let store = SqliteStore::open(PathBuf::from(db)).expect("open store copy");
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -2664,7 +2668,12 @@ async fn send_http_bind_10109(
 fn http_bind_pubkey_armed_child_10109() {
     use axum::http::StatusCode;
 
-    let db_path = PathBuf::from(std::env::var_os(ENV_HTTP_BIND_10109_DB).expect("db env"));
+    let Some(db_env) = std::env::var_os(ENV_HTTP_BIND_10109_DB) else {
+        // Invoked directly by `cargo test -- --ignored` without the parent
+        // sandbox environment; parent callers assert the child's exit & markers.
+        return;
+    };
+    let db_path = PathBuf::from(db_env);
     let key_path = PathBuf::from(std::env::var_os(ENV_HTTP_BIND_10109_KEY).expect("key env"));
     let key_dir = PathBuf::from(std::env::var_os("AI_MEMORY_KEY_DIR").expect("key dir env"));
 
@@ -3642,7 +3651,11 @@ fn malformed_key_dir_refuses_update_and_store_with_exact_unanchored_reason_10173
 fn store_verify_report_child_10171() {
     use ai_memory::store::sqlite::SqliteStore;
     use ai_memory::store::{CallerContext, MemoryStore as _};
-    let db = std::env::var_os(ENV_VERDICT_DB).expect("verify-report child: no store path");
+    let Some(db) = std::env::var_os(ENV_VERDICT_DB) else {
+        // Invoked directly by `cargo test -- --ignored` without the parent
+        // sandbox environment; parent callers assert `VERIFY_REPORT_10171=`.
+        return;
+    };
     let id = std::env::var(ENV_VERDICT_ID).expect("verify-report child: no memory id");
     let store = SqliteStore::open(PathBuf::from(db)).expect("open store copy");
     let rt = tokio::runtime::Builder::new_current_thread()

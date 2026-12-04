@@ -605,8 +605,11 @@ async fn pg_federated_restore_vs_forget_4029() {
             .expect("archive"),
         1
     );
+    // Seed a local live row beside its archived copy (under #9149,
+    // `apply_remote_memory` is blocked by the archived merge barrier, so use
+    // local `store()` to establish the live+archived precondition).
     store
-        .apply_remote_memory(&ctx, &memory(&id, &ns, "r", "2026-09-02T00:00:00Z", "v2"))
+        .store(&ctx, &memory(&id, &ns, "r", "2026-09-02T00:00:00Z", "v2"))
         .await
         .expect("live again beside its archived copy");
 
