@@ -611,10 +611,10 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "CI documentation on scratch database drop",
     ),
     (
-        "infra/lan-parity-test/run-parity-tests.sh",
+        "infra/lan-parity-test/run-parity-tests.py",
         NO_SYMBOL,
-        7,
-        "parity harness: comments and drops of its own probe databases",
+        4,
+        "parity harness: comments and ordinary drops of its own ephemeral databases (#7086)",
     ),
     (
         "scripts/postgres-droplet-reinit.sh",
