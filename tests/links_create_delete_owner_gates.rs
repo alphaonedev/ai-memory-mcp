@@ -249,12 +249,16 @@ async fn bob_cannot_delete_alice_link_939() {
     let (s1, _) = post_link_as(&router, "ai:alice", &alice_src, &alice_tgt).await;
     assert_eq!(s1, StatusCode::CREATED);
     let (s2, body) = delete_link_as(&router, "ai:bob", &alice_src, &alice_tgt).await;
-    // #8994 / #9043 — bob can read neither private endpoint, so the refusal
-    // is the link's not-found answer (pre-#8994 a 403); nothing is deleted.
+    // #9466 — bob owns neither endpoint of an existing link, so DELETE
+    // refuses with 403 NOT_OWNER and leaves the link intact.
     assert_eq!(
-        (s2, &body),
-        (StatusCode::NOT_FOUND, &json!({"error": "not found"})),
-        "bob owns neither endpoint → must NOT delete"
+        s2,
+        StatusCode::FORBIDDEN,
+        "bob owns neither endpoint → must NOT delete: {body}"
+    );
+    assert_eq!(
+        body["code"], "NOT_OWNER",
+        "bob owns neither endpoint → NOT_OWNER: {body}"
     );
     let (owner_view, links) = get_links_as(&router, "ai:alice", &alice_src).await;
     assert_eq!(owner_view, StatusCode::OK, "{links}");

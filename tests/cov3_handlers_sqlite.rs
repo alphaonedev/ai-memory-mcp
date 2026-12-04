@@ -547,10 +547,10 @@ async fn link_delete_nonexistent_source_returns_404_not_found_8994() {
         json!({"source_id": "ghostsrc", "target_id": "ghosttgt", "relation": "related_to"}),
     )
     .await;
-    // #8994 / #9043 — neither endpoint exists: the link's not-found shape,
-    // nothing written (pre-fix: 200 {"deleted": false}).
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, json!({"error": "not found"}));
+    // #9466 E-1 — neither endpoint exists: returns the same `200 {"deleted": false}`
+    // a missing edge gives (no existence oracle, no DELETE).
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"deleted": false}));
 }
 
 #[tokio::test]

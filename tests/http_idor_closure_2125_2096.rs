@@ -348,7 +348,8 @@ const ATTESTED_IDENTITY_REQUIRED: &str = "attested_identity_required";
 /// keys enrolled. Same order as [`routes`]; never the identity 403.
 const ZERO_ENROLL_ANONYMOUS_STATUS: &[(&str, &str, u16)] = &[
     ("POST", "/api/v1/links", 404),
-    ("DELETE", "/api/v1/links", 404),
+    // #9466 E-1 — absent/hidden link endpoints return 200 {"deleted": false}.
+    ("DELETE", "/api/v1/links", 200),
     ("POST", "/api/v1/kg/invalidate", 404),
     ("POST", "/api/v1/archive", 200),
     ("POST", "/api/v1/archive/mem-victim-0001/restore", 404),

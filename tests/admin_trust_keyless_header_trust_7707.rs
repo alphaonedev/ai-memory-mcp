@@ -185,17 +185,36 @@ async fn run_keyless_child_assertions() {
         let unknown = post_gc_claim(r1, UNKNOWN_ADMIN_CLAIM).await;
         let (r2, _f2) = build_keyless(dir.path(), mode);
         let admin = post_gc_claim(r2, ADMIN_ID).await;
-        assert_generic(&format!("{label}, unknown id"), &unknown);
-        assert_generic(&format!("{label}, allowlisted admin"), &admin);
-        assert_eq!(admin.0, unknown.0, "{label}: status differs");
-        assert_eq!(admin.1, unknown.1, "{label}: header map differs");
-        assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
-        match &reference {
-            None => reference = Some(unknown),
-            Some(r) => {
-                assert_eq!(r.0, unknown.0, "{label}: status differs across modes");
-                assert_eq!(r.1, unknown.1, "{label}: headers differ across modes");
-                assert_eq!(r.2, unknown.2, "{label}: body differs across modes");
+        if mode == HttpIdentityMode::Enforce {
+            // #9341 B-1 — under Enforce the authority chokepoint refuses every
+            // unproven named principal before `require_admin`, identically for
+            // unknown and allowlisted admin ids regardless of header-trust.
+            assert_eq!(
+                unknown.0,
+                StatusCode::FORBIDDEN,
+                "{label}, unknown id: status"
+            );
+            assert!(
+                String::from_utf8_lossy(&unknown.2)
+                    .contains(ai_memory::handlers::authority::ATTESTED_IDENTITY_REQUIRED),
+                "{label}, unknown id: expected attested_identity_required"
+            );
+            assert_eq!(admin.0, unknown.0, "{label}: status differs");
+            assert_eq!(admin.1, unknown.1, "{label}: header map differs");
+            assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
+        } else {
+            assert_generic(&format!("{label}, unknown id"), &unknown);
+            assert_generic(&format!("{label}, allowlisted admin"), &admin);
+            assert_eq!(admin.0, unknown.0, "{label}: status differs");
+            assert_eq!(admin.1, unknown.1, "{label}: header map differs");
+            assert_eq!(admin.2, unknown.2, "{label}: body bytes differ");
+            match &reference {
+                None => reference = Some(unknown),
+                Some(r) => {
+                    assert_eq!(r.0, unknown.0, "{label}: status differs across modes");
+                    assert_eq!(r.1, unknown.1, "{label}: headers differ across modes");
+                    assert_eq!(r.2, unknown.2, "{label}: body differs across modes");
+                }
             }
         }
     }
