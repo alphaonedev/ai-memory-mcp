@@ -1746,6 +1746,9 @@ pub(crate) fn apply_sqlcipher_key(_conn: &Connection) -> Result<()> {
 // for the R1-M2 CHECK trigger install and the sqlcipher no-op fall-through.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
+pub(crate) use tests::open_unarmed_for_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2602,12 +2605,19 @@ mod tests {
     /// SQLite's text for a BEGIN issued inside an open transaction.
     const MSG_NESTED_BEGIN: &str = "cannot start a transaction within a transaction";
 
-    /// A file database (two connections can contend for its write lock) with
-    /// the `txn_test_conn` table and a known `busy_timeout`.
-    fn nowait_test_conn(path: &Path) -> Connection {
+    /// Open an unarmed file SQLite handle with a 5 s `busy_timeout` for
+    /// out-of-band lib tests (`#10091` / `#10408`).
+    pub(crate) fn open_unarmed_for_test(path: &Path) -> Connection {
         let conn = Connection::open(path).expect("open file database");
         conn.pragma_update(None, PRAGMA_BUSY_TIMEOUT, NOWAIT_TEST_BUSY_TIMEOUT_MS)
             .expect("set busy_timeout");
+        conn
+    }
+
+    /// A file database (two connections can contend for its write lock) with
+    /// the `txn_test_conn` table and a known `busy_timeout`.
+    fn nowait_test_conn(path: &Path) -> Connection {
+        let conn = open_unarmed_for_test(path);
         conn.execute_batch("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
             .expect("create t");
         conn
