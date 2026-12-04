@@ -157,11 +157,20 @@ pub async fn sweep_stale_scratch_dbs(
     prefix: &str,
     now_unix: u64,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT datname::text FROM pg_database WHERE starts_with(datname, $1)")
-            .bind(format!("{prefix}_"))
-            .fetch_all(admin)
-            .await?;
+    // #7125: only consider idle databases with zero active sessions in
+    // `pg_stat_activity`, and use an ordinary drop (never `WITH (FORCE)`),
+    // so another active run can never be terminated.
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT d.datname::text FROM pg_database d \
+         WHERE starts_with(d.datname, $1) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM pg_stat_activity a \
+               WHERE a.datname = d.datname AND a.pid <> pg_backend_pid() \
+           )",
+    )
+    .bind(format!("{prefix}_"))
+    .fetch_all(admin)
+    .await?;
     let mut dropped = Vec::new();
     for name in names {
         let Some(created) = parse_scratch_name(prefix, &name) else {
@@ -170,12 +179,9 @@ pub async fn sweep_stale_scratch_dbs(
         if now_unix.saturating_sub(created) <= STALE_SCRATCH_AGE.as_secs() {
             continue;
         }
-        match sqlx::query(&format!(
-            "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-            quote_ident(&name)
-        ))
-        .execute(admin)
-        .await
+        match sqlx::query(&format!("DROP DATABASE IF EXISTS {}", quote_ident(&name)))
+            .execute(admin)
+            .await
         {
             Ok(_) => dropped.push(name),
             Err(e) => eprintln!("WARN: could not sweep stale scratch database {name}: {e}"),
@@ -284,19 +290,30 @@ fn drop_scratch_blocking(url: &str, name: &str) {
                 return;
             }
         };
-        let dropped = tokio::time::timeout(
-            GUARD_IO_BOUND,
-            sqlx::query(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quote_ident(name)
-            ))
-            .execute(&mut conn),
-        )
-        .await;
-        match dropped {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("WARN: could not drop scratch database {name}: {e}"),
-            Err(_) => eprintln!("WARN: timed out dropping scratch database {name}"),
+        // #7125: ordinary drop (never `WITH (FORCE)`), with brief retries
+        // while async pool connections finish closing.
+        let sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(name));
+        let mut last_err: Option<String> = None;
+        for attempt in 0..5 {
+            let dropped =
+                tokio::time::timeout(GUARD_IO_BOUND, sqlx::query(&sql).execute(&mut conn)).await;
+            match dropped {
+                Ok(Ok(_)) => {
+                    last_err = None;
+                    break;
+                }
+                Ok(Err(e)) => last_err = Some(e.to_string()),
+                Err(_) => {
+                    last_err = Some("timed out".to_string());
+                    break;
+                }
+            }
+            if attempt < 4 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        if let Some(err) = last_err {
+            eprintln!("WARN: could not drop scratch database {name}: {err}");
         }
     });
 }
