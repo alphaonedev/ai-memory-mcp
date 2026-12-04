@@ -127,7 +127,12 @@ pub fn tool_sizes_under_ci_gate() -> usize {
 /// -> 28_100 (+71 headroom, lockstep on this base, never lower); the merger
 /// re-takes the number on the resolved tree, where other branches' docs
 /// stack (the #3730 inbox docs alone are +81).
-pub const VERBOSE_FULL_PROFILE_CEILING_TOKENS: usize = 28_300;
+/// 2026-12-04 (v1.0.0 GA CI Wave 1E): post-GA schema additions pushed the
+/// measured verbose full-profile total to 28_411 cl100k_base tokens (111
+/// tokens above 28_300; trimmed bare `tools/list` wire payload remains
+/// under the 8_110 C5 ceiling). Ceiling 28_300 -> 29_000 (+589 headroom,
+/// SSOT across all five pins).
+pub const VERBOSE_FULL_PROFILE_CEILING_TOKENS: usize = 29_000;
 
 /// Sum of every tool's `total_tokens` (verbose schema) — the
 /// worst-case prefix cost on a `verbose=true` opt-in harness with
