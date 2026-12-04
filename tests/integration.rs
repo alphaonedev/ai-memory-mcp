@@ -11112,13 +11112,18 @@ fn http_list_memories_cap_raised_to_max_bulk_size() {
             })
         })
         .collect();
-    let (code, resp) = curl_post(
-        d.port,
-        "/api/v1/memories/bulk",
-        &serde_json::Value::Array(bodies),
-        Some("ai:list-cap"),
-    );
-    assert_eq!(code, "200", "bulk_create: {resp}");
+    // Seed in 100-row chunks so each bulk POST stays well under curl's 30 s
+    // request timeout on contended hosted CI runners while still testing the
+    // GET /memories?limit=500 and ?limit=2000 caps over all 300 rows.
+    for chunk in bodies.chunks(100) {
+        let (code, resp) = curl_post(
+            d.port,
+            "/api/v1/memories/bulk",
+            &serde_json::Value::Array(chunk.to_vec()),
+            Some("ai:list-cap"),
+        );
+        assert_eq!(code, "200", "bulk_create: {resp}");
+    }
 
     // Explicit limit > 200 must now return all 300 rows.
     // #910 — read back as the same principal that wrote so the

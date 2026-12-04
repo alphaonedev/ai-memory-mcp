@@ -506,9 +506,18 @@ fn import_refuses_loudly_when_a_link_endpoint_is_missing_2490() {
     let exported = ai_memory(&src).arg("export").assert().success();
     let mut bundle: serde_json::Value =
         serde_json::from_slice(&exported.get_output().stdout).expect("bundle JSON");
-    // Keep the edge, drop one endpoint.
+    // Keep the edge, drop one endpoint (and its companion memory_atom_columns
+    // entry so #10029 bundle-consistency validation passes and the dangling-link
+    // EXIT_INCOMPLETE path is exercised).
     let first = bundle["memories"].as_array().expect("rows")[0].clone();
+    let kept_id = first["id"].as_str().expect("first memory id").to_string();
     bundle["memories"] = serde_json::json!([first]);
+    if let Some(cols) = bundle
+        .get_mut("memory_atom_columns")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        cols.retain(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(&kept_id));
+    }
 
     let assert = ai_memory(&dst)
         .args(["import", "--trust-source", "--json"])

@@ -119,6 +119,15 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ),
     ("src/mcp/tools/notify.rs", 0, 1, WHY_TEST_FIXTURE),
     ("src/mcp/tools/rule_list.rs", 0, 1, WHY_TEST_FIXTURE),
+    (
+        concat!(
+            "src",
+            "/mcp/tools/store/synthesis_reseal_txn_10408_tests.rs"
+        ),
+        1,
+        1,
+        WHY_TEST_FILE,
+    ),
     ("src/migrate.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/portability/atom_columns.rs", 0, 2, WHY_TEST_FIXTURE),
     ("src/portability/import.rs", 0, 1, WHY_TEST_FIXTURE),
@@ -434,8 +443,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("tests/mcp_signal_drain_4347.rs", 5, 5, WHY_TEST_FIXTURE),
     (
         "tests/mcp_stdio_session_signer_9926.rs",
-        1,
-        1,
+        2,
+        2,
         WHY_TEST_FIXTURE,
     ),
     ("tests/mcp_write_seals_10012.rs", 2, 2, WHY_TEST_FIXTURE),
