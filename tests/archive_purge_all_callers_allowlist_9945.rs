@@ -611,10 +611,10 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "CI documentation on scratch database drop",
     ),
     (
-        "infra/lan-parity-test/run-parity-tests.sh",
+        "infra/lan-parity-test/run-parity-tests.py",
         NO_SYMBOL,
-        7,
-        "parity harness: comments and drops of its own probe databases",
+        4,
+        "parity harness: comments and ordinary drops of its own ephemeral databases (#7086)",
     ),
     (
         "scripts/postgres-droplet-reinit.sh",
@@ -633,6 +633,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         NO_SYMBOL,
         5,
         "CI per-binary isolation: drops the scratch databases it minted",
+    ),
+    (
+        "scripts/test/test_run_parity_tests_7086.py",
+        NO_SYMBOL,
+        4,
+        "unit tests of run-parity-tests.py: mocked SQL drop assertions (#7086)",
     ),
     (
         "scripts/ci/tests/test_pg_isolated_binary.py",
