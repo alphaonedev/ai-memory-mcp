@@ -89,11 +89,6 @@ const LEDGER: Ledger = &[
             ),
             ("src/store/sqlite.rs", 1, "the sqlite adapter impl"),
             ("src/store/postgres.rs", 1, "the postgres adapter impl"),
-            (
-                "src/migrate.rs",
-                1,
-                "the OPERATOR store-to-store migration (not a peer push)",
-            ),
         ],
     ),
     (
@@ -113,11 +108,6 @@ const LEDGER: Ledger = &[
                 "src/store/sqlite.rs",
                 1,
                 "the sqlite adapter's unchecked `apply_remote_link` delegation",
-            ),
-            (
-                "src/cli/sync.rs",
-                1,
-                "the OPERATOR `sync` CLI (not a peer push)",
             ),
         ],
     ),

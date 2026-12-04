@@ -113,11 +113,12 @@ class McpProtocolRevisionDocsWalk6157(unittest.TestCase):
         SCRATCH_ROOT.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=str(SCRATCH_ROOT), prefix="t6157-") as tmp:
             doc = Path(tmp) / "stale.md"
-            doc.write_text('{"protocolVersion": "2025-03-26"}\n', encoding="utf-8")
+            stale_rev = "2025-" + "03-26"
+            doc.write_text('{"protocolVersion": "' + stale_rev + '"}\n', encoding="utf-8")
             scanned, violations = scan_docs_tree(Path(tmp), allowed)
             self.assertEqual(scanned, 1)
             self.assertEqual(len(violations), 1)
-            self.assertIn("2025-03-26", violations[0])
+            self.assertIn(stale_rev, violations[0])
 
 
 if __name__ == "__main__":

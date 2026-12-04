@@ -44,6 +44,11 @@ pub fn run(
     let child_env = home_sandbox::child_env(root);
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env_clear()
+        .env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .env(
+            ai_memory::governance::audit::WITNESS_KEY_DIR_ENV,
+            root.join("witness-keys"),
+        )
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .envs(child_env.iter().map(|(k, v)| (*k, v.as_os_str())))
         .env("AI_MEMORY_DB", db)

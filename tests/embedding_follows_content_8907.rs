@@ -47,6 +47,9 @@ fn pg_skip_or_fail_closed(label: &str) {
     eprintln!("skip {label}: AI_MEMORY_TEST_POSTGRES_URL unset");
 }
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -722,6 +725,11 @@ fn mcp_update_and_dedup_vector_follows_content_8907() {
 fn run_cli(db: &Path, args: &[&str], input: &str) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
     command
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(WITNESS_KEY_DIR_ENV)
+        .env_remove(RECORDER_KEY_DIR_ENV)
+        .env_remove(JUDGE_KEY_DIR_ENV)
+        .env_remove(STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .arg("--db")
@@ -745,7 +753,7 @@ fn run_cli(db: &Path, args: &[&str], input: &str) -> String {
 
 fn stdio_tool(db: &Path, name: &str, arguments: &Value) -> Value {
     let frames = [
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"embed-8907","version":"1"}}}),
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"embed-8907","version":"1"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
     ]

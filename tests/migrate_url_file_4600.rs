@@ -50,6 +50,11 @@ fn run(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .env("AI_MEMORY_KEY_DIR", &keys)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env_remove("AI_MEMORY_STORE_URL")
         .env_remove("AI_MEMORY_STORE_URL_FILE")
         .env_remove("AI_MEMORY_STORE_URL_FILE_ALLOW_LAX_PERMS");

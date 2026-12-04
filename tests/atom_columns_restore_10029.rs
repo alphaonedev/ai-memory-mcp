@@ -26,6 +26,9 @@
 
 #![allow(clippy::missing_panics_doc)]
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -88,6 +91,11 @@ fn ai_memory(db: &Path) -> Command {
     let home = parent.join(CHILD_HOME_DIR);
     std::fs::create_dir_all(&home).expect("child HOME");
     cmd.env("HOME", &home)
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(WITNESS_KEY_DIR_ENV)
+        .env_remove(RECORDER_KEY_DIR_ENV)
+        .env_remove(JUDGE_KEY_DIR_ENV)
+        .env_remove(STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env("AI_MEMORY_AUDIT_DIR", parent.join(SINK_DIR))

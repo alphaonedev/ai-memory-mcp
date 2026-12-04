@@ -21,6 +21,9 @@
 //! this binary on purpose: the pre-event enforcement gate is a process-global
 //! set-once lock, and no other cell here touches it in-process.
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -372,6 +375,11 @@ impl Sandbox {
             .current_dir(self.root())
             .env("HOME", self.root().join("home"))
             .env("XDG_CONFIG_HOME", self.root().join("xdg"))
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
             .env("XDG_DATA_HOME", self.root().join("data"))
             .env("XDG_STATE_HOME", self.root().join("state"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))

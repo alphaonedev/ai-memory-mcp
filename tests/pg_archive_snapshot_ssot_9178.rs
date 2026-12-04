@@ -57,9 +57,13 @@ const INLINE_CONST_CALLS: &[(&str, usize)] = &[
     ("src/store/postgres/merge_inbound_4023.rs", 1),
 ];
 
-/// `(file, pinned literal copies)`; total 5 at PR #9178 (#9218 takes it to 0).
+/// `(file, pinned literal copies)`; total 5 at PR #9178 (#9218 takes it to 0)
+/// plus 1 idempotent archived-row migration import in `archive_migrate_9946.rs`
+/// (#9946, which imports already-archived `ArchivedMemoryRow`s rather than
+/// snapshotting a live `memories` row).
 const INLINE_LITERAL_COPIES: &[(&str, usize)] = &[
     ("src/store/postgres.rs", 4),
+    ("src/store/postgres/archive_migrate_9946.rs", 1),
     ("src/store/postgres/federation_by_id_4447.rs", 1),
 ];
 

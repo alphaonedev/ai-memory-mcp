@@ -116,6 +116,7 @@ fn ordinary_clock_extrema_7106() {
         "not-a-number",
     ] {
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
             .args([
                 "--exact",
                 "ordinary_clock_extrema_7106",
@@ -175,16 +176,17 @@ fn ordinary_artifact_inactive_7103() {
         (Some(HOOK_TARGET_ID_7029), Some("9223372036854775807")),
     ] {
         let mut cmd = std::process::Command::new(std::env::current_exe().expect("test executable"));
-        cmd.args([
-            "--exact",
-            "ordinary_artifact_inactive_7103",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env_clear()
-        .env(CHILD_ENV, "1")
-        .env("AI_MEMORY_NO_CONFIG", "1")
-        .env("TMPDIR", std::env::temp_dir());
+        cmd.env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .args([
+                "--exact",
+                "ordinary_artifact_inactive_7103",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env(CHILD_ENV, "1")
+            .env("AI_MEMORY_NO_CONFIG", "1")
+            .env("TMPDIR", std::env::temp_dir());
         if let Some(value) = fail {
             cmd.env(FAIL_ENV, value);
         }

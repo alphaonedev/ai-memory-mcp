@@ -112,6 +112,7 @@ fn serve_rejects_tier_flag() {
 fn serve_help_flat() -> (String, String) {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("HF_HUB_OFFLINE", "1")
@@ -211,6 +212,7 @@ const PLAINTEXT_CLAIM_FORMS: [&str; 10] = [
 fn serve_help_raw(flag: &str) -> String {
     let assert = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .env("HF_HUB_OFFLINE", "1")

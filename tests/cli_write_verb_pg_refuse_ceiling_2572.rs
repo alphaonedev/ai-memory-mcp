@@ -190,18 +190,7 @@ const GUARDED: &[(&str, usize, &str)] = &[
 /// Files that open the local SQLite but are DELIBERATELY carved out of the
 /// guard (verified node-local-by-design; guarding them would fail-close the
 /// governance spine on a pg deployment). They must carry ZERO guard calls.
-const CARVE_OUTS: &[(&str, &str)] = &[
-    (
-        "src/cli/governance_check_action.rs",
-        "the PreToolUse governance hook + `governance check-action` — the \
-         highest-frequency local write surface; the on-disk governance store is \
-         node-local and must remain reachable on a pg deployment.",
-    ),
-    (
-        "src/cli/governance_install_defaults.rs",
-        "`governance install-defaults` seeds the node-local governance ruleset.",
-    ),
-];
+const CARVE_OUTS: &[(&str, &str)] = &[];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()

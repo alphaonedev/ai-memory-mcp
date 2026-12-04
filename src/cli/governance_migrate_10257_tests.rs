@@ -195,7 +195,7 @@ fn assert_no_success_line(stdout: &[u8], context: &str) {
     let text = String::from_utf8_lossy(stdout);
     assert!(
         !text.contains("merged ") && !text.contains("wrote "),
-        "{context}: success line must not be printed on failure, got stdout={text:?}"
+        "{context}: success line must not be printed on failure"
     );
 }
 
@@ -813,7 +813,7 @@ fn governance_migrate_refuses_symlinked_config_10257() {
             for name in sorted_entries(dir.path()) {
                 assert!(
                     !name.contains(".bak.") && !name.contains(".stage-"),
-                    "{kind:?}/{ep:?}: unexpected entry {name:?} after symlink refusal"
+                    "{kind:?}/{ep:?}: unexpected backup/stage entry after symlink refusal"
                 );
             }
             assert_no_success_line(&stdout, &format!("symlink/{kind:?}/{ep:?}"));
@@ -941,9 +941,10 @@ fn governance_migrate_config_out_symlink_swap_before_backup_read_refused_10257()
         ));
         assert_eq!(err.to_string(), symlink_refusal(&out_path), "{ep:?}");
         assert!(err.to_string().ends_with(SYMLINK_REFUSAL_TAIL));
-        assert_eq!(
-            std::fs::read(&secret_target).expect("secret target intact"),
-            SECRET_TARGET_BYTES
+        let target_bytes = std::fs::read(&secret_target).expect("secret target intact");
+        assert!(
+            target_bytes == SECRET_TARGET_BYTES,
+            "{ep:?}: symlink target must remain intact"
         );
         // No backup may be created by following the swapped symlink.
         assert_eq!(

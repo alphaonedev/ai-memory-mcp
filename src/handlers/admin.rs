@@ -1723,14 +1723,7 @@ pub async fn import_memories(
             Ok(p) => p,
             Err(e) => {
                 drop(import_txn);
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": e.to_string(),
-                        "code": crate::errors::error_codes::VALIDATION_FAILED,
-                    })),
-                )
-                    .into_response();
+                return lineage_rebind_err_to_response(&e);
             }
         }
     } else {
@@ -2006,14 +1999,7 @@ pub async fn import_memories(
             Ok((staged, _, rebound, _, warnings)) => (staged, rebound, warnings),
             Err(e) => {
                 drop(import_txn);
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": e.to_string(),
-                        "code": crate::errors::error_codes::VALIDATION_FAILED,
-                    })),
-                )
-                    .into_response();
+                return lineage_rebind_err_to_response(&e);
             }
         }
     } else {
@@ -2129,6 +2115,25 @@ pub struct ImportBody {
     /// #10402 — optional `signed_events` witness rows accompanying `agent_lineage`.
     #[serde(default)]
     pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+}
+
+/// #3707 / #10402 — sanitize SQLite lineage-rebind errors before rendering on
+/// the HTTP wire: storage driver errors route through [`handler_error_500`],
+/// and domain validation failures log detail server-side without echoing raw
+/// `anyhow::Error` display text to callers.
+fn lineage_rebind_err_to_response(err: &anyhow::Error) -> axum::response::Response {
+    if err.downcast_ref::<rusqlite::Error>().is_some() {
+        return crate::handlers::errors::handler_error_500(err);
+    }
+    tracing::warn!("import_memories: lineage rebind validation failed: {err}");
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": "agent lineage rebind failed validation",
+            "code": crate::errors::error_codes::VALIDATION_FAILED,
+        })),
+    )
+        .into_response()
 }
 
 /// #10031 / #10034 — the exact sidecar refusal, before any write: `400` with
@@ -2346,6 +2351,11 @@ mod pubkey_bind_audit_tests {
 
     #[tokio::test]
     async fn refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229() {
+        if crate::config::run_env_isolated_child_or_spawn(
+            "handlers::admin::pubkey_bind_audit_tests::refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229",
+        ) {
+            return;
+        }
         #[derive(Clone, Default)]
         struct SharedBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         struct GuardWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -2474,7 +2484,7 @@ mod pubkey_bind_audit_tests {
             for other in all_slugs.iter().filter(|s| **s != *expected_slug) {
                 assert!(
                     !line.contains(&format!("cause=\"{other}\"")),
-                    "log line for {input:?} must not emit foreign cause {other}: {line}"
+                    "log line for {input:?} must not emit foreign cause {other}"
                 );
             }
         }

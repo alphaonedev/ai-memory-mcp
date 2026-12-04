@@ -80,5 +80,5 @@ fn clean_claude_json_refuses_over_a_not_durable_backup_10317() {
 
     let (got, _path, after, backup) = run_clean_claude_json_10317(BODY, false);
     assert_eq!(got, Ok(backup), "a clean run names its backup");
-    assert!(!after.contains("AI_MEMORY_TIER"), "env stripped: {after}");
+    assert!(!after.contains("AI_MEMORY_TIER"), "env stripped");
 }

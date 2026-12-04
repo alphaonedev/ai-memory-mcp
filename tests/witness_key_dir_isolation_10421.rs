@@ -1403,6 +1403,7 @@ mod source_ratchet_10421 {
         compact_code.contains("serve_test_env(")
             || compact_code.contains("spawn_serve(")
             || compact_code.contains("mcp_stdio_child::command(")
+            || compact_code.contains("home_sandbox::child_env(")
             || compact_code.contains("WITNESS_KEY_DIR_ENV,")
             || compact_code.contains("TEST_KEY_GUARD_ENV,")
             || compact_code.contains("TEST_WITNESS_GUARD_ENV,")
@@ -1440,7 +1441,9 @@ mod source_ratchet_10421 {
     }
 
     fn spawns_binary_fn(body_no_str: &str, body_with_str: &str) -> bool {
-        body_with_str.contains("CARGO_BIN_EXE_ai-memory")
+        (body_with_str.contains("CARGO_BIN_EXE_ai-memory")
+            && !(body_with_str.contains("fs::read(env!(\"CARGO_BIN_EXE_ai-memory\"))")
+                && !body_no_str.contains("Command::")))
             || body_no_str.contains("cargo_bin(")
             || body_no_str.contains("cargo_bin_cmd!(")
     }

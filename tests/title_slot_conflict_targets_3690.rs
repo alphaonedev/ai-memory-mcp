@@ -364,6 +364,28 @@ fn reviewed_consumers() -> BTreeMap<(&'static str, &'static str), &'static str> 
             ("src/handlers/subscriptions.rs", "notify"),
             "#8487 maps the typed notify idempotency conflict from the store to HTTP 409 with the original id; not a `memories` title collision",
         ),
+        (
+            ("src/handlers/links.rs", "raise_link_attest_handler"),
+            "#10410 link-attestation CAS conflict (concurrent raise or state mismatch on memory_links); not a `memories` title collision",
+        ),
+        (
+            (
+                "src/store/postgres/link_raise_attest_10410.rs",
+                "map_raise_err",
+            ),
+            "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
+        ),
+        (
+            (
+                "src/store/postgres/link_raise_attest_10410.rs",
+                "raise_link_attestation_with_fault",
+            ),
+            "#10410 link-attestation CAS conflict on memory_links; not a `memories` title collision",
+        ),
+        (
+            ("src/store/sqlite.rs", "raise_link_attestation"),
+            "#10410 maps RaiseLinkAttestError::Conflict to StoreError::Conflict on memory_links; not a `memories` title collision",
+        ),
     ])
 }
 

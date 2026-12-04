@@ -462,7 +462,10 @@ pub const META_KEY_FAMILY: &str = "family";
 // (`handlers::agent_card`) and `POST /api/v1/a2a` (`handlers::a2a_rpc`), the
 // Agent2Agent (A2A 1.0) standard binding; two new PATHS, so
 // EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 2 as well.
-pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 105;
+// 2026-12-03 (#10410) - bumped 105 -> 106: `POST /api/v1/links/raise-attest`
+// (`handlers::raise_link_attest_handler`), explicit link attestation raising;
+// one new PATH, so EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT moves by 1 as well.
+pub const EXPECTED_PRODUCTION_ROUTES_COUNT: usize = 106;
 // 2026-06-22 (#1718 Commit C) — bumped 89 → 90: the coordination
 // action-transition write surface `POST /api/v1/actions/{id}/transition`
 // (`handlers::transition_action`) — local CAS write + W-of-N federation fanout.
@@ -506,7 +509,8 @@ pub const EXPECTED_TEST_ROUTES_COUNT: usize = 3;
 // 2026-09-24 (Boids item 3, #3266) — bumped 88 → 89: `/api/v1/memory_swarm_rewind`.
 // 2026-10-31 (#8444) - bumped 89 -> 91: `/api/v1/a2a` and
 // `/.well-known/agent-card.json` (Agent2Agent standard binding).
-pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 91;
+// 2026-12-03 (#10410) - bumped 91 -> 92: `/api/v1/links/raise-attest`.
+pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 92;
 
 // ---------------------------------------------------------------------------
 // v0.7.0 multi-agent literal-sweep (scanner A, finding F-A3.1) —
@@ -565,8 +569,9 @@ pub const EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT: usize = 91;
 /// added `CaptureTurn` for the `ai-memory capture-turn` CLI twin of the
 /// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink,
 /// bumping 95 → 96; v1.0.0 #3709 item 2 added `Tls` for the `ai-memory tls
-/// init|import|status` listener-material verbs, bumping 96 → 97.)
-pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 97;
+/// init|import|status` listener-material verbs, bumping 96 → 97; #10410 added
+/// `Links` for `ai-memory links raise-attest`, bumping 97 → 98.)
+pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 98;
 
 /// Variants in `pub enum Command` that COMPILE under `--features sal`
 /// (or `sal-postgres`, which implies sal in `Cargo.toml`). Equals the
@@ -595,8 +600,9 @@ pub const EXPECTED_CLI_SUBCOMMANDS_DEFAULT: usize = 97;
 /// 95 → 96; v1.0.0 #3587 U4 added `CaptureTurn` (CLI twin of the
 /// `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink),
 /// bumping 97 → 98; v1.0.0 #3709 item 2 added `Tls` (the `ai-memory tls
-/// init|import|status` listener-material verbs), bumping 98 → 99.
-pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 99;
+/// init|import|status` listener-material verbs), bumping 98 → 99; #10410 added
+/// `Links` (`ai-memory links raise-attest`), bumping 99 → 100.
+pub const EXPECTED_CLI_SUBCOMMANDS_SAL: usize = 100;
 
 // ---------------------------------------------------------------------------
 // ARCH-10 (FX-C4-batch2, 2026-05-26) — minimal FFI self-identification

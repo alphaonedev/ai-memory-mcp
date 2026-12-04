@@ -18,6 +18,9 @@
 //! through tracing only (`kept_destination`, no wire key) and is never counted
 //! as applied: the full real-run report is asserted key by key.
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -88,14 +91,11 @@ fn run_sync(local: &Path, remote: &Path, direction: &str) -> (i32, serde_json::V
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-        .env(
-            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
-            "1",
-        )
-        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(WITNESS_KEY_DIR_ENV)
+        .env_remove(RECORDER_KEY_DIR_ENV)
+        .env_remove(JUDGE_KEY_DIR_ENV)
+        .env_remove(STOPPER_KEY_DIR_ENV)
         .args([
             "--db",
             local.to_str().expect("utf-8 path"),
@@ -519,14 +519,11 @@ fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
         let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-            .env(
-                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
-                "1",
-            )
-            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
             .args(["--db", local.to_str().expect("utf-8 path"), "sync"])
             .arg(&remote)
             .args(["--direction", direction])
@@ -589,14 +586,11 @@ fn spawn_blocked_sync(
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
-        .env(
-            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
-            "1",
-        )
-        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(WITNESS_KEY_DIR_ENV)
+        .env_remove(RECORDER_KEY_DIR_ENV)
+        .env_remove(JUDGE_KEY_DIR_ENV)
+        .env_remove(STOPPER_KEY_DIR_ENV)
         .args([
             "--db",
             local.to_str().expect("utf-8 path"),

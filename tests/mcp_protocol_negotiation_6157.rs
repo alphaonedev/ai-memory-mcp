@@ -15,7 +15,7 @@
 //!     "respond with another version you support") AND a stderr downgrade
 //!     diagnostic, so an operator can see why a client was downgraded.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -60,8 +60,13 @@ fn initialize(params: &Value) -> (Value, String) {
         }
     });
     let request = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params});
-    writeln!(stdin, "{request}").expect("write initialize");
-    stdin.flush().expect("flush");
+    child_stdin_report::write_line_or_report(
+        &mut stdin,
+        &mut child,
+        None,
+        "initialize",
+        &request.to_string(),
+    );
     let line = rx.recv_timeout(WAIT).expect("initialize response");
     // EOF on stdin ends the server loop, so stderr reaches EOF too.
     drop(stdin);
@@ -161,9 +166,14 @@ fn initialize_repeated(count: u64) -> (u64, String) {
             "jsonrpc":"2.0","id":id,"method":"initialize",
             "params":{"protocolVersion": UNSUPPORTED}
         });
-        writeln!(stdin, "{request}").expect("write initialize");
+        child_stdin_report::write_line_or_report(
+            &mut stdin,
+            &mut child,
+            None,
+            "initialize",
+            &request.to_string(),
+        );
     }
-    stdin.flush().expect("flush");
     let mut replies = 0;
     while replies < count {
         let line = rx.recv_timeout(WAIT).expect("initialize response");

@@ -213,3 +213,20 @@ src/storage/pubkey_history.rs	restamp_registration_genesis_cid
 # writers (regenerate_seq_epoch, sync_pull_seq_set) are gated, never allowlisted.
 src/storage/sync_seq.rs	bind_node_identity
 src/store/postgres.rs	bind_sync_seq_node_identity
+# Internal in-transaction write helpers called strictly inside already-gated
+# WriteTxn/store funnels, open-time/migration repair passes, or recovery-rebind
+# operator transactions (#10012/#10040/#10402/#4216/#4371/#4447/#10029).
+src/identity/session_signer_funnel.rs	seal_stored_row
+src/storage/federation_by_id_4447.rs	record_unheld_delete_tombstone_in_tx
+src/storage/merge_version_4216.rs	bump_if_user_data_changed
+src/storage/recovery_rebind.rs	insert_agent_lineage_row
+src/storage/row_attest/sqlite.rs	insert_row
+src/storage/row_attest/sqlite.rs	sign_cutovers_at
+src/storage/version_repair_4371.rs	clamp_table
+src/store/postgres/lineage_import_10402.rs	stage_and_rebind_lineage_in_tx
+src/store/postgres/lineage_import_10402.rs	restore_lineage_bindings_pg_in_tx
+src/store/postgres/merge_version_4216.rs	bump_if_user_data_changed
+src/store/postgres/pubkey_history.rs	backfill_flat_only_pubkey_version_tx
+src/store/postgres/version_repair_4371.rs	repair_poisoned_versions
+src/store/postgres_atom_columns.rs	apply_in_tx
+src/store/sqlite/archive_migrate_9946.rs	import_archived_sqlite

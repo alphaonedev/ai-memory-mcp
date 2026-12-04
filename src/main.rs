@@ -1140,6 +1140,7 @@ mod tests {
         ("promote", false),
         ("forget", false),
         ("link", false),
+        ("links", false),
         ("consolidate", false),
         ("gc", false),
         ("stats", false),
@@ -1263,6 +1264,16 @@ mod tests {
     const ARGV_OVERRIDES: &[(&str, &[&str])] = &[
         ("completions", &["completions", "bash"]),
         ("reown", &["reown", "--all-namespaces", "--to", "ai:x"]),
+        (
+            "migrate",
+            &[
+                "migrate",
+                "--from",
+                "sqlite:///x.db",
+                "--to",
+                "sqlite:///y.db",
+            ],
+        ),
     ];
 
     fn parse_verb(sub: &clap::Command) -> Option<daemon_runtime::Command> {

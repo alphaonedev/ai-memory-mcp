@@ -3214,14 +3214,13 @@ fn boot_and_list(sb: &Sandbox, key: &Path) -> (Vec<i64>, String) {
         .spawn()
         .expect("spawn keyed mcp");
     {
-        let mut input = child.stdin.take().expect("stdin");
+        let input = child.stdin.take().expect("stdin");
         let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "attest-10040-l4", "version": "1"}}});
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}});
-        for req in [init, list] {
-            // A refused boot has closed stdin already; the assertion below
-            // reports its stderr.
-            let _ = writeln!(input, "{req}");
-        }
+        // A refused boot has closed stdin already; the assertion below
+        // reports its stderr.
+        let payload = format!("{init}\n{list}\n");
+        let _ = child_stdin_report::write_burst_ignoring_signal_eof(input, payload.as_bytes());
     }
     let out = child.wait_with_output().expect("wait for mcp");
     let answered = String::from_utf8_lossy(&out.stdout)

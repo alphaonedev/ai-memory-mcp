@@ -2031,7 +2031,7 @@ mod tests {
             );
             assert!(
                 !rendered.contains("ATTESTATION_FAILED"),
-                "precondition must run before arming: {rendered}"
+                "precondition must run before arming"
             );
         }
     }
@@ -2684,7 +2684,7 @@ mod tests {
                 );
                 assert!(
                     !msg_noln.contains(ATTESTATION_FAILED_MARKER_10118),
-                    "attestation must not mask no-lineage refusal: {msg_noln}"
+                    "attestation must not mask no-lineage refusal"
                 );
                 assert_eq!(lineage_row_count(&db_path, agent_noln), 0);
                 assert_eq!(head_summary(&db_path, agent_noln), None);
@@ -2743,7 +2743,7 @@ mod tests {
                 );
                 assert!(
                     !msg_noln_bound.contains(ATTESTATION_FAILED_MARKER_10118),
-                    "attestation must not mask no-lineage refusal on bound-key fixture: {msg_noln_bound}"
+                    "attestation must not mask no-lineage refusal on bound-key fixture"
                 );
                 assert_eq!(lineage_row_count(&db_path, agent_noln_bound), 0);
                 assert_eq!(head_summary(&db_path, agent_noln_bound), None);
@@ -2818,7 +2818,7 @@ mod tests {
                 );
                 assert!(
                     !msg_pub.contains(ATTESTATION_FAILED_MARKER_10118),
-                    "attestation must not mask public-only refusal: {msg_pub}"
+                    "attestation must not mask public-only refusal"
                 );
                 assert_eq!(lineage_row_count(&db_path, agent_pub), 1);
                 assert_eq!(head_summary(&db_path, agent_pub), head_before_pub);
@@ -2878,7 +2878,7 @@ mod tests {
                 );
                 assert!(
                     !msg_nh.contains(ATTESTATION_FAILED_MARKER_10118),
-                    "attestation must not mask not-head refusal: {msg_nh}"
+                    "attestation must not mask not-head refusal"
                 );
                 assert_eq!(lineage_row_count(&db_path, agent_nothead), 1);
                 assert_eq!(head_summary(&db_path, agent_nothead), head_before_nh);

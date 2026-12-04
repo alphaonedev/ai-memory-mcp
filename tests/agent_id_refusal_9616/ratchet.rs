@@ -237,6 +237,12 @@ const ALLOW: &[Allow] = &[
         "cfg(test) request builders (declared #[cfg(test)] mod tests in src/handlers/mod.rs)",
     ),
     allow(
+        "src/handlers/tests/delete_link_owner_9466.rs",
+        HeaderName,
+        AnyNonZero,
+        "cfg(test) request builders for #9466 delete_link owner tests",
+    ),
+    allow(
         "src/handlers/create.rs",
         HeaderName,
         Exactly(5),

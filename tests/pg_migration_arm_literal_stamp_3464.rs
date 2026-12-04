@@ -55,6 +55,37 @@ fn postgres_source() -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+/// Resolve a delegated `submod::migrate_vN(&self.pool).await` arm in
+/// `src/store/postgres.rs` to the body of `async fn migrate_vN(` in
+/// `src/store/postgres/{submod}.rs`, so split submodule migrations are checked
+/// with the exact same literal-stamp invariant as inline arms.
+fn resolve_delegated_arm_body(name: &str, body: &str) -> String {
+    let needle = format!("::{name}(");
+    let Some(pos) = body.find(&needle) else {
+        return body.to_string();
+    };
+    let submod: String = body[..pos]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if submod.is_empty() {
+        return body.to_string();
+    }
+    let sub_path = Path::new("src/store/postgres").join(format!("{submod}.rs"));
+    let Ok(sub_src) = std::fs::read_to_string(&sub_path) else {
+        return body.to_string();
+    };
+    let fn_needle = format!("async fn {name}(");
+    let Some(fn_pos) = sub_src.find(&fn_needle) else {
+        return body.to_string();
+    };
+    sub_src[fn_pos..].to_string()
+}
+
 fn sqlite_migrations_source() -> String {
     let path = Path::new("src/storage/migrations.rs");
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
@@ -113,9 +144,10 @@ fn every_pg_migration_arm_stamps_its_own_literal_version_3464() {
         let expected = name
             .strip_prefix("migrate_v")
             .expect("arm names start with migrate_v");
+        let resolved_body = resolve_delegated_arm_body(name, body);
         let mut stamps = Vec::new();
-        for (idx, _) in body.match_indices("record_schema_version(&mut tx, ") {
-            let tail = &body[idx + "record_schema_version(&mut tx, ".len()..];
+        for (idx, _) in resolved_body.match_indices("record_schema_version(&mut tx, ") {
+            let tail = &resolved_body[idx + "record_schema_version(&mut tx, ".len()..];
             let arg: String = tail.chars().take_while(|c| *c != ')').collect();
             stamps.push(arg.trim().to_string());
         }

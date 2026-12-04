@@ -30021,6 +30021,7 @@ impl MemoryStore for PostgresStore {
         _req: &crate::storage::recovery_rebind::RecoveryRequest<'_>,
         _arm: crate::storage::recovery_rebind::RecoveryArm<'_>,
     ) -> StoreResult<crate::storage::recovery_rebind::RecoveryOutcome> {
+        self.gate_record_stop().await?;
         Err(StoreError::UnsupportedCapability {
             capability: crate::storage::row_attest::sqlite::REFUSE_PG_RECOVERY_ARMED_UNSUPPORTED
                 .to_string(),
@@ -36230,6 +36231,7 @@ impl MemoryStore for PostgresStore {
         &self,
         rows: &[crate::portability::read::ArchivedMemoryRow],
     ) -> StoreResult<ArchiveImportOutcome> {
+        self.gate_record_stop().await?;
         archive_migrate_9946::import_archived_pg(self, rows).await
     }
 
