@@ -9532,14 +9532,35 @@ mod tests {
         .await
         .expect("enforce-mode binding backstops a multi-fingerprint allowlist");
 
-        // (c) Multi-fingerprint BUT enrolled agent keys → backstop → boot.
-        enforce_admin_header_trust_boot_gate(
+        // (c) #9947: Multi-fingerprint + Advisory + enrolled agent keys → REFUSE.
+        // Under advisory/off mode, unkeyed X-Agent-Id headers remain Binding::Claimed,
+        // so enrolled agent_api_keys NEVER backstop header-asserted identity.
+        let err_keys = enforce_admin_header_trust_boot_gate(
             crate::config::HttpIdentityMode::Advisory,
             3,
             Some(two.path()),
         )
         .await
-        .expect("enrolled agent keys backstop a multi-fingerprint allowlist");
+        .expect_err(
+            "#9947: enrolled agent keys under advisory mode must NOT backstop header trust",
+        );
+        let err_keys_msg = format!("{err_keys:#}");
+        assert!(
+            err_keys_msg.contains("AI_MEMORY_ADMIN_HEADER_TRUST=1"),
+            "refusal must name the offending knob: {err_keys_msg}"
+        );
+        assert!(
+            err_keys_msg.contains("admits 2 fingerprints"),
+            "refusal must report the allowlist cardinality: {err_keys_msg}"
+        );
+        assert!(
+            err_keys_msg.contains("AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY!=enforce"),
+            "refusal must state that attested identity is not enforced: {err_keys_msg}"
+        );
+        assert!(
+            !err_keys_msg.contains("agent_api_keys") && !err_keys_msg.contains("enroll per-agent"),
+            "refusal must NEVER cite enrolled agent keys as a fix or backstop: {err_keys_msg}"
+        );
 
         // (d) Header-trust OFF short-circuits (allowlist never read) → boot.
         unsafe {
@@ -9557,6 +9578,60 @@ mod tests {
             std::env::remove_var(
                 crate::enterprise_federation_posture::ENV_REQUIRE_ENTERPRISE_FEDERATION_POSTURE,
             );
+        }
+    }
+
+    /// #9947 — exhaustive pure truth-table over
+    /// `(posture_engaged x header_trust x mode x allowlist_len {0,1,2,16} x key_count {0,1,100})`,
+    /// proving that under an engaged posture with header trust on, boot is
+    /// permitted ONLY when `mode == Enforce` OR `allowlist_len == 1`, and
+    /// `key_count` is strictly invariant.
+    #[test]
+    fn admin_header_trust_boot_refusal_truth_table_9947() {
+        use crate::config::HttpIdentityMode;
+        use crate::handlers::admin_role::{
+            AdminHeaderTrustBootInputs, admin_header_trust_boot_refusal,
+        };
+
+        for posture_engaged in [false, true] {
+            for header_trust_enabled in [false, true] {
+                for mode in [
+                    HttpIdentityMode::Off,
+                    HttpIdentityMode::Advisory,
+                    HttpIdentityMode::Enforce,
+                ] {
+                    for mtls_allowlist_len in [0usize, 1, 2, 16] {
+                        for agent_api_key_count in [0usize, 1, 100] {
+                            let attested_identity_enforced = mode == HttpIdentityMode::Enforce;
+                            let expected_refuse = posture_engaged
+                                && header_trust_enabled
+                                && !attested_identity_enforced
+                                && mtls_allowlist_len != 1;
+                            let verdict =
+                                admin_header_trust_boot_refusal(AdminHeaderTrustBootInputs {
+                                    posture_engaged,
+                                    header_trust_enabled,
+                                    mtls_allowlist_len,
+                                    attested_identity_enforced,
+                                    agent_api_key_count,
+                                });
+                            assert_eq!(
+                                verdict.is_some(),
+                                expected_refuse,
+                                "mismatch for posture={posture_engaged} trust={header_trust_enabled} \
+                                 mode={mode:?} allowlist={mtls_allowlist_len} keys={agent_api_key_count}: {verdict:?}"
+                            );
+                            if let Some(msg) = verdict {
+                                assert!(
+                                    !msg.contains("agent_api_keys")
+                                        && !msg.contains("enroll per-agent"),
+                                    "refusal must never suggest enrolling keys: {msg}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

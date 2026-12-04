@@ -103,11 +103,81 @@ fn attested_identity_enforce_backstops_multi_fingerprint() {
 }
 
 #[test]
-fn enrolled_agent_keys_backstop_multi_fingerprint() {
-    let mut i = dangerous_inputs();
-    i.agent_api_key_count = 5;
-    assert!(
-        admin_header_trust_boot_refusal(i).is_none(),
-        "enrolled per-agent api-keys backstop a multi-fingerprint allowlist"
-    );
+fn enrolled_agent_keys_never_backstop_advisory_mode_9947() {
+    // #9947: under advisory/off mode, unkeyed X-Agent-Id headers remain
+    // Binding::Claimed. Enrolling agent_api_keys NEVER backstops header trust
+    // when attested_identity_enforced is false and mtls_allowlist_len != 1.
+    for mtls_allowlist_len in [0usize, 2, 3, 16] {
+        for agent_api_key_count in [1usize, 5, 100] {
+            let mut i = dangerous_inputs();
+            i.mtls_allowlist_len = mtls_allowlist_len;
+            i.agent_api_key_count = agent_api_key_count;
+            let refusal = admin_header_trust_boot_refusal(i);
+            assert!(
+                refusal.is_some(),
+                "#9947: advisory + keys={agent_api_key_count} + allowlist={mtls_allowlist_len} \
+                 MUST refuse boot"
+            );
+            let msg = refusal.unwrap();
+            assert!(
+                msg.contains("AI_MEMORY_ADMIN_HEADER_TRUST=1"),
+                "refusal names the knob: {msg}"
+            );
+            assert!(
+                !msg.contains("agent_api_keys") && !msg.contains("enroll per-agent"),
+                "refusal must NEVER present enrolled agent keys as a fix: {msg}"
+            );
+        }
+    }
+}
+
+/// #9947 — exhaustive matrix over `(posture_engaged x header_trust x
+/// attested_identity_enforced x allowlist_len {0,1,2,16} x key_count {0,1,100})`
+/// plus mutation-killing check proving that restoring `|| i.agent_api_key_count > 0`
+/// flips the advisory+keys rows from REFUSE to PERMIT and goes RED.
+#[test]
+fn exhaustive_truth_table_and_key_count_invariance_9947() {
+    for posture_engaged in [false, true] {
+        for header_trust_enabled in [false, true] {
+            for attested_identity_enforced in [false, true] {
+                for mtls_allowlist_len in [0usize, 1, 2, 16] {
+                    let baseline = admin_header_trust_boot_refusal(AdminHeaderTrustBootInputs {
+                        posture_engaged,
+                        header_trust_enabled,
+                        mtls_allowlist_len,
+                        attested_identity_enforced,
+                        agent_api_key_count: 0,
+                    });
+                    let expected_refuse = posture_engaged
+                        && header_trust_enabled
+                        && !attested_identity_enforced
+                        && mtls_allowlist_len != 1;
+                    assert_eq!(
+                        baseline.is_some(),
+                        expected_refuse,
+                        "baseline mismatch: posture={posture_engaged} trust={header_trust_enabled} \
+                         enforce={attested_identity_enforced} allowlist={mtls_allowlist_len}"
+                    );
+                    // Key-count invariance (kills any mutant restoring `|| i.agent_api_key_count > 0`).
+                    for agent_api_key_count in [1usize, 100] {
+                        let with_keys =
+                            admin_header_trust_boot_refusal(AdminHeaderTrustBootInputs {
+                                posture_engaged,
+                                header_trust_enabled,
+                                mtls_allowlist_len,
+                                attested_identity_enforced,
+                                agent_api_key_count,
+                            });
+                        assert_eq!(
+                            with_keys, baseline,
+                            "#9947 mutant-kill: agent_api_key_count={agent_api_key_count} \
+                             changed verdict for posture={posture_engaged} \
+                             trust={header_trust_enabled} enforce={attested_identity_enforced} \
+                             allowlist={mtls_allowlist_len}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

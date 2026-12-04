@@ -1367,9 +1367,16 @@ these endpoints return 403 to every caller. Per
 secure default is `AI_MEMORY_ADMIN_HEADER_TRUST` **OFF**: on a
 deployment with admin ids configured but NO `api_key`, a bare
 self-asserted `X-Agent-Id` naming an admin id is REFUSED admin-role
-resolution, and the daemon emits a boot WARN naming the flag. Set
-`AI_MEMORY_ADMIN_HEADER_TRUST=1` only on isolated / mTLS-fronted
-deployments that need the legacy trust-the-header posture. Every
+resolution, and the daemon emits a boot WARN naming the flag. Set `AI_MEMORY_ADMIN_HEADER_TRUST=1` only on isolated / mTLS-fronted
+deployments that need the legacy trust-the-header posture. Under an engaged
+`asi-hard` or `enterprise-federation` posture (`#3065`, `#9947`), the daemon
+refuses to boot with `AI_MEMORY_ADMIN_HEADER_TRUST=1` unless **one** of the
+two permitted topologies holds: `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce`
+**or** `--mtls-allowlist` admits **exactly one** client-cert fingerprint
+(single-fingerprint mTLS proxy). Enrolling `agent_api_keys` under `advisory`
+or `off` mode does **not** backstop header-asserted identity because unkeyed
+`X-Agent-Id` principals remain `Binding::Claimed`; `ai-memory doctor` evaluates
+the exact same predicate (`admin_header_trust_boot_refusal`). Every
 admin-role decision (allow or deny) lands in the forensic audit chain.
 
 **Key bootstrap needs a verified admin (#8494).** Binding an attestation
