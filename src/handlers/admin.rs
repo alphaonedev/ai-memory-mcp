@@ -1968,6 +1968,31 @@ pub async fn import_memories(
             drop(import_txn);
             return atom_columns_refused(refused.reason);
         }
+        // #7096 (Campaign X6 parity with `store/postgres/import_10400.rs`):
+        // if any sidecar entry's own row or bundled `atom_of` parent failed
+        // per-row validation/write, roll back the whole import transaction
+        // instead of silently skipping the sidecar entry and committing partial rows.
+        let written_set: std::collections::HashSet<&str> =
+            stored_ids.iter().map(String::as_str).collect();
+        let bundle_set: std::collections::HashSet<&str> =
+            atom_bundle_ids.iter().map(String::as_str).collect();
+        let needed_entries: Vec<_> = atom_entries
+            .iter()
+            .filter(|e| !written_set.contains(e.id.as_str()) || atom_written.contains(&e.id))
+            .cloned()
+            .collect();
+        if let Some(first_missing) = crate::portability::atom_columns::unwritten_needed(
+            &needed_entries,
+            &bundle_set,
+            &written_set,
+        )
+        .first()
+        {
+            drop(import_txn);
+            return atom_columns_refused(crate::portability::atom_columns::reason_row_absent(
+                first_missing,
+            ));
+        }
         match crate::portability::atom_columns::apply(&lock.0, &atom_entries, &|id| {
             atom_written.contains(id)
         }) {
