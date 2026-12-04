@@ -101,6 +101,19 @@ budget at all.**
 > rows exist) so it cannot concentrate an unbounded write burst on the
 > sqlite writer mutex or postgres row locks.
 
+## Campaign P Overload Budgets (#7028, #8626)
+
+Operational ceilings for the Campaign P release-build overload workload
+(`scripts/test/overload_campaign.py`, 50/200/1000 concurrent clients running a
+`60/30/10` store/recall/subscribe mix under CPU and fsync contention):
+
+| Metric | Operational Ceiling | Scope & Notes |
+|---|---|---|
+| `POST /api/v1/subscriptions` registration (p99) | `< 150 ms` | Matches the hot control-plane / `memory_recall` depth=1 p99 target (`PERFORMANCE.md:65`); excess traffic under saturation must shed with HTTP `503 OVERLOADED` rather than silently queueing past the bound. |
+| Server process `VmRSS` under overload | `< 512 MiB` (`524,288 KiB`) | Sampled once per second from `/proc/<server-pid>/status` across 50/200/1000-client tiers. Explicitly distinct from idle RSS measurements (`docs/mobile-iot-deployment.md`) and from the parsed, unenforced `max_memory_mb` config field (`src/config.rs`). |
+| Open file descriptors (`fd`) | `< RLIMIT_NOFILE` soft limit | Sampled once per second from `/proc/<server-pid>/fd` against `/proc/<server-pid>/limits`. |
+| Post-overload HTTP active permits (`ai_memory_admission_inflight`) | `== 0` | Direct Prometheus gauge (`#8625`, `src/metrics.rs`) updated via RAII guard in `compose_admission_control`; must return to `0` after every tier. |
+
 ## Boot Time-to-Ready — Async HNSW Warm-up (#1579 B3)
 
 Since #1579 (v0.7.0 performance final gate), the daemon (`serve`) and

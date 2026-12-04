@@ -2,6 +2,7 @@
 """Campaign P report and refusal ratchets; stdlib, no server or stress workers."""
 
 import argparse
+import base64
 from collections import Counter
 import hashlib
 import json
@@ -123,7 +124,8 @@ def fixture():
     return {"backend": "sqlite", "clients": 50, "duration_seconds": 30,
             "operations": CAMPAIGN.summarize(samples), "late_successes": {},
             "shed_delta": 0, "integrity": {"ok": True}, "probe_status": 200,
-            "probe_ms": 2, "shed_stable": True, "fd_peak": 100, "fd_limit": 1024,
+            "probe_ms": 2, "shed_stable": True, "inflight_after": 0,
+            "fd_peak": 100, "fd_limit": 1024,
             "rss_peak_kib": 32000, "cleanup_ok": True}
 
 
@@ -133,11 +135,55 @@ class Reports(unittest.TestCase):
         self.assertEqual(CAMPAIGN.quantile(Counter({1: 95, 8: 4, 20: 1}), 50), 1)
         self.assertIsNone(CAMPAIGN.quantile(Counter(), 99))
 
-    def test_missing_ceiling_never_claims_all_bounds_pass(self):
+    def test_all_documented_bounds_pass_honestly(self):
         result = CAMPAIGN.evaluate(fixture())
-        self.assertFalse(result["all_bounds_hold"])
-        self.assertEqual(result["verdict"], "INCOMPLETE")
-        self.assertEqual(result["cells"]["P2c"], "PASS")
+        self.assertTrue(result["all_bounds_hold"])
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["cells"], {"P2a": "PASS", "P2c": "PASS", "P2e": "PASS", "P2g": "PASS"})
+
+    def test_postgres_backend_maps_to_pg_cells(self):
+        report = fixture()
+        report["backend"] = "postgres"
+        result = CAMPAIGN.evaluate(report)
+        self.assertTrue(result["all_bounds_hold"])
+        self.assertEqual(result["cells"], {"P2b": "PASS", "P2d": "PASS", "P2f": "PASS", "P2h": "PASS"})
+
+    def test_subscribe_p99_and_rss_and_inflight_ceilings_fail_closed(self):
+        report = fixture()
+        report["operations"]["subscribe"]["latency_ms_upper"]["p99"] = 150
+        self.assertEqual(CAMPAIGN.evaluate(report)["verdict"], "FINDING")
+        report = fixture()
+        report["rss_peak_kib"] = CAMPAIGN.RSS_LIMIT_KIB
+        self.assertEqual(CAMPAIGN.evaluate(report)["verdict"], "FINDING")
+        for bad_inflight in (None, 1):
+            report = fixture()
+            report["inflight_after"] = bad_inflight
+            res = CAMPAIGN.evaluate(report)
+            self.assertEqual(res["verdict"], "FINDING")
+            self.assertEqual(res["cells"]["P2e"], "FINDING")
+
+    def test_reconcile_postgres_verifies_receipts_and_catches_phantom_or_refused(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="pg-rec-") as td:
+            d = Path(td)
+            acks = d / "acks.jsonl"
+            refused = d / "refused.jsonl"
+            content = "hello pg"
+            sha = hashlib.sha256(content.encode()).hexdigest()
+            acks.write_text(json.dumps({"id": "id-1", "title": "t-1", "sha256": sha}) + "\n")
+            refused.write_text(json.dumps({"title": "t-refused"}) + "\n")
+            t_b64 = base64.b64encode(b"t-1").decode()
+            c_b64 = base64.b64encode(content.encode()).decode()
+            with patch.object(CAMPAIGN, "_pg_query", return_value=(0, f"id-1\t{t_b64}\t{c_b64}\n")):
+                ok = CAMPAIGN.reconcile_postgres(d / "pg.url", acks, "ns", refused)
+                self.assertTrue(ok["ok"], ok)
+            ref_b64 = base64.b64encode(b"t-refused").decode()
+            with patch.object(CAMPAIGN, "_pg_query",
+                              return_value=(0, f"id-1\t{t_b64}\t{c_b64}\nid-2\t{ref_b64}\t{c_b64}\n")):
+                bad = CAMPAIGN.reconcile_postgres(d / "pg.url", acks, "ns", refused)
+                self.assertFalse(bad["ok"])
+                self.assertEqual(bad["phantom_rows"], 1)
+                self.assertEqual(bad["refused_but_present"], 1)
 
     def test_one_shed_cannot_excuse_slow_successes(self):
         report = fixture()

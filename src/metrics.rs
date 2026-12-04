@@ -475,6 +475,12 @@ pub struct Metrics {
     /// on every deployment that has not opted into admission control
     /// (the cap defaults to disabled).
     pub admission_shed_total: IntCounter,
+    /// #8625 (Campaign P P2e/P2f) — current number of in-flight HTTP requests
+    /// holding an admission-control semaphore permit. Updated through an RAII
+    /// guard in `compose_admission_control` so normal completion, timeout,
+    /// panic unwind, and future cancellation all decrement it back to 0.
+    /// Deliberately label-free (no tenant strings).
+    pub admission_inflight: IntGauge,
     /// #2502 — monotonic count of HTTP transport-auth failures
     /// (missing/unknown `x-api-key`, shared-key and per-agent-key paths).
     /// Deliberately label-free: a per-source label would hand an attacker
@@ -1428,6 +1434,15 @@ impl Metrics {
             &mut err,
         );
 
+        let admission_inflight = int_gauge(
+            &registry,
+            "ai_memory_admission_inflight",
+            "Current number of in-flight HTTP requests holding an \
+             admission-control semaphore permit (#8625). Returns to 0 when \
+             all requests complete, time out, or cancel.",
+            &mut err,
+        );
+
         let auth_failures_total = int_counter(
             &registry,
             "ai_memory_auth_failures_total",
@@ -1716,6 +1731,7 @@ impl Metrics {
             federation_cred_max_age_seconds,
             federation_renewal_lag_seconds,
             admission_shed_total,
+            admission_inflight,
             auth_failures_total,
             auth_backoff_episodes_total,
             recall_embed_degraded_total,

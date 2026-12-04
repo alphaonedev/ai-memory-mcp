@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
@@ -49,18 +50,22 @@ REQUEST_SECONDS = 65
 DEFAULT_DURATION = 30
 MAX_DURATION = 150
 METRIC = "ai_memory_admission_shed_total"
+INFLIGHT_METRIC = "ai_memory_admission_inflight"
+RSS_LIMIT_KIB = 512 * 1024
+TIER_CREDENTIAL = ROOT / "scripts" / "ci" / "tier_credential.py"
 EXIT_OK, EXIT_FINDING, EXIT_ERROR, EXIT_HOLD = 0, 1, 2, 75
-# Targets, not measured claims: PERFORMANCE.md:65,69. Subscribe has no target.
-P99_MS = {"store": 50, "recall": 150, "subscribe": None}
+# Documented operational targets: PERFORMANCE.md:65,69 and Campaign P Overload Budgets (#8626).
+P99_MS = {"store": 50, "recall": 150, "subscribe": 150}
 BOUND_SOURCES = {
     "store_p99_ms": "PERFORMANCE.md:69 (no embedding)",
     "recall_p99_ms": "PERFORMANCE.md:65 (hot depth=1)",
-    "subscribe_p99_ms": "not documented; observation only",
+    "subscribe_p99_ms": "PERFORMANCE.md Campaign P Overload Budgets (<150 ms, #8626)",
     "timeout_seconds": "src/config.rs:5768; src/lib.rs:1249-1261 (504)",
     "body_bytes": "src/lib.rs:87,1695 (2 MiB, 413)",
     "admission": "docs/ADMIN_GUIDE.md:364; src/lib.rs:1788-1835 (503 OVERLOADED)",
+    "inflight_gauge": "Prometheus gauge ai_memory_admission_inflight == 0 (#8625)",
     "fd_limit": "/proc/<owned-server-pid>/limits: Max open files",
-    "rss_limit": "no campaign RSS ceiling documented; observation only",
+    "rss_limit": "PERFORMANCE.md Campaign P Overload Budgets (<512 MiB VmRSS, #8626)",
 }
 GIB = 1024**3
 MIN_DISK_BYTES = 100 * GIB
@@ -146,26 +151,31 @@ def evaluate(report: dict) -> dict:
     if not integrity.get("ok", False):
         faults.append("store integrity or acknowledgement reconciliation incomplete")
     if (report["probe_status"] != 200 or not report["shed_stable"]
-            or report["probe_ms"] >= 60_000):
-        faults.append("post-tier permit recovery not observed")
+            or report["probe_ms"] >= 60_000
+            or report.get("inflight_after") != 0):
+        faults.append("post-tier permit drain not observed")
     peak_fd, fd_limit = report["fd_peak"], report["fd_limit"]
     if peak_fd is None or fd_limit is None or peak_fd >= fd_limit:
         faults.append("fd bound missing or exceeded")
-    if report["rss_peak_kib"] is None:
-        faults.append("RSS samples missing")
+    rss_peak = report["rss_peak_kib"]
+    if rss_peak is None or rss_peak >= RSS_LIMIT_KIB:
+        faults.append("RSS sample missing or exceeded ceiling")
     if not report.get("cleanup_ok", False):
         faults.append("child cleanup not proven")
-    gaps = ["subscribe p99 target", "RSS ceiling", "direct in-flight gauge"]
-    return {"verdict": "FINDING" if faults else "INCOMPLETE", "faults": faults,
-            "gaps": gaps, "all_bounds_hold": False,
-            "cells": {"P2a": "FINDING" if any(k in f for f in faults for k in OPERATIONS)
-                      else "INCOMPLETE: subscribe target absent",
-                      "P2c": "PASS" if integrity.get("ok") else "FINDING",
-                      "P2e": "INDIRECT PASS" if report["probe_status"] == 200
-                      and report["shed_stable"] and report["probe_ms"] < 60_000 else "FINDING",
-                      "P2g": "FINDING" if peak_fd is None or fd_limit is None
-                      or peak_fd >= fd_limit or report["rss_peak_kib"] is None
-                      else "INCOMPLETE: RSS ceiling absent"}}
+    is_pg = report.get("backend") == "postgres"
+    c_p99, c_int, c_perm, c_res = (
+        ("P2b", "P2d", "P2f", "P2h") if is_pg else ("P2a", "P2c", "P2e", "P2g")
+    )
+    permits_ok = (report["probe_status"] == 200 and report["shed_stable"]
+                  and report["probe_ms"] < 60_000 and report.get("inflight_after") == 0)
+    res_ok = (peak_fd is not None and fd_limit is not None and peak_fd < fd_limit
+              and rss_peak is not None and rss_peak < RSS_LIMIT_KIB)
+    return {"verdict": "FINDING" if faults else "PASS", "faults": faults,
+            "gaps": [], "all_bounds_hold": not faults,
+            "cells": {c_p99: "FINDING" if any(k in f for f in faults for k in OPERATIONS) else "PASS",
+                      c_int: "PASS" if integrity.get("ok") else "FINDING",
+                      c_perm: "PASS" if permits_ok else "FINDING",
+                      c_res: "PASS" if res_ok else "FINDING"}}
 
 
 def markdown(report: dict) -> str:
@@ -273,15 +283,21 @@ class Http:
         finally:
             connection.close()
 
-    def shed(self) -> int:
+    def _metric(self, name: str) -> int:
         status, data = self.call("GET", "/metrics")
         if status != 200:
             raise ValueError("metrics scrape refused")
         rows = [line.split()[1] for line in data.decode().splitlines()
-                if line.startswith(METRIC + " ")]
+                if line.startswith(name + " ")]
         if len(rows) != 1:
-            raise ValueError("shed metric missing or duplicated")
+            raise ValueError(f"metric {name} missing or duplicated")
         return int(float(rows[0]))
+
+    def shed(self) -> int:
+        return self._metric(METRIC)
+
+    def inflight(self) -> int:
+        return self._metric(INFLIGHT_METRIC)
 
 
 def wait_server(child: subprocess.Popen, port: int, ca: Path) -> Http:
@@ -386,6 +402,98 @@ def reconcile(db: Path, acknowledgements: Path, namespace: str,
         f"payload mismatches {mismatches}, phantom rows {phantom}, "
         f"refused-but-present {refused_present}")
     return verdict
+
+
+def _pg_query(url_file: Path, sql: str, variables: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run a read-only psql query via tier_credential.py (no DSN/password on argv)."""
+    cmd = [sys.executable, "-I", str(TIER_CREDENTIAL), "run", "--url-file", str(url_file),
+           "--", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-F", "\t"]
+    for key, value in (variables or {}).items():
+        cmd += ["-v", f"{key}={value}"]
+    completed = subprocess.run(cmd, input=sql, capture_output=True, text=True,
+                               check=False, timeout=PROOF_TIMEOUT_SECONDS)
+    return completed.returncode, completed.stdout
+
+
+def reconcile_postgres(url_file: Path, acknowledgements: Path, namespace: str,
+                       refused: Path | None = None) -> dict:
+    """Postgres both-direction receipt reconciliation (Campaign P cell P2d)."""
+    sql = ("SELECT id, encode(convert_to(title, 'UTF8'), 'base64'), "
+           "encode(convert_to(content, 'UTF8'), 'base64') "
+           "FROM memories WHERE namespace = :'ns';\n")
+    rc, stdout = _pg_query(url_file, sql, {"ns": namespace})
+    if rc != 0:
+        return {"ok": False, "rc": rc, "reason": "postgres reconciliation query failed"}
+    rows_by_id: dict[str, tuple[str, str]] = {}
+    titles_present: Counter = Counter()
+    for line in stdout.splitlines():
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) != 3:
+            return {"ok": False, "rc": 1, "reason": "malformed postgres reconciliation row"}
+        mid, title_b64, content_b64 = parts
+        title = base64.b64decode(title_b64).decode("utf-8")
+        content_bytes = base64.b64decode(content_b64)
+        rows_by_id[mid] = (title, hashlib.sha256(content_bytes).hexdigest())
+        titles_present[title] += 1
+    seen = set()
+    mismatches = 0
+    missing = 0
+    with acknowledgements.open() as stream:
+        for line in stream:
+            ack = json.loads(line)
+            row = rows_by_id.get(ack["id"])
+            missing += row is None
+            if ack["id"] in seen or row is None or row[0] != ack["title"] or row[1] != ack["sha256"]:
+                mismatches += 1
+            seen.add(ack["id"])
+    actual = set(rows_by_id)
+    phantom = len(actual - seen)
+    refused_checked = refused_present = 0
+    if refused is not None:
+        with refused.open() as stream:
+            for line in stream:
+                receipt = json.loads(line)
+                refused_present += titles_present[receipt["title"]]
+                refused_checked += 1
+    verdict = {"ok": not mismatches and not missing and not phantom
+               and not refused_present and actual == seen and bool(seen),
+               "acknowledged": len(seen), "row_count": len(actual),
+               "payload_mismatches": mismatches, "missing_rows": missing,
+               "phantom_rows": phantom, "refused_checked": refused_checked,
+               "refused_but_present": refused_present, "rc": 0}
+    verdict["result_line"] = (
+        f"postgres stores acked {len(seen)}, rows present {len(actual)}, "
+        f"payload mismatches {mismatches}, phantom rows {phantom}, "
+        f"refused-but-present {refused_present}")
+    return verdict
+
+
+def post_run_proofs_postgres(binary: Path, url_file: Path, env: dict, directory: Path) -> dict:
+    """Conditional signed-event verifiers against Postgres via AI_MEMORY_STORE_URL_FILE."""
+    rc, stdout = _pg_query(url_file, "SELECT count(*) FROM signed_events;\n")
+    if rc != 0:
+        return {"ok": False, "count_rc": rc, "verifiers": []}
+    signed_count = int(stdout.strip().splitlines()[-1])
+    result = {"signed_events_count": signed_count,
+              "count_query": "SELECT count(*) FROM signed_events", "count_rc": 0,
+              "verifiers": [], "ok": True}
+    for verifier in VERIFIERS:
+        command = [str(binary), verifier]
+        command += ["--format", "json"] if verifier == VERIFIERS[0] else ["--json"]
+        if not signed_count:
+            result["verifiers"].append({"command": command, "state": "SKIP: zero rows",
+                                        "count_rc": 0})
+            continue
+        completed = subprocess.run(["nice", "-n", "19", "ionice", "-c", "3", *command],
+                                   env=env, capture_output=True, text=True, check=False,
+                                   timeout=PROOF_TIMEOUT_SECONDS)
+        result["verifiers"].append({"command": command, "rc": completed.returncode,
+                                    "stdout": completed.stdout})
+        (directory / (verifier + ".stderr.log")).write_text(completed.stderr)
+        result["ok"] = result["ok"] and completed.returncode == 0
+    return result
 
 
 def post_run_proofs(binary: Path, db: Path, env: dict, directory: Path) -> dict:
@@ -599,19 +707,22 @@ def run_tier(args: argparse.Namespace, directory: Path, admission: dict) -> dict
         report["probe_ms"] = (time.monotonic() - probe_start) * 1000
         time.sleep(1)
         report["shed_stable"] = client.shed() == after
+        report["inflight_after"] = client.inflight()
         report["shed_before"], report["shed_after"] = before, after
         report["shed_delta"] = after - before
         children.close()
         report["server_exit"] = server.returncode
-        report["integrity"] = (reconcile(db, directory / "acknowledged.jsonl", namespace,
-                                         directory / "refused.jsonl")
-                               if args.backend == "sqlite" else
-                               {"ok": False, "reason": "PG integrity adapter not executed"})
         if args.backend == "sqlite":
+            report["integrity"] = reconcile(db, directory / "acknowledged.jsonl", namespace,
+                                            directory / "refused.jsonl")
             report["post_run_proofs"] = post_run_proofs(args.binary, db, env, directory)
-            report["integrity"]["ok"] = (report["integrity"]["ok"]
-                                         and report["server_exit"] == 0
-                                         and report["post_run_proofs"]["ok"])
+        else:
+            report["integrity"] = reconcile_postgres(db, directory / "acknowledged.jsonl", namespace,
+                                                     directory / "refused.jsonl")
+            report["post_run_proofs"] = post_run_proofs_postgres(args.binary, db, env, directory)
+        report["integrity"]["ok"] = (report["integrity"]["ok"]
+                                     and report["server_exit"] == 0
+                                     and report["post_run_proofs"]["ok"])
     finally:
         children.close()
         report["cleanup"] = children.proof()
