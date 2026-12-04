@@ -19,9 +19,14 @@ pub(super) enum VersionVectorStampMode<'a> {
     /// Local supersede funnel: drop caller-supplied `metadata.version_vector`,
     /// seed from the archived prior row's stored metadata, and stamp this node.
     LocalDerivedWithPrior(&'a serde_json::Value),
-    /// Source-row restore/import funnel (`restore_or_conflict`, `import_rows`):
+    /// Source-row restore funnel (`restore_or_conflict`, `import_rows`):
     /// preserve source-row `version_vector` entries and stamp this node (#9949).
     PreserveSourceAndStamp,
+    /// Convenience/portability import funnel (`insert_with_conflict_source_clock`):
+    /// preserve a valid non-empty source `version_vector` verbatim (matching PG's
+    /// `preserve_source_stamped_metadata`); only stamp legacy clockless rows
+    /// bounded against far-future clock skew (#9944 / #10397).
+    ImportPreserveSource,
     /// Federation/portability remote admission (`insert_imported*`): keep the
     /// source `version_vector` verbatim without stamping this node.
     RemoteKeepVerbatim,
@@ -93,6 +98,26 @@ pub(super) fn derive_insert_metadata(
                 &mut m,
                 crate::federation::identity::resolver::local_node_identity(),
                 &mem.updated_at,
+            );
+            Ok(m)
+        }
+        VersionVectorStampMode::ImportPreserveSource => {
+            let has_valid_vv = mem
+                .metadata
+                .get(crate::models::field_names::VERSION_VECTOR)
+                .and_then(|v| serde_json::from_value::<crate::models::VectorClock>(v.clone()).ok())
+                .is_some_and(|vc| !vc.entries.is_empty());
+            if has_valid_vv {
+                return Ok(mem.metadata.clone());
+            }
+            let write_now = crate::models::write_clock::WriteClock::now()?.instant();
+            let mut m = mem.metadata.clone();
+            crate::models::stamp_local_version_vector(
+                &mut m,
+                None,
+                crate::federation::identity::resolver::local_node_identity(),
+                &mem.updated_at,
+                write_now,
             );
             Ok(m)
         }

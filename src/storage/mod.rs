@@ -3437,11 +3437,35 @@ pub fn recover_turn_idempotent(
 ///   `title (N)` slot is found within the safety cap (see
 ///   [`next_versioned_title`]).
 pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode) -> Result<String> {
+    insert_with_conflict_inner(conn, mem, mode, VvMode::LocalDerived)
+}
+
+/// #10397 / #9944 — source-row import variant of [`insert_with_conflict`]:
+/// preserves valid non-empty `metadata.version_vector` entries verbatim while
+/// bounding legacy clockless rows against far-future clock skew.
+///
+/// # Errors
+///
+/// Identical to [`insert_with_conflict`].
+pub fn insert_with_conflict_source_clock(
+    conn: &Connection,
+    mem: &Memory,
+    mode: ConflictMode,
+) -> Result<String> {
+    insert_with_conflict_inner(conn, mem, mode, VvMode::ImportPreserveSource)
+}
+
+fn insert_with_conflict_inner(
+    conn: &Connection,
+    mem: &Memory,
+    mode: ConflictMode,
+    vv_mode: VvMode<'_>,
+) -> Result<String> {
     // #1955 R45 — record-stop fence (covers the Error / Version branches
     // that do not route through `insert`).
     crate::storage::record_stop::gate_storage_conn(conn)?;
     match mode {
-        ConflictMode::Merge => insert(conn, mem),
+        ConflictMode::Merge => insert_inner(conn, mem, vv_mode, InsertConflictArm::Merge, None),
         ConflictMode::Error => {
             // #10403 — this branch issues its own INSERT (it bypasses
             // `insert`), so it normalises the write clocks itself: the same
@@ -3507,7 +3531,7 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
                 let stamped_metadata = version_vector_10397::derive_insert_metadata(
                     conn,
                     mem,
-                    VvMode::LocalDerived,
+                    vv_mode,
                     InsertConflictArm::Refuse,
                 )?;
                 let metadata_json = serde_json::to_string(&stamped_metadata)?;
@@ -3618,7 +3642,7 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
             // The chosen title is fresh — fall into the plain insert
             // path (which still calls into the upsert SQL, but the
             // upsert branch is unreachable for a fresh title).
-            insert(conn, &versioned)
+            insert_inner(conn, &versioned, vv_mode, InsertConflictArm::Merge, None)
         }
     }
 }

@@ -880,7 +880,7 @@ pub(crate) fn import_from_str(
         // or an Error-mode collision is reported per-row and the loop
         // continues; the whole import is never aborted on one row.
         match crate::portability::atom_columns::in_row_savepoint(&conn, || {
-            db::insert_with_conflict(&conn, &mem, conflict_mode)
+            db::insert_with_conflict_source_clock(&conn, &mem, conflict_mode)
         }) {
             Ok(id) => {
                 if id == mem.id {
