@@ -2352,7 +2352,7 @@ mod pubkey_bind_audit_tests {
     #[tokio::test]
     async fn refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229() {
         if crate::config::run_env_isolated_child_or_spawn(
-            "handlers::admin::tests::refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229",
+            "handlers::admin::pubkey_bind_audit_tests::refuse_existing_identity_rebind_exact_log_and_audit_per_variant_10229",
         ) {
             return;
         }
