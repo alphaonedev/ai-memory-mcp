@@ -3886,7 +3886,8 @@ mod tests {
         );
         assert!(
             report.warnings.iter().any(|w| {
-                w.contains("arch-link-src-3151") && w.contains("DIFFERENT archived edge")
+                w.contains("arch-link-src-3151")
+                    && w.contains(crate::portability::link_restore::LINK_CONFLICT_PHRASE)
             }),
             "a WARN names the dropped edge, got: {:?}",
             report.warnings
