@@ -45,3 +45,9 @@ docs/ADR-0003-kg-invalidation-eventual-consistency.md src/db.rs    #2629 src/db.
 docs/RECURSIVE_LEARNING.md src/db.rs                               #2629 same split
 docs/RUNBOOK-adapter-selection.md src/handlers.rs                  #2629 Wave-1 split into src/handlers/
 docs/security/build-script-vetting.md src/inner.rs                 #2629 no such file anywhere in src/
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen doc history)
+docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md scripts/recapture-cert-f32c-posture.sh      #4829 retired historical cert shell harness (frozen doc history)
+docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-9220-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
+docs/compliance/evidence/cert-92209ad91/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
+docs/compliance/evidence/cert-eba96b307/SANITIZATION.md scripts/recapture-cert-eba96b307-posture.sh #4829 retired historical cert shell harness (frozen MANIFEST.sha256)
+docs/compliance/evidence/cert-f32c18dad/SANITIZATION.md scripts/recapture-cert-f32c-posture.sh     #4829 retired historical cert shell harness (frozen MANIFEST.sha256)

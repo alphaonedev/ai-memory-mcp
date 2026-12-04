@@ -676,6 +676,10 @@ def _scan(blob, capped, mode, excuse):
             # pair, so one banner-like line is reported once.
             if not is_status and not is_binds and prev_canon is not None:
                 is_status = canon_status(prev_canon + canon)
+            if (is_status or is_binds) and excuse[line] > 0:
+                excuse[line] -= 1
+                prev_canon = None
+                continue
             if _non_ascii_letter(folded):
                 other.append((NON_ASCII_LETTER_REASON, number))
             flagged_here = is_status or is_binds
@@ -730,10 +734,11 @@ def banner_scan(blob, capped, mode=SCAN_LOOSE, excuse=None):
     return _scan(blob, capped, mode, excuse)[0]
 
 
-def base_excuse(blob):
-    """The lines (Counter of line bytes) the looser detector marks in the base doc BLOB:
-    inherited history the head may carry unchanged while the region is frozen."""
-    return _scan(blob, False, SCAN_LOOSE, None)[1]
+def base_excuse(blob, mode=SCAN_LOOSE):
+    """The lines (Counter of line bytes) the detector marks in the base doc BLOB:
+    inherited history the head may carry unchanged once each (any new, edited, or
+    duplicated decoy line is still refused)."""
+    return _scan(blob, False, mode, None)[1]
 
 
 def scan_banner(repo, tree, capped):
@@ -1127,78 +1132,141 @@ def _emphasis_hit_flat(pieces):
     return None
 
 
-def _check_pre_region(lines, side):
+def _pre_region_lines(blob):
+    """Pre-marker lines of BLOB (UTF-8) for 1-for-1 inheritance excuses, or None if unreadable."""
+    try:
+        text = blob.decode("utf-8", "strict")
+    except UnicodeDecodeError:
+        return None
+    lines = text.split("\n")[:-1] if text.endswith("\n") else text.splitlines()
+    if LEDGER_MARKER in lines:
+        return lines[:lines.index(LEDGER_MARKER)]
+    return lines
+
+
+def _pre_paragraphs(lines):
+    """Counter of non-empty paragraph line tuples outside code fences in LINES."""
+    counts = Counter()
+    fence = None
+    paragraph = []
+    for line in lines:
+        prefix, rest = _strip_container(line)
+        found = LEDGER_FENCE_RE.fullmatch(rest)
+        if fence is not None:
+            run, info = found.groups() if found else ("", "")
+            if run and run[0] == fence[0] and len(run) >= fence[1] and not info.strip(" "):
+                fence = None
+            continue
+        if found and not prefix:
+            run, _ = found.groups()
+            fence = (run[0], len(run))
+            if paragraph:
+                counts[tuple(paragraph)] += 1
+                paragraph = []
+            continue
+        if line.strip():
+            paragraph.append(line)
+        elif paragraph:
+            counts[tuple(paragraph)] += 1
+            paragraph = []
+    if paragraph:
+        counts[tuple(paragraph)] += 1
+    return counts
+
+
+def _check_pre_region(lines, side, base_pre=None):
     """Refuse every construct above the marker that could hide or fake a record or a
     banner (I4): default deny over a fixed safe subset. The per-line byte cap is checked
-    before any regex touches the line."""
+    before any regex touches the line. When BASE_PRE is given (unchanged inherited history
+    on a non-frozen transition such as a VOID -> LIVE re-issue), inherited lines and
+    paragraphs are excused 1-for-1 by multiset count so any new, edited or duplicated
+    construct is still refused."""
+    line_excuse = Counter(base_pre) if base_pre is not None else None
+    para_excuse = _pre_paragraphs(base_pre) if base_pre is not None else None
+
+    def _excuse_line(ln):
+        if line_excuse and line_excuse[ln] > 0:
+            line_excuse[ln] -= 1
+            return True
+        return False
+
+    def _excuse_para(para):
+        if not para_excuse:
+            return False
+        key = tuple(ln for _, ln in para)
+        if para_excuse[key] > 0:
+            para_excuse[key] -= 1
+            return True
+        return False
+
     if lines and lines[0] in LEDGER_FRONT_MATTER:
         raise LedgerError("front matter on line 1 is not supported", 1, side)
     for number, line in enumerate(lines, 1):
-        if len(line.encode("utf-8")) > BANNER_MAX_LINE_BYTES:
+        if len(line.encode("utf-8")) > BANNER_MAX_LINE_BYTES and not _excuse_line(line):
             raise LedgerError(
                 f"line longer than {BANNER_MAX_LINE_BYTES} bytes above the ledger", number, side)
     fence = None  # (char, length, opener line number) while a fence is open
     paragraph = []
     for number, line in enumerate(lines, 1):
-        if line.count("<!--") > 1:
+        if line.count("<!--") > 1 and not _excuse_line(line):
             raise LedgerError("a second '<!--' on one line above the ledger", number, side)
         prefix, rest = _strip_container(line)
         found = LEDGER_FENCE_RE.fullmatch(rest)
-        if found and prefix:
+        if found and prefix and not _excuse_line(line):
             raise LedgerError(
                 "a fence-like line inside a container or indented is not supported", number, side)
         if fence is not None:
             run, info = found.groups() if found else ("", "")
             if run and run[0] == fence[0] and len(run) >= fence[1] and not info.strip(" "):
                 fence = None
-            elif _names_token(line):
+            elif _names_token(line) and not _excuse_line(line):
                 raise LedgerError(
                     "a fence body naming an amendment or a status above the ledger", number, side)
             continue
         if found:
             run, info = found.groups()
-            if run[0] == "`" and "`" in info:
+            if run[0] == "`" and "`" in info and not _excuse_line(line):
                 raise LedgerError(
                     "a fence opener with a backtick in its info string is not supported", number, side)
             fence = (run[0], len(run), number)
             hit = _emphasis_hit(paragraph)
-            if hit:
+            if hit and not _excuse_para(paragraph):
                 raise LedgerError(
                     "emphasis naming an amendment or a status above the ledger", hit, side)
             paragraph = []
             continue
         if LEDGER_HTML_START_RE.match(rest) and not (
-                rest.startswith("<!--") and rest.find("-->", 4) != -1):
+                rest.startswith("<!--") and rest.find("-->", 4) != -1) and not _excuse_line(line):
             raise LedgerError(
                 "an HTML block start is not supported (only a one-line <!-- ... --> comment)",
                 number, side)
-        if "<!--" in line and line.rfind("-->") < line.rfind("<!--"):
+        if "<!--" in line and line.rfind("-->") < line.rfind("<!--") and not _excuse_line(line):
             raise LedgerError("an HTML comment not closed on its line above the ledger", number, side)
-        if LEDGER_HTML_START_RE.search(_blank_code_spans(line)) and _names_token(line):
+        if LEDGER_HTML_START_RE.search(_blank_code_spans(line)) and _names_token(line) and not _excuse_line(line):
             raise LedgerError("inline HTML naming an amendment or a status above the ledger",
                               number, side)
-        if PRE_LINK_REF_RE.match(rest) and _names_token(line):
+        if PRE_LINK_REF_RE.match(rest) and _names_token(line) and not _excuse_line(line):
             raise LedgerError(
                 "a link reference definition naming an amendment or a status above the ledger",
                 number, side)
         if (number < len(lines) and line.strip() and PRE_SETEXT_RE.fullmatch(lines[number])
-                and _names_token(line)):
+                and _names_token(line) and not _excuse_line(line)):
             raise LedgerError(
                 "a setext heading naming an amendment or a status above the ledger", number, side)
-        if _names_amendment(rest):
+        if _names_amendment(rest) and not _excuse_line(line):
             raise LedgerError("a heading-like line naming an amendment outside the ledger", number, side)
         if line.strip():
             paragraph.append((number, line))
         else:
             hit = _emphasis_hit(paragraph)
-            if hit:
+            if hit and not _excuse_para(paragraph):
                 raise LedgerError(
                     "emphasis naming an amendment or a status above the ledger", hit, side)
             paragraph = []
     if fence is not None:
         raise LedgerError("a fence opened here is still open at the ledger marker", fence[2], side)
     hit = _emphasis_hit(paragraph)
-    if hit:
+    if hit and not _excuse_para(paragraph):
         raise LedgerError("emphasis naming an amendment or a status above the ledger", hit, side)
     if not lines or lines[-1] != "":
         raise LedgerError("the ledger marker must follow a blank line", len(lines) + 1, side)
@@ -1307,7 +1375,7 @@ def _marker_offset(text):
     return found + 1 if found >= 0 else 0
 
 
-def parse_ledger(blob, side, inherited=0, region_frozen=False, region_differs=False):
+def parse_ledger(blob, side, inherited=0, region_frozen=False, region_differs=False, base_pre=None):
     """The records (list of LedgerRecord) of the cert doc BLOB (bytes). Every form the
     parser does not positively recognise raises LedgerError with a reason and, where one
     applies, a 1-based line number. Linear in the size of BLOB. The base (F5) is judged
@@ -1343,7 +1411,7 @@ def parse_ledger(blob, side, inherited=0, region_frozen=False, region_differs=Fa
             f"the ledger marker line appears {markers} times, expected exactly once", None, side)
     at = lines.index(LEDGER_MARKER)
     if side == "head" and not region_frozen:
-        _check_pre_region(lines[:at], side)
+        _check_pre_region(lines[:at], side, base_pre=base_pre)
     return _parse_region(lines[at + 1:], at + 2, side, inherited if side == "head" else None)
 
 
@@ -1366,8 +1434,14 @@ def judge_ledger(repo, mb, judged, region_frozen=False, region_differs=False):
     base_records = parse_ledger(base_blob, "base") if base_on else []
     if not head_on:
         raise LedgerError("the ledger present at the range start is missing", None, "head")
+    base_pre = (
+        _pre_region_lines(base_blob)
+        if (not region_frozen and base_blob is not None and len(base_blob) <= LEDGER_MAX_DOC_BYTES)
+        else None
+    )
     head_records = parse_ledger(head_blob, "head", inherited=len(base_records),
-                                region_frozen=region_frozen, region_differs=region_differs)
+                                region_frozen=region_frozen, region_differs=region_differs,
+                                base_pre=base_pre)
     for k, old in enumerate(base_records, 1):
         if k > len(head_records) or head_records[k - 1].lines != old.lines:
             raise LedgerError(
@@ -1583,7 +1657,12 @@ def _judge(repo, base, head, judged, mb, tip):
         excuse = base_excuse(base_blob) if len(base_blob) <= LEDGER_MAX_DOC_BYTES else None
         banner_head = banner_scan(head_blob, capped=True, mode=SCAN_LOOSE, excuse=excuse)
     else:
-        banner_head = banner_scan(head_blob, capped=True, mode=SCAN_HEAD)
+        excuse = (
+            base_excuse(base_blob, mode=SCAN_HEAD)
+            if (base_blob is not None and len(base_blob) <= LEDGER_MAX_DOC_BYTES)
+            else None
+        )
+        banner_head = banner_scan(head_blob, capped=True, mode=SCAN_HEAD, excuse=excuse)
         region_same = False
     ok, text = _judge_banners(repo, base, head, judged, mb, tip, banner_mb, banner_head,
                               region_same, frozen and not region_same)

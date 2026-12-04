@@ -2237,6 +2237,74 @@ class RealRangeReplay9593(unittest.TestCase):
                 self.assertEqual((result.failures, result.errors), ([], []))
 
 
+class ScanHeadInheritedProse(LedgerCase):
+    """#6124 / cert re-issue: SCAN_HEAD excuses unchanged inherited base-blob lines once each
+    (e.g. historical test names containing 'rebinds' or prose mentioning 'STATUS') while still
+    refusing any newly added, edited, or duplicated decoy header line under STATUS=LIVE."""
+
+    INHERITED_PROSE = (
+        "| `exploit_set_rebinds_out_of_scope_victim_standard` | PASS |\n"
+        "Historical note: prior STATUS: VOID record retained verbatim.\n"
+    )
+
+    def test_live_reissue_excuses_inherited_prose_once(self):
+        s = self.scene("VOID", base_doc=lambda sc: head_doc("VOID") + self.INHERITED_PROSE)
+        wire = s.commit(s.touch_wire(), "wire change")
+        reissued = head_doc("LIVE", wire) + self.INHERITED_PROSE
+        head = s.commit({CERT_REL: reissued}, "re-issue LIVE with inherited prose")
+        ok, out = s.judge(head)
+        self.assert_pass(ok, out, "cert doc re-issued/voided", f"banner LIVE bound to {wire}")
+
+    def test_live_reissue_refuses_new_decoy_binds_line(self):
+        s = self.scene("VOID", base_doc=lambda sc: head_doc("VOID") + self.INHERITED_PROSE)
+        wire = s.commit(s.touch_wire(), "wire change")
+        decoy = f"Binds: {wire}\n"
+        reissued = head_doc("LIVE", wire) + self.INHERITED_PROSE + decoy
+        head = s.commit({CERT_REL: reissued}, "re-issue LIVE with new decoy binds")
+        ok, out = s.judge(head)
+        self.assertFalse(ok, out)
+        self.assertEqual(
+            out.split("\n")[0],
+            banner_line("a Binds-like line the strict grammar does not read", line_no(reissued, decoy.strip())),
+            out,
+        )
+        self.assertIn("parsed: LIVE DUPLICATE", out)
+
+    def test_live_reissue_refuses_duplicated_inherited_line(self):
+        s = self.scene("VOID", base_doc=lambda sc: head_doc("VOID") + self.INHERITED_PROSE)
+        wire = s.commit(s.touch_wire(), "wire change")
+        reissued = head_doc("LIVE", wire) + self.INHERITED_PROSE + self.INHERITED_PROSE
+        head = s.commit({CERT_REL: reissued}, "re-issue LIVE with duplicated inherited prose")
+        ok, out = s.judge(head)
+        self.assertFalse(ok, out)
+        self.assertIn("a Binds-like line the strict grammar does not read", out.split("\n")[0], out)
+        self.assertIn("parsed: DUPLICATE DUPLICATE", out)
+
+    def test_live_reissue_with_ledger_excuses_inherited_i4_constructs(self):
+        pre_i4 = (
+            "> **§5.4(1) canonical status.** Retained verbatim.\n\n"
+            + "\n".join(I4_FENCE) + "\n\n"
+        )
+        rec = record(DAY, path_item(MOD_RS))
+        s = self.scene("VOID", base_doc=lambda sc: with_ledger(head_doc("VOID") + pre_i4, rec))
+        wire = s.commit(s.touch_wire(), "wire change")
+        reissued = with_ledger(head_doc("LIVE", wire) + pre_i4, rec)
+        head = s.commit({CERT_REL: reissued}, "re-issue LIVE keeping ledger and inherited I4 prose")
+        ok, out = s.judge(head)
+        self.assert_pass(ok, out, "cert doc re-issued/voided", f"banner LIVE bound to {wire}")
+
+    def test_live_reissue_with_ledger_refuses_new_i4_construct(self):
+        pre_i4 = "> **§5.4(1) canonical status.** Retained verbatim.\n\n"
+        rec = record(DAY, path_item(MOD_RS))
+        s = self.scene("VOID", base_doc=lambda sc: with_ledger(head_doc("VOID") + pre_i4, rec))
+        wire = s.commit(s.touch_wire(), "wire change")
+        reissued = with_ledger(head_doc("LIVE", wire) + pre_i4 + "\n".join(I4_FENCE) + "\n\n", rec)
+        head = s.commit({CERT_REL: reissued}, "re-issue LIVE adding new I4 fence")
+        ok, out = s.judge(head)
+        self.assertFalse(ok, out)
+        self.assertIn("a fence body naming an amendment or a status above the ledger", out)
+
+
 if __name__ == "__main__":
     if REPLAY_FETCH_FLAG in sys.argv[1:]:
         wa.out("\n".join(replay_objects()))
