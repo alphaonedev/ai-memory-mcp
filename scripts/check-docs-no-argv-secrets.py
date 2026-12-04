@@ -274,7 +274,6 @@ PENDING = (
     (".github/workflows/publish-ci-image.yml", "docker run -d --name ci-image-verify", "#4577"),
     (".github/workflows/publish-ci-image.yml", "docker exec -e PGPASSWORD=", "#4577"),
     (".github/workflows/release-shape.yml", "docker run -d --name release-shape-pg", "#4577"),
-    ("docs/RUNBOOK-chaos-campaign.md", "psql postgres://ai_memory:", "#4577"),
     ("docs/compliance/evidence/cert-385da3a05/recapture-posture.sh", 'leg4-sqlcipher.db', "#4577"),
     ("docs/federation.md", 'curl --cert peer.crt --key peer.key -H "X-API-Key:', "#4878"),
     ("infra/pillar4-envelope/measure-envelope.sh", 'schema-init --store-url "$POOLED_URL"', "#4600"),
