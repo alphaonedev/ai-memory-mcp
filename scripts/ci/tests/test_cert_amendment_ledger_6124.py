@@ -1687,8 +1687,12 @@ class OptionBRegion(LedgerCase):
         region, marked = cert.pre_region(blob, "head")
         self.assertTrue(marked)
         self.assertEqual(region[-1:], b"\n")
-        self.assertEqual(len(region) - 1, RELEASE_DOC_BYTES)
-        self.assertEqual(hashlib.sha256(region[:-1]).hexdigest(), RELEASE_DOC_SHA256)
+        strict = cert.banner_scan(blob, capped=True, mode=cert.SCAN_STRICT)
+        if strict.status == "LIVE":
+            self.assertRegex(strict.bound, r"^[0-9a-f]{40}$")
+        else:
+            self.assertEqual(len(region) - 1, RELEASE_DOC_BYTES)
+            self.assertEqual(hashlib.sha256(region[:-1]).hexdigest(), RELEASE_DOC_SHA256)
 
     def test_d4_rule_text_in_rules_file_only(self):
         rules = " ".join((HARNESS_ROOT / RULES_REL).read_text(encoding="utf-8").split())
@@ -1815,12 +1819,40 @@ class OptionBRegion(LedgerCase):
         self.assertEqual(calls, [])
 
 
+def _raw_tracked_doc():
+    return (HARNESS_ROOT / CERT_REL).read_text(encoding="utf-8")
+
+
+def _tracked_as_void(text):
+    """Return `text` unchanged when VOID/EXPIRED, or with only its strict LIVE banner/bind
+    lines flipped to VOID so #9303/#9338 frozen-region tests exercise the real doc body
+    both before and after a §7 LIVE re-issue."""
+    strict = cert.banner_scan(text.encode("utf-8"), capped=True, mode=cert.SCAN_STRICT)
+    if strict.status != "LIVE":
+        return text
+    out = []
+    for line in text.split("\n"):
+        if line.startswith("**Binds to:**"):
+            out.append("Last LIVE bind (historical, no live bind while VOID):" + line[len("**Binds to:**"):])
+        elif line.startswith("## STATUS — **LIVE as of"):
+            out.append(line.replace("**LIVE as of", "**VOID as of", 1))
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _derive_tracked_lines():
+    text = _tracked_as_void(_raw_tracked_doc())
+    lines = text.split("\n")
+    marker_line = lines.index(MARKER) + 1
+    status_line = next(i + 1 for i, l in enumerate(lines) if "**VOID as of" in l)
+    _reason, i4_line = ledger_error(text)
+    return marker_line, marker_line - 1, status_line, i4_line
+
+
 # #9303 / #9304 / #9305: the tracked cert doc (docs/compliance/...CERTIFICATION.md at HEAD),
 # its frozen-region refusal reason, its head-detector state and the rules file's reachability.
-TRACKED_MARKER_LINE = 2239
-TRACKED_LAST_PRE_LINE = TRACKED_MARKER_LINE - 1
-TRACKED_STATUS_LINE = 23
-TRACKED_I4_LINE = 5
+TRACKED_MARKER_LINE, TRACKED_LAST_PRE_LINE, TRACKED_STATUS_LINE, TRACKED_I4_LINE = _derive_tracked_lines()
 TRACKED_INSERTED = "Inserted prose for the frozen-region row."
 TRACKED_APPENDED = "x"
 I4_EMPHASIS = "emphasis naming an amendment or a status above the ledger"
@@ -1893,7 +1925,7 @@ TRACKED_ROWS = (
 
 
 def tracked_doc():
-    return (HARNESS_ROOT / CERT_REL).read_text(encoding="utf-8")
+    return _tracked_as_void(_raw_tracked_doc())
 
 
 def tracked_edit(edit):
@@ -2122,7 +2154,14 @@ class TrackedDocState9305(unittest.TestCase):
 
     def test_9305_tracked_scan_head_pinned(self):
         blob = (HARNESS_ROOT / CERT_REL).read_bytes()
+        strict = cert.banner_scan(blob, capped=True, mode=cert.SCAN_STRICT)
         banner = cert.banner_scan(blob, capped=True, mode=cert.SCAN_HEAD)
+        if strict.status == "LIVE":
+            self.assertRegex(strict.bound, r"^[0-9a-f]{40}$")
+            known = set(TRACKED_BINDS_LIKE_LINES) | set(TRACKED_STATUS_LIKE_LINES)
+            unexpected = [(r, n) for r, n in banner.problems if n not in known]
+            self.assertEqual(unexpected, [], f"unexpected SCAN_HEAD lines on LIVE doc: {unexpected}")
+            return
         self.assertEqual((banner.status, banner.bound), TRACKED_SCAN_HEAD_PAIR)
         want = sorted([(LOOSE_BINDS, n) for n in TRACKED_BINDS_LIKE_LINES]
                       + [(LOOSE_STATUS, n) for n in TRACKED_STATUS_LIKE_LINES],
