@@ -2327,3 +2327,7 @@ ruling, ratified under adversarial review.
 
 - path: src/federation/pull_cursor.rs
 - path: src/federation/receive.rs
+
+### Amendment 2026-12-04
+
+- id: AI_MEMORY_FED_PEER_FINGERPRINTS
