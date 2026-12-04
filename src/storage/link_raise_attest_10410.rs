@@ -82,23 +82,32 @@ pub struct RaiseLinkAttestOutcome {
 }
 
 /// Typed failure of a link attestation raise.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RaiseLinkAttestError {
     /// No row holds `(source_id, target_id, relation)` in the targeted table.
-    #[error("link not found")]
     NotFound,
     /// Caller's expected bytes differed or a concurrent writer changed the row
     /// before the CAS `UPDATE` ran (0 rows matched).
-    #[error("link raise conflict: {0}")]
     Conflict(String),
     /// Row cannot be raised (missing/forged signature, no enrolled key, unknown
     /// stored level, or candidate rank is not strictly greater than stored).
-    #[error("link raise refused: {0}")]
     InvalidInput(String),
     /// Underlying storage or audit-log failure (transaction rolled back).
-    #[error("link raise database error: {0}")]
     Database(String),
 }
+
+impl std::fmt::Display for RaiseLinkAttestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("link not found"),
+            Self::Conflict(msg) => write!(f, "link raise conflict: {msg}"),
+            Self::InvalidInput(msg) => write!(f, "link raise refused: {msg}"),
+            Self::Database(msg) => write!(f, "link raise database error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RaiseLinkAttestError {}
 
 /// Deterministic fault injection for R-6 parity tests (concrete enum, zero
 /// `Box<dyn FnOnce>`).

@@ -14989,6 +14989,7 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRegistration>> {
 }
 
 mod pending_replay_recheck_4419;
+#[cfg(feature = "sal-postgres")]
 pub(crate) use pending_replay_recheck_4419::PENDING_ACTION_REFUSED_STALE_ADMISSION_EVENT;
 mod pubkey_history;
 pub(crate) use pubkey_history::SQL_COUNT_MEMORY_BY_NS_TITLE;
