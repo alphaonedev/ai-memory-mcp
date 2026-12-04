@@ -1733,7 +1733,7 @@ pub async fn raise_link_attest_handler(
             Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
             Err(crate::store::StoreError::NotFound { .. }) => (
                 StatusCode::NOT_FOUND,
-                Json(json!({ "error": "link not found" })),
+                Json(json!({ "error": crate::storage::RaiseLinkAttestError::NOT_FOUND_MESSAGE })),
             )
                 .into_response(),
             Err(crate::store::StoreError::Conflict { id }) => {
@@ -1755,7 +1755,7 @@ pub async fn raise_link_attest_handler(
             Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
             Err(crate::storage::RaiseLinkAttestError::NotFound) => (
                 StatusCode::NOT_FOUND,
-                Json(json!({ "error": "link not found" })),
+                Json(json!({ "error": crate::storage::RaiseLinkAttestError::NOT_FOUND_MESSAGE })),
             )
                 .into_response(),
             Err(crate::storage::RaiseLinkAttestError::Conflict(detail)) => {
