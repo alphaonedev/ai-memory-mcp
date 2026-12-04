@@ -480,7 +480,7 @@ macos-fed node the "Configure enterprise-fed tier" step runs
   `scram_client_key`, `scram_server_key`, which libpq cannot take from the
   environment) and keys that change the auth mechanism or session mode
   (`gsslib`, `gssdelegation`, `replication`, `oauth_issuer`, `oauth_client_id`,
-  `oauth_scope`) are refused by name, as is `service` (#6345: libpq reads a
+  `oauth_scope`, `oauth_ca_file`) are refused by name, as is `service` (#6345: libpq reads a
   `pg_service.conf` entry before `PGPASSWORD`, so its password would beat the
   moved one; psql also runs without `PGSERVICE`/`PGSERVICEFILE`); `ssl=true` (a JDBC alias that libpq maps to `sslmode=require`) is refused so the TLS mode is always spelled `sslmode`; `sslkeylogfile` (writes TLS session secrets to a file) and `require_auth` (changes the accepted authentication methods) are refused by name as well.
   A refusal names a key only when it is a known libpq keyword (an unlisted key
