@@ -280,6 +280,15 @@ class RecaptureResolution7399(ScratchCase):
         self.assertIn('FIX = ROOT / ".local-runs" / "cert-abcdef123-fixtures"', body)
         self.assertIn(".parent.parent.parent.parent.parent", body)
 
+    def test_shipped_recapture_script_retargets_cleanly(self):
+        bb = load("build_bundle")
+        shipped = (Path(__file__).resolve().parents[2] / "recapture-cert-3607-posture.py").read_text(encoding="utf-8")
+        wt, tip = self.make_repo({RECAPTURE_PY: shipped})
+        rel, _src, body = bb.recapture_copy(wt, tip, "abcdef123")
+        self.assertEqual(rel, RECAPTURE_PY)
+        self.assertIn('OUT = ROOT / "docs" / "compliance" / "evidence" / "cert-abcdef123"', body)
+        self.assertIn('FIX = ROOT / ".local-runs" / "cert-abcdef123-fixtures"', body)
+
     def test_sh_only_still_works_7399(self):
         bb = load("build_bundle")
         wt, tip = self.make_repo({RECAPTURE_SH: SH_BODY})

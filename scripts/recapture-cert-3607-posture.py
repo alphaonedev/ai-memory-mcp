@@ -150,6 +150,8 @@ EVIDENCE_DIR = ROOT / "docs" / "compliance" / "evidence"
 FIXTURE_PARENT = ROOT / ".local-runs"
 OUT = EVIDENCE_DIR / "cert-3607"
 FIX = FIXTURE_PARENT / "cert-3607-fixtures"
+_DEFAULT_OUT = OUT
+_DEFAULT_FIX = FIX
 DEFAULT_BIN_FALLBACK = str(ROOT / "target" / "release" / "ai-memory")
 SQLCIPHER_BIN_FALLBACK = str(ROOT / "target-sqlcipher" / "release" / "ai-memory")
 HOME = os.environ.get("HOME", "")
@@ -227,8 +229,12 @@ class CertRun(object):
     def __init__(self, cert_id):
         profile = CERT_PROFILES[CERT_ALIASES.get(cert_id, cert_id)]
         self.cert_dir = profile.cert_dir
-        self.out = EVIDENCE_DIR / profile.cert_dir
-        self.fix = FIXTURE_PARENT / (profile.cert_dir + "-fixtures")
+        if profile.cert_dir == CERT_PROFILES[DEFAULT_CERT].cert_dir:
+            self.out = _DEFAULT_OUT
+            self.fix = _DEFAULT_FIX
+        else:
+            self.out = EVIDENCE_DIR / profile.cert_dir
+            self.fix = FIXTURE_PARENT / (profile.cert_dir + "-fixtures")
         self.header_label = profile.header_label
         self.rev22 = profile.rev22
 

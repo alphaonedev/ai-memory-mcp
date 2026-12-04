@@ -620,8 +620,8 @@ class Run:
         ev, fix = self.outd / "evidence", self.outd / "fix"
         if rel.endswith(".py"):
             # Python form (#7378): ROOT derives from __file__; retarget the two assignments, nothing else.
-            body, n_out = re.subn(r"^OUT = ROOT / .*$", lambda _m: f"OUT = Path({str(ev)!r})", src, flags=re.M)
-            body, n_fix = re.subn(r"^FIX = ROOT / .*$", lambda _m: f"FIX = Path({str(fix)!r})", body, flags=re.M)
+            body, n_out = re.subn(r"^OUT = (?:ROOT|EVIDENCE_DIR) / .*$", lambda _m: f"OUT = Path({str(ev)!r})", src, flags=re.M)
+            body, n_fix = re.subn(r"^FIX = (?:ROOT|FIXTURE_PARENT) / .*$", lambda _m: f"FIX = Path({str(fix)!r})", body, flags=re.M)
             ok = (n_out, n_fix) == (1, 1)
             # #7617: isolated, from stdin; __file__ is the checkout path, so ROOT is the checkout. No copy is written.
             argv, stdin = [sys.executable, "-I", "-c", PY_LOADER, str(self.wt / rel)], body.encode("utf-8")
