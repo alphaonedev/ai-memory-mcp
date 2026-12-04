@@ -17,6 +17,32 @@ def good_state(name):
     return json.loads((harness.PUBLIC / (name + "-state.json")).read_text(encoding="utf-8"))
 
 
+class SubPageFixtures7594(unittest.TestCase):
+    """Static sub-page contracts that run even when Playwright is absent (#7594 #9734)."""
+
+    def test_every_sub_page_has_an_html_file_and_valid_state_fixture(self):
+        for name in PAGES:
+            with self.subTest(page=name):
+                html = (harness.PUBLIC / (name + ".html")).read_text(encoding="utf-8")
+                self.assertIn('id="families"', html)
+                state = good_state(name)
+                self.assertIsInstance(state.get("groups"), list)
+                self.assertTrue(state["groups"])
+
+    def test_tool_sub_pages_carry_total_and_subtitle_target(self):
+        for name in ("mcp-tools", "swarm-tools"):
+            with self.subTest(page=name):
+                html = (harness.PUBLIC / (name + ".html")).read_text(encoding="utf-8")
+                self.assertIn('id="sub"', html)
+                self.assertIsInstance(good_state(name).get("total"), int)
+
+    def test_headers_cover_every_sub_page_with_csp(self):
+        headers_text = (harness.PUBLIC / "_headers").read_text(encoding="utf-8")
+        for name in PAGES:
+            with self.subTest(page=name):
+                self.assertTrue(harness.headers_mod.csp_policies(headers_text, "/" + name))
+
+
 class SubPageResilience7594(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

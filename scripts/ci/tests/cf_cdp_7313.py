@@ -192,12 +192,22 @@ class Browser:
     def __init__(self, binary):
         SCRATCH.mkdir(exist_ok=True)
         self.profile = tempfile.mkdtemp(prefix="chrome-7634-", dir=str(SCRATCH))
+        # Chromium creates <TMPDIR>/org.chromium.Chromium.XXXXXX/SingletonSocket (~45 bytes) and
+        # aborts if the AF_UNIX path exceeds sun_path's 108-byte limit (e.g. under run_unit_modules's
+        # per-module TMPDIR). Running with cwd=self.profile and a relative TMPDIR="t" keeps the
+        # socket path at 47 bytes while staying strictly inside self.profile under .local-runs/.
+        (Path(self.profile) / "t").mkdir()
         flags = ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
                  "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
-                 "--mute-audio", "--remote-debugging-port=0", "--user-data-dir=" + self.profile,
+                 "--mute-audio", "--remote-debugging-port=0", "--user-data-dir=.",
                  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "about:blank"]
-        self.proc = subprocess.Popen([binary] + flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     start_new_session=True)
+        env = dict(os.environ)
+        env["TMPDIR"] = "t"
+        stderr_path = Path(self.profile) / "chrome-stderr.log"
+        with stderr_path.open("wb") as err_fh:
+            self.proc = subprocess.Popen([binary] + flags, cwd=self.profile, env=env,
+                                         stdout=subprocess.DEVNULL, stderr=err_fh,
+                                         start_new_session=True)
         port_file = Path(self.profile) / "DevToolsActivePort"
         deadline = time.time() + LAUNCH_TIMEOUT
         while time.time() < deadline and not port_file.exists():
@@ -205,8 +215,10 @@ class Browser:
                 break
             time.sleep(0.1)
         if not port_file.exists():
+            tail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
             self.close()
-            raise RuntimeError("the browser did not publish a DevTools port")
+            detail = (": %s" % tail) if tail else ""
+            raise RuntimeError("the browser did not publish a DevTools port%s" % detail)
         time.sleep(0.2)
         self.port = int(port_file.read_text().split()[0])
 
