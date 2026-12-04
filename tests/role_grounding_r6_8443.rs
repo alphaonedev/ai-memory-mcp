@@ -39,6 +39,7 @@ mod key_dir_sandbox;
 #[path = "common/pg_barrier.rs"]
 mod pg_barrier;
 
+#[cfg(feature = "sal")]
 fn local_runs_tempdir(prefix: &str) -> tempfile::TempDir {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs");
     std::fs::create_dir_all(&root).expect("create .local-runs");

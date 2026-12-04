@@ -865,11 +865,12 @@ fn server_name_host_key(server_name: &rustls::pki_types::ServerName<'_>) -> Opti
 /// Returns an error if `raw_url` is not a valid URL, has no host, or its host
 /// cannot form a `rustls::pki_types::ServerName`.
 pub(crate) fn peer_url_host_key(raw_url: &str) -> Result<String> {
+    let shown = crate::url_display::url_origin(raw_url);
     let url = reqwest::Url::parse(raw_url)
-        .with_context(|| format!("invalid federation peer URL {raw_url:?}"))?;
+        .with_context(|| format!("invalid federation peer URL {shown:?}"))?;
     let host_str = url
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("federation peer URL has no host: {raw_url:?}"))?;
+        .ok_or_else(|| anyhow::anyhow!("federation peer URL has no host: {shown:?}"))?;
     // `Url::host_str()` wraps IPv6 literals in `[...]`; `ServerName::try_from`
     // expects the bare address.
     let bare = host_str
