@@ -804,25 +804,33 @@ mod postgres_parity {
         // Drive the REAL pg append path until a watermark is anchored. Each
         // `emit_spawn_audit` stamps `Utc::now()` (nanoseconds) — the exact F2 skew
         // surface — and appends through `pg_append_signed_event_with_chain`.
+        // #7115: derive the scoped genesis DB identity with GENESIS_ROW_SQL and
+        // db_id_from_genesis_parts so `last_audit_watermark` matches the stamped
+        // watermark instead of filtering it out under `None`.
         let mut anchored: Option<i64> = None;
         for i in 0..300 {
             pg.emit_spawn_audit(&format!("argv0-{i}"), "1822-f2-headhash")
                 .await;
-            if let Some((seq, _)) = witness::last_audit_watermark(None) {
+            let genesis: Option<(String, String, Vec<u8>)> =
+                sqlx::query_as(ai_memory::signed_events::GENESIS_ROW_SQL)
+                    .fetch_optional(pg.pool())
+                    .await
+                    .expect("read pg genesis row");
+            let db_id = genesis.map(|(gid, gagent, gpayload)| {
+                ai_memory::signed_events::db_id_from_genesis_parts(&gid, &gagent, &gpayload)
+            });
+            if let Some((seq, _)) = witness::last_audit_watermark(db_id.as_deref()) {
                 anchored = Some(seq); // fired on the just-appended head → anchored == head
                 break;
             }
         }
-        let Some(anchored) = anchored else {
-            eprintln!("skip: no watermark fired within 300 pg appends (shared-DB throttle state)");
-            sqlx::query("DELETE FROM signed_events WHERE sequence > $1")
-                .bind(base_seq)
-                .execute(pg.pool())
-                .await
-                .ok();
+        let anchored = anchored.unwrap_or_else(|| {
             witness::shutdown();
-            return;
-        };
+            panic!(
+                "#7115: no db_id-scoped audit watermark fired within 300 pg appends \
+                 (refusing to silently pass without running head-hash assertions)"
+            );
+        });
 
         // CLEAN chain: the anchored row survives intact → the micros-readback
         // recompute MATCHES the anchor (also micros, post-#2203) → NotDetected.
