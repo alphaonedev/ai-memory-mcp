@@ -310,7 +310,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sal")]
+    #[cfg(feature = "sal-postgres")]
     #[tokio::test]
     async fn http_caller_ctx_answers_every_invalid_form_with_the_exact_400_9616() {
         for form in INVALID_FORMS {

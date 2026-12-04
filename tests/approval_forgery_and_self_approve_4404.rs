@@ -43,7 +43,7 @@ use ai_memory::governance::audit as forensic;
 use ai_memory::handlers::agent_api_key::approval_subject;
 use ai_memory::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
-use ai_memory::models::{AgentRegistration, GovernedAction, Memory, Tier};
+use ai_memory::models::{GovernedAction, Memory, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
