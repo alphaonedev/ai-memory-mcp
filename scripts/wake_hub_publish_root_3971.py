@@ -161,6 +161,14 @@ def run(binary: Path) -> None:
     if BASE.exists():
         shutil.rmtree(BASE)
     BASE.mkdir(mode=0o755)
+    os.chmod(BASE, 0o755)
+    # Stage a root-owned 0755 copy inside BASE so the unprivileged hub uid can
+    # exec it even when the caller's checkout lives under a 0750/0700 home dir
+    # (e.g. /home/runner on hosted Ubuntu); removed with BASE in finally.
+    staged_bin = BASE / "ai-memory"
+    shutil.copyfile(binary, staged_bin)
+    os.chown(staged_bin, root.pw_uid, root.pw_gid)
+    os.chmod(staged_bin, 0o755)
     stage = BASE / "stage"
     hubdir = BASE / "hub"
     mkdir_owned(stage, writer)
@@ -183,7 +191,7 @@ def run(binary: Path) -> None:
 
     # The hub, as its own uid, admits the published snapshot.
     posture = subprocess.run(
-        ["runuser", "-u", HUB, "--", "/usr/bin/env", "-i", "AI_MEMORY_NO_CONFIG=1", str(binary),
+        ["runuser", "-u", HUB, "--", "/usr/bin/env", "-i", "AI_MEMORY_NO_CONFIG=1", str(staged_bin),
          "wake-hub", "--socket", str(hubdir / "hub.sock"), "--allowlist", str(dest),
          "--posture", "--require-admits"],
         capture_output=True, text=True, timeout=CALL_TIMEOUT_S, check=False,
