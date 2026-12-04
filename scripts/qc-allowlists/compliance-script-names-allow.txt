@@ -19,7 +19,7 @@
 #
 # A fragment entry records prose in which a fragment sits next to markup, such as the
 # enumerator `(c)`; it needs no erratum.
-docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md:check-cert-expiry.sh:4
+docs/compliance/MISSION-CRITICAL-CERTIFICATION-STANDARD-v1.md:check-cert-expiry.sh:3
 docs/compliance/BALLOT-PROCEDURE.md:check-cert-expiry.sh:2
 docs/compliance/v1.0.0-DECLARATION.md:check-cert-expiry.sh:1:pinned
 docs/compliance/ENTERPRISE-FEDERATION-CERTIFICATION.md:check-cert-expiry.sh:5:pinned

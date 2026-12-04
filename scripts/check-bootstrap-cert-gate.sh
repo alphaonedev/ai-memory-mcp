@@ -480,7 +480,7 @@ ROWS_D="$(failing_rows "$OUT_D" 2>/dev/null)"
 # `data tier` (#9921: driverless build cannot probe a postgres server). Any OTHER failing
 # row is a red so no unrelated posture failure can hide behind the driverless refusal.
 ROWS_D_N="$(grep -c . <<<"${ROWS_D:-}" || true)"
-UNEXPECTED_ROWS_D="$(grep -Ev '^(AI_MEMORY_PG_AT_REST_ATTESTED( |$)|data tier$)' <<<"${ROWS_D:-}" || true)"
+UNEXPECTED_ROWS_D="$(grep -Ev -e '^AI_MEMORY_PG_AT_REST_ATTESTED( |$)' -e '^data tier$' <<<"${ROWS_D:-}" || true)"
 if [[ $RC -eq 2 ]] && grep -qE '^AI_MEMORY_PG_AT_REST_ATTESTED( |$)' <<<"$ROWS_D" && [[ -z "$UNEXPECTED_ROWS_D" ]]; then
   pass "driverless binary REFUSES the certified pg config: exit 2, FAIL-ROW(s) restricted to pg-driver controls (#4333/#9921 fail-closed)"
 else
