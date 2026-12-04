@@ -155,7 +155,7 @@ LIBPQ_18_KEYWORDS = (
     "sslpassword sslrootcert sslcrl sslcrldir sslsni requirepeer require_auth min_protocol_version "
     "max_protocol_version ssl_min_protocol_version ssl_max_protocol_version gssencmode krbsrvname gsslib "
     "gssdelegation replication target_session_attrs load_balance_hosts scram_client_key scram_server_key "
-    "oauth_issuer oauth_client_id oauth_client_secret oauth_scope sslkeylogfile"
+    "oauth_issuer oauth_client_id oauth_client_secret oauth_scope oauth_ca_file sslkeylogfile"
 ).split()
 
 # Loads the script as a module, swaps MANIFEST (and optionally the uid check),

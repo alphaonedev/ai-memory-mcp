@@ -79,7 +79,7 @@ known libpq keywords: secrets (``sslpassword``, ``oauth_client_secret``,
 ``scram_client_key``, ``scram_server_key``, which libpq cannot take from the
 environment) and keys that change the authentication mechanism or session mode
 (``gsslib``, ``gssdelegation``, ``replication``, ``oauth_issuer``,
-``oauth_client_id``, ``oauth_scope``).  ``service`` is refused too (#6345): libpq reads a
+``oauth_client_id``, ``oauth_scope``, ``oauth_ca_file``).  ``service`` is refused too (#6345): libpq reads a
 ``pg_service.conf`` entry BEFORE ``PGPASSWORD``, so a service-file password would beat the
 password the helper moved off argv, while in the original URL the URL password wins.  For the
 same reason psql runs without ``PGSERVICE`` and ``PGSERVICEFILE`` in its environment.  ``ssl=true`` (a JDBC alias libpq maps
@@ -277,7 +277,7 @@ ALLOWED_QUERY_KEYS = frozenset((
 REFUSED_KNOWN_KEYS = frozenset((
     "password", "sslpassword", "oauth_client_secret", "scram_client_key", "scram_server_key",
     "service", "sslkeylogfile", "require_auth", "gsslib", "gssdelegation", "replication", "oauth_issuer",
-    "oauth_client_id", "oauth_scope", "ssl",
+    "oauth_client_id", "oauth_scope", "oauth_ca_file", "ssl",
 ))
 KNOWN_KEY_NAMES = ALLOWED_QUERY_KEYS | REFUSED_KNOWN_KEYS
 # #6676: the only caller variables copied into psql's environment (plus every LC_* variable).  Everything else,
