@@ -3623,7 +3623,14 @@ def check_local_action(ref: str, node: Node, name: str, where: str, rep: Report,
         return 0
     try:
         tree = rep.root.resolve()
-        target = (tree / rel).resolve()
+        candidate = tree / rel
+        try:
+            # Python 3.13+ Path.resolve(strict=False) stops on symlink loops instead of raising;
+            # strict=True still raises OSError(ELOOP)/RuntimeError while FileNotFoundError falls
+            # back to non-strict resolution so missing local actions keep their normal message.
+            target = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            target = candidate.resolve()
     except (OSError, RuntimeError):
         rep.bad(f"{here} cannot be resolved (a symlink loop or an unreadable path)")
         return 0

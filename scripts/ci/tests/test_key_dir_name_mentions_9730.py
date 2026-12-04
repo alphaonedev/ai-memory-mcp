@@ -89,6 +89,7 @@ EXPECTED_ROWS = (
     ("docs/attestation.md", 5, DOCS),
     ("docs/compliance/evidence/cert-385da3a05/recapture-posture.sh", 3, TOOLING),
     ("docs/compliance/evidence/cert-55/SANITIZATION.md", 1, DOCS),
+    ("docs/compliance/evidence/cert-eb6efd9f9/recapture-posture.py", 2, TOOLING),
     ("docs/federation-identity.md", 1, DOCS),
     ("docs/federation.md", 2, DOCS),
     ("docs/forensic-export.md", 1, DOCS),
@@ -111,7 +112,7 @@ EXPECTED_ROWS = (
     ("sdk/python/README.md", 4, DOCS),
     ("sdk/typescript/README.md", 4, DOCS),
 )
-EXPECTED_ROW_COUNT = 35
+EXPECTED_ROW_COUNT = 36
 
 
 def is_judged(path: str) -> bool:
