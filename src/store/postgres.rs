@@ -4640,10 +4640,10 @@ impl PostgresStore {
             self.migrate_v107().await?;
         }
         if current_version < 108 {
-            merge_barrier_9147::migrate_v108(&self.pool).await?;
+            self.migrate_v108().await?;
         }
         if current_version < CURRENT_SCHEMA_VERSION {
-            pending_decision_sig_8542::migrate_v109(&self.pool).await?;
+            self.migrate_v109().await?;
         }
 
         Ok(())
@@ -7849,10 +7849,11 @@ impl PostgresStore {
         Ok(())
     }
 
-    /// v102 (#8341) - SQLite-only FTS projection guard. The postgres v97
-    /// projection is a BEFORE trigger and its full-text index is the stored
-    /// generated `tsv`, so there is no index to fall out of step; this arm
-    /// stamps the literal version only (v56 precedent).
+    /// v102 (#8341) - SQLite-only FTS projection guard (doc twin:
+    /// `migrations/postgres/0059_v102_fts_projection_guard_noop.sql`). The
+    /// postgres v97 projection is a BEFORE trigger and its full-text index is
+    /// the stored generated `tsv`, so there is no index to fall out of step;
+    /// this arm stamps the literal version only (v56 precedent).
     async fn migrate_v102(&self) -> StoreResult<()> {
         let mut tx = self
             .pool
@@ -8027,6 +8028,14 @@ impl PostgresStore {
              change sequence /sync/since walks by)"
         );
         Ok(())
+    }
+
+    async fn migrate_v108(&self) -> StoreResult<()> {
+        merge_barrier_9147::migrate_v108(&self.pool).await
+    }
+
+    async fn migrate_v109(&self) -> StoreResult<()> {
+        pending_decision_sig_8542::migrate_v109(&self.pool).await
     }
 
     async fn migrate_v98(&self) -> StoreResult<()> {
