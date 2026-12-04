@@ -1005,11 +1005,11 @@ jobs:
       # sweep script tests (including the Linux-only O_PATH test, which this
       # ubuntu-latest job is where it executes) and the sweep workflow pin.
       - name: Target sweep unit tests (#7160)
-        run: python3 -I -m unittest scripts/test/test_ci_sweep_target.py scripts/test/test_workflow_sweep_7160.py
+        run: python3 -I -m unittest discover -s scripts/test -p 'test_ci_sweep_target.py' && python3 -I -m unittest discover -s scripts/test -p 'test_workflow_sweep_7160.py'
       # #9965 #9982 #9983 - the certified AGE patch applier and its generator
       # (scripts/test/ is outside the discovery root above).
       - name: Patch applier and generator tests (#9965/#9982/#9983)
-        run: python3 -I -m unittest scripts/test/test_apply_age_patch_9965.py
+        run: python3 -I -m unittest discover -s scripts/test -p 'test_apply_age_patch_9965.py'
       # #8174 - decide the Check tiers post-cls (#8328). The github.* contexts come in through
       # env, never inlined into the run: body.
       - id: legs
@@ -1189,7 +1189,7 @@ jobs:
         working-directory: scripts/ci/tests
         env:
           CF_DASH_REQUIRE_BROWSER: "1"
-        run: python3 -I -m unittest -v test_cf_browser_7634
+        run: python3 -I -m unittest discover -v -s . -p 'test_cf_browser_7634.py'
 
   # actionlint — workflow-injection guard (#1851, audit follow-up #1855).
   # actionlint's NATIVE expression-injection check flags the #1851 class: an
