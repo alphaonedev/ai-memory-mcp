@@ -15,6 +15,7 @@ import io
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -2394,21 +2395,25 @@ class NoShell(unittest.TestCase):
 
 class PortableLiveCommand(unittest.TestCase):
     def test_7806_live_silent_child_uses_current_python(self):
-        """The macOS live cell must not depend on a platform's true path."""
-        tree = ast.parse(Path(__file__).read_text())
+        """The macOS live cell must not depend on a platform's true path, and satisfies #7259's cargo allowlist."""
+        src = Path(__file__).read_text()
+        tree = ast.parse(src)
         live = next(node for node in tree.body
                     if isinstance(node, ast.ClassDef) and node.name == 'LiveEndToEnd')
+        live_src = ast.get_source_segment(src, live) or ''
+        self.assertNotIn('/bin/true', live_src)
+        self.assertNotIn('/usr/bin/true', live_src)
         command = next(node.value.args[0] for node in ast.walk(live)
                        if isinstance(node, ast.Assign)
                        and any(isinstance(target, ast.Name) and target.id == 'true_run'
                                for target in node.targets))
         separator = next(i for i, node in enumerate(command.elts)
                          if isinstance(node, ast.Constant) and node.value == '--')
-        child = command.elts[separator + 1:]
-        self.assertIsInstance(child[0], ast.Attribute)
-        self.assertEqual(ast.dump(child[0]), ast.dump(ast.parse('sys.executable', mode='eval').body))
-        argv = [sys.executable] + [ast.literal_eval(node) for node in child[1:]]
-        self.assertEqual(argv, [sys.executable, '-c', 'pass'])
+        child = [ast.literal_eval(node) for node in command.elts[separator + 1:]]
+        self.assertEqual(child, ['cargo', 'test'])
+        self.assertIn('true_cargo.write_text', live_src)
+        self.assertIn('sys.executable', live_src)
+        argv = [sys.executable, '-I', '-c', 'pass']
         for target in ('e2e_probe', 'e2e_true'):
             with self.subTest(target=target):
                 result = subprocess.run(argv + ['--test', target], capture_output=True,
@@ -2632,6 +2637,19 @@ class LiveEndToEnd(unittest.TestCase):
             'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
             'print("PROBE_DB=" + m.psql(os.environ[%r], "SELECT current_database()", tuples=True).strip())\n'
             'print("test result: ok. 1 passed; 0 failed")\n' % (str(SCRIPT), pib.URL_VAR))
+        # #7259: `_cmd_run` strictly requires `cargo test ...` or `cargo nextest run ...` after `--`;
+        # place local executable `cargo` shims ahead of PATH so the live test exercises the real CLI contract.
+        probe_bin = d / 'bin-probe'
+        probe_bin.mkdir(parents=True, exist_ok=True)
+        probe_cargo = probe_bin / 'cargo'
+        probe_cargo.write_text(
+            '#!/bin/sh\nexec %s -I %s\n' % (shlex.quote(sys.executable), shlex.quote(str(probe))))
+        probe_cargo.chmod(0o755)
+        true_bin = d / 'bin-true'
+        true_bin.mkdir(parents=True, exist_ok=True)
+        true_cargo = true_bin / 'cargo'
+        true_cargo.write_text('#!/bin/sh\nexec %s -I -c pass\n' % shlex.quote(sys.executable))
+        true_cargo.chmod(0o755)
         (d / 'targets.txt').write_text('--test e2e_probe\n--test e2e_true\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
         env.update({pib.URL_VAR: url, pib.FLAG_VAR: '1'})
@@ -2649,20 +2667,24 @@ class LiveEndToEnd(unittest.TestCase):
         self.assertEqual(emitted[pib.RUN_ID_VAR], run_id)
         env.update(emitted)
         try:
+            probe_env = dict(env)
+            probe_env['PATH'] = str(probe_bin) + os.pathsep + env.get('PATH', '')
             probe_run = subprocess.run(
                 [sys.executable, str(SCRIPT), 'run', '--targets-file', str(d / 'targets.txt'),
-                 '--log-dir', str(d / 'logs'), '--jobs', '1', '--', sys.executable, str(probe)],
-                env=env, capture_output=True, text=True, timeout=300)
+                 '--log-dir', str(d / 'logs'), '--jobs', '1', '--', 'cargo', 'test'],
+                env=probe_env, capture_output=True, text=True, timeout=300)
             self.assertEqual(probe_run.returncode, 0, probe_run.stderr + probe_run.stdout)
             log = (d / 'logs' / 'e2e_probe.log').read_text()
             found = re.search(r'PROBE_DB=(\S+)', log)
             self.assertIsNotNone(found, log)
             clone = found.group(1)
             self.assertIsNotNone(pib.parse_isolated_name(clone, run_id), clone)
+            true_env = dict(env)
+            true_env['PATH'] = str(true_bin) + os.pathsep + env.get('PATH', '')
             true_run = subprocess.run(
                 [sys.executable, str(SCRIPT), 'run', '--targets-file', str(d / 'targets.txt'),
-                 '--log-dir', str(d / 'logs2'), '--jobs', '1', '--', sys.executable, '-c', 'pass'],
-                env=env, capture_output=True, text=True, timeout=300)
+                 '--log-dir', str(d / 'logs2'), '--jobs', '1', '--', 'cargo', 'test'],
+                env=true_env, capture_output=True, text=True, timeout=300)
             self.assertEqual(true_run.returncode, 0, true_run.stderr)
             self.assertIn('-> ai_memory_t_%s_' % run_id, true_run.stderr)
             left = pib.psql(url, "SELECT count(*) FROM pg_database WHERE starts_with(datname, '%s')"
