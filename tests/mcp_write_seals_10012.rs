@@ -67,7 +67,7 @@ const POSTURES: [&str; 2] = ["0", "1"];
 
 /// Tables the attestation and bookkeeping machinery writes on every path;
 /// they are never a tool's stored state (reason per entry).
-const EXEMPT_TABLES: [(&str, &str); 15] = [
+const EXEMPT_TABLES: [(&str, &str); 16] = [
     (
         "row_attestations",
         "the signed row-attestation ledger of the write (#10040); verified after every step",
@@ -79,6 +79,10 @@ const EXEMPT_TABLES: [(&str, &str); 15] = [
     ("attested_write_ledger", "replay ledger of the seal itself"),
     ("signed_events", "the signed event stream of the write"),
     ("token_cost_counters", "usage counters, no stored memory"),
+    (
+        "sync_seq_counter",
+        "monotonic sync_seq sequence counter (#9176), no stored memory",
+    ),
     ("embed_skip", "embedder skip cache, regenerable"),
     ("memories_fts", "FTS index, regenerable from memories"),
     ("memories_fts_data", "FTS shadow table, regenerable"),
@@ -2385,7 +2389,7 @@ const STUB_CHAT_ANSWER: &str = "seal-tag-one, seal-tag-two";
 const STUB_MODEL: &str = "seal-stub-10012";
 
 fn stub_llm(rt: &tokio::runtime::Runtime) -> wiremock::MockServer {
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     rt.block_on(async {
         let server = MockServer::start().await;
@@ -2402,19 +2406,48 @@ fn stub_llm(rt: &tokio::runtime::Runtime) -> wiremock::MockServer {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "success"})))
             .mount(&server)
             .await;
+        // #8945 — contradiction detection requires a strict yes/no verdict.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_string_contains("contradict"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": STUB_MODEL,
+                "message": {"role": "assistant", "content": "no"},
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/generate"))
+            .and(body_string_contains("contradict"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": STUB_MODEL,
+                "response": "no",
+                "done": true,
+                "done_reason": "stop"
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
         Mock::given(method("POST"))
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "model": STUB_MODEL,
                 "message": {"role": "assistant", "content": STUB_CHAT_ANSWER},
-                "done": true
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
             .and(path("/api/generate"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "model": STUB_MODEL, "response": STUB_CHAT_ANSWER, "done": true
+                "model": STUB_MODEL,
+                "response": STUB_CHAT_ANSWER,
+                "done": true,
+                "done_reason": "stop"
             })))
             .mount(&server)
             .await;

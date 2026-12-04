@@ -160,7 +160,7 @@ fn sr3_1072_subscription_dispatch_reuses_worker_conn() {
     // update_event_status, record_dispatch, record_dlq) through the
     // `_with_conn` variants.
     assert!(
-        source.contains("let worker_conn = match Connection::open(&db_path)"),
+        source.contains("let worker_conn = match crate::storage::open_armed(&db_path)"),
         "dispatch worker must open ONE Connection at entry post-#1072"
     );
     assert!(

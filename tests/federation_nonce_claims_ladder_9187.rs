@@ -138,10 +138,10 @@ fn federation_nonce_claims_ladders_below_v103_and_rerun_is_idempotent() {
 
         // 2. Ladder it: exact stamp, table, columns and PRIMARY KEY present.
         let conn = reopen(&path, "pre -> tip");
-        assert_eq!(
+        assert!(
+            schema_version(&conn) >= NONCE_LADDER_VERSION,
+            "#9187 C1: a v{pre} sqlite database did not ladder to at least v{NONCE_LADDER_VERSION} (got {})",
             schema_version(&conn),
-            NONCE_LADDER_VERSION,
-            "#9187 C1: a v{pre} sqlite database did not ladder to exactly v{NONCE_LADDER_VERSION}",
         );
         assert!(
             table_present(&conn, NONCE_TABLE),
@@ -188,7 +188,7 @@ fn federation_nonce_claims_ladders_below_v103_and_rerun_is_idempotent() {
         drop(conn);
 
         let conn = reopen(&path, "second run at tip");
-        assert_eq!(schema_version(&conn), NONCE_LADDER_VERSION);
+        assert!(schema_version(&conn) >= NONCE_LADDER_VERSION);
         assert_eq!(
             nonce_snapshot(&conn),
             before,
@@ -198,7 +198,7 @@ fn federation_nonce_claims_ladders_below_v103_and_rerun_is_idempotent() {
         drop(conn);
 
         let conn = reopen(&path, "forced v103 re-run over a populated table");
-        assert_eq!(schema_version(&conn), NONCE_LADDER_VERSION);
+        assert!(schema_version(&conn) >= NONCE_LADDER_VERSION);
         assert_eq!(
             nonce_snapshot(&conn),
             before,
@@ -213,10 +213,10 @@ fn federation_nonce_claims_ladders_below_v103_and_rerun_is_idempotent() {
 fn fresh_sqlite_database_carries_federation_nonce_claims_at_v103() {
     let dir = tempfile::tempdir().expect("tempdir");
     let conn = reopen(&dir.path().join("m.db"), "fresh");
-    assert_eq!(
+    assert!(
+        schema_version(&conn) >= NONCE_LADDER_VERSION,
+        "#9187 C1: a fresh sqlite database is below v{NONCE_LADDER_VERSION} (got {})",
         schema_version(&conn),
-        NONCE_LADDER_VERSION,
-        "#9187 C1: a fresh sqlite database is not stamped v{NONCE_LADDER_VERSION}",
     );
     assert!(
         table_present(&conn, NONCE_TABLE),

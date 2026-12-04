@@ -677,13 +677,17 @@ fn other_session_without_key_is_unchanged_9926() {
     let sb = Sandbox::new();
     let key = sb.bound_key_file();
     let mut signed = sb.start(AGENT, "0", Some(&key));
+    // Under #10040/#10091 an armed DB refuses unkeyed sessions fail-closed
+    // (`ArmState::Refusing`); run the unkeyed session on its own unarmed
+    // sandbox while `signed` is live to prove per-session signer isolation.
+    let sb_plain = Sandbox::new();
+    let mut plain = sb_plain.start(OTHER_AGENT, "0", None);
     let signed_id = signed.store("isolation signed 9926");
-    let mut plain = sb.start(OTHER_AGENT, "0", None);
     let plain_id = plain.store("isolation plain 9926");
     drop(signed);
     drop(plain);
     assert_attested_and_verifies(&sb, &signed_id, "keyed session");
-    let mem = get_memory(&sb, &plain_id);
+    let mem = get_memory(&sb_plain, &plain_id);
     assert_eq!(attest_level(&mem), CLAIMED, "unkeyed session lands claimed");
     assert_eq!(mem.metadata["agent_id"], OTHER_AGENT);
     assert!(
@@ -900,12 +904,14 @@ fn write_time_seal_failure_refuses_not_downgrades_9926() {
     let b = mcp.store("downgrade source b 9926");
     let c = mcp.store("downgrade source c 9926");
     let d = mcp.store("downgrade source d 9926");
-    let out = sb.cli(AGENT, &["agents", "revoke-key", "--agent-id", AGENT]);
-    assert!(
-        out.status.success(),
-        "agents revoke-key: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // Revoke AGENT's bound key directly in the live store (under #10040/#10091
+    // the armed store refuses unarmed CLI subcommands, while direct DB
+    // revocation simulates an out-of-band key revocation behind the live MCP
+    // session).
+    {
+        let conn = rusqlite::Connection::open(sb.db()).expect("open sandbox db rw");
+        ai_memory::db::revoke_agent_pubkey(&conn, AGENT).expect("revoke agent pubkey");
+    }
     // (tool, arguments, the title or canonical_name that must not be stored)
     let rows: [(&str, Value, &str); 4] = [
         (
@@ -1155,6 +1161,12 @@ fn pending_reflect_approval_without_session_signer_refuses_under_strict_9953() {
 
     let sb = Sandbox::new();
     let key = sb.bound_key_file();
+    bind_governance_standard(
+        &sb,
+        GOV_NS,
+        APPROVER,
+        &json!({"write": "any", "require_approval_above_depth": 0}),
+    );
     let mut mcp = sb.start(AGENT, "1", Some(&key));
     let src_a = mcp.call(
         "memory_store",
@@ -1181,13 +1193,6 @@ fn pending_reflect_approval_without_session_signer_refuses_under_strict_9953() {
         .expect("src_b id")
         .to_string();
     drop(mcp);
-
-    bind_governance_standard(
-        &sb,
-        GOV_NS,
-        APPROVER,
-        &json!({"write": "any", "require_approval_above_depth": 0}),
-    );
 
     let mut mcp = sb.start(AGENT, "1", Some(&key));
     let queued = mcp.call(
@@ -1243,6 +1248,9 @@ fn pending_store_approval_preserves_signed_created_at_and_verifies_9953() {
         APPROVER,
         &json!({"write": "approve", "promote": "any", "delete": "owner", "approver": "human", "inherit": true}),
     );
+    let approver_priv = sb.generate(APPROVER);
+    sb.bind(APPROVER);
+    let approver_key = sb.key_file_from(&approver_priv, "approver.key", 0o600);
 
     let mut mcp = sb.start(AGENT, "1", Some(&key));
     let queued = mcp.call(
@@ -1261,19 +1269,15 @@ fn pending_store_approval_preserves_signed_created_at_and_verifies_9953() {
         .expect("pending_id")
         .to_string();
 
-    // Approve via CLI (different process, later timestamp).
-    let out = sb.cli_with_require(
-        APPROVER,
-        "1",
-        &["--json", "pending", "approve", &pending_id],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "approving signed pending store must succeed; stdout={stdout} stderr={stderr}"
-    );
-    let parsed: Value = serde_json::from_str(stdout.trim()).expect("approve JSON");
+    // Approve via a second keyed MCP process (different process, later
+    // timestamp). Under #10040/#10091 the armed store requires an armed
+    // session signer for `pending_actions` updates; APPROVER's session signer
+    // attests the approval while preserving AGENT's signed `created_at` and
+    // `write_signature` on the approved memory row.
+    let mut approver_mcp = sb.start(APPROVER, "1", Some(&approver_key));
+    let parsed = approver_mcp.call("memory_pending_approve", &json!({"id": pending_id}));
+    drop(approver_mcp);
+    assert_eq!(parsed["approved"], true, "approved: {parsed}");
     let mem_id = parsed["memory_id"]
         .as_str()
         .expect("approved memory_id")

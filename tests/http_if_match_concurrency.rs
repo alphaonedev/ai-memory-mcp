@@ -112,6 +112,7 @@ fn seed(path: &std::path::Path, title: &str) -> String {
         tier: Tier::Mid,
         created_at: now.clone(),
         updated_at: now,
+        metadata: serde_json::json!({"scope": "collective"}),
         ..Default::default()
     };
     ai_memory::db::insert(&conn, &mem).expect("insert")
