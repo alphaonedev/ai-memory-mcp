@@ -48,8 +48,11 @@ class RunParityTests7086(unittest.TestCase):
         self.artifact_json = json.dumps(
             {"reason": "compiler-artifact", "executable": str(self.fake_bin), "profile": {"test": True}}
         ) + "\n"
+        self._env_patch = mock.patch.dict(os.environ, {"PG_PASS": "secret_pw_val"})
+        self._env_patch.start()
 
     def tearDown(self):
+        self._env_patch.stop()
         self._tmp.cleanup()
 
     def _base_argv(self, ca: Path | None = None) -> list[str]:
@@ -57,12 +60,16 @@ class RunParityTests7086(unittest.TestCase):
             "--host", "127.0.0.1",
             "--port", "15432",
             "--user", "ai_memory",
-            "--password", "secret_pw_val",
             "--maint-db", "maint_fixture_db",
             "--ca", str(ca or self.ca),
             "--log", str(self.log),
             "--repo-root", str(self.root),
         ]
+
+    def test_password_cli_flag_is_refused(self):
+        with self.assertRaises(SystemExit) as ctx:
+            MOD.parse_args(self._base_argv() + ["--password", "should_fail"])
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_no_with_force_anywhere_in_script(self):
         src = SCRIPT.read_text(encoding="utf-8")

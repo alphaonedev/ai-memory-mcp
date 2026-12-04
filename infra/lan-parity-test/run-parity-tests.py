@@ -327,10 +327,6 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--port", default=os.environ.get("PG_PORT", "15432"))
     parser.add_argument("--user", default=os.environ.get("PG_USER", "ai_memory"))
     parser.add_argument(
-        "--password",
-        default=os.environ.get("PG_PASS", "ai_memory_test"),
-    )
-    parser.add_argument(
         "--maint-db",
         default=os.environ.get("PG_MAINT_DB", "ai_memory_test"),
     )
@@ -367,10 +363,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
+    pg_pass = os.environ.get("PG_PASS", "ai_memory_test")
     run_id = uuid.uuid4().hex[:8]
     p1_db = f"{PG_P1_PREFIX}{run_id}"
-    p1_url = build_dsn(args.host, args.port, args.user, args.password, p1_db, ca_path)
-    base_env = pg_env(dict(os.environ), args.password, ca_path)
+    p1_url = build_dsn(args.host, args.port, args.user, pg_pass, p1_db, ca_path)
+    base_env = pg_env(dict(os.environ), pg_pass, ca_path)
 
     owned_dbs: List[str] = []
     cleanup_failed = False
@@ -390,7 +387,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with log_path.open("w", encoding="utf-8") as log_fh:
         try:
             log_line(
-                f"[lan-parity] PG URL (Pass 1): {redact_dsn(p1_url, args.password)}",
+                f"[lan-parity] PG URL (Pass 1): {redact_dsn(p1_url, pg_pass)}",
                 log_fh,
             )
             log_line(f"[lan-parity] PG CA:  {ca_path}", log_fh)
@@ -530,7 +527,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 cleanup_failed = True
                         continue
                     probe_url = build_dsn(
-                        args.host, args.port, args.user, args.password, probe_db, ca_path
+                        args.host, args.port, args.user, pg_pass, probe_db, ca_path
                     )
                     p2_env = dict(base_env)
                     p2_env["AI_MEMORY_TEST_POSTGRES_URL"] = probe_url
