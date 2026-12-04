@@ -92,7 +92,7 @@ SCRIPT_GATE_ENV = (
 )
 HELPER_NAME = "ci-commit-range.py"
 LAYER_ATTEMPTS = [0]
-CALL = 'range="$(python3 scripts/ci-commit-range.py)"'
+CALL = 'range="$(python3 -I scripts/ci-commit-range.py)"'
 
 
 NEXT_PUSH = ("; the next ordinary push produces a comparable range "

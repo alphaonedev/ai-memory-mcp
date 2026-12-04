@@ -107,6 +107,7 @@ build_fixture() {
            "$ROOT/scripts/ci/impact/cargo_skip.py" "$ROOT/scripts/ci/impact/answer_shape.py" \
            "$ROOT/scripts/ci/impact/rules.json" \
            scripts/ci/impact/
+        cp "$ROOT/scripts/ci/print_impact_log.py" scripts/ci/
         echo "# ci test" > scripts/ci/tests/test_fixture.py
         # Passthrough stub: records the base it was handed, then emits the
         # outputs the real script would. Asserting on this is how we prove the
@@ -478,6 +479,7 @@ S19_CLEAN="$(printf '%s\n' "$S19_OUT" | grep -cE '^consumer-check rows=[1-9][0-9
 # step defuses workflow commands in the selector's STDOUT, and a long selector
 # log (the `head` SIGPIPE under pipefail) does not fail the step.
 F="$SCRATCH/s20"; mkdir -p "$F/scripts/ci"
+cp "$ROOT/scripts/ci/print_impact_log.py" "$F/scripts/ci/"
 printf '%s\n' 'import os, pathlib' \
     'print("::set-output name=x::y")' \
     'for i in range(1, 20001): print(f"noise {i}")' \
@@ -919,7 +921,7 @@ fi
 # watchdog again, and B and D must both catch it.
 if [ -n "$build_timeout_lines" ]; then
     BT_MUT="$SCRATCH/ci-9511-mutant.yml"
-    sed 's/"\$build_t" cargo test --no-run /"$WATCHDOG_SECS" cargo test --no-run /' "$CI_YML" > "$BT_MUT"
+    sed -E 's/"\$build_t" cargo test( --locked)? --no-run /"$WATCHDOG_SECS" cargo test\1 --no-run /' "$CI_YML" > "$BT_MUT"
     bt_mut_result="$(d_scan "$BT_MUT" 2>/dev/null)"
     bt_mut_b="$(test_run_watchdogs "$BT_MUT" | grep -vc -- '--no-fail-fast' || true)"
     if [ "$bt_mut_result" = "$((d_bad + 1))/$((d_total + 1))" ] && [ "$bt_mut_b" -eq "$((n_bad + 1))" ]; then

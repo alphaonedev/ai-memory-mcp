@@ -718,7 +718,7 @@ class GateScriptPins(unittest.TestCase):
         self.assertRegex(text, r'printf .*"\$XDG_CONFIG_HOME".*cleanup-list')
         self.assertRegex(text, r"trap 'rm -rf -- \"\$ST\" \"\$\{XDG_CONFIG_HOME:\?\}\"' EXIT")
         # the python3 early exit precedes the dir creation, so it cannot leak it
-        self.assertLess(text.index("python3 -c 'import json,sys'"), text.index('XDG_CONFIG_HOME="$(mktemp -d'))
+        self.assertLess(text.index("python3 -I -c 'import json,sys'"), text.index('XDG_CONFIG_HOME="$(mktemp -d'))
 
     def test_7182_prologue_executes_hermetic_env_for_a_stub_binary(self):
         # decision: the behavioural check runs the gate's real env prologue (TMPDIR through

@@ -189,6 +189,7 @@ STRUCT_RE = re.compile(r"pub struct ServeArgs \{(.*?)\n\}", re.S)
 FIELD_RE = re.compile(r"^\s{4}pub (\w+):", re.M)
 ATTR_RE = re.compile(r"#\[arg\((.*?)\)\]", re.S)
 LONG_NAMED_RE = re.compile(r'\blong\s*=\s*"([^"]+)"')
+LONG_CONST_RE = re.compile(r"\blong\s*=\s*crate::([a-zA-Z0-9_:]+)::([A-Z][A-Z0-9_]*)\b")
 LONG_BARE_RE = re.compile(r"(?<![\w=])long\s*(?:,|$)")
 SHORT_NAMED_RE = re.compile(r"\bshort\s*=\s*'(.)'")
 SHORT_BARE_RE = re.compile(r"(?<![\w=])short\s*(?:,|$)")
@@ -212,9 +213,24 @@ UNIT_SUFFIXES = (".service", ".socket", ".timer", ".mount", ".path", ".target", 
 HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:(['\"])([A-Za-z_]\w*)\2|\\?([A-Za-z_]\w*))")
 
 
+def _resolve_rust_str_const(mod_path: str, const_name: str) -> Optional[str]:
+    """Resolve `pub const <const_name>: &str = "..."` from `src/<mod_path>.rs` or `mod.rs`."""
+    rel = mod_path.replace("::", "/")
+    pat = re.compile(
+        r'\bpub(?:\([^)]*\))?\s+const\s+' + re.escape(const_name) + r'\s*:\s*&str\s*=\s*"([^"]+)"'
+    )
+    src_dir = SERVE_SRC.parent
+    for cand in (src_dir / f"{rel}.rs", src_dir / rel / "mod.rs"):
+        if cand.is_file():
+            m = pat.search(cand.read_text(encoding="utf-8"))
+            if m:
+                return m.group(1)
+    return None
+
+
 def serve_flags(source: str) -> set:
     """Flags clap derives for ServeArgs: ``--long`` (field name, or explicit
-    long = name) and ``-s`` (explicit short = 's', or bare short = first letter)."""
+    long = name / crate::...::CONST) and ``-s`` (explicit short = 's', or bare short = first letter)."""
     body = STRUCT_RE.search(source)
     if body is None:
         raise RuntimeError("pub struct ServeArgs not found in " + str(SERVE_SRC))
@@ -228,8 +244,14 @@ def serve_flags(source: str) -> set:
         attrs = " ".join(ATTR_RE.findall(text[prev_end:fm.start()]))
         prev_end = fm.end()
         named = LONG_NAMED_RE.findall(attrs)
+        const_refs = LONG_CONST_RE.findall(attrs)
         if named:
             flags.update("--" + n for n in named)
+        elif const_refs:
+            for mod_path, const_name in const_refs:
+                val = _resolve_rust_str_const(mod_path, const_name)
+                if val is not None:
+                    flags.add("--" + val)
         elif LONG_BARE_RE.search(attrs):
             flags.add("--" + fm.group(1).replace("_", "-"))
         flags.update("--" + n for n in ALIAS_RE.findall(attrs))
