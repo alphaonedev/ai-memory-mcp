@@ -302,6 +302,10 @@ async fn issue_3646_tls_auth_revocation_and_health_contract() {
             body.contains("# TYPE ai_memory_admission_shed_total counter"),
             "{body}"
         );
+        assert!(
+            body.contains("# TYPE ai_memory_admission_inflight gauge"),
+            "{body}"
+        );
         // #3915 — the three record-stop counters (#3877 / #3818) must RENDER,
         // not merely increment: a counter nothing exposes is the #2444 shape.
         for name in [

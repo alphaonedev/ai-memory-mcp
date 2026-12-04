@@ -1854,6 +1854,23 @@ fn http_diagnostic_span(request: &axum::extract::Request) -> tracing::Span {
 /// Extracted as a named fn (rather than inlined in
 /// [`build_router_with_timeout`]) so the behavioural test can drive the
 /// real layer against a controllable blocking handler.
+struct AdmissionInflightGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl AdmissionInflightGuard {
+    fn new(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        crate::metrics::registry().admission_inflight.inc();
+        Self { _permit: permit }
+    }
+}
+
+impl Drop for AdmissionInflightGuard {
+    fn drop(&mut self) {
+        crate::metrics::registry().admission_inflight.dec();
+    }
+}
+
 fn compose_admission_control(router: axum::Router, cap: usize) -> axum::Router {
     if cap == 0 {
         return router;
@@ -1877,10 +1894,14 @@ fn compose_admission_control(router: axum::Router, cap: usize) -> axum::Router {
                     return next.run(req).await;
                 }
                 match semaphore.try_acquire_owned() {
-                    // `_permit` is held for the whole downstream call and
-                    // RAII-released the instant `next.run(req)` resolves
-                    // (including the timeout-fires and panic-unwind paths).
-                    Ok(_permit) => next.run(req).await,
+                    // `_guard` holds the permit and increments
+                    // `admission_inflight` for the whole downstream call,
+                    // RAII-releasing both on normal completion, timeout,
+                    // panic unwind, and future cancellation (#8625).
+                    Ok(permit) => {
+                        let _guard = AdmissionInflightGuard::new(permit);
+                        next.run(req).await
+                    }
                     Err(_) => {
                         crate::metrics::registry().admission_shed_total.inc();
                         let n = warn_sampler
