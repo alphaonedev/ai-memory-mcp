@@ -3,6 +3,7 @@
 
 //! Library-side active fault harness: compiled only under cfg(test), never a deployed artifact.
 use crate as library;
+mod campaign_f_cells;
 mod scenarios;
 use scenarios::{CLOCK_ENV, FAIL_ENV, HOOK_TARGET_ID_7029};
 #[cfg(feature = "sal-postgres")]

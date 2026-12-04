@@ -1897,6 +1897,7 @@ const ENVELOPE_OWNER_RECONCILED_MSG: &str = "upsert-merge landed on a row that r
 /// concurrent writer could otherwise slot in between the two statements
 /// and the `SELECT` would return the wrong row id. `SQLite` 3.35+
 /// supports `RETURNING`; it executes atomically within the `INSERT`.
+mod returning_drain_10607;
 pub fn insert(conn: &Connection, mem: &Memory) -> Result<String> {
     insert_inner(
         conn,
@@ -2468,7 +2469,6 @@ fn insert_inner(
     conflict_arm: InsertConflictArm,
     viewer: Option<&str>,
 ) -> Result<String> {
-    use rusqlite::OptionalExtension;
     // #1955 R45 — record-stop fence: outermost of the write funnel, so a
     // stopped record plane refuses even before governance evaluates.
     crate::storage::record_stop::gate_storage_conn(conn)?;
@@ -2765,47 +2765,44 @@ fn insert_inner(
         };
         let mut insert_stmt = conn.prepare_cached(&sql)?;
         let kind_provenance_col = extract_kind_provenance(mem);
-        let actual_id: String = match insert_stmt
-            .query_row(
-                params![
-                    mem.id,
-                    mem.tier.as_str(),
-                    mem.namespace,
-                    mem.title,
-                    content_to_store,
-                    tags_json,
-                    mem.priority,
-                    mem.confidence,
-                    mem.source,
-                    mem.access_count,
-                    mem.created_at,
-                    mem.updated_at,
-                    mem.last_accessed_at,
-                    expires_canon,
-                    metadata_json,
-                    mem.reflection_depth,
-                    mem.memory_kind.as_str(),
-                    mem.entity_id,
-                    mem.persona_version,
-                    citations_json,
-                    mem.source_uri,
-                    source_span_json,
-                    mem.confidence_source.as_str(),
-                    confidence_signals_json,
-                    mem.confidence_decayed_at,
-                    mentioned_entity_id,
-                    mem.lifecycle_state.as_str(),
-                    encrypted_envelope,
-                    cid_stamp.cid,
-                    cid_stamp.genesis,
-                    kind_provenance_col,
-                    valid_from_canon,
-                    valid_until_canon,
-                ],
-                |r| r.get(0),
-            )
-            .optional()?
-        {
+        let actual_id: String = match returning_drain_10607::query_returning_id_drained(
+            &mut insert_stmt,
+            params![
+                mem.id,
+                mem.tier.as_str(),
+                mem.namespace,
+                mem.title,
+                content_to_store,
+                tags_json,
+                mem.priority,
+                mem.confidence,
+                mem.source,
+                mem.access_count,
+                mem.created_at,
+                mem.updated_at,
+                mem.last_accessed_at,
+                expires_canon,
+                metadata_json,
+                mem.reflection_depth,
+                mem.memory_kind.as_str(),
+                mem.entity_id,
+                mem.persona_version,
+                citations_json,
+                mem.source_uri,
+                source_span_json,
+                mem.confidence_source.as_str(),
+                confidence_signals_json,
+                mem.confidence_decayed_at,
+                mentioned_entity_id,
+                mem.lifecycle_state.as_str(),
+                encrypted_envelope,
+                cid_stamp.cid,
+                cid_stamp.genesis,
+                kind_provenance_col,
+                valid_from_canon,
+                valid_until_canon,
+            ],
+        )? {
             Some(id) => id,
             None => {
                 // A non-`Merge` arm inserted nothing → a DIFFERENT id already
@@ -3556,31 +3553,20 @@ fn insert_with_conflict_inner(
                 // `insert_with_conflict(.., ConflictMode::Error)`) loses
                 // its `MemoryKind::Reflection` typing and the stored row
                 // falls back to the column DEFAULT 'observation'.
-                let actual_id: String = conn.query_row(
-                    "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
-                     RETURNING id",
-                    params![
-                        mem.id, mem.tier.as_str(), mem.namespace, mem.title, content_to_store,
-                        tags_json, mem.priority, mem.confidence, mem.source, mem.access_count,
-                        mem.created_at, mem.updated_at, mem.last_accessed_at,
-                        // v1.0.0 #2332 (FBL-02) — canonical fixed-UTC expiry
-                        // rendering (the v86 valid_* precedent below).
-                        crate::validate::canonical_valid_time_opt(mem.effective_expires_at().as_deref()),
-                        metadata_json, mem.reflection_depth, mem.memory_kind.as_str(),
-                        mem.entity_id, mem.persona_version,
-                        citations_json, mem.source_uri, source_span_json,
-                        mem.confidence_source.as_str(), confidence_signals_json, mem.confidence_decayed_at,
-                        mentioned_entity_id, mem.lifecycle_state.as_str(), encrypted_envelope,
-                        cid_stamp.cid, cid_stamp.genesis,
-                        // v1.0.0 #1834 — claim-bitemporal validity, canonicalized
-                        // to the fixed UTC rendering at this funnel (pre-ship 3x7)
-                        // so the TEXT predicates compare instants correctly.
-                        crate::validate::canonical_valid_time_opt(mem.valid_from.as_deref()),
-                        crate::validate::canonical_valid_time_opt(mem.valid_until.as_deref()),
-                    ],
-                    |r| r.get(0),
-                ).map_err(|e| {
+                let actual_id: String = returning_drain_10607::insert_conflict_error_row(
+                    conn,
+                    mem,
+                    content_to_store,
+                    &tags_json,
+                    &metadata_json,
+                    &citations_json,
+                    source_span_json.as_deref(),
+                    confidence_signals_json.as_deref(),
+                    mentioned_entity_id.as_deref(),
+                    encrypted_envelope,
+                    &cid_stamp,
+                )
+                .map_err(|e| {
                     // Translate a UNIQUE constraint violation that
                     // raced past the SELECT into the typed error so
                     // callers see the same shape on TOCTOU as on the
@@ -18720,7 +18706,8 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
         // a HIDDEN holder and the same-id-under-a-tombstone case are #3699's
         // (the by-id newer-wins vote), not this arm's.
         let mut newer_wins_stmt = conn.prepare_cached(&INSERT_IF_NEWER_SQL)?;
-        let actual_id: String = newer_wins_stmt.query_row(
+        let actual_id: String = returning_drain_10607::query_returning_id_drained(
+            &mut newer_wins_stmt,
             params![
                 mem.id,
                 mem.tier.as_str(),
@@ -18766,8 +18753,8 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
                 // from the metadata carrier on the federation funnel (?34).
                 extract_kind_provenance(mem),
             ],
-            |r| r.get(0),
-        )?;
+        )?
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         // #2383 (N1) — invariant backstop; a no-op when the inbound row lost
         // the newer-wins tiebreak (our envelope is not the one on the row).
         reconcile_envelope_owner(conn, &actual_id, &mem.content, &seal)?;

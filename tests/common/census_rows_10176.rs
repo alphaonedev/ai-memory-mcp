@@ -256,6 +256,7 @@ pub(crate) const TOKEN_ROWS: &[(&str, usize, &str)] = &[
     ("tests/export_scope_desilence_1944.rs", 2, R_TOK_START),
     ("tests/failure_hook_acceptance_7103.rs", 4, R_TOK_START),
     ("tests/failure_injection_hooks_7029.rs", 4, R_TOK_START),
+    ("tests/failure_injection_sigkill.rs", 7, R_TOK_START),
     ("tests/federation_delete_wins_8744.rs", 1, R_TOK_NAME),
     ("tests/federation_erasure_replication_2446.rs", 3, R_TOK_START),
     ("tests/federation_peer_posture_3582.rs", 5, R_TOK_START),

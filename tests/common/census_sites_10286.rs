@@ -2317,6 +2317,15 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f84eb167337667e12470aac2befef7a0",
         "f84eb167337667e12470aac2befef7a0",
     ]),
+    ("tests/failure_injection_sigkill.rs", &[
+        "ac50725db9cc2f133035feea1848f8f9",
+        "ac50725db9cc2f133035feea1848f8f9",
+        "f09bc54453d174c009b82eef3d5b6961",
+        "f09bc54453d174c009b82eef3d5b6961",
+        "f09bc54453d174c009b82eef3d5b6961",
+        "027b5a5beef344955587933dd81fa843",
+        "027b5a5beef344955587933dd81fa843",
+    ]),
     ("tests/fed_checkpoint_lane_3075_pg.rs", &[
         "06674e344b00ab73bab8ec3beaf98ab3",
     ]),
