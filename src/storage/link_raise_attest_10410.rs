@@ -96,10 +96,15 @@ pub enum RaiseLinkAttestError {
     Database(String),
 }
 
+impl RaiseLinkAttestError {
+    /// Canonical user-facing message for a missing link.
+    pub const NOT_FOUND_MESSAGE: &'static str = "link not found";
+}
+
 impl std::fmt::Display for RaiseLinkAttestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotFound => f.write_str("link not found"),
+            Self::NotFound => f.write_str(Self::NOT_FOUND_MESSAGE),
             Self::Conflict(msg) => write!(f, "link raise conflict: {msg}"),
             Self::InvalidInput(msg) => write!(f, "link raise refused: {msg}"),
             Self::Database(msg) => write!(f, "link raise database error: {msg}"),
