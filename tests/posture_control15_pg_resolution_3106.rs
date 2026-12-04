@@ -342,7 +342,7 @@ fn certified_pg_config_reaches_all_pass() {
     let fingerprints = sb.path().join("peer-fingerprints.txt");
     std::fs::write(
         &fingerprints,
-        "example.org 0000000000000000000000000000000000000000000000000000000000000000\n",
+        "peer-1.example.org 0000000000000000000000000000000000000000000000000000000000000000\n",
     )
     .expect("write fingerprints");
     let fingerprints = fingerprints.to_string_lossy().into_owned();
