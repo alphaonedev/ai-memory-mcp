@@ -1034,7 +1034,9 @@ pub use link_raise_attest_10410::{
 pub(crate) mod reflect;
 mod version_vector_10397;
 use version_vector_10397::VersionVectorStampMode as VvMode;
-pub use version_vector_10397::insert_with_source_clock;
+pub use version_vector_10397::{
+    insert_with_conflict, insert_with_conflict_source_clock, insert_with_source_clock,
+};
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
 /// The existence-probe arms in [`migrations::migrate`] skip when a
@@ -3415,44 +3417,6 @@ pub fn recover_turn_idempotent(
             Err(e)
         }
     }
-}
-
-/// v0.7.0 fix campaign R1-M3 (#690) — insert a memory under an
-/// explicit [`ConflictMode`].
-///
-/// This is the substrate primitive every direct-DB writer that cares
-/// about collision semantics should reach for. Callers that want the
-/// legacy silent-merge behaviour (most of the existing surface) keep
-/// calling [`insert`] — it is now thin glue around
-/// `insert_with_conflict(.., ConflictMode::Merge)` so backward compat
-/// is preserved without invasive churn.
-///
-/// # Errors
-///
-/// * Bubbles up rusqlite errors from the underlying INSERT.
-/// * Under [`ConflictMode::Error`], returns a typed [`ConflictError`]
-///   when `(mem.title, mem.namespace)` already exists. The existing
-///   row is left untouched.
-/// * Under [`ConflictMode::Version`], returns an error when no free
-///   `title (N)` slot is found within the safety cap (see
-///   [`next_versioned_title`]).
-pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode) -> Result<String> {
-    insert_with_conflict_inner(conn, mem, mode, VvMode::LocalDerived)
-}
-
-/// #10397 / #9944 — source-row import variant of [`insert_with_conflict`]:
-/// preserves valid non-empty `metadata.version_vector` entries verbatim while
-/// bounding legacy clockless rows against far-future clock skew.
-///
-/// # Errors
-///
-/// Identical to [`insert_with_conflict`].
-pub fn insert_with_conflict_source_clock(
-    conn: &Connection,
-    mem: &Memory,
-    mode: ConflictMode,
-) -> Result<String> {
-    insert_with_conflict_inner(conn, mem, mode, VvMode::ImportPreserveSource)
 }
 
 fn insert_with_conflict_inner(

@@ -48,6 +48,44 @@ pub fn insert_with_source_clock(conn: &Connection, mem: &Memory) -> Result<Strin
     )
 }
 
+/// v0.7.0 fix campaign R1-M3 (#690) — insert a memory under an
+/// explicit [`super::ConflictMode`].
+///
+/// # Errors
+///
+/// * Bubbles up rusqlite errors from the underlying INSERT.
+/// * Under [`super::ConflictMode::Error`], returns a typed [`super::ConflictError`]
+///   when `(mem.title, mem.namespace)` already exists.
+/// * Under [`super::ConflictMode::Version`], returns an error when no free
+///   `title (N)` slot is found within the safety cap.
+pub fn insert_with_conflict(
+    conn: &Connection,
+    mem: &Memory,
+    mode: super::ConflictMode,
+) -> Result<String> {
+    super::insert_with_conflict_inner(conn, mem, mode, VersionVectorStampMode::LocalDerived)
+}
+
+/// #10397 / #9944 — source-row import variant of [`insert_with_conflict`]:
+/// preserves valid non-empty `metadata.version_vector` entries verbatim while
+/// bounding legacy clockless rows against far-future clock skew.
+///
+/// # Errors
+///
+/// Identical to [`insert_with_conflict`].
+pub fn insert_with_conflict_source_clock(
+    conn: &Connection,
+    mem: &Memory,
+    mode: super::ConflictMode,
+) -> Result<String> {
+    super::insert_with_conflict_inner(
+        conn,
+        mem,
+        mode,
+        VersionVectorStampMode::ImportPreserveSource,
+    )
+}
+
 /// Derive the `metadata` JSON value to persist for `mem` under `vv_mode`.
 pub(super) fn derive_insert_metadata(
     conn: &Connection,
