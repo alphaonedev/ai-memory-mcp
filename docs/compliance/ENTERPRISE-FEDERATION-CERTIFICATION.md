@@ -851,14 +851,17 @@ ai-memory doctor --posture enterprise-federation   # exits non-zero on ANY devia
 > multi-fingerprint allowlist under header-trust is a fleet-wide impersonation
 > lever. This is the ratified cert scope (500–1000 agents behind ONE proxy cert,
 > ≤ 50 peers). Under the certified / `asi-hard` posture the daemon **refuses to
-> boot** when `AI_MEMORY_ADMIN_HEADER_TRUST=1` AND per-agent binding is inactive
-> (`AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY` is not `enforce` AND zero
-> `agent_api_keys` enrolled) AND the inbound mTLS allowlist does **not** admit
-> **exactly one** fingerprint — refusing both `> 1` (multiple certs each free to
-> assert any identity) **and** `0` (no `--mtls-allowlist` at all: header-trust
-> with no client-cert layer, which nothing in the posture checks / `asi-hard`
-> KNOBS otherwise requires — strictly more exposed, not less). Decided **once at
-> boot**, never a per-request flip (`admin_header_trust_boot_refusal`,
+> boot** when `AI_MEMORY_ADMIN_HEADER_TRUST=1` UNLESS **one** of the two
+> permitted topologies holds: `AI_MEMORY_HTTP_REQUIRE_ATTESTED_IDENTITY=enforce`
+> **or** the inbound `--mtls-allowlist` admits **exactly one** fingerprint —
+> refusing both `> 1` (multiple certs each free to assert any identity) **and**
+> `0` (no `--mtls-allowlist` at all: header-trust with no client-cert layer,
+> which nothing in the posture checks / `asi-hard` KNOBS otherwise requires —
+> strictly more exposed, not less). Enrolling `agent_api_keys` under `advisory`
+> or `off` mode does **not** backstop header-asserted identity (#9947): unkeyed
+> `X-Agent-Id` principals remain `Binding::Claimed`. Decided **once at
+> boot** (and checked by `ai-memory doctor` via the exact same predicate),
+> never a per-request flip (`admin_header_trust_boot_refusal`,
 > `scripts/check-cert-removal-proof.sh`). The by-the-book single-proxy-cert
 > stand-up (**exactly one** fingerprint) is unaffected. The full per-agent cert →
 > `X-Agent-Id` enrollment lane (the `agent_api_keys` per-agent binding) is

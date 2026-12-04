@@ -3462,6 +3462,27 @@ fn identity_caller_signing_facts(
     facts.push(("signing".into(), signing));
 }
 
+/// #9947 — single-source-of-truth header-trust boot-gate check for `doctor`.
+/// Delegates directly to [`crate::handlers::admin_role::admin_header_trust_boot_refusal`]
+/// so `doctor` and `serve` boot can never disagree on permitted topologies.
+fn identity_admin_header_trust_refusal_9947(
+    posture_engaged: bool,
+    header_trust_enabled: bool,
+    mtls_allowlist_len: usize,
+    mode: crate::config::HttpIdentityMode,
+    enrolled: usize,
+) -> Option<String> {
+    crate::handlers::admin_role::admin_header_trust_boot_refusal(
+        crate::handlers::admin_role::AdminHeaderTrustBootInputs {
+            posture_engaged,
+            header_trust_enabled,
+            mtls_allowlist_len,
+            attested_identity_enforced: mode == crate::config::HttpIdentityMode::Enforce,
+            agent_api_key_count: enrolled,
+        },
+    )
+}
+
 /// #3147 / #3155 / #3434 — Identity section. Read-only: never generates a
 /// key, never rewrites modes. Surfaces the daemon keypair half-state, the
 /// #3198 key-dir posture, the CALLER id this process would sign as
@@ -3573,6 +3594,30 @@ fn section_identity_3147(
         notes.push(reason);
     } else {
         facts.push(("inert_enforce".into(), "no".into()));
+    }
+
+    // #9947: route doctor's identity section through the exact same pure
+    // `admin_header_trust_boot_refusal` predicate that `serve` boot enforces
+    // (zero duplicated boolean logic; keeps `ef_checks=25`). `doctor` inspects
+    // env + store without `serve`'s `--mtls-allowlist` flag, so `mtls_allowlist_len`
+    // is `0` here (fail-closed unless posture is off, header trust is off, or
+    // `HTTP_REQUIRE_ATTESTED_IDENTITY=enforce`).
+    let posture_engaged = crate::security_profile::is_asi_hard()
+        || crate::enterprise_federation_posture::resolve_enterprise_federation_posture_required()
+            .unwrap_or(true);
+    let header_trust_enabled = crate::handlers::admin_role::admin_header_trust_enabled();
+    if let Some(reason) = identity_admin_header_trust_refusal_9947(
+        posture_engaged,
+        header_trust_enabled,
+        0,
+        mode,
+        enrolled,
+    ) {
+        severity = severity_max(severity, Severity::Warning);
+        facts.push(("admin_header_trust_boot_gate".into(), "refuse".into()));
+        notes.push(reason);
+    } else {
+        facts.push(("admin_header_trust_boot_gate".into(), "permit".into()));
     }
     ReportSection {
         name: SECTION_IDENTITY.into(),
@@ -10791,5 +10836,50 @@ mod audit_unrecorded_9175 {
         );
         assert!(!missing.exists(), "#9175: the audit open creates no file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn doctor_identity_shares_admin_header_trust_boot_refusal_9947() {
+        use super::identity_admin_header_trust_refusal_9947;
+        use crate::config::HttpIdentityMode;
+        use crate::handlers::admin_role::{
+            AdminHeaderTrustBootInputs, admin_header_trust_boot_refusal,
+        };
+
+        for posture_engaged in [false, true] {
+            for header_trust_enabled in [false, true] {
+                for mode in [
+                    HttpIdentityMode::Off,
+                    HttpIdentityMode::Advisory,
+                    HttpIdentityMode::Enforce,
+                ] {
+                    for mtls_allowlist_len in [0usize, 1, 2, 16] {
+                        for enrolled in [0usize, 1, 100] {
+                            let doctor_verdict = identity_admin_header_trust_refusal_9947(
+                                posture_engaged,
+                                header_trust_enabled,
+                                mtls_allowlist_len,
+                                mode,
+                                enrolled,
+                            );
+                            let boot_verdict =
+                                admin_header_trust_boot_refusal(AdminHeaderTrustBootInputs {
+                                    posture_engaged,
+                                    header_trust_enabled,
+                                    mtls_allowlist_len,
+                                    attested_identity_enforced: mode == HttpIdentityMode::Enforce,
+                                    agent_api_key_count: enrolled,
+                                });
+                            assert_eq!(
+                                doctor_verdict, boot_verdict,
+                                "#9947 doctor/boot parity mismatch for posture={posture_engaged} \
+                                 trust={header_trust_enabled} mode={mode:?} \
+                                 allowlist={mtls_allowlist_len} enrolled={enrolled}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
