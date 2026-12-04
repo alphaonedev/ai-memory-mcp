@@ -26,8 +26,8 @@ use super::row_attest::sqlite::{
     was_armed_with,
 };
 use super::{
-    agent_pubkey, escalation_deferral, lineage_head, lineage_witness_event_type, read_lineage,
-    verify_agent_lineage, verify_agent_lineage_with_policy,
+    agent_pubkey, escalation_deferral, lineage_head, lineage_witness_event_type,
+    lineage_witness_hashes, read_lineage, verify_agent_lineage, verify_agent_lineage_with_policy,
 };
 use crate::identity::keypair::{
     self, agent_priv_path, agent_pub_path, archive_public_key_idempotent_at,
@@ -43,6 +43,40 @@ use crate::validate;
 
 /// Error prefix when the existing lineage chain fails verification before recovery.
 const ERR_UNVERIFIED_LINEAGE_CHAIN: &str = "refusing recovery on unverified lineage chain";
+
+/// Recovery-path lineage verification (#10159 S-F1 + #1831): verifies the
+/// full lineage chain, witnesses, and guardian policy into a
+/// [`VerifiedLineage`]. When `metadata.agent_pubkey` is `None` because the
+/// compromised key was explicitly revoked via `revoke_agent_pubkey`, falls
+/// back to the latest closed `agent_pubkey_history` row so guardian recovery
+/// can proceed on a revoked identity while still failing closed on any
+/// mismatched or missing key.
+pub(crate) fn verify_agent_lineage_for_recovery(
+    conn: &Connection,
+    agent_id: &str,
+    recovery_policy: &RecoveryPolicy,
+) -> Result<std::result::Result<VerifiedLineage, crate::identity::lineage::LineageError>> {
+    let records = read_lineage(conn, agent_id)?;
+    let witnesses = lineage_witness_hashes(conn, agent_id)?;
+    let bound = match agent_pubkey(conn, agent_id)? {
+        Some(active) => Some(active),
+        None => conn
+            .query_row(
+                "SELECT pubkey_b64 FROM agent_pubkey_history
+                 WHERE agent_id = ?1 AND superseded_at IS NOT NULL
+                 ORDER BY version DESC LIMIT 1",
+                params![agent_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?,
+    };
+    Ok(crate::identity::lineage::verify_lineage_with_recovery(
+        &records,
+        &witnesses,
+        bound.as_deref(),
+        Some(recovery_policy),
+    ))
+}
 /// Error prefix when a freshly built recovery record fails verification before commit.
 const ERR_UNVERIFIABLE_RECOVERY_RECORD: &str = "refusing to persist unverifiable recovery record";
 

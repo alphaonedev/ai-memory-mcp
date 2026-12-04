@@ -16060,46 +16060,6 @@ pub fn verify_agent_lineage_with_policy(
     ))
 }
 
-/// Recovery-path lineage verification (#10159 S-F1 + #1831): verifies the
-/// full lineage chain, witnesses, and guardian policy into a
-/// [`crate::identity::lineage::VerifiedLineage`]. When `metadata.agent_pubkey`
-/// is `None` because the compromised key was explicitly revoked via
-/// [`revoke_agent_pubkey`], falls back to the latest closed
-/// `agent_pubkey_history` row so guardian recovery can proceed on a revoked
-/// identity while still failing closed on any mismatched or missing key.
-pub(crate) fn verify_agent_lineage_for_recovery(
-    conn: &Connection,
-    agent_id: &str,
-    recovery_policy: &crate::identity::lineage::RecoveryPolicy,
-) -> Result<
-    std::result::Result<
-        crate::identity::lineage::VerifiedLineage,
-        crate::identity::lineage::LineageError,
-    >,
-> {
-    use rusqlite::OptionalExtension as _;
-    let records = read_lineage(conn, agent_id)?;
-    let witnesses = lineage_witness_hashes(conn, agent_id)?;
-    let bound = match agent_pubkey(conn, agent_id)? {
-        Some(active) => Some(active),
-        None => conn
-            .query_row(
-                "SELECT pubkey_b64 FROM agent_pubkey_history
-                 WHERE agent_id = ?1 AND superseded_at IS NOT NULL
-                 ORDER BY version DESC LIMIT 1",
-                params![agent_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?,
-    };
-    Ok(crate::identity::lineage::verify_lineage_with_recovery(
-        &records,
-        &witnesses,
-        bound.as_deref(),
-        Some(recovery_policy),
-    ))
-}
-
 /// THE lineage-aware resolver: the current authoritative key for
 /// `agent_id` (#1828 G13). ADVISORY/verdict-only this train (C6) —
 /// the `attest_write` enforcement hot path does NOT call this.
@@ -16268,7 +16228,7 @@ fn mint_recovery_record(
     // None while closing the `agent_pubkey_history` window), verify the head
     // against that latest closed history key so guardian recovery can still
     // proceed on a revoked identity without weakening tamper detection.
-    let verified = verify_agent_lineage_for_recovery(conn, agent_id, &policy)?
+    let verified = recovery_rebind::verify_agent_lineage_for_recovery(conn, agent_id, &policy)?
         .map_err(|e| anyhow::anyhow!("refusing recovery on unverified lineage chain: {e}"))?;
     let head = verified.head_record();
     // #10112 R-2: read quorum set and threshold from `&VerifiedLineage` only.

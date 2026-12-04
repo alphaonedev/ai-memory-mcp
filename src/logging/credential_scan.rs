@@ -205,6 +205,7 @@ const fn credential_key_ignorable(ch: char) -> bool {
                 | '\u{17b4}'..='\u{17b5}'
                 | '\u{180b}'..='\u{180d}'
                 | '\u{180f}'
+                | '\u{2065}'
                 | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}'
                 | '\u{ffa0}'
