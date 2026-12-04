@@ -68,10 +68,8 @@ const RESERVED_AGENT_ID: &str = "system";
 /// Exact refusal text `validate_agent_id` produces for [`RESERVED_AGENT_ID`].
 const RESERVED_REFUSAL: &str =
     "agent_id 'system' is reserved for internal use and cannot be supplied by wire callers";
-/// Prefix the authority layer puts on its refusal (`HeaderIdentityInvalid`).
+/// Prefix the authority layer (and handler-level `validate_agent_id`) puts on its refusal.
 const LAYER_REFUSAL_PREFIX: &str = "invalid agent_id: ";
-/// Prefix `sync_push` puts on its own, handler-level refusal of the same value.
-const HANDLER_REFUSAL_PREFIX: &str = "invalid x-agent-id: ";
 /// Exempt route family under test.
 const SYNC_PATH_PREFIX: &str = "/api/v1/sync/";
 /// Non-exempt control route.
@@ -398,7 +396,7 @@ fn assert_push_reached_handler(push: &[Row]) {
         !push.is_empty(),
         "no /sync/push request reached the receiver"
     );
-    let want = format!("{HANDLER_REFUSAL_PREFIX}{RESERVED_REFUSAL}");
+    let want = format!("{LAYER_REFUSAL_PREFIX}{RESERVED_REFUSAL}");
     for row in push {
         assert_eq!(
             row.status,
@@ -506,31 +504,53 @@ async fn federation_receive_family_sync_routes_are_exempt_9766() {
         1,
         "exactly one /sync/since request; rows={since:?}"
     );
+    // #9616 validates any present X-Agent-Id inside the sync_since handler
+    // itself (400 reserved refusal, never 403 attested_identity_required).
     assert_eq!(
         since[0].status,
-        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
         "since body={}",
         since[0].body
     );
-    assert_eq!(since[0].body["count"], 0, "since body={}", since[0].body);
-    assert_eq!(
-        since[0].body["memories"],
-        Value::Array(Vec::new()),
+    assert!(
+        since[0].body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(RESERVED_REFUSAL)),
         "since body={}",
         since[0].body
     );
     assert_push_reached_handler(&push);
 
-    // Pass 2 (record-only Enforce): proves /sync/push returns 200 OK with
-    // applied=1 (no downstream 403 attested_identity_required).
+    // Pass 2 (record-only Enforce): proves /sync/since and /sync/push return
+    // 200 OK (no downstream 403 attested_identity_required).
     let rx_ok = spawn_receiver(&sender, false).await;
     let cfg_ok = build_federation_config(&rx_ok.url, &sender);
+    ai_memory::federation::receive::catchup_once_for_tests(&cfg_ok).await;
     let tracker_ok = sync::broadcast_store_quorum(&cfg_ok, &memory("fed-9766-b", "ns-9766-fed"))
         .await
         .expect("store quorum tracker (record-only)");
     let _ = tracker_ok.finalise(std::time::Instant::now());
+    let since_ok = rows_for(&rx_ok.rows, ai_memory::handlers::routes::SYNC_SINCE);
     let push_ok = rows_for(&rx_ok.rows, ai_memory::handlers::routes::SYNC_PUSH);
     drop(rx_ok);
+    assert_eq!(since_ok.len(), 1, "Pass 2 /sync/since; rows={since_ok:?}");
+    assert_eq!(
+        since_ok[0].status,
+        StatusCode::OK,
+        "Pass 2 since body={}",
+        since_ok[0].body
+    );
+    assert_eq!(
+        since_ok[0].body["count"], 0,
+        "since body={}",
+        since_ok[0].body
+    );
+    assert_eq!(
+        since_ok[0].body["memories"],
+        Value::Array(Vec::new()),
+        "since body={}",
+        since_ok[0].body
+    );
     assert_push_succeeded(&push_ok);
 }
 
@@ -560,7 +580,6 @@ async fn daemon_runtime_family_sync_routes_are_exempt_9766() {
     )
     .await;
     let since = rows_for(&rx.rows, ai_memory::handlers::routes::SYNC_SINCE);
-    let push = rows_for(&rx.rows, ai_memory::handlers::routes::SYNC_PUSH);
     drop(rx);
 
     assert_eq!(
@@ -568,17 +587,32 @@ async fn daemon_runtime_family_sync_routes_are_exempt_9766() {
         1,
         "exactly one /sync/since request; rows={since:?}"
     );
+    // #9616 validates any present X-Agent-Id inside the sync_since handler
+    // itself (400 reserved refusal without `code`, never 403
+    // attested_identity_required). Because /sync/since returns 400,
+    // sync_cycle_once aborts the pull step before pushing; Pass 2 below proves
+    // both /sync/since and /sync/push succeed under Enforce mode.
     assert_eq!(
         since[0].status,
-        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
         "since body={}",
         since[0].body
     );
-    assert_eq!(since[0].body["count"], 0, "since body={}", since[0].body);
-    assert_push_reached_handler(&push);
+    assert!(
+        since[0].body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(RESERVED_REFUSAL)),
+        "since body={}",
+        since[0].body
+    );
+    assert!(
+        since[0].body.get("code").is_none(),
+        "a layer refusal carries `code`, the handler's does not; since body={}",
+        since[0].body
+    );
 
-    // Pass 2 (record-only Enforce): proves /sync/push returns 200 OK with
-    // applied=1 (no downstream 403 attested_identity_required).
+    // Pass 2 (record-only Enforce): proves /sync/since and /sync/push return
+    // 200 OK with applied=1 (no downstream 403 attested_identity_required).
     let rx_ok = spawn_receiver(&sender, false).await;
     kp_mod::save(&sender, rx_ok.key_dir()).expect("enrol daemon signing key (record-only)");
     let src_ok = scratch_db();
@@ -596,8 +630,16 @@ async fn daemon_runtime_family_sync_routes_are_exempt_9766() {
         &ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit(),
     )
     .await;
+    let since_ok = rows_for(&rx_ok.rows, ai_memory::handlers::routes::SYNC_SINCE);
     let push_ok = rows_for(&rx_ok.rows, ai_memory::handlers::routes::SYNC_PUSH);
     drop(rx_ok);
     assert!(res.is_ok(), "record-only sync_cycle_once failed: {res:?}");
+    assert_eq!(since_ok.len(), 1, "Pass 2 /sync/since; rows={since_ok:?}");
+    assert_eq!(
+        since_ok[0].status,
+        StatusCode::OK,
+        "Pass 2 since body={}",
+        since_ok[0].body
+    );
     assert_push_succeeded(&push_ok);
 }

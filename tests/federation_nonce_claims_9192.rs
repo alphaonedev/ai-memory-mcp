@@ -203,10 +203,16 @@ struct Host {
     rows: Rows,
 }
 
-/// The sender's keypair, enrolled (public half only) in `dir/keys`.
+/// Off-HOME key directory for a cell's scratch dir (under `key_dir_sandbox::pin()`,
+/// never under `$HOME`/`.local-runs/` which trips `#3355` on CI runners).
+fn key_dir_for(dir: &Path) -> PathBuf {
+    let tag = dir.file_name().expect("scratch dir has file_name");
+    key_dir_sandbox::pin().join(tag)
+}
+
+/// The sender's keypair, enrolled (public half only) in an isolated off-HOME key dir.
 fn enrol_alice(dir: &Path) -> kp_mod::AgentKeypair {
-    let _ = key_dir_sandbox::pin();
-    let key_dir = dir.join("keys");
+    let key_dir = key_dir_for(dir);
     key_dir_sandbox::mkdir_0700(&key_dir);
     // SAFETY: env mutation under env_lock (see require_sig_and_nonce).
     unsafe {
@@ -224,12 +230,19 @@ fn enrol_alice(dir: &Path) -> kp_mod::AgentKeypair {
 
 /// Enrol `alice`'s public key under a second id (a removed-and-re-added peer).
 fn reenrol_as(dir: &Path, alice: &kp_mod::AgentKeypair, agent_id: &str) {
+    let key_dir = key_dir_for(dir);
+    // `key_dir_sandbox::pin()` re-asserts `AI_MEMORY_KEY_DIR` to the sandbox
+    // root in integration tests (#3584); restore this cell's key_dir.
+    // SAFETY: env mutation under env_lock (see require_sig_and_nonce).
+    unsafe {
+        std::env::set_var("AI_MEMORY_KEY_DIR", &key_dir);
+    }
     let public_only = kp_mod::AgentKeypair {
         agent_id: agent_id.to_string(),
         public: alice.public,
         private: None,
     };
-    kp_mod::save_public_only(&public_only, &dir.join("keys")).expect("re-enrol alice");
+    kp_mod::save_public_only(&public_only, &key_dir).expect("re-enrol alice");
 }
 
 /// A receiver over `backend` (a second call is a daemon restart: a fresh
@@ -497,7 +510,7 @@ async fn cell_peer_readd(dir: &Path, backend: &Backend) {
         &push(&host, &alice, ALICE, &nonce, false).await,
         "first push",
     );
-    std::fs::remove_file(dir.join("keys").join(format!("{ALICE}.pub")))
+    std::fs::remove_file(key_dir_for(dir).join(format!("{ALICE}.pub")))
         .expect("remove the old enrolment");
     reenrol_as(dir, &alice, ALICE_READDED);
     assert_replay(

@@ -255,7 +255,10 @@ fn no_memories_trigger_rewrites_the_row_8341() {
     );
     let offenders: Vec<&str> = triggers
         .iter()
-        .filter(|(_, sql)| rewrites_memories(sql))
+        .filter(|(name, sql)| {
+            !ai_memory::storage::sync_seq::SYNC_SEQ_TRIGGERS.contains(&name.as_str())
+                && rewrites_memories(sql)
+        })
         .map(|(name, _)| name.as_str())
         .collect();
     assert!(
@@ -294,7 +297,10 @@ fn trigger_checker_flags_an_injected_rewriter_8341() {
     .expect("inject");
     let flagged: Vec<String> = memories_triggers(&conn)
         .into_iter()
-        .filter(|(_, sql)| rewrites_memories(sql))
+        .filter(|(name, sql)| {
+            !ai_memory::storage::sync_seq::SYNC_SEQ_TRIGGERS.contains(&name.as_str())
+                && rewrites_memories(sql)
+        })
         .map(|(name, _)| name)
         .collect();
     assert_eq!(flagged, vec!["injected_rewriter_8341".to_string()]);
@@ -653,6 +659,7 @@ fn ladder_reconciles_100k_bound_rows_under_the_bound_8341() {
             .map(|c| match c.as_str() {
                 "id" => "s.id || '-' || n.i".to_string(),
                 "title" => "s.title || '-' || n.i".to_string(),
+                "sync_seq" => "s.sync_seq + n.i".to_string(),
                 "metadata" => {
                     format!("json_set(s.metadata, '$.pubkey_bound_at', '{FORGED_BOUND_AT}')")
                 }

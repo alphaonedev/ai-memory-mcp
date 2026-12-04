@@ -88,6 +88,14 @@ fn run_sync(local: &Path, remote: &Path, direction: &str) -> (i32, serde_json::V
     let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .args([
             "--db",
             local.to_str().expect("utf-8 path"),
@@ -399,6 +407,13 @@ fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
                 "key_history_refused": 0,
                 "skipped_by_covenant": 0,
                 "refused": 0,
+                "links_applied": 0,
+                "links_refused": 0,
+                "links_conflict_kept": 0,
+                "links_attest_lowered": 0,
+                "links_attest_forged_skipped": 0,
+                "links_attest_relabeled": 0,
+                "link_warnings": [],
             }),
             "pulled 0 memories from remote",
         ),
@@ -410,6 +425,13 @@ fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
                 "pubkey_bindings_stripped": 0,
                 "skipped_by_covenant": 0,
                 "refused": 0,
+                "links_applied": 0,
+                "links_refused": 0,
+                "links_conflict_kept": 0,
+                "links_attest_lowered": 0,
+                "links_attest_forged_skipped": 0,
+                "links_attest_relabeled": 0,
+                "link_warnings": [],
             }),
             "pushed 0 memories to remote",
         ),
@@ -428,6 +450,22 @@ fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
                 "key_history_refused": 0,
                 "skipped_by_covenant": 0,
                 "refused": 0,
+                "links_applied": 0,
+                "links_refused": 0,
+                "links_conflict_kept": 0,
+                "links_attest_lowered": 0,
+                "links_attest_forged_skipped": 0,
+                "links_attest_relabeled": 0,
+                "link_warnings": [],
+                "push_links": {
+                    "links_applied": 0,
+                    "links_refused": 0,
+                    "links_conflict_kept": 0,
+                    "links_attest_lowered": 0,
+                    "links_attest_forged_skipped": 0,
+                    "links_attest_relabeled": 0,
+                    "link_warnings": [],
+                },
             }),
             "merged: pulled 0, pushed 1",
         ),
@@ -481,6 +519,14 @@ fn sync_8912_kept_destination_row_is_not_counted_as_applied() {
         let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+            .env(
+                ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+                "1",
+            )
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .args(["--db", local.to_str().expect("utf-8 path"), "sync"])
             .arg(&remote)
             .args(["--direction", direction])
@@ -543,6 +589,14 @@ fn spawn_blocked_sync(
     let mut child = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
+        .env(
+            ai_memory::identity::test_key_dir::TEST_WITNESS_GUARD_ENV,
+            "1",
+        )
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .args([
             "--db",
             local.to_str().expect("utf-8 path"),

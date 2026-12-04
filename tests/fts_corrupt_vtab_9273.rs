@@ -770,7 +770,7 @@ fn integrity_check_is_bounded_over_100k_rows_9273() {
     .expect("bulk rows");
     conn.execute_batch(&format!(
         "UPDATE bulk_9273 SET id = 'bound-9273-' || rowid, title = 'bound row ' || rowid, \
-         content = 'bound body token' || rowid; \
+         content = 'bound body token' || rowid, sync_seq = COALESCE(sync_seq, 0) + rowid; \
          INSERT INTO memories ({column_list}) SELECT {column_list} FROM bulk_9273; \
          DROP TABLE bulk_9273"
     ))
@@ -855,6 +855,9 @@ fn trigger_violation_9273(name: &str, sql: &str) -> Option<String> {
     let writes_row = MEMORIES_WRITES_9273.iter().any(|n| body.contains(n));
     let writes_index = INDEX_WRITES_9273.iter().any(|n| body.contains(n));
     let sync = FTS_SYNC_TRIGGERS_9273.contains(&name);
+    if ai_memory::storage::sync_seq::SYNC_SEQ_TRIGGERS.contains(&name) && !writes_index {
+        return None;
+    }
     match (sync, writes_row, writes_index) {
         (_, true, _) => Some(format!("{name}: writes memories from a memories trigger")),
         (false, _, true) => Some(format!("{name}: writes memories_fts outside the FTS sync")),

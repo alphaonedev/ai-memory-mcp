@@ -450,7 +450,9 @@ fn mcp_store_dedup_onto_an_unstamped_row_leaves_it_unstamped_3626() {
     {
         let conn = db::open(&db_path).expect("open");
         let mut legacy = mem("legacy", "team/ops", "slot-3626", "legacy text");
-        legacy.metadata = json!({});
+        // #910 — explicit scope=collective so the legacy unstamped row is
+        // readable to the named caller while staying unowned (no agent_id).
+        legacy.metadata = json!({"scope": "collective"});
         db::insert(&conn, &legacy).expect("seed unstamped");
     }
     let stored = mcp(
