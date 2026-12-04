@@ -35,14 +35,20 @@ const OVERSIZED_AFTER_SPLICE_PAD: usize = 65_400;
 
 fn install_bound_session_signer() -> (Connection, AgentKeypair) {
     let kp = keypair::generate(AGENT_10408).expect("generate session keypair");
+    // #10171: provision the agent's public key in the child's isolated
+    // out-of-database trust anchor (empty key dir is refused fail-closed).
+    let anchor_dir = keypair::resolved_default_key_dir_path().expect("child key dir");
+    keypair::save(&kp, &anchor_dir).expect("anchor keypair");
+    // #10012: register and bind BEFORE installing the session signer, matching
+    // stdio boot order (REFUSE_UNBOUND).
+    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
+    db::register_agent(&conn, AGENT_10408, "nhi", &[]).expect("register session agent");
+    db::bind_agent_pubkey_with_keypair(&conn, AGENT_10408, &kp).expect("bind session pubkey");
     let installed = session_signer::install_for_lib_test(AGENT_10408, kp.clone());
     assert_eq!(
         installed, AGENT_10408,
         "isolated child must install AGENT_10408 as the session signer"
     );
-    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
-    db::register_agent(&conn, AGENT_10408, "nhi", &[]).expect("register session agent");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_10408, &kp).expect("bind session pubkey");
     (conn, kp)
 }
 
@@ -962,10 +968,10 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
     let reflect_prod = prod_code_only(
         &fs::read_to_string(root.join("src/storage/reflect.rs")).expect("reflect.rs"),
     );
-    let reflect_fn = extract_fn_body(&reflect_prod, "reflect_with_hooks_inner");
+    let reflect_fn = extract_fn_body(&reflect_prod, "reflect_with_source_read");
     assert!(
         check_txn_enclosure_write_txn(reflect_fn, "seal_sync(", 1),
-        "#10408: reflect_with_hooks_inner must call seal_sync inside WriteTxn::begin"
+        "#10408: reflect_with_source_read must call seal_sync inside WriteTxn::begin"
     );
 
     let storage_prod = prod_code_only(
@@ -976,19 +982,19 @@ fn all_seal_sync_and_reseal_callers_are_audited_and_txn_wrapped_10408() {
         check_txn_enclosure_write_txn(consolidate_fn, "seal_sync(", 1),
         "#10408: consolidate_with_expected_versions must call seal_sync inside WriteTxn::begin"
     );
-    let entity_fn = extract_fn_body(&storage_prod, "entity_register");
+    let entity_fn = extract_fn_body(&storage_prod, "entity_register_as");
     assert!(
         check_txn_enclosure_in_write_txn(entity_fn, "seal_sync(", 1),
-        "#10408: entity_register must call seal_sync inside in_write_txn"
+        "#10408: entity_register_as must call seal_sync inside in_write_txn"
     );
-    let pending_fn = extract_fn_body(&storage_prod, "execute_pending_action_gated");
+    let pending_fn = extract_fn_body(&storage_prod, "execute_pending_effect");
     assert!(
         check_txn_enclosure_in_write_txn(pending_fn, "seal_sync(", 1),
-        "#10408: execute_pending_action_gated store arm must call seal_sync inside in_write_txn"
+        "#10408: execute_pending_effect store arm must call seal_sync inside in_write_txn"
     );
     assert!(
         check_txn_enclosure_in_write_txn(pending_fn, "reseal_row_sync(", 1),
-        "#10408: execute_pending_action_gated store arm must call reseal_row_sync inside in_write_txn"
+        "#10408: execute_pending_effect store arm must call reseal_row_sync inside in_write_txn"
     );
 
     let store_prod = prod_code_only(

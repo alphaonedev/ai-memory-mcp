@@ -1284,6 +1284,11 @@ mod tests {
             return;
         }
         let kp = crate::identity::keypair::generate(KEYED_OWNER_10011).expect("keypair");
+        // #10171: provision the agent's public key in the child's isolated
+        // out-of-database trust anchor (empty key dir is refused fail-closed).
+        let anchor_dir =
+            crate::identity::keypair::resolved_default_key_dir_path().expect("child key dir");
+        crate::identity::keypair::save(&kp, &anchor_dir).expect("anchor keypair");
         // The session agent is registered and bound BEFORE the signer exists,
         // as the stdio boot requires (#9926 REFUSE_UNBOUND); the rows then
         // run on a connection opened after install, armed by the funnel

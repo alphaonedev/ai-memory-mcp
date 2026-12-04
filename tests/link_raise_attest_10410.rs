@@ -32,8 +32,11 @@ use ai_memory::storage::link_raise_attest_10410::{
     RaiseLinkAttestError, RaiseLinkAttestRequest, RaiseLinkTestFault,
     link_attest_raised_signable_bytes, raise_link_attestation, raise_link_attestation_with_fault,
 };
+#[cfg(feature = "sal-postgres")]
+use ai_memory::store::StoreError;
 use ai_memory::store::sqlite::SqliteStore;
-use ai_memory::store::{CallerContext, MemoryStore, StoreError};
+use ai_memory::store::{CallerContext, MemoryStore};
+#[cfg(feature = "sal-postgres")]
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 
