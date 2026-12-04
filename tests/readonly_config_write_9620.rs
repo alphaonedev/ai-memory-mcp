@@ -21,6 +21,9 @@
 //! `$XDG_CONFIG_HOME` and working directory (never `set_var` in this
 //! process), so the pins cover the shipped entry point.
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -119,10 +122,10 @@ impl Sandbox {
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg)
             .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
-            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+            .env_remove(WITNESS_KEY_DIR_ENV)
+            .env_remove(RECORDER_KEY_DIR_ENV)
+            .env_remove(JUDGE_KEY_DIR_ENV)
+            .env_remove(STOPPER_KEY_DIR_ENV)
             // The boot key setup (#9574, PR 9578) writes signing keys. Point
             // it OUTSIDE the config root so this suite pins the default
             // config write alone and stays valid before and after that PR.
@@ -355,10 +358,10 @@ fn run_with_fsize_limit(sb: &Sandbox, argv: &[&str]) -> Output {
         .env("HOME", &sb.home)
         .env("XDG_CONFIG_HOME", &sb.xdg)
         .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
-        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+        .env_remove(WITNESS_KEY_DIR_ENV)
+        .env_remove(RECORDER_KEY_DIR_ENV)
+        .env_remove(JUDGE_KEY_DIR_ENV)
+        .env_remove(STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_KEY_DIR", sb.home.join("keydir"))
         .env_remove("AI_MEMORY_DB")
         .env_remove("AI_MEMORY_NO_CONFIG");

@@ -41,6 +41,9 @@
 //! test process, so nothing here races the shared `config::test_env_lock()`
 //! discipline (#2127 / #2146).
 
+use ai_memory::governance::audit::{
+    JUDGE_KEY_DIR_ENV, RECORDER_KEY_DIR_ENV, STOPPER_KEY_DIR_ENV, WITNESS_KEY_DIR_ENV,
+};
 use std::path::Path;
 
 use assert_cmd::Command;
@@ -88,10 +91,10 @@ fn ai_memory(db: &Path) -> Command {
     )
     .env("HOME", &home)
     .env("XDG_CONFIG_HOME", home.join(".config"))
-    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
-    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
-    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
-    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
+    .env_remove(WITNESS_KEY_DIR_ENV)
+    .env_remove(RECORDER_KEY_DIR_ENV)
+    .env_remove(JUDGE_KEY_DIR_ENV)
+    .env_remove(STOPPER_KEY_DIR_ENV)
     .env("AI_MEMORY_NO_CONFIG", "1")
     .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
     .args(["--db", db.to_str().expect("utf-8 db path")]);

@@ -2829,6 +2829,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
     },
     SiteRow {
         file: "src/test_support.rs",
+        site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_probe_10176",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "src/test_support.rs",
         site: "#[cfg(test)] mod test_support::#[cfg(test)] mod tests::#[cfg(unix)] fn child_env_refusal_texts_and_builder_routing_10176",
         op: Op::Use,
         reason: MULTI,
@@ -2890,6 +2896,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
     SiteRow {
         file: "tests/federation_nonce_claims_9192.rs",
         site: "fn enrol_alice",
+        op: Op::Write,
+        reason: PROCESS,
+    },
+    SiteRow {
+        file: "tests/federation_nonce_claims_9192.rs",
+        site: "fn reenrol_as",
         op: Op::Write,
         reason: PROCESS,
     },
@@ -6147,7 +6159,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 460;
+const ALLOWED_SITES_COUNT: usize = 462;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.
