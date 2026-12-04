@@ -3231,6 +3231,69 @@ class ProvenanceRefresh7699(RecaptureBase):
         self.assertIn('named-tests.txt', text)
 
 
+class FreshOutTests(RecaptureBase):
+    """--fresh-out allows run_cert.py to publish into a fresh scratch dir strictly under .local-runs/."""
+
+    SEED_BUNDLE = False
+
+    def retarget_script(self, out_expr, fix_expr=None):
+        script = self.root / 'scripts' / SCRIPT_NAME
+        src = script.read_text(encoding='utf-8')
+        body, n1 = re.subn(r'^OUT = (?:ROOT|EVIDENCE_DIR) / .*$', lambda _m: f'OUT = {out_expr}',
+                           src, flags=re.M)
+        self.assertEqual(n1, 1)
+        if fix_expr is not None:
+            body, n2 = re.subn(r'^FIX = (?:ROOT|FIXTURE_PARENT) / .*$', lambda _m: f'FIX = {fix_expr}',
+                               body, flags=re.M)
+            self.assertEqual(n2, 1)
+        script.write_text(body, encoding='utf-8')
+        return script
+
+    def run_cli(self, *cli_args):
+        script = self.root / 'scripts' / SCRIPT_NAME
+        env = self.base_env()
+        return subprocess.run([sys.executable, str(script), *cli_args], env=env,
+                              cwd=str(self.root), capture_output=True, text=True, check=False)
+
+    def test_default_without_fresh_out_still_refuses_uncommitted_scratch_dir(self):
+        ev = self.root / '.local-runs' / 'fresh-default-refused'
+        self.retarget_script(f'Path({str(ev)!r})')
+        done = self.run_cli()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('refusing to publish over a bundle', done.stderr)
+        self.assertFalse(ev.exists())
+
+    def test_fresh_out_refuses_path_outside_local_runs(self):
+        done = self.run_cli('--fresh-out')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('--fresh-out refused', done.stderr)
+        self.assertIn('not strictly under', done.stderr)
+
+    def test_fresh_out_refuses_symlink_target_under_local_runs(self):
+        (self.root / '.local-runs').mkdir(parents=True, exist_ok=True)
+        outside = self.root / 'outside-target'
+        outside.mkdir()
+        link = self.root / '.local-runs' / 'link-ev'
+        link.symlink_to(outside)
+        self.retarget_script(f'Path({str(link)!r})')
+        done = self.run_cli('--fresh-out')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('--fresh-out refused', done.stderr)
+        self.assertIn('symlink', done.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_fresh_out_succeeds_for_fresh_scratch_dir_under_local_runs(self):
+        ev = self.root / '.local-runs' / 'cert-out' / 'evidence'
+        fix = self.root / '.local-runs' / 'cert-out' / 'fix'
+        self.retarget_script(f'Path({str(ev)!r})', f'Path({str(fix)!r})')
+        done = self.run_cli('--fresh-out')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in ('posture-bare-env.out', 'posture-hardened-env.out',
+                     'posture-hardened-boot-refusal.out', 'posture-sqlcipher-pass.out',
+                     'posture-legs-exit-codes.txt', 'peer-fingerprints.txt', 'peer-attestation.json'):
+            self.assertTrue((ev / name).is_file(), name)
+
+
 class ImportStyle7652(unittest.TestCase):
     """#7652 (CodeQL py/import-and-import-from): no module is imported both ways."""
 

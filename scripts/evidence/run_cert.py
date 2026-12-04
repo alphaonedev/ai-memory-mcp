@@ -624,7 +624,7 @@ class Run:
             body, n_fix = re.subn(r"^FIX = (?:ROOT|FIXTURE_PARENT) / .*$", lambda _m: f"FIX = Path({str(fix)!r})", body, flags=re.M)
             ok = (n_out, n_fix) == (1, 1)
             # #7617: isolated, from stdin; __file__ is the checkout path, so ROOT is the checkout. No copy is written.
-            argv, stdin = [sys.executable, "-I", "-c", PY_LOADER, str(self.wt / rel)], body.encode("utf-8")
+            argv, stdin = [sys.executable, "-I", "-c", PY_LOADER, str(self.wt / rel), "--fresh-out"], body.encode("utf-8")
         else:
             body, n_out, n_fix = retarget_shell(src, ev, fix)
             ok = (n_out, n_fix) == (1, 1) and 'FIX="$FIX"' in body

@@ -643,6 +643,9 @@ def parse_args(argv):
     parser.add_argument("--cert", default=DEFAULT_CERT,
                         choices=sorted(CERT_PROFILES) + sorted(CERT_ALIASES),
                         help="cert bundle to recapture (default %(default)s)")
+    parser.add_argument("--fresh-out", action="store_true",
+                        help="allow publishing into a fresh non-symlink scratch directory strictly "
+                             "under .local-runs/ without a pre-committed MANIFEST.sha256")
     return parser.parse_args(argv)
 
 
@@ -1172,7 +1175,7 @@ def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     select_cert(args.cert)
     try:
-        return recapture()
+        return recapture(fresh_out=args.fresh_out)
     except SensitiveValueRemains as error:
         print("refusing to publish: %s; nothing was published" % error, file=sys.stderr)
         return 1
@@ -1191,7 +1194,32 @@ def fixtures_clean():
     return problem is None
 
 
-def recapture():
+def fresh_out_problem():
+    """Validate OUT for --fresh-out: must be a non-symlink path strictly under <repo>/.local-runs."""
+    if LOCAL_RUNS.is_symlink():
+        return "--fresh-out refused: %s is a symlink" % LOCAL_RUNS
+    anchor = real(ROOT) / ".local-runs"
+    cur = OUT
+    while True:
+        if cur.is_symlink():
+            return "--fresh-out refused: %s is a symlink" % cur
+        if cur == LOCAL_RUNS or cur == cur.parent:
+            break
+        cur = cur.parent
+    resolved = real(OUT)
+    if resolved == anchor or not is_under(resolved, anchor):
+        return "--fresh-out refused: OUT %s resolves to %s, which is not strictly under %s" % (
+            OUT, resolved, anchor)
+    try:
+        root_mode = os.lstat(str(OUT)).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(root_mode):
+        return "--fresh-out refused: %s exists and is not a directory" % OUT
+    return None
+
+
+def recapture(fresh_out=False):
     problem = home_problem(HOME)
     if problem is not None:
         print(problem, file=sys.stderr)
@@ -1211,6 +1239,11 @@ def recapture():
     sqlcipher_bin = resolve_binary(sqlcipher_setting)
     if not fixtures_clean():
         return 1
+    if fresh_out:
+        problem = fresh_out_problem()
+        if problem is not None:
+            print(problem, file=sys.stderr)
+            return 1
     for directory in guarded_dirs(tmpdir):
         problem = dir_problem(directory)
         if problem is not None:
@@ -1228,12 +1261,14 @@ def recapture():
               file=sys.stderr)
         return 1
     try:
-        return recapture_locked(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_date)
+        return recapture_locked(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_date,
+                                fresh_out=fresh_out)
     finally:
         os.close(lock)
 
 
-def recapture_locked(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_date):
+def recapture_locked(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_date,
+                     fresh_out=False):
     """The part of a run that needs the lock: recovery, the sandbox, the staged bundle."""
     problem = recover_leftovers()
     if problem is not None:
@@ -1241,32 +1276,39 @@ def recapture_locked(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_
         return 1
     try:
         make_sandbox()
-        # HEAD is required even on a first run; an invalid root must never skip the anchor.
-        committed, problem = committed_manifest()
-        if problem is None:
-            try:
-                root_mode = os.lstat(str(OUT)).st_mode
-            except FileNotFoundError:
-                problem = "the bundle root must exist as a real directory"
-            else:
-                if not stat.S_ISDIR(root_mode):
-                    problem = "the bundle root must be a real directory, never a symlink or file"
-        if problem is None:
-            problem = committed_bundle_problem(OUT, committed)
-        if problem is not None:
-            print("refusing to publish over a bundle that does not match its manifest as "
-                  "committed in git HEAD: %s (%s); commit the evidence directory, or "
-                  "restore it with git checkout, before recapturing" % (problem, OUT),
-                  file=sys.stderr)
-            return 1
+        if fresh_out:
+            problem = fresh_out_problem()
+            if problem is not None:
+                print(problem, file=sys.stderr)
+                return 1
+            committed = None
+        else:
+            # HEAD is required even on a first run; an invalid root must never skip the anchor.
+            committed, problem = committed_manifest()
+            if problem is None:
+                try:
+                    root_mode = os.lstat(str(OUT)).st_mode
+                except FileNotFoundError:
+                    problem = "the bundle root must exist as a real directory"
+                else:
+                    if not stat.S_ISDIR(root_mode):
+                        problem = "the bundle root must be a real directory, never a symlink or file"
+            if problem is None:
+                problem = committed_bundle_problem(OUT, committed)
+            if problem is not None:
+                print("refusing to publish over a bundle that does not match its manifest as "
+                      "committed in git HEAD: %s (%s); commit the evidence directory, or "
+                      "restore it with git checkout, before recapturing" % (problem, OUT),
+                      file=sys.stderr)
+                return 1
         return build_and_publish(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting,
-                                 run_date, committed)
+                                 run_date, committed, fresh_out=fresh_out)
     finally:
         remove_tree(SANDBOX)
 
 
 def build_and_publish(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run_date,
-                      committed):
+                      committed, fresh_out=False):
     """Build the bundle in a staging directory and publish it when every leg succeeded."""
     ensure_dirs(FIX)
     chmod_dir(FIX)  # holds the passphrase and keys: tightened on every run
@@ -1280,13 +1322,14 @@ def build_and_publish(tmpdir, default_bin, sqlcipher_bin, sqlcipher_setting, run
     ensure_dirs(stage)
     ensure_dirs(raw_dir)
     try:
-        copy_bundle(OUT, stage)
-        problem = committed_bundle_problem(stage, committed)  # nothing changed since
-        if problem is not None:
-            print("refusing to publish: the staged copy of the bundle does not match its "
-                  "manifest as committed in git HEAD: %s (%s)" % (problem, OUT),
-                  file=sys.stderr)
-            return 1
+        if not fresh_out:
+            copy_bundle(OUT, stage)
+            problem = committed_bundle_problem(stage, committed)  # nothing changed since
+            if problem is not None:
+                print("refusing to publish: the staged copy of the bundle does not match its "
+                      "manifest as committed in git HEAD: %s (%s)" % (problem, OUT),
+                      file=sys.stderr)
+                return 1
         legs = capture_legs(stage, raw_dir, tmpdir, default_bin, sqlcipher_bin,
                             sqlcipher_setting, run_date)
         if isinstance(legs, int):

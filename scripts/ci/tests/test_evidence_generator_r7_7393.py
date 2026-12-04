@@ -390,7 +390,7 @@ class PostureInMemory7617(ScratchCase):
             r.posture(Path("d-bin"), Path("s-bin"))
         argv = spy.python_runs()[0]
         self.assertEqual(argv[1:3], ["-I", "-c"], argv)
-        self.assertEqual(argv[-1], str(wt / rel))
+        self.assertEqual(argv[-2:], [str(wt / rel), "--fresh-out"])
         self.assertEqual([p for p in tree(wt) if "recapture-cert7" in p], [])
         self.assertEqual(r.bad, 0)
 
