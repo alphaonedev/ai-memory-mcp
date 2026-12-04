@@ -52,11 +52,10 @@ const FULLWIDTH_LAST: char = '\u{ff5e}';
 const MAX_PERCENT_DECODED: u8 = 0x7f;
 
 /// Invisible format characters a view drops (zero-width, bidi controls,
-/// word joiners, BOM).
-fn is_invisible_format(c: char) -> bool {
-    matches!(c,
-        '\u{00ad}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+/// word joiners, BOM). Delegates to [`crate::yaml_frontmatter::is_hidden_text_char`]
+/// (#9636 single hidden-character list).
+const fn is_invisible_format(c: char) -> bool {
+    crate::yaml_frontmatter::is_hidden_text_char(c)
 }
 
 /// Cyrillic and Greek letters that render as a Latin letter.

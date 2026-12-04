@@ -3205,4 +3205,19 @@ mod tests {
             "the floor must not silence unrelated sqlx targets"
         );
     }
+
+    #[test]
+    fn u2065_in_credential_key_is_still_redacted() {
+        let out = super::credential_scan::redact_connection_options(
+            "pass\u{2065}word=CANARY_U2065_SECRET",
+        );
+        assert!(
+            !out.contains("CANARY_U2065_SECRET"),
+            "U+2065 default-ignorable inside credential key must not bypass redaction: {out}"
+        );
+        assert!(
+            out.contains(super::URL_PASSWORD_MASK),
+            "expected mask in: {out}"
+        );
+    }
 }

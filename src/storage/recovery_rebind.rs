@@ -26,8 +26,8 @@ use super::row_attest::sqlite::{
     was_armed_with,
 };
 use super::{
-    agent_pubkey, escalation_deferral, lineage_head, lineage_witness_event_type, read_lineage,
-    verify_agent_lineage, verify_agent_lineage_with_policy,
+    agent_pubkey, escalation_deferral, lineage_head, lineage_witness_event_type,
+    lineage_witness_hashes, read_lineage, verify_agent_lineage, verify_agent_lineage_with_policy,
 };
 use crate::identity::keypair::{
     self, agent_priv_path, agent_pub_path, archive_public_key_idempotent_at,
@@ -43,6 +43,40 @@ use crate::validate;
 
 /// Error prefix when the existing lineage chain fails verification before recovery.
 const ERR_UNVERIFIED_LINEAGE_CHAIN: &str = "refusing recovery on unverified lineage chain";
+
+/// Recovery-path lineage verification (#10159 S-F1 + #1831): verifies the
+/// full lineage chain, witnesses, and guardian policy into a
+/// [`VerifiedLineage`]. When `metadata.agent_pubkey` is `None` because the
+/// compromised key was explicitly revoked via `revoke_agent_pubkey`, falls
+/// back to the latest closed `agent_pubkey_history` row so guardian recovery
+/// can proceed on a revoked identity while still failing closed on any
+/// mismatched or missing key.
+pub(crate) fn verify_agent_lineage_for_recovery(
+    conn: &Connection,
+    agent_id: &str,
+    recovery_policy: &RecoveryPolicy,
+) -> Result<std::result::Result<VerifiedLineage, crate::identity::lineage::LineageError>> {
+    let records = read_lineage(conn, agent_id)?;
+    let witnesses = lineage_witness_hashes(conn, agent_id)?;
+    let bound = match agent_pubkey(conn, agent_id)? {
+        Some(active) => Some(active),
+        None => conn
+            .query_row(
+                "SELECT pubkey_b64 FROM agent_pubkey_history
+                 WHERE agent_id = ?1 AND superseded_at IS NOT NULL
+                 ORDER BY version DESC LIMIT 1",
+                params![agent_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?,
+    };
+    Ok(crate::identity::lineage::verify_lineage_with_recovery(
+        &records,
+        &witnesses,
+        bound.as_deref(),
+        Some(recovery_policy),
+    ))
+}
 /// Error prefix when a freshly built recovery record fails verification before commit.
 const ERR_UNVERIFIABLE_RECOVERY_RECORD: &str = "refusing to persist unverifiable recovery record";
 
@@ -1310,10 +1344,11 @@ mod tests {
             db::register_agent(&conn, &agent, "ai:test", &[]).expect("register");
             db::enroll_lineage(&conn, &agent, &k_old, Some(&cold.public_base64())).expect("enroll");
             let txn = WriteTxn::begin(&conn).expect("begin arm tx");
-            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx_in_dir(
                 &txn,
                 &agent,
                 k_old.private.as_ref().expect("priv"),
+                Some(&anchor_dir),
             )
             .expect("verify proof");
             let armed = TxnArmed::arm_with_bound_proof(txn, proof).expect("arm");
@@ -1620,11 +1655,14 @@ mod tests {
         // (K_new installed on disk, no DB/disk divergence) AND conn must be poisoned.
         let disk_key = keypair::load(&fx.agent, &fx.anchor_dir).expect("load active key");
         assert_eq!(disk_key.public_base64(), k_new.public_base64());
+        let now = Utc::now().to_rfc3339();
         let probe = Memory {
             id: uuid::Uuid::new_v4().to_string(),
             namespace: "recovery-fault".to_string(),
             title: "probe-poisoned-after-restore-fail".to_string(),
             content: "must be refused".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
             ..Memory::default()
         };
         let write_err = db::insert(&conn, &probe).expect_err("poisoned conn must refuse write");

@@ -254,9 +254,13 @@ fn run_store_hooks_as(
     std::fs::create_dir_all(".local-runs").expect("create .local-runs");
     let tmp = tempfile::NamedTempFile::new_in(".local-runs").expect("tempfile");
     let conn = db::open(tmp.path()).expect("db::open");
-    let candidate = memory_with("deploy region west", CANDIDATE_CONTENT, candidate_metadata);
+    let candidate = memory_with(
+        "deploy region west",
+        CANDIDATE_CONTENT,
+        candidate_metadata.clone(),
+    );
     let candidate_id = db::insert(&conn, &candidate).expect("insert candidate");
-    let mem = memory("deploy region east", NEW_CONTENT);
+    let mem = memory_with("deploy region east", NEW_CONTENT, candidate_metadata);
     let actual_id = db::insert(&conn, &mem).expect("insert new");
     assert_ne!(actual_id, candidate_id, "the two seeds must be two rows");
     let existing = if legacy_pairs {

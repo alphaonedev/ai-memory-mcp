@@ -231,6 +231,20 @@ fn lifecycle_lineage_deliberately_keeps_tombstoned_ancestor() {
 fn dequarantine_clears_only_quarantined_rows() {
     let conn = test_db();
     let (open_id, tomb, quar) = seed_lifecycle_corpus(&conn, "ns/deq");
+    // Unattested quarantined row stays held (#9147 merge barrier).
+    assert!(
+        !dequarantine(&conn, &quar).unwrap(),
+        "unattested quarantined row must stay held"
+    );
+    // Mark the quarantined row agent_attested so dequarantine admits it.
+    conn.execute(
+        "UPDATE memories SET metadata = json_set(metadata, '$.attest_level', ?1) WHERE id = ?2",
+        rusqlite::params![
+            crate::identity::verify::AttestLevel::AgentAttested.as_str(),
+            quar
+        ],
+    )
+    .unwrap();
     // Quarantined → Open, idempotent, and returns true once.
     assert!(
         dequarantine(&conn, &quar).unwrap(),
