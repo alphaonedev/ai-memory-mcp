@@ -51,8 +51,8 @@ On each peer host:
 # postgres fixture
 docker compose -f packaging/docker-compose.postgres.yml up -d
 
-# ai-memory daemon with federation
-psql postgres://ai_memory:ai_memory_test@localhost:5433/postgres \
+# ai-memory daemon with federation (credentials supplied via ~/.pgpass / PGPASSFILE)
+psql -h localhost -p 5433 -U ai_memory -d postgres \
     -c 'CREATE DATABASE ai_memory_test_chaos'
 export AI_MEMORY_STORE_URL=postgres://ai_memory:ai_memory_test@localhost:5433/ai_memory_test_chaos
 ai-memory serve \

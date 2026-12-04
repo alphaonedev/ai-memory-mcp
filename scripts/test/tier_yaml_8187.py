@@ -516,14 +516,19 @@ def runs_on_labels(job):
 # job and every workflow-level key except ``jobs`` of its workflow; the residual is #6181.
 RUNS_ON_EXEMPT = {
     ("session-boot-lifetime.yml", "lifetime-tests"): (
-        "matrix leg on the macOS fleet runner; no tier credential, steps pinned (F20)",
+        "matrix leg on GitHub-hosted Ubuntu and macOS images; no tier credential",
         "${{ fromJSON(matrix.runner) }}",
-        frozenset({("ubuntu-latest",), ("self-hosted", "macos-fed")}),
+        frozenset({("ubuntu-latest",), ("macos-latest",)}),
     ),
     ("ci.yml", "mobile-cross-compile"): (
         "iOS and Android cross-compile on GitHub-hosted images",
         "${{ matrix.os }}",
         frozenset({("macos-latest",), ("ubuntu-latest",)}),
+    ),
+    ("clients-ci.yml", "sdk-typescript-native-platforms"): (
+        "SDK native platform install on GitHub-hosted images (#7117)",
+        "${{ matrix.os }}",
+        frozenset({("macos-latest",), ("windows-latest",)}),
     ),
     ("release.yml", "release"): (
         "release builds on GitHub-hosted images",

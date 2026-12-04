@@ -95,7 +95,10 @@ CHECK = "scripts/ci/check-tier-password.py"
 HELPER = "scripts/ci/tier_credential.py"
 CALL = 'if ! python3 -I ' + CHECK + ' --url-file "$url_file"; then'
 RUN = 'python3 -I ' + HELPER + ' run --url-file "$url_file"'
-STEP_IF = "if: needs.classify.outputs.docs_only != 'true' && matrix.tier == 'enterprise-fed'"
+STEP_IF = (
+    "if: needs.classify.outputs.cargo_skip != 'true' && matrix.tier == 'enterprise-fed' "
+    "&& env.LEG_SKIP != 'true' && contains(needs.classify.outputs.check_tiers, matrix.tier)"
+)
 CONFIGURE = "- name: Configure enterprise-fed tier"
 CLEANUP_MARK = "no ephemeral db to drop"
 
@@ -154,6 +157,7 @@ URL_LINES = frozenset((
     'echo "::error::enterprise-fed leg on $RUNNER_NAME is missing $url_file — the native pg tier URL is not'
     ' provisioned on this node"',
     CALL,
+    'if ! python3 -I scripts/ci/tier_cred_preflight.py --url-file "$url_file"; then',
     'if ! ' + RUN + ' -- psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \\"$CI_FED_DB\\";"; then',
     'if ! ' + RUN + ' --database "$CI_FED_DB" -- psql -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS age;'
     ' CREATE EXTENSION IF NOT EXISTS vector;"; then',
@@ -161,11 +165,7 @@ URL_LINES = frozenset((
     'python3 -I ' + HELPER + ' github-env --url-file "$url_file" --database "$CI_FED_DB"',
     'echo "::notice::[enterprise-fed] created ephemeral db $CI_FED_DB on the native tier ($RUNNER_NAME) and'
     ' pointed AI_MEMORY_TEST_POSTGRES_URL at it"',
-    RUN + ' --database "$CI_FED_DB" --export-url -- python3 scripts/test/pg_isolated_binary.py setup --db'
-    ' "$CI_FED_DB" --jobs 8 --emit-env >> "$GITHUB_ENV"',
     'echo "::warning::cannot drop $CI_FED_DB — $url_file missing on $RUNNER_NAME (leaked ephemeral db)"',
-    RUN + ' --export-url -- python3 scripts/test/pg_isolated_binary.py teardown --db "$CI_FED_DB" --run-id'
-    ' "$AI_MEMORY_TEST_PG_RUN_ID" \\',
     'if ' + RUN + ' -- psql -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \\"$CI_FED_DB\\" WITH (FORCE);"; then',
 ))
 
@@ -237,7 +237,7 @@ def wiring_problems(text):
         found.append("a failing check must `exit 1` with no other branch")
     if "continue-on-error" in "\n".join(step):
         found.append("the step sets continue-on-error")
-    if not any(ln.strip() == STEP_IF for ln in step[1:3]):
+    if not any(ln.strip() == STEP_IF for ln in step[1:5]):
         found.append("the step `if:` must be exactly `" + STEP_IF + "`")
     set_at = next((j for j, ln in enumerate(step) if ln.strip() == "set -euo pipefail"), None)
     if set_at is None or set_at > i:
@@ -304,7 +304,12 @@ def url_leaks(text):
     return found
 
 
-HEADER = "      - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)\n        "
+HEADER = (
+    "      - name: Configure enterprise-fed tier (per-job ephemeral db, enterprise-fed legs only)\n"
+    "        # #9852 - its own bound, so a hung database call names this step, not the job limit.\n"
+    "        timeout-minutes: 10\n"
+    "        "
+)
 
 
 def stage_text(target, body):
@@ -413,9 +418,9 @@ class TestTierPasswordWiring6181(unittest.TestCase):
             "URL read into a variable": ('          set -euo pipefail\n          # psql lives',
                                          '          set -euo pipefail\n          base_url="$(cat "$HOME/.x")"\n'
                                          '          # psql lives'),
-            "wrapper without the helper": (RUN + " --export-url -- python3 scripts/test/pg_isolated_binary.py teardown",
+            "wrapper without the helper": ('echo "::notice::[enterprise-fed] created',
                                            'AI_MEMORY_TEST_POSTGRES_URL="$u" python3 scripts/test/'
-                                           'pg_isolated_binary.py teardown'),
+                                           'pg_isolated_binary.py teardown\n          echo "::notice::[enterprise-fed] created'),
             "literal URL": ('echo "::notice::[enterprise-fed] created',
                             'echo "postgres://u:p@h/db"\n          echo "::notice::[enterprise-fed] created'),
         }
@@ -491,12 +496,13 @@ MESSAGE_NAMES = r"(?:url_file|RUNNER_NAME|CI_FED_DB)"
 ARG_NAMES = r"(?:CI_FED_DB)"
 MESSAGE_PREFIX = re.compile(r'echo "::(?:error|warning|notice)::')
 LOADER_RUN = re.compile(
-    r'^(?P<pre>if ! |if |PSQL=\()python3 -I ' + re.escape(HELPER)
+    r'^(?P<pre>if ! |if |PSQL=\(|[A-Za-z_]+=\$\(|)python3 -I ' + re.escape(HELPER)
     + r' run --url-file "\$url_file"(?: --database "\$CI_FED_DB")? -- psql(?P<tail>.*)$')
 LOADER_ENV = re.compile(
     r'^python3 -I ' + re.escape(HELPER) + r' github-env --url-file "\$url_file" --database "\$CI_FED_DB"(?: --age-url)?$')
+AGE_HEAL = 'if ! python3 -I scripts/ci/ensure-age-extension.py --url-file "$url_file"; then'
 # the reviewed arguments after `psql`, with every quoted word masked to Q by quote_masked
-PSQL_ARGS = r'(?: -v ON_ERROR_STOP=[01])?(?: -tAX| -tAc Q| -c Q)?'
+PSQL_ARGS = r'(?: -v ON_ERROR_STOP=[01])?(?: -tAX(?: -c Q)?| -tAc Q| -c Q)?'
 PSQL_ARRAY_MENTION = re.compile(r"PSQL")
 ARRAY_TOKEN = '"${PSQL[@]}"'
 
@@ -563,16 +569,21 @@ def message_echo(line):
 
 def loader_line(line):
     """True for a whole `run:` line that is exactly one reviewed loader call and nothing chained after it."""
-    if LOADER_ENV.match(line):
+    if line == AGE_HEAL or LOADER_ENV.match(line):
         return True
     call = LOADER_RUN.match(line)
     if not call:
         return False
+    pre = call.group("pre")
     masked = quote_masked(call.group("tail"), ARG_NAMES)
     if masked is None:
         return False
-    if call.group("pre") == "PSQL=(":
+    if pre == "PSQL=(":
         return bool(re.fullmatch(PSQL_ARGS + r"\)", masked))
+    if pre == "":
+        return bool(re.fullmatch(PSQL_ARGS + r"(?: \|\| echo Q)?", masked))
+    if pre.endswith("=$("):
+        return bool(re.fullmatch(PSQL_ARGS + r" \| tr -d Q\)", masked))
     return bool(re.fullmatch(PSQL_ARGS + r"(?: >/dev/null 2>&1)?; then", masked))
 
 
@@ -937,9 +948,11 @@ EXEMPT = "exempt_jobs"
 
 
 def self_hosted_rows():
-    """The table rows that may name a label that is not GitHub-hosted: their jobs are pinned step by step (F20)."""
-    return sorted(key for key, (_why, _pinned, label_sets) in RUNS_ON_EXEMPT.items()
-                  if any(not ty.HOSTED_LABEL.match(label) for labels in label_sets for label in labels))
+    """The table rows that may name a label that is not GitHub-hosted (or use fromJSON(matrix.runner)):
+    their jobs are pinned step by step (F20, F21)."""
+    return sorted(key for key, (_why, pinned, label_sets) in RUNS_ON_EXEMPT.items()
+                  if pinned == "${{ fromJSON(matrix.runner) }}"
+                  or any(not ty.HOSTED_LABEL.match(label) for labels in label_sets for label in labels))
 
 
 def exempt_pins(root=None):
@@ -1913,7 +1926,7 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         self.assertEqual(count_of(repo_problems(self.tree(), self.pins)), 0)
         mutants = {
-            "macos-fed moved to the tier label": text.replace('["self-hosted","macos-fed"]', '["self-hosted","linux-fed"]'),
+            "macos-fed moved to the tier label": text.replace('["macos-latest"]', '["self-hosted","linux-fed"]'),
             "extra self-hosted leg": text.replace("          - os: macos-fed\n",
                 '          - os: other\n            runner: \'["self-hosted","linux-fed"]\'\n          - os: macos-fed\n'),
             "runs-on no longer the matrix lookup": text.replace("${{ fromJSON(matrix.runner) }}", "[self-hosted, linux-fed]"),
@@ -1922,7 +1935,7 @@ class TestStrictLoaderPins8187(unittest.TestCase):
             with self.subTest(mutant=label):
                 self.assertIs(body != text, True)
                 problems = repo_problems(self.tree(replace={name: body}), self.pins)
-                self.assertTrue(any(name in p and "lifetime-tests" in p for p in problems), "%d problem lines" % len(problems))
+                self.assertTrue(any(name in p and ("lifetime-tests" in p or re.search(job_re("lifetime-tests"), p)) for p in problems), "%d problem lines" % len(problems))
 
     # --- r10: runs-on resolves no expression at all; exemptions are rows keyed by (workflow, job) ------------
 
@@ -2006,14 +2019,16 @@ class TestStrictLoaderPins8187(unittest.TestCase):
         self.assertIs(removed != ci, True, "the removal changed nothing")
         self.caught("ci.yml", removed, "mobile-cross-compile loses a leg")
         life = (WORKFLOWS / "session-boot-lifetime.yml").read_text(encoding="utf-8")
-        reordered = life.replace('\'["self-hosted","macos-fed"]\'', '\'["macos-fed","self-hosted"]\'')
+        reordered = life.replace('\'["macos-latest"]\'', '\'["macos-15"]\'')
         self.assertIs(reordered != life, True)
         problems = repo_problems(self.tree(replace={"session-boot-lifetime.yml": reordered}), self.pins)
         self.assertTrue(any_match(problems, job_re("lifetime-tests")), "%d problem lines" % len(problems))
 
     def test_the_exemption_table_has_exactly_the_three_real_rows_8187_f19(self):
         table = RUNS_ON_EXEMPT
-        self.assertEqual(sorted(table), [("ci.yml", "mobile-cross-compile"), ("release.yml", "release"),
+        self.assertEqual(sorted(table), [("ci.yml", "mobile-cross-compile"),
+                                         ("clients-ci.yml", "sdk-typescript-native-platforms"),
+                                         ("release.yml", "release"),
                                          ("session-boot-lifetime.yml", "lifetime-tests")])
         for key, (reason, pinned, label_sets) in table.items():
             self.assertTrue(reason and pinned.startswith("${{"), key)
@@ -2048,7 +2063,7 @@ class TestStrictLoaderPins8187(unittest.TestCase):
             "defaults.run.shell added": (text.replace("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash -x\nenv:\n", 1),
                                          "defaults"),
             "env value edited": (text.replace('CARGO_INCREMENTAL: "0"', 'CARGO_INCREMENTAL: "1"', 1), "env"),
-            "on gains an event": (text.replace("\non:\n", "\non:\n  pull_request:\n", 1), "on"),
+            "on gains an event": (text.replace("\non:\n", "\non:\n  issue_comment:\n", 1), "on"),
         }
         for label, (body, key) in mutants.items():
             with self.subTest(mutant=label):
