@@ -213,31 +213,18 @@ fn catchup_refuse(
     tracker.refused(peer_id, id, Some(row_ts), reason);
 }
 
-/// #3582 + #8788 — distinguish a peer-wide posture refusal (peer has NO
-/// declared namespace allowlist under `require_push_ns_scope`) from a per-row
-/// out-of-scope refusal against an explicit peer allowlist.
-///
-/// When the peer has no declared namespace scope, every row from that peer is
-/// refused because of operator posture/config, so the pull cursor MUST hold
-/// fail-closed (`tracker.deferred`) until the scope is configured (#3582).
-/// When the peer DOES declare an explicit allowlist (Layer 1) and a single
-/// row falls outside it, settle that row as `RefusalReason::NamespaceScope`
-/// so one out-of-scope row never halts later in-scope rows (#8788).
+/// #8788 + #9198 — every namespace-scope refusal in catch-up settles the
+/// delivered row as `RefusalReason::NamespaceScope` (recording one
+/// `RefusedRow`, bumping `federation_pull_rows_refused_total{reason="namespace_scope"}`,
+/// leaving receiver & sender rows untouched, and advancing the pull cursor past
+/// the refused row so a single unauthorized row never stalls catch-up).
 fn record_catchup_namespace_refusal(
     tracker: &mut super::pull_cursor::PullCursorTracker,
-    attest_cfg: &crate::federation::peer_attestation::PeerAttestationConfig,
     raw: &serde_json::Value,
     peer_id: &str,
     row_ts: &str,
-    memory_id: &str,
 ) {
-    if attest_cfg.has_allowlist()
-        && crate::federation::receive_auth::peer_declares_namespace_scope(Some(peer_id), attest_cfg)
-    {
-        catchup_refuse(tracker, raw, peer_id, row_ts, RefusalReason::NamespaceScope);
-    } else {
-        tracker.deferred(row_ts, memory_id);
-    }
+    catchup_refuse(tracker, raw, peer_id, row_ts, RefusalReason::NamespaceScope);
 }
 /// #8743 — the page size the peer applied to this window: its advertised
 /// `limit`, never above the default the catch-up request relies on.
@@ -752,17 +739,9 @@ pub(super) async fn catchup_once_with_store(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #3582 + #8788: hold cursor fail-closed when the peer has
-                    // no declared namespace scope; settle per-row out-of-scope
-                    // refusals against an explicit allowlist.
-                    record_catchup_namespace_refusal(
-                        &mut tracker,
-                        &attest_cfg,
-                        raw,
-                        &peer.id,
-                        &row_ts,
-                        &mem.id,
-                    );
+                    // #3582 + #8788 + #9198: settle every refused delivery as
+                    // `RefusalReason::NamespaceScope` without applying the row.
+                    record_catchup_namespace_refusal(&mut tracker, raw, &peer.id, &row_ts);
                     continue;
                 }
                 // #2715 (CB-11 / B-4) — per-write CONTENT attestation, the pull
@@ -910,15 +889,8 @@ pub(super) async fn catchup_once_with_store(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #3582 + #8788 — see SAL branch.
-                    record_catchup_namespace_refusal(
-                        &mut tracker,
-                        &attest_cfg,
-                        raw,
-                        &peer.id,
-                        &row_ts,
-                        &mem.id,
-                    );
+                    // #3582 + #8788 + #9198 — see SAL branch.
+                    record_catchup_namespace_refusal(&mut tracker, raw, &peer.id, &row_ts);
                     continue;
                 }
                 // #2715 (CB-11 / B-4) — per-write content attestation (see the
@@ -1183,15 +1155,8 @@ async fn catchup_once_legacy(
                     &mem,
                     existing_ns.as_deref(),
                 ) {
-                    // #3582 + #8788 — see SAL branch.
-                    record_catchup_namespace_refusal(
-                        &mut tracker,
-                        &attest_cfg,
-                        raw,
-                        &peer.id,
-                        &row_ts,
-                        &mem.id,
-                    );
+                    // #3582 + #8788 + #9198 — see SAL branch.
+                    record_catchup_namespace_refusal(&mut tracker, raw, &peer.id, &row_ts);
                     continue;
                 }
                 // #2715 (CB-11 / B-4) — per-write content attestation (see the
