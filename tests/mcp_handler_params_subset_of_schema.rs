@@ -81,6 +81,11 @@ const ALLOWED_READS: &[(&str, &str, &str)] = &[
     ),
     (
         "store",
+        "claimed_by",
+        "forward_action_transition_to_http in store/transport.rs; `claimed_by` is memory_action_transition's input (#8759)",
+    ),
+    (
+        "store",
         "from_agent",
         "forward_signal_send_to_http in store/transport.rs; `from_agent` is memory_signal_send's input",
     ),

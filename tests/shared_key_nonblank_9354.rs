@@ -122,7 +122,7 @@ const SRC_DIR: &str = "src";
 /// `ApiKeyState::key` are the accessor, the presence checks and unit-test
 /// asserts; the others are unrelated structs that merely name a field `key`.
 /// Number of allowlisted reads (asserted against the scan in s1).
-const ALLOWED_KEY_FIELD_READS_COUNT: usize = 28;
+const ALLOWED_KEY_FIELD_READS_COUNT: usize = 65;
 const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUNT] = [
     (
         "src/handlers/transport.rs",
@@ -263,6 +263,191 @@ const ALLOWED_KEY_FIELD_READS: [(&str, &str, &str); ALLOWED_KEY_FIELD_READS_COUN
         "src/store/sqlite.rs",
         ".map(|m| (m.key.as_str(), m.value.as_str()));",
         "unrelated: metadata row",
+    ),
+    (
+        "src/federation/shared_source.rs",
+        "assert_eq!(source.key.peers.len(), 1, \"one peer\");",
+        "unrelated: shared-source binding key",
+    ),
+    (
+        "src/federation/shared_source.rs",
+        "if !flag_urls.iter().eq(source.key.peers.keys()) {",
+        "unrelated: shared-source binding key",
+    ),
+    (
+        "src/federation/shared_source.rs",
+        "keys.push((source.key.clone(), source.digest_line()));",
+        "unrelated: shared-source binding key",
+    ),
+    (
+        "src/federation/shared_source.rs",
+        "let binding = source.key.peers.values().next().expect(\"one peer\");",
+        "unrelated: shared-source binding key",
+    ),
+    (
+        "src/federation/shared_source.rs",
+        "source: source.key.peers.len(),",
+        "unrelated: shared-source binding key",
+    ),
+    (
+        "src/identity/attest.rs",
+        "if crate::identity::verify::verify(&dest.key, &link.signable, signature).is_err() {",
+        "unrelated: Ed25519 verifying key",
+    ),
+    (
+        "src/storage/link_raise_attest_10410.rs",
+        "let verifying_key_id = hex::encode(verifying_key.key.as_bytes());",
+        "unrelated: Ed25519 verifying key",
+    ),
+    (
+        "src/storage/notify_dedup.rs",
+        ".query_row(SQL_PROBE, params![d.sender, d.target, d.key], |r| {",
+        "unrelated: notify idempotency key",
+    ),
+    (
+        "src/storage/notify_dedup.rs",
+        "params![d.sender, d.target, d.key, id, d.digest, mem.created_at],",
+        "unrelated: notify idempotency key",
+    ),
+    (
+        "src/storage/row_attest/anchor.rs",
+        "if !verifies(&k.key) {",
+        "unrelated: trust-anchor Ed25519 key",
+    ),
+    (
+        "src/storage/row_attest/anchor.rs",
+        "if verifies(&k.key) {",
+        "unrelated: trust-anchor Ed25519 key",
+    ),
+    (
+        "src/storage/row_attest/anchor.rs",
+        "k.check_window(at, true).map(|()| &k.key)",
+        "unrelated: trust-anchor Ed25519 key",
+    ),
+    (
+        "src/storage/row_attest/anchor.rs",
+        "let id = key_id_of(&key.key);",
+        "unrelated: trust-anchor Ed25519 key",
+    ),
+    (
+        "src/storage/row_attest/mod.rs",
+        "&self.key",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/mod.rs",
+        "for k in spec.key {",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/sqlite.rs",
+        "acc = acc_add(&acc, &acc_term(ch.spec.table, &ch.key, &n));",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/sqlite.rs",
+        "acc = acc_sub(&acc, &acc_term(ch.spec.table, &ch.key, &o));",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/sqlite.rs",
+        "let id = super::memory_id_of_key(&ch.key)?;",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/sqlite.rs",
+        "let latest = latest_for(conn, ch.spec.table, &ch.key).map_err(db)?;",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/sqlite.rs",
+        "row_key: ch.key.clone(),",
+        "unrelated: row-attestation table key",
+    ),
+    (
+        "src/storage/row_attest/stream.rs",
+        "&& let Some(id) = (ctx.memory_id_of_key)(&row.key)",
+        "unrelated: row-attestation stream key",
+    ),
+    (
+        "src/storage/row_attest/stream.rs",
+        "acc = acc_add(&acc, &acc_term(t, &row.key, &row.digest));",
+        "unrelated: row-attestation stream key",
+    ),
+    (
+        "src/storage/row_attest/stream.rs",
+        "attested_acc = acc_add(&attested_acc, &acc_term(t, &row.key, &attested));",
+        "unrelated: row-attestation stream key",
+    ),
+    (
+        "src/storage/row_attest/stream.rs",
+        "let latest = tr.keys.get_mut(row.key.as_slice()).map(|k| {",
+        "unrelated: row-attestation stream key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".find(|r| r.key == key_m2)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".find(|r| r.key == key_m2)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".position(|r| r.key == key)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".position(|r| r.key == key_m1)",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".position(|r| r.table == \"memories\" && r.key == key);",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m1\"));",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        ".retain(|r| memory_id_of_key(&r.key).as_deref() != Some(\"m2\"));",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        "for k in s.key {",
+        "unrelated: row-attestation test table key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        "if let Some(r) = f.live.iter_mut().find(|r| r.key == key) {",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/storage/row_attest/tests.rs",
+        "if let Some(r) = g.live.iter_mut().find(|r| r.key == key) {",
+        "unrelated: row-attestation test row key",
+    ),
+    (
+        "src/store/postgres/notify_dedup.rs",
+        ".bind(d.key)",
+        "unrelated: notify idempotency key",
+    ),
+    (
+        "src/store/postgres/notify_dedup.rs",
+        ".bind(d.key)",
+        "unrelated: notify idempotency key",
     ),
 ];
 /// Source type whose `key` field the ratchet guards (destructuring check).

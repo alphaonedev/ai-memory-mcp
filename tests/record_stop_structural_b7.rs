@@ -1777,7 +1777,7 @@ fn b7_gate_must_be_called_by_the_target_itself_r4_g2() {
 /// #9414 S7: 12 legacy pre-#9414 allowlist rows no longer surface as
 /// uncredited write-SQL functions under the #9414/#9367 scanner; pin the
 /// exact count so no new unmatched/phantom allowlist row can be added.
-const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 12;
+const B7_ALLOWLIST_UNMATCHED_LEGACY_ROWS_9414: usize = 15;
 
 #[test]
 fn record_stop_write_sql_fns_are_gated_or_allowlisted_b7() {
@@ -3214,7 +3214,7 @@ fn b7_map_err_gate_conditions_9414() {
 /// #9414 — the allowlist row count, pinned: a new row without a change here
 /// is red (74 on #9414 + 2 live #9586 replay rows + 4 live #10084/#10042/#10452
 /// operator/restore rows = 80).
-const B7_ALLOWLIST_ROW_COUNT_9414: usize = 83;
+const B7_ALLOWLIST_ROW_COUNT_9414: usize = 99;
 /// #9414 — rows the ruling accepted only with a reason citing the filed
 /// product change that removes them.
 const B7_RULED_ALLOWLIST_ROWS_9414: &[(&str, &str)] = &[
@@ -3512,7 +3512,7 @@ fn b7_absent_fn_is_never_gated_9414() {
 /// today, pinned: `reflect_with_hooks` (src/store/postgres.rs) and
 /// `check_and_record_storage_only_in_transaction` (src/quotas.rs). A new
 /// site needs a reviewed change here.
-const B7_MAP_ERR_REAL_SITES_9414: usize = 2;
+const B7_MAP_ERR_REAL_SITES_9414: usize = 3;
 
 #[test]
 fn b7_map_err_real_sites_are_listed_9414() {

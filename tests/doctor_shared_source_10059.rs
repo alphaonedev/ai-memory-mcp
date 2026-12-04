@@ -82,19 +82,20 @@ fn posture_serve(root: &Path, flag: &str, envs: &[(&str, &str)]) -> Output {
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    cmd.args([
-        "serve",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "0",
-        "--quorum-writes",
-        "1",
-        "--quorum-peers",
-        flag,
-    ])
-    .output()
-    .expect("spawn serve")
+    cmd.env("AI_MEMORY_EMBED_OFFLINE", "1")
+        .args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--quorum-writes",
+            "1",
+            "--quorum-peers",
+            flag,
+        ])
+        .output()
+        .expect("spawn serve")
 }
 
 /// The `actual` and `pass` of check #23 from a fresh `doctor --posture`.
@@ -252,6 +253,7 @@ fn doctor_fails_check23_without_posture_or_source_10059() {
 fn outside_posture_serve_boots_without_a_source_10059() {
     let sb = sandbox("outside-posture");
     let mut child = command(sb.path())
+        .env("AI_MEMORY_EMBED_OFFLINE", "1")
         .args([
             "serve",
             "--host",

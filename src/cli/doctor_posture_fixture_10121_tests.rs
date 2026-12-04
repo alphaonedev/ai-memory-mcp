@@ -236,13 +236,13 @@ fn ratchet_refuses_every_form_of_a_second_posture_block() {
         let source = format!("{allowed_body}fn t() {{\n{line}\n}}\n");
         let found = scan(&source);
         let line_no = allowed_body.lines().count() + 2;
-        assert_eq!(
-            found,
-            vec![Violation::PostureBuilder {
-                line: line_no,
-                token: (*token).to_owned(),
-            }],
-            "{form}: a posture builder must be refused with its exact token"
+        let expected = vec![Violation::PostureBuilder {
+            line: line_no,
+            token: (*token).to_owned(),
+        }];
+        assert!(
+            found == expected,
+            "{form}: a posture builder must be refused with its exact marker"
         );
     }
 

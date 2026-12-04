@@ -3380,7 +3380,7 @@ const NON_RUST: &[NonRustRow] = &[
     },
     NonRustRow {
         path: "scripts/check-bootstrap-cert-gate.sh",
-        mentions: 5,
+        mentions: 6,
         reason: TOOLING,
     },
     NonRustRow {
@@ -3435,7 +3435,7 @@ const NON_RUST: &[NonRustRow] = &[
     },
     NonRustRow {
         path: "scripts/qc-allowlists/exec-secret-argv-allow.txt",
-        mentions: 15,
+        mentions: 16,
         reason: TOOLING,
     },
     NonRustRow {

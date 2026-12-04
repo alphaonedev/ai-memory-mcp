@@ -64,6 +64,8 @@
 //! production call site, rather than passing vacuously on today's tree
 //! (M-TAUTOLOGICAL-TESTS).
 
+#[path = "common/cfg_test_modules.rs"]
+mod cfg_test_modules;
 #[path = "common/pathpin.rs"]
 mod pathpin;
 
@@ -338,6 +340,11 @@ fn seam_is_cfg_gated_to_test_builds_3523() {
 #[test]
 fn no_production_code_arms_the_agent_id_seam_3523() {
     let manifest = manifest_dir();
+    let prod_files: std::collections::HashSet<String> =
+        cfg_test_modules::production_sources(&manifest)
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
     let mut files = Vec::new();
     collect_rs_files(
         &pathpin::pin_rs_root(manifest.join("src"), pathpin::SRC_RS_MIN),
@@ -352,7 +359,7 @@ fn no_production_code_arms_the_agent_id_seam_3523() {
             .unwrap_or(file.as_path())
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == SEAM_DEFINITION_FILE {
+        if rel == SEAM_DEFINITION_FILE || !prod_files.contains(&rel) {
             continue;
         }
         let source = std::fs::read_to_string(file)

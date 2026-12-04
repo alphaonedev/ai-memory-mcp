@@ -88,6 +88,10 @@ fn ai_memory(db: &Path) -> Command {
     )
     .env("HOME", &home)
     .env("XDG_CONFIG_HOME", home.join(".config"))
+    .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+    .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
     .env("AI_MEMORY_NO_CONFIG", "1")
     .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
     .args(["--db", db.to_str().expect("utf-8 db path")]);

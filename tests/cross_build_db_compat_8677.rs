@@ -526,6 +526,7 @@ fn cli_binary_store_recall_serve_refuse_schema_ahead_byte_identical_std2() {
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &home)
+            .env("AI_MEMORY_EMBED_OFFLINE", "1")
             .env("XDG_CONFIG_HOME", &xdg)
             .env("TMPDIR", &tmp)
             .env("AI_MEMORY_NO_CONFIG", "1")

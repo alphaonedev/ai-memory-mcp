@@ -88,6 +88,11 @@ fn ai_memory(db: &Path) -> Command {
     let home = parent.join(CHILD_HOME_DIR);
     std::fs::create_dir_all(&home).expect("child HOME");
     cmd.env("HOME", &home)
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+        .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+        .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .env("AI_MEMORY_AUDIT_DIR", parent.join(SINK_DIR))

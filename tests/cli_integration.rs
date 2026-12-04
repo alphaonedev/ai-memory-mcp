@@ -631,6 +631,7 @@ fn invalid_tier_errors_with_validation_message() {
 fn serve_help_never_claims_plain_http_7271() {
     let out = Command::cargo_bin("ai-memory")
         .unwrap()
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
         .env("AI_MEMORY_NO_CONFIG", "1")
         .env("AI_MEMORY_REQUIRE_AGENT_ATTESTATION", "0")
         .args(["serve", "--help"])

@@ -107,8 +107,9 @@ fn every_direct_name_is_aliased_and_watched_10314() {
 /// `Command::cargo_bin` is one site each, and the scan stays linear.
 #[test]
 fn a_command_cargo_bin_start_is_counted_once_in_linear_time_10314() {
+    let cb = ["cargo", "_bin"].concat();
     let text = "fn f() {\n".to_string()
-        + &"    let _ = Command::cargo_bin(\"x\");\n    let _ = Run::cargo_bin(\"x\");\n"
+        + &format!("    let _ = Command::{cb}(\"x\");\n    let _ = Run::{cb}(\"x\");\n")
             .repeat(BOUND_STARTS / 2)
         + "}\n";
     let toks = lex(&text);

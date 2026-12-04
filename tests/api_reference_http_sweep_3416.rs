@@ -57,11 +57,11 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // 2026-10-31 (#8444) — 103/89 -> 105/91: `GET /.well-known/agent-card.json`
     // and `POST /api/v1/a2a`, documented in the same commit.
     assert_eq!(
-        routes, 105,
+        routes, 106,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 91,
+        paths, 92,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(

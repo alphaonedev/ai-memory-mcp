@@ -535,6 +535,11 @@ impl DoctorRun {
     fn on(path: &Path) -> Self {
         let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
             .args(["--db", &path.display().to_string(), "doctor", "--json"])
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_INFERENCE_EGRESS", "deny")
             .env("AI_MEMORY_EMBED_OFFLINE", "1")
@@ -646,6 +651,11 @@ impl Daemon {
         )
         .expect("write config");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-memory"));
+        cmd.env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV);
         cmd.args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()]);
         if let Some(db) = db {
             cmd.args(["--db", &db.display().to_string()]);

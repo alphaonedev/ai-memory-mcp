@@ -123,9 +123,14 @@ fn production_spawn_ctor_lines(path: &Path) -> Vec<usize> {
 
 #[test]
 fn chokepoint_no_raw_command_new_in_production() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src_dir = repo_src_dir();
-    let chokepoint =
-        pathpin::pin_file(Path::new(env!("CARGO_MANIFEST_DIR")).join(CHOKEPOINT_REL_PATH));
+    let chokepoint = pathpin::pin_file(manifest.join(CHOKEPOINT_REL_PATH));
+    let prod_files: std::collections::HashSet<String> =
+        cfg_test_modules::production_sources(manifest)
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
     assert!(
@@ -139,10 +144,15 @@ fn chokepoint_no_raw_command_new_in_production() {
         if path == &chokepoint {
             continue; // the audited chokepoint IS allowed to build a Command.
         }
-        if is_test_submodule_file(&src_dir, path) {
+        let rel_from_manifest = path
+            .strip_prefix(manifest)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_test_submodule_file(&src_dir, path) || !prod_files.contains(&rel_from_manifest) {
             // #3612 — a `#[cfg(test)]` submodule split out of its parent
-            // (`src/<mod>/tests/<name>.rs`) has no `mod tests` boundary of
-            // its own; it is test code end to end, like the in-file module.
+            // (`src/<mod>/tests/<name>.rs` or `#[cfg(test)] #[path = "..."]`)
+            // is test code end to end, like the in-file module.
             continue;
         }
         for line_no in production_spawn_ctor_lines(path) {

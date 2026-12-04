@@ -570,6 +570,11 @@ fn cli_store_refuses_each_form_with_exact_reason_8855() {
     for row in rows {
         let db_path = dir.join(format!("cli-{}.db", uuid::Uuid::new_v4()));
         let out = Command::new(env!("CARGO_BIN_EXE_ai-memory"))
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
+            .env_remove(ai_memory::governance::audit::WITNESS_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::RECORDER_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::JUDGE_KEY_DIR_ENV)
+            .env_remove(ai_memory::governance::audit::STOPPER_KEY_DIR_ENV)
             .env("AI_MEMORY_NO_CONFIG", "1")
             .env("AI_MEMORY_SECRET_SCREEN_MODE", "refuse")
             .args([

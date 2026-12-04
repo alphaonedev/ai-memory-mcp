@@ -79,6 +79,12 @@ fn touch_many_call_sites_are_pinned() {
         // apply_recall_post_ops), which were gated on the
         // now-deleted recall_touch_sync_enabled().
         ("src/store/sqlite.rs".to_string(), 1),
+        // governance/read_snapshot_guard_5235_tests.rs — cfg(test) module
+        // testing the read-snapshot guard, not a recall path.
+        (
+            "src/governance/read_snapshot_guard_5235_tests.rs".to_string(),
+            1,
+        ),
     ]
     .into();
     assert_eq!(

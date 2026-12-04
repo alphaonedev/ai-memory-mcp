@@ -78,8 +78,13 @@ const PINNED_READ_SITES: &[(&str, usize, &str)] = &[
     // --- store definitions ---
     (
         "src/storage/mod.rs",
-        14,
+        12,
         "the SQLite read definitions and their unit tests",
+    ),
+    (
+        "src/storage/lifecycle_erasure_tests.rs",
+        2,
+        "SQLite lifecycle-erasure unit tests split out of storage/mod.rs",
     ),
     (
         "src/store/mod.rs",

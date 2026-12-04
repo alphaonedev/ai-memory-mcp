@@ -9559,7 +9559,7 @@ mod tests {
         );
         assert!(
             !err_keys_msg.contains("agent_api_keys") && !err_keys_msg.contains("enroll per-agent"),
-            "refusal must NEVER cite enrolled agent keys as a fix or backstop: {err_keys_msg}"
+            "refusal must NEVER cite enrolled agent keys as a fix or backstop"
         );
 
         // (d) Header-trust OFF short-circuits (allowlist never read) → boot.
@@ -9625,7 +9625,7 @@ mod tests {
                                 assert!(
                                     !msg.contains("agent_api_keys")
                                         && !msg.contains("enroll per-agent"),
-                                    "refusal must never suggest enrolling keys: {msg}"
+                                    "refusal must never suggest enrolling keys"
                                 );
                             }
                         }

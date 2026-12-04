@@ -145,7 +145,9 @@ fn publish(src: &Path, dest: &Path) -> Output {
 )]
 fn publish_with(src: &Path, dest: &Path, extra_args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(bin());
-    cmd.env_clear().env("AI_MEMORY_NO_CONFIG", "1");
+    cmd.env_clear()
+        .env("AI_MEMORY_NO_CONFIG", "1")
+        .env("AI_MEMORY_TEST_WITNESS_GUARD", "1");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -401,6 +403,7 @@ fn w9_every_other_mode_or_serving_flag_is_refused_with_publish_3971() {
     for extra in rows {
         let out = Command::new(bin())
             .env_clear()
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
             .env("AI_MEMORY_NO_CONFIG", "1")
             .arg("wake-hub")
             .arg("--publish-snapshot")
@@ -569,6 +572,7 @@ fn w10_no_environment_variable_changes_the_publish_mode_3971() {
     for (key, value) in &rows {
         let out = Command::new(bin())
             .env_clear()
+            .env("AI_MEMORY_TEST_WITNESS_GUARD", "1")
             .env(key, value)
             .arg("wake-hub")
             .arg("--publish-snapshot")

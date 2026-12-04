@@ -130,6 +130,10 @@ const LOADER_SITES: &[(&str, &str)] = &[
         "federation POST request signing (same wire format and follow-up issue)",
     ),
     (
+        "src/federation/sync_daemon_push.rs",
+        "federation push request signing split out of daemon_runtime.rs (same wire format)",
+    ),
+    (
         "tests/wake_hub_readonly_modes_9562.rs",
         "string inventory of key-loading symbols a read-only mode must not reach",
     ),
@@ -491,11 +495,18 @@ fn base_scan() -> &'static Scan {
     })
 }
 
+/// R1 inventory allowlist: non-production static-inventory files that record
+/// `DAEMON_AUDIT_KEY` as a `OnceLock` static name without touching the key.
+const KEY_STATIC_INVENTORY: &[&str] = &[
+    "tests/store_url_env_guard_8168.rs",
+    "tests/store_url_env_guard_8168_statics.tsv",
+];
+
 fn violations(s: &Scan) -> Vec<String> {
     let mut v = Vec::new();
     let mut statics = BTreeSet::new();
     for (f, fx) in &s.files {
-        if fx.key_static && f != TYPED_SIGNER {
+        if fx.key_static && f != TYPED_SIGNER && !KEY_STATIC_INVENTORY.contains(&f.as_str()) {
             v.push(format!(
                 "R1: {f} names {KEY_STATIC} outside the typed signer"
             ));

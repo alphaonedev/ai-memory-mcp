@@ -41,8 +41,22 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     ("handlers/memories.rs", "promote_memory", 1),
+    ("identity/session_signer_funnel.rs", "seal_stored_row", 1),
+    ("portability/atom_columns.rs", "apply", 1),
+    ("storage/consolidate_dest.rs", "CONSOLIDATE_UPSERT_SQL", 1),
     ("storage/decontaminate.rs", "observe_and_release_sqlite", 1),
+    (
+        "storage/embed_cas.rs",
+        "SQL_UPDATE_EMBEDDING_IF_DOCUMENT",
+        1,
+    ),
     ("storage/lifecycle_write.rs", "set_lifecycle_state", 1),
+    ("storage/merge_barrier_9147.rs", "dequarantine", 1),
+    (
+        "storage/merge_version_4216.rs",
+        "bump_if_user_data_changed",
+        1,
+    ),
     ("storage/migrations.rs", "backfill_memory_cids", 1),
     ("storage/migrations.rs", "migrate", 5),
     ("storage/mod.rs", "INSERT_IF_NEWER_SQL", 1),
@@ -55,12 +69,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
         1,
     ),
     ("storage/mod.rs", "adopt_legacy_embedding_space", 1),
-    ("storage/mod.rs", "consolidate_with_expected_versions", 2),
+    ("storage/mod.rs", "consolidate_with_expected_versions", 1),
     ("storage/mod.rs", "crypto_erase_record_envelope", 1),
-    ("storage/mod.rs", "dequarantine", 1),
     ("storage/mod.rs", "fold_recall_accesses", 1),
     ("storage/mod.rs", "forget_scrub_cid_genesis", 1),
-    ("storage/mod.rs", "insert_with_conflict", 1),
+    ("storage/mod.rs", "insert_with_conflict_inner", 1),
     ("storage/mod.rs", "operator_dequarantine", 1),
     ("storage/mod.rs", "overwrite_full_row_by_id", 1),
     ("storage/mod.rs", "reconcile_envelope_owner", 1),
@@ -74,7 +87,18 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/mod.rs", "swarm_rewind", 1),
     ("storage/mod.rs", "touch", 1),
     ("storage/mod.rs", "touch_many", 1),
-    ("storage/pubkey_history.rs", "bind_agent_pubkey_no_tx", 1),
+    ("storage/pubkey_history.rs", "bind_agent_pubkey_no_tx_at", 1),
+    (
+        "storage/pubkey_history.rs",
+        "restamp_registration_genesis_cid",
+        1,
+    ),
+    (
+        "storage/pubkey_history.rs",
+        "restore_lineage_bindings_no_tx",
+        1,
+    ),
+    ("storage/row_attestation.rs", "SQL_SET_ROW_ATTESTATION", 1),
     (
         "storage/versioned_update_txn.rs",
         "update_with_expected_version_gated",
@@ -85,7 +109,7 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
 ];
 /// Total of [`PINNED_WRITE_SITES_8341`]; a second pin so a table edit that
 /// drops a row is visible in review.
-const PINNED_WRITE_SITE_TOTAL_8341: usize = 45;
+const PINNED_WRITE_SITE_TOTAL_8341: usize = 52;
 /// Source size ceiling for the scanner time bound (bytes).
 const SCAN_BOUND_BYTES: usize = 200_000;
 /// Wall-clock ceiling for scanning [`SCAN_BOUND_BYTES`].
