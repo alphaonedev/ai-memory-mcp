@@ -1751,7 +1751,7 @@ pub async fn raise_link_attest_handler(
     #[cfg(not(feature = "sal"))]
     {
         let conn = app.db.lock().await;
-        match crate::db::raise_link_attestation(&conn, &req) {
+        match crate::db::raise_link_attestation(&conn.0, &req) {
             Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
             Err(crate::storage::RaiseLinkAttestError::NotFound) => (
                 StatusCode::NOT_FOUND,
