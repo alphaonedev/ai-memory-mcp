@@ -293,7 +293,7 @@ echo "probe ok: A-pg features = [$(tr '\n' ' ' <<<"$FEATS_PG")]; A-driverless fe
 
 # A postgres DSN never connected (doctor --posture is env-only): the query
 # string is all that #15 machine-checks.
-PG_DSN_VERIFY_FULL="${AI_MEMORY_CERT_PG_DSN_VERIFY_FULL:-${AI_MEMORY_TEST_POSTGRES_URL:-postgres://u@db.internal:5432/mem?sslmode=verify-full}}"
+PG_DSN_VERIFY_FULL="postgres://u@db.internal:5432/mem?sslmode=verify-full"
 PG_DSN_REQUIRE_ONLY="postgres://u@db.internal:5432/mem?sslmode=require"
 
 # Failing posture rows (control names), one per line, parsed from the JSON.
@@ -401,6 +401,7 @@ leg_a_setup "$BIN_PG"
 
 # Certified pg config → doctor --posture exits 0, and #15 is the pg
 # compensating control (NOT the sqlcipher predicate).
+PG_DSN_VERIFY_FULL="${AI_MEMORY_CERT_PG_DSN_VERIFY_FULL:-${AI_MEMORY_TEST_POSTGRES_URL:-$PG_DSN_VERIFY_FULL}}"
 OUT_A="$EVIDENCE_DIR/pg-posture-pass.json"
 ERR_A="$EVIDENCE_DIR/pg-posture-pass.err"
 posture_env "$BIN_PG" 1 "$PG_DSN_VERIFY_FULL" > "$OUT_A" 2>"$ERR_A"
