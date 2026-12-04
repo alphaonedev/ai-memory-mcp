@@ -199,7 +199,8 @@ pub fn attest_decision_row(
 }
 
 /// SQLite v109 migration (#8542): idempotently add `decision_sig` and
-/// `decision_sig_version` to `pending_actions` (matching the Postgres twin
+/// `decision_sig_version` to `pending_actions` (canonical DDL:
+/// `migrations/sqlite/0092_v109_pending_decision_sig.sql`; Postgres twin:
 /// `migrations/postgres/0065_v109_pending_decision_sig.sql`).
 ///
 /// # Errors
