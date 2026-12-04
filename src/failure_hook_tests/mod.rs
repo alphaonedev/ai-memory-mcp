@@ -12,6 +12,8 @@ const MODE_ENV: &str = "AI_MEMORY_HOOK_CHILD_MODE";
 const DB_ENV: &str = "AI_MEMORY_HOOK_CHILD_DB";
 const AUTO_ENV: &str = "AI_MEMORY_HOOK_CHILD_AUTO";
 const EXPECT_ENV: &str = "AI_MEMORY_HOOK_EXPECT_OFFSET";
+#[cfg(feature = "sal-postgres")]
+const OWNED_PG_URL_ENV: &str = "AI_MEMORY_HOOK_CHILD_PG_URL";
 const HEALTHY_ID: &str = "healthy-capture-7029";
 const SQLITE_TEST: &str = "failure_hook_tests::active_sqlite_7029";
 const CLOCK_TEST: &str = "failure_hook_tests::active_clock_7029";
@@ -129,16 +131,12 @@ fn active_clock_7029() {
         (Some("-9223372036854775808"), 0),
     ];
     #[cfg(feature = "sal-postgres")]
-    let pg_url = pg_url_or_skip(CLOCK_TEST);
+    let _ = pg_url_or_skip(CLOCK_TEST);
     for (value, offset) in cases {
         let expected = offset.to_string();
         let mut env = vec![(MODE_ENV, "clock"), (EXPECT_ENV, expected.as_str())];
         if let Some(value) = value {
             env.push((CLOCK_ENV, value));
-        }
-        #[cfg(feature = "sal-postgres")]
-        if let Some(url) = pg_url.as_deref() {
-            env.push((PG_ENV, url));
         }
         let sandbox = crate::test_support::TestSandbox::new();
         assert_child(&crate::test_support::spawn_test_child(
@@ -153,7 +151,7 @@ fn active_postgres_7029() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     if let Ok(mode) = std::env::var(MODE_ENV) {
         runtime.block_on(async {
-            let url = std::env::var(PG_ENV).expect("parent-owned DB URL");
+            let url = std::env::var(OWNED_PG_URL_ENV).expect("parent-owned DB URL");
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
             if mode == "armed" {
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
@@ -205,14 +203,14 @@ fn active_postgres_7029() {
         PG_TEST,
         &[
             (MODE_ENV, "armed"),
-            (PG_ENV, url.as_str()),
+            (OWNED_PG_URL_ENV, url.as_str()),
             (FAIL_ENV, HOOK_TARGET_ID_7029),
         ],
     );
     let retry = crate::test_support::spawn_test_child(
         &sandbox,
         PG_TEST,
-        &[(MODE_ENV, "retry"), (PG_ENV, url.as_str())],
+        &[(MODE_ENV, "retry"), (OWNED_PG_URL_ENV, url.as_str())],
     );
     runtime.block_on(scenarios::pg::fault_pg_cleanup(admin, name, store));
     assert_child(&armed);
