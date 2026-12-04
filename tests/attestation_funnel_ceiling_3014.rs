@@ -78,15 +78,15 @@ const INVENTORY: &[(&str, &str, usize, &str)] = &[
     (
         "src/storage/mod.rs",
         "gate_unsigned_surface_attestation(",
-        1,
-        "sqlite entity_register — MCP + CLI + HTTP-sqlite (#3014).",
+        2,
+        "sqlite entity_register (#3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
         "src/store/postgres.rs",
         "gate_unsigned_surface_attestation(",
-        2,
+        3,
         "PostgresStore::entity_register + PostgresStore::reflect tenant branch \
-         (HTTP-pg); curator bypass_visibility exempt (#3014).",
+         (HTTP-pg; #3014) + approve_pending_action unsigned branch (#9953; 2026-12-04).",
     ),
     (
         "src/mcp/tools/reflect.rs",

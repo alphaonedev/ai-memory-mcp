@@ -63,12 +63,13 @@ const EMBEDDED_SEED: [u8; 32] = [9u8; 32];
 /// Plaintext API key whose hash is bound in the C-8 cell; it must never reach the artifact.
 const API_KEY_CANARY: &str = "pgnb-canary-10021-plaintext-api-key";
 
-/// The 45 dumped public tables, hand-written (the catalog of a migrated store minus
-/// `schema_version`).
-const EXPECTED_TABLES: [&str; 45] = [
+/// The 50 dumped public tables, hand-written (the catalog of a migrated store minus
+/// `schema_version` and `sync_seq_counter`).
+const EXPECTED_TABLES: [&str; 50] = [
     "a2a_task_memories",
     "a2a_tasks",
     "action_edges",
+    "action_transition_nonces",
     "actions",
     "agent_api_keys",
     "agent_lineage",
@@ -84,6 +85,7 @@ const EXPECTED_TABLES: [&str; 45] = [
     "confidence_shadow_observations",
     "embed_skip",
     "entity_aliases",
+    "federation_nonce_claims",
     "federation_push_dlq",
     "forget_tombstones",
     "kg_projection_outbox",
@@ -96,11 +98,13 @@ const EXPECTED_TABLES: [&str; 45] = [
     "memory_transcripts",
     "model_attestations",
     "namespace_meta",
+    "notify_dedup",
     "offloaded_blobs",
     "pending_actions",
     "recall_observations",
     "routine_runs",
     "routines",
+    "row_attestations",
     "signals",
     "signed_events",
     "signed_events_dlq",
@@ -108,16 +112,19 @@ const EXPECTED_TABLES: [&str; 45] = [
     "subscription_events",
     "subscriptions",
     "sync_peer_contact",
+    "sync_pull_seq",
     "sync_state",
     "token_cost_counters",
     "transcript_line_dedup",
 ];
 
-/// The 6 dumped public sequences, hand-written.
-const EXPECTED_SEQUENCES: [&str; 6] = [
+/// The 8 dumped public sequences, hand-written.
+const EXPECTED_SEQUENCES: [&str; 8] = [
     "confidence_shadow_observations_id_seq",
     "federation_push_dlq_id_seq",
     "kg_projection_outbox_id_seq",
+    "memories_sync_seq_pending",
+    "row_attestations_id_seq",
     "signed_events_dlq_dlq_id_seq",
     "subscription_dlq_id_seq",
     "subscription_events_id_seq",
@@ -128,11 +135,13 @@ const R_EXT: &str = "owned by extension; created by CREATE EXTENSION / target mi
 const R_AGE: &str =
     "AGE projection of public.memory_links; restore re-projects every memory_links row";
 const R_LEDGER: &str = "target's own migration ledger; restore requires equal MAX(version)";
+const R_SYNC_SEQ: &str =
+    "node-local sync_seq counter and epoch; restore advances head and re-mints epoch (#9082)";
 const R_GEN: &str = "generated; recomputed";
 
 /// Every relation (and generated column) deliberately not dumped, with its reason,
 /// hand-written, sorted by relation.
-const EXPECTED_EXCLUSIONS: [(&str, &str); 15] = [
+const EXPECTED_EXCLUSIONS: [(&str, &str); 16] = [
     ("ag_catalog.ag_graph", R_EXT),
     ("ag_catalog.ag_label", R_EXT),
     ("memory_graph._ag_label_edge", R_AGE),
@@ -148,6 +157,7 @@ const EXPECTED_EXCLUSIONS: [(&str, &str); 15] = [
     ("public.memories.target_agent_id_idx", R_GEN),
     ("public.memories.tsv", R_GEN),
     ("public.schema_version", R_LEDGER),
+    ("public.sync_seq_counter", R_SYNC_SEQ),
 ];
 
 /// Column types with a backup handler, hand-written. Every non-generated column of a
@@ -260,6 +270,13 @@ async fn seed_corpus(pool: &PgPool) {
     for (table, rows) in corpus::CORPUS {
         insert_rows(&mut tx, table, rows).await;
     }
+    // `session_replication_role = replica` bypasses the `memories_sync_seq_assign`
+    // trigger, so advance `sync_seq_counter.head` past the seeded rows (sync_seq 1..=2)
+    // so subsequent live writers assign fresh monotonic values (#9082).
+    sqlx::query("UPDATE public.sync_seq_counter SET head = GREATEST(head, 2) WHERE id = 1")
+        .execute(&mut *tx)
+        .await
+        .expect("advance sync_seq_counter");
     tx.commit().await.expect("seed commit");
 }
 
@@ -476,9 +493,9 @@ async fn round_trip_is_byte_exact_10021() {
     let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
     assert_eq!(
         got, want,
-        "#10021 backup must dump exactly the 45 public tables"
+        "#10021 backup must dump exactly the 50 public tables"
     );
-    assert_eq!(art.body.tables.len(), 45, "#10021 catalog table count");
+    assert_eq!(art.body.tables.len(), 50, "#10021 catalog table count");
     assert_eq!(art.body.tables[0].qualified(), FIRST_RESTORE_TABLE);
     for t in EXPECTED_TABLES {
         let rows = u64::try_from(corpus_rows(t).len()).expect("len");
@@ -512,9 +529,9 @@ async fn round_trip_is_byte_exact_10021() {
     assert_eq!(
         report,
         NativeRestoreReport {
-            tables: 45,
+            tables: 50,
             rows: corpus_row_total(),
-            sequences: 6,
+            sequences: 8,
             leases_clamped: 0,
             age_edges_projected: 1,
         }
@@ -522,7 +539,7 @@ async fn round_trip_is_byte_exact_10021() {
 
     assert_corpus_cells(&tgt.pool).await;
     let compared = assert_tables_equal(&src.pool, &tgt.pool, &[]).await;
-    assert_eq!(compared, 45, "#10021 compared table count");
+    assert_eq!(compared, 50, "#10021 compared table count");
 
     // Generated columns are recomputed on the target, equal to the hand-written values.
     let generated: (String, String, String) = sqlx::query_as(
@@ -630,10 +647,10 @@ async fn catalog_ratchet_every_relation_dumped_or_excluded_10021() {
         accounted += 1;
     }
     assert_eq!(
-        accounted, 62,
-        "#10021 catalog relation count (45 + 6 + 11 excluded)"
+        accounted, 70,
+        "#10021 catalog relation count (50 + 8 + 12 excluded)"
     );
-    assert_eq!(dumped.len() + seqs.len(), 51);
+    assert_eq!(dumped.len() + seqs.len(), 58);
 
     let gens: Vec<String> = sqlx::query_scalar(
         "SELECT format('%s.%s.%s', n.nspname, c.relname, a.attname) FROM pg_attribute a \
@@ -656,7 +673,8 @@ async fn catalog_ratchet_every_relation_dumped_or_excluded_10021() {
          JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE n.nspname = 'public' AND c.relkind = 'r' AND a.attnum > 0 \
-           AND NOT a.attisdropped AND a.attgenerated = '' AND c.relname <> 'schema_version' \
+           AND NOT a.attisdropped AND a.attgenerated = '' \
+           AND c.relname NOT IN ('schema_version', 'sync_seq_counter') \
          ORDER BY c.relname, a.attnum",
     )
     .fetch_all(&src.pool)
@@ -1146,7 +1164,7 @@ async fn mid_restore_failure_leaves_target_empty_and_retryable_10021() {
     restore(&tgt, &art.manifest, &art.data)
         .await
         .expect("retry succeeds");
-    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 45);
+    assert_eq!(assert_tables_equal(&src.pool, &tgt.pool, &[]).await, 50);
 }
 
 /// A dump taken while writers commit linked rows is one snapshot: it restores (FKs hold)
@@ -1325,7 +1343,7 @@ async fn restored_state_has_no_side_effect_and_signatures_verify_10021() {
     // Chains and every other table are byte-identical; leases differ only by the clamp.
     assert_eq!(
         assert_tables_equal(&src.pool, &tgt.pool, &["leases"]).await,
-        44
+        49
     );
     for t in ["audit_log", "attested_write_ledger", "memory_links"] {
         let q = format!("public.{t}");

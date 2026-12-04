@@ -63,12 +63,20 @@ pub(crate) const REASON_AGE: &str =
 /// Exclusion reason: the migration ledger.
 pub(crate) const REASON_LEDGER: &str =
     "target's own migration ledger; restore requires equal MAX(version)";
+/// Exclusion reason: the node-local `sync_seq` counter and epoch (#9082).
+pub(crate) const REASON_SYNC_SEQ_COUNTER: &str =
+    "node-local sync_seq counter and epoch; restore advances head and re-mints epoch (#9082)";
 /// Exclusion reason: a generated column.
 pub(crate) const REASON_GENERATED: &str = "generated; recomputed";
 
 /// The migration ledger, never dumped (restore requires equal versions).
 const LEDGER_SCHEMA: &str = "public";
 const LEDGER_TABLE: &str = "schema_version";
+/// Node-local `sync_seq` counter/epoch singleton (#9082), pre-populated by v107
+/// migration and never dumped; restore advances `head` and re-mints `epoch`.
+const SYNC_SEQ_COUNTER_TABLE: &str = "sync_seq_counter";
+/// Table whose `sync_seq` watermark drives `sync_seq_counter.head` after restore.
+const MEMORIES_TABLE: (&str, &str) = ("public", "memories");
 /// The AGE extension's own catalog schema.
 const AGE_CATALOG_SCHEMA: &str = "ag_catalog";
 /// The table whose rows AGE projects.
@@ -257,6 +265,8 @@ async fn read_catalog(tx: &mut Transaction<'_, Postgres>) -> StoreResult<Catalog
             Some(REASON_AGE)
         } else if schema == LEDGER_SCHEMA && name == LEDGER_TABLE {
             Some(REASON_LEDGER)
+        } else if schema == LEDGER_SCHEMA && name == SYNC_SEQ_COUNTER_TABLE {
+            Some(REASON_SYNC_SEQ_COUNTER)
         } else if kind == "v" || kind == "m" {
             Some(REASON_VIEW)
         } else {
@@ -882,6 +892,25 @@ pub(super) async fn native_restore_pg(
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("native restore: triggers on", e))?;
+
+    if has(MEMORIES_TABLE) {
+        let has_counter: bool =
+            sqlx::query_scalar("SELECT to_regclass('public.sync_seq_counter') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("native restore: probe sync_seq_counter", e))?;
+        if has_counter {
+            sqlx::query(
+                "UPDATE public.sync_seq_counter \
+                 SET head = GREATEST(head, COALESCE((SELECT MAX(sync_seq) FROM public.memories), 0)), \
+                     epoch = replace(gen_random_uuid()::text, '-', '') \
+                 WHERE id = 1",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| to_store_err("native restore: reset sync_seq_counter", e))?;
+        }
+    }
 
     let age_edges_projected = if age_present && has(LINKS_TABLE) {
         reproject_links(&mut tx).await?

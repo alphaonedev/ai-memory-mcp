@@ -258,7 +258,10 @@ fn unregistered_agent_bind_leaves_no_history_row_3464() {
     let kp = keypair("ai:ghost-3464");
     let err = ai_memory::db::bind_agent_pubkey_with_keypair(&conn, "ai:ghost-3464", &kp)
         .expect_err("binding to an unregistered agent must be refused");
-    assert!(err.to_string().contains("not registered"), "got: {err}");
+    assert!(
+        format!("{err:#}").contains("not registered"),
+        "got: {err:#}"
+    );
     assert!(
         ai_memory::db::agent_pubkey_versions(&conn, "ai:ghost-3464")
             .expect("history")
