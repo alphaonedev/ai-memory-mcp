@@ -12,7 +12,7 @@
 > (`docs/audit/3x7-v1-cutline-ruling-2026-08-01.md`) is the standard this
 > certification answers to; this document is the evidence-bound answer.
 
-Last LIVE bind (historical, no live bind while VOID): `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5` (the re-assembled batch-6 tip;
+**Binds to:** `eb6efd9f9da7b5da1bb44dc79e5828b6b64f001c` (2026-12-04 §7 re-issue at the v1.0.0 GA code-freeze tip; §5.4(2)–(5) re-run at this exact SHA per §7 — posture legs 25/25 PASS exits 2/2/1/0, acceptance battery 196/196 + sal-postgres 65/65 PASS, removal proof 15/15 PROVEN, bootstrap-cert-gate PASS against live PG 19.0; evidence in `docs/compliance/evidence/cert-eb6efd9f9/`). Prior bind `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5` (the re-assembled batch-6 tip;
 re-issued 2026-10-02 after **3 §7-watched federation-wire files changed** since the prior bind
 `eba96b307` — 74 changed lines, **49 of them code**, from five commits — §5.4(2)–(5) re-run at the
 new SHA per §7). The 2026-09-26 re-issue at `eba96b307`, the 2026-09-23 re-issue at `eae99be43`, the 2026-09-22 re-issue at `92209ad91`, the 2026-09-21 re-issue at `f32c18dad`, the 2026-09-12 #3607 re-bind at `ab6f2175`, the 2026-09-11
@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **VOID as of 2026-10-28** (§7 fired again by #2967, `src/federation/receive_auth.rs`, recorded in the §7 firing ledger; no live claim; the certification had already EXPIRED as of 2026-10-07 when §7 fired: 4 watched federation-wire files changed after the `385da3a05` bind; re-measurement and re-issue pending under WP-B1, #6063; the last LIVE claim was the 2026-10-02 re-issue at `385da3a05`)
+## STATUS — **LIVE as of 2026-12-04** (§7 re-issue bound to `eb6efd9f9da7b5da1bb44dc79e5828b6b64f001c`, evidence in `docs/compliance/evidence/cert-eb6efd9f9/`; 25/25 posture checks PASS exits 2/2/1/0, 15/15 removal-proof controls PROVEN, live PG 19.0 bootstrap-cert-gate PASS; supersedes the 2026-10-02 `385da3a05` bind and 2026-10-07..2026-12-04 VOID/EXPIRED ledger)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
@@ -79,7 +79,7 @@ certification and triggers re-cert** (see §7).
 > for the evidence table and the behaviour-change paragraph.
 
 > **Landing-SHA note (why the binding SHA and the SHA you are reading
-> first differ).** The certification **binds to** `e22bc93c`, but the
+> first differ).** The certification is bound to `e22bc93c`, but the
 > original artifacts — this document, the removal-proof harness, and the
 > `enterprise-deployment.md` supersession note — could not exist at
 > `e22bc93c`, because they are what got committed *on top of* it. They
@@ -942,7 +942,7 @@ permissive one named here, so a reader must not assume the control:
 `ai-memory doctor --posture enterprise-federation` renders PASS/FAIL per
 requirement and **exits non-zero on any deviation of the running process**
 (the ruling's "a non-zero exit is falsifiable" bar). [`run_posture`](../../src/cli/doctor.rs)
-returns **0 iff all 23 checks pass, else 2**
+returns **0 iff all 25 checks pass, else 2**
 (the posture grew 16 → 18 when #2918/#2911 landed checks #17
 boot-refusal-env self-attest and #18 FED-RQ-03, then **18 → 19 when #2954
 landed check #19 append-only-audit-spine-armed** — append-only spine ON
@@ -1591,7 +1591,7 @@ is observed:**
    mismatch against those pins.
 
 **Expiry / re-cert trigger.** This certification binds to the SHA in the
-**Binds to:** line at the head of this document (historical mint `e22bc93c`;
+top bind-header line at the head of this document (historical mint `e22bc93c`;
 the re-issue chain is recorded in the "Status at …" sections below — the
 SHA is deliberately NOT restated here, because a restated bind drifted six
 re-issues behind the head line before #3966 caught it, and the gate's
@@ -2084,8 +2084,8 @@ bound determination is the 2026-10-02 re-issue at
 `385da3a054c4f82bcdfd51ec2d8f07ca4947f9a5`, the same commit the banner names as
 the last LIVE claim. Gate output at this change: `check-cert-expiry: PASS —
 federation-wire surface changed AND cert doc re-issued/voided in the same
-change (...; banner EXPIRED - → VOID -)` and `check-cert-expiry: banner
-STATUS=VOID — the doc makes no live claim; nothing to hold it to`. The §8
+change (...; banner EXPIRED - → VOID -)` and `check-cert-expiry:
+banner voided — the doc makes no live claim; nothing to hold it to`. The §8
 statuses below are historical records of earlier binds, not a live claim.
 
 **Re-cert trigger — FIRED by #8743, #8788 and #8789 (`src/federation/mod.rs`,
