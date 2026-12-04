@@ -30341,16 +30341,26 @@ impl MemoryStore for PostgresStore {
                 row.try_get::<Option<String>, _>("cid")
                     .map_err(|e| to_store_err("read source cid", e))?,
             );
-            let priority: i32 = row.try_get("priority").unwrap_or(5);
+            let priority: i32 = row
+                .try_get::<Option<i32>, _>("priority")
+                .map_err(|e| to_store_err("read source priority", e))?
+                .unwrap_or(5);
             max_priority = max_priority.max(priority);
             // v1.0.0 #2935 — running min over the source confidences.
             let source_confidence: f64 = row
-                .try_get("confidence")
+                .try_get::<Option<f64>, _>("confidence")
+                .map_err(|e| to_store_err("read source confidence", e))?
                 .unwrap_or(crate::models::DEFAULT_CONFIDENCE);
             min_confidence = min_confidence.min(source_confidence);
-            let access_count: i64 = row.try_get(field_names::ACCESS_COUNT).unwrap_or(0);
+            let access_count: i64 = row
+                .try_get::<Option<i64>, _>(field_names::ACCESS_COUNT)
+                .map_err(|e| to_store_err("read source access_count", e))?
+                .unwrap_or(0);
             total_access = total_access.saturating_add(access_count);
-            let tags_json: serde_json::Value = row.try_get("tags").unwrap_or(serde_json::json!([]));
+            let tags_json: serde_json::Value = row
+                .try_get::<Option<serde_json::Value>, _>("tags")
+                .map_err(|e| to_store_err("read source tags", e))?
+                .unwrap_or_else(|| serde_json::json!([]));
             if let Some(arr) = tags_json.as_array() {
                 for t in arr {
                     if let Some(s) = t.as_str() {
@@ -30358,8 +30368,10 @@ impl MemoryStore for PostgresStore {
                     }
                 }
             }
-            let metadata: serde_json::Value =
-                row.try_get("metadata").unwrap_or(serde_json::json!({}));
+            let metadata: serde_json::Value = row
+                .try_get::<Option<serde_json::Value>, _>("metadata")
+                .map_err(|e| to_store_err("read source metadata", e))?
+                .unwrap_or_else(|| serde_json::json!({}));
             source_trust_tiers.push(crate::trust::TrustTier::of_metadata(&metadata));
             // #8443 — fold the content principal over every source (sqlite twin).
             source_metas.push(metadata.clone());
