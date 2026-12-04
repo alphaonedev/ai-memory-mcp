@@ -1593,15 +1593,18 @@ class OptionBRegion(LedgerCase):
     def test_d3_real_release_range_passes(self):
         require_commit(self, RELEASE_SHA, "release commit")
         self.use_real_clock()  # W-4: the real range is judged by the real calendar
-        # #6427 / #9996: RELEASE_SHA..HEAD differs in the frozen pre-marker region (line 945,
-        # posture check count 22 -> 25), so RELEASE_SHA..HEAD fails closed on frozen-region diff.
+        # #6427 / #9996 / #10575: RELEASE_SHA..HEAD fails closed (either on pre-marker region
+        # diff while HEAD is VOID, or on amendment ledger once HEAD is re-issued to LIVE).
         # In a scratch clone where the pre-marker region is restored to RELEASE_SHA's exact bytes
         # while keeping HEAD's ledger, #6427 detects AI_MEMORY_FED_PEER_FINGERPRINTS &
         # AI_MEMORY_FED_REQUIRE_WRITE_SIG, and once a dated rule-B record names them, the real
         # RELEASE_SHA pre-marker region passes with RELEASE_PASS (D-3 end-to-end).
         ok, out = cert.check_change(HARNESS_ROOT, RELEASE_SHA, "HEAD")
         self.assertFalse(ok, out)
-        self.assertIn("pre-marker region", out)
+        self.assertTrue(
+            "pre-marker region" in out or "amendment ledger" in out,
+            out,
+        )
         SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="d3-real-6427.", dir=str(SCRATCH_ROOT)))
         self.addCleanup(shutil.rmtree, str(scratch), True)
