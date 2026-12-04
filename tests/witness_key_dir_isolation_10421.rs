@@ -1442,8 +1442,8 @@ mod source_ratchet_10421 {
 
     fn spawns_binary_fn(body_no_str: &str, body_with_str: &str) -> bool {
         (body_with_str.contains("CARGO_BIN_EXE_ai-memory")
-            && !(body_with_str.contains("fs::read(env!(\"CARGO_BIN_EXE_ai-memory\"))")
-                && !body_no_str.contains("Command::")))
+            && (!body_with_str.contains("fs::read(env!(\"CARGO_BIN_EXE_ai-memory\"))")
+                || body_no_str.contains("Command::")))
             || body_no_str.contains("cargo_bin(")
             || body_no_str.contains("cargo_bin_cmd!(")
     }

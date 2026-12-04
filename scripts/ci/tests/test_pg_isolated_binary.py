@@ -2410,7 +2410,7 @@ class PortableLiveCommand(unittest.TestCase):
         separator = next(i for i, node in enumerate(command.elts)
                          if isinstance(node, ast.Constant) and node.value == '--')
         child = [ast.literal_eval(node) for node in command.elts[separator + 1:]]
-        self.assertEqual(child, ['cargo', 'test'])
+        self.assertEqual(child, ['cargo', 'test', '--locked'])
         self.assertIn('true_cargo.write_text', live_src)
         self.assertIn('sys.executable', live_src)
         argv = [sys.executable, '-I', '-c', 'pass']
@@ -2671,7 +2671,7 @@ class LiveEndToEnd(unittest.TestCase):
             probe_env['PATH'] = str(probe_bin) + os.pathsep + env.get('PATH', '')
             probe_run = subprocess.run(
                 [sys.executable, str(SCRIPT), 'run', '--targets-file', str(d / 'targets.txt'),
-                 '--log-dir', str(d / 'logs'), '--jobs', '1', '--', 'cargo', 'test'],
+                 '--log-dir', str(d / 'logs'), '--jobs', '1', '--', 'cargo', 'test', '--locked'],
                 env=probe_env, capture_output=True, text=True, timeout=300)
             self.assertEqual(probe_run.returncode, 0, probe_run.stderr + probe_run.stdout)
             log = (d / 'logs' / 'e2e_probe.log').read_text()
@@ -2683,7 +2683,7 @@ class LiveEndToEnd(unittest.TestCase):
             true_env['PATH'] = str(true_bin) + os.pathsep + env.get('PATH', '')
             true_run = subprocess.run(
                 [sys.executable, str(SCRIPT), 'run', '--targets-file', str(d / 'targets.txt'),
-                 '--log-dir', str(d / 'logs2'), '--jobs', '1', '--', 'cargo', 'test'],
+                 '--log-dir', str(d / 'logs2'), '--jobs', '1', '--', 'cargo', 'test', '--locked'],
                 env=true_env, capture_output=True, text=True, timeout=300)
             self.assertEqual(true_run.returncode, 0, true_run.stderr)
             self.assertIn('-> ai_memory_t_%s_' % run_id, true_run.stderr)
