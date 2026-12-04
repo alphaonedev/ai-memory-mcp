@@ -180,7 +180,7 @@ no project-side changes are needed for the runtime priors.
   not committed).
 
 **Allowlist-gated structural checks** (tracked under #923 D2):
-`scripts/qc-codegraph-precheck.sh` will run pre-PR + in CI to block
+`scripts/qc-codegraph-precheck.py` will run pre-PR + in CI to block
 new `CallerContext::for_agent("<literal>")` sites outside the
 allowlist + new `for_admin` privacy-bypass sites outside the allowlist
 + dangling callers after symbol removal. This is the **C8** orchestrator
@@ -522,7 +522,7 @@ run on every agent return BEFORE marking the task complete:
 - **C8** CodeGraph structural-drift detection (added per
   issue #923, 2026-05-20). After any agent task that touches
   handler / SAL / trait surface code, run
-  `scripts/qc-codegraph-precheck.sh` and HARD-BLOCK on:
+  `scripts/qc-codegraph-precheck.py` and HARD-BLOCK on:
   (a) new `CallerContext::for_agent("<literal>")` outside
   `scripts/qc-codegraph-allowlists/caller-context-literals.txt`,
   (b) new `for_admin` privacy-bypass sites outside
