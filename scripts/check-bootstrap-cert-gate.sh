@@ -332,12 +332,19 @@ leg_a_setup() {
   mkdir -p "$KEYDIR_A"
   FPFILE_A="$(mktemp)"
   printf '%s\n' "$WORK_A" "$FPFILE_A" >> "$STATE_DIR/cleanup-list"
-  printf 'example.org 0000000000000000000000000000000000000000000000000000000000000000\n' > "$FPFILE_A"
+  printf 'peer-1.example.org 0000000000000000000000000000000000000000000000000000000000000000\n' > "$FPFILE_A"
   # The daemon audit signing key for check #19 (resolve_agent_id honours
   # AI_MEMORY_AGENT_ID); generate it into the key dir.
   AGENT_A="cert-node-3061"
   env AI_MEMORY_KEY_DIR="$KEYDIR_A" AI_MEMORY_AGENT_ID="$AGENT_A" \
     "$bin" identity generate --agent-id "$AGENT_A" >/dev/null 2>&1 || true
+  # #3199 check #22 (backup manifest signing): generate the operator key pair
+  # into the hermetic key dir and export its public key when produced.
+  env AI_MEMORY_KEY_DIR="$KEYDIR_A" "$bin" rules keygen >/dev/null 2>&1 || true
+  OPERATOR_PUBKEY_A=""
+  if [[ -f "$KEYDIR_A/operator.key.pub" ]]; then
+    OPERATOR_PUBKEY_A="$(tr -d '\n' < "$KEYDIR_A/operator.key.pub")"
+  fi
   # #2991 check #20 — the certified config MUST enroll at least one R40
   # approver key so the wired L1-6 escalate producer routes to a SATISFIABLE
   # signed-approval gate (keyless, the producer's fail-closed guardrail would
@@ -357,8 +364,9 @@ leg_a_setup() {
 posture_env() {
   local bin="$1"
   # Optional assignments are built as arrays so no parameter expansion sits in command position.
-  local attest_assignment=() approver_assignment=()
+  local attest_assignment=() approver_assignment=() operator_assignment=()
   [[ -n "${2:-}" ]] && attest_assignment=("AI_MEMORY_PG_AT_REST_ATTESTED=$2")
+  [[ -n "${OPERATOR_PUBKEY_A:-}" ]] && operator_assignment=("AI_MEMORY_OPERATOR_PUBKEY=$OPERATOR_PUBKEY_A")
   if [[ $# -ge 4 ]]; then
     [[ -n "$4" ]] && approver_assignment=("$4")
   else
@@ -377,6 +385,7 @@ posture_env() {
     AI_MEMORY_KEY_DIR="$KEYDIR_A" \
     AI_MEMORY_AGENT_ID="$AGENT_A" \
     "${approver_assignment[@]}" \
+    "${operator_assignment[@]}" \
     AI_MEMORY_REQUIRE_ENTERPRISE_FEDERATION_POSTURE=1 \
     "$bin" doctor --posture enterprise-federation --json
 }
@@ -392,6 +401,7 @@ leg_a_setup "$BIN_PG"
 
 # Certified pg config → doctor --posture exits 0, and #15 is the pg
 # compensating control (NOT the sqlcipher predicate).
+PG_DSN_VERIFY_FULL="${AI_MEMORY_CERT_PG_DSN_VERIFY_FULL:-${AI_MEMORY_TEST_POSTGRES_URL:-$PG_DSN_VERIFY_FULL}}"
 OUT_A="$EVIDENCE_DIR/pg-posture-pass.json"
 ERR_A="$EVIDENCE_DIR/pg-posture-pass.err"
 posture_env "$BIN_PG" 1 "$PG_DSN_VERIFY_FULL" > "$OUT_A" 2>"$ERR_A"
@@ -439,11 +449,13 @@ else
 fi
 
 # NEGATIVE CONTROL 3 (#2991 check #20) — strip the R40 approver enrollment
-# from the otherwise-certified config → gate goes RED. Proves the newly
-# required enrollment is LOAD-BEARING, not decorative, and pins the certified
-# config's #2991 half so a future control addition cannot silently drift the
-# gate's notion of "the certified pg config" again.
-posture_env "$BIN_PG" 1 "$PG_DSN_VERIFY_FULL" "" > "$EVIDENCE_DIR/pg-posture-no-approver.json" 2>/dev/null
+# (and operator key fallback, which enrolled_approver_keys also accepts)
+# from the otherwise-certified config → gate goes RED.
+KEYDIR_NO_APPROVER="$WORK_A/keys-no-approver"
+mkdir -p "$KEYDIR_NO_APPROVER"
+cp -a "$KEYDIR_A/$AGENT_A"* "$KEYDIR_NO_APPROVER/" 2>/dev/null || true
+KEYDIR_A="$KEYDIR_NO_APPROVER" OPERATOR_PUBKEY_A="" \
+  posture_env "$BIN_PG" 1 "$PG_DSN_VERIFY_FULL" "" > "$EVIDENCE_DIR/pg-posture-no-approver.json" 2>/dev/null
 RC=$?
 if [[ $RC -eq 2 ]]; then
   pass "negative control: certified pg config WITHOUT an enrolled R40 approver key refuses (exit 2)"
@@ -463,15 +475,16 @@ OUT_D="$EVIDENCE_DIR/driverless-posture-refuse.json"
 posture_env "$BIN_ND" 1 "$PG_DSN_VERIFY_FULL" > "$OUT_D" 2>"$EVIDENCE_DIR/driverless-posture-refuse.err"
 RC=$?
 ROWS_D="$(failing_rows "$OUT_D" 2>/dev/null)"
-# N1 (f2r 2026-10-02, folded by GOD): the attested row must be the SOLE failing row, not merely
-# present. "Contained" would let the refusal be caused by something else entirely while this row
-# happens to appear. A SECOND failing row is therefore a red — and the message names the actual
-# set, so a future legitimate row is a self-describing review event, never a mystery red.
+# N1 (f2r 2026-10-02, folded by GOD; updated for #9921 data tier): a driverless binary
+# MUST refuse on AI_MEMORY_PG_AT_REST_ATTESTED (#4333/#4434), and may also fail closed on
+# `data tier` (#9921: driverless build cannot probe a postgres server). Any OTHER failing
+# row is a red so no unrelated posture failure can hide behind the driverless refusal.
 ROWS_D_N="$(grep -c . <<<"${ROWS_D:-}" || true)"
-if [[ $RC -eq 2 ]] && grep -qE '^AI_MEMORY_PG_AT_REST_ATTESTED( |$)' <<<"$ROWS_D" && [[ "$ROWS_D_N" -eq 1 ]]; then
-  pass "driverless binary REFUSES the certified pg config: exit 2, SOLE FAIL-ROW AI_MEMORY_PG_AT_REST_ATTESTED (#4333 R4 fail-closed)"
+UNEXPECTED_ROWS_D="$(grep -Ev '^(AI_MEMORY_PG_AT_REST_ATTESTED( |$)|data tier$)' <<<"${ROWS_D:-}" || true)"
+if [[ $RC -eq 2 ]] && grep -qE '^AI_MEMORY_PG_AT_REST_ATTESTED( |$)' <<<"$ROWS_D" && [[ -z "$UNEXPECTED_ROWS_D" ]]; then
+  pass "driverless binary REFUSES the certified pg config: exit 2, FAIL-ROW(s) restricted to pg-driver controls (#4333/#9921 fail-closed)"
 else
-  fail "driverless binary did not refuse on AI_MEMORY_PG_AT_REST_ATTESTED as the SOLE failing row (exit $RC; $ROWS_D_N failing row(s): ${ROWS_D:-none parsed}) — see $OUT_D"
+  fail "driverless binary did not refuse strictly on pg-driver controls (exit $RC; $ROWS_D_N failing row(s): ${ROWS_D:-none parsed}) — see $OUT_D"
   sed 's/^/    FAIL-ROW /' <<<"$ROWS_D"
 fi
 rm -rf "$WORK_A" "$FPFILE_A"
