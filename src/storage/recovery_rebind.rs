@@ -213,7 +213,9 @@ pub(crate) fn insert_agent_lineage_row(
 }
 
 fn format_recovery_ts(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    // Canonical `+00:00` form matching `WriteClock::canonical()` / `canonical_rfc3339`
+    // so `_agents.updated_at` survives Portability v2 export -> import byte-identically (#9944).
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
 }
 
 fn parse_floor_ts(raw: &str, column: &str) -> Result<DateTime<Utc>> {

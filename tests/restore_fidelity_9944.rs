@@ -114,15 +114,19 @@ const FTS_DERIVED: &str =
 /// Tables outside the Portability v2 record classes (docs/spec/PORTABILITY-V2.md).
 const NOT_V2_CLASS: &str =
     "by design: not a Portability v2 record class; node-local or operational state";
-/// The one `memories` column an archive restore rewrites.
+/// The `memories` columns an archive restore rewrites.
 const RESTAMPED_COLUMN: &str = "updated_at";
-/// The columns an archive restore may change, exactly.
-const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[RESTAMPED_COLUMN];
-/// Why: the restore is itself a write (`restore_archived` binds `now`), so a
-/// federation peer's last-writer-wins merge adopts the un-forget instead of
-/// keeping its own archived copy.
-const ARCHIVE_RESTORE_RESTAMP_REASON: &str =
-    "restore_archived stamps updated_at = now so last-writer-wins peers adopt the restore";
+const SYNC_SEQ_COLUMN: &str = "sync_seq";
+/// The columns an archive restore may change, exactly (BTreeMap key order).
+const ARCHIVE_RESTORE_RESTAMPED: &[&str] = &[SYNC_SEQ_COLUMN, RESTAMPED_COLUMN];
+/// Why: the restore is itself a write (`restore_archived` binds `now` and the
+/// local `sync_seq` trigger assigns the next monotonic cursor), so federation
+/// peers adopt the un-forget and pullers see the restored row.
+const ARCHIVE_RESTORE_RESTAMP_REASON: &str = "restore_archived stamps updated_at = now so last-writer-wins peers adopt the restore, and SQLite's sync_seq trigger advances the local monotonic cursor (#9082)";
+/// Why export/import paths re-derive `memories.sync_seq`: it is a node-local
+/// monotonic cursor assigned by the destination's `sync_seq_counter` on insert,
+/// never portable across stores (#9082).
+const SYNC_SEQ_REDERIVED: &str = "by design: memories.sync_seq is a node-local monotonic sync cursor assigned by the destination store (#9082)";
 /// Tables the convenience export (memories + links only) does not carry.
 const NOT_CONVENIENCE_CLASS: &str =
     "by design: the convenience export carries memories and links only";
@@ -373,6 +377,7 @@ static BACKUP_RESTORE: Classification = Classification {
         ("a2a_task_memories", Carry::Exact),
         ("a2a_tasks", Carry::Exact),
         ("action_edges", Carry::Exact),
+        ("action_transition_nonces", Carry::Exact),
         ("actions", Carry::Exact),
         ("agent_api_keys", Carry::Exact),
         ("agent_lineage", Carry::Exact),
@@ -389,6 +394,7 @@ static BACKUP_RESTORE: Classification = Classification {
         ("embed_skip", Carry::Exact),
         ("entity_aliases", Carry::Exact),
         ("federation_nonce_cache", Carry::Exact),
+        ("federation_nonce_claims", Carry::Exact),
         ("federation_push_dlq", Carry::Exact),
         ("forget_tombstones", Carry::Exact),
         ("governance_rules", Carry::Exact),
@@ -406,11 +412,13 @@ static BACKUP_RESTORE: Classification = Classification {
         ("memory_transcripts", Carry::Exact),
         ("model_attestations", Carry::Exact),
         ("namespace_meta", Carry::Exact),
+        ("notify_dedup", Carry::Exact),
         ("offloaded_blobs", Carry::Exact),
         ("pending_actions", Carry::Exact),
         ("recall_observations", Carry::Exact),
         ("routine_runs", Carry::Exact),
         ("routines", Carry::Exact),
+        ("row_attestations", Carry::Exact),
         ("schema_version", Carry::Exact),
         ("signals", Carry::Exact),
         ("signed_events", Carry::Exact),
@@ -421,6 +429,8 @@ static BACKUP_RESTORE: Classification = Classification {
         ("subscription_events", Carry::Exact),
         ("subscriptions", Carry::Exact),
         ("sync_peer_contact", Carry::Exact),
+        ("sync_pull_seq", Carry::Exact),
+        ("sync_seq_counter", Carry::Exact),
         ("sync_state", Carry::Exact),
         ("token_cost_counters", Carry::Exact),
         ("transcript_line_dedup", Carry::Exact),
@@ -436,6 +446,10 @@ static BACKUP_RESTORE: Classification = Classification {
             "memories_fts_config",
             "by design: FTS5 writes one config row (the version key) per index",
         ),
+        (
+            "sync_seq_counter",
+            "by design: one singleton row (id = 1) holding this node's sync_seq counter and epoch (#9082)",
+        ),
     ],
     null_columns: &[],
     schema: SchemaBaseline::Source,
@@ -447,6 +461,7 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("a2a_task_memories", Carry::NotCarried(NOT_V2_CLASS)),
         ("a2a_tasks", Carry::NotCarried(NOT_V2_CLASS)),
         ("action_edges", Carry::NotCarried(NOT_V2_CLASS)),
+        ("action_transition_nonces", Carry::NotCarried(NOT_V2_CLASS)),
         ("actions", Carry::NotCarried(NOT_V2_CLASS)),
         ("agent_api_keys", Carry::NotCarried(NOT_V2_CLASS)),
         ("agent_lineage", Carry::Exact),
@@ -466,6 +481,7 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("embed_skip", Carry::NotCarried(NOT_V2_CLASS)),
         ("entity_aliases", Carry::NotCarried(NOT_V2_CLASS)),
         ("federation_nonce_cache", Carry::NotCarried(NOT_V2_CLASS)),
+        ("federation_nonce_claims", Carry::NotCarried(NOT_V2_CLASS)),
         ("federation_push_dlq", Carry::NotCarried(NOT_V2_CLASS)),
         ("forget_tombstones", Carry::Exact),
         ("governance_rules", Carry::Exact),
@@ -486,11 +502,13 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("memory_transcripts", Carry::NotCarried(NOT_V2_CLASS)),
         ("model_attestations", Carry::Exact),
         ("namespace_meta", Carry::Exact),
+        ("notify_dedup", Carry::NotCarried(NOT_V2_CLASS)),
         ("offloaded_blobs", Carry::NotCarried(NOT_V2_CLASS)),
         ("pending_actions", Carry::NotCarried(NOT_V2_CLASS)),
         ("recall_observations", Carry::NotCarried(NOT_V2_CLASS)),
         ("routine_runs", Carry::NotCarried(NOT_V2_CLASS)),
         ("routines", Carry::NotCarried(NOT_V2_CLASS)),
+        ("row_attestations", Carry::NotCarried(NOT_V2_CLASS)),
         ("schema_version", Carry::NotCarried(NOT_V2_CLASS)),
         ("signals", Carry::NotCarried(NOT_V2_CLASS)),
         ("signed_events", Carry::Exact),
@@ -501,6 +519,8 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("subscription_events", Carry::NotCarried(NOT_V2_CLASS)),
         ("subscriptions", Carry::NotCarried(NOT_V2_CLASS)),
         ("sync_peer_contact", Carry::NotCarried(NOT_V2_CLASS)),
+        ("sync_pull_seq", Carry::NotCarried(NOT_V2_CLASS)),
+        ("sync_seq_counter", Carry::NotCarried(NOT_V2_CLASS)),
         ("sync_state", Carry::NotCarried(NOT_V2_CLASS)),
         ("token_cost_counters", Carry::NotCarried(NOT_V2_CLASS)),
         ("transcript_line_dedup", Carry::NotCarried(NOT_V2_CLASS)),
@@ -512,12 +532,20 @@ static EXPORT_FULL_IMPORT: Classification = Classification {
         ("archived_memories", "cid", ARCHIVED_CID_NOT_TRUSTED),
         ("archived_memories", "cid_genesis", ARCHIVED_CID_NOT_TRUSTED),
     ],
-    rederived: &[Rederived {
-        table: "agent_lineage",
-        column: "created_at",
-        reason: LINEAGE_CREATED_AT_ANCHORED,
-        expect: Expect::Restamped,
-    }],
+    rederived: &[
+        Rederived {
+            table: "agent_lineage",
+            column: "created_at",
+            reason: LINEAGE_CREATED_AT_ANCHORED,
+            expect: Expect::Restamped,
+        },
+        Rederived {
+            table: "memories",
+            column: "sync_seq",
+            reason: SYNC_SEQ_REDERIVED,
+            expect: Expect::PositiveInteger,
+        },
+    ],
     sparse: &[],
     null_columns: &[
         ("memories", "encrypted_envelope", FULL_SEALED_ROW_UNSEALED),
@@ -539,6 +567,10 @@ static EXPORT_IMPORT: Classification = Classification {
         ),
         ("a2a_tasks", Carry::NotCarried(A2A_NOT_IMPORTED)),
         ("action_edges", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
+        (
+            "action_transition_nonces",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
         ("actions", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("agent_api_keys", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("agent_lineage", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
@@ -580,6 +612,10 @@ static EXPORT_IMPORT: Classification = Classification {
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
         ),
         (
+            "federation_nonce_claims",
+            Carry::NotCarried(NOT_CONVENIENCE_CLASS),
+        ),
+        (
             "federation_push_dlq",
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
         ),
@@ -614,6 +650,7 @@ static EXPORT_IMPORT: Classification = Classification {
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
         ),
         ("namespace_meta", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
+        ("notify_dedup", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("offloaded_blobs", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("pending_actions", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         (
@@ -622,6 +659,7 @@ static EXPORT_IMPORT: Classification = Classification {
         ),
         ("routine_runs", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("routines", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
+        ("row_attestations", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("schema_version", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("signals", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("signed_events", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
@@ -641,6 +679,8 @@ static EXPORT_IMPORT: Classification = Classification {
             "sync_peer_contact",
             Carry::NotCarried(NOT_CONVENIENCE_CLASS),
         ),
+        ("sync_pull_seq", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
+        ("sync_seq_counter", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         ("sync_state", Carry::NotCarried(NOT_CONVENIENCE_CLASS)),
         (
             "token_cost_counters",
@@ -656,7 +696,12 @@ static EXPORT_IMPORT: Classification = Classification {
         ("memories", "embedding_dim", VECTOR_NOT_EXPORTED),
         ("memories", "embedding_space", VECTOR_NOT_EXPORTED),
     ],
-    rederived: &[],
+    rederived: &[Rederived {
+        table: "memories",
+        column: "sync_seq",
+        reason: SYNC_SEQ_REDERIVED,
+        expect: Expect::PositiveInteger,
+    }],
     sparse: &[],
     null_columns: &[("memories", "encrypted_envelope", SEALED_ROW_UNSEALED)],
     schema: SchemaBaseline::Destination,
@@ -810,8 +855,11 @@ fn seed(db: &Path, shape: SeedShape) -> Corpus {
         Sealed::Present => Some(seed_encrypted_row(&conn)),
         Sealed::Absent => None,
     };
-    seed_signed_spine(&conn, db, &live, shape.lineage);
+    // Seed node-local tables BEFORE `seed_signed_spine` runs `identity recover`
+    // (which arms the store under `#10112`), so the arm-time cutover watermark
+    // covers every node-local row cleanly.
     restore_seed::seed_node_local(&conn, &live);
+    seed_signed_spine(&conn, db, &live, shape.lineage);
     // A store at rest has been opened by the binary since its last write:
     // boot records the lineage high-water marks (`schema_integrity::
     // enforce_lineage_watermarks`), so the export path's own open cannot
@@ -1077,8 +1125,16 @@ fn seed_recovery_record(conn: &rusqlite::Connection, db: &Path) {
             .map(ed25519_dalek::SigningKey::verifying_key)
             .collect::<Vec<_>>(),
     );
-    let k2 = ai_memory::identity::keypair::generate(LINEAGE_AGENT).expect("k2");
+    // #10112 Option B: `identity recover` requires `K_new`'s private key staged
+    // inside `--key-dir` under a distinct staging label (not `LINEAGE_AGENT`,
+    // so R-7 does not mistake the staged successor for an unattested swap of
+    // the current anchor key before recovery runs). Store it in a per-test
+    // `0o700` directory so parallel tests never race on the shared sandbox.
+    let k2 = ai_memory::identity::keypair::generate("fidelity-9944-lineage-k2").expect("k2");
     let successor = k2.public_base64();
+    let recovery_keys = db.parent().expect("db has a parent").join(OPERATOR_KEY_DIR);
+    key_dir_sandbox::mkdir_0700(&recovery_keys);
+    ai_memory::identity::keypair::save(&k2, &recovery_keys).expect("save k2");
     let record = LineageRecord::recovery(
         &head,
         &successor,
@@ -1102,6 +1158,8 @@ fn seed_recovery_record(conn: &rusqlite::Connection, db: &Path) {
     .args([
         "identity",
         "recover",
+        "--key-dir",
+        path_str(&recovery_keys),
         "--agent-id",
         LINEAGE_AGENT,
         "--successor-pubkey",
@@ -1213,6 +1271,14 @@ fn backup_restore(src: &Path, dir: &Path) -> PathBuf {
     let restored = dir.join("restored.db");
     ai_memory(&restored)
         .env("AI_MEMORY_KEY_DIR", &operator_keys)
+        .env(
+            ai_memory::identity::lineage::RECOVERY_GUARDIAN_PUBKEYS_ENV,
+            guardian_pubkeys_env(),
+        )
+        .env(
+            ai_memory::identity::lineage::RECOVERY_THRESHOLD_ENV,
+            RECOVERY_THRESHOLD.to_string(),
+        )
         .args(["restore", "--from", path_str(&backups), "--latest", "--yes"])
         .assert()
         .success();
@@ -1622,9 +1688,17 @@ fn export_full_keeps_an_enrolled_identity_lineage_10027() {
         rows.into_iter().next().expect("one row")
     };
     let source_agents = agents_row(&run.before);
+    let restored_agents = agents_row(&run.restored);
+    assert!(
+        matches!(restored_agents.get(SYNC_SEQ_COLUMN), Some(SqlValue::Integer(n)) if *n > 0),
+        "restored _agents row must carry a positive local sync_seq: {restored_agents:?}"
+    );
+    let mut source_agents_cmp = source_agents.clone();
+    let mut restored_agents_cmp = restored_agents;
+    source_agents_cmp.remove(SYNC_SEQ_COLUMN);
+    restored_agents_cmp.remove(SYNC_SEQ_COLUMN);
     assert_eq!(
-        agents_row(&run.restored),
-        source_agents,
+        restored_agents_cmp, source_agents_cmp,
         "export --full did not restore the _agents row exactly (defect #10027)"
     );
     let source_meta: serde_json::Value = match source_agents.get("metadata") {
@@ -1824,7 +1898,17 @@ fn sync_refuses_a_sealed_row_in_every_direction_10028() {
 fn archive_then_restore_reproduces_the_row_its_embedding_and_its_links_9944() {
     let tmp = TempDir::new().expect("tempdir");
     let db = tmp.path().join("source.db");
-    let corpus = seed(&db, SeedShape::FULL);
+    // Plain CLI `archive restore` does not install an MCP session signer, so
+    // an armed store (`Lineage::Enrolled` via `#10112`) intentionally refuses
+    // unattested CLI writes. Seed the full live/embedding/link/archived/sealed
+    // corpus without arming the store via `identity recover`.
+    let corpus = seed(
+        &db,
+        SeedShape {
+            lineage: Lineage::Absent,
+            sealed: Sealed::Present,
+        },
+    );
     // Restore the archived row first so the pre-image below is a LIVE row.
     ai_memory(&db)
         .args(["archive", "restore", &corpus.archived])
@@ -1864,6 +1948,15 @@ fn archive_then_restore_reproduces_the_row_its_embedding_and_its_links_9944() {
         differing, ARCHIVE_RESTORE_RESTAMPED,
         "the restored memories row differs from its pre-archive image in columns {differing:?}; \
          only {ARCHIVE_RESTORE_RESTAMPED:?} may change ({ARCHIVE_RESTORE_RESTAMP_REASON})"
+    );
+    let sync_seq = |rows: &[Row]| match rows[0].get(SYNC_SEQ_COLUMN) {
+        Some(SqlValue::Integer(n)) => *n,
+        other => panic!("{SYNC_SEQ_COLUMN} is not INTEGER: {other:?}"),
+    };
+    let (seq_before, seq_after) = (sync_seq(&before.0), sync_seq(&after.0));
+    assert!(
+        seq_after > seq_before,
+        "archive restore must advance {SYNC_SEQ_COLUMN}: before={seq_before}, after={seq_after}"
     );
     let stamp = |rows: &[Row]| match rows[0].get(RESTAMPED_COLUMN) {
         Some(v) if v.as_str().is_some() => v.as_str().unwrap_or_default().to_string(),

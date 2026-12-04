@@ -1034,7 +1034,9 @@ pub use link_raise_attest_10410::{
 pub(crate) mod reflect;
 mod version_vector_10397;
 use version_vector_10397::VersionVectorStampMode as VvMode;
-pub use version_vector_10397::insert_with_source_clock;
+pub use version_vector_10397::{
+    insert_with_conflict, insert_with_conflict_source_clock, insert_with_source_clock,
+};
 pub mod schema_guard;
 /// v1.0.0 (#3113) — core-relation integrity for the migration ladder.
 /// The existence-probe arms in [`migrations::migrate`] skip when a
@@ -3417,31 +3419,17 @@ pub fn recover_turn_idempotent(
     }
 }
 
-/// v0.7.0 fix campaign R1-M3 (#690) — insert a memory under an
-/// explicit [`ConflictMode`].
-///
-/// This is the substrate primitive every direct-DB writer that cares
-/// about collision semantics should reach for. Callers that want the
-/// legacy silent-merge behaviour (most of the existing surface) keep
-/// calling [`insert`] — it is now thin glue around
-/// `insert_with_conflict(.., ConflictMode::Merge)` so backward compat
-/// is preserved without invasive churn.
-///
-/// # Errors
-///
-/// * Bubbles up rusqlite errors from the underlying INSERT.
-/// * Under [`ConflictMode::Error`], returns a typed [`ConflictError`]
-///   when `(mem.title, mem.namespace)` already exists. The existing
-///   row is left untouched.
-/// * Under [`ConflictMode::Version`], returns an error when no free
-///   `title (N)` slot is found within the safety cap (see
-///   [`next_versioned_title`]).
-pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode) -> Result<String> {
+fn insert_with_conflict_inner(
+    conn: &Connection,
+    mem: &Memory,
+    mode: ConflictMode,
+    vv_mode: VvMode<'_>,
+) -> Result<String> {
     // #1955 R45 — record-stop fence (covers the Error / Version branches
     // that do not route through `insert`).
     crate::storage::record_stop::gate_storage_conn(conn)?;
     match mode {
-        ConflictMode::Merge => insert(conn, mem),
+        ConflictMode::Merge => insert_inner(conn, mem, vv_mode, InsertConflictArm::Merge, None),
         ConflictMode::Error => {
             // #10403 — this branch issues its own INSERT (it bypasses
             // `insert`), so it normalises the write clocks itself: the same
@@ -3507,7 +3495,7 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
                 let stamped_metadata = version_vector_10397::derive_insert_metadata(
                     conn,
                     mem,
-                    VvMode::LocalDerived,
+                    vv_mode,
                     InsertConflictArm::Refuse,
                 )?;
                 let metadata_json = serde_json::to_string(&stamped_metadata)?;
@@ -3618,7 +3606,7 @@ pub fn insert_with_conflict(conn: &Connection, mem: &Memory, mode: ConflictMode)
             // The chosen title is fresh — fall into the plain insert
             // path (which still calls into the upsert SQL, but the
             // upsert branch is unreachable for a fresh title).
-            insert(conn, &versioned)
+            insert_inner(conn, &versioned, vv_mode, InsertConflictArm::Merge, None)
         }
     }
 }
