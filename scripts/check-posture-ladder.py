@@ -54,11 +54,17 @@ EXPECTED_LADDER = (
 )
 
 # Expected [PASS]/[FAIL] shape per capture. None = not asserted (the refusal
-# capture carries prose, not check lines).
+# capture carries prose, not check lines). Historical 22-check bundles stay
+# pinned to EXPECTED_COUNTS; current ef_checks=25 bundles select EXPECTED_COUNTS_25.
 EXPECTED_COUNTS = {
     "posture-bare-env.out": (12, 10),
     "posture-hardened-env.out": (20, 2),
     "posture-sqlcipher-pass.out": (22, 0),
+}
+EXPECTED_COUNTS_25 = {
+    "posture-bare-env.out": (14, 11),
+    "posture-hardened-env.out": (22, 3),
+    "posture-sqlcipher-pass.out": (25, 0),
 }
 
 # What recapture-cert-3607-posture.py records for leg 4 when no sqlcipher
@@ -121,7 +127,14 @@ def check(evdir, out, bins=None):
         else:
             out.append("  %s exit=%s  OK" % (want_label, got_exit))
 
-    for name, (want_pass, want_fail) in sorted(EXPECTED_COUNTS.items()):
+    expected_counts = EXPECTED_COUNTS
+    sqlcipher_out = evdir / "posture-sqlcipher-pass.out"
+    if sqlcipher_out.is_file():
+        st = sqlcipher_out.read_text(errors="replace")
+        if st.count("[PASS]") + st.count("[FAIL]") == 25:
+            expected_counts = EXPECTED_COUNTS_25
+
+    for name, (want_pass, want_fail) in sorted(expected_counts.items()):
         f = evdir / name
         if not f.is_file():
             bad.append("%s MISSING" % name)

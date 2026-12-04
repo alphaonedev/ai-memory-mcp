@@ -3293,6 +3293,31 @@ class FreshOutTests(RecaptureBase):
                      'posture-legs-exit-codes.txt', 'peer-fingerprints.txt', 'peer-attestation.json'):
             self.assertTrue((ev / name).is_file(), name)
 
+    def test_ladder_gate_accepts_25_check_profile_and_rejects_mutants(self):
+        gate_spec = importlib.util.spec_from_file_location('ladder_gate_25', REPO / 'scripts' / GATE_NAME)
+        gate = importlib.util.module_from_spec(gate_spec)
+        gate_spec.loader.exec_module(gate)
+        ev = self.root / '.local-runs' / 'ladder-25'
+        ev.mkdir(parents=True)
+        (ev / 'posture-legs-exit-codes.txt').write_text(
+            '## leg 1: bare\nexit: 2\n'
+            '## leg 2: hardened\nexit: 2\n'
+            '## leg 3: armed\nexit: 1\n'
+            '## leg 4: sqlcipher\nexit: 0\n',
+            encoding='utf-8',
+        )
+        (ev / 'posture-bare-env.out').write_text('[PASS]\n' * 14 + '[FAIL]\n' * 11, encoding='utf-8')
+        (ev / 'posture-hardened-env.out').write_text('[PASS]\n' * 22 + '[FAIL]\n' * 3, encoding='utf-8')
+        (ev / 'posture-sqlcipher-pass.out').write_text('[PASS]\n' * 25, encoding='utf-8')
+        (ev / 'posture-hardened-boot-refusal.out').write_text(
+            'Error: certified posture refuses to boot - 1 required control(s) missing or below floor:\n'
+            '  - AI_MEMORY_ENCRYPT_AT_REST: needs sqlcipher\n',
+            encoding='utf-8')
+        self.assertEqual(gate.check(ev, []), [])
+        # Mutant: losing one check in leg 4 (25 -> 24) must still fail closed.
+        (ev / 'posture-sqlcipher-pass.out').write_text('[PASS]\n' * 24, encoding='utf-8')
+        self.assertTrue(gate.check(ev, []))
+
 
 class ImportStyle7652(unittest.TestCase):
     """#7652 (CodeQL py/import-and-import-from): no module is imported both ways."""

@@ -174,11 +174,12 @@ PEER_ATTESTATION = (
     '{"peer-a":{"allowed_sender_agent_ids":["agent-a"],'
     '"allowed_namespaces":["team-x/ops","team-x/shared"]}}\n'
 )
-# #10059: the one peer of the shared source (`AI_MEMORY_FED_QUORUM_PEERS`) and
-# its narrowed outbound scope, so check #23 can pass in the certified leg.
-CERT_PEER_URL = "https://peer-a.example:9077"
+# #10059 / #10378: the one peer of the shared source (`AI_MEMORY_FED_QUORUM_PEERS`),
+# matching the host pinned in `peer-fingerprints.txt` (`peer-a.fleet.example`), and
+# its narrowed outbound scope, so checks #10 and #23 both pass in the certified leg.
+CERT_PEER_URL = "https://peer-a.fleet.example:9077"
 CERT_OUTBOUND_SCOPE = (
-    '{"https://peer-a.example:9077":{"allowed_namespaces":["team-x/ops","team-x/shared"]}}'
+    '{"https://peer-a.fleet.example:9077":{"allowed_namespaces":["team-x/ops","team-x/shared"]}}'
 )
 SQLCIPHER_OUT_FILE = "posture-sqlcipher-pass.out"
 SUMMARY_FILES = ("posture-bare-env.out", "posture-hardened-env.out", "posture-sqlcipher-pass.out")
