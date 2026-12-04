@@ -448,8 +448,8 @@ class PostureInMemory7617(ScratchCase):
         outd = self.dir / "o"
         ev = outd / "evidence"
         if rel.endswith(".py"):
-            text, n1 = re.subn(r"^OUT = ROOT / .*$", lambda _m: f"OUT = Path({str(ev)!r})", src, flags=re.M)
-            text, n2 = re.subn(r"^FIX = ROOT / .*$", lambda _m: f"FIX = Path({str(outd / 'fix')!r})", text, flags=re.M)
+            text, n1 = re.subn(r"^OUT = (?:ROOT|EVIDENCE_DIR) / .*$", lambda _m: f"OUT = Path({str(ev)!r})", src, flags=re.M)
+            text, n2 = re.subn(r"^FIX = (?:ROOT|FIXTURE_PARENT) / .*$", lambda _m: f"FIX = Path({str(outd / 'fix')!r})", text, flags=re.M)
             old_file, old_argv = wt / "scripts" / ".recapture-cert7.py", [sys.executable]
         else:
             text, n1, n2 = self.rc.retarget_shell(src, ev, outd / "fix")

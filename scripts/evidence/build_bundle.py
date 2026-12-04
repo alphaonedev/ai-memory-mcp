@@ -381,8 +381,8 @@ def recapture_copy(wt, tip, short):
         subs = (
             (r"^ROOT = Path\(os\.path\.abspath\(__file__\)\)\.parent\.parent(?:  #.*)?$",
              "ROOT = Path(os.path.abspath(__file__))" + ".parent" * 5),
-            (r"^OUT = ROOT / .*$", f'OUT = ROOT / "docs" / "compliance" / "evidence" / "cert-{short}"'),
-            (r"^FIX = ROOT / .*$", f'FIX = ROOT / ".local-runs" / "cert-{short}-fixtures"'),
+            (r"^OUT = (?:ROOT|EVIDENCE_DIR) / .*$", f'OUT = ROOT / "docs" / "compliance" / "evidence" / "cert-{short}"'),
+            (r"^FIX = (?:ROOT|FIXTURE_PARENT) / .*$", f'FIX = ROOT / ".local-runs" / "cert-{short}-fixtures"'),
         )
     else:
         subs = (
