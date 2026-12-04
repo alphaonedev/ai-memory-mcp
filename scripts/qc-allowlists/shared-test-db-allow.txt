@@ -38,7 +38,7 @@ scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py:43   # negative/admin-b
 scripts/ci/tests/test_tier_cred_preflight_8686.py:41   # synthetic mock-psql database name fixture (never connected, #8686, R5/R6)
 scripts/ci/tests/test_tier_cred_preflight_8686.py:122   # synthetic psql FATAL error corpus entry for preflight parser test (#8686, R6)
 tests/a2a_standard_8444_pg.rs:25   # asserts the lane URL is NOT the shared database on :5445 (#8444, R1)
-scripts/check-docs-no-argv-secrets.py:426   # synthetic DSN parser self-test fixture string (never connected, #4577, R6)
+scripts/check-docs-no-argv-secrets.py:425   # synthetic DSN parser self-test fixture string (never connected, #4577, R6)
 scripts/qc-allowlists/exec-secret-argv-allow.txt:518   # historical argv-secret allowlist citation matching a test fixture line (never connected, #4577, R6)
 scripts/test/test_check_tier_password_6181.py:85   # synthetic URL fixture for tier-password check unit test (never connected, #6181, R1)
 scripts/test/test_check_tier_password_6181.py:126   # synthetic URL fixture for tier-password check unit test (never connected, #6181, R5/R6)
