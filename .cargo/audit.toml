@@ -32,11 +32,19 @@
 # backend and never expose sqlx' MySQL client surface. No fixed
 # upgrade is available on the rsa crate (per the advisory body).
 # Tracked for removal when sqlx-macros stops pulling sibling drivers.
+#
+# RUSTSEC-2026-0620: curve25519-dalek 4.1.3 scalar multiplication arithmetic
+# bug in the AVX-512 backend only (affects 1.1.0-5.0.0; fixed in breaking 5.1.0).
+# Not reached: ed25519-dalek 2.2.0 and x25519-dalek 2.0.1 pull 4.1.3, and the
+# AVX-512 backend (curve25519_dalek_backend="simd" + avx512ifma/avx512vl) is
+# never enabled in .cargo/, .github/, or Cargo.toml. Review by 2027-02-03;
+# tracked in #8473 until ed25519-dalek/x25519-dalek adopt curve25519-dalek 5.1.
 ignore = [
     "RUSTSEC-2023-0071",
     "RUSTSEC-2024-0449", # unsafe-libyaml unmaintained; review by 2027-02-01, see #8473 and #8476
     "RUSTSEC-2026-0459", # libsqlite3-sys 0.30.1 WAL page-size read; time-boxed, NOT mitigated, see #8696
     "RUSTSEC-2026-0543", # chrono unmaintained; review by 2027-02-01, see #9420 and #9421
+    "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 AVX-512 backend unused; review by 2027-02-03, see #8473
 ]
 
 # #8615: metadata lives in audit-exceptions.toml; the CI gate cross-checks both files.
