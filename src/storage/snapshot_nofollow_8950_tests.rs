@@ -412,6 +412,9 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/main.rs", 2),
     ("src/mcp/shutdown.rs", 1),
     ("src/mcp/tools/skill_export.rs", 3),
+    // #10378: the 3 sites are `std::fs::write` test fixtures inside
+    // `#[cfg(test)] mod tests` (lines 299, 302, 402); 0 production raw writes.
+    ("src/enterprise_federation_posture/peer_pins.rs", 3),
     ("src/mcp/tools/skill_register.rs", 8),
     ("src/mine.rs", 10),
     ("src/recover/in_tx_fault.rs", 1),
@@ -435,11 +438,10 @@ const RAW_WRITE_CENSUS_8950: &[(&str, usize)] = &[
     ("src/storage/sqlite_integrity.rs", 1),
     ("src/store_url.rs", 1),
     ("src/test_support.rs", 6),
-    // #9954: 7 -> 8. The new site is the READ-only pin-file open of
-    // `read_pin_file_capped` (`.read(true)` + O_NONBLOCK, no create/truncate/
-    // write flag): it creates and replaces nothing. Guard:
-    // `tls::tests::pin_file_open_is_read_only_8950_9954`.
-    ("src/tls.rs", 8),
+    // #9954: 7 -> 8 (READ-only pin-file open in `read_pin_file_capped`).
+    // #10378: 8 -> 9 (new `std::fs::write` test fixture inside `#[cfg(test)]`
+    // at line 2152; 0 new production raw writes).
+    ("src/tls.rs", 9),
     // #9954: the one site is the `std::fs::write` of the cfg(test)-only
     // fixture writer `write` (the module is `#[cfg(test)]` in tls.rs; its
     // name does not end in `_tests`, so the walk counts it).

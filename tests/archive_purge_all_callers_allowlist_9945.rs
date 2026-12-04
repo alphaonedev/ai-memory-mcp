@@ -135,9 +135,31 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "the explicit purge-all behaviour cell and its module doc",
     ),
     (
+        "tests/parity_x7_archive_contract.rs",
+        2,
+        "Campaign X7 archive contract parity test",
+    ),
+    (
         "changelog.d/9945.fixed.md",
         1,
         "the changelog entry of #9945",
+    ),
+];
+
+/// Test files that mention `paste!` / `paste::` only inside doc comments or
+/// string-literal scanner test fixtures (never invoking the proc-macro).
+const PASTE_DOC_OR_FIXTURE_ONLY: &[(&str, &str)] = &[
+    (
+        "tests/federation_pull_read_sites_10037.rs",
+        "module doc comment referencing `paste!`",
+    ),
+    (
+        "tests/process_start_census_10176.rs",
+        "string-literal scanner test fixture for pasted identifiers",
+    ),
+    (
+        "tests/test_child_spawner_isolation_10176.rs",
+        "string-literal scanner test fixture for pasted attributes",
     ),
 ];
 
@@ -331,7 +353,11 @@ fn paste_is_invoked_nowhere_outside_its_vendor_dir_9945() {
         let is_rust = Path::new(&rel)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("rs"));
-        if is_rust && !rel.starts_with(PASTE_HOME) && invokes_paste(&bytes) {
+        if is_rust
+            && !rel.starts_with(PASTE_HOME)
+            && !PASTE_DOC_OR_FIXTURE_ONLY.iter().any(|(p, _)| *p == rel)
+            && invokes_paste(&bytes)
+        {
             paste_users.push(rel);
         }
     }
@@ -526,8 +552,8 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     (
         "tests/common/postgres_env.rs",
         NO_SYMBOL,
-        2,
-        "module doc and struct doc on the per-test schema cleanup",
+        1,
+        "module doc on the per-test schema cleanup",
     ),
     (
         "tests/common/postgres_env.rs",
@@ -553,13 +579,13 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         1,
         "doc comment on the scratch database sweep",
     ),
-    (
-        "tests/postgres_ladder_replay.rs",
-        "ladder_effect_derivation_is_not_vacuous",
-        1,
-        "doc comment on scratch database URLs",
-    ),
     // --- CI and ops: scratch databases, or an operator reinit behind a confirmation. ---
+    (
+        ".github/workflows/c8-precheck.yml",
+        NO_SYMBOL,
+        1,
+        "CI workflow check on scratch database cleanup",
+    ),
     (
         ".github/workflows/cert-postgres-age.yml",
         NO_SYMBOL,
@@ -577,6 +603,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         NO_SYMBOL,
         1,
         "drop of the job's own scratch federation database",
+    ),
+    (
+        "docs/ci/PG-ISOLATION.md",
+        NO_SYMBOL,
+        1,
+        "CI documentation on scratch database drop",
     ),
     (
         "infra/lan-parity-test/run-parity-tests.sh",
@@ -599,14 +631,50 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     (
         "scripts/test/pg_isolated_binary.py",
         NO_SYMBOL,
-        3,
+        5,
         "CI per-binary isolation: drops the scratch databases it minted",
     ),
     (
         "scripts/ci/tests/test_pg_isolated_binary.py",
         NO_SYMBOL,
-        16,
+        18,
         "tests of the isolation wrapper: recorded SQL assertions and fixture drops",
+    ),
+    (
+        "scripts/ci/tests/test_pg_isolated_binary_hygiene_6983.py",
+        NO_SYMBOL,
+        23,
+        "tests of PG isolation hygiene: recorded SQL assertions and fixture drops (#6983)",
+    ),
+    (
+        "scripts/ci/tests/test_pg_workflows_fed_label_8174.py",
+        NO_SYMBOL,
+        2,
+        "workflow fixture strings for PG federation jobs (#8174)",
+    ),
+    (
+        "scripts/test/test_check_shared_test_db_refs_7031.py",
+        NO_SYMBOL,
+        5,
+        "tests of shared-test-db reference checker (#7031)",
+    ),
+    (
+        "scripts/test/test_ci_tier_password_check_6181.py",
+        NO_SYMBOL,
+        1,
+        "fixture string for tier password check (#6181)",
+    ),
+    (
+        "scripts/test/test_postgres_droplet_reinit.py",
+        NO_SYMBOL,
+        1,
+        "test fixture for droplet reinit script",
+    ),
+    (
+        "scripts/test/test_tier_credential_8187.py",
+        NO_SYMBOL,
+        1,
+        "test fixture for tier credential wrapper (#8187)",
     ),
     (
         "scripts/ci/tests/test_check_pg_isolate_invariants.py",
@@ -620,6 +688,54 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "storage_section_is_critical_when_a_core_relation_was_lost",
         1,
         "test drops a relation in its own temp database to prove doctor flags it",
+    ),
+    (
+        "src/failure_hook_tests/scenarios.rs",
+        "fault_pg_cleanup",
+        1,
+        "test cleanup drops its own scratch PG database",
+    ),
+    (
+        "src/identity/replay.rs",
+        "cache_hit_with_a_lost_row_is_a_replay_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
+    ),
+    (
+        "src/identity/replay.rs",
+        "store_outage_is_unavailable_for_cached_and_new_nonces_9192",
+        1,
+        "test drops replay table in its own temp database (#9192)",
+    ),
+    (
+        "src/portability/import_lineage_rebind_10027_tests.rs",
+        "unreadable_prior_state_source_is_refused_10027",
+        1,
+        "test drops table in its own temp database to force probe error (#10027)",
+    ),
+    (
+        "src/store/postgres/delete_link_owner_9466_tests.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch database (#9466)",
+    ),
+    (
+        "src/store/postgres/pubkey_history.rs",
+        "append_pubkey_version_tx_flat_only_same_key_returns_backfill_unchanged_10231",
+        1,
+        "test drops table in its own scratch database (#10231)",
+    ),
+    (
+        "src/store/postgres/pubkey_history.rs",
+        "append_pubkey_version_tx_same_key_decided_by_authorize_layer_10109",
+        1,
+        "test drops table in its own scratch database (#10109)",
+    ),
+    (
+        "src/store/postgres/pubkey_history.rs",
+        "history_write_gate_does_not_reacquire_exhausted_pool_3464",
+        1,
+        "test drops table in its own scratch database (#3464)",
     ),
     (
         "src/store/postgres.rs",
@@ -683,9 +799,45 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "tests/common/postgres_env.rs",
+        "SCHEMA_DROP_LOCK_TIMEOUT",
+        1,
+        "doc comment on bounded per-test schema drop",
+    ),
+    (
+        "tests/common/postgres_env.rs",
         "drop",
+        1,
+        "per-test schema cleanup guard",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "drop_schema_bounded",
         3,
-        "per-test schema cleanup guard: a comment, the drop and its error text",
+        "per-test schema cleanup helper: bounded drop and error text",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "new",
+        2,
+        "per-test scratch schema setup cleanup",
+    ),
+    (
+        "tests/common/postgres_env.rs",
+        "quota_tablespace",
+        1,
+        "per-test scratch schema cleanup",
+    ),
+    (
+        "tests/curator_owner_scope_partition_8758_pg.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch database (#8758)",
+    ),
+    (
+        "tests/curator_owner_scope_partition_8758_pg.rs",
+        "drop_db",
+        1,
+        "test helper drops its own scratch database (#8758)",
     ),
     (
         "tests/doctor_over_depth_4715.rs",
@@ -700,10 +852,58 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test resets its own scratch schema",
     ),
     (
+        "tests/embedding_dim_no_null_9933.rs",
+        "reset_schema",
+        1,
+        "test resets its own scratch schema (#9933)",
+    ),
+    (
+        "tests/embedding_dim_no_null_9952.rs",
+        "reset_schema",
+        1,
+        "test resets its own scratch schema (#9952)",
+    ),
+    (
+        "tests/enforce_identity_funnel_9341.rs",
+        "BODY_READ_TIMEOUT",
+        1,
+        "comment on test fixture cleanup (#9341)",
+    ),
+    (
         "tests/erasure_cold_tier_2064.rs",
         "row_probe_error_skips_bundle_instead_of_classifying_it_as_rowless",
         1,
         "test drops the table in its own temp database to force a probe error",
+    ),
+    (
+        "tests/federation_delete_wins_8744.rs",
+        "drop",
+        2,
+        "test guard drops its own scratch database (#8744)",
+    ),
+    (
+        "tests/federation_nonce_claims_9192.rs",
+        "break_store",
+        1,
+        "test drops nonce table in its own temp database (#9192)",
+    ),
+    (
+        "tests/federation_nonce_claims_ladder_9187.rs",
+        "federation_nonce_claims_ladders_below_v103_and_rerun_is_idempotent",
+        1,
+        "test drops nonce table in its own temp database (#9187)",
+    ),
+    (
+        "tests/governance_agent_id_forms_8760.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch database (#8760)",
+    ),
+    (
+        "tests/governance_agent_id_forms_8760.rs",
+        "drop_db",
+        1,
+        "test helper drops its own scratch database (#8760)",
     ),
     (
         "tests/identity_lineage_succession.rs",
@@ -748,6 +948,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "migration-scanner fixture strings, never executed",
     ),
     (
+        "tests/no_truncating_write_ratchet_10257.rs",
+        "g",
+        1,
+        "fixture string in ratchet test (#10257)",
+    ),
+    (
         "tests/pg_age_schema_placement_3055.rs",
         "after_connect_demotes_ag_catalog_so_creates_land_in_public_3055",
         4,
@@ -766,6 +972,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test drops its own probe tables",
     ),
     (
+        "tests/pg_age_search_path_schema_isolation_7101.rs",
+        "cleanup",
+        1,
+        "test cleanup drops its own scratch schema (#7101)",
+    ),
+    (
+        "tests/pg_age_search_path_schema_isolation_7101.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch schema (#7101)",
+    ),
+    (
         "tests/pg_blocking_ddl_boot_brick_2614.rs",
         "a_blocking_ddl_arm_refuses_bounded_under_contention_then_recovers_2614",
         2,
@@ -779,9 +997,57 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "tests/pg_cold_connect_barrier_4336.rs",
-        "stale_scratch_database_is_swept_and_lookalikes_are_kept_4489",
+        "drop_fixture_dbs_blocking",
         1,
-        "test drops its own scratch database",
+        "test helper drops its own fixture databases (#4336)",
+    ),
+    (
+        "tests/pg_cold_connect_barrier_4336.rs",
+        "sweep_cycle_4489",
+        2,
+        "test drops its own scratch databases (#4489)",
+    ),
+    (
+        "tests/pg_native_backup_restore_10021.rs",
+        "non_empty_target_is_refused_for_every_table_10021",
+        1,
+        "test drops/truncates in its own scratch database (#10021)",
+    ),
+    (
+        "tests/pg_promote_atomic_8890_4034.rs",
+        "drop",
+        1,
+        "test guard drops its own scratch database (#8890)",
+    ),
+    (
+        "tests/pg_promote_atomic_8890_4034.rs",
+        "drop_db",
+        1,
+        "test helper drops its own scratch database (#8890)",
+    ),
+    (
+        "tests/pg_schema_guard_lifetime_5035.rs",
+        "create",
+        1,
+        "test fixture replaces its own scratch database (#5035)",
+    ),
+    (
+        "tests/pg_schema_guard_lifetime_5035.rs",
+        "destroy",
+        1,
+        "test fixture drops its own scratch database (#5035)",
+    ),
+    (
+        "tests/postgres_env_cleanup_7031_n1.rs",
+        NO_SYMBOL,
+        2,
+        "module doc on scratch schema cleanup (#7031)",
+    ),
+    (
+        "tests/postgres_env_cleanup_7031_n1.rs",
+        "cleanup_7031_n1_a_held_transaction_makes_the_drop_wait_then_it_completes",
+        2,
+        "test verifies bounded schema drop (#7031)",
     ),
     (
         "tests/postgres_ladder_replay.rs",
@@ -794,6 +1060,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "destroy",
         1,
         "test fixture: drops its own scratch database",
+    ),
+    (
+        "tests/postgres_ladder_replay.rs",
+        "federation_nonce_claims_ladders_from_v101_and_rerun_is_idempotent",
+        2,
+        "test drops nonce table in its own scratch database (#9187)",
     ),
     (
         "tests/postgres_ladder_replay.rs",
@@ -842,6 +1114,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "postgres_operator_quarantine_surface_parity_2402",
         1,
         "test drops its own scratch database",
+    ),
+    (
+        "tests/row_attestations_10040.rs",
+        "the_unmigrated_handle_refuses_every_attested_write_10091",
+        1,
+        "test drops table in its own temp database (#10091)",
     ),
 ];
 
