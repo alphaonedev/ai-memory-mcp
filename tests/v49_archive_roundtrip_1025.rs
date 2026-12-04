@@ -94,7 +94,7 @@ fn memory_with_all_26_v07_fields_populated(id: &str) -> Memory {
             freshness_factor: 0.9,
             baseline_per_source: 0.6,
         }),
-        confidence_decayed_at: Some("2026-05-21T13:00:00Z".to_string()),
+        confidence_decayed_at: Some("2026-05-21T13:00:00+00:00".to_string()),
         // v45 schema: optimistic-concurrency version stamp. The insert
         // path always lands fresh rows at version=1; the round-trip
         // test bumps version via direct SQL after insert so the

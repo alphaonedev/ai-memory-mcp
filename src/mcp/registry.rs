@@ -1949,6 +1949,8 @@ mod d1_6_987_tests {
         "memory_export_reflection",
         "memory_forget",
         "memory_gc",
+        // embed_status / embed_status_reason receipt fields documented on update.
+        "memory_update",
         // #3730 — advertised `access_count==0` as the unread marker, a touch
         // counter no inbox operation advanced; the inbox is now the pending
         // set and the docs say so (handled = deleted by the recipient).

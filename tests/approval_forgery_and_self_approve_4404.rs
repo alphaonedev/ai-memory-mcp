@@ -43,6 +43,8 @@ use ai_memory::governance::audit as forensic;
 use ai_memory::handlers::agent_api_key::approval_subject;
 use ai_memory::handlers::identity_binding::{EnrolledAgentKeys, api_key_sha256_hex};
 use ai_memory::handlers::{ApiKeyState, AppState, Db, StorageBackend};
+#[cfg(feature = "sal-postgres")]
+use ai_memory::models::namespace::AgentRegistration;
 use ai_memory::models::{GovernedAction, Memory, Tier};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -2260,8 +2260,27 @@ mod tests {
                 seed_authored_cluster(&store, &conn, &["ai:owner", "ai:eve"], "ai:owner").await;
             let llm = probe();
             let pass = ConsolidationPass::new(&store, &llm, false);
-            pass.run(&cands).await.unwrap();
-            assert_eq!(consolidated_principal(&conn).as_deref(), Some("mixed"));
+            let out = pass.run(&cands).await.unwrap();
+            // #8758: cross-owner clusters are partitioned and never merged.
+            assert_eq!(out.memories_consolidated, 0);
+            let rows = crate::db::list(
+                &conn,
+                Some("ns"),
+                None,
+                16,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !rows.iter().any(|m| m.title.starts_with("[consolidated]")),
+                "cross-owner cluster must not consolidate (#8758)"
+            );
         }
 
         #[tokio::test]

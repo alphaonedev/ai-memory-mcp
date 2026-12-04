@@ -158,9 +158,15 @@ fn exact_dup_cross_owner_merge_refuses_and_preserves_3173() {
         }),
     )
     .expect_err("cross-owner exact-dup merge MUST refuse");
+    // #3695/#3696: cross-owner collision withholds the occupant's id and
+    // refuses with the unified unreadable-slot CONFLICT message.
     assert!(
-        err.contains(ai_memory::errors::msg::CALLER_DOES_NOT_OWN_MEMORY),
-        "expected ownership refusal, got: {err}"
+        !err.contains(&alice_id),
+        "occupant id must be withheld from non-owner caller: {err}"
+    );
+    assert!(
+        err.contains("(existing id: )") && err.contains("not readable by this caller"),
+        "expected withheld cross-owner CONFLICT refusal, got: {err}"
     );
 
     let survived = db::get(&conn, &alice_id)

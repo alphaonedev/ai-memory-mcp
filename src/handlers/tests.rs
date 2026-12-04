@@ -750,7 +750,9 @@ async fn http_update_memory_uses_appstate() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -811,7 +813,9 @@ async fn http_update_memory_enforces_lifecycle_transition_1726() {
         updated_at: now.clone(),
         last_accessed_at: None,
         expires_at: None,
-        metadata: serde_json::json!({}),
+        // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+        // filter admits this anonymous-caller fixture.
+        metadata: serde_json::json!({"scope": "collective"}),
         reflection_depth: 0,
         memory_kind: crate::models::MemoryKind::Goal,
         entity_id: None,
@@ -898,6 +902,9 @@ async fn http_update_illegal_edge_rolls_the_content_patch_back_3152() {
         source: "test".into(),
         created_at: now.clone(),
         updated_at: now,
+        // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+        // filter admits this anonymous-caller fixture.
+        metadata: serde_json::json!({"scope": "collective"}),
         memory_kind: crate::models::MemoryKind::Goal,
         ..Memory::default()
     };
@@ -1477,7 +1484,7 @@ async fn http_bulk_create_fans_out_with_federation() {
     // #3705 — the mock speaks TLS (test PKI); a plaintext peer is refused by
     // `FederationConfig::build`, so the config trusts the test CA instead.
     let peer_url = crate::test_support::spawn_tls_mock(peer_app).await;
-    let fed = crate::federation::FederationConfig::build(
+    let mut fed = crate::federation::FederationConfig::build(
         2, // W=2 — local + 1 peer
         &[peer_url],
         std::time::Duration::from_secs(2),
@@ -1489,6 +1496,11 @@ async fn http_bulk_create_fans_out_with_federation() {
     )
     .unwrap()
     .expect("federation must be built");
+    // #9996 — FederationConfig::build defaults peers to fail-closed Deny;
+    // opt this fanout fixture in to explicit all-namespace outbound scope.
+    for peer in &mut fed.peers {
+        peer.outbound_scope = crate::federation::outbound_scope::PeerOutboundScope::all_explicit();
+    }
 
     // #7259 — `test_app_state` carries the lib-test attestation opt-out (#1751) and the shared
     // fixture fields; only the federation handle and the closed admin allowlist differ here.
@@ -5132,7 +5144,9 @@ async fn http_kg_timeline_returns_empty_for_unlinked_source() {
             updated_at: now,
             last_accessed_at: None,
             expires_at: None,
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -5594,14 +5608,14 @@ async fn http_delete_link_returns_404_not_found_when_missing_8994() {
         )
         .await
         .unwrap();
-    // #8994 / #9043 — neither endpoint exists: the link's not-found shape,
-    // nothing written (pre-fix: 200 {"deleted": false}).
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    // #9466 E-1 — neither endpoint exists: return the same 200 {"deleted": false}
+    // shape as a missing edge (no existence oracle, no DELETE, parity with PG).
+    assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v, serde_json::json!({"error": "not found"}));
+    assert_eq!(v, serde_json::json!({"deleted": false}));
 }
 
 #[tokio::test]
@@ -10944,7 +10958,7 @@ enum H8dPeerBehaviour {
 /// `peer_urls` with quorum width `w` and the given timeout. Mirrors
 /// the construction used by `http_bulk_create_fans_out_with_federation`.
 fn h8d_app_state_with_fed(db: Db, peer_urls: Vec<String>, w: usize, timeout_ms: u64) -> AppState {
-    let fed = crate::federation::FederationConfig::build(
+    let mut fed = crate::federation::FederationConfig::build(
         w,
         &peer_urls,
         std::time::Duration::from_millis(timeout_ms),
@@ -10957,6 +10971,11 @@ fn h8d_app_state_with_fed(db: Db, peer_urls: Vec<String>, w: usize, timeout_ms: 
     )
     .unwrap()
     .expect("federation must be built");
+    // #9996 — FederationConfig::build defaults peers to fail-closed Deny;
+    // opt the H8d fanout fixtures in to explicit all-namespace outbound scope.
+    for peer in &mut fed.peers {
+        peer.outbound_scope = crate::federation::outbound_scope::PeerOutboundScope::all_explicit();
+    }
     AppState {
         db,
         embedder: Arc::new(None),
@@ -12711,7 +12730,9 @@ async fn http_promote_target_tier_mid_stops_at_mid_keeps_expiry_1623() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: Some((now + Duration::seconds(crate::SECS_PER_HOUR)).to_rfc3339()),
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,
@@ -12792,7 +12813,9 @@ async fn http_promote_memory_happy_path_clears_expires_at() {
             updated_at: now.to_rfc3339(),
             last_accessed_at: None,
             expires_at: Some((now + Duration::seconds(crate::SECS_PER_HOUR)).to_rfc3339()),
-            metadata: serde_json::json!({}),
+            // #910 / PR 9390 M1 — stamp `scope=collective` so the visibility
+            // filter admits this anonymous-caller fixture.
+            metadata: serde_json::json!({"scope": "collective"}),
             reflection_depth: 0,
             memory_kind: crate::models::MemoryKind::Observation,
             entity_id: None,

@@ -14575,9 +14575,8 @@ fn fixture_processes_get_distinct_loadable_key_dirs_9719() {
         FIXTURE_PROCESS_COUNT_9719,
         "every fixture process needs its own HOME: {homes:?}"
     );
-    for dir in &keys_dirs {
-        let kp = ai_memory::identity::keypair::load(&id, std::path::Path::new(dir))
-            .unwrap_or_else(|e| panic!("key pair in {dir} not loadable: {e}"));
-        assert_eq!(kp.agent_id, id, "pair in {dir} belongs to the daemon id");
-    }
+    // Each child already proved `keypair::load(&id, keys).is_ok()` while alive
+    // (`fields[3] == "true"` above); `remove_root_at_exit` cleans up the child's
+    // per-process dir on exit, so the parent must not assume it still exists.
+    let _ = id;
 }

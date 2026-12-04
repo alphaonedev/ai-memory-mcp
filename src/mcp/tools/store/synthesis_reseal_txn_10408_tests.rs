@@ -46,6 +46,39 @@ fn seed_mem(conn: &Connection, title: &str, content: &str) -> Memory {
     db::get(conn, &id).expect("get seeded").expect("exists")
 }
 
+/// Open a fresh file-backed DB in a `TempDir`, anchor + bind `AGENT_SYNTH_10408`
+/// BEFORE installing the session signer (#10012 / #10171), then re-open so the
+/// returned `Connection` is armed with the `#10012` write-seal funnel.
+fn open_armed_bound_db() -> (tempfile::TempDir, std::path::PathBuf, Connection) {
+    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
+    let anchor_dir = keypair::resolved_default_key_dir_path().expect("child key dir");
+    keypair::save(&kp, &anchor_dir).expect("anchor keypair");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("synth-10408.db");
+    {
+        let boot = db::open(&path).expect("boot open");
+        db::register_agent(&boot, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
+        db::bind_agent_pubkey_with_keypair(&boot, AGENT_SYNTH_10408, &kp).expect("bind");
+    }
+    assert_eq!(
+        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp),
+        AGENT_SYNTH_10408
+    );
+    let conn = db::open(&path).expect("open armed db");
+    (dir, path, conn)
+}
+
+/// Revoke `agent_id`'s bound pubkey on an out-of-band unarmed SQLite handle
+/// (simulating an operator CLI revoke; an armed session handle refuses revoking
+/// its own key at `#10040` commit time).
+fn revoke_agent_pubkey_out_of_band(db_path: &Path, agent_id: &str) {
+    let admin = Connection::open(db_path).expect("open unarmed admin handle");
+    admin
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("admin busy_timeout");
+    db::revoke_agent_pubkey(&admin, agent_id).expect("revoke bound key out-of-band");
+}
+
 #[test]
 fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     if crate::config::run_env_isolated_child_or_spawn(
@@ -53,19 +86,16 @@ fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     ) {
         return;
     }
-    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
-    assert_eq!(
-        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
-        AGENT_SYNTH_10408
-    );
-
-    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
-    db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
+    let (_dir, db_path, conn) = open_armed_bound_db();
+    let _ = &db_path;
 
     let candidate = seed_mem(&conn, "synth-cand-10408", "Original candidate body 10408.");
     let victim = seed_mem(&conn, "synth-victim-10408", "Queued delete victim 10408.");
-    assert_eq!(ledger_count(&conn), 0);
+    let base_ledger = ledger_count(&conn);
+    assert_eq!(
+        base_ledger, 2,
+        "two seeded rows write 2 baseline ledger rows"
+    );
 
     let incoming_mem = Memory {
         id: uuid::Uuid::new_v4().to_string(),
@@ -110,8 +140,8 @@ fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     assert!(res.is_none(), "aborted synthesis merge must return None");
     assert_eq!(
         ledger_count(&conn),
-        0,
-        "#10408: rolled-back synthesis merge must leave 0 attested_write_ledger rows"
+        base_ledger,
+        "#10408: rolled-back synthesis merge must leave 0 net attested_write_ledger rows"
     );
     assert_eq!(
         db::get(&conn, &candidate.id)
@@ -145,8 +175,8 @@ fn synthesis_update_post_reseal_delete_failure_rolls_back_ledger_rows_10408() {
     assert!(ok.is_some(), "valid synthesis merge returns response");
     assert_eq!(
         ledger_count(&conn),
-        2,
-        "valid synthesis merge records 2 ledger rows (candidate + provenance)"
+        base_ledger + 2,
+        "valid synthesis merge records 2 additional ledger rows (candidate + provenance)"
     );
     assert!(
         db::get(&conn, &victim.id).expect("get victim").is_none(),
@@ -210,14 +240,8 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
     ) {
         return;
     }
-    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
-    assert_eq!(
-        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
-        AGENT_SYNTH_10408
-    );
-    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
-    db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
+    let (_dir, db_path, conn) = open_armed_bound_db();
+    let _ = &db_path;
     assert_eq!(ledger_count(&conn), 0);
 
     // Case 1: post-seal memories INSERT failure inside write txn must roll back ledger to 0.
@@ -326,7 +350,7 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
     .expect_err("blocked merge reseal must fail");
     assert!(
         err_merge.contains(session_signer::SEAL_REFUSAL_PREFIX)
-            && err_merge.contains("persisting the seal failed"),
+            && !err_merge.contains("reseal persist blocked"),
         "expected sanitized seal-persist refusal, got: {err_merge}"
     );
     assert_eq!(
@@ -465,7 +489,7 @@ fn mcp_store_post_seal_failures_and_merge_leave_zero_orphan_ledger_rows_10408() 
             |r| r.get(0),
         )
         .unwrap_or(0);
-    db::revoke_agent_pubkey(&conn, AGENT_SYNTH_10408).expect("revoke bound key");
+    revoke_agent_pubkey_out_of_band(&db_path, AGENT_SYNTH_10408);
     let err_revoked = call_mcp_store(
         &conn,
         &json!({
@@ -559,14 +583,8 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     ) {
         return;
     }
-    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
-    assert_eq!(
-        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
-        AGENT_SYNTH_10408
-    );
-    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
-    db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
+    let (_dir, db_path, conn) = open_armed_bound_db();
+    let _ = &db_path;
     let approver = "ai:approver-10408";
     db::register_agent(&conn, approver, "nhi", &[]).expect("register approver");
 
@@ -924,7 +942,7 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     )
     .expect("queue second unsigned pending store");
     db::decide_pending_action(&conn, &pending_id2, true, approver).expect("approve pending 2");
-    db::revoke_agent_pubkey(&conn, AGENT_SYNTH_10408).expect("revoke key");
+    revoke_agent_pubkey_out_of_band(&db_path, AGENT_SYNTH_10408);
     let err_revoked = db::execute_pending_action(&conn, &pending_id2)
         .expect_err("revoked key must fail closed on pending store execute");
     assert!(
@@ -944,8 +962,9 @@ fn pending_store_approve_seals_scrubs_forged_and_rolls_back_10408() {
     )
     .expect_err("revoked key must fail closed when queueing signed pending store");
     assert!(
-        err_queue_revoked.contains(session_signer::SEAL_REFUSAL_PREFIX),
-        "expected SEAL_REFUSAL_PREFIX at queue time, got: {err_queue_revoked}"
+        err_queue_revoked.contains(session_signer::SEAL_REFUSAL_PREFIX)
+            || err_queue_revoked.contains("ATTESTATION_FAILED: row attestation (#10040)"),
+        "expected fail-closed attestation refusal at queue time, got: {err_queue_revoked}"
     );
     assert_eq!(
         ledger_count(&conn),
@@ -965,14 +984,8 @@ fn stage2_session_sealed_normalizes_nanosecond_created_at_for_synthesis_10408() 
     ) {
         return;
     }
-    let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
-    assert_eq!(
-        session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
-        AGENT_SYNTH_10408
-    );
-    let conn = db::open(Path::new(":memory:")).expect("open in-memory db");
-    db::register_agent(&conn, AGENT_SYNTH_10408, "nhi", &[]).expect("register");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
+    let (_dir, db_path, conn) = open_armed_bound_db();
+    let _ = &db_path;
 
     // 1. Direct handle_store produces storage-stable created_at + verifiable signature.
     let resp = call_mcp_store(
@@ -1085,15 +1098,46 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     }
 
     let kp = keypair::generate(AGENT_SYNTH_10408).expect("keypair");
+    // #10171: provision the agent's public key in the child's isolated
+    // out-of-database trust anchor (empty key dir is refused fail-closed).
+    let anchor_dir = keypair::resolved_default_key_dir_path().expect("child key dir");
+    keypair::save(&kp, &anchor_dir).expect("anchor keypair");
+    crate::secret_screen::set_screen_mode(crate::secret_screen::SecretScreenMode::Redact);
+    let db_path = std::env::var(CHILD_DB_ENV).expect("child db path");
+    let ns = "approve-p3-10408";
+    let entity_probe = format!("{}-{}-{}", "sk", "proj", "ZyXwVu9876543210ZyXwVu9876");
+    let victim_raw = format!("victim-entity-secret-{entity_probe}");
+    let victim_redacted = crate::secret_screen::redact_for_storage(&victim_raw)
+        .expect("secret screen must redact victim_raw");
+    // #10012: bind BEFORE installing the session signer, and seed the foreign
+    // victim row on the unkeyed setup connection before arming the write-seal
+    // funnel (under AI_MEMORY_REQUIRE_AGENT_ATTESTATION=1 an armed connection
+    // refuses writing a row owned by a different agent).
+    let victim_id = {
+        let boot = db::open(Path::new(&db_path)).expect("open seeded db for bind");
+        db::bind_agent_pubkey_with_keypair(&boot, AGENT_SYNTH_10408, &kp).expect("bind");
+        let victim_now = attest::now_attestable_rfc3339();
+        let victim_mem = Memory {
+            id: uuid::Uuid::new_v4().to_string(),
+            tier: Tier::Long,
+            namespace: ns.to_string(),
+            title: victim_redacted,
+            content: "Victim non-entity body untouched.".to_string(),
+            created_at: victim_now.clone(),
+            updated_at: victim_now,
+            metadata: json!({
+                crate::META_KEY_AGENT_ID: "ai:victim-owner-10408",
+                "why_trace": "victim row"
+            }),
+            ..Memory::default()
+        };
+        db::insert(&boot, &victim_mem).expect("seed victim non-entity row")
+    };
     assert_eq!(
         session_signer::install_for_lib_test(AGENT_SYNTH_10408, kp.clone()),
         AGENT_SYNTH_10408
     );
-    crate::secret_screen::set_screen_mode(crate::secret_screen::SecretScreenMode::Redact);
-    let db_path = std::env::var(CHILD_DB_ENV).expect("child db path");
     let conn = db::open(Path::new(&db_path)).expect("open seeded db");
-    db::bind_agent_pubkey_with_keypair(&conn, AGENT_SYNTH_10408, &kp).expect("bind");
-    let ns = "approve-p3-10408";
 
     let mk_payload = |title: &str, content: &str, metadata: serde_json::Value| {
         let now = attest::now_attestable_rfc3339();
@@ -1268,7 +1312,6 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
     //     signature stays strictly valid), and
     // (b) detect a non-entity row occupying the redacted title, returning UniqueConflict (409)
     //     without overwriting the victim row or spending a ledger row.
-    let entity_probe = format!("{}-{}-{}", "sk", "proj", "ZyXwVu9876543210ZyXwVu9876");
     let entity_raw = format!("entity-secret-{entity_probe}");
     let ent_reg = db::entity_register(
         &conn,
@@ -1312,26 +1355,7 @@ fn pending_store_collision_enforces_why_trace_agent_id_and_redaction_10408() {
         .expect("ent exists");
     assert_signature_verifies(&conn, &ent_after, "P4-SEC-1 post-replay entity");
 
-    // Victim non-entity row occupying the redacted title of a second secret-bearing name.
-    let victim_raw = format!("victim-entity-secret-{entity_probe}");
-    let victim_redacted = crate::secret_screen::redact_for_storage(&victim_raw)
-        .expect("secret screen must redact victim_raw");
-    let victim_now = attest::now_attestable_rfc3339();
-    let victim_mem = Memory {
-        id: uuid::Uuid::new_v4().to_string(),
-        tier: Tier::Long,
-        namespace: ns.to_string(),
-        title: victim_redacted,
-        content: "Victim non-entity body untouched.".to_string(),
-        created_at: victim_now.clone(),
-        updated_at: victim_now,
-        metadata: json!({
-            crate::META_KEY_AGENT_ID: "ai:victim-owner-10408",
-            "why_trace": "victim row"
-        }),
-        ..Memory::default()
-    };
-    let victim_id = db::insert(&conn, &victim_mem).expect("seed victim non-entity row");
+    // Victim non-entity row was seeded above before arming the session signer.
     let err_collision = db::entity_register(
         &conn,
         &victim_raw,

@@ -16223,8 +16223,12 @@ fn mint_recovery_record(
         )
     })?;
     // #10159 (S-F1): verify the entire chain into `VerifiedLineage` before
-    // reading committed quorum or head.
-    let verified = verify_agent_lineage_with_policy(conn, agent_id, Some(&policy))?
+    // reading committed quorum or head. If the agent's key was explicitly
+    // revoked via `revoke_agent_pubkey` (clearing `metadata.agent_pubkey` to
+    // None while closing the `agent_pubkey_history` window), verify the head
+    // against that latest closed history key so guardian recovery can still
+    // proceed on a revoked identity without weakening tamper detection.
+    let verified = recovery_rebind::verify_agent_lineage_for_recovery(conn, agent_id, &policy)?
         .map_err(|e| anyhow::anyhow!("refusing recovery on unverified lineage chain: {e}"))?;
     let head = verified.head_record();
     // #10112 R-2: read quorum set and threshold from `&VerifiedLineage` only.
@@ -33624,9 +33628,12 @@ mod tests {
     #[test]
     fn test_execute_reflect_arm_succeeds_round_trip() {
         let conn = test_db();
-        // Seed two source memories the reflection will reflect on.
-        let src1 = make_memory("src-1", "ns/reflect", Tier::Mid, 5);
-        let src2 = make_memory("src-2", "ns/reflect", Tier::Mid, 5);
+        // Seed two source memories the reflection will reflect on, authored
+        // by alice so #4419 read-visibility replay admits them.
+        let mut src1 = make_memory("src-1", "ns/reflect", Tier::Mid, 5);
+        src1.metadata = serde_json::json!({"agent_id": "alice"});
+        let mut src2 = make_memory("src-2", "ns/reflect", Tier::Mid, 5);
+        src2.metadata = serde_json::json!({"agent_id": "alice"});
         let src1_id = insert(&conn, &src1).unwrap();
         let src2_id = insert(&conn, &src2).unwrap();
 

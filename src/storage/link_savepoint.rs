@@ -236,9 +236,21 @@ mod tests {
         let _faults = Faults;
         let (conn, a, b) = pair();
         FAIL_ENCODE.with(|f| f.set(true));
-        crate::db::create_link_signed(&conn, &a, &b, MemoryLinkRelation::Supersedes.as_str(), None)
-            .expect("autocommit link is best-effort on the audit encode");
-        assert_eq!(count(&conn, LINKS), 1);
+        // #7095 wrapped `create_link_signed` in `in_write_txn`, so even from
+        // autocommit an audit-encode failure now fails closed and rolls back
+        // the edge rather than persisting an audit-less link.
+        let outcome = crate::db::create_link_signed(
+            &conn,
+            &a,
+            &b,
+            MemoryLinkRelation::Supersedes.as_str(),
+            None,
+        );
+        assert!(
+            outcome.is_err(),
+            "encode failure must fail closed: {outcome:?}"
+        );
+        assert_eq!(count(&conn, LINKS), 0);
         assert_eq!(count(&conn, AUDITS), 0);
     }
 

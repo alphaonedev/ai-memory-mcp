@@ -862,8 +862,12 @@ fn succeed_on_conn_with_hook(
             }
         })?;
         let checked = crate::db::succession_preconditions_in_tx(&txn, id, k_old)?;
-        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession(txn, &checked)
-            .context("succession: row attestation could not be armed with K_old (#10089)")?;
+        let armed = crate::storage::row_attest::sqlite::TxnArmed::arm_for_succession_in_dir(
+            txn,
+            &checked,
+            Some(dir),
+        )
+        .context("succession: row attestation could not be armed with K_old (#10089)")?;
         if let Some(hook) = hook_slot.take() {
             hook(armed.conn())?;
         }
@@ -2323,10 +2327,13 @@ mod tests {
             )
             .unwrap();
             let armed = TxnArmed::arm_with_bound_proof(txn, proof).unwrap();
+            let now = chrono::Utc::now().to_rfc3339();
             let mut mem = crate::models::Memory::default();
             mem.namespace = "recovery-10112".to_string();
             mem.title = "pre-recovery-row".to_string();
             mem.content = "signed under K_old before loss".to_string();
+            mem.created_at = now.clone();
+            mem.updated_at = now;
             crate::db::insert(armed.conn(), &mem).unwrap();
             armed.commit().unwrap().into_result().unwrap();
             let anchor = TrustAnchor::load_dir(&dir_path);
@@ -2884,6 +2891,11 @@ mod tests {
                         .to_bytes(),
                     k_other.public.to_bytes()
                 );
+                // Restore `agent_nothead`'s enrolled head key on disk before
+                // the positive control so #10112 R-7 store-wide anchor check
+                // does not reject the sandbox directory over sub-case 3's
+                // intentionally planted mismatch.
+                keypair::save(&k0_nh, &dir_path).unwrap();
 
                 // 4. Enrolled head still succeeds, arms row attestation (#10089),
                 // and advances the sandbox anchor seal (non-vacuous positive control).

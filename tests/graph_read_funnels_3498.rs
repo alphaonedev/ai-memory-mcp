@@ -337,11 +337,13 @@ async fn http_anchor_contract_matrix(
         let mut legacy = ai_memory::db::get(&lock.0, &ordinary).unwrap().unwrap();
         legacy.id = uuid::Uuid::new_v4().to_string();
         legacy.title = "legacy unowned".to_string();
-        legacy.metadata = json!({});
+        // #910 — explicit scope=collective so the legacy unowned row remains
+        // readable under private-by-default while staying unstamped (no agent_id).
+        legacy.metadata = json!({"scope": "collective"});
         let unowned = ai_memory::db::insert(&lock.0, &legacy).unwrap();
         legacy.id = uuid::Uuid::new_v4().to_string();
         legacy.title = "legacy empty owner".to_string();
-        legacy.metadata = json!({"agent_id": ""});
+        legacy.metadata = json!({"agent_id": "", "scope": "collective"});
         let empty_owner = ai_memory::db::insert(&lock.0, &legacy).unwrap();
         legacy.id = uuid::Uuid::new_v4().to_string();
         legacy.title = "foreign ordinary owner".to_string();

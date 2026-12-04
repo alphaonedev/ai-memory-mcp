@@ -139,14 +139,12 @@ fn non_object_registration_fails_closed_and_register_repairs_9260() {
             rusqlite::params![AGENTS_NAMESPACE, &title],
         )
         .expect("plant non-object content");
-        let current: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
-            .expect("schema version");
-        conn.execute_batch(&format!(
-            "DELETE FROM schema_version; INSERT INTO schema_version(version) VALUES ({});",
-            current - 1
-        ))
-        .expect("rewind one ladder step");
+        // Rewind below v102 (the projection-guard rung) so reopening re-installs
+        // `PROJECTION_TRIGGERS` even after later schema versions (v103+) landed.
+        conn.execute_batch(
+            "DELETE FROM schema_version; INSERT INTO schema_version(version) VALUES (101);",
+        )
+        .expect("rewind below projection guard rung");
     }
     let conn = open(f.path());
     let count: i64 = conn

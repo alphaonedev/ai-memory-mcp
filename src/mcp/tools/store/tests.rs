@@ -3073,7 +3073,16 @@ fn store_enforced_caller_withholds_and_refuses_cross_owner_duplicate_3496() {
         &conn, &db_path, &collision, None, None, None, &ttl, false, None, None, None,
     )
     .expect_err("a cross-owner exact duplicate must fail closed");
-    assert_eq!(err, crate::errors::msg::CALLER_DOES_NOT_OWN_MEMORY);
+    // #3695/#3696: cross-owner collision withholds the occupant's id and
+    // refuses with the unified unreadable-slot CONFLICT message.
+    assert!(
+        !err.contains(&id),
+        "occupant id must be withheld from non-owner caller: {err}"
+    );
+    assert!(
+        err.contains("(existing id: )") && err.contains("not readable by this caller"),
+        "expected withheld cross-owner CONFLICT refusal, got: {err}"
+    );
     assert!(
         db::get(&conn, &id)
             .expect("read")

@@ -193,20 +193,22 @@ fn credential_key_char(ch: char) -> Option<char> {
     Some(folded.unwrap_or(ch))
 }
 
-/// Unicode Cf ranges copy the landed `yaml_frontmatter` classification.
+/// Delegates Unicode Cf classification to [`crate::yaml_frontmatter::is_hidden_text_char`].
 /// Variation selectors and other default-ignorable fillers also carry no key text.
 /// CONST-01: this range-only predicate can be evaluated at compile time.
 const fn credential_key_ignorable(ch: char) -> bool {
-    matches!(ch,
-        '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}'
-        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
-        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
-        | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
-        | '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
-        | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}'
-    )
+    crate::yaml_frontmatter::is_hidden_text_char(ch)
+        || matches!(
+            ch,
+            '\u{34f}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180d}'
+                | '\u{180f}'
+                | '\u{2065}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
