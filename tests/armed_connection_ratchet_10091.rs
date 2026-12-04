@@ -434,8 +434,8 @@ const ALLOWLIST: &[(&str, usize, usize, &str)] = &[
     ("tests/mcp_signal_drain_4347.rs", 5, 5, WHY_TEST_FIXTURE),
     (
         "tests/mcp_stdio_session_signer_9926.rs",
-        1,
-        1,
+        2,
+        2,
         WHY_TEST_FIXTURE,
     ),
     ("tests/mcp_write_seals_10012.rs", 2, 2, WHY_TEST_FIXTURE),

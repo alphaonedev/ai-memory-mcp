@@ -72,10 +72,7 @@ fn open_armed_bound_db() -> (tempfile::TempDir, std::path::PathBuf, Connection) 
 /// (simulating an operator CLI revoke; an armed session handle refuses revoking
 /// its own key at `#10040` commit time).
 fn revoke_agent_pubkey_out_of_band(db_path: &Path, agent_id: &str) {
-    let admin = Connection::open(db_path).expect("open unarmed admin handle");
-    admin
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .expect("admin busy_timeout");
+    let admin = crate::storage::connection::open_unarmed_for_test(db_path);
     db::revoke_agent_pubkey(&admin, agent_id).expect("revoke bound key out-of-band");
 }
 
