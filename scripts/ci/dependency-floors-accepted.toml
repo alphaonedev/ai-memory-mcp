@@ -44,3 +44,25 @@ package = "paste"
 rationale = "vendor/paste 1.0.15 is unmaintained, no fixed version exists; move to a maintained fork tracked in 8478"
 review_by = "2027-02-01"
 tracking_issue = 8478
+
+[[accepted]]
+id = "RUSTSEC-2026-0459"
+aliases = ["BIT-sqlite-2026-119375", "CVE-2026-119375", "GHSA-72w2-rjgg-q729", "RUSTSEC-2026-0502"]
+package = "libsqlite3-sys"
+rationale = "mirrors .cargo/audit-exceptions.toml (#8696): Not mitigated: a database file opened with a sibling -wal of a different page size can expose uninitialized memory (local-only, operator-supplied database pair); no usable fix while sqlx links=sqlite3 conflicts with libsqlite3-sys >= 0.39 and sqlcipher has no upstream fix; code guard #8697"
+review_by = "2027-02-03"
+tracking_issue = 8696
+
+[[accepted]]
+id = "RUSTSEC-2026-0543"
+package = "chrono"
+rationale = "mirrors .cargo/audit-exceptions.toml (#9420/#9421): unmaintained notice with no stated defect and no patched release; migration off chrono tracked in 9421"
+review_by = "2027-02-01"
+tracking_issue = 9421
+
+[[accepted]]
+id = "RUSTSEC-2026-0620"
+package = "curve25519-dalek"
+rationale = "AVX-512 IFMA backend is compiled only on a nightly rustc (cfg(nightly) in curve25519-dalek 4.1.3 build.rs/backend); ai-memory builds and ships on stable 1.99.1 pinned in rust-toolchain.toml, so the affected code is not compiled; default x86_64 simd (AVX2) backend is unaffected per the advisory; re-evaluate if any shipped build moves to nightly (fuzz.yml nightly is non-shipped); fixed in breaking 5.1.0 not yet adopted by ed25519-dalek 2.2.0 / x25519-dalek 2.0.1; tracked in 8473"
+review_by = "2027-02-03"
+tracking_issue = 8473
