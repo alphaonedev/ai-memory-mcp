@@ -971,13 +971,29 @@ impl<'a> BoundArmProof<'a> {
         agent_id: &str,
         signing: &ed25519_dalek::SigningKey,
     ) -> Result<Self> {
+        Self::verify_in_tx_in_dir(txn, agent_id, signing, None)
+    }
+
+    /// Variant of [`Self::verify_in_tx`] that loads the trust anchor from an
+    /// explicit `anchor_dir` (e.g. CLI `--key-dir`) when `Some`, falling back
+    /// to [`super::anchor::TrustAnchor::from_key_dir`] when `None`.
+    pub fn verify_in_tx_in_dir(
+        txn: &crate::storage::connection::WriteTxn<'a>,
+        agent_id: &str,
+        signing: &ed25519_dalek::SigningKey,
+        anchor_dir: Option<&std::path::Path>,
+    ) -> Result<Self> {
         let conn = txn.conn();
         // 1. Verify the signing key matches `_agents.pubkey` (`REFUSE_KEY_MISMATCH`).
         let bound = verify_bound_key(conn, agent_id, signing).map_err(anyhow::Error::msg)?;
         // 2. Verify anchor-vs-lineage consistency (`REFUSE_ANCHOR_UNATTESTED_KEY_SWAP`)
         //    BEFORE #10171 `holds_current_key` so a bare anchor swap surfaces its
         //    specific diagnostic while keeping #10171 enforcement intact.
-        match super::anchor::TrustAnchor::from_key_dir() {
+        let loaded = match anchor_dir {
+            Some(dir) => super::anchor::TrustAnchor::load_dir(dir),
+            None => super::anchor::TrustAnchor::from_key_dir(),
+        };
+        match loaded {
             super::anchor::AnchorLoad::Anchored(ref anchored) => {
                 crate::storage::recovery_rebind::verify_anchor_against_lineage_for_store(
                     conn, anchored,
@@ -1053,16 +1069,30 @@ impl<'c> TxnArmed<'c> {
         txn: crate::storage::connection::WriteTxn<'c>,
         checked: &crate::storage::SuccessionChecked<'_>,
     ) -> Result<Self> {
-        let proof =
-            match BoundArmProof::verify_in_tx(&txn, checked.agent_id(), checked.signing_key()) {
-                Ok(p) => p,
-                Err(err) => {
-                    let conn = txn.conn();
-                    txn.rollback();
-                    let restore_res = disarm_and_reconcile_funnel(conn);
-                    return Err(merge_err_and_restore(err, restore_res));
-                }
-            };
+        Self::arm_for_succession_in_dir(txn, checked, None)
+    }
+
+    /// Variant of [`Self::arm_for_succession`] using an explicit `anchor_dir`
+    /// (e.g. CLI `--key-dir`) when `Some`.
+    pub fn arm_for_succession_in_dir(
+        txn: crate::storage::connection::WriteTxn<'c>,
+        checked: &crate::storage::SuccessionChecked<'_>,
+        anchor_dir: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        let proof = match BoundArmProof::verify_in_tx_in_dir(
+            &txn,
+            checked.agent_id(),
+            checked.signing_key(),
+            anchor_dir,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                let conn = txn.conn();
+                txn.rollback();
+                let restore_res = disarm_and_reconcile_funnel(conn);
+                return Err(merge_err_and_restore(err, restore_res));
+            }
+        };
         Self::arm_with_bound_proof(txn, proof)
     }
 
@@ -1224,9 +1254,8 @@ impl<'c> TxnArmed<'c> {
             ));
         }
         let seal_res = if let Some(path) = self.seal_on_commit.as_deref() {
-            read_attestations(conn).and_then(|atts| {
-                seal::advance(path, &SealRecord::of(&atts))
-                    .map_err(|e| e.context("row attestation seal (#10087)"))
+            seal_marks(conn).and_then(|rec| {
+                seal::advance(path, &rec).map_err(|e| e.context("row attestation seal (#10087)"))
             })
         } else {
             Ok(())

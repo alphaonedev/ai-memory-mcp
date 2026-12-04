@@ -130,7 +130,6 @@ pub fn bind_agent_pubkey(
         let _sync = bind_agent_pubkey_no_tx(conn, agent_id, &pubkey_b64, &proof)?;
         Ok(())
     })
-    .context("bind_agent_pubkey: write tx")
 }
 
 /// Authorize `proof` against the CURRENT ledger and flat state, then append

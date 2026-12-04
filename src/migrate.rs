@@ -1232,6 +1232,30 @@ pub const MIGRATE_OMITTED_TABLES_ALLOWLIST: &[(&str, &str)] = &[
         "transcript_line_dedup",
         "node-local transcript line deduplication cache",
     ),
+    (
+        "action_transition_nonces",
+        "ephemeral node-local pending-action transition replay nonces",
+    ),
+    (
+        "federation_nonce_claims",
+        "ephemeral node-local federation inbound replay-protection nonce claims",
+    ),
+    (
+        "notify_dedup",
+        "transient node-local notification deduplication window",
+    ),
+    (
+        "row_attestations",
+        "store-bound row attestation ledger; destination re-seals under its own trust anchor",
+    ),
+    (
+        "sync_pull_seq",
+        "node-local federation pull cursor watermark",
+    ),
+    (
+        "sync_seq_counter",
+        "node-local monotonic federation sync sequence counter",
+    ),
     // Durable tables tracked in open migration / portability issues (never silently forgotten).
     (
         "a2a_tasks",

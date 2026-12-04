@@ -2060,7 +2060,10 @@ mod tests {
         let mut out = env.output();
         let error = run_agents(&db, args, false, &mut out)
             .expect_err("candidate possession plus local admin access must not replace victim");
-        assert!(error.to_string().contains("current trust lineage"));
+        assert!(
+            format!("{error:#}").contains("current trust lineage"),
+            "expected current trust lineage refusal, got: {error:#}"
+        );
 
         let conn = db::open(&db).unwrap();
         assert_eq!(

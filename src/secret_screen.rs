@@ -2337,9 +2337,11 @@ mod tests {
         let sk_payload = format!("a{}", "sk-".repeat(21_845));
         let akia_payload = format!("a{}", "AKIA".repeat(16_383));
         for payload in [&sk_payload, &akia_payload] {
-            // Linear ceiling: generous constant multiple of payload.len(),
-            // orders of magnitude below the ~1.43e9 quadratic scan cost.
-            let budget = (payload.len() as u64) * 64;
+            // Linear ceiling: generous constant multiple of payload.len()
+            // (entropy_from_counts charges 256 bins per boundary candidate,
+            // ~95 * len on `sk-` repeats), orders of magnitude below the
+            // ~1.43e9 quadratic scan cost.
+            let budget = (payload.len() as u64) * 128;
             scan_meter::arm(budget);
             let outcome = screen(payload);
             let cost = scan_meter::disarm();

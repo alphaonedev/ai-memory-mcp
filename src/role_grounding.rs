@@ -245,21 +245,9 @@ pub const STRIP_MAX_DEPTH: usize = 4;
 
 /// Unicode format characters (category Cf plus the invisible separators) that
 /// render as nothing, so a key spelled with one still reads as the claim key.
-fn is_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0001}'
-            | '\u{E0020}'..='\u{E007F}'
-    )
+/// Delegates to [`crate::yaml_frontmatter::is_hidden_text_char`] (#9636).
+const fn is_format_char(c: char) -> bool {
+    crate::yaml_frontmatter::is_hidden_text_char(c)
 }
 
 /// Whether `key` is the claim key after removing format characters and

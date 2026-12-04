@@ -139,12 +139,23 @@ fn screen_cost_doubling_is_linear_9599() {
         let full = repeat_to(unit, LARGE_INPUT_BYTES);
         let (half_cost, _, half_out) = metered_screen(&half, linear_ceiling(half.len()));
         let (full_cost, _, full_out) = metered_screen(&full, linear_ceiling(full.len()));
+        // #8855 ruling (e) runs a second pass over the redacted copy on a Hit.
+        // If `full` hits while `half` is Clean (e.g. a trailing JWT segment
+        // crosses the 8-char floor only at 128 KiB), normalise the 2-pass cost
+        // to per-pass cost so the strict linear doubling bound still holds.
+        let half_hit = matches!(half_out, Some(ScreenOutcome::Hit { .. }));
+        let full_hit = matches!(full_out, Some(ScreenOutcome::Hit { .. }));
+        let effective_full = if full_hit && !half_hit {
+            full_cost / 2
+        } else {
+            full_cost
+        };
         let bound = half_cost
             .saturating_mul(DOUBLING_NUM)
             .saturating_add(SCAN_COST_FIXED_FLOOR.saturating_mul(DOUBLING_DEN));
         if half_out.is_none()
             || full_out.is_none()
-            || full_cost.saturating_mul(DOUBLING_DEN) > bound
+            || effective_full.saturating_mul(DOUBLING_DEN) > bound
         {
             violations.push(format!(
                 "{name}: cost {half_cost} @ {} bytes -> {full_cost} @ {} bytes (finished {} / {})",
@@ -338,14 +349,18 @@ fn same_run_late_secret_cases() -> Vec<String> {
         rng.run(HIGH_ENTROPY_ALPHABET, 12)
     );
     let filler = "a".repeat(200);
+    // Keep every pair inside ONE `is_token_char` run (`-` is a token char)
+    // while giving the late prefix a valid #8455/#1844 boundary (`-` before
+    // the prefix is a boundary; an ASCII alphanumeric right before it is
+    // intentionally suppressed as glued inside a plain word).
     vec![
-        format!("sk-{filler}sk-{secret}"),
-        format!("ghp_{filler}ghp_{secret}"),
-        format!("xai-{filler}xai-{secret} tail"),
-        format!("github_pat_{filler}github_pat_{secret}"),
+        format!("sk-{filler}-sk-{secret}"),
+        format!("ghp_{filler}-ghp_{secret}"),
+        format!("xai-{filler}-xai-{secret} tail"),
+        format!("github_pat_{filler}-github_pat_{secret}"),
         format!("eyJaaaaaaaa.bbbbbbbb.{jwt}"),
         format!("eyJaaaaaaaa.bbbbbbbb.cccccccc.{jwt} and more"),
-        format!("AKIAa{filler}AKIA{}", rng.run(UPPER_ALNUM, 16)),
+        format!("AKIAa{filler}-AKIA{}", rng.run(UPPER_ALNUM, 16)),
         format!("\u{e9}sk-{filler}sk-{secret}\u{65e5}"),
     ]
 }
@@ -409,6 +424,15 @@ mod reference {
     };
 
     pub(super) fn screen(content: &str) -> ScreenOutcome {
+        let (kinds, redacted) = super::super::views::screen_with_views(content, screen_once);
+        if kinds.is_empty() {
+            ScreenOutcome::Clean
+        } else {
+            ScreenOutcome::Hit { kinds, redacted }
+        }
+    }
+
+    fn screen_once(content: &str) -> (Vec<&'static str>, String) {
         let mut kinds: Vec<&'static str> = Vec::new();
         let mut redacted = content.to_string();
         if content.contains(PEM_BEGIN_MARKER) && content.contains(PEM_PRIVATE_KEY_MARKER) {
@@ -435,13 +459,12 @@ mod reference {
         if let Some(after) = redact_jwts(&redacted, &mut kinds) {
             redacted = after;
         }
-        if kinds.is_empty() {
-            ScreenOutcome::Clean
-        } else {
-            kinds.sort_unstable();
-            kinds.dedup();
-            ScreenOutcome::Hit { kinds, redacted }
+        if let Some(after) =
+            super::super::credential_forms::redact_credential_forms(&redacted, &mut kinds)
+        {
+            redacted = after;
         }
+        (kinds, redacted)
     }
 
     fn shannon_entropy_bits(s: &str) -> f64 {
@@ -476,6 +499,26 @@ mod reference {
         &content[start..end]
     }
 
+    fn at_token_boundary(content: &str, pfx_start: usize) -> bool {
+        let bytes = content.as_bytes();
+        let target = pfx_start.min(bytes.len());
+        if target == 0 || !bytes[target - 1].is_ascii_alphanumeric() {
+            return true;
+        }
+        let mut i = target;
+        while i > 0 {
+            let b = bytes[i - 1];
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0c | 0x0b) {
+                break;
+            }
+            if !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+                return true;
+            }
+            i -= 1;
+        }
+        false
+    }
+
     fn redact_prefixed_tokens(
         content: &str,
         prefix: &str,
@@ -489,7 +532,8 @@ mod reference {
             let pfx_start = search_from + rel;
             let token_start = pfx_start + prefix.len();
             let token = token_at(content, token_start);
-            if token.len() >= MIN_PREFIXED_TOKEN_LEN
+            if at_token_boundary(content, pfx_start)
+                && token.len() >= MIN_PREFIXED_TOKEN_LEN
                 && shannon_entropy_bits(token) >= MIN_TOKEN_ENTROPY_BITS
             {
                 out.push_str(&content[search_from..pfx_start]);
@@ -518,7 +562,8 @@ mod reference {
             let start = search_from + rel;
             let body_start = start + AWS_AKIA_PREFIX.len();
             let body = token_at(content, body_start);
-            let is_key = body.len() >= AWS_KEY_BODY_LEN
+            let is_key = at_token_boundary(content, start)
+                && body.len() >= AWS_KEY_BODY_LEN
                 && body[..AWS_KEY_BODY_LEN]
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());

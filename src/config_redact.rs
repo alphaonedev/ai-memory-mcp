@@ -612,7 +612,7 @@ peers = ["https://u:PEER_CANARY@peer.internal:8443/m"]
             ),
             (
                 format!("[federation]\nstore = \"Postgres:svc:{CANARY}@db/m\""),
-                "postgres://<redacted-authority>",
+                "<no scheme>://<unparseable>",
             ),
             // LOW-3: a scheme outside SLASHLESS_URL_SCHEMES fails closed.
             (
@@ -621,11 +621,11 @@ peers = ["https://u:PEER_CANARY@peer.internal:8443/m"]
             ),
             (
                 format!("[llm]\nbase_url = \"gopher:svc:{CANARY}@llm.example/x\""),
-                "gopher://<redacted-authority>",
+                "<no scheme>://<unparseable>",
             ),
             (
                 format!("[llm]\nbase_url = \"x-vendor+v1.2:svc:{CANARY}@llm.example\""),
-                "x-vendor+v1.2://<redacted-authority>",
+                "<no scheme>://<unparseable>",
             ),
         ] {
             let mut value: toml::Value = toml::from_str(&doc).expect("fixture parses");

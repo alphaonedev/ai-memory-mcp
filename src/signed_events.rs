@@ -4908,10 +4908,17 @@ mod tests {
         // Path matching is by suffix so the test passes on every
         // OS / working-directory layout.
         let migration_carveouts: [&str; 2] = ["src/storage/migrations.rs", "src/store/postgres.rs"];
+        // Test-only tamper fixtures (`#[cfg(test)]`) that intentionally
+        // mutate `signed_events` to verify tamper detection.
+        let test_tamper_carveouts: [&str; 1] =
+            ["src/portability/import_lineage_rebind_10027_tests.rs"];
         let mut hits: Vec<String> = Vec::new();
         walk_rs_files(&src_root, &mut |path, contents| {
             // Skip the v34 backfill UPDATE in migration paths.
             let path_str = path.to_string_lossy().replace('\\', "/");
+            if test_tamper_carveouts.iter().any(|c| path_str.ends_with(c)) {
+                return;
+            }
             let is_carveout = migration_carveouts.iter().any(|c| path_str.ends_with(c));
             let stripped = strip_rust_comments(contents);
             for needle in &forbidden {

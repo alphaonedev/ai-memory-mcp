@@ -2258,7 +2258,7 @@ mod tests {
     /// #8443 code M1: seed `authors.len()` sources in `app`, make `ai:owner` the
     /// namespace owner, run the autonomy consolidation and return the stored
     /// `content_principal` of the formed row.
-    fn autonomy_principal_under_owner_standard(authors: &[&str]) -> Option<String> {
+    fn autonomy_principal_under_owner_standard(authors: &[&str]) -> Option<Option<String>> {
         let (_tmp, conn) = setup_conn();
         let mut std_mem = sample_mem("std", "app", "standard", "the standard", Tier::Long);
         std_mem.metadata = serde_json::json!({"agent_id": "ai:owner"});
@@ -2278,31 +2278,29 @@ mod tests {
             cluster.push(m);
         }
         let llm = StubLlm::new("consolidated deploy plan");
-        let entry = consolidate_cluster(&conn, &llm, &cluster, false)
-            .unwrap()
-            .expect("rollback entry")
-            .entry;
-        let RollbackEntry::Consolidate { result_id, .. } = entry else {
+        let outcome = consolidate_cluster(&conn, &llm, &cluster, false).unwrap()?;
+        let RollbackEntry::Consolidate { result_id, .. } = outcome.entry else {
             panic!("expected Consolidate");
         };
         let got = db::get(&conn, &result_id).unwrap().expect("result memory");
-        crate::role_grounding::content_principal(&got.metadata).map(str::to_string)
+        Some(crate::role_grounding::content_principal(&got.metadata).map(str::to_string))
     }
 
     #[test]
     fn consolidate_cluster_owner_authored_sources_stay_owner_content_8443() {
         assert_eq!(
             autonomy_principal_under_owner_standard(&["ai:owner", "ai:owner"]),
-            None,
+            Some(None),
             "owner-authored sources must not be stamped with the curator"
         );
         assert_eq!(
-            autonomy_principal_under_owner_standard(&["ai:eve", "ai:eve"]).as_deref(),
-            Some("ai:eve")
+            autonomy_principal_under_owner_standard(&["ai:eve", "ai:eve"]),
+            Some(Some("ai:eve".to_string()))
         );
+        // #8758: cross-owner clusters never merge into one prompt or row.
         assert_eq!(
-            autonomy_principal_under_owner_standard(&["ai:owner", "ai:eve"]).as_deref(),
-            Some("mixed")
+            autonomy_principal_under_owner_standard(&["ai:owner", "ai:eve"]),
+            None
         );
     }
 

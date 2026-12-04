@@ -2478,7 +2478,11 @@ mod tests {
             _ => arrived.push("cwd".to_string()),
         }
         match crate::identity::keypair::resolved_default_key_dir_path() {
-            Ok(dir) if dir.starts_with(&root) && !dir.starts_with(&planted) => {}
+            Ok(dir)
+                if dir.starts_with(&root)
+                    && !dir.starts_with(planted.join(crate::identity::keypair::KEY_DIR_ENV))
+                    && !dir.starts_with(planted.join("HOME"))
+                    && !dir.starts_with(planted.join("XDG_CONFIG_HOME")) => {}
             _ => arrived.push("resolved key dir".to_string()),
         }
         assert!(

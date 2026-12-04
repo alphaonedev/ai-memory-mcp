@@ -1310,10 +1310,11 @@ mod tests {
             db::register_agent(&conn, &agent, "ai:test", &[]).expect("register");
             db::enroll_lineage(&conn, &agent, &k_old, Some(&cold.public_base64())).expect("enroll");
             let txn = WriteTxn::begin(&conn).expect("begin arm tx");
-            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx(
+            let proof = crate::storage::row_attest::sqlite::BoundArmProof::verify_in_tx_in_dir(
                 &txn,
                 &agent,
                 k_old.private.as_ref().expect("priv"),
+                Some(&anchor_dir),
             )
             .expect("verify proof");
             let armed = TxnArmed::arm_with_bound_proof(txn, proof).expect("arm");
@@ -1620,11 +1621,14 @@ mod tests {
         // (K_new installed on disk, no DB/disk divergence) AND conn must be poisoned.
         let disk_key = keypair::load(&fx.agent, &fx.anchor_dir).expect("load active key");
         assert_eq!(disk_key.public_base64(), k_new.public_base64());
+        let now = Utc::now().to_rfc3339();
         let probe = Memory {
             id: uuid::Uuid::new_v4().to_string(),
             namespace: "recovery-fault".to_string(),
             title: "probe-poisoned-after-restore-fail".to_string(),
             content: "must be refused".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
             ..Memory::default()
         };
         let write_err = db::insert(&conn, &probe).expect_err("poisoned conn must refuse write");
