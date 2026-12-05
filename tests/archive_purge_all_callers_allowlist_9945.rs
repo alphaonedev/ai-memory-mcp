@@ -1086,6 +1086,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "test rewinds its own scratch database: the drop and its error text",
     ),
     (
+        "tests/pg_lock_order_4209_4210.rs",
+        "drop_scratch_db",
+        1,
+        "test drops its own en_US.UTF-8 scratch database (#4459)",
+    ),
+    (
         "tests/postgres_memory_kind_backfill.rs",
         "migrate_v36_restores_memory_kind_column_and_backfills_legacy_rows",
         1,

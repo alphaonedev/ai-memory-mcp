@@ -447,6 +447,51 @@ async fn pg_link_replay_locks_endpoints_in_id_order_4210() {
 /// `a`, commits, and both finish. A bytewise-default database cannot invert, so
 /// the cell cannot exercise the inversion there and FAILS with a message
 /// instead of passing vacuously.
+/// Drop an isolated `#4459` locale scratch database without `WITH (FORCE)`
+/// (Campaign H `#7125`), retrying briefly while pooled sessions finish closing.
+async fn drop_scratch_db(pool: &sqlx::PgPool, db_name: &str) {
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\"");
+    for _ in 0..10 {
+        if sqlx::query(&drop_sql).execute(pool).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Panic-safe cleanup guard for the `#4459` `en_US.UTF-8` scratch database.
+struct ScratchDbGuard {
+    db_name: Option<String>,
+    base_pool: sqlx::PgPool,
+}
+
+impl ScratchDbGuard {
+    async fn cleanup(mut self, store: Arc<PostgresStore>) {
+        if let Some(db_name) = self.db_name.take() {
+            store.pool().close().await;
+            drop(store);
+            drop_scratch_db(&self.base_pool, &db_name).await;
+        }
+    }
+}
+
+impl Drop for ScratchDbGuard {
+    fn drop(&mut self) {
+        if let Some(db_name) = self.db_name.take() {
+            let pool = self.base_pool.clone();
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(drop_scratch_db(&pool, &db_name));
+                }
+            })
+            .join();
+        }
+    }
+}
+
 #[tokio::test]
 async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
     let _serial = SERIAL.lock().await;
@@ -465,7 +510,10 @@ async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
     // C.UTF-8), mint a fresh en_US.UTF-8 scratch DB so the cell exercises the
     // real #4459 locale-vs-bytewise inversion instead of failing or passing
     // vacuously.
-    let mut scratch_db: Option<String> = None;
+    let mut scratch_guard = ScratchDbGuard {
+        db_name: None,
+        base_pool: base_store.pool().clone(),
+    };
     let store = if locale_inverts {
         Arc::clone(&base_store)
     } else {
@@ -479,6 +527,7 @@ async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
             .await
             .is_ok()
         {
+            scratch_guard.db_name = Some(db_name.clone());
             let base_url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("pg url");
             let (before_query, query) = base_url
                 .split_once('?')
@@ -499,7 +548,6 @@ async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
                 .fetch_one(locale_store.pool())
                 .await
                 .expect("compare scratch db collation");
-            scratch_db = Some(db_name);
             locale_store
         } else {
             Arc::clone(&base_store)
@@ -593,10 +641,5 @@ async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
         .execute(store.pool())
         .await
         .expect("cleanup rows");
-    if let Some(db_name) = scratch_db {
-        store.pool().close().await;
-        drop(store);
-        let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)");
-        let _ = sqlx::query(&drop_sql).execute(base_store.pool()).await;
-    }
+    scratch_guard.cleanup(store).await;
 }
