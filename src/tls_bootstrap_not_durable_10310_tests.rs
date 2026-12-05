@@ -49,12 +49,20 @@ fn ca_key_report_10310(dir: &Path) -> NotDurableReport {
 }
 
 /// The later error: replacing `path`, which is a directory.
+/// POSIX `unlink(2)` returns `EISDIR` (21) on Linux and `EPERM` (1) on macOS/BSD.
 fn replacing_dir_10310(path: &Path) -> String {
-    format!(
-        "replacing {} (#3709): {}",
-        path.display(),
-        std::io::Error::from_raw_os_error(libc::EISDIR)
-    )
+    #[cfg(target_os = "macos")]
+    {
+        format!("replacing {} (#3709): {EISDIR_TEXT_10330}", path.display())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!(
+            "replacing {} (#3709): {}",
+            path.display(),
+            std::io::Error::from_raw_os_error(libc::EISDIR)
+        )
+    }
 }
 
 /// Run a first boot with `blocker` (a file name under `tls/`) made a
@@ -150,7 +158,11 @@ const TARGET_10330: &str = "security.transit";
 const RELOAD_OUTER_10330: &str = "the listener refused the pair";
 /// The root cause under it: `EACCES`, rendered by `std::io::Error`.
 const RELOAD_ROOT_10330: &str = "Permission denied (os error 13)";
-/// The rendered root cause of a TLS file name that is a directory.
+/// The rendered root cause of unlinking a TLS file name that is a directory:
+/// POSIX `unlink(2)` returns `EISDIR` (21) on Linux and `EPERM` (1) on macOS/BSD.
+#[cfg(target_os = "macos")]
+const EISDIR_TEXT_10330: &str = "Operation not permitted (os error 1)";
+#[cfg(not(target_os = "macos"))]
 const EISDIR_TEXT_10330: &str = "Is a directory (os error 21)";
 
 /// A reload error with one cause under it.
