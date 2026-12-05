@@ -33,6 +33,7 @@ pub(super) fn insert_conflict_error_row(
     encrypted_envelope: Option<&[u8]>,
     cid_stamp: &CidStamp,
 ) -> Result<String> {
+    crate::storage::record_stop::gate_storage_conn_rusqlite(conn)?;
     let mut stmt = conn.prepare_cached(
         "INSERT INTO memories (id, tier, namespace, title, content, tags, priority, confidence, source, access_count, created_at, updated_at, last_accessed_at, expires_at, metadata, reflection_depth, memory_kind, entity_id, persona_version, citations, source_uri, source_span, confidence_source, confidence_signals, confidence_decayed_at, mentioned_entity_id, lifecycle_state, encrypted_envelope, cid, cid_genesis, valid_from, valid_until)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)

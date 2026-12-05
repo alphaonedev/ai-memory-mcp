@@ -56,6 +56,7 @@ async fn f2a_sigkill_mid_batch_sqlite() {
     let killer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(25));
         let pid_i32 = i32::try_from(pid).expect("pid fits pid_t");
+        assert!(pid_i32 > 0, "child pid must be positive");
         // SAFETY: sending SIGKILL to our direct child process owned by this test.
         let rc = unsafe { libc::kill(pid_i32, libc::SIGKILL) };
         assert_eq!(rc, 0, "SIGKILL to child pid {pid} must succeed");
@@ -214,6 +215,7 @@ async fn f2b_sigkill_mid_batch_postgres() {
         .expect("baseline PG store_batch");
 
     let pid_i32 = i32::try_from(pid).expect("pid fits pid_t");
+    assert!(pid_i32 > 0, "child pid must be positive");
     // SAFETY: sending SIGKILL to our direct child process owned by this test.
     assert_eq!(unsafe { libc::kill(pid_i32, libc::SIGKILL) }, 0);
     let _ = child.wait();

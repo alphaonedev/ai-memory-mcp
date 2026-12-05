@@ -69,7 +69,7 @@ async fn f4a_sqlite_locked_fails_closed() {
     assert_eq!(files_before, BTreeSet::from(["f4a.db".to_string()]));
 
     // Hold an exclusive lock on a second connection so the store write hits SQLITE_BUSY.
-    let locker = rusqlite::Connection::open(&db).expect("open locker conn");
+    let locker = ai_memory::db::open(&db).expect("open locker conn");
     locker
         .execute_batch("BEGIN EXCLUSIVE;")
         .expect("acquire exclusive lock");

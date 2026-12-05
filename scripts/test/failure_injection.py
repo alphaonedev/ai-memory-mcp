@@ -4,7 +4,8 @@
 Creates bounded ext4 loop-file quota directories strictly under
 `<repo>/.local-runs/failure-injection/` (NEVER `/tmp` or `tmpfs`), provisions a
 PostgreSQL quota tablespace (`AI_MEMORY_TEST_PG_QUOTA_TABLESPACE`, H4) when
-`AI_MEMORY_TEST_POSTGRES_URL` is configured, executes all 14 Campaign F cells
+`AI_MEMORY_TEST_POSTGRES_URL` is configured (passing credentials strictly via
+child `PG*` env vars, never on `psql` argv), executes all 14 Campaign F cells
 (lib-test H1/H2 cells F1e/F1f/F3a/F3b + `--ignored` integration cells
 F1a-F1d/F2a-F2b/F4a-F4b/F5a-F5b), and tears down all mounts, loop files, and
 tablespaces unconditionally in `finally`.
@@ -21,7 +22,48 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from urllib.parse import parse_qs, unquote, urlparse
 import uuid
+
+
+def _load_workflow_annotation():
+    """The shared module at WA_RELATIVE_PATH from this file's real directory, by path only, never through
+    sys.path; every name in WA_REQUIRED must be a callable of it (#9365, one shape in every script)."""
+    import importlib.util
+    import os
+    path = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), WA_RELATIVE_PATH))
+    loaded = sys.modules.get("workflow_annotation")
+    if loaded is not None and os.path.realpath(getattr(loaded, "__file__", None) or "") == path:
+        module = loaded
+    else:
+        spec = importlib.util.spec_from_file_location("workflow_annotation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # absent, unreadable or broken: it raises here, the try below catches it
+    missing = [name for name in WA_REQUIRED if not callable(getattr(module, name, None))]
+    if missing:
+        raise AttributeError("workflow_annotation.py lacks " + ", ".join(missing))
+    if loaded is None:
+        sys.modules["workflow_annotation"] = module
+    return module
+
+
+WA_PROG = "failure_injection"
+WA_RELATIVE_PATH = "../ci/workflow_annotation.py"
+WA_REQUIRED = ("err", "out")
+WA_EXIT_LOAD_REFUSED = 3
+WA_ERROR_TO_STDERR = False
+
+try:
+    wa = _load_workflow_annotation()
+except (Exception, SystemExit) as exc:  # any failed load: one fixed line built without the module, then exit
+    wa_cause = type(exc).__name__
+    print("%s: refused: shared module workflow_annotation.py next to the script cannot be loaded (%s)"
+          % (WA_PROG, wa_cause if wa_cause.isidentifier() else "BaseException"), file=sys.stderr, flush=True)
+    print("::error title=failure_injection refused::failure_injection: refused: shared module"
+          " workflow_annotation.py next to the script cannot be loaded",
+          file=sys.stderr if WA_ERROR_TO_STDERR else sys.stdout, flush=True)
+    sys.exit(WA_EXIT_LOAD_REFUSED)
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = ROOT / ".local-runs" / "failure-injection"
@@ -59,6 +101,37 @@ CELLS: tuple[Cell, ...] = (
 
 def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=check)
+
+
+def psql_env(base_env: dict[str, str], pg_url: str) -> dict[str, str]:
+    """Build a child env for `psql` from `pg_url` with zero credentials on argv (#4577/#4869)."""
+    parsed = urlparse(pg_url)
+    child = base_env.copy()
+    if parsed.hostname:
+        child["PGHOST"] = parsed.hostname
+    if parsed.port:
+        child["PGPORT"] = str(parsed.port)
+    if parsed.username:
+        child["PGUSER"] = unquote(parsed.username)
+    if parsed.password is not None:
+        child["PGPASSWORD"] = unquote(parsed.password)
+    db_name = parsed.path.lstrip("/")
+    if db_name:
+        child["PGDATABASE"] = unquote(db_name)
+    qs = parse_qs(parsed.query)
+    if "sslmode" in qs and qs["sslmode"]:
+        child["PGSSLMODE"] = qs["sslmode"][0]
+    if "sslrootcert" in qs and qs["sslrootcert"]:
+        child["PGSSLROOTCERT"] = qs["sslrootcert"][0]
+    return child
+
+
+def run_psql(base_env: dict[str, str], pg_url: str, sql: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return run_cmd(
+        ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", sql],
+        env=psql_env(base_env, pg_url),
+        check=check,
+    )
 
 
 class LoopMount:
@@ -124,7 +197,7 @@ def main() -> int:
 
     selected = [c for c in CELLS if not args.cells or c.cell_id in args.cells]
     if not selected:
-        print("No matching cells selected", file=sys.stderr)
+        wa.err("No matching cells selected")
         return 2
 
     TMPDIR_PATH.mkdir(parents=True, exist_ok=True)
@@ -154,11 +227,7 @@ def main() -> int:
             run_cmd(["sudo", "-n", "-u", "postgres", "mkdir", "-p", str(ts_dir)])
             run_cmd(["sudo", "-n", "-u", "postgres", "chmod", "700", str(ts_dir)])
             pg_ts_name = f"fi_quota_{run_id}"
-            run_cmd(
-                ["psql", pg_url, "-v", "ON_ERROR_STOP=1", "-c",
-                 f'CREATE TABLESPACE "{pg_ts_name}" LOCATION \'{ts_dir}\';'],
-                env=env,
-            )
+            run_psql(env, pg_url, f'CREATE TABLESPACE "{pg_ts_name}" LOCATION \'{ts_dir}\';')
             env["AI_MEMORY_TEST_PG_QUOTA_TABLESPACE"] = pg_ts_name
 
         features = "sal,sal-postgres" if pg_url else "sal"
@@ -166,17 +235,13 @@ def main() -> int:
             res = run_cell(cell, env, features)
             results.append(res)
             status = "PASS" if res["passed"] else "FAIL"
-            print(f"[{status}] {cell.cell_id} ({cell.backend}) in {res['elapsed_secs']}s", flush=True)
+            wa.out(f"[{status}] {cell.cell_id} ({cell.backend}) in {res['elapsed_secs']}s")
             if not res["passed"]:
-                print(res["stdout_tail"], file=sys.stderr)
-                print(res["stderr_tail"], file=sys.stderr)
+                wa.err(str(res["stdout_tail"]))
+                wa.err(str(res["stderr_tail"]))
     finally:
         if pg_ts_name and pg_url:
-            run_cmd(
-                ["psql", pg_url, "-c", f'DROP TABLESPACE IF EXISTS "{pg_ts_name}";'],
-                env=env,
-                check=False,
-            )
+            run_psql(env, pg_url, f'DROP TABLESPACE IF EXISTS "{pg_ts_name}";', check=False)
         if pg_mount is not None:
             pg_mount.teardown()
         if sqlite_mount is not None:
@@ -193,7 +258,7 @@ def main() -> int:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Campaign F summary: {summary['passed']}/{summary['total']} PASS")
+    wa.out(f"Campaign F summary: {summary['passed']}/{summary['total']} PASS")
     return 0 if summary["passed"] == summary["total"] else 1
 
 

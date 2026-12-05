@@ -2318,8 +2318,8 @@ pub(crate) const SITE_ROWS: &[(&str, &[&str])] = &[
         "f84eb167337667e12470aac2befef7a0",
     ]),
     ("tests/failure_injection_sigkill.rs", &[
-        "ac50725db9cc2f133035feea1848f8f9",
-        "ac50725db9cc2f133035feea1848f8f9",
+        "abf6b42a83db4890032b8bb3747fadc5",
+        "abf6b42a83db4890032b8bb3747fadc5",
         "f09bc54453d174c009b82eef3d5b6961",
         "f09bc54453d174c009b82eef3d5b6961",
         "f09bc54453d174c009b82eef3d5b6961",
