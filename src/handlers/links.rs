@@ -1215,6 +1215,24 @@ pub async fn delete_link(
         stored_endpoint(source_mem.as_ref(), source_meta.as_ref()),
         stored_endpoint(target_mem.as_ref(), target_meta.as_ref()),
     );
+    // #9390 L3 / #9466 E-1 — if an owned source row EXISTS but is hidden from
+    // `caller` (another agent's `scope=private` row), refuse with the exact
+    // decoy answer (`{"deleted": false}`, no DELETE) even when `caller` owns
+    // `target`. Orphan edges (`source_mem.is_none()`) and unstamped rows still
+    // flow to `unlink_verdict` below.
+    if source_mem.as_ref().is_some_and(|m| {
+        matches!(
+            source,
+            LinkEndpoint::Present {
+                owner: crate::identity::owner_stamp::OwnerStamp::Stamped(_),
+                ..
+            }
+        ) && super::RowVisibility::of(m, &caller) == super::RowVisibility::NotVisible
+    }) {
+        drop(txn);
+        drop(lock);
+        return Json(json!({"deleted": false})).into_response();
+    }
     let verdict = crate::identity::owner_stamp::unlink_verdict(
         source,
         target,
