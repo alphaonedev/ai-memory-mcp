@@ -297,44 +297,71 @@ fn scan_effects(text: &str, out: &mut ArmEffects) {
 /// legacy shapes correct as new arms land: a v88 column is stripped from a v67
 /// synthesis automatically, with no list to update.
 fn ladder_effects_by_version() -> BTreeMap<i32, ArmEffects> {
-    let src = read_repo("src/store/postgres.rs");
+    const SUBMOD_ARM_MARKER: &str = "pub(super) async fn migrate_v";
+    let pg_rel = "src/store/postgres.rs";
+    let src = read_repo(pg_rel);
     let const_files = migration_const_files(&src);
 
-    // Split the source at each arm definition; an arm body runs to the next one.
-    let mut spans: Vec<(i32, usize)> = Vec::new();
-    let mut from = 0usize;
-    while let Some(rel) = src[from..].find(ARM_MARKER) {
-        let at = from + rel;
-        let after = &src[at + ARM_MARKER.len()..];
-        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(v) = digits.parse::<i32>() {
-            spans.push((v, at));
+    // Collect the main postgres store module plus any sibling child modules
+    // under its directory (e.g. `merge_barrier_9147.rs` for `migrate_v108`,
+    // `pending_decision_sig_8542.rs` for `migrate_v109`).
+    let mut sources: Vec<String> = vec![src];
+    let pg_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(Path::new(pg_rel).with_extension(""));
+    if let Ok(entries) = std::fs::read_dir(&pg_dir) {
+        let mut child_paths: Vec<std::path::PathBuf> = entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+            .collect();
+        child_paths.sort();
+        for path in child_paths {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                sources.push(text);
+            }
         }
-        from = at + ARM_MARKER.len();
+    }
+
+    let mut out: BTreeMap<i32, ArmEffects> = BTreeMap::new();
+    let mut total_spans = 0usize;
+    for source in &sources {
+        // Split each source at every arm definition (either `impl PostgresStore`
+        // method or `pub(super)` submodule helper); an arm body runs to the next one.
+        let mut spans: Vec<(i32, usize)> = Vec::new();
+        for marker in [ARM_MARKER, SUBMOD_ARM_MARKER] {
+            let mut from = 0usize;
+            while let Some(rel) = source[from..].find(marker) {
+                let at = from + rel;
+                let after = &source[at + marker.len()..];
+                let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+                if let Ok(v) = digits.parse::<i32>() {
+                    spans.push((v, at));
+                }
+                from = at + marker.len();
+            }
+        }
+        spans.sort_by_key(|(_, at)| *at);
+        total_spans += spans.len();
+        for (i, (version, start)) in spans.iter().enumerate() {
+            let end = spans.get(i + 1).map_or(source.len(), |(_, s)| *s);
+            let body = strip_ddl_comments(&source[*start..end]);
+
+            let eff = out.entry(*version).or_default();
+            scan_effects(&body, eff);
+
+            // Any migration .sql the arm executes counts as part of that arm.
+            for (const_name, rel) in &const_files {
+                if body.contains(const_name.as_str()) {
+                    let text = read_repo(rel);
+                    scan_effects(&strip_ddl_comments(&text), eff);
+                }
+            }
+        }
     }
     assert!(
-        !spans.is_empty(),
+        total_spans > 0,
         "#2424: parsed ZERO `migrate_vN` arms out of src/store/postgres.rs — the scanner is \
          broken, so a synthesised legacy shape would silently be the MODERN shape and this suite \
          would vacuously pass. Fail closed."
     );
-
-    let mut out: BTreeMap<i32, ArmEffects> = BTreeMap::new();
-    for (i, (version, start)) in spans.iter().enumerate() {
-        let end = spans.get(i + 1).map_or(src.len(), |(_, s)| *s);
-        let body = strip_ddl_comments(&src[*start..end]);
-
-        let eff = out.entry(*version).or_default();
-        scan_effects(&body, eff);
-
-        // Any migration .sql the arm executes counts as part of that arm.
-        for (const_name, rel) in &const_files {
-            if body.contains(const_name.as_str()) {
-                let text = read_repo(rel);
-                scan_effects(&strip_ddl_comments(&text), eff);
-            }
-        }
-    }
     out
 }
 
@@ -1309,9 +1336,11 @@ async fn federation_nonce_claims_ladders_from_v101_and_rerun_is_idempotent() {
     reap_stale_scratch_dbs(&admin_url).await;
     let db = ScratchDb::create(&admin_url, "nonce9187").await;
 
-    // 1. A tip database, then rewound to "v101 without the table".
+    // 1. A tip database, then rewound to "v107 without the table".
     reconnect(&db.url, "seed").await;
     let pool = inspect_pool(&db.url).await;
+    let expected_tip = schema_version_of(&pool).await;
+    assert!(expected_tip >= NONCE_LADDER_VERSION);
     sqlx::query(&format!("DROP TABLE IF EXISTS {NONCE_TABLE} CASCADE"))
         .execute(&pool)
         .await
@@ -1328,12 +1357,12 @@ async fn federation_nonce_claims_ladders_from_v101_and_rerun_is_idempotent() {
     );
     assert_eq!(schema_version_of(&pool).await, NONCE_PRE_VERSION);
 
-    // 2. Ladder it: exact stamp, table, columns and PRIMARY KEY present.
+    // 2. Ladder it: reaches current tip (>= v108) with table, columns and PRIMARY KEY present.
     reconnect(&db.url, "v101 -> tip").await;
     assert_eq!(
         schema_version_of(&pool).await,
-        NONCE_LADDER_VERSION,
-        "#9187 C1: a v101 database did not ladder to exactly v{NONCE_LADDER_VERSION}",
+        expected_tip,
+        "#9187 C1: a v{NONCE_PRE_VERSION} database did not ladder to tip v{expected_tip}",
     );
     assert!(
         nonce_table_present(&pool).await,
@@ -1377,7 +1406,7 @@ async fn federation_nonce_claims_ladders_from_v101_and_rerun_is_idempotent() {
     );
 
     reconnect(&db.url, "second run at tip").await;
-    assert_eq!(schema_version_of(&pool).await, NONCE_LADDER_VERSION);
+    assert_eq!(schema_version_of(&pool).await, expected_tip);
     assert_eq!(
         nonce_snapshot(&pool).await,
         before,
@@ -1386,7 +1415,7 @@ async fn federation_nonce_claims_ladders_from_v101_and_rerun_is_idempotent() {
 
     stamp_version(&pool, NONCE_PRE_VERSION).await;
     reconnect(&db.url, "forced v103 re-run over a populated table").await;
-    assert_eq!(schema_version_of(&pool).await, NONCE_LADDER_VERSION);
+    assert_eq!(schema_version_of(&pool).await, expected_tip);
     assert_eq!(
         nonce_snapshot(&pool).await,
         before,
