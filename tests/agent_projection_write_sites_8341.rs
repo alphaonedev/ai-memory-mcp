@@ -73,7 +73,6 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     ("storage/mod.rs", "crypto_erase_record_envelope", 1),
     ("storage/mod.rs", "fold_recall_accesses", 1),
     ("storage/mod.rs", "forget_scrub_cid_genesis", 1),
-    ("storage/mod.rs", "insert_with_conflict_inner", 1),
     ("storage/mod.rs", "operator_dequarantine", 1),
     ("storage/mod.rs", "overwrite_full_row_by_id", 1),
     ("storage/mod.rs", "reconcile_envelope_owner", 1),
@@ -91,6 +90,11 @@ const PINNED_WRITE_SITES_8341: &[(&str, &str, usize)] = &[
     (
         "storage/pubkey_history.rs",
         "restamp_registration_genesis_cid",
+        1,
+    ),
+    (
+        "storage/returning_drain_10607.rs",
+        "insert_conflict_error_row",
         1,
     ),
     (
