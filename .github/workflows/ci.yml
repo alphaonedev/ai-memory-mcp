@@ -2941,6 +2941,11 @@ jobs:
               case "$doc_rc" in ''|*[!0-9]*) doc_rc=2 ;; esac
               # the doc tests already ran in the build phase
               with_doc=0
+              # #9511 x #9592: the build phase already ran pg_isolate_split.py;
+              # restore `deferred` in the mode file that the run-phase entry reset.
+              if [ "$PG_ISO_DEFER" = "1" ] && [ -s "$sd/iso_targets.txt" ]; then
+                printf '%s\n' deferred > "$PG_ISO_MODE_FILE"
+              fi
             fi
             check_suite_budget || return "$?"
             # #6795: the serial shard cannot be split further, so it gets the
