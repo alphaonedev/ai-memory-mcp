@@ -133,7 +133,7 @@ async fn f5a_corrupted_state_refused_sqlite() {
     );
 }
 
-/// Cell F5b: Flipped bytes in signed rule & CID/signed_events on Postgres -> detected & refused.
+/// Cell F5b: Flipped bytes in signed rule & CID / `signed_events` on Postgres -> detected & refused.
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 #[ignore = "Campaign F (#7029) live corruption cell — run via scripts/test/failure_injection.py"]

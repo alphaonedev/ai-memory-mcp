@@ -48,7 +48,10 @@ fn db_files_in(dir: &Path) -> BTreeSet<String> {
         .filter_map(Result::ok)
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.ends_with(".db").then_some(name)
+            Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+                .then_some(name)
         })
         .collect()
 }
@@ -144,7 +147,11 @@ async fn f4b_postgres_drop_fails_closed() {
         .execute(&mut *tx)
         .await
         .expect_err("terminated PG session must fail closed");
-    assert!(!err.to_string().is_empty());
+    assert_ne!(
+        err.to_string().trim(),
+        "",
+        "terminated PG session error must carry detail"
+    );
     drop(tx);
 
     // Zero fallback SQLite file created; capabilities still report Postgres; fresh op succeeds.

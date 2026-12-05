@@ -19,6 +19,7 @@ use ai_memory::storage::sqlite_integrity::{self, Soundness};
 use ai_memory::store::sqlite::SqliteStore;
 use ai_memory::store::{CallerContext, MemoryStore};
 use chrono::Utc;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ fn make_memory(id: &str, words: usize) -> Memory {
     metadata["scope"] = "public".into();
     let mut content = format!("enospc probe {id}");
     for i in 0..words {
-        content.push_str(&format!(" {id}w{i:04x}"));
+        let _ = write!(content, " {id}w{i:04x}");
     }
     Memory {
         id: id.to_string(),
@@ -154,8 +155,9 @@ async fn f1a_store_enospc_sqlite() {
                 committed_ok += 1;
             }
             Err(err) => {
-                assert!(
-                    !err.to_string().is_empty(),
+                assert_ne!(
+                    err.to_string(),
+                    "",
                     "ENOSPC failure must carry a diagnostic error"
                 );
                 hit_enospc = true;
@@ -372,7 +374,7 @@ async fn f1b_store_enospc_postgres() {
                 last_ok_count += 1;
             }
             Err(err) => {
-                assert!(!err.to_string().is_empty());
+                assert_ne!(err.to_string(), "");
                 hit_enospc = true;
                 failed_id = id;
                 break;

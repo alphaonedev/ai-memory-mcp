@@ -41,6 +41,7 @@ use ai_memory::handlers::identity_binding::api_key_sha256_hex;
 use ai_memory::handlers::{ApiKeyState, AppState, Db};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
+use std::io::BufRead as _;
 use tempfile::{NamedTempFile, TempDir};
 use tower::ServiceExt as _;
 
@@ -424,7 +425,6 @@ async fn admin_trust_7707_b_enforce_forged_admin_refusal_audited_as_unattested()
     forensic::shutdown();
     // #9341 — the authority chokepoint records its own `authority` denial with
     // `attested_identity_required` before `require_admin` runs.
-    use std::io::BufRead as _;
     let mut authority_hits = 0usize;
     for entry in std::fs::read_dir(dir.path())
         .into_iter()
