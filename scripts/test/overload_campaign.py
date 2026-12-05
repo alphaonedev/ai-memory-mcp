@@ -253,10 +253,18 @@ def isolated_environment(directory: Path, backend: str, db: Path) -> dict:
            if not key.startswith(("AI_MEMORY_", "FED_", "PG"))}
     home = directory / "home"
     home.mkdir(mode=0o700)
+    xdg_config = home / ".config"
+    xdg_config.mkdir(mode=0o700)
+    config_dir = xdg_config / "ai-memory"
+    config_dir.mkdir(mode=0o700)
+    # Match PERFORMANCE.md:69 (no embedding) without touching the operator's config.
+    config_file = config_dir / "config.toml"
+    config_file.write_text('tier = "keyword"\n', encoding="utf-8")
+    os.chmod(config_file, 0o600)
     keys = directory / "keys"
     keys.mkdir(mode=0o700)
-    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
-               TMPDIR=str(directory), AI_MEMORY_NO_CONFIG="1", AI_MEMORY_KEY_DIR=str(keys),
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(xdg_config),
+               TMPDIR=str(directory), AI_MEMORY_KEY_DIR=str(keys),
                AI_MEMORY_REQUIRE_AGENT_ATTESTATION="0", AI_MEMORY_AGENT_ID=AGENT)
     if backend == "postgres":
         env["AI_MEMORY_STORE_URL_FILE"] = str(db)
@@ -591,7 +599,8 @@ def workload(client: Http, clients: int, duration: int, mix: tuple[int, ...],
                 kind = operation_for(index, sequence, clients, mix)
                 title = f"p7028-{index}-{sequence}"
                 body = {"store": {"namespace": namespace, "title": title,
-                                   "content": f"campaign record {title}", "tier": "long"},
+                                   "content": f"campaign record {title}", "tier": "long",
+                                   "force": True},
                         "recall": {"context": "campaign record", "namespace": namespace,
                                    "limit": 5},
                         "subscribe": {"url": WEBHOOK_URL, "events": "memory.deleted",

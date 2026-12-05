@@ -258,6 +258,21 @@ class Reports(unittest.TestCase):
         with self.assertRaises(argparse.ArgumentTypeError):
             CAMPAIGN.parse_mix("60/30/0")
 
+    def test_isolated_environment_writes_keyword_tier_config(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="iso-env-") as td:
+            d = Path(td)
+            env = CAMPAIGN.isolated_environment(d, "sqlite", d / "campaign.db")
+            self.assertNotIn("AI_MEMORY_NO_CONFIG", env)
+            self.assertEqual(env["HOME"], str(d / "home"))
+            self.assertEqual(env["XDG_CONFIG_HOME"], str(d / "home" / ".config"))
+            cfg = d / "home" / ".config" / "ai-memory" / "config.toml"
+            self.assertEqual(cfg.read_text(encoding="utf-8"), 'tier = "keyword"\n')
+            self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+
+    def test_workload_store_sets_force_true(self):
+        self.assertIn('"force": True', MODULE.read_text(encoding="utf-8"))
+
 
 class Cleanup(unittest.TestCase):
     def test_workers_share_term_and_kill_deadlines(self):
