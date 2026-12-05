@@ -6,7 +6,10 @@ tools/*/target/
 # Sibling tool crates aren't published — keep their lockfiles out
 # of the worktree so the main crate's `Cargo.lock` is the single
 # release-pinned document. Mirrors the `fuzz/` convention.
+# Exception (#1853 + #8473): CI prebuilds `tools/t0-orchestrate` with
+# `cargo build --locked` on macos-fed, so its lockfile must be tracked.
 tools/*/Cargo.lock
+!tools/t0-orchestrate/Cargo.lock
 *.db
 *.db-wal
 *.db-shm
