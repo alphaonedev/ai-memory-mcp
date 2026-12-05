@@ -7,6 +7,7 @@
 //! connection termination (F4b) fail closed with documented errors and NEVER
 //! silently fall through to a different store (`resolve_store_url` untouched).
 
+#![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 #[cfg(feature = "sal-postgres")]

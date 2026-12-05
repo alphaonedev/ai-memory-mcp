@@ -6,6 +6,7 @@
 //! Proves that truncated SQLite databases and flipped bytes in signed rules /
 //! signed events are detected and refused fail-closed, never partially loaded.
 
+#![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 #[cfg(feature = "sal-postgres")]

@@ -8,6 +8,7 @@
 //! verifies `MemoryStore::verify`, lineage HWM (`agent_max_created_at == MAX`),
 //! signed-events chain integrity, and `sqlite_integrity::check` on restart.
 
+#![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 #[path = "common/child_stdin_report.rs"]
