@@ -1362,24 +1362,35 @@ impl Probe8994 {
         }
     }
 
-    /// The exact 404 body a missing (or invisible) id gets, placeholder-folded.
-    fn not_found_body(self) -> serde_json::Value {
+    /// The exact `(status, body)` a missing (or invisible) id gets, placeholder-folded.
+    /// `#9466` E-1: `DELETE /api/v1/links` returns `200 OK {"deleted": false}`
+    /// identically for both hidden/private and decoy ids (zero existence oracle).
+    fn not_found_response(self) -> (StatusCode, serde_json::Value) {
         use ai_memory::errors::msg::SOURCE_MEMORY_NOT_FOUND;
         match self {
-            Self::PutMemory | Self::DeleteMemory | Self::LinkDelete => {
-                serde_json::json!({"error": "not found"})
-            }
-            Self::Lineage => {
-                serde_json::json!({"error": SOURCE_MEMORY_NOT_FOUND, "id": ID_PLACEHOLDER_8994})
-            }
-            Self::KgInvalidate => serde_json::json!({
-                "found": false, "source_id": ID_PLACEHOLDER_8994,
-                "target_id": DECOY_TARGET_8994, "relation": RELATION_8994,
-                "error": SOURCE_MEMORY_NOT_FOUND,
-            }),
-            Self::LinkCreate => serde_json::json!({
-                "error": SOURCE_MEMORY_NOT_FOUND, "source_id": ID_PLACEHOLDER_8994,
-            }),
+            Self::PutMemory | Self::DeleteMemory => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"error": "not found"}),
+            ),
+            Self::LinkDelete => (StatusCode::OK, serde_json::json!({"deleted": false})),
+            Self::Lineage => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({"error": SOURCE_MEMORY_NOT_FOUND, "id": ID_PLACEHOLDER_8994}),
+            ),
+            Self::KgInvalidate => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({
+                    "found": false, "source_id": ID_PLACEHOLDER_8994,
+                    "target_id": DECOY_TARGET_8994, "relation": RELATION_8994,
+                    "error": SOURCE_MEMORY_NOT_FOUND,
+                }),
+            ),
+            Self::LinkCreate => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({
+                    "error": SOURCE_MEMORY_NOT_FOUND, "source_id": ID_PLACEHOLDER_8994,
+                }),
+            ),
         }
     }
 }
@@ -1479,7 +1490,7 @@ async fn private_id_answers_like_a_decoy_on_every_id_route_8994() {
                 folded.push((out.status, fold_id_8994(&out.body, id)));
             }
             let (real, decoy) = (&folded[0], &folded[1]);
-            let expected = (StatusCode::NOT_FOUND, probe.not_found_body());
+            let expected = probe.not_found_response();
             if real != decoy || *real != expected {
                 oracles.push(format!(
                     "{who} {probe:?}: private -> {} {} | decoy -> {} {}",
@@ -2170,7 +2181,12 @@ async fn unstamped_private_row_answers_like_a_decoy_9390() {
                 folded.push((out.status, fold_id_8994(&out.body, id)));
             }
             let (real, decoy) = (&folded[0], &folded[1]);
-            if real != decoy || real.0 != StatusCode::NOT_FOUND {
+            let expected_status = if matches!(probe, Unstamped9390::LinkDelete) {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            if real != decoy || real.0 != expected_status {
                 oracles.push(format!(
                     "{who} {probe:?}: unstamped -> {} {} | decoy -> {} {}",
                     real.0, real.1, decoy.0, decoy.1
@@ -2281,7 +2297,12 @@ async fn unlink_hidden_source_owned_target_answers_like_a_decoy_9390() {
         folded[0], folded[1],
         "PR 9390 L3: a hidden source with an owned target answers like a decoy source"
     );
-    assert_eq!(folded[0].0, StatusCode::NOT_FOUND, "{:?}", folded[0]);
+    assert_eq!(
+        folded[0],
+        (StatusCode::OK, serde_json::json!({"deleted": false})),
+        "{:?}",
+        folded[0]
+    );
     // The link survived: its owner can still remove it.
     let owner = send_simple(
         &fx.router,
