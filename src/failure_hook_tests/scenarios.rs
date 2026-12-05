@@ -12,6 +12,11 @@ use chrono::{Duration, Utc};
 pub const FAIL_ENV: &str = "AI_MEMORY_TEST_FAIL_BEFORE_SIGNED_COMMIT";
 pub const CLOCK_ENV: &str = "AI_MEMORY_TEST_CLOCK_OFFSET_SECS";
 pub const PG_ENV: &str = "AI_MEMORY_TEST_POSTGRES_URL";
+pub const ERR_PRIVATE_SQLITE: &str = "private sqlite";
+pub const ERR_EXPECTED_OFFSET: &str = "expected offset";
+pub const ERR_OFFSET_INTEGER: &str = "offset integer";
+pub const ERR_OWNED_PG_URL: &str = "parent-owned DB URL";
+pub const ERR_INJECTED_BEFORE_SIGNED_COMMIT: &str = "injected before signed commit";
 
 /// The one skip policy for every test that needs the native Postgres tier,
 /// shared by the library harness and the integration tests: an unset
@@ -199,7 +204,7 @@ pub fn sqlite_clock(offset: i64) {
     // This oracle runs only in an exact, isolated test child. Seed the same
     // process atomic as normal boot, without changing the process environment.
     library::config::set_append_only(true);
-    let conn = library::db::open(std::path::Path::new(":memory:")).expect("private sqlite");
+    let conn = library::db::open(std::path::Path::new(":memory:")).expect(ERR_PRIVATE_SQLITE);
     let rows = clock_rows();
     let embedding = vec![1.0; EMBEDDING_DIM];
     for (memory, _) in &rows {

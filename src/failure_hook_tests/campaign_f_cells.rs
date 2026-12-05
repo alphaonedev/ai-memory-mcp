@@ -10,7 +10,12 @@
 //! - `f3a_clock_skew_1h_1d_sqlite`      (Cell F3a)
 //! - `f3b_clock_skew_1h_1d_postgres`    (Cell F3b)
 
-use super::scenarios::{self, AGENT, CLOCK_ENV, FAIL_ENV, HOOK_TARGET_ID_7029};
+#[cfg(feature = "sal-postgres")]
+use super::scenarios::ERR_OWNED_PG_URL;
+use super::scenarios::{
+    self, AGENT, CLOCK_ENV, ERR_EXPECTED_OFFSET, ERR_INJECTED_BEFORE_SIGNED_COMMIT,
+    ERR_OFFSET_INTEGER, ERR_PRIVATE_SQLITE, FAIL_ENV, HOOK_TARGET_ID_7029,
+};
 use super::{DB_ENV, EXPECT_ENV, HEALTHY_ID, MODE_ENV, assert_child};
 #[cfg(feature = "sal-postgres")]
 use super::{OWNED_PG_URL_ENV, pg_url_or_skip};
@@ -96,12 +101,12 @@ fn f1e_signed_commit_enospc_sqlite() {
     if let Ok(mode) = std::env::var(MODE_ENV) {
         let path = std::env::var(DB_ENV).expect("private DB path");
         let db_path = std::path::Path::new(&path);
-        let conn = crate::db::open(db_path).expect("private sqlite");
+        let conn = crate::db::open(db_path).expect(ERR_PRIVATE_SQLITE);
         if mode == "armed" {
             assert_eq!(scenarios::sqlite_counts(&conn), (0, 0, 0));
             let err = scenarios::sqlite_capture(&conn, HOOK_TARGET_ID_7029, false)
                 .expect_err("armed signed-commit write must fail");
-            assert!(format!("{err:?}").contains("injected before signed commit"));
+            assert!(format!("{err:?}").contains(ERR_INJECTED_BEFORE_SIGNED_COMMIT));
             assert_eq!(
                 scenarios::sqlite_counts(&conn),
                 (0, 0, 0),
@@ -169,7 +174,7 @@ fn f1f_signed_commit_enospc_postgres() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     if let Ok(mode) = std::env::var(MODE_ENV) {
         runtime.block_on(async {
-            let url = std::env::var(OWNED_PG_URL_ENV).expect("parent-owned DB URL");
+            let url = std::env::var(OWNED_PG_URL_ENV).expect(ERR_OWNED_PG_URL);
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
             let ctx = CallerContext::for_agent(AGENT);
             if mode == "armed" {
@@ -177,7 +182,7 @@ fn f1f_signed_commit_enospc_postgres() {
                 let err = scenarios::pg::fault_pg_capture(&store, HOOK_TARGET_ID_7029)
                     .await
                     .expect_err("armed PG signed-commit write must fail");
-                assert!(format!("{err:?}").contains("injected before signed commit"));
+                assert!(format!("{err:?}").contains(ERR_INJECTED_BEFORE_SIGNED_COMMIT));
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
                 scenarios::pg::fault_pg_capture(&store, HEALTHY_ID)
                     .await
@@ -249,14 +254,14 @@ fn f1f_signed_commit_enospc_postgres() {
 fn f3a_clock_skew_1h_1d_sqlite() {
     if std::env::var_os(MODE_ENV).is_some() {
         let expected: i64 = std::env::var(EXPECT_ENV)
-            .expect("expected offset")
+            .expect(ERR_EXPECTED_OFFSET)
             .parse()
-            .expect("offset integer");
+            .expect(ERR_OFFSET_INTEGER);
         assert_eq!(crate::eval_clock::offset_secs(), expected);
         // 1. TTL recall + hybrid recall + GC + real-clock write stamps
         scenarios::sqlite_clock(expected);
         // 2. Monotonic created_at ordering + signed-rule validity under skew
-        let conn = crate::db::open(std::path::Path::new(":memory:")).expect("private sqlite");
+        let conn = crate::db::open(std::path::Path::new(":memory:")).expect(ERR_PRIVATE_SQLITE);
         let ordered = make_ordered_memories("f3a");
         for m in &ordered {
             crate::storage::insert(&conn, m).expect("insert ordered memory");
@@ -313,12 +318,12 @@ fn f3b_clock_skew_1h_1d_postgres() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     if std::env::var_os(MODE_ENV).is_some() {
         let expected: i64 = std::env::var(EXPECT_ENV)
-            .expect("expected offset")
+            .expect(ERR_EXPECTED_OFFSET)
             .parse()
-            .expect("offset integer");
+            .expect(ERR_OFFSET_INTEGER);
         assert_eq!(crate::eval_clock::offset_secs(), expected);
         runtime.block_on(async {
-            let url = std::env::var(OWNED_PG_URL_ENV).expect("parent-owned DB URL");
+            let url = std::env::var(OWNED_PG_URL_ENV).expect(ERR_OWNED_PG_URL);
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
             // 1. TTL recall + hybrid/vector recall + GC + real-clock write stamps
             scenarios::pg::fault_pg_clock(&store, expected).await;

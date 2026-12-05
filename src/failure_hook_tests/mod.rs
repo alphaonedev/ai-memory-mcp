@@ -6,9 +6,12 @@ use crate as library;
 #[cfg(feature = "sal")]
 mod campaign_f_cells;
 mod scenarios;
-use scenarios::{CLOCK_ENV, FAIL_ENV, HOOK_TARGET_ID_7029};
+use scenarios::{
+    CLOCK_ENV, ERR_EXPECTED_OFFSET, ERR_INJECTED_BEFORE_SIGNED_COMMIT, ERR_OFFSET_INTEGER,
+    ERR_PRIVATE_SQLITE, FAIL_ENV, HOOK_TARGET_ID_7029,
+};
 #[cfg(feature = "sal-postgres")]
-use scenarios::{PG_ENV, pg_url_or_skip};
+use scenarios::{ERR_OWNED_PG_URL, PG_ENV, pg_url_or_skip};
 
 const MODE_ENV: &str = "AI_MEMORY_HOOK_CHILD_MODE";
 const DB_ENV: &str = "AI_MEMORY_HOOK_CHILD_DB";
@@ -39,14 +42,14 @@ fn assert_child(output: &std::process::Output) {
 fn active_sqlite_7029() {
     if let Ok(mode) = std::env::var(MODE_ENV) {
         let path = std::env::var(DB_ENV).expect("private DB path");
-        let conn = crate::db::open(std::path::Path::new(&path)).expect("private sqlite");
+        let conn = crate::db::open(std::path::Path::new(&path)).expect(ERR_PRIVATE_SQLITE);
         let auto = std::env::var(AUTO_ENV).expect("funnel") == "1";
         if mode == "armed" {
             assert_eq!(scenarios::sqlite_counts(&conn), (0, 0, 0));
             let snapshot = scenarios::sqlite_snapshot(&conn);
             let err = scenarios::sqlite_capture(&conn, HOOK_TARGET_ID_7029, auto)
                 .expect_err("armed capture");
-            assert!(format!("{err:?}").contains("injected before signed commit"));
+            assert!(format!("{err:?}").contains(ERR_INJECTED_BEFORE_SIGNED_COMMIT));
             assert_eq!(
                 scenarios::sqlite_counts(&conn),
                 (0, 0, 0),
@@ -102,9 +105,9 @@ fn active_sqlite_7029() {
 fn active_clock_7029() {
     if std::env::var_os(MODE_ENV).is_some() {
         let expected: i64 = std::env::var(EXPECT_ENV)
-            .expect("expected offset")
+            .expect(ERR_EXPECTED_OFFSET)
             .parse()
-            .expect("offset integer");
+            .expect(ERR_OFFSET_INTEGER);
         assert_eq!(
             crate::eval_clock::offset_secs(),
             expected,
@@ -153,7 +156,7 @@ fn active_postgres_7029() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     if let Ok(mode) = std::env::var(MODE_ENV) {
         runtime.block_on(async {
-            let url = std::env::var(OWNED_PG_URL_ENV).expect("parent-owned DB URL");
+            let url = std::env::var(OWNED_PG_URL_ENV).expect(ERR_OWNED_PG_URL);
             let store = scenarios::pg::fault_pg_connect_owned(&url).await;
             if mode == "armed" {
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
@@ -161,7 +164,7 @@ fn active_postgres_7029() {
                 let err = scenarios::pg::fault_pg_capture(&store, HOOK_TARGET_ID_7029)
                     .await
                     .expect_err("armed PG capture");
-                assert!(format!("{err:?}").contains("injected before signed commit"));
+                assert!(format!("{err:?}").contains(ERR_INJECTED_BEFORE_SIGNED_COMMIT));
                 assert_eq!(scenarios::pg::fault_pg_counts(&store).await, (0, 0, 0));
                 assert_eq!(scenarios::pg::fault_pg_snapshot(&store).await, snapshot);
                 scenarios::pg::fault_pg_capture(&store, HEALTHY_ID)
