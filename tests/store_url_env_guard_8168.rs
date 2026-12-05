@@ -4937,7 +4937,7 @@ const EXCEPTIONS: &[(&str, &str, &str, &str, &str)] = &[
     (
         "src/metrics.rs",
         "HANDLE",
-        "type=0b452c42 src::metrics::Metrics=2e91dbc2",
+        "type=0b452c42 src::metrics::Metrics=df384d62",
         r#"Foreign { root: "prometheus", name: "HistogramVec" }"#,
         "the prometheus Metrics handle; its vectors are updated through their own API, never held",
     ),
