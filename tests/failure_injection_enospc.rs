@@ -7,6 +7,7 @@
 //! quota mount (`AI_MEMORY_TEST_QUOTA_DIR`) and a PostgreSQL quota tablespace
 //! (`AI_MEMORY_TEST_PG_QUOTA_TABLESPACE`, H4). Zero `/tmp` or `tmpfs`.
 
+#![cfg(feature = "sal")]
 #![allow(clippy::missing_panics_doc)]
 
 #[cfg(feature = "sal-postgres")]
