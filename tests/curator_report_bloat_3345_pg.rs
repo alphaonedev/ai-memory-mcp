@@ -115,8 +115,11 @@ async fn list_unembedded_withholds_substrate_rows_pg() {
     raw_insert(&store, "_agents", &format!("registry {marker}"), now, false).await;
 
     let admin = CallerContext::for_admin("test-3345");
+    // Match `embed_skip_undecryptable_3344.rs`: on a shared coverage DB with
+    // >500 earlier unembedded rows, `ORDER BY created_at ASC LIMIT 500` would
+    // evict this test's newly-seeded ordinary row before our filter sees it.
     let rows = store
-        .list_unembedded(&admin, 500)
+        .list_unembedded(&admin, 1_000_000)
         .await
         .expect("list_unembedded");
     let seeded: Vec<&String> = rows

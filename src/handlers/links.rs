@@ -1114,6 +1114,29 @@ pub async fn delete_link(
         if source_mem.is_none() && target_mem.is_none() {
             return Json(json!({"deleted": false})).into_response();
         }
+        // #9390 L3 / #9466 E-1 — mirror the sqlite hidden-source decoy guard:
+        // when `source_mem` is `None` under the caller's visibility-scoped
+        // read, distinguish a genuinely absent orphan edge from an existing
+        // owned row hidden from `caller` (`scope=private`). Confine the
+        // visibility bypass to this read only, never the link delete.
+        if source_mem.is_none() {
+            let admin_ctx = crate::store::CallerContext::for_admin(&caller);
+            let raw_source = match read(app.store.get(&admin_ctx, &source_id).await) {
+                Ok(m) => m,
+                Err(e) => return store_err_to_response(e),
+            };
+            if raw_source.as_ref().is_some_and(|m| {
+                matches!(
+                    LinkEndpoint::of(&m.metadata),
+                    LinkEndpoint::Present {
+                        owner: crate::identity::owner_stamp::OwnerStamp::Stamped(_),
+                        ..
+                    }
+                ) && super::RowVisibility::of(m, &caller) == super::RowVisibility::NotVisible
+            }) {
+                return Json(json!({"deleted": false})).into_response();
+            }
+        }
         if let Some(source_mem) = source_mem.as_ref() {
             let source = LinkEndpoint::of(&source_mem.metadata);
             let target = target_mem
