@@ -958,8 +958,10 @@ async fn delete_link_missing_source_returns_404_not_found_8994() {
 #[tokio::test]
 async fn delete_link_private_endpoints_not_owner_returns_404_8994() {
     let (r, _f, db) = build_router(StorageBackend::Sqlite);
-    // Both endpoints are owned by "del-owner"; "del-intruder" owns neither.
-    // #9466 E-1 — `DELETE /api/v1/links` refuses with 403 `NOT_OWNER`.
+    // Both endpoints are PRIVATE rows owned by "del-owner"; "del-intruder"
+    // can read neither. #9390 L3 / #9466 E-1: `DELETE /api/v1/links` answers
+    // 200 `{"deleted": false}` (identical to a missing-source decoy, zero
+    // existence oracle).
     let src = seed_owned_memory(&db, "cov-del", "del-owner").await;
     let tgt = seed_owned_memory(&db, "cov-del", "del-owner").await;
     let (status, v) = delete_as(
@@ -969,8 +971,8 @@ async fn delete_link_private_endpoints_not_owner_returns_404_8994() {
         json!({"source_id": src, "target_id": tgt, "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
-    assert_eq!(v["code"], json!("NOT_OWNER"), "{v}");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"deleted": false}), "{v}");
 }
 
 #[tokio::test]
