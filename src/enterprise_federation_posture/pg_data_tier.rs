@@ -229,10 +229,20 @@ async fn probe_live_pg_data_tier_async(dsn: &str) -> LivePgDataTierObservation {
 async fn probe_live_pg_data_tier_inner(dsn: &str) -> LivePgDataTierObservation {
     use sqlx::Row as _;
 
+    let options = match crate::store::postgres::dsn::floored_connect_options(dsn) {
+        Ok(o) => o,
+        Err(e) => {
+            return LivePgDataTierObservation {
+                probe_error: Some(redact_probe_error(&format!("connect error: {e}"))),
+                ..LivePgDataTierObservation::default()
+            };
+        }
+    };
+
     let pool = match sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(PROBE_TIMEOUT)
-        .connect(dsn)
+        .connect_with(options)
         .await
     {
         Ok(p) => p,

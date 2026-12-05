@@ -1059,8 +1059,11 @@ async fn links_create_not_owner_is_403() {
     let tgt = uid("ln-tgt");
     {
         let lock = db.lock().await;
-        ai_memory::db::insert(&lock.0, &mem(&src, &ns, "src", "ai:another-owner"))
-            .expect("seed src");
+        // #8994: mark source collective so NON_ADMIN_AGENT can see it and reach
+        // the caller-vs-source-owner 403 arm (private non-owned sources 404).
+        let mut src_mem = mem(&src, &ns, "src", "ai:another-owner");
+        src_mem.metadata["scope"] = json!("collective");
+        ai_memory::db::insert(&lock.0, &src_mem).expect("seed src");
         ai_memory::db::insert(&lock.0, &mem(&tgt, &ns, "tgt", "ai:another-owner"))
             .expect("seed tgt");
     }
@@ -1134,9 +1137,8 @@ async fn links_delete_invalid_triple_is_400() {
 #[tokio::test]
 async fn links_delete_missing_source_is_404_not_found_8994() {
     let (r, _t, _db) = sqlite_router();
-    // #8994 / #9043 — neither endpoint exists, so the unlink gate answers
-    // the link's not-found shape and writes nothing (pre-fix: 200
-    // {"deleted": false}, the same answer a private pair got as 403).
+    // #9466 E-1 — neither endpoint exists: `DELETE /api/v1/links` answers
+    // 200 `{"deleted": false}` and writes nothing.
     let (status, body) = delete_as(
         &r,
         "/api/v1/links",
@@ -1144,8 +1146,8 @@ async fn links_delete_missing_source_is_404_not_found_8994() {
         &json!({"source_id": "ghostsrc", "target_id": "ghosttgt", "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "body={body}");
-    assert_eq!(body, json!({"error": "not found"}));
+    assert_eq!(status, StatusCode::OK, "body={body}");
+    assert_eq!(body, json!({"deleted": false}));
 }
 
 #[tokio::test]

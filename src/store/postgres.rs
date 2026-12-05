@@ -14266,6 +14266,7 @@ impl PostgresStore {
         link: &MemoryLink,
         keypair: Option<&crate::identity::keypair::AgentKeypair>,
     ) -> StoreResult<&'static str> {
+        self.gate_record_stop().await?;
         self.link_write_pg(ctx, link, PgLinkWrite::Sign(keypair))
             .await
             .map(|(level, _)| level)

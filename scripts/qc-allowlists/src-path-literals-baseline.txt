@@ -419,7 +419,7 @@
 1 tests/pg_audit_ledger_parity_3180.rs
 1 tests/pg_blocking_ddl_boot_brick_2614.rs
 1 tests/pg_bootstrap_lock_no_snapshot_pin_3519.rs
-7 tests/pg_dsn_screen_3674.rs
+9 tests/pg_dsn_screen_3674.rs
 1 tests/pg_fix3_parity_tests.rs
 3 tests/pg_health_probe_constant_cost_2617.rs
 7 tests/pg_migration_arm_literal_stamp_3464.rs

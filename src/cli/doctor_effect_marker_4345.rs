@@ -67,25 +67,27 @@ pub(crate) fn postgres_section() -> Option<ReportSection> {
         Ok(Some(url)) if crate::store_url::is_postgres_url(&url) => url,
         _ => return None,
     };
-    let census: Result<u64> = super::doctor::run_pg_probe(|| async move {
-        let probe = async {
-            let options = crate::store::postgres::dsn::connect_options(&url)?;
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(super::doctor::PG_PROBE_TIMEOUT)
-                .connect_with(options)
-                .await?;
-            let n: i64 = sqlx::query_scalar(crate::storage::PG_COUNT_APPROVED_UNMARKED_SQL)
-                .fetch_one(&pool)
-                .await?;
-            pool.close().await;
-            Ok::<_, sqlx::Error>(u64::try_from(n).unwrap_or(0))
-        };
-        tokio::time::timeout(super::doctor::PG_PROBE_TIMEOUT, probe)
-            .await
-            .map_err(|_elapsed| anyhow::anyhow!(super::doctor::MSG_PG_PROBE_TIMEOUT))?
-            .map_err(anyhow::Error::from)
-    })
-    .and_then(|inner| inner);
+    let census: Result<u64> = match crate::store::postgres::dsn::floored_connect_options(&url) {
+        Err(refused) => Err(anyhow::Error::new(refused)),
+        Ok(options) => super::doctor::run_pg_probe(move || async move {
+            let probe = async {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(super::doctor::PG_PROBE_TIMEOUT)
+                    .connect_with(options)
+                    .await?;
+                let n: i64 = sqlx::query_scalar(crate::storage::PG_COUNT_APPROVED_UNMARKED_SQL)
+                    .fetch_one(&pool)
+                    .await?;
+                pool.close().await;
+                Ok::<_, sqlx::Error>(u64::try_from(n).unwrap_or(0))
+            };
+            tokio::time::timeout(super::doctor::PG_PROBE_TIMEOUT, probe)
+                .await
+                .map_err(|_elapsed| anyhow::anyhow!(super::doctor::MSG_PG_PROBE_TIMEOUT))?
+                .map_err(anyhow::Error::from)
+        })
+        .and_then(|inner| inner),
+    };
     Some(section(census, "postgres"))
 }
