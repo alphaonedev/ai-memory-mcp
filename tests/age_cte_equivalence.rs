@@ -808,26 +808,132 @@ async fn test_kg_query_routes_to_cypher_when_age_available() {
     );
 }
 
+fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
+    let (without_query, query) = match base_url.split_once('?') {
+        Some((l, r)) => (l, Some(r)),
+        None => (base_url, None),
+    };
+    let (prefix, _) = without_query
+        .rsplit_once('/')
+        .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
+    let build = |name: &str| match query {
+        Some(q) => format!("{prefix}/{name}?{q}"),
+        None => format!("{prefix}/{name}"),
+    };
+    (build("postgres"), build(db_name))
+}
+
+fn quote_ident(ident: &str) -> String {
+    assert!(
+        !ident.is_empty()
+            && ident
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "unsafe postgres identifier: {ident}"
+    );
+    format!("\"{ident}\"")
+}
+
+async fn drop_scratch_db_once(admin_url: &str, db_name: &str) {
+    if let Ok(admin_pool) = sqlx::PgPool::connect(admin_url).await {
+        let drop_sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(db_name));
+        for _ in 0..10 {
+            if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        admin_pool.close().await;
+    }
+}
+
+struct VanillaScratchDb {
+    admin_url: String,
+    db_name: String,
+    dropped: bool,
+}
+
+impl VanillaScratchDb {
+    async fn create(base_url: &str) -> (Self, String) {
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        let db_name = format!("ai_memory_cte_no_age_{suffix}");
+        let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
+        let admin_pool = sqlx::PgPool::connect(&admin_url)
+            .await
+            .expect("connect postgres admin database for vanilla scratch DB");
+        let create_sql = format!("CREATE DATABASE {}", quote_ident(&db_name));
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create isolated vanilla scratch database");
+        admin_pool.close().await;
+
+        let ext_pool = sqlx::PgPool::connect(&db_url)
+            .await
+            .expect("connect isolated vanilla scratch database");
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(&ext_pool)
+            .await
+            .expect("enable vector extension on vanilla scratch DB");
+        ext_pool.close().await;
+
+        (
+            Self {
+                admin_url,
+                db_name,
+                dropped: false,
+            },
+            db_url,
+        )
+    }
+
+    async fn drop_db(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        drop_scratch_db_once(&self.admin_url, &self.db_name).await;
+    }
+}
+
+impl Drop for VanillaScratchDb {
+    fn drop(&mut self) {
+        if self.dropped {
+            return;
+        }
+        self.dropped = true;
+        let admin_url = self.admin_url.clone();
+        let db_name = self.db_name.clone();
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    drop_scratch_db_once(&admin_url, &db_name).await;
+                });
+            }
+        })
+        .join();
+    }
+}
+
 #[tokio::test]
-#[ignore = "requires a vanilla Postgres URL without the AGE extension"]
 async fn test_kg_query_routes_to_cte_when_age_absent() {
-    // Use the plain Postgres URL (no AGE) explicitly so the dispatcher
-    // resolves to KgBackend::Cte.
-    let Some(url) = postgres_url() else {
+    // Mint an isolated scratch DB without the AGE extension so the dispatcher
+    // resolves to KgBackend::Cte even when the main CI database has AGE.
+    let Some(base_url) = postgres_url() else {
         eprintln!("skip: AI_MEMORY_TEST_POSTGRES_URL not set");
         return;
     };
-    let store = match PostgresStore::connect(&url).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("skip: PostgresStore::connect failed: {e}");
-            return;
-        }
-    };
-    if age_extension_present(&store) {
-        eprintln!("skip: AGE extension IS present; this test needs a vanilla Postgres URL");
-        return;
-    }
+    let (mut scratch, url) = VanillaScratchDb::create(&base_url).await;
+    let store = PostgresStore::connect(&url)
+        .await
+        .expect("connect to vanilla scratch DB");
+    assert!(
+        !age_extension_present(&store),
+        "vanilla scratch DB must not have AGE installed"
+    );
 
     let (ids, ns) = fixture_graph_ids("s6m3-dispatch-cte");
     insert_fixture_memories(&store, &ids, &ns).await;
@@ -845,6 +951,8 @@ async fn test_kg_query_routes_to_cte_when_age_absent() {
         sort_query_rows(direct_rows),
         "kg_query dispatcher must route to kg_query_cte when AGE is absent"
     );
+    store.pool().close().await;
+    scratch.drop_db().await;
 }
 
 #[tokio::test]

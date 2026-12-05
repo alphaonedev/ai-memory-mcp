@@ -216,12 +216,128 @@ mod postgres {
     use ai_memory::store::postgres::PostgresStore;
     use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
 
+    fn pg_admin_and_target_urls(base_url: &str, db_name: &str) -> (String, String) {
+        let (without_query, query) = match base_url.split_once('?') {
+            Some((l, r)) => (l, Some(r)),
+            None => (base_url, None),
+        };
+        let (prefix, _) = without_query
+            .rsplit_once('/')
+            .expect("AI_MEMORY_TEST_POSTGRES_URL must include a database path segment");
+        let build = |name: &str| match query {
+            Some(q) => format!("{prefix}/{name}?{q}"),
+            None => format!("{prefix}/{name}"),
+        };
+        (build("postgres"), build(db_name))
+    }
+
+    fn quote_ident(ident: &str) -> String {
+        assert!(
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "unsafe postgres identifier: {ident}"
+        );
+        format!("\"{ident}\"")
+    }
+
+    async fn drop_scratch_db_once(admin_url: &str, db_name: &str) {
+        if let Ok(admin_pool) = sqlx::PgPool::connect(admin_url).await {
+            let drop_sql = format!("DROP DATABASE IF EXISTS {}", quote_ident(db_name));
+            for _ in 0..10 {
+                if sqlx::query(&drop_sql).execute(&admin_pool).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            admin_pool.close().await;
+        }
+    }
+
+    struct UpgradeScratchDb {
+        admin_url: String,
+        db_name: String,
+        dropped: bool,
+    }
+
+    impl UpgradeScratchDb {
+        async fn create(base_url: &str) -> (Self, String) {
+            let suffix = &uuid::Uuid::new_v4().simple().to_string()[..12];
+            let db_name = format!("ai_memory_pool_b7_fix_install_upgrade_{suffix}");
+            let (admin_url, db_url) = pg_admin_and_target_urls(base_url, &db_name);
+            let admin_pool = sqlx::PgPool::connect(&admin_url)
+                .await
+                .expect("connect postgres admin database for upgrade scratch DB");
+            let create_sql = format!("CREATE DATABASE {}", quote_ident(&db_name));
+            sqlx::query(&create_sql)
+                .execute(&admin_pool)
+                .await
+                .expect("create isolated upgrade scratch database");
+            admin_pool.close().await;
+
+            let ext_pool = sqlx::PgPool::connect(&db_url)
+                .await
+                .expect("connect isolated upgrade scratch database");
+            sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+                .execute(&ext_pool)
+                .await
+                .expect("enable vector extension on upgrade scratch DB");
+            ext_pool.close().await;
+
+            (
+                Self {
+                    admin_url,
+                    db_name,
+                    dropped: false,
+                },
+                db_url,
+            )
+        }
+
+        async fn drop_db(&mut self) {
+            if self.dropped {
+                return;
+            }
+            self.dropped = true;
+            drop_scratch_db_once(&self.admin_url, &self.db_name).await;
+        }
+    }
+
+    impl Drop for UpgradeScratchDb {
+        fn drop(&mut self) {
+            if self.dropped {
+                return;
+            }
+            self.dropped = true;
+            let admin_url = self.admin_url.clone();
+            let db_name = self.db_name.clone();
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(async move {
+                        drop_scratch_db_once(&admin_url, &db_name).await;
+                    });
+                }
+            })
+            .join();
+        }
+    }
+
     #[tokio::test]
-    #[ignore = "requires disposable AI_MEMORY_TEST_UPGRADE_POSTGRES_URL"]
     async fn postgres_v96_upgrade_preserves_embed_skip_healing_4078() {
-        let Ok(url) = std::env::var("AI_MEMORY_TEST_UPGRADE_POSTGRES_URL") else {
+        let (mut scratch, url) = if let Ok(url) =
+            std::env::var("AI_MEMORY_TEST_UPGRADE_POSTGRES_URL")
+        {
+            (None, url)
+        } else if let Ok(base_url) = std::env::var("AI_MEMORY_TEST_POSTGRES_URL") {
+            let (guard, url) = UpgradeScratchDb::create(&base_url).await;
+            (Some(guard), url)
+        } else {
             eprintln!(
-                "SKIP: AI_MEMORY_TEST_UPGRADE_POSTGRES_URL required for live PostgreSQL test"
+                "SKIP: AI_MEMORY_TEST_UPGRADE_POSTGRES_URL or AI_MEMORY_TEST_POSTGRES_URL required for live PostgreSQL test"
             );
             return;
         };
@@ -318,5 +434,8 @@ mod postgres {
             .await
             .unwrap();
         store.pool().close().await;
+        if let Some(ref mut guard) = scratch {
+            guard.drop_db().await;
+        }
     }
 }
