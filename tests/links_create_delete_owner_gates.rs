@@ -243,7 +243,12 @@ async fn owner_can_create_own_link_941() {
 #[tokio::test]
 async fn bob_cannot_delete_alice_link_939() {
     let tmp = SidecarTempFile::new().expect("tempfile");
-    let alice_src = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
+    let alice_src = seed_memory(
+        tmp.path(),
+        "ai:alice",
+        "link-gate/del",
+        &json!({"scope": "collective"}),
+    );
     let alice_tgt = seed_memory(tmp.path(), "ai:alice", "link-gate/del", &json!({}));
     let router = build_router_fixture(tmp.path());
     let (s1, _) = post_link_as(&router, "ai:alice", &alice_src, &alice_tgt).await;
