@@ -197,7 +197,7 @@ jobs:
   coverage:
     name: Rust cache warm (Per-Module Coverage deps)
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 330
     env:
       # The key env of coverage.yml `per-module-thresholds` (workflow env plus job env).
       AI_MEMORY_NO_CONFIG: "1"

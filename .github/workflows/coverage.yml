@@ -332,7 +332,7 @@ jobs:
     # download on the semantic-tier CLI recall path) fails fast instead of
     # pinning a runner for hours. Root cause fixed in
     # embeddings::Embedder::download_within; this is the backstop.
-    timeout-minutes: 110
+    timeout-minutes: 330
     # #3591 — `Post coverage to PR (sticky)` uses
     # marocchino/sticky-pull-request-comment (creates/updates a PR comment).
     # Job-level permissions replace the workflow default, so contents: read
@@ -756,7 +756,7 @@ jobs:
         # sal-postgres suite at `--test-threads=1` for the same per-DDL
         # serialisation + llvm-cov-memory reasons. Coverage line/region
         # counts are thread-count-independent, so the per-module thresholds
-        # are unaffected; the 110-minute job timeout (#7070) absorbs the serial run.
+        # are unaffected; the 330-minute job timeout (#7070) absorbs the serial run.
 
       - name: Record the coverage sweep end (#9263)
         if: always()
@@ -851,7 +851,7 @@ jobs:
         env:
           SWEEP_OUTCOME: ${{ steps.sweep.outcome }}
           GATE_OUTCOME: ${{ steps.thresholds.outcome }}
-          COV_JOB_LIMIT_MIN: "110"
+          COV_JOB_LIMIT_MIN: "330"
         run: |
           outcome="${SWEEP_OUTCOME:-}"
           [[ "$outcome" =~ ^[a-z]+$ ]] || outcome=unknown

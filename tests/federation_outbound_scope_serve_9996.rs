@@ -67,14 +67,12 @@ const UNVERIFIABLE_PREFIX: &str =
 #[cfg(feature = "sal-postgres")]
 const PG_SCRATCH_PREFIX: &str = "ai_memory_9996srv";
 
-/// Non-`/tmp` temporary directory root for this test binary.
+/// Off-`$HOME` temporary directory root for this test binary (#3355 / #3859):
+/// honours `$TMPDIR` when outside `$HOME`, otherwise falls back to an off-`$HOME`
+/// temp root so `AI_MEMORY_KEY_DIR` never resolves under `$HOME` on hosted runners
+/// where `CARGO_MANIFEST_DIR` lives under `/home/runner/work/...`.
 fn scratch_base() -> PathBuf {
-    let base = std::env::var_os("TMPDIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp"));
-    std::fs::create_dir_all(&base).expect("create test scratch base");
-    base
+    ai_memory::identity::test_key_dir::isolated_temp_root()
 }
 
 fn scratch_tempdir() -> tempfile::TempDir {

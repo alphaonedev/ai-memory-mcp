@@ -72,12 +72,10 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         let _ = key_dir_sandbox::pin();
-        let base = std::env::var_os("TMPDIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local-runs/tmp"));
-        std::fs::create_dir_all(&base).expect("sandbox base dir");
-        let dir = tempfile::tempdir_in(&base).expect("tempdir under non-/tmp base");
+        // #3355 / #3859 — keep sandbox key dirs off `$HOME` even when
+        // `CARGO_MANIFEST_DIR` lives under `/home/runner/work/...` and `TMPDIR` is unset.
+        let base = ai_memory::identity::test_key_dir::isolated_temp_root();
+        let dir = tempfile::tempdir_in(&base).expect("tempdir under isolated temp root");
         let root = dir.path().to_path_buf();
         let keys = root.join("keys");
         key_dir_sandbox::mkdir_0700(&keys);
