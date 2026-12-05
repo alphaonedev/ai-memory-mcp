@@ -1158,7 +1158,12 @@ async fn links_delete_not_owner_is_403() {
     let tgt = uid("dl-tgt");
     {
         let lock = db.lock().await;
-        ai_memory::db::insert(&lock.0, &mem(&src, &ns, "src", "ai:owner-a")).expect("seed src");
+        // #9390 L3: a hidden (scope=private) owned source answers the decoy
+        // 200 {"deleted": false}; seed scope=collective so the visible-source
+        // non-owner 403 NOT_OWNER gate is exercised.
+        let mut src_mem = mem(&src, &ns, "src", "ai:owner-a");
+        src_mem.metadata = json!({ "agent_id": "ai:owner-a", "scope": "collective" });
+        ai_memory::db::insert(&lock.0, &src_mem).expect("seed src");
         ai_memory::db::insert(&lock.0, &mem(&tgt, &ns, "tgt", "ai:owner-b")).expect("seed tgt");
     }
     let (status, body) = delete_as(
