@@ -73,6 +73,8 @@ impl FedEnv {
         };
         use ai_memory::federation::signing::REQUIRE_SIG_ENV;
         use ai_memory::identity::keypair::KEY_DIR_ENV;
+        #[cfg(feature = "sal-postgres")]
+        key_dir_sandbox::pin();
         let keys = [
             REQUIRE_SIG_ENV,
             TRUST_BODY_AGENT_ID_ENV,
@@ -1070,7 +1072,6 @@ mod pg {
     }
 
     async fn pg_router(url: &str) -> axum::Router {
-        key_dir_sandbox::pin();
         let conn = ai_memory::db::open(std::path::Path::new(":memory:")).expect("scratch sqlite");
         let db: Db = Arc::new(Mutex::new((
             conn,

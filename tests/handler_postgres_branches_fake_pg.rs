@@ -1042,7 +1042,8 @@ async fn pg_entity_register_happy() {
 #[tokio::test]
 async fn pg_entity_register_alias_union_on_re_register() {
     let (router, _f) = build_fake_pg_router();
-    let _ = post_json(
+    let owner = "ai:pgfake-ent2-owner";
+    let _ = post_json_as(
         &router,
         "/api/v1/entities",
         json!({
@@ -1051,10 +1052,12 @@ async fn pg_entity_register_alias_union_on_re_register() {
             "aliases": ["one", "two"],
             "metadata": {},
         }),
+        owner,
     )
     .await;
-    // Re-register with NEW aliases — handler should union them with prior.
-    let (status, _v) = post_json(
+    // Re-register with NEW aliases as the same owner — handler should union
+    // them with prior (#8557/#9341 owner-gated alias merge).
+    let (status, v) = post_json_as(
         &router,
         "/api/v1/entities",
         json!({
@@ -1063,9 +1066,13 @@ async fn pg_entity_register_alias_union_on_re_register() {
             "aliases": ["three", "four"],
             "metadata": {},
         }),
+        owner,
     )
     .await;
-    assert!(status == StatusCode::OK || status == StatusCode::CREATED);
+    assert!(
+        status == StatusCode::OK || status == StatusCode::CREATED,
+        "status={status} body={v}"
+    );
 }
 
 #[tokio::test]

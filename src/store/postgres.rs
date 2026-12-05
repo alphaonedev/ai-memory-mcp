@@ -29741,11 +29741,26 @@ impl MemoryStore for PostgresStore {
                 )
             })?;
             // #10159 (S-F1): verify the entire prior chain into `VerifiedLineage`
-            // before trusting any committed quorum from storage.
+            // before trusting any committed quorum from storage. Mirror the
+            // SQLite SSOT (`storage::recovery_rebind`): after `revoke_agent_pubkey`
+            // clears `metadata.agent_pubkey`, fall back to the latest closed
+            // `agent_pubkey_history` row so the revoked head still verifies.
+            let bound = match flat_pubkey.as_deref() {
+                Some(active) => Some(active.to_string()),
+                None => sqlx::query_scalar::<_, String>(
+                    "SELECT pubkey_b64 FROM agent_pubkey_history \
+                     WHERE agent_id = $1 AND superseded_at IS NOT NULL \
+                     ORDER BY version DESC LIMIT 1",
+                )
+                .bind(agent_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| to_store_err("recovery prior closed pubkey", e))?,
+            };
             let verified = crate::identity::lineage::verify_lineage_with_recovery(
                 &prior_lineage,
                 &prior_witnesses,
-                flat_pubkey.as_deref(),
+                bound.as_deref(),
                 Some(&policy),
             )
             .map_err(|e| {

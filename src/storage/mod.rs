@@ -18664,6 +18664,9 @@ pub fn insert_if_newer_outcome(conn: &Connection, mem: &Memory) -> Result<Inboun
         if let Some(barrier) =
             receiver_merge_barrier(conn, &mem.id, Some((&mem.title, &mem.namespace)))?
         {
+            if barrier == ReceiverMergeBarrier::Tombstoned {
+                log_forget_tombstone_drop(&mem.id);
+            }
             return Ok(InboundMergeOutcome::dropped(mem.id.clone(), barrier));
         }
         // #2954 / #4206 — pre-image of the `(title, namespace)` row this upsert
