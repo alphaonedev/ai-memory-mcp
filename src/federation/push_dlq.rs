@@ -3176,7 +3176,7 @@ mod replay_arm_tests {
 
     fn store_payload(mems: &[&str]) -> serde_json::Value {
         serde_json::json!({
-            "memories": mems.iter().map(|m| serde_json::json!({"id": m, "title": m})).collect::<Vec<_>>(),
+            "memories": mems.iter().map(|m| serde_json::json!({"id": m, "title": m, "namespace": "default"})).collect::<Vec<_>>(),
             "embeddings": mems.iter().map(|m| serde_json::json!({"memory_id": m, "vector": [0.5]})).collect::<Vec<_>>(),
             "dry_run": false,
         })
