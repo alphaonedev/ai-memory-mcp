@@ -562,6 +562,7 @@ fn unknown_reflection_id_returns_not_found() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[ignore = "requires external skills-ref CLI on PATH"]
 #[expect(
     clippy::disallowed_methods,
     reason = "runs the system tool skills-ref, which, a binary not built from this repo, so outside the #10176 isolation gate"

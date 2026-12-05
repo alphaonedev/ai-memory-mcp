@@ -768,8 +768,10 @@ fn assert_no_match(row: &KgInvalidateRow) {
 
 #[tokio::test]
 async fn test_kg_query_routes_to_cypher_when_age_available() {
-    let Some(url) = age_url() else {
-        eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set; this test requires an AGE-enabled URL");
+    let Some(url) = age_url().or_else(postgres_url) else {
+        eprintln!(
+            "skip: neither AI_MEMORY_TEST_AGE_URL nor AI_MEMORY_TEST_POSTGRES_URL set; this test requires an AGE-enabled URL"
+        );
         return;
     };
     let store = match PostgresStore::connect(&url).await {
@@ -807,6 +809,7 @@ async fn test_kg_query_routes_to_cypher_when_age_available() {
 }
 
 #[tokio::test]
+#[ignore = "requires a vanilla Postgres URL without the AGE extension"]
 async fn test_kg_query_routes_to_cte_when_age_absent() {
     // Use the plain Postgres URL (no AGE) explicitly so the dispatcher
     // resolves to KgBackend::Cte.
@@ -851,8 +854,8 @@ async fn test_age_cte_dual_path_returns_identical_results() {
     // `kg_query_equivalence` above; this rename pins the S6-M3
     // dual-path discipline (#648) under a more discoverable test name
     // so the v0.7.0 fix campaign report can reference it directly.
-    let Some(url) = age_url() else {
-        eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");
+    let Some(url) = age_url().or_else(postgres_url) else {
+        eprintln!("skip: neither AI_MEMORY_TEST_AGE_URL nor AI_MEMORY_TEST_POSTGRES_URL set");
         return;
     };
     let store = match PostgresStore::connect(&url).await {

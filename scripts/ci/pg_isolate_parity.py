@@ -47,16 +47,20 @@ OUTCOMES = {'ok': 'ok', 'FAILED': 'failed', 'ignored': 'ignored'}
 # Linear: no class of either pattern contains ESC, so each match is read once.
 ANSI_RE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)')
 RUNNING_RE = re.compile(r'^\s*Running \S+ \((?:\S*/)?deps/([A-Za-z0-9_]+)-[0-9a-f]+(?:\.exe)?\)\s*$')
-TEST_RE = re.compile(r'^test (\S+) \.\.\. (ok|FAILED|ignored)\b')
+TEST_RE = re.compile(r'^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b')
 # A test that spawns a child process: the child's stderr follows "test X ... "
 # on the same line and the outcome arrives alone on a later line (in-binary
 # --test-threads=1, so at most one test is open at a time).
-OPEN_RE = re.compile(r'^test (\S+) \.\.\. ')
+OPEN_RE = re.compile(r'^test (\S+)(?: - should panic)? \.\.\. ')
 LONE_OUTCOME_RE = re.compile(r'^(ok|FAILED|ignored)(?:, .*)?$')
 RESULT_RE = re.compile(r'^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;'
                        r'(?: \d+ measured; (\d+) filtered out;)?')
 # libtest's captured-output header (``--show-output`` successes, and failures): test output follows it.
 BODY_RE = re.compile(r'^---- \S+ std(?:out|err) ----$')
+# Nested child libtest invocation inside a captured-output body (e.g. a test that re-executes itself
+# and dumps the child's stdout on panic): its own ``failures:`` / ``successes:`` headers belong to
+# the child until the child's ``test result:`` line ends that nested run.
+NESTED_RUN_RE = re.compile(r'^running \d+ tests?$')
 # libtest's name-list header after the bodies ends them: the real result line follows it outside any body,
 # so a result line printed after the real one is never inside a body (a test that prints this header
 # itself only ends its body early, which turns a later printed result line red, never green).
@@ -68,7 +72,8 @@ IGNORED_SHOWN_MAX = 20
 class Segment:
     """One binary's part of a cargo test log."""
 
-    __slots__ = ('name', 'tests', 'totals', 'filtered', 'stray_result', 'in_body', 'last_in_body')
+    __slots__ = ('name', 'tests', 'totals', 'filtered', 'stray_result', 'in_body', 'last_in_body',
+                 'in_nested_child')
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -80,6 +85,7 @@ class Segment:
         self.stray_result = False
         self.in_body = False
         self.last_in_body = False
+        self.in_nested_child = False
 
 
 def plain(line: str) -> str:
@@ -96,27 +102,40 @@ def segments(text: str) -> list[Segment]:
         if (m := RUNNING_RE.match(line)):
             out.append(Segment(m.group(1)))
             open_test = None
-        elif out and (m := TEST_RE.match(line)):
+        elif not out:
+            continue
+        elif BODY_RE.match(line):
+            out[-1].in_body = True
+            out[-1].in_nested_child = False
+            open_test = None
+        elif open_test is not None:
+            if (m := LONE_OUTCOME_RE.match(line)):
+                out[-1].tests[open_test] = m.group(1)
+                open_test = None
+        elif out[-1].in_body:
+            seg = out[-1]
+            if NESTED_RUN_RE.match(line):
+                seg.in_nested_child = True
+            elif (m := RESULT_RE.match(line)):
+                if seg.totals is not None and not seg.last_in_body:
+                    seg.stray_result = True
+                seg.totals = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                seg.filtered = None if m.group(4) is None else int(m.group(4))
+                seg.last_in_body = True
+                seg.in_nested_child = False
+            elif not seg.in_nested_child and BODY_END_RE.match(line):
+                seg.in_body = False
+        elif (m := TEST_RE.match(line)):
             out[-1].tests[m.group(1)] = m.group(2)
-            open_test = None
-        elif out and (m := OPEN_RE.match(line)):
+        elif (m := OPEN_RE.match(line)):
             open_test = m.group(1)
-        elif out and open_test is not None and (m := LONE_OUTCOME_RE.match(line)):
-            out[-1].tests[open_test] = m.group(1)
-            open_test = None
-        elif out and (m := RESULT_RE.match(line)):
+        elif (m := RESULT_RE.match(line)):
             seg = out[-1]
             if seg.totals is not None and not seg.last_in_body:
                 seg.stray_result = True
             seg.totals = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
             seg.filtered = None if m.group(4) is None else int(m.group(4))
-            seg.last_in_body = seg.in_body
-            open_test = None
-        elif out and BODY_RE.match(line):
-            out[-1].in_body = True
-            open_test = None
-        elif out and BODY_END_RE.match(line):
-            out[-1].in_body = False
+            seg.last_in_body = False
     return out
 
 

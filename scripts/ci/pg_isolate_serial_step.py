@@ -119,8 +119,11 @@ ENV_LINE_RE = re.compile(r'AI_MEMORY_TEST_PG_RUN_ID=[a-z0-9]{1,63}|AI_MEMORY_TES
 RUN_FILE_RE = re.compile(r'AI_MEMORY_TEST_PG_RUN_ID=([a-z0-9]{1,63})\n?')
 # SE: any skip word (skip, skips, skipped, skipping; any case, colon or not) is a skip print.
 SKIP_RE = re.compile(r'\bskip(?:s|ping|ped)?\b', re.IGNORECASE)
+# Quoted JSON key-value fields (e.g. ``"embed_status": "skipped"`` or ``"skipped":0``) inside
+# structured response dumps are payload data, not a test self-skip notice. Linear: disjoint classes.
+JSON_KV_RE = re.compile(r'"[A-Za-z0-9_.-]+"\s*:\s*(?:"[^"]*"|\d+)')
 LIBTEST_IGNORED = 'ignored'
-TEST_LINE_RE = re.compile(r'^test \S+ \.\.\. ')
+TEST_LINE_RE = re.compile(r'^test \S+(?: - should panic)? \.\.\. ')
 BIN_PATH_RE = re.compile(r'^\s*Running \S+ \((/?(?:[A-Za-z0-9_.+-]+/)*deps/([A-Za-z0-9_]+)-[0-9a-f]{16}(?:\.exe)?)\)\s*$')
 LEDGER_ROW_RE = re.compile(r'binary ([A-Za-z0-9_]{1,128}) tests=([0-9]{1,9}) ignored=([0-9]{1,9}) '
                            r'mode=(isolated|residual) db=([A-Za-z0-9_]{1,63})')
@@ -229,7 +232,7 @@ def self_skip_lines(text: str) -> list[str]:
         body = line[m.end():] if m else line
         if m and body.startswith(LIBTEST_IGNORED):
             continue
-        if SKIP_RE.search(body):
+        if SKIP_RE.search(JSON_KV_RE.sub('', body)):
             hits.append(redact(line.strip())[:SKIP_LINE_MAX])
             if len(hits) >= SKIP_HITS_MAX:
                 break

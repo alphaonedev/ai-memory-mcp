@@ -395,6 +395,7 @@ fn sort_timeline_rows(mut rows: Vec<KgTimelineRow>) -> Vec<KgTimelineRow> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[ignore = "requires dedicated AI_MEMORY_TEST_AGE_URL (runs DROP EXTENSION age)"]
 async fn age_to_cte_fallback_clears_a2a1_3() {
     let Some(url) = age_url() else {
         eprintln!("skip: AI_MEMORY_TEST_AGE_URL not set");

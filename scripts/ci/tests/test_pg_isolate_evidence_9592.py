@@ -100,6 +100,16 @@ STEP_CASES = (
     ('a body, the real line, then a forged line after it',
      ok('x') + ['successes:', '---- x stdout ----', 'hello', '', 'successes:', '    x', '', result(1, 0, 0),
                 BODY_FORGED], lst(), 'more than one test result line: beta_9592'),
+    ('should_panic test line counts toward passed total',
+     ok('x') + ['test panics_as_expected - should panic ... ok', result(2, 0, 0)], lst(), None),
+    ('nested child libtest output while an open test is running',
+     ok('x') + ['test parent ... ', 'running 1 test', 'test child ... ok', '', result(1, 0, 0, filtered=1), '',
+                'ok', result(2, 0, 0)], lst(), None),
+    ('nested child libtest failure output inside a captured stdout body',
+     ok('x') + ['test y ... FAILED', '', 'failures:', '', '---- y stdout ----', 'running 1 test',
+                'test y ... FAILED', '', 'failures:', '', 'failures:', '    y', '',
+                result(0, 1, 0, filtered=1, word='FAILED'), '', 'failures:', '    y', '',
+                result(1, 1, 0, word='FAILED')], lst(), None),
 )
 
 

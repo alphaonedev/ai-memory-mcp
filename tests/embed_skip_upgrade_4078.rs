@@ -217,6 +217,7 @@ mod postgres {
     use ai_memory::store::{CallerContext, MemoryStore, UpdatePatch};
 
     #[tokio::test]
+    #[ignore = "requires disposable AI_MEMORY_TEST_UPGRADE_POSTGRES_URL"]
     async fn postgres_v96_upgrade_preserves_embed_skip_healing_4078() {
         let Ok(url) = std::env::var("AI_MEMORY_TEST_UPGRADE_POSTGRES_URL") else {
             eprintln!(

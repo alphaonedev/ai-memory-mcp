@@ -289,10 +289,6 @@ fn sqlite_genesis_stamp_is_deterministic() {
 #[cfg(feature = "sal-postgres")]
 #[tokio::test]
 async fn sqlite_and_postgres_same_genesis_same_cid() {
-    let Ok(_url) = std::env::var("AI_MEMORY_TEST_PG_URL") else {
-        eprintln!("skipping: AI_MEMORY_TEST_PG_URL unset");
-        return;
-    };
     // The cid is backend-independent: both adapters stamp via the SAME
     // `identity::cid::stamp_memory_cid`, so a genesis row minted on either
     // backend carries the identical `b3:` address. The determinism anchor

@@ -498,6 +498,10 @@ SKIP_CASES = (
     ('---- skip_case stdout ----', False),
     ('# [pg_isolated_binary] skip', False),
     ('test result: ok. 2 passed; 0 failed; 0 ignored', False),
+    ('  "embed_status": "skipped",', False),
+    ('body={"applied":0,"skipped":0}', False),
+    ('test my_skip_case - should panic ... ok', False),
+    ('skip: {"embed_status": "skipped"}', True),
 )
 
 
