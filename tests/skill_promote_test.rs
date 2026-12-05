@@ -615,13 +615,13 @@ fn skills_ref_validates_promoted_skill_if_installed() {
                     panic!("skills-ref validate failed: {stderr}");
                 }
                 Err(e) => {
-                    eprintln!("skills-ref invocation error: {e}; treating as skip");
+                    eprintln!("skills-ref invocation error: {e}; external validator unavailable");
                 }
             }
         }
         _ => {
             eprintln!(
-                "skills-ref not installed; external validation of promoted-from-reflection skill skipped (same pattern as tests/skill_test.rs L1-5)."
+                "skills-ref not installed; optional external validation of promoted-from-reflection skill omitted (same pattern as tests/skill_test.rs L1-5)."
             );
         }
     }

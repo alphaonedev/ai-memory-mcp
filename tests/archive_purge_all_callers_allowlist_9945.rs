@@ -1133,6 +1133,18 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         1,
         "test drops table in its own temp database (#10091)",
     ),
+    (
+        "tests/age_cte_equivalence.rs",
+        "drop_scratch_db_once",
+        1,
+        "test fixture: drops its own vanilla-PG scratch database",
+    ),
+    (
+        "tests/embed_skip_upgrade_4078.rs",
+        "drop_scratch_db_once",
+        1,
+        "test fixture: drops its own upgrade-pool scratch database",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
