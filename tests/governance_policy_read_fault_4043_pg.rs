@@ -278,6 +278,10 @@ async fn pg_resolver_propagates_unreadable_standard_4043() {
         err.is_err(),
         "#4043 (pg): an unreadable standard must propagate as an error, got {err:?}"
     );
+    let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&sid)
+        .execute(&pool)
+        .await;
 }
 
 #[tokio::test]
@@ -334,6 +338,10 @@ async fn pg_sync_push_refuses_row_when_policy_unreadable_4043() {
         !stored(&store, &refused_id).await,
         "#4043 (pg): a row into a namespace whose policy cannot be read must NOT be applied"
     );
+    let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&broken_sid)
+        .execute(&pool)
+        .await;
 
     clear_posture();
 }

@@ -169,4 +169,8 @@ async fn pg_escrowed_key_recovers_after_the_priv_is_destroyed_and_the_row_reads_
         .expect("the restored key opens the row");
     assert_eq!(back.id, id);
     assert_eq!(back.content, plaintext, "the same row reads back");
+    let _ = sqlx::query("DELETE FROM memories WHERE id = $1")
+        .bind(&id)
+        .execute(pg.pool())
+        .await;
 }

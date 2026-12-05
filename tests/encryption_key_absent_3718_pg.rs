@@ -155,6 +155,10 @@ async fn pg_read_with_absent_key_is_typed_never_mints_and_leaves_the_row_3718() 
         .await
         .expect("restored key opens the row");
     assert_eq!(back.content, plaintext);
+    let _ = sqlx::query("DELETE FROM memories WHERE metadata->>'agent_id' = $1")
+        .bind(&agent)
+        .execute(pg.pool())
+        .await;
 }
 
 /// Every test in this binary turns the at-rest gate ON and never turns it off,
@@ -208,6 +212,10 @@ async fn pg_no_sealed_rows_with_wiped_key_dir_mints_normally_3718() {
     assert!(priv_path.is_file(), "the seal minted the live key");
     assert!(raw_row(&pg, &id).await.0.is_some(), "the row is sealed");
     assert_eq!(sealed_rows(&pg, &agent).await, 1);
+    let _ = sqlx::query("DELETE FROM memories WHERE metadata->>'agent_id' = $1")
+        .bind(&agent)
+        .execute(pg.pool())
+        .await;
 }
 
 /// #3718 (review, pg) — sealed rows + wiped key dir REFUSES, names the count,
@@ -259,4 +267,8 @@ async fn pg_sealed_rows_with_wiped_key_dir_refuse_to_mint_3718() {
         .await
         .expect("row one opens");
     assert_eq!(back.content, "one — #3718");
+    let _ = sqlx::query("DELETE FROM memories WHERE metadata->>'agent_id' = $1")
+        .bind(&agent)
+        .execute(pg.pool())
+        .await;
 }
