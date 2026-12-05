@@ -20,7 +20,7 @@ re-issue at `b0483115`, the 2026-09-11 #3595 re-issue at `ad60bead` and the orig
 mint `e22bc93c` remain as historical records. Any change to the federation wire path or the `AI_MEMORY_FED_*` surface **voids this
 certification and triggers re-cert** (see §7).
 
-## STATUS — **LIVE as of 2026-12-04** (§7 re-issue bound to `eb6efd9f9da7b5da1bb44dc79e5828b6b64f001c`, evidence in `docs/compliance/evidence/cert-eb6efd9f9/`; 25/25 posture checks PASS exits 2/2/1/0, 15/15 removal-proof controls PROVEN, live PG 19.0 bootstrap-cert-gate PASS; supersedes the 2026-10-02 `385da3a05` bind and 2026-10-07..2026-12-04 VOID/EXPIRED ledger)
+## STATUS — **EXPIRED as of 2026-12-05** (pending §7 re-issue after test-only edits to `src/federation/push_dlq.rs` and `src/federation/shared_source.rs`)
 
 > **Amendment (2026-10-07, #6063 WP-B1 — §7 EXPIRY RECORD, certification EXPIRED).**
 > The federation certification **expired** per §7 when four §7-watched
@@ -2335,3 +2335,8 @@ ruling, ratified under adversarial review.
 ### Amendment 2026-12-04
 
 - path: src/federation/receive.rs
+
+### Amendment 2026-12-05
+
+- path: src/federation/push_dlq.rs
+- path: src/federation/shared_source.rs

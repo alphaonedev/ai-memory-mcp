@@ -730,7 +730,10 @@ mod tests {
         for (peers, scope_raw, want) in cases {
             let err = BoundFederationSource::from_values(peers.clone(), scope_raw).unwrap_err();
             assert_eq!(err.to_string(), want, "{peers:?}");
-            assert!(!err.to_string().contains("pw"), "no credential: {err}");
+            assert!(
+                !err.to_string().contains("pw"),
+                "error must not echo credential"
+            );
         }
         // A plaintext or scheme-less peer: the scheme validator's own reason.
         for bad in ["http://peer-b.example.org:9077", "peer-b.example.org:9077"] {
@@ -762,7 +765,10 @@ mod tests {
         assert_eq!(line.len(), "sha256:".len() + 64, "{line}");
         assert!(line.starts_with("sha256:"));
         for secret in ["pw", "user", "peer-a", "example"] {
-            assert!(!line.contains(secret), "{line}");
+            assert!(
+                !line.contains(secret),
+                "digest line must not leak URL or credential"
+            );
         }
         let edited = scopes.replace("\"ops\"", "\"ops/*\"");
         let changed =
@@ -895,7 +901,10 @@ mod tests {
         }
         // The Debug form never holds the credential.
         let shown = format!("{:?}", BindingUrl::new(CASED).unwrap());
-        assert!(!shown.contains("pw") && !shown.contains("user"), "{shown}");
+        assert!(
+            !shown.contains("pw") && !shown.contains("user"),
+            "Debug form must not leak credential"
+        );
     }
 
     /// #10067: a flag that differs from the source only in path or userinfo
