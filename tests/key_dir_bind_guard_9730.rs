@@ -2505,7 +2505,7 @@ const ALLOWED_SITES: &[SiteRow] = &[
     },
     SiteRow {
         file: "tests/transit_floor_unverifiable_4434.rs",
-        site: "fn run",
+        site: "#[cfg(not(feature = \"sal-postgres\"))] mod without_sal_postgres::fn run",
         op: Op::Child,
         reason: CHILD,
     },
