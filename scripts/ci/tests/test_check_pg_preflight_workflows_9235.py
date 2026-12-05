@@ -85,8 +85,8 @@ class WorkflowCheckerTests(unittest.TestCase):
 
     def test_job_level_continue_on_error_is_red(self):
         broken = self.text.replace(
-            "    timeout-minutes: 110\n",
-            "    timeout-minutes: 110\n    continue-on-error: true\n",
+            "    timeout-minutes: 330\n",
+            "    timeout-minutes: 330\n    continue-on-error: true\n",
             1,
         )
         problems = CHK.check_text(broken, LABEL)

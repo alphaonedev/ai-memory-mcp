@@ -212,11 +212,13 @@ fn scratch_root() -> std::path::PathBuf {
     root
 }
 
-/// Key directory owner-only (0700): the key loader refuses a group- or
-/// world-writable directory (#3198).
+/// Key directory owner-only (0700) outside `$HOME` (#3198, #3355, #3859):
+/// the key loader refuses a group- or world-writable directory and rejects
+/// key directories under `$HOME` when the `#3355` guard is armed.
 fn private_key_dir() -> TempDir {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir_in(scratch_root()).expect("receiver key dir");
+    let base = ai_memory::identity::test_key_dir::isolated_temp_root();
+    let dir = tempfile::tempdir_in(base).expect("receiver key dir");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
         .expect("chmod 0700 key dir");
     dir

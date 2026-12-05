@@ -1791,6 +1791,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
     },
     SiteRow {
         file: "tests/federation_outbound_scope_serve_9996.rs",
+        site: "fn scratch_base",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
+        file: "tests/federation_outbound_scope_serve_9996.rs",
         site: "impl Drop for ServeEnvGuard::fn drop",
         op: Op::Use,
         reason: SANDBOX_USER,
@@ -2180,6 +2186,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         reason: CHILD,
     },
     SiteRow {
+        file: "tests/mcp_stdio_session_signer_9926.rs",
+        site: "impl Sandbox::fn new",
+        op: Op::Use,
+        reason: SANDBOX_USER,
+    },
+    SiteRow {
         file: "tests/mcp_write_seals_10012.rs",
         site: "impl Sandbox::fn base_command",
         op: Op::Child,
@@ -2454,6 +2466,12 @@ const ALLOWED_SITES: &[SiteRow] = &[
         site: "const KEY_DIR_ENV",
         op: Op::Use,
         reason: ALIAS_CONST,
+    },
+    SiteRow {
+        file: "tests/sync_exempt_enforce_9766.rs",
+        site: "fn private_key_dir",
+        op: Op::Use,
+        reason: SANDBOX_USER,
     },
     SiteRow {
         file: "tests/sync_exempt_enforce_9766.rs",
@@ -6159,7 +6177,7 @@ fn every_row_has_a_reason_9730() {
 /// Wall-clock ceiling for one scan of the whole tracked tree.
 const TREE_WALL_CLOCK_CEILING: Duration = Duration::from_secs(300);
 /// Rows of `ALLOWED_SITES`; a new row changes this pin in the same commit.
-const ALLOWED_SITES_COUNT: usize = 462;
+const ALLOWED_SITES_COUNT: usize = 465;
 /// Rows of `ALLOWED_FRAGMENTS`.
 const ALLOWED_FRAGMENTS_COUNT: usize = 47;
 /// Rows of `NON_RUST`.

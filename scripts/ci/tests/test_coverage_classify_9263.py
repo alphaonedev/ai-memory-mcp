@@ -1342,10 +1342,10 @@ class CoverageJobWiring(unittest.TestCase):
     def test_the_end_line_is_chosen_from_the_sweep_and_later_step_outcomes(self):
         """One row per (sweep outcome, later-step outcome); hand-written lines."""
         limit = self.job_limit()
-        self.assertEqual(limit, "110")
+        self.assertEqual(limit, "330")
         head = 'step "Generate coverage JSON" '
         err = "::error title=Coverage sweep ended::" + head
-        ended = "elapsed=3 min (job limit 110 min)"
+        ended = "elapsed=3 min (job limit 330 min)"
         sweep_lines = {
             "success": {
                 "success": "::notice title=Coverage sweep finished::" + head + "outcome=success elapsed=3 min; Enforce per-module thresholds outcome=success",
@@ -1385,7 +1385,7 @@ class CoverageJobWiring(unittest.TestCase):
 
     def test_elapsed_is_the_sweep_alone(self):
         limit = self.job_limit()
-        head = '::error title=Coverage sweep ended::step "Generate coverage JSON" outcome=failure elapsed=%s (job limit 110 min)'
+        head = '::error title=Coverage sweep ended::step "Generate coverage JSON" outcome=failure elapsed=%s (job limit 330 min)'
         rows = [
             ("59 minutes", "1000000", "1003545", "59 min"),
             ("zero minutes", "1000000", "1000059", "0 min"),

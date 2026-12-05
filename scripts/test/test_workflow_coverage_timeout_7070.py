@@ -4,7 +4,7 @@
 """Pin the coverage.yml per-module job timeout (#7070).
 
 #7070: the ``per-module-thresholds`` job of coverage.yml was cancelled at its
-75-minute cap; its ``timeout-minutes`` must be 110.
+75-minute cap; its ``timeout-minutes`` must be 330.
 
 Stdlib only. Run: ``python3 -I scripts/test/test_workflow_coverage_timeout_7070.py``
 or ``python3 -I -m unittest`` with the file path loaded by the repo runner.
@@ -33,8 +33,8 @@ def _job_timeout(text: str, job: str) -> int:
 
 
 class CoverageTimeout7070(unittest.TestCase):
-    def test_per_module_thresholds_timeout_is_110(self):
-        self.assertEqual(_job_timeout(_read("coverage.yml"), "per-module-thresholds"), 110)
+    def test_per_module_thresholds_timeout_is_330(self):
+        self.assertEqual(_job_timeout(_read("coverage.yml"), "per-module-thresholds"), 330)
 
 
 if __name__ == "__main__":
