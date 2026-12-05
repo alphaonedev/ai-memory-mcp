@@ -301,21 +301,21 @@ async fn cell_a8947_body_leg_shared_key(router: &axum::Router) {
     }
 }
 
-/// A's own per-agent key with a body naming B: the key binds the header to A,
-/// the body disagrees, so the request is refused with the handler family's
-/// body/header mismatch (400) before any row is read.
+/// A's own per-agent key with a body naming B: under #9341 Enforce, acting as a
+/// different principal than the attested key is refused with 403
+/// `attested_identity_required` before any row is read.
 async fn cell_a8947_body_leg_per_agent_key(router: &axum::Router) {
     for spelling in [AGENT_B, AGENT_B_UPPER] {
         let (status, parsed, raw) = call(router, KEY_A, None, Some(spelling)).await;
         assert_no_b_private(&raw, &format!("a8947 key-a body={spelling:?}"));
         assert_eq!(
             status,
-            StatusCode::BAD_REQUEST,
+            StatusCode::FORBIDDEN,
             "a8947 key-a body={spelling:?}: status; body={raw}"
         );
         assert_eq!(
             parsed["error"].as_str(),
-            Some(ERR_BODY_HEADER_MISMATCH),
+            Some(ERR_ATTESTED_REQUIRED),
             "a8947 key-a body={spelling:?}: error; body={raw}"
         );
     }

@@ -300,10 +300,12 @@ const FUNNEL_FILE: &str = "src/store/postgres/dsn.rs";
 /// `the_funnel_ledger_only_ever_records_floored_constructions_3674`, which
 /// makes a row that records a bypass fail on its own.
 const LEDGER: &[(&str, usize, usize)] = &[
-    ("src/cli/doctor.rs", 3, 3),
+    ("src/cli/doctor.rs", 4, 4),
+    ("src/cli/doctor_effect_marker_4345.rs", 1, 1),
     ("src/cli/keys.rs", 1, 1),
     ("src/cli/over_depth_4715.rs", 1, 1),
     ("src/cli/schema_init.rs", 1, 1),
+    ("src/enterprise_federation_posture/pg_data_tier.rs", 1, 1),
     ("src/failure_hook_tests/scenarios.rs", 1, 1),
     ("src/store/postgres.rs", 1, 1),
 ];

@@ -202,12 +202,14 @@ async fn delete_as(
 
 /// GET with an explicit `X-Agent-Id` header.
 async fn get_as(router: &axum::Router, uri: &str, agent_id: &str) -> (StatusCode, Value) {
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method("GET")
         .uri(uri)
-        .header("x-agent-id", agent_id)
-        .body(Body::empty())
-        .unwrap();
+        .header("x-agent-id", agent_id);
+    if agent_id == "admin-caller" {
+        builder = builder.header("x-api-key", ADMIN_TOKEN);
+    }
+    let req = builder.body(Body::empty()).unwrap();
     read_json(router.clone().oneshot(req).await.unwrap()).await
 }
 
@@ -940,9 +942,8 @@ async fn delete_link_invalid_triple_returns_400() {
 #[tokio::test]
 async fn delete_link_missing_source_returns_404_not_found_8994() {
     let (r, _f, _db) = build_router(StorageBackend::Sqlite);
-    // #8994 / #9043 — neither endpoint exists: the unlink gate answers the
-    // link's not-found shape and nothing is deleted (pre-fix: 200
-    // {"deleted": false}).
+    // #9466 E-1 — neither endpoint exists: `DELETE /api/v1/links` answers
+    // 200 `{"deleted": false}` and writes nothing.
     let (status, v) = delete_as(
         &r,
         "/api/v1/links",
@@ -950,16 +951,17 @@ async fn delete_link_missing_source_returns_404_not_found_8994() {
         json!({"source_id": "ghostsrc", "target_id": "ghosttgt", "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
-    assert_eq!(v, json!({"error": "not found"}), "{v}");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"deleted": false}), "{v}");
 }
 
 #[tokio::test]
 async fn delete_link_private_endpoints_not_owner_returns_404_8994() {
     let (r, _f, db) = build_router(StorageBackend::Sqlite);
-    // Both endpoints are PRIVATE rows of "del-owner"; "del-intruder" can read
-    // neither. #8994 / #9043: the unlink gate answers the link's not-found
-    // shape and nothing is deleted (pre-#8994: 403).
+    // Both endpoints are PRIVATE rows owned by "del-owner"; "del-intruder"
+    // can read neither. #9390 L3 / #9466 E-1: `DELETE /api/v1/links` answers
+    // 200 `{"deleted": false}` (identical to a missing-source decoy, zero
+    // existence oracle).
     let src = seed_owned_memory(&db, "cov-del", "del-owner").await;
     let tgt = seed_owned_memory(&db, "cov-del", "del-owner").await;
     let (status, v) = delete_as(
@@ -969,8 +971,8 @@ async fn delete_link_private_endpoints_not_owner_returns_404_8994() {
         json!({"source_id": src, "target_id": tgt, "relation": "related_to"}),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
-    assert_eq!(v, json!({"error": "not found"}), "{v}");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"deleted": false}), "{v}");
 }
 
 #[tokio::test]

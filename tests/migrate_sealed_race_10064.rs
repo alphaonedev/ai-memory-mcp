@@ -350,6 +350,16 @@ impl MemoryStore for RacingSource {
     ) -> StoreResult<ai_memory::portability::atom_columns::AtomColumnsApplied> {
         self.inner.apply_atom_columns(ctx, entries).await
     }
+    async fn export_archived_page(
+        &self,
+        namespace: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> StoreResult<Vec<ai_memory::portability::read::ArchivedMemoryRow>> {
+        self.inner
+            .export_archived_page(namespace, limit, offset)
+            .await
+    }
 
     async fn import_rows(
         &self,

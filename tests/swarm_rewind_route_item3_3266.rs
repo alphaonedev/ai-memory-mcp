@@ -416,6 +416,7 @@ fn handler_never_reads_the_agent_id_header_and_threads_is_admin_3266() {
             t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .any(|w| w == "headers")
                 && !t.starts_with("headers: HeaderMap")
+                && !t.starts_with("headers: IdentityHeaders")
         })
         .collect();
     assert_eq!(
