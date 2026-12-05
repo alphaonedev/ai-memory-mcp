@@ -359,6 +359,10 @@ mod replay {
         )
         .expect("build")
         .expect("federation enabled");
+        for peer in &mut cfg.peers {
+            peer.outbound_scope =
+                ai_memory::federation::outbound_scope::PeerOutboundScope::all_explicit();
+        }
         cfg.dlq_sink = Some(sink);
         cfg
     }

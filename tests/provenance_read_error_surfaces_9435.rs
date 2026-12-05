@@ -850,6 +850,12 @@ mod pg_twin {
         };
         with_lineage_flag(async move {
             let (_scratch, store, ids, _ns) = seeded(&url).await;
+            // Drop the sync_seq trigger referencing `created_at` in this
+            // isolated scratch DB so PG permits altering the column to TEXT.
+            sqlx::query("DROP TRIGGER IF EXISTS memories_sync_seq_au ON memories")
+                .execute(store.pool())
+                .await
+                .expect("drop created_at trigger in scratch db");
             sqlx::query(PG_TEXT_CREATED_AT_SQL)
                 .execute(store.pool())
                 .await

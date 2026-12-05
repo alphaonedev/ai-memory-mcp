@@ -141,14 +141,22 @@ fn router(mut app: AppState, token: Option<&str>) -> axum::Router {
             .into_iter()
             .collect(),
     ));
+    // Enforce when an API key is configured; Compat only for the keyless
+    // loopback MCP-forwarder fixture where write authority is still gated by
+    // the caller's Ed25519 root signature (#3578).
+    let mode = if token.is_some() {
+        ai_memory::config::HttpIdentityMode::Enforce
+    } else {
+        ai_memory::config::HttpIdentityMode::Off
+    };
     app.enrolled_agent_keys = Arc::clone(&enrolled);
-    app.http_identity_mode = ai_memory::config::HttpIdentityMode::Enforce;
+    app.http_identity_mode = mode;
     ai_memory::build_router(
         ApiKeyState {
             key: token.map(|_| uuid::Uuid::new_v4().to_string()),
             mtls_enforced: false,
             enrolled_agent_keys: enrolled,
-            identity_mode: ai_memory::config::HttpIdentityMode::Enforce,
+            identity_mode: mode,
             ..Default::default()
         },
         app,

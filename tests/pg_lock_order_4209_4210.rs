@@ -447,25 +447,115 @@ async fn pg_link_replay_locks_endpoints_in_id_order_4210() {
 /// `a`, commits, and both finish. A bytewise-default database cannot invert, so
 /// the cell cannot exercise the inversion there and FAILS with a message
 /// instead of passing vacuously.
+/// Drop an isolated `#4459` locale scratch database without `WITH (FORCE)`
+/// (Campaign H `#7125`), retrying briefly while pooled sessions finish closing.
+async fn drop_scratch_db(pool: &sqlx::PgPool, db_name: &str) {
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{db_name}\"");
+    for _ in 0..10 {
+        if sqlx::query(&drop_sql).execute(pool).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Panic-safe cleanup guard for the `#4459` `en_US.UTF-8` scratch database.
+struct ScratchDbGuard {
+    db_name: Option<String>,
+    base_pool: sqlx::PgPool,
+}
+
+impl ScratchDbGuard {
+    async fn cleanup(mut self, store: Arc<PostgresStore>) {
+        if let Some(db_name) = self.db_name.take() {
+            store.pool().close().await;
+            drop(store);
+            drop_scratch_db(&self.base_pool, &db_name).await;
+        }
+    }
+}
+
+impl Drop for ScratchDbGuard {
+    fn drop(&mut self) {
+        if let Some(db_name) = self.db_name.take() {
+            let pool = self.base_pool.clone();
+            let _ = std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(drop_scratch_db(&pool, &db_name));
+                }
+            })
+            .join();
+        }
+    }
+}
+
 #[tokio::test]
 async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
     let _serial = SERIAL.lock().await;
-    let Some(store) = connect().await else {
+    let Some(base_store) = connect().await else {
         return;
     };
     let ns = format!("lock4459-{}", uuid::Uuid::new_v4().simple());
     let (lo, hi) = (format!("B-{ns}"), format!("a-{ns}"));
-    let locale_inverts: bool = sqlx::query_scalar("SELECT $2::text < $1::text")
+    let mut locale_inverts: bool = sqlx::query_scalar("SELECT $2::text < $1::text")
         .bind(&lo)
         .bind(&hi)
-        .fetch_one(store.pool())
+        .fetch_one(base_store.pool())
         .await
         .expect("compare default collation");
+    // When the ambient test DB inherits a bytewise template1 (e.g. PG 19.0
+    // C.UTF-8), mint a fresh en_US.UTF-8 scratch DB so the cell exercises the
+    // real #4459 locale-vs-bytewise inversion instead of failing or passing
+    // vacuously.
+    let mut scratch_guard = ScratchDbGuard {
+        db_name: None,
+        base_pool: base_store.pool().clone(),
+    };
+    let store = if locale_inverts {
+        Arc::clone(&base_store)
+    } else {
+        let db_name = format!("lock4459_{}", uuid::Uuid::new_v4().simple());
+        let create_sql = format!(
+            "CREATE DATABASE \"{db_name}\" TEMPLATE template0 \
+             LC_COLLATE 'en_US.UTF-8' LC_CTYPE 'en_US.UTF-8'"
+        );
+        if sqlx::query(&create_sql)
+            .execute(base_store.pool())
+            .await
+            .is_ok()
+        {
+            scratch_guard.db_name = Some(db_name.clone());
+            let base_url = std::env::var("AI_MEMORY_TEST_POSTGRES_URL").expect("pg url");
+            let (before_query, query) = base_url
+                .split_once('?')
+                .map_or((base_url.as_str(), None), |(b, q)| (b, Some(q)));
+            let slash = before_query.rfind('/').expect("pg url db slash");
+            let scratch_url = match query {
+                Some(q) => format!("{}/{db_name}?{q}", &before_query[..slash]),
+                None => format!("{}/{db_name}", &before_query[..slash]),
+            };
+            let locale_store = Arc::new(
+                PostgresStore::connect(&scratch_url)
+                    .await
+                    .expect("connect en_US.UTF-8 scratch db"),
+            );
+            locale_inverts = sqlx::query_scalar("SELECT $2::text < $1::text")
+                .bind(&lo)
+                .bind(&hi)
+                .fetch_one(locale_store.pool())
+                .await
+                .expect("compare scratch db collation");
+            locale_store
+        } else {
+            Arc::clone(&base_store)
+        }
+    };
     // Fail loudly, never vacuously: production's `ORDER BY id` uses the column's
     // (database default) collation, so on a bytewise (C / POSIX) database the
-    // two orders cannot disagree and this cell would prove nothing. CI creates
-    // its ephemeral databases with `CREATE DATABASE` (inherits template1,
-    // en_US.UTF-8 on the f1 and f2 pg tier), so this holds there.
+    // two orders cannot disagree and this cell would prove nothing.
     assert!(
         locale_inverts,
         "#4459 cell needs a database whose default collation orders {lo} after {hi} \
@@ -551,4 +641,5 @@ async fn pg_consolidate_locks_bytewise_not_default_collation_4459() {
         .execute(store.pool())
         .await
         .expect("cleanup rows");
+    scratch_guard.cleanup(store).await;
 }

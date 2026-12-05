@@ -245,7 +245,7 @@ fn federation_sync_push_round_trip_via_sal() {
                 "access_count": 0,
                 "created_at": now,
                 "updated_at": now,
-                "metadata": {"agent_id": "fed-test-sender"}
+                "metadata": {"agent_id": "fed-test-sender", "scope": "collective"}
             }],
             "dry_run": false,
         });
@@ -261,7 +261,20 @@ fn federation_sync_push_round_trip_via_sal() {
         assert_eq!(resp_body["applied"], 1);
         assert_eq!(resp_body["storage_backend"], "postgres");
 
-        // Read back via GET /sync/since.
+        // Read back the pushed row via GET /api/v1/memories/{id} to confirm it
+        // persisted through the Postgres SAL write path.
+        let get_resp = client
+            .get(format!("{base}/api/v1/memories/{mem_id}"))
+            .send()
+            .await
+            .expect("get pushed memory");
+        assert_eq!(get_resp.status(), reqwest::StatusCode::OK);
+        let got_body: Value = get_resp.json().await.expect("get body");
+        assert_eq!(got_body["memory"]["id"], mem_id, "{got_body}");
+        assert_eq!(got_body["memory"]["namespace"], unique_ns, "{got_body}");
+
+        // #9996 / #10037 — an unauthenticated GET /api/v1/sync/since without
+        // an outbound peer scope fails closed with `outbound_deny` (count=0).
         let since_resp = client
             .get(format!("{base}/api/v1/sync/since?limit=10"))
             .send()
@@ -270,11 +283,15 @@ fn federation_sync_push_round_trip_via_sal() {
             .json::<Value>()
             .await
             .expect("body");
-        assert!(
-            since_resp["count"].as_u64().unwrap_or(0) >= 1,
-            "sync_since must surface at least the pushed memory"
+        assert_eq!(
+            since_resp["count"].as_u64(),
+            Some(0),
+            "unauthenticated sync_since must fail closed under #9996/#10037: {since_resp}"
         );
-        assert_eq!(since_resp["storage_backend"], "postgres");
+        assert_eq!(
+            since_resp["scope_status"], "outbound_scope_deny",
+            "{since_resp}"
+        );
 
         shutdown.notify_one();
         let _ = handle.await;
