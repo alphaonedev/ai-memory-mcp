@@ -257,9 +257,13 @@ def isolated_environment(directory: Path, backend: str, db: Path) -> dict:
     xdg_config.mkdir(mode=0o700)
     config_dir = xdg_config / "ai-memory"
     config_dir.mkdir(mode=0o700)
-    # Match PERFORMANCE.md:69 (no embedding) without touching the operator's config.
+    # Match PERFORMANCE.md:69 (no embedding) and lift the 1,000/day per-agent
+    # default write quota without touching the operator's config.
     config_file = config_dir / "config.toml"
-    config_file.write_text('tier = "keyword"\n', encoding="utf-8")
+    config_file.write_text(
+        'tier = "keyword"\n\n[limits]\nmax_memories_per_day = 10000000\n',
+        encoding="utf-8",
+    )
     os.chmod(config_file, 0o600)
     keys = directory / "keys"
     keys.mkdir(mode=0o700)

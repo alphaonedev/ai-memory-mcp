@@ -267,7 +267,10 @@ class Reports(unittest.TestCase):
             self.assertEqual(env["HOME"], str(d / "home"))
             self.assertEqual(env["XDG_CONFIG_HOME"], str(d / "home" / ".config"))
             cfg = d / "home" / ".config" / "ai-memory" / "config.toml"
-            self.assertEqual(cfg.read_text(encoding="utf-8"), 'tier = "keyword"\n')
+            self.assertEqual(
+                cfg.read_text(encoding="utf-8"),
+                'tier = "keyword"\n\n[limits]\nmax_memories_per_day = 10000000\n',
+            )
             self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
 
     def test_workload_store_sets_force_true(self):
