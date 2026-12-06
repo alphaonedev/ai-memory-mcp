@@ -152,8 +152,8 @@ This repository ships templates under `.grok/`:
 
 | File | Purpose |
 |---|---|
-| [`.grok/config.toml`](../../.grok/config.toml) | Team-shared MCP + `[permission]` rules |
-| [`.grok/hooks/ai-memory-boot.json`](../../.grok/hooks/ai-memory-boot.json) | Project SessionStart boot |
+| `.grok/config.toml` | Team-shared MCP + `[permission]` rules |
+| `.grok/hooks/ai-memory-boot.json` | Project SessionStart boot |
 
 Grok walks from CWD up to the git root and merges project `.grok/config.toml`
 `[mcp_servers]` + `[permission]` with the global file. Trust the project

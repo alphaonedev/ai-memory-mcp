@@ -187,7 +187,7 @@ sections.
   on a tier (`semantic` / `smart` / `autonomous`) that should support
   it (silent-degradation signal from P1).
 - In local mode: `N/A` — the local doctor doesn't construct a
-  TierConfig. Use `--remote http://localhost:9077` for the live read.
+  TierConfig. Use `--remote https://127.0.0.1:9077` for the live read.
 
 ### LLM Reachability (#1146)
 
@@ -222,7 +222,7 @@ sections.
   `ollama` on a host with no detectable NVIDIA GPU (`nvidia-smi -L`).
   Operator policy: local Ollama embeddings only on GPU-equipped
   nodes; CPU-only nodes use API backends. See the
-  [enterprise reference architectures](../reference-architecture/enterprise-cpu-memory.md).
+  [enterprise reference architectures](../reference-architecture/enterprise-cpu-memory.html).
 
 ### Wake hub (#3471)
 

@@ -31,7 +31,7 @@ Verify:
 
 ```bash
 ai-memory --version
-# ai-memory 0.9.0
+# ai-memory 1.0.0
 ```
 
 Full install reference including Docker, Fedora COPR, Debian

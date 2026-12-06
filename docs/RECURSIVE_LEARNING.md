@@ -628,7 +628,9 @@ full bypass-impossibility surface.
 - Bypass-impossibility integration tests covering the
   `storage::insert` pre-write hook, the `check_agent_action`
   helper, and the operator-keypair gating on rule mutations
-  ([`tests/governance/`](../tests/governance/)).
+  ([`tests/governance_storage_insert_hook.rs`](../tests/governance_storage_insert_hook.rs),
+  [`tests/governance_agent_action.rs`](../tests/governance_agent_action.rs),
+  [`tests/governance_l16_activation.rs`](../tests/governance_l16_activation.rs)).
 - MCP read-only inspection of the rule corpus
   (`memory_rule_list`, `memory_check_agent_action`); rule
   mutation is operator-only via CLI/HTTP with the signed operator
