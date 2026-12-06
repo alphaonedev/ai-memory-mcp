@@ -82,3 +82,6 @@ pub mod recover_previous_session;
 // v1.0.0 #3587 U4 — `ai-memory capture-turn`: CLI twin of the
 // `memory_capture_turn` MCP tool + the Claude Code `Stop` hook sink.
 pub mod capture_turn;
+// v1.0.0 #3323 (G-12) — `ai-memory cost`: live per-namespace / per-lineage
+// token & optional LLM spend cost observability (SQLite + PG via --store-url).
+pub mod cost;

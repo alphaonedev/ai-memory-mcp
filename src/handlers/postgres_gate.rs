@@ -184,6 +184,9 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         ("POST", super::routes::ENTITIES) | ("GET", super::routes::ENTITIES_BY_ALIAS) => true,
         // Wave-3 continuation — stats (basic count).
         ("GET", super::routes::STATS) => true,
+        // v1.0.0 #3323 (G-12) — live cost observability (dispatches directly
+        // to `crate::cost::postgres` against `PostgresStore::pool()`).
+        ("GET", super::routes::COST) => true,
         // Wave-3 continuation — bulk write.
         ("POST", super::routes::MEMORIES_BULK) => true,
         // Wave-3 continuation — recall fallback (keyword via search).
@@ -616,6 +619,7 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", super::routes::QUOTA_STATUS) => true,
         // Admin / stats / GC.
         ("GET", super::routes::STATS) => true,
+        ("GET", super::routes::COST) => true,
         ("POST", super::routes::GC) => true,
         ("GET", super::routes::EXPORT) => true,
         ("POST", super::routes::IMPORT) => true,

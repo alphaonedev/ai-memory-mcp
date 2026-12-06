@@ -706,7 +706,7 @@ The eight remaining sqlite-only surfaces land here.
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
 > **RETRACTED**. The measured, gate-pinned inventory is **76
-> pg-supported unique paths, 13 fully-501 paths, 92 unique paths
+> pg-supported unique paths, 13 fully-501 paths, 93 unique paths
 > total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 76` /
 > `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 89`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the

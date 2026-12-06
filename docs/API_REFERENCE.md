@@ -1977,7 +1977,7 @@ router in `src/lib.rs`.
 | `GET`  | `/api/v1/admin/quarantine` | v1.0.0 [#2402](https://github.com/alphaonedev/ai-memory-mcp/issues/2402) — list the memories currently held in federation quarantine (`handlers::list_quarantined`). **Admin-gated.** Identifying metadata ONLY (id, namespace, title, source, kind, timestamps) — never `content`: a quarantined row is untrusted input by construction and its content may be an at-rest seal sentinel. `?namespace=` narrows, `?limit=` pages (clamped to 1000). |
 | `POST` | `/api/v1/admin/quarantine/{id}/release` | v1.0.0 [#2402](https://github.com/alphaonedev/ai-memory-mcp/issues/2402) — release one quarantined memory back to `lifecycle_state=open` (`handlers::release_quarantined`), the operator half of the [#1948](https://github.com/alphaonedev/ai-memory-mcp/issues/1948) route-OUT contract that shipped with no caller. **Admin-gated**; the audit actor is the principal `require_admin` RETURNS — an id it admits only when it is on the admin allowlist AND the deployment has request authentication configured (#1570), and, under the `enforce` identity-binding posture, only when it is key-attested to a per-agent api key (#2044). The handler never reads `X-Agent-Id` itself. Appends a `memory.dequarantined` signed audit row in the SAME transaction as the state change on both backends. Boids item 3 R2.5 ([#3266](https://github.com/alphaonedev/ai-memory-mcp/issues/3266)): the SAME route also releases a `contaminated` row — chosen by the state observed under the row lock, never by the caller — restoring the recorded `metadata.contamination.prior_lifecycle_state` when it is a visible state (else `open`), removing the marker, and appending a signed `swarm.decontaminate` event (payload binds the released prior / `contaminated_from` / `stamped_at`) instead of `memory.dequarantined`; the response shape is unchanged. Idempotent: an id that is neither quarantined nor contaminated answers `200 {"released": false}` and writes nothing (deliberately not `404` — that would leak the existence of rows this surface does not return). |
 | `POST` | `/api/v1/memory_swarm_rewind` | v1.0.0 Boids item 3 ([#3266](https://github.com/alphaonedev/ai-memory-mcp/issues/3266), 5-agent vote `4d3ea1c5`) — **admin-only** cascade rewind, served on BOTH backends (the MCP tool is stdio/SQLite-only and the CLI refuses a Postgres store, so this is the Postgres path). Body `{to, max_depth?, freeze_routines?, dry_run?}`; `to` is a memory id (in any lifecycle state) or a checkpoint id naming a root; `max_depth` is clamped to the lineage ceiling. Contaminates the root and its bounded `derives_from` descendants, freezes the named routines, and appends ONE signed `swarm.rewind` event in one transaction; idempotent (a re-run reports `already_rewound`, no second event); `dry_run` writes nothing. `issued_by` is the server-resolved admin principal, never `X-Agent-Id` (non-admin → `403`). Record-stopped → `503 RECORD_STOPPED`. Envelope is byte-equal to the MCP tool's. Containment is NODE-LOCAL at GA: no peer fan-out. |
-| `GET`  | `/api/v1/tools/list` | MCP `tools/list` mirror for harness ops — returns the live tool surface for the daemon's profile (**104** advertised entries at `--profile full`; **7** family tools at `core`, **8** on the wire with always-on `memory_capabilities`) — SSOT: `Profile::full()/core().expected_tool_count()` in `src/profile.rs`. |
+| `GET`  | `/api/v1/tools/list` | MCP `tools/list` mirror for harness ops — returns the live tool surface for the daemon's profile (**105** advertised entries at `--profile full`; **7** family tools at `core`, **8** on the wire with always-on `memory_capabilities`) — SSOT: `Profile::full()/core().expected_tool_count()` in `src/profile.rs`. |
 
 `tools/list` (MCP JSON-RPC and this HTTP mirror) ships a compacted gist per tool so the payload stays inside the C5 token budget. Full per-tool docs and schemas are not duplicated onto each label: call the always-on `memory_capabilities` bootstrap with `{ "verbose": true }` (add `family` + `include_schema` to drill one family). The compact `memory_capabilities` description on the wire is itself that pointer (`Discover runtime capabilities; full per-tool docs: verbose=true`).
 
@@ -2071,12 +2071,12 @@ This is the write-side twin of the `AI_MEMORY_SKILLS_IMPORT_ROOT` register jail
 (#1923). The process working directory is deliberately NOT the fallback root: a
 daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 
-> **Total HTTP surface at v1.0.0: 92 unique URL paths across 106
+> **Total HTTP surface at v1.0.0: 93 unique URL paths across 107
 > production route registrations** (several paths carry more than one
 > method), on the sqlite-backed daemon and on the postgres-backed daemon
 > under `--features sal-postgres`. Both numbers are pinned in
-> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 92` and
-> `EXPECTED_PRODUCTION_ROUTES_COUNT = 106`, asserted by
+> `src/lib.rs` as `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT = 93` and
+> `EXPECTED_PRODUCTION_ROUTES_COUNT = 107`, asserted by
 > `tests/route_count_invariant.rs`. Three further routes are
 > `#[cfg(test)]`-gated and never registered in a production build
 > (`EXPECTED_TEST_ROUTES_COUNT = 3`).
@@ -2087,7 +2087,7 @@ daemon's CWD is arbitrary — frequently `/` or `$HOME` — which is not a jail.
 > grep -oE '"/[^"]*"' src/handlers/routes.rs | sort -u | wc -l
 > ```
 >
-> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (92): the
+> That count is `EXPECTED_PRODUCTION_UNIQUE_PATHS_COUNT` (93): the
 > `/api/v1/*` paths plus the bare `/metrics`. Do not count `.route(`
 > occurrences in `src/lib.rs` to get the registration total — the
 > router also registers test-only routes under `#[cfg(test)]`, so a
@@ -2153,7 +2153,7 @@ Highlights for HTTP-equivalent surfaces:
 | `memory_pending_list` / `memory_pending_approve` / `memory_pending_reject` | `GET /api/v1/pending`, `POST /api/v1/pending/{id}/approve`, `POST /api/v1/pending/{id}/reject` | K10. The MCP tool names changed from the v0.7-alpha drafts (`memory_approval_pending` / `memory_approval_decide`); the HTTP paths are stable. |
 | `memory_agent_register` / `memory_agent_list` | `POST /api/v1/agents`, `GET /api/v1/agents` | `meta` family. Register an NHI agent (`agent_type`, `capabilities`) in `_agents` (refreshes `last_seen_at`, preserves `registered_at`) and list every registered agent (ordered by `registered_at`). `agent_id` is CLAIMED, not attested — pair with attestation (#626 Layer-3) for a security boundary. |
 
-For the canonical full inventory — **104 advertised entries at `--profile full`** (103 callable "memory tools" plus the always-on `memory_capabilities` bootstrap, which is also listed in `Family::Meta` so `Profile::full().expected_tool_count()` **is** 104), matching the `GET /api/v1/tools/list` row above:
+For the canonical full inventory — **105 advertised entries at `--profile full`** (104 callable "memory tools" plus the always-on `memory_capabilities` bootstrap, which is also listed in `Family::Meta` so `Profile::full().expected_tool_count()` **is** 105), matching the `GET /api/v1/tools/list` row above:
 
 ```bash
 grep -oE 'crate::mcp::[a-z_]+::[A-Za-z]+Tool' src/mcp/registry.rs | sort -u | wc -l

@@ -59,6 +59,7 @@ pub(crate) fn mcp_tool_is_read_only(name: &str) -> bool {
             | t::MEMORY_ARCHIVE_STATS
             | t::MEMORY_NAMESPACE_GET_STANDARD
             | t::MEMORY_QUOTA_STATUS
+            | t::MEMORY_COST
             | t::MEMORY_RULE_LIST
             | t::MEMORY_AGENT_LIST
             | t::MEMORY_LIST_SUBSCRIPTIONS
