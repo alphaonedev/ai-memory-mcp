@@ -78,6 +78,9 @@ fn scratch_root() -> PathBuf {
 }
 
 fn fresh_db(tag: &str) -> (Connection, PathBuf) {
+    // #10426 — pin the off-HOME key-dir sandbox before any store open or key
+    // lookup so tests executed standalone or before `agent()` never trip #3355.
+    let _ = key_dir_sandbox::pin();
     let dir = tempfile::Builder::new()
         .prefix(tag)
         .tempdir_in(scratch_root())

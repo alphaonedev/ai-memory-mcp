@@ -560,3 +560,112 @@ fn cli_binary_store_recall_serve_refuse_schema_ahead_byte_identical_std2() {
     }
     assert_eq!(seeded_content(&path), SEED_CONTENT);
 }
+
+// ---------------------------------------------------------------- #9942 non-WAL
+
+/// SQLite database file header offsets for file format write/read version
+/// (1 = legacy rollback journal such as DELETE, 2 = WAL).
+const SQLITE_HEADER_WRITE_VERSION_OFFSET: usize = 18;
+const SQLITE_HEADER_READ_VERSION_OFFSET: usize = 19;
+const SQLITE_FORMAT_ROLLBACK: u8 = 1;
+const JOURNAL_MODE_PRAGMA: &str = "journal_mode";
+const JOURNAL_MODE_DELETE: &str = "delete";
+
+fn switch_to_delete_journal_mode(path: &Path) {
+    let conn = db::open_unmigrated(path).expect("open_unmigrated to switch journal mode");
+    let mode: String = conn
+        .pragma_update_and_check(None, JOURNAL_MODE_PRAGMA, "DELETE", |row| row.get(0))
+        .expect("switch fixture to DELETE journal mode");
+    assert_eq!(mode.to_ascii_lowercase(), JOURNAL_MODE_DELETE);
+}
+
+fn read_journal_mode_readonly(path: &Path) -> String {
+    let conn = db::open_read_only(path).expect("open_read_only to inspect journal_mode");
+    conn.pragma_query_value(None, JOURNAL_MODE_PRAGMA, |row| row.get::<_, String>(0))
+        .expect("query PRAGMA journal_mode")
+        .to_ascii_lowercase()
+}
+
+/// #9942 (GA Std 2): a refused schema-ahead open MUST NOT switch a non-WAL
+/// (`journal_mode=DELETE`) SQLite database to WAL or create `-wal`/`-shm`
+/// sidecars before `resolve_schema_posture` / `assert_schema_not_ahead` runs.
+#[test]
+fn non_wal_schema_ahead_refusal_leaves_db_byte_identical_9942() {
+    let _g = env_lock();
+    no_hatch();
+    let dir = fixture_dir();
+    let path = current_build_db(dir.path());
+    let ahead = current_schema_version() + NEWER_BUILD_SCHEMA_LEAD;
+    stamp(&path, ahead);
+    switch_to_delete_journal_mode(&path);
+
+    // Pre-conditions: fixture is genuinely in DELETE journal mode with zero sidecars.
+    assert_eq!(read_journal_mode_readonly(&path), JOURNAL_MODE_DELETE);
+    let header_before = std::fs::read(&path).expect("read fixture bytes");
+    assert_eq!(
+        (
+            header_before[SQLITE_HEADER_WRITE_VERSION_OFFSET],
+            header_before[SQLITE_HEADER_READ_VERSION_OFFSET],
+        ),
+        (SQLITE_FORMAT_ROLLBACK, SQLITE_FORMAT_ROLLBACK),
+        "#9942 pre-condition: fixture header must be rollback-journal format (1, 1)"
+    );
+    let hash_before = sha256_hex(&path);
+    let listing_before = dir_listing(dir.path());
+
+    // 1. `db::open` must refuse without flipping journal_mode or mutating header bytes.
+    let open_err =
+        db::open(&path).expect_err("#9942: db::open must refuse schema-ahead non-WAL DB");
+    let open_typed = schema_ahead_of(&open_err).expect("typed SchemaAheadOfBinary from db::open");
+    assert_eq!(open_typed.observed, ahead);
+    assert_eq!(open_typed.supported, current_schema_version());
+    assert_eq!(
+        sha256_hex(&path),
+        hash_before,
+        "#9942: db::open refusal must leave non-WAL DB byte-identical"
+    );
+    assert_eq!(
+        read_journal_mode_readonly(&path),
+        JOURNAL_MODE_DELETE,
+        "#9942: db::open refusal must not flip journal_mode from delete to wal"
+    );
+    assert_eq!(
+        dir_listing(dir.path()),
+        listing_before,
+        "#9942: db::open refusal must create zero -wal/-shm/snapshot sidecars"
+    );
+
+    // 2. `db::open_armed` must enforce the exact same pre-guard invariant.
+    let armed_err = db::open_armed(&path)
+        .expect_err("#9942: db::open_armed must refuse schema-ahead non-WAL DB");
+    let armed_typed =
+        schema_ahead_of(&armed_err).expect("typed SchemaAheadOfBinary from db::open_armed");
+    assert_eq!(armed_typed.observed, ahead);
+    assert_eq!(armed_typed.supported, current_schema_version());
+    assert_eq!(
+        sha256_hex(&path),
+        hash_before,
+        "#9942: db::open_armed refusal must leave non-WAL DB byte-identical"
+    );
+    assert_eq!(
+        read_journal_mode_readonly(&path),
+        JOURNAL_MODE_DELETE,
+        "#9942: db::open_armed refusal must not flip journal_mode from delete to wal"
+    );
+    assert_eq!(
+        dir_listing(dir.path()),
+        listing_before,
+        "#9942: db::open_armed refusal must create zero -wal/-shm/snapshot sidecars"
+    );
+
+    let header_after = std::fs::read(&path).expect("read fixture bytes after refusals");
+    assert_eq!(
+        (
+            header_after[SQLITE_HEADER_WRITE_VERSION_OFFSET],
+            header_after[SQLITE_HEADER_READ_VERSION_OFFSET],
+        ),
+        (SQLITE_FORMAT_ROLLBACK, SQLITE_FORMAT_ROLLBACK),
+        "#9942: SQLite header format bytes must stay rollback-journal (1, 1)"
+    );
+    assert_eq!(seeded_content(&path), SEED_CONTENT);
+}

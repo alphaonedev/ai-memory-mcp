@@ -9656,6 +9656,8 @@ impl PostgresStore {
             .ok_or_else(|| StoreError::IntegrityFailed {
                 detail: format!("version counter exhausted for memory {id} (#4218)"),
             })?;
+        let (clear_expires_at, patch_expires_at) =
+            pg_patch_expires_at(patch.expires_at.as_deref())?;
         // v0.7.0 Provenance Gap 2 (#906) — source_uri ($10) follows
         // COALESCE semantics so a patch that omits source_uri leaves
         // the stored value alone. The expected_version gate is shifted
@@ -9717,7 +9719,7 @@ impl PostgresStore {
                 -- changing tier must still NULL expiry — otherwise GC
                 -- reaps a documented-permanent row (#3230 CRITICAL).
                 expires_at = CASE
-                    WHEN $4::TEXT = 'long' OR tier = 'long' THEN NULL
+                    WHEN $4::TEXT = 'long' OR tier = 'long' OR $16::BOOLEAN THEN NULL
                     ELSE COALESCE($12, expires_at)
                 END,
                 updated_at = NOW(),
@@ -9757,9 +9759,8 @@ impl PostgresStore {
         // #1632 every mutation bumps `version`, so version-CAS is a
         // complete change detector for governance-relevant fields.
         .bind(expected_version.unwrap_or(current))
-        // #1628 — expires_at COALESCE slot ($12); see the SET-clause
-        // comment above for the #1626 tier→long interplay.
-        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
+        // #1628 / #10415 — expires_at ($12) + explicit clear flag ($16).
+        .bind(patch_expires_at)
         // #228 Commit B — encrypted_envelope ($13): sealed ciphertext when
         // encryption is on, NULL when off (paired with the $3 content).
         .bind(upd_encrypted_envelope)
@@ -9769,6 +9770,7 @@ impl PostgresStore {
             patch.valid_until.as_deref(),
         ))
         .bind(content_changed)
+        .bind(clear_expires_at)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("update_with_expected_version", e))?
@@ -18761,14 +18763,13 @@ fn pg_text_clock_opt(field: &'static str, text: Option<&str>) -> StoreResult<Opt
     .transpose()
 }
 
-/// #10403 — the caller's update-patch `expires_at`: `""` and `"null"` bind
-/// no new value (as before), any other text goes through [`pg_write_clock`]
-/// and is refused when it does not parse (the `SQLite` update funnel refuses
-/// the same text with the same reason).
-fn pg_patch_expires_at(text: Option<&str>) -> StoreResult<Option<DateTime<Utc>>> {
+/// #10403 / #10415 — three-state patch `expires_at` decode: `(clear, value)`.
+/// `None` keeps stored; `""`/`"null"` clears to `NULL`; other text parses or refuses.
+fn pg_patch_expires_at(text: Option<&str>) -> StoreResult<(bool, Option<DateTime<Utc>>)> {
     match text {
-        None | Some("" | "null") => Ok(None),
-        Some(t) => pg_write_clock(field_names::EXPIRES_AT, t).map(Some),
+        None => Ok((false, None)),
+        Some("" | "null") => Ok((true, None)),
+        Some(t) => pg_write_clock(field_names::EXPIRES_AT, t).map(|dt| (false, Some(dt))),
     }
 }
 
@@ -26203,6 +26204,8 @@ impl MemoryStore for PostgresStore {
         let upd_encrypted_envelope: Option<Vec<u8>> =
             upd_sealed.as_ref().map(|(env, _)| env.clone());
 
+        let (clear_expires_at, patch_expires_at) =
+            pg_patch_expires_at(patch.expires_at.as_deref())?;
         let rows_affected = sqlx::query(
             "UPDATE memories SET
                 title = COALESCE($2, title),
@@ -26252,7 +26255,7 @@ impl MemoryStore for PostgresStore {
                 -- `effective_tier` and the upsert
                 -- `EXCLUDED.tier = 'long' OR memories.tier = 'long'`.
                 expires_at = CASE
-                    WHEN $4::TEXT = 'long' OR tier = 'long' THEN NULL
+                    WHEN $4::TEXT = 'long' OR tier = 'long' OR $15::BOOLEAN THEN NULL
                     ELSE COALESCE($11, expires_at)
                 END,
                 -- v1.0.0 #1834 — opt-in claim-bitemporal valid_until patch
@@ -26290,13 +26293,8 @@ impl MemoryStore for PostgresStore {
         .bind(patch.confidence)
         .bind(patch.metadata)
         .bind(patch.source_uri)
-        // v0.7.0 #1423 — bind expires_at COALESCE slot ($11). The
-        // postgres column is `TIMESTAMPTZ`; parse the RFC3339 string
-        // into a DateTime so sqlx binds the right type. None → NULL
-        // → COALESCE leaves stored value untouched. #1626: when the
-        // patch tier is 'long' the SET clause above ignores $11 and
-        // clears the expiry unconditionally.
-        .bind(pg_patch_expires_at(patch.expires_at.as_deref())?)
+        // #1423 / #1626 / #10415 — expires_at ($11) + explicit clear flag ($15).
+        .bind(patch_expires_at)
         // v1.0.0 #1834 — valid_until COALESCE slot ($12); TEXT RFC3339,
         // canonicalized to the fixed UTC rendering (pre-ship 3x7).
         .bind(crate::validate::canonical_valid_time_opt(
@@ -26307,6 +26305,7 @@ impl MemoryStore for PostgresStore {
         // metadata-only patch, so this NULL only lands when content IS patched.
         .bind(upd_encrypted_envelope)
         .bind(content_changed)
+        .bind(clear_expires_at)
         .execute(&mut *tx)
         .await
         .map_err(|e| to_store_err("update", e))?

@@ -66,7 +66,7 @@ recovery-before-live path. See §4.
 | Event class | Current logging status | `signed_events` row shape | Known gaps | v0.8.0 issue |
 |---|---|---|---|---|
 | Cross-row chain integrity | **Chain-logged today** (v0.7.0 V-4 closeout, #698) — every row carries `prev_hash` + `sequence`; [`verify_chain`](../../src/signed_events.rs) walks every row and flags chain breaks | `prev_hash BLOB` = SHA-256 over [`canonical_chain_bytes`](../../src/signed_events.rs) of the preceding row (ZERO_HASH for first); `sequence INTEGER` monotonic from 1, pinned by UNIQUE index | DELETE row N is detected at row N+1's prev_hash check; raw row-pruning operators must accept the documented chain break | — |
-| Memory writes (`store` / `update` / `link` / `delete` / `archive` / `consolidate`) | **Chain-logged today** via `signed_events.append` (`src/signed_events.rs`) on every successful substrate write | `event_type = "memory.<verb>"`, `payload_hash` over canonical-JSON of the post-write row, `signature` (Ed25519 over `payload_hash`), `attest_level` ∈ {`unsigned`, `signed`} | none for the success leg | — |
+| Memory writes (`store` / `update` / `link` / `delete` / `archive` / `consolidate`) | **Partial / best-effort for links** — among memory writes, link creation (`memory_link.created`, best-effort on SQLite) and signed-link invalidation (`memory_link.invalidated`) append to `signed_events`; ordinary `store` / `update` / `delete` / `archive` / `consolidate` do not append `memory.<verb>` rows | `event_type = "memory_link.created"` or `"memory_link.invalidated"`, `payload_hash` over canonical-JSON of the link payload, `signature` (Ed25519 over `payload_hash`), `attest_level` ∈ {`unsigned`, `signed`} | SQLite link creation can succeed without an audit row when its best-effort append fails; ordinary `store` / `update` / `delete` / `archive` / `consolidate` writes do not append `signed_events` rows | — |
 | Reflection writes | **Chain-logged today** with `peer_origin` for cross-peer paths (L2-2 commit `2aef248`) | `event_type = "reflection.write"`, payload binds `(source_ids, depth, peer_origin)` | none | — |
 | Governance refusals on agent-EXTERNAL surface (Bash / Write / Network / ProcessSpawn / Custom) via `check_agent_action` (audited path) | **Chain-logged today** synchronously, every call | `event_type = "governance.check"`, `payload_hash` over canonical `{action, decision}` JSON, `agent_id` carrier set | none | — |
 | Governance refusals on substrate-INTERNAL pre-write hook (`check_agent_action_no_audit`) | **Chain-logged and crash-durable after successful admission** via PE-3 + PE-4 | `event_type = "governance.refusal"`; payload hash binds canonical `{action, decision, agent_id, timestamp, occurrence_id}`; admitted occurrences are spooled before queue delivery and acknowledged only after chain/DLQ residence | quota exhaustion stores bounded timestamp/occurrence/payload-hash evidence instead of the full event; other admission/recovery failures emit operational errors and keep the queue/action closed without promising a marker | **#697** V08-PE-4 shipped |
@@ -167,9 +167,12 @@ Comprehensive list for the current release branch:
   remains as the cross-host portable evidence format. Verify via
   `ai-memory verify-signed-events-chain` (chain GREEN exit 0; chain
   break exit 1). Schema bump: SQLite v33 → v34, Postgres v32 → v33.
-- **All memory writes** via `signed_events.append`
-  (`src/signed_events.rs`) on the success leg of every
-  `storage::insert*` and `create_link_signed` path.
+- **Link creation and signed-link invalidation** — the `signed_events` chain
+  records successfully appended events, but does not guarantee a row for every
+  successful state change: SQLite link creation (`memory_link.created`) retains
+  the link and reports success if its best-effort audit append fails
+  (`src/storage/mod.rs`), and ordinary `store` / `update` / `delete` /
+  `archive` / `consolidate` writes do not append `memory.<verb>` rows.
 - **All reflection writes** with `peer_origin` set when the source
   came from a federation peer (L2-2 commit `2aef248`).
 - **All governance refusals on the agent-EXTERNAL surface** via

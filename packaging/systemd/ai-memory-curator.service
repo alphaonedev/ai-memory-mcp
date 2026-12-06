@@ -1,5 +1,5 @@
 [Unit]
-Description=ai-memory autonomous curator (v0.6.1)
+Description=ai-memory autonomous curator (v1.0.0)
 Documentation=https://github.com/alphaonedev/ai-memory-mcp
 # Run after the main service so the DB is guaranteed to exist, and after
 # a reachable Ollama endpoint (the ai-memory main unit ships with

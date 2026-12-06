@@ -1058,6 +1058,7 @@ class TreeRatchet(unittest.TestCase):
             "scripts/ci/load_gate.py", "scripts/ci/manifest_owned_paths.py",
             "scripts/ci/partition_test_binaries.py", "scripts/ci/pg_env_preflight.py",
             "scripts/ci/pg_isolate_split.py", "scripts/ci/pr_retarget_check.py",
+            "scripts/ci/prune_corrupt_profraw.py",
             "scripts/ci/prune_runner_artifacts.py", "scripts/ci/prune_runner_tmp.py",
             "scripts/ci/sccache_env.py", "scripts/ci/shared_cargo_target.py",
             "scripts/ci/tier_cred_preflight.py",
