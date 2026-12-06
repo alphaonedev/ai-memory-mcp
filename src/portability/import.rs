@@ -75,6 +75,56 @@ use crate::storage::ConflictMode;
 /// pm-v3.1 no-hardcoded-literals).
 const IMPORT_TRACE_TARGET: &str = "portability::import";
 
+/// #10646 (`G-16`) — metadata key recording why an imported row landed
+/// [`crate::models::LifecycleState::Quarantined`].
+pub const IMPORT_QUARANTINE_REASON_KEY: &str = "quarantine_reason";
+
+/// #10646 (`G-16`) — structured quarantine reason stamped on unverified
+/// imported rows when `--quarantine-unverified` / `quarantine_unverified` is enabled.
+pub const IMPORT_QUARANTINE_REASON_UNVERIFIED: &str = "import_unverified";
+
+/// #10646 (`G-16`) — strip untrusted inbound node-local containment overlays
+/// (`contaminated` / `quarantined` + `metadata.contamination`) on import unless
+/// the operator explicitly requested preserving source state (`preserve_overlay`).
+pub fn normalise_import_overlay(mem: &mut crate::models::Memory, preserve_overlay: bool) -> bool {
+    if preserve_overlay {
+        return false;
+    }
+    crate::models::crdt_merge::normalise_inbound_node_local_overlay(mem)
+}
+
+/// #10646 (`G-16`) — quarantine an imported row whose destination-reconciled
+/// attestation is not `agent_attested` when `quarantine_unverified` is enabled.
+///
+/// Returns `true` if the row was transitioned to [`crate::models::LifecycleState::Quarantined`].
+pub fn quarantine_if_unverified_import(
+    mem: &mut crate::models::Memory,
+    quarantine_unverified: bool,
+) -> bool {
+    if !quarantine_unverified || mem.lifecycle_state == crate::models::LifecycleState::Tombstoned {
+        return false;
+    }
+    let attested = mem
+        .metadata
+        .get(crate::models::field_names::ATTEST_LEVEL)
+        .and_then(serde_json::Value::as_str)
+        == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
+    if attested {
+        return false;
+    }
+    mem.lifecycle_state = crate::models::LifecycleState::Quarantined;
+    if !mem.metadata.is_object() {
+        mem.metadata = serde_json::json!({});
+    }
+    if let Some(obj) = mem.metadata.as_object_mut() {
+        obj.insert(
+            IMPORT_QUARANTINE_REASON_KEY.to_string(),
+            serde_json::Value::String(IMPORT_QUARANTINE_REASON_UNVERIFIED.to_string()),
+        );
+    }
+    true
+}
+
 /// Caller-supplied dispositions for a v2 integrity import (#2211).
 ///
 /// The v2 route previously ignored `ImportArgs` entirely — always preserving
@@ -107,6 +157,12 @@ pub struct ImportOptions {
     /// silent upsert-merge), `Error` (refuse + skip the colliding row,
     /// counted + warned, the rest of the bundle continues).
     pub on_conflict: ConflictMode,
+    /// #10646 (`G-16`) — land any imported memory that lacks a destination-verified
+    /// Ed25519 agent attestation (`attest_level != "agent_attested"`) as
+    /// [`crate::models::LifecycleState::Quarantined`] with
+    /// `metadata.quarantine_reason = "import_unverified"`. Default `false`
+    /// preserves backward compatibility.
+    pub quarantine_unverified: bool,
 }
 
 impl Default for ImportOptions {
@@ -116,6 +172,7 @@ impl Default for ImportOptions {
             trust_source: false,
             caller_agent_id: String::new(),
             on_conflict: ConflictMode::Version,
+            quarantine_unverified: false,
         }
     }
 }
@@ -138,6 +195,11 @@ pub struct ImportReport {
     /// Governance rules dropped because their operator signature did not
     /// verify against the enrolled operator key (verify-or-drop, L3).
     pub governance_rejected: usize,
+    /// #10646 (`G-16`) — memories landed `Quarantined` because
+    /// `quarantine_unverified` was enabled and the row lacked verified
+    /// `agent_attested` provenance.
+    #[serde(default)]
+    pub quarantined_unverified: usize,
     /// Trust anchors seen in the envelope (advisory — never adopted).
     pub trust_anchors_seen: usize,
     /// `_agents` rows whose caller-carried flat public-key binding was
@@ -903,6 +965,9 @@ fn apply_all_classes(
         )? {
             continue;
         }
+        // #10646 (G-16) — strip untrusted inbound contaminated/quarantined
+        // overlay unless the operator explicitly opted into `--trust-source`.
+        normalise_import_overlay(&mut staged, opts.trust_source);
         // ── Pre-ship 3x7 HIGH-2 — L1-parity input validation. ──
         // The `cli::io` L1 wire-form has validated every imported row since
         // #1780 (`validate::validate_memory` at src/cli/io.rs); the v2
@@ -927,6 +992,11 @@ fn apply_all_classes(
                 "bundle memory skipped: failed L1-parity input validation (pre-ship 3x7)"
             );
             continue;
+        }
+        // #10646 (G-16) — quarantine unverified rows when `--quarantine-unverified`
+        // is enabled (after validation so invalid rows stay skipped, not counted).
+        if quarantine_if_unverified_import(&mut staged, opts.quarantine_unverified) {
+            report.quarantined_unverified += 1;
         }
         // #2211 — honour the operator's `(title, namespace)` collision
         // disposition (the L1 `--on-conflict` semantics). Pre-#2211 the v2

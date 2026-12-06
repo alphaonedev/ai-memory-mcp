@@ -18478,22 +18478,12 @@ static INSERT_IF_NEWER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
                 -- roll the Gap-1 optimistic-concurrency counter backwards.
                 -- Matches the pg `apply_remote_memory` GREATEST arm.
                 version = MAX(memories.version, excluded.version),
-                -- v0.8.0 Pillar 2 (#1709) — lifecycle_state on the newer-wins
-                -- federation merge: the timestamp winner's state is adopted so
-                -- a peer that advanced a Goal open→done replicates that state;
-                -- a stale peer push (loses the tiebreak) preserves the local
-                -- lifecycle. #3750 — the can_transition_to graph
-                -- (open/active/blocked/done/abandoned) is validated at the
-                -- originating update site, but the system-only states
-                -- (tombstoned / quarantined / contaminated) are set by raw
-                -- UPDATE and never pass can_transition_to, so the replicated
-                -- lifecycle value is NOT uniformly transition-validated -- the
-                -- enforcement gap is deferred to v1.1 per #3750.
-                -- Boids item 3 R2.1 (crdt_merge::merge_lifecycle_local_taint_wins,
-                -- one shared twin): a LOCAL contaminated / quarantined is never
-                -- replaced; a REMOTE contaminated is never adopted; every other
-                -- case, including a remote quarantined or tombstoned, is
-                -- newer-wins.
+                -- v0.8.0 Pillar 2 (#1709) + Boids R2.1 (#3750) + #10646 (G-16):
+                -- `crdt_merge::lifecycle_local_taint_wins_case` (shared SQL twin):
+                -- local contaminated/quarantined is never replaced; remote
+                -- contaminated is never adopted; non-overlay visible states
+                -- enforce `can_federation_transition_to` (holding local on
+                -- backward/terminal regressions); tombstoned keeps newer-wins.
                 lifecycle_state = {lifecycle_case},
                 -- v1.0.0 #2333 (FBL-03) + v1.0.0 #2394 — the v79 denormalized
                 -- kind_provenance FOLLOWS THE KIND THAT ACTUALLY WON on the

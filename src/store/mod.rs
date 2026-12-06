@@ -1463,6 +1463,8 @@ pub struct AdminImportRequest {
     pub agent_lineage: Vec<crate::portability::dto::LineageDto>,
     /// #10402 — Optional `signed_events` witness rows accompanying `agent_lineage`.
     pub signed_events: Vec<crate::portability::dto::SignedEventDto>,
+    /// #10646 (`G-16`) — Quarantine imported rows lacking verified `agent_attested` provenance.
+    pub quarantine_unverified: bool,
 }
 
 /// #10400 — Result of one committed [`MemoryStore::import_rows`] transaction.
@@ -1490,6 +1492,8 @@ pub struct AdminImportOutcome {
     pub lineage_rebound: usize,
     /// #10402 — Lineage rebind audit warnings (agent id + verified key fingerprint).
     pub lineage_warnings: Vec<String>,
+    /// #10646 (`G-16`) — Memories landed `Quarantined` under `quarantine_unverified`.
+    pub quarantined_unverified: usize,
 }
 
 /// #10402 — Input to [`MemoryStore::import_lineage`]: one atomic identity-lineage
