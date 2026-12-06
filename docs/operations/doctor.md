@@ -222,7 +222,7 @@ sections.
   `ollama` on a host with no detectable NVIDIA GPU (`nvidia-smi -L`).
   Operator policy: local Ollama embeddings only on GPU-equipped
   nodes; CPU-only nodes use API backends. See the
-  [enterprise reference architectures](../reference-architecture/enterprise-cpu-memory.md).
+  [enterprise reference architectures](../reference-architecture/enterprise-cpu-memory.html).
 
 ### Wake hub (#3471)
 

@@ -26,10 +26,10 @@ Topology index:
 Enterprise embedding-architecture companions (#1598 — which embedder
 shape a federated fleet runs; orthogonal to the topologies above):
 
-- [Enterprise Reference Architecture: CPU + Memory Federated Nodes](reference-architecture/enterprise-cpu-memory.md)
+- [Enterprise Reference Architecture: CPU + Memory Federated Nodes](reference-architecture/enterprise-cpu-memory.html)
   — API embeddings (OpenRouter `google/gemini-embedding-001` cloud shape
   or self-hosted TEI/vLLM airgapped shape); no Ollama anywhere.
-- [Enterprise Reference Architecture: CPU + Memory + GPU Federated Nodes](reference-architecture/enterprise-cpu-memory-gpu.md)
+- [Enterprise Reference Architecture: CPU + Memory + GPU Federated Nodes](reference-architecture/enterprise-cpu-memory-gpu.html)
   — local Ollama embeddings on GPU-equipped nodes (operator GPU
   policy), with the when-to-choose-which comparison table.
 

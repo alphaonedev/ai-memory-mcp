@@ -112,7 +112,7 @@ make them permanent.
 - Ollama running locally with `gemma4:e4b` and `nomic-embed-text-v1.5`
   pulled (or your equivalent autonomous-tier stack)
 - The MCP server launched with `--tier autonomous` and a non-`core`
-  profile (`--profile full` exposes all 103 tools; `power` is
+  profile (`--profile full` exposes all 104 advertised entries — 103 callable tools plus `memory_capabilities`; `power` is
   the recommended ceiling for normal operators)
 - `~/.config/ai-memory/config.toml` exists (default location on every
   platform; on macOS the identity **keys** live under

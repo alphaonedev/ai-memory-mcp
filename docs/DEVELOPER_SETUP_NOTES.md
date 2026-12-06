@@ -11,7 +11,7 @@ It gives Claude symbol-precision navigation (`go-to-definition`,
 `find-all-references`, `incoming-calls`, `workspace-symbol`) rather
 than grep-and-read on ambiguous text matches.
 
-Configured in [`.claude/settings.json`](.claude/settings.json) at v0.7.0
+Configured in `.claude/settings.json` at v0.7.0
 ship.
 
 **One-time per-developer setup:**

@@ -53,7 +53,7 @@ Network or disk issues interrupt the download.
    model entirely: point `[embeddings]` at an API backend (any #1067
    alias, or `openai-compatible` for a self-hosted TEI/vLLM/llama.cpp
    `/v1/embeddings` endpoint). See the
-   [enterprise reference architectures](reference-architecture/enterprise-cpu-memory.md).
+   [enterprise reference architectures](reference-architecture/enterprise-cpu-memory.html).
 
 ### Semantic recall degraded to keyword — "embedder init failed" / "EMBEDDER LOAD FAILED" (#1593 / #1598)
 

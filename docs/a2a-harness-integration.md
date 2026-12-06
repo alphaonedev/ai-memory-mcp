@@ -25,7 +25,7 @@ exercising this repo's binary.
 - 104 MCP tools at `--profile full`; 7 at `--profile core` + always-on
   `memory_capabilities`.
 - 106 production HTTP routes (92 unique URL paths) registered.
-- Schema v90 (single logical version across sqlite + postgres; see
+- Schema v109 (single logical version across sqlite + postgres; see
   `src/storage/migrations.rs::CURRENT_SCHEMA_VERSION`
   and `src/store/postgres.rs::CURRENT_SCHEMA_VERSION`).
 - Per-message Ed25519 federation signing (`X-Memory-Sig` header).

@@ -65,7 +65,7 @@ AGE + pgvector storage backend.
 
 > **Certified-backend scope — read this before choosing Postgres.** The
 > two backends are **not one identical API**: **Postgres supports at least
-> one registered method on 78 of the 91 unique production HTTP paths; 13
+> one registered method on 79 of the 92 unique production HTTP paths; 13
 > paths are wholly unsupported on Postgres and fail closed with a uniform
 > `501 NOT IMPLEMENTED`** (the eight Agent Skills paths, `/api/v1/share`,
 > and four `memory_*` MCP-parity routes with no pg SAL trait method yet).

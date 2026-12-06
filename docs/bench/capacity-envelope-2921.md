@@ -14,7 +14,7 @@ layout: doc
 > the tree.
 >
 > **The rule that governs every number below is the one
-> [`enterprise-deployment.md`](enterprise-deployment.html) §11.1 stated when
+> [`enterprise-deployment.md`](../enterprise-deployment.html) §11.1 stated when
 > it deleted that table: _an unproduced number is not data._** Nothing here
 > is published without a re-runnable producer, the host it ran on, and the
 > configuration it ran under. Where something was NOT measured, this
@@ -80,7 +80,7 @@ At each mesh size N, `infra/bench-mesh/run-mesh-scaling.sh`:
    whether convergence was **clean** or merely **eventual**.
 
 Quorum width follows the sizing table in
-[`federation.md`](federation.html) — `W = 2` for a 2–3 peer mesh,
+[`federation.md`](../federation.html) — `W = 2` for a 2–3 peer mesh,
 `W = ⌈(N+1)/2⌉` above — so each rung runs the configuration the
 documentation *prescribes* at that mesh size, not an artificially cheap one.
 
