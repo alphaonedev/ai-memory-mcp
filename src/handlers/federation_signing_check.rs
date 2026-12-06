@@ -671,6 +671,46 @@ pub(super) async fn sync_push_via_store(
             &mut to_insert,
             crate::federation::receive_auth::quarantine_unattributed_enabled(),
         );
+        // #10646 G-05 — pre-apply inbound ancestor taint guard (postgres twin).
+        let batch_link_triples: Vec<(&str, &str, &str)> = body
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.source_id.as_str(),
+                    l.target_id.as_str(),
+                    l.relation.as_str(),
+                )
+            })
+            .collect();
+        let inline_parents = crate::federation::inbound_taint::collect_inline_parent_ids(
+            &to_insert,
+            &batch_link_triples,
+        );
+        let inbound_taint_root = match app
+            .store
+            .inbound_taint_op(
+                crate::federation::inbound_taint::InboundTaintOp::FindContaminatedAncestor {
+                    memory_id: &to_insert.id,
+                    extra_parents: &inline_parents,
+                },
+            )
+            .await
+        {
+            Ok(root) => root,
+            Err(e) => {
+                tracing::warn!(
+                    target: crate::federation::inbound_taint::TRACE_TARGET,
+                    memory_id = %to_insert.id,
+                    error = %e,
+                    "sync_push (postgres): ancestor taint check failed"
+                );
+                None
+            }
+        };
+        if let Some(root) = inbound_taint_root.as_deref() {
+            crate::federation::inbound_taint::mark_memory_contaminated(&mut to_insert, root);
+        }
         let bytes_estimate = i64::try_from(
             to_insert.title.len() + to_insert.content.len() + to_insert.metadata.to_string().len(),
         )
@@ -800,6 +840,28 @@ pub(super) async fn sync_push_via_store(
             }
             Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
                 applied += 1;
+                // #10646 G-05 — ensure an existing local `open` row merged
+                // against a tainted inbound descendant is also stamped
+                // contaminated (ON CONFLICT keeps old lifecycle for wire taint).
+                if let Some(root) = inbound_taint_root.as_deref()
+                    && let Err(e) = app
+                        .store
+                        .inbound_taint_op(
+                            crate::federation::inbound_taint::InboundTaintOp::StampContaminated {
+                                memory_id: &applied_id,
+                                contaminated_from: root,
+                            },
+                        )
+                        .await
+                {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        memory_id = %applied_id,
+                        contaminated_from = %root,
+                        error = %e,
+                        "sync_push (postgres): post-apply ancestor taint stamp failed"
+                    );
+                }
                 // v1.0.0 R19/A3 (#1948) — route-OUT dequarantine-on-attest
                 // (postgres twin). `PostgresStore::merge_inbound` reads the
                 // existing row via a RAW `SELECT ... WHERE id = $1` (no lifecycle
@@ -1269,7 +1331,28 @@ pub(super) async fn sync_push_via_store(
             })
             .await
         {
-            Ok(()) => links_applied += 1,
+            Ok(()) => {
+                links_applied += 1;
+                if let Err(e) = app
+                    .store
+                    .inbound_taint_op(
+                        crate::federation::inbound_taint::InboundTaintOp::PropagateLink {
+                            source_id: &link.source_id,
+                            target_id: &link.target_id,
+                            relation: link.relation.as_str(),
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        target: crate::federation::inbound_taint::TRACE_TARGET,
+                        source_id = %link.source_id,
+                        target_id = %link.target_id,
+                        error = %e,
+                        "sync_push (postgres): post-link ancestor taint propagation failed"
+                    );
+                }
+            }
             Err(e) => {
                 tracing::warn!(
                     "sync_push: apply_remote_link failed ({} -> {} / {}): {e}",

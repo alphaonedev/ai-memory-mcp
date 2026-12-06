@@ -3521,6 +3521,20 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn inbound_taint_op(
+        &self,
+        op: crate::federation::inbound_taint::InboundTaintOp<'_>,
+    ) -> StoreResult<Option<String>> {
+        if !matches!(
+            op,
+            crate::federation::inbound_taint::InboundTaintOp::FindContaminatedAncestor { .. }
+        ) {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::federation::inbound_taint::inbound_taint_op_sqlite(&conn, op).map_err(box_err)
+    }
+
     async fn action_create(
         &self,
         _ctx: &CallerContext,

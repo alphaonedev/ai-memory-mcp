@@ -65,6 +65,7 @@ pub mod capped_body;
 /// steer with a count containing `429`).
 mod dlq_class;
 pub mod erasure_outbox;
+pub mod inbound_taint;
 // #3654 — per-peer federation freshness (census, attempt/success, streaks,
 // clock skew, per-peer DLQ backlog) and its Prometheus series.
 pub mod freshness;
