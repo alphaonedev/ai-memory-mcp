@@ -81,6 +81,8 @@ SITES = (
     ("ci/pg_isolate_split.py", "pg_isolate_split", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"),
       ("partition_test_binaries.py", "partition_test_binaries")), ()),
+    ("ci/prune_corrupt_profraw.py", "prune_corrupt_profraw", EXIT_REFUSED_DEFAULT,
+     (("workflow_annotation.py", "workflow_annotation"),), ()),
     ("ci/prune_runner_artifacts.py", "prune_runner_artifacts", EXIT_REFUSED_DEFAULT,
      (("workflow_annotation.py", "workflow_annotation"), ("shared_cargo_target.py", "shared_cargo_target")), ()),
     ("ci/sccache_env.py", "sccache_env", EXIT_REFUSED_SCCACHE,
