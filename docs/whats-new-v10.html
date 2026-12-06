@@ -1,0 +1,446 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+
+  What's New in v1.0.0 GA — Flagship release overview correlated against the
+  v1.0.0 GA codebase (schema v109, 106 full / 7 core MCP tools, 111 HTTP route
+  registrations / 97 unique paths with 84/97 PG-supported, 99 default / 101 sal
+  CLI subcommands, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7, Rust 1.99.1).
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>What's New in v1.0.0 GA &middot; ai-memory</title>
+<meta name="description" content="ai-memory v1.0.0 GA release overview: Gate 1' secure defaults, schema v78 to v109, PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 with 97/111 (84/97) HTTP route parity, 106 MCP tools, 99/101 CLI subcommands, all 17/17 Boid Poisoning defenses (#10646), Google A2A 1.0, UDS wake plane, quarantine-at-the-door, Batman Mode, 31 ASI-Hard knobs, and 25 Enterprise Federation doctor checks. Open source under Apache License 2.0.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--sans);background:var(--bg);color:var(--ink);line-height:1.65;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.86em;background:var(--bg2);border:1px solid var(--line-soft);padding:.1em .38em;border-radius:5px;color:var(--ink)}
+pre{font-family:var(--mono);font-size:.83rem;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow-x:auto;margin:1rem 0;line-height:1.55;color:var(--ink)}
+pre code{background:none;border:none;padding:0;font-size:inherit}
+.container{max-width:1120px;margin:0 auto;padding:0 1.5rem}
+h1,h2,h3,h4{font-family:var(--disp);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2{font-size:clamp(1.45rem,2.7vw,2rem);line-height:1.15;margin-bottom:.75rem}
+h3{font-size:1.12rem;line-height:1.25;margin-bottom:.5rem}
+p{color:var(--ink-mid);margin-bottom:.95rem}
+strong{color:var(--ink)}
+
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topnav .inner{display:flex;align-items:center;justify-content:space-between;gap:1rem;max-width:1120px;margin:0 auto;padding:.82rem 1.5rem;font-size:.88rem;flex-wrap:wrap}
+.topnav .home-link{font-family:var(--disp);font-weight:800;font-size:1rem;color:var(--ink);letter-spacing:-.02em}
+.topnav .links{display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap}
+.topnav .links a{color:var(--ink-mid);font-weight:500}
+.topnav .links a:hover,.topnav .links a.active{color:var(--accent-ink);text-decoration:none}
+
+.hero{padding:4.2rem 1.5rem 3rem;text-align:center;background:radial-gradient(ellipse at 25% 0%,var(--accent-soft),transparent 58%),radial-gradient(ellipse at 78% 88%,var(--teal-soft),transparent 55%);border-bottom:1px solid var(--line)}
+.hero h1{font-size:clamp(2.15rem,5vw,3.45rem);line-height:1.05;letter-spacing:-.035em;margin:.7rem auto 1rem;max-width:22ch}
+.hero h1 .a{color:var(--accent)}
+.hero .tagline{color:var(--ink-mid);font-size:1.06rem;max-width:74ch;margin:0 auto 1.4rem}
+.pills{display:flex;flex-wrap:wrap;justify-content:center;gap:.55rem;margin-top:1.1rem}
+.pill{font-family:var(--mono);font-size:.76rem;padding:.28rem .72rem;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid)}
+.pill.hi{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft);font-weight:600}
+.eyebrow{display:inline-block;font-family:var(--mono);font-size:.72rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);background:var(--accent-soft);padding:.22rem .68rem;border:1px solid var(--line);border-radius:999px;margin-bottom:.6rem}
+.eyebrow.teal{color:var(--teal-ink);background:var(--teal-soft)}
+
+section{padding:3.4rem 0;border-bottom:1px solid var(--line)}
+section.alt{background:var(--bg2)}
+.lede{color:var(--ink-mid);font-size:1rem;max-width:76ch;margin-bottom:1.5rem}
+.toc{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0 1.5rem}
+.toc a{font-family:var(--mono);font-size:.78rem;padding:.35rem .72rem;border-radius:8px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid)}
+.toc a:hover{border-color:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.85rem;margin:1.2rem 0 1.6rem}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.05rem;text-align:center}
+.stat .n{font-family:var(--disp);font-size:1.7rem;font-weight:800;color:var(--accent);line-height:1.1;display:block}
+.stat .l{font-family:var(--mono);font-size:.72rem;color:var(--ink-soft);margin-top:.3rem;display:block}
+
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1.1rem}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1.1rem}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.3rem 1.35rem}
+.card.accent{border-top:3px solid var(--accent)}
+.card.teal{border-top:3px solid var(--teal)}
+.card.vital{border-top:3px solid var(--vital)}
+.card .tag{font-family:var(--mono);font-size:.69rem;letter-spacing:.11em;text-transform:uppercase;color:var(--accent-ink);font-weight:600;display:block;margin-bottom:.4rem}
+.card.teal .tag{color:var(--teal-ink)}
+.card.vital .tag{color:var(--vital-ink)}
+.card p{font-size:.92rem;margin-bottom:.65rem}
+.card p:last-child{margin-bottom:0}
+.card ul{margin:.4rem 0 0 1.15rem;color:var(--ink-mid);font-size:.9rem}
+.card li{margin:.3rem 0}
+
+.table-wrap{overflow-x:auto;margin:1rem 0 1.4rem;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{text-align:left;padding:.62rem .85rem;border-bottom:1px solid var(--line-soft);vertical-align:top}
+th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+td{color:var(--ink-mid)}
+tr:last-child td{border-bottom:none}
+
+.callout{border-left:3px solid var(--accent);background:var(--panel);border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0 11px 11px 0;padding:1rem 1.2rem;margin:1.1rem 0}
+.callout.teal{border-left-color:var(--teal)}
+.callout.warn{border-left-color:var(--degraded)}
+.callout .clabel{display:block;font-family:var(--mono);font-size:.72rem;letter-spacing:.11em;text-transform:uppercase;color:var(--accent-ink);font-weight:700;margin-bottom:.35rem}
+.callout.teal .clabel{color:var(--teal-ink)}
+.callout.warn .clabel{color:var(--degraded)}
+.callout p{margin-bottom:.45rem;font-size:.92rem}
+.callout p:last-child{margin-bottom:0}
+
+.badge-ok{display:inline-block;font-family:var(--mono);font-size:.72rem;padding:.12rem .5rem;border-radius:999px;background:var(--vital-soft);color:var(--vital-ink);border:1px solid var(--vital)}
+.badge-501{display:inline-block;font-family:var(--mono);font-size:.72rem;padding:.12rem .5rem;border-radius:999px;background:var(--degraded-soft);color:var(--degraded);border:1px solid var(--degraded)}
+.cta-row{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:center;margin-top:1.5rem}
+.btn{font-family:var(--sans);font-size:.92rem;font-weight:700;border-radius:10px;padding:.72rem 1.25rem;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.teal{background:var(--teal);border-color:var(--teal);color:#f3eee3}
+.btn:hover{text-decoration:none;filter:brightness(1.06)}
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; What's New in v1.0.0 GA</span></a>
+    <div class="links">
+      <a href="./">Home</a>
+      <a href="whats-new-v10.html" class="active">What's New (v1.0.0)</a>
+      <a href="north-star-moonshot.html">North Star &amp; Moonshot</a>
+      <a href="at-a-glance.html">Atlas</a>
+      <a href="configuration.html">config.toml</a>
+      <a href="singleton-mcp-sqlite.html">Singleton SQLite</a>
+      <a href="enterprise-federation-pg19.html">Enterprise PG 19</a>
+      <a href="crypto-key-lifecycle.html">Crypto</a>
+      <a href="batman-mode.html">Batman Mode</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="container">
+    <span class="eyebrow">Flagship Release &middot; General Availability</span>
+    <h1>What's New in <span class="a">ai-memory v1.0.0 GA</span></h1>
+    <p class="tagline">From a single local-first Rust + SQLite MCP binary to a full-security Enterprise Federation backed by <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> — every surface verified down to the symbol against the shipping v1.0.0 GA codebase.</p>
+    <div class="pills">
+      <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+      <span class="pill hi">v1.0.0 GA &middot; Schema v109</span>
+      <span class="pill">106 Full / 7 Core MCP Tools</span>
+      <span class="pill">111 HTTP Routes / 97 Paths (84/97 PG)</span>
+      <span class="pill">99 Default / 101 sal CLI</span>
+      <span class="pill">31 Config Sections / 194 Leaves</span>
+      <span class="pill">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
+      <span class="pill">Rust 1.99.1 (MSRV 1.98)</span>
+    </div>
+    <div class="cta-row">
+      <a class="btn primary" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide</a>
+      <a class="btn teal" href="north-star-moonshot.html">The Big 5, North Star &amp; Moonshot</a>
+      <a class="btn" href="singleton-mcp-sqlite.html">Singleton MCP SQLite Guide</a>
+      <a class="btn" href="configuration.html">Complete config.toml Reference</a>
+      <a class="btn" href="whats-new-v09.html">Prior Release: v0.9.0 Archive</a>
+    </div>
+  </div>
+</header>
+
+<section id="ssot">
+  <div class="container">
+    <span class="eyebrow">CodeGraph-Verified Surface</span>
+    <h2>v1.0.0 GA at a Glance (Canonical Numbers)</h2>
+    <p class="lede">Every count below is derived directly from the <code>v1.0.0</code> Rust source and enforced in CI by <code>scripts/check-docs-vs-ssot.sh</code>.</p>
+    <div class="toc" aria-label="Release sections">
+      <a href="#ssot">SSOT Surface</a>
+      <a href="#defaults">Gate 1&prime; Secure Defaults</a>
+      <a href="#crypto">Crypto-Core &amp; Custody</a>
+      <a href="#pg-parity">PG 19 + Route Parity</a>
+      <a href="#a2a-swarm">A2A 1.0, Wake &amp; Swarm</a>
+      <a href="#schema-ladder">Schema v78 &rarr; v109</a>
+      <a href="#cargo-features">Cargo Features</a>
+      <a href="#honest-bounds">Honest GA Boundaries</a>
+    </div>
+    <div class="stats">
+      <div class="stat"><span class="n">v109</span><span class="l">Schema (56 SQLite / 51 PG tables)</span></div>
+      <div class="stat"><span class="n">106 / 7</span><span class="l">MCP tools (54 RO / 52 mutating)</span></div>
+      <div class="stat"><span class="n">111 / 97</span><span class="l">HTTP routes / unique paths</span></div>
+      <div class="stat"><span class="n">84 / 97</span><span class="l">PG-supported paths (13 fail-closed 501)</span></div>
+      <div class="stat"><span class="n">99 / 101</span><span class="l">CLI subcommands (default / sal)</span></div>
+      <div class="stat"><span class="n">30 / 9 / 5</span><span class="l">Memory fields / links / scopes</span></div>
+      <div class="stat"><span class="n">31 / 25</span><span class="l">ASI-Hard knobs / EF doctor checks</span></div>
+      <div class="stat"><span class="n">1.99.1</span><span class="l">Rust toolchain (1.98 MSRV)</span></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Dimension</th><th>v0.9.0 Baseline</th><th>v1.0.0 GA Canonical</th><th>Rust Source Anchor</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Schema Version</strong></td><td><code>v78</code></td><td><strong><code>v109</code></strong> (<code>56</code> SQLite / <code>51</code> PG tables + AGE + pgvector)</td><td><code>src/storage/migrations.rs</code></td></tr>
+          <tr><td><strong>Certified PostgreSQL Stack</strong></td><td>PG 16–18</td><td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong></td><td><code>.github/workflows/cert-postgres-age.yml</code></td></tr>
+          <tr><td><strong>MCP Tools</strong></td><td><code>101</code> full / <code>7</code> core</td><td><strong><code>106</code> full / <code>7</code> core</strong> (+ always-on <code>memory_capabilities</code> = 8 advertised; <code>54</code> RO / <code>52</code> mutating)</td><td><code>src/mcp/registry.rs</code>, <code>src/profile.rs</code></td></tr>
+          <tr><td><strong>HTTP Routes / Unique Paths</strong></td><td><code>92</code> / <code>78</code></td><td><strong><code>111</code> registrations / <code>97</code> unique paths</strong> (<code>97</code> regs / <code>84</code> paths PG-supported)</td><td><code>src/lib.rs</code>, <code>src/handlers/postgres_gate.rs</code></td></tr>
+          <tr><td><strong>CLI Subcommands</strong></td><td><code>87</code> default / <code>89</code> sal</td><td><strong><code>99</code> default / <code>101</code> sal</strong> (<code>+2</code>: <code>migrate</code>, <code>schema-init</code>; includes <code>ai-memory cost</code>)</td><td><code>src/daemon_runtime.rs</code></td></tr>
+          <tr><td><strong><code>config.toml</code> Surface</strong></td><td>Sectioned v2</td><td><strong><code>31</code> TOML sections / <code>194</code> accepted leaf keys</strong> (incl. <code>[swarm_guard]</code>, <code>[corroboration]</code>, <code>[decision]</code>)</td><td><code>src/config/unknown_keys.rs</code></td></tr>
+          <tr><td><strong><code>Memory</code> Struct / Lifecycle</strong></td><td><code>28</code> fields / <code>6</code> states</td><td><strong><code>30</code> fields</strong> (<code>valid_from</code>, <code>valid_until</code>) / <strong><code>8</code> states</strong> (+ <code>Quarantined</code>, <code>Contaminated</code>)</td><td><code>src/models/memory.rs</code></td></tr>
+          <tr><td><strong>Link Relations / Scopes / Hooks</strong></td><td><code>9</code> / <code>5</code> / <code>25</code></td><td><strong><code>9</code> relations / <code>5</code> scopes / <code>22</code> hooks</strong> (<code>PreRecall</code>/<code>PreSearch</code>/<code>PreArchive</code> removed; 10 wired, 9 eligible-required)</td><td><code>src/models/link.rs</code>, <code>src/hooks/events.rs</code></td></tr>
+          <tr><td><strong>Hardening &amp; Doctor Checks</strong></td><td>Pre-GA posture</td><td><strong><code>31</code> <code>asi-hard</code> knobs</strong> &middot; <strong><code>25</code> <code>doctor --posture enterprise-federation</code> checks</strong></td><td><code>src/security_profile.rs</code>, <code>src/enterprise_federation_posture.rs</code></td></tr>
+          <tr><td><strong>SDKs &amp; Toolchain</strong></td><td><code>0.9.x</code> / Rust 1.88</td><td>Python <code>ai-memory-mcp 1.0.0</code>, TypeScript <code>@alphaone/ai-memory 1.0.0</code>, <strong>Rust 1.99.1</strong></td><td><code>rust-toolchain.toml</code>, <code>sdk/</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="defaults" class="alt">
+  <div class="container">
+    <span class="eyebrow">Gate 1&prime; &middot; Secure by Default</span>
+    <h2>Defaults Stop Lying — Fail-Closed Everywhere</h2>
+    <p class="lede">After the <code>v0.10.0</code> one-cycle deprecation WARN bridge, v1.0.0 GA completes every fail-open &rarr; fail-closed default flip across transport, configuration, identity, and federation ingest.</p>
+    <div class="grid-3">
+      <div class="card accent">
+        <span class="tag">Transport</span>
+        <h3>Zero-Plaintext Daemon TLS</h3>
+        <p><code>ai-memory serve</code> runs over HTTPS by default with managed TLS lifecycle verbs: <code>ai-memory tls init</code> (local CA + leaf for singleton), <code>tls import</code>, and <code>tls status</code>. Peer federation refuses plaintext peers unless explicitly opted out.</p>
+      </div>
+      <div class="card accent">
+        <span class="tag">Authority</span>
+        <h3>Single Caller-Authority Chokepoint</h3>
+        <p>Every non-health/non-sync HTTP route resolves <code>Authority</code> once. Under <code>HttpIdentityMode::Enforce</code>, any named <code>X-Agent-Id</code> without cryptographic proof (enrolled per-agent API key or mapped mTLS client cert) is rejected with <code>403 attested_identity_required</code>.</p>
+      </div>
+      <div class="card accent">
+        <span class="tag">Configuration</span>
+        <h3>Unknown <code>config.toml</code> Keys Fail Closed</h3>
+        <p>Misspelled or unknown keys in <code>config.toml</code> refuse boot with <code>EX_CONFIG (78)</code> instead of silently falling back to weaker defaults. Run <code>ai-memory config migrate</code> for legacy v1 configs.</p>
+      </div>
+      <div class="card teal">
+        <span class="tag">Federation &middot; Push, Pull &amp; Import</span>
+        <h3>Quarantine-at-the-Door &amp; Inbound Taint Guard</h3>
+        <p>Across federation <code>/sync/push</code>, pull catch-up (<code>/sync/since</code>), and opt-in <code>ai-memory import --quarantine-unverified</code> — paired with <code>InboundTaintOp</code> pre-apply ancestor &amp; post-link taint propagation and peer-reputation quarantine (<code>AI_MEMORY_FED_PEER_QUARANTINE_THRESHOLD=10</code>) — unattributed or tainted rows land in <code>LifecycleState::Quarantined</code> / <code>Contaminated</code>, hidden from every read/recall lane and immune to remote CRDT overwrite until released via signed admin <code>/api/v1/admin/quarantine</code> (or atomic subtree <code>/release-subtree</code>).</p>
+      </div>
+      <div class="card teal">
+        <span class="tag">Runtime</span>
+        <h3>Admission Control &amp; Audit Ack Barrier</h3>
+        <p>In-flight HTTP admission semaphore sheds overload cleanly with <code>503 OVERLOADED</code> (<code>Retry-After: 1</code>) while exempting health/metrics. Mutating HTTP responses wait on the forensic audit ack barrier before returning.</p>
+      </div>
+      <div class="card teal">
+        <span class="tag">Durability</span>
+        <h3><code>WriteClock</code> &amp; <code>write_receipt</code></h3>
+        <p><code>WriteClock</code> enforces canonical microsecond UTC RFC 3339 across SQLite and PostgreSQL. Writes surface structured durability receipts and verify SQLite <code>PRAGMA synchronous=FULL</code> under <code>asi-hard</code>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="crypto">
+  <div class="container">
+    <span class="eyebrow">Crypto-Core &amp; Custody</span>
+    <h2>End-to-End Attestation, Key Succession &amp; At-Rest Envelopes</h2>
+    <p class="lede">Schema <code>v79 &rarr; v109</code> lands full cryptographic provenance, zero-touch envelope sealing, and out-of-DB trust anchoring.</p>
+    <div class="grid-2">
+      <div class="card vital">
+        <span class="tag">Data at Rest &middot; Envelopes 0x01&ndash;0x05</span>
+        <h3>Per-Record &amp; Scope Crypto-Erase (<code>0x03</code> &amp; <code>0x05</code>)</h3>
+        <ul>
+          <li><strong><code>0x02</code>:</strong> Per-agent HKDF-SHA256 + XChaCha20-Poly1305 with AAD.</li>
+          <li><strong><code>0x03</code> &amp; <code>0x05</code>:</strong> Per-record DEK (<code>0x03</code>) and E2E scope-shared (<code>0x05</code>) envelopes — both support cryptographic erasure (destroying the DEK and writing a <code>0x04</code> erased tombstone).</li>
+          <li><strong>Fail-closed absent-key:</strong> When at-rest encryption is requested, missing key material refuses writes rather than silently persisting plaintext.</li>
+          <li>Full lifecycle guide: <a href="crypto-key-lifecycle.html">Zero-Touch Crypto Key Lifecycle</a>.</li>
+        </ul>
+      </div>
+      <div class="card vital">
+        <span class="tag">Identity &amp; Governance</span>
+        <h3>Out-of-DB <code>TrustAnchor</code> &amp; M-of-N Recovery</h3>
+        <ul>
+          <li><strong><code>agent_pubkey_history</code> (v97):</strong> Append-only key lineage with proof-of-possession challenges (<code>POST /api/v1/agents/{id}/pubkey/challenge</code>) and <code>SubkeyCert</code> instance certification.</li>
+          <li><strong>M-of-N guardian recovery (v81):</strong> <code>ai-memory identity recover</code> requires signing under <code>K_new</code> and archives retired <code>K_old</code> for historical seal verification within signed validity bounds.</li>
+          <li><strong>Row &amp; decision seals:</strong> <code>row_attestations</code> (v104), <code>attested_write_ledger</code> (v95), and at-rest daemon signatures on <code>pending_actions</code> decisions (v109).</li>
+          <li><strong>Three-key separation:</strong> Distinct <strong>Recorder</strong>, <strong>Judge</strong>, and <strong>Stopper</strong> Ed25519 keys + Batman Mode governance rules (<a href="batman-mode.html">Batman Mode Guide</a>).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="pg-parity" class="alt">
+  <div class="container">
+    <span class="eyebrow teal">Enterprise Federation Data Tier</span>
+    <h2>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 &amp; Exact Route Parity</h2>
+    <p class="lede">v1.0.0 GA is validated against <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong> with <code>sslmode=verify-full</code> and ECDSA P-256 SCRAM-SHA-256-PLUS channel binding. Out of <strong>111 HTTP route registrations (97 unique paths)</strong>, <strong>97 registrations (84 unique paths)</strong> run natively on PostgreSQL via SAL — including memories, search, recall, knowledge graph, archive, federation sync, A2A 1.0, quarantine &amp; subtree release, corroboration, contradiction conservation, live cost, admin record-stop, and swarm rewind.</p>
+    <div class="callout teal">
+      <span class="clabel">Exact 13 Fail-Closed HTTP 501 Paths on PostgreSQL (14 Registrations)</span>
+      <p>The PostgreSQL route gate (<code>src/handlers/postgres_gate.rs</code>) returns structured fail-closed HTTP <code>501 Not Implemented</code> on exactly these 13 un-migrated paths so requests never silently fall through to a scratch SQLite file:</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Group</th><th>Method &amp; URL Path</th><th>PostgreSQL Status</th><th>SQLite Status</th></tr></thead>
+        <tbody>
+          <tr><td>Cross-Agent Share</td><td><code>POST /api/v1/share</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
+          <tr><td>Batman Rule Engine (2 paths)</td><td><code>POST /api/v1/memory/check-agent-action</code>, <code>POST /api/v1/memory/rules</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
+          <tr><td>Subscription DLQ / Replay (2 paths)</td><td><code>POST /api/v1/memory/subscription/dlq</code>, <code>POST /api/v1/memory/subscription/replay</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
+          <tr><td>Agent Skills (8 paths / 9 regs)</td><td><code>GET /api/v1/skill/list</code>, <code>POST /api/v1/skill/register</code>, <code>GET|DELETE /api/v1/skill/{id}</code>, <code>POST /api/v1/skill/{id}/{resource,export,retire,promote,compose}</code></td><td><span class="badge-501">501 fail-closed</span></td><td><span class="badge-ok">Supported</span></td></tr>
+          <tr><td><strong>All Other 84 Unique Paths (97 regs)</strong></td><td><code>/api/v1/memories/*</code>, <code>/api/v1/memories/{id}/corroborate</code>, <code>/api/v1/memories/detect-contradiction</code>, <code>/api/v1/cost</code>, <code>/api/v1/admin/record-stop</code>, <code>/api/v1/admin/quarantine/{id}/release-subtree</code>, <code>/api/v1/search</code>, <code>/api/v1/recall</code>, <code>/api/v1/kg/*</code>, <code>/api/v1/archive/*</code>, <code>/api/v1/sync/*</code>, <code>/api/v1/a2a</code>, <code>/api/v1/memory_swarm_rewind</code>, etc.</td><td><span class="badge-ok">Supported (SAL)</span></td><td><span class="badge-ok">Supported</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="a2a-swarm">
+  <div class="container">
+    <span class="eyebrow">Multi-Agent Interop &amp; Containment</span>
+    <h2>Google A2A 1.0, Content-Free Wake Plane &amp; Swarm Rewind</h2>
+    <div class="grid-3">
+      <div class="card accent">
+        <span class="tag">Interoperability</span>
+        <h3>Google A2A 1.0 Binding</h3>
+        <p>Standard Agent2Agent JSON-RPC 2.0 endpoint at <code>POST /api/v1/a2a</code> + discovery card at <code>GET /.well-known/agent-card.json</code>, backed by durable <code>a2a_tasks</code> and <code>a2a_task_memories</code> (schema <code>v101</code>) on both SQLite and PostgreSQL.</p>
+      </div>
+      <div class="card teal">
+        <span class="tag">Eventing</span>
+        <h3>Content-Free UDS Wake Plane</h3>
+        <p><code>ai-memory wake-hub</code> and <code>ai-memory wake-listen</code> deliver zero-payload wake notifications over a mode-0600 Unix domain socket, paired with <code>GET /api/v1/inbox/stream</code> SSE and sender idempotency keys (<code>notify_dedup</code>, v106).</p>
+      </div>
+      <div class="card vital">
+        <span class="tag">Boid Poisoning Defense &middot; #3922, #3266 &amp; #10646 (17/17 Shipped)</span>
+        <h3>Complete Swarm Defense, 256-Hop Rewind &amp; <code>SWARM-BENCH</code></h3>
+        <p><strong>All 17/17 Boid Poisoning controls (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>) ship in v1.0.0 GA</strong> across SQLite &amp; PostgreSQL 19.0: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>), <code>SignedRewindIntent</code> &amp; <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET</code>/<code>POST /api/v1/admin/record-stop</code>), non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps, push/pull/import quarantine + <code>InboundTaintOp</code> + peer reputation, per-DISTINCT-reader weighting (<code>#3930</code>), calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation, 256-hop lineage + opt-in <code>include_recall_consumers</code>, <code>kg_invalidate --cascade</code> + <code>AI_MEMORY_AUTO_CONTAMINATE_LINKS</code>, live cost CLI/HTTP/MCP + 6 Prometheus gauges, and PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> (18/18 PASS):</strong> 0 contaminated recall hits across 500 &amp; 1,000 agents; rewind 282.0 ms / 588.67 ms (SQLite), 659.66 ms / 1,083.30 ms (PG 19.0), 2.07 ms / 2.06 ms (2-node HTTP federation).</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="schema-ladder" class="alt">
+  <div class="container">
+    <span class="eyebrow">Migrations</span>
+    <h2>Schema Ladder Highlights: <code>v78 &rarr; v109</code></h2>
+    <p class="lede">Thirty-one versioned schema steps advance v0.9.0 (<code>v78</code>) to v1.0.0 GA (<code>v109</code>) across 56 SQLite tables and 51 PostgreSQL tables (50 shared + 6 SQLite-only + 1 PG <code>kg_projection_outbox</code> + AGE &amp; pgvector).</p>
+    <div class="callout warn">
+      <span class="clabel">Upgrade Note &middot; Back Up Before Migrating</span>
+      <p>Steps <code>v86</code>/<code>v87</code> normalize stored valid-time timestamps and <code>v97</code> migrates existing agent public-key rows into append-only <code>agent_pubkey_history</code>. Take a verified snapshot (<code>ai-memory backup</code> or <code>pg_dump</code>) before upgrading from v0.9.x.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Range</th><th>Key Migrations &amp; Capabilities</th></tr></thead>
+        <tbody>
+          <tr><td><code>v79&ndash;v81</code></td><td>Crypto-core stage 2 (bitemporal <code>valid_from</code>/<code>valid_until</code>), lineage custody revocation, M-of-N threshold key recovery quorum.</td></tr>
+          <tr><td><code>v82&ndash;v87</code></td><td>Skill retire/unretire, per-agent <code>agent_api_keys</code> principal binding, embedding-space provenance (<code>v84</code>), archive valid-time &amp; kind provenance parity, valid-time canonicalization.</td></tr>
+          <tr><td><code>v88&ndash;v94</code></td><td>PostgreSQL composite list indexes &amp; tag-inclusive <code>tsv</code> FTS, archive &amp; archive-link BLAKE3 CID parity, bounded <code>schema_version</code> CHECK ceiling (<code>v92</code>), <code>token_cost_counters</code> (<code>v93</code>), <code>lifecycle_state</code> index (<code>v94</code>).</td></tr>
+          <tr><td><code>v95&ndash;v100</code></td><td><code>attested_write_ledger</code> (<code>v95</code>), durable <code>embed_skip</code> (<code>v96</code>), append-only <code>agent_pubkey_history</code> (<code>v97</code>), canonical inbox aliases (<code>v98</code>), <code>sync_peer_contact</code> freshness (<code>v99</code>), live-row-only <code>(title, namespace)</code> uniqueness (<code>v100</code>).</td></tr>
+          <tr><td><code>v101&ndash;v109</code></td><td>Durable <code>a2a_tasks</code> (<code>v101</code>), FTS projection guard (<code>v102</code>), replicated version clamp (<code>v103</code>), <code>row_attestations</code> side table (<code>v104</code>), <code>action_transition_nonces</code> (<code>v105</code>), <code>notify_dedup</code> (<code>v106</code>), serving-assigned <code>sync_seq</code> (<code>v107</code>), <code>federation_nonce_claims</code> (<code>v108</code>), and at-rest daemon signatures on <code>pending_actions</code> decisions (<code>v109</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="cargo-features">
+  <div class="container">
+    <span class="eyebrow">Build Surface</span>
+    <h2>Exact Cargo Feature Flags (<code>ai-memory features</code>)</h2>
+    <p class="lede">Federation, local Candle embeddings, Ollama embeddings, HNSW, TLS, and MCP are compiled in unconditionally — there is <strong>no</strong> <code>--features federation</code>, <code>--features embed-*</code>, or <code>--features postgres</code>. Inspect any binary at runtime with <code>ai-memory features</code>.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Feature Flag</th><th>Default?</th><th>Role</th></tr></thead>
+        <tbody>
+          <tr><td><code>sqlite-bundled</code></td><td>Yes (via <code>default</code>)</td><td>Compiles bundled SQLite directly into <code>ai-memory</code>.</td></tr>
+          <tr><td><code>sqlcipher</code></td><td>No</td><td>Full-database SQLCipher encryption via vendored OpenSSL.</td></tr>
+          <tr><td><code>sal</code></td><td>No</td><td>Storage Abstraction Layer + <code>migrate</code> and <code>schema-init</code> CLI subcommands (99 &rarr; 101).</td></tr>
+          <tr><td><code>sal-postgres</code></td><td>No (implies <code>sal</code>)</td><td>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7 backend.</td></tr>
+          <tr><td><code>syslog</code></td><td>No</td><td>Remote syslog sink (RFC 5424 TCP / RFC 5425 rustls TLS).</td></tr>
+          <tr><td><code>fs-notify</code></td><td>No</td><td>Opt-in OS filesystem watcher for <code>ai-memory watch</code> (falls back to std poll loop).</td></tr>
+          <tr><td><code>vectorlite</code></td><td>No</td><td>Opt-in SQLite loadable extension seam (fails closed to pure-Rust HNSW).</td></tr>
+          <tr><td><code>test-support</code>, <code>test-with-models</code>, <code>e2e</code></td><td>No</td><td>Test-only seams and opt-in model / live-agent smoke suites.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="honest-bounds" class="alt">
+  <div class="container">
+    <span class="eyebrow">Engineering Honesty</span>
+    <h2>Documented v1.0.0 GA Scope Boundaries</h2>
+    <p class="lede">Every limitation below is explicit in the shipping v1.0.0 GA codebase and tracked for v1.x:</p>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Backend &amp; Transport Scope</h3>
+        <ul>
+          <li><code>ai-memory mcp</code> (stdio server) is <strong>SQLite-only</strong>; PostgreSQL deployments serve agents over the HTTPS daemon (<code>/api/v1/*</code>).</li>
+          <li>The 13 PostgreSQL paths listed above fail closed with HTTP <code>501</code> rather than emulating silently.</li>
+          <li>Mobile C-ABI (<code>libai_memory.a</code> / <code>libai_memory.so</code>) ships <code>ai_memory_version()</code> only in v1.0.0; broader mobile C-FFI CRUD bindings are planned for v1.x.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Operational &amp; Hook Scope</h3>
+        <ul>
+          <li>Of the 22 <code>HookEvent</code> variants, <strong>10 are wired</strong> in production (9 fail-closable <code>ELIGIBLE_REQUIRED_EVENTS</code> pre-hooks + <code>PreRecallExpand</code>); 12 post/notify variants parse cleanly in <code>doctor --hooks</code> with 0 production fire sites in v1.0.0.</li>
+          <li>Erasure cold-tier storage is single-node at v1.0.0; largest real-mesh-measured multi-node federation is 2 nodes (500–1,000-agent swarm cascades are verified via the synthetic <code>SWARM-BENCH</code> harness).</li>
+          <li>Rollback evidence is estimable via witness/hash chains (not whole-host hardware TPM attestation); PostgreSQL at-rest volume encryption (<code>AI_MEMORY_PG_AT_REST_ATTESTED</code>) is an operator-vouched compensating control.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>

@@ -10,7 +10,7 @@ layout: doc
 > is the supported deployment shape.
 >
 > **It is not a parity backend, and this guide does not claim it is.** At
-> v1.0.0 postgres serves **78 of the 91** unique production HTTP paths;
+> v1.0.0 postgres serves **79 of the 92** unique production HTTP paths;
 > the other **13 return `501 NOT IMPLEMENTED`**, and the **stdio MCP path
 > is SQLite-only** (`ai-memory mcp` always opens a local rusqlite
 > connection, so a postgres deployment serves MCP clients through the
@@ -59,11 +59,17 @@ ladder ends at `migrate_v109()`).
 version-stamp no-ops rather than real DDL, so a matching version number
 does not mean a matching set of tables: postgres ships no `skills` table
 (`migrate_v82` is a no-op) and no `governance_rules` table. Concretely,
-**78 of the 91 unique production HTTP paths are served on postgres and
-13 return a uniform `501 NOT IMPLEMENTED`** (fail-closed — never a
-silent read/write against the wrong database), and the **stdio MCP path
-is SQLite-only**. See "The 13 fully-501 paths" below for the exact
-inventory, which is frozen against regression by
+**84 of the 97 unique production HTTP paths (97 of 111 route registrations)
+are served on postgres and 13 paths return a uniform `501 NOT IMPLEMENTED`**
+(fail-closed — never a silent read/write against the wrong database), and
+the **stdio MCP path is SQLite-only**. All 5 `#10646` Boid Poisoning routes
+(`GET /api/v1/cost`, `POST /api/v1/memories/detect-contradiction`,
+`POST /api/v1/memories/{id}/corroborate`,
+`POST /api/v1/admin/quarantine/{id}/release-subtree`, and
+`GET`/`POST /api/v1/admin/record-stop`) plus CLI `--store-url` parity for
+`cost`, `swarm-rewind`, `quarantine`, and `stop` are **PG-supported**.
+See "The 13 fully-501 paths" below for the exact inventory, which is
+frozen against regression by
 `tests/pg_supported_route_inventory_gate_2799.rs`.
 
 ## Prerequisites
@@ -705,14 +711,14 @@ The eight remaining sqlite-only surfaces land here.
 > on a postgres-backed daemon, with "no residual 501 envelope on
 > standard endpoints" — the 501 being merely a safety net for unknown
 > or future routes. That OVERSTATED the delivered surface and is
-> **RETRACTED**. The measured, gate-pinned inventory is **76
+> **RETRACTED**. The measured, gate-pinned inventory is **84
 > pg-supported unique paths, 13 fully-501 paths, 97 unique paths
-> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 76` /
-> `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 89`,
+> total** (`EXPECTED_PG_SUPPORTED_UNIQUE_PATHS = 84` /
+> `EXPECTED_FULLY_501_PATHS = 13` / `EXPECTED_TOTAL_UNIQUE_PATHS = 97`,
 > `tests/pg_supported_route_inventory_gate_2799.rs`), and the
 > same gate freezes the allow-list membership so a silent match-arm
 > add or remove fails until the SSOT is updated in a reviewed edit. The
-> 501 envelope is therefore a LIVE, load-bearing refusal on 17 standard
+> 501 envelope is therefore a LIVE, load-bearing refusal on 13 standard
 > paths on a postgres-backed daemon — fail-closed, never a silent
 > wrong-answer. Closing the remainder is tracked by
 > [#2803](https://github.com/alphaonedev/ai-memory-mcp/issues/2803).
@@ -870,9 +876,9 @@ tool names is unaffected. On sqlite nothing changes.
 
 ### What still returns 501 on postgres
 
-Of the **91 unique production URL paths** (over **105 `.route(...)`
+Of the **97 unique production URL paths** (over **111 `.route(...)`
 registrations in `src/lib.rs`**, surfaced through
-`/api/v1/capabilities`), **78 are served on a postgres-backed daemon
+`/api/v1/capabilities`), **84 are served on a postgres-backed daemon
 and 13 are fully fail-closed** — every HTTP method on those 13 paths
 returns a uniform `501 NOT IMPLEMENTED`. The gate FAILS CLOSED by
 design: an un-migrated handler can never fall through to the empty
@@ -881,7 +887,7 @@ in-memory scratch SQLite database that `bootstrap_serve` opens against
 read/write against the wrong database (data-integrity North Star:
 degrade, never corrupt). This inventory is pinned against regression by
 `tests/pg_supported_route_inventory_gate_2799.rs`, which freezes the
-exact 70-supported / 13-fully-501 partition and fails CI if the router
+exact 84-supported / 13-fully-501 partition and fails CI if the router
 and the `postgres_endpoint_supported()` allow-list ever drift.
 
 > **v1.0.0 update ([#3064](https://github.com/alphaonedev/ai-memory-mcp/issues/3064)).**
@@ -1099,7 +1105,7 @@ endpoint availability:
   the trait. Postgres operators relying on multi-node consistency
   for these subcollections should poll peers or pin sqlite for v0.7.0.
 
-Schema parity at v89 means `ai-memory migrate` sqlite → postgres
+Schema parity at v109 means `ai-memory migrate` sqlite → postgres
 carries every row across cleanly.
 
 The recall **score breakdown** is the same 6-factor formula on both
@@ -1413,7 +1419,7 @@ bootstrap.
 
 If you're pointing at a v0.7-alpha postgres database (schema v15),
 run `ai-memory schema-init --store-url postgres://…` with a current
-binary — opening the store applies the upgrade ladder to v78
+binary — opening the store applies the upgrade ladder to v109
 idempotently. (See `migration-v0.7.0-postgres.md` for the full
 migration guide.)
 

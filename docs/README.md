@@ -5,21 +5,21 @@ layout: doc
 
 <div align="center">
 
-## 🎯 Current release · **v1.0.0** (`defaults stop lying`; `Cargo.toml` version stamp — the tag is not cut yet, so the newest PUBLISHED tag is **v0.9.0** `secure-default hardening`) · ≥92% line coverage (ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
+## 🎯 Current release · **v1.0.0** (`defaults stop lying`; `Cargo.toml` version stamp — the tag is not cut yet, so the newest PUBLISHED tag is **v0.10.0** `warn-carrier`) · ≥92% line coverage (ratchet pinned in [`.coverage-baseline`](../.coverage-baseline))
 
-[![Release](https://img.shields.io/badge/release-v0.9.0-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.9.0)
+[![Release](https://img.shields.io/badge/release-v0.10.0-brightgreen?logo=github)](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.10.0)
 [![crates.io](https://img.shields.io/crates/v/ai-memory)](https://crates.io/crates/ai-memory)
 
 **v0.6.3** cleared the a2a-gate certification bar (three consecutive full-testbook green runs across three agent frameworks and three transport modes — **324 passing scenarios**, zero partial greens); **v0.7.0** layers on the attested-cortex epic (Ed25519 attestation, 25-event hook pipeline, postgres+AGE as a second storage backend, schema v57). Full release notes: [`v0.7.0/release-notes.md`](v0.7.0/release-notes.html).
 
 > **Postgres is not a parity backend.** At v1.0.0 the PostgreSQL + Apache AGE
-> backend supports at least one method on **78 of the 91** unique production
+> backend supports at least one method on **79 of the 92** unique production
 > HTTP paths; the other **13 return a uniform `501 NOT IMPLEMENTED`** (fail-closed by design — never a
 > silent read/write against the wrong database), and the **stdio MCP path is
 > SQLite-only** (`ai-memory mcp` always opens a local rusqlite connection).
 > Read [Backend parity](../README.md#backend-parity) before choosing Postgres.
 
-**📦 [Latest published release — v0.9.0](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.9.0)** ·
+**📦 [Latest published release — v0.10.0](https://github.com/alphaonedev/ai-memory-mcp/releases/tag/v0.10.0)** ·
 **🧪 [Evidence Hub (campaigns)](evidence/)** ·
 **📊 [Frozen Claims](evidence.html)**
 
@@ -36,6 +36,12 @@ authoritative for its topic; this page is just the map.
 
 ## Start here
 
+- **[The Big 5, North Star & Moonshot](https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html)** — v1.0.0 GA release standards ([checklist.agenticmem.co](https://checklist.agenticmem.co/)), 4 North Star pillars ([test.agenticmem.co/northstar](https://test.agenticmem.co/northstar)), [`moonshot-synthesis.md`](strategy/moonshot-synthesis.html), and why enterprises & autonomous AI NHIs / AGI / ASI choose `ai-memory` (especially Enterprise Federation Full-Security PG `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, Apache License 2.0).
+- **[What's New in v1.0.0 GA](https://alphaonedev.github.io/ai-memory-mcp/whats-new-v10.html)** — flagship v1.0.0 GA walk-through (Open Source · Apache License 2.0; schema `v109`, `106` MCP tools, `111` HTTP routes / `97` paths, `99`/`101` CLI subcommands, `31` `asi-hard` knobs, `25` enterprise-federation checks, and all 16/16 `#10646` Boid Poisoning defenses).
+- **[Complete `config.toml` Reference](https://alphaonedev.github.io/ai-memory-mcp/configuration.html)** — all 31 sections, 194 accepted config leaf keys (including `[swarm_guard]`, `[corroboration]`, `[decision]`), defaults, env overrides, and `ai-memory config` commands.
+- **[Singleton MCP SQLite Guide](https://alphaonedev.github.io/ai-memory-mcp/singleton-mcp-sqlite.html)** — zero-to-production local-first MCP setup, SQLCipher/at-rest sealing, backups, and `doctor`.
+- **[Enterprise Federation PG 19 Guide](https://alphaonedev.github.io/ai-memory-mcp/enterprise-federation-pg19.html)** — full-security PostgreSQL `19.0` + Apache AGE `1.7.0` + pgvector `0.8.7`, 3-leg TLS, mTLS/pins, and 25/25 `doctor --posture enterprise-federation`.
+- **[Crypto Key Lifecycle](https://alphaonedev.github.io/ai-memory-mcp/crypto-key-lifecycle.html)** & **[Batman Mode](https://alphaonedev.github.io/ai-memory-mcp/batman-mode.html)** — zero-touch at-rest/in-transit key management and Forms 1–7 active defense.
 - **[Integrate any agent with A2A](a2a-integration.html)** — enrolment, wake-driven
   loops, SDK receivers, federation and production troubleshooting.
 

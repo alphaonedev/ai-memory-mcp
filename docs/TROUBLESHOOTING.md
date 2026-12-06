@@ -53,7 +53,7 @@ Network or disk issues interrupt the download.
    model entirely: point `[embeddings]` at an API backend (any #1067
    alias, or `openai-compatible` for a self-hosted TEI/vLLM/llama.cpp
    `/v1/embeddings` endpoint). See the
-   [enterprise reference architectures](reference-architecture/enterprise-cpu-memory.md).
+   [enterprise reference architectures](reference-architecture/enterprise-cpu-memory.html).
 
 ### Semantic recall degraded to keyword — "embedder init failed" / "EMBEDDER LOAD FAILED" (#1593 / #1598)
 
@@ -216,8 +216,7 @@ ai-memory config migrate              # apply with timestamped .bak
 ai-memory doctor                      # verify LLM Reachability
 ```
 
-The legacy fields continue to work in v0.7.x but will be removed in
-v0.8.0.
+The legacy flat fields remain accepted with a deprecation WARN in v1.0.0; migrate with `ai-memory config migrate` before future removal.
 
 ### Curator cycle times are long (> 10 min)
 
@@ -263,9 +262,9 @@ in `config.toml` — there is no `--api-key` serve flag). Pass the key:
 
 ```bash
 printf 'header = "X-API-Key: %s"\n' "$API_KEY" | curl --config - https://127.0.0.1:9077/api/v1/stats
-# or (DEPRECATED #1574 — URL keys leak into access/proxy logs;
-# accepted with a WARN at v0.7.0, slated for v0.8 rejection)
-curl 'https://127.0.0.1:9077/api/v1/stats?api_key=YOUR_KEY'
+# Note (#2032): ?api_key= query-string auth was REMOVED in v1.0.0
+# and now returns 401 — verify health (always unauthenticated) with:
+curl https://127.0.0.1:9077/api/v1/health
 ```
 
 `/api/v1/health` is always exempt — use it as a reachability probe.

@@ -80,7 +80,7 @@ approval). [governance atlas](../governance.html) · [`AI_DEVELOPER_GOVERNANCE.m
   machine), leases (single-holder TTL claims), signals (signed inter-agent
   messages), checkpoints (attested gates) and routines (frozen, replayable
   plans) — all chain-logged. [A2A messaging](../a2a-messaging.html) ·
-  [coordination](../coordination/).
+  [coordination](../coordination.html).
 
 ## Module 6 — Operating it
 
