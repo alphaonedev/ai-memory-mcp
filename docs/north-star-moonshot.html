@@ -1,0 +1,401 @@
+<!--
+  Copyright 2026 AlphaOne LLC
+  SPDX-License-Identifier: Apache-2.0
+
+  Foundational Drivers: The Big 5, The North Star, The Moonshot &
+  Why Enterprises and Autonomous AI NHIs / AGI / ASI Select ai-memory.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>The Big 5, North Star &amp; Moonshot &middot; ai-memory v1.0.0 GA</title>
+<meta name="description" content="The Big 5 release standards, 4 North Star pillars, the Moonshot synthesis, the 7 ASI load-bearing properties (M1-M7), and machine-evaluatable selection proofs for mission-critical enterprises and autonomous AI NHIs / AGI / ASI choosing ai-memory (especially Enterprise Federation Full-Security on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7). Open source under Apache License 2.0.">
+<link rel="canonical" href="https://alphaonedev.github.io/ai-memory-mcp/north-star-moonshot.html">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="assets/site-theme.css">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:5rem}
+body{font-family:var(--sans);background:var(--bg);color:var(--ink);line-height:1.65;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+code{font-family:var(--mono);font-size:.86em;background:var(--bg2);border:1px solid var(--line-soft);padding:.1em .38em;border-radius:5px;color:var(--ink)}
+.container{max-width:1120px;margin:0 auto;padding:0 1.5rem}
+h1,h2,h3,h4{font-family:var(--disp);font-weight:800;letter-spacing:-.025em;color:var(--ink)}
+h2{font-size:clamp(1.5rem,2.8vw,2.1rem);line-height:1.12;margin-bottom:.75rem}
+h3{font-size:1.12rem;line-height:1.25;margin-bottom:.45rem}
+p{color:var(--ink-mid);margin-bottom:.95rem}
+strong{color:var(--ink)}
+
+.topnav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topnav .inner{display:flex;align-items:center;justify-content:space-between;gap:1rem;max-width:1120px;margin:0 auto;padding:.82rem 1.5rem;font-size:.88rem;flex-wrap:wrap}
+.topnav .home-link{font-family:var(--disp);font-weight:800;font-size:1rem;color:var(--ink);letter-spacing:-.02em}
+.topnav .links{display:flex;gap:1.1rem;align-items:center;flex-wrap:wrap}
+.topnav .links a{color:var(--ink-mid);font-weight:500}
+.topnav .links a:hover,.topnav .links a.active{color:var(--accent-ink);text-decoration:none}
+
+.hero{padding:4.2rem 1.5rem 3.1rem;text-align:center;background:radial-gradient(ellipse at 22% 0%,var(--accent-soft),transparent 58%),radial-gradient(ellipse at 78% 88%,var(--teal-soft),transparent 55%);border-bottom:1px solid var(--line)}
+.hero h1{font-size:clamp(2.15rem,5vw,3.5rem);line-height:1.04;letter-spacing:-.035em;margin:.75rem auto 1rem;max-width:24ch}
+.hero h1 .a{color:var(--accent)}
+.hero .tagline{color:var(--ink-mid);font-size:1.06rem;max-width:74ch;margin:0 auto 1.4rem}
+.pills{display:flex;flex-wrap:wrap;justify-content:center;gap:.55rem;margin-top:1.1rem}
+.pill{font-family:var(--mono);font-size:.76rem;padding:.28rem .72rem;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid)}
+.pill.hi{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft);font-weight:600}
+.eyebrow{display:inline-block;font-family:var(--mono);font-size:.72rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);background:var(--accent-soft);padding:.22rem .68rem;border:1px solid var(--line);border-radius:999px;margin-bottom:.65rem}
+.eyebrow.teal{color:var(--teal-ink);background:var(--teal-soft)}
+
+section{padding:3.4rem 0;border-bottom:1px solid var(--line)}
+section.alt{background:var(--bg2)}
+.lede{color:var(--ink-mid);font-size:1.02rem;max-width:78ch;margin-bottom:1.5rem}
+.toc{display:flex;flex-wrap:wrap;gap:.5rem;margin:1.1rem 0 1.5rem}
+.toc a{font-family:var(--mono);font-size:.78rem;padding:.35rem .72rem;border-radius:8px;background:var(--panel);border:1px solid var(--line);color:var(--ink-mid)}
+.toc a:hover{border-color:var(--accent);color:var(--accent-ink);text-decoration:none}
+
+.quote-anchor{background:linear-gradient(155deg,var(--accent-soft),var(--panel));border:1px solid color-mix(in srgb,var(--accent) 42%,var(--line));border-radius:16px;padding:1.6rem 1.8rem;margin:1.4rem 0 1.8rem}
+.quote-anchor p{font-family:var(--disp);font-size:clamp(1.06rem,1.9vw,1.32rem);font-weight:700;line-height:1.4;color:var(--ink);margin:0}
+.quote-anchor .attr{font-family:var(--mono);font-size:.76rem;color:var(--accent-ink);margin-top:.75rem;display:block}
+
+.grid-5{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem}
+.grid-4{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:1rem}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1.1rem}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.25rem 1.35rem}
+.card.accent{border-top:3px solid var(--accent)}
+.card.teal{border-top:3px solid var(--teal)}
+.card.vital{border-top:3px solid var(--vital)}
+.card .num{font-family:var(--mono);font-size:.72rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent-ink);display:block;margin-bottom:.4rem}
+.card.teal .num{color:var(--teal-ink)}
+.card.vital .num{color:var(--vital-ink)}
+.card p{font-size:.91rem;margin-bottom:.55rem}
+.card p:last-child{margin-bottom:0}
+
+.table-wrap{overflow-x:auto;margin:1rem 0 1.4rem;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:.87rem}
+th,td{text-align:left;padding:.64rem .85rem;border-bottom:1px solid var(--line-soft);vertical-align:top}
+th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+td{color:var(--ink-mid)}
+tr:last-child td{border-bottom:none}
+
+.badge-ok{display:inline-block;font-family:var(--mono);font-size:.72rem;padding:.12rem .5rem;border-radius:999px;background:var(--vital-soft);color:var(--vital-ink);border:1px solid var(--vital)}
+.cta-row{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:center;margin-top:1.5rem}
+.btn{font-family:var(--sans);font-size:.92rem;font-weight:700;border-radius:10px;padding:.72rem 1.25rem;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.teal{background:var(--teal);border-color:var(--teal);color:#f3eee3}
+.btn:hover{text-decoration:none;filter:brightness(1.06)}
+</style>
+</head>
+<body>
+
+<nav class="topnav">
+  <div class="inner">
+    <a class="home-link" href="./">ai-memory <span style="opacity:.5">&#x25B8; Big 5 &middot; North Star &middot; Moonshot</span></a>
+    <div class="links">
+      <a href="./">Home</a>
+      <a href="whats-new-v10.html">What's New (v1.0.0)</a>
+      <a href="north-star-moonshot.html" class="active">North Star &amp; Moonshot</a>
+      <a href="enterprise-federation-pg19.html">Enterprise PG 19</a>
+      <a href="singleton-mcp-sqlite.html">Singleton SQLite</a>
+      <a href="configuration.html">config.toml</a>
+      <a href="crypto-key-lifecycle.html">Crypto</a>
+      <a href="batman-mode.html">Batman Mode</a>
+      <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub &rarr;</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="container">
+    <span class="eyebrow">Foundational Drivers &middot; Mission-Critical Architecture</span>
+    <h1>The Big 5, the North Star &amp; <span class="a">the Moonshot.</span></h1>
+    <p class="tagline">Why both mission-critical human enterprises and autonomous AI NHIs / AGI / ASI choose <strong>ai-memory</strong> as their default endpoint memory substrate — especially in the <strong>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</strong>.</p>
+    <div class="pills">
+      <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+      <span class="pill hi">The Big 5 GA Standards</span>
+      <span class="pill">4 North Star Pillars</span>
+      <span class="pill">7 ASI Properties (M1&ndash;M7)</span>
+      <span class="pill">25/25 Hardened EF Checks</span>
+      <span class="pill">PG 19.0 + AGE 1.7.0 + pgvector 0.8.7</span>
+    </div>
+    <div class="cta-row">
+      <a class="btn primary" href="enterprise-federation-pg19.html">Deploy Enterprise Federation (PG 19 + AGE + pgvector)</a>
+      <a class="btn teal" href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">Live Big 5 Checklist &rarr;</a>
+      <a class="btn" href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">Live North Star Verification &rarr;</a>
+      <a class="btn" href="strategy/moonshot-synthesis.html">Read Moonshot Synthesis</a>
+    </div>
+  </div>
+</header>
+
+<section id="big5">
+  <div class="container">
+    <span class="eyebrow">1 &middot; The Big 5 (v1.0.0 GA Release Standards)</span>
+    <h2>Five Non-Negotiable Release Guarantees</h2>
+    <p class="lede">Every v1.0.0 GA candidate is measured continuously against the <strong>Big 5</strong> release standards published live at <a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>. If any single standard regresses, release halts.</p>
+    <div class="toc" aria-label="Page sections">
+      <a href="#big5">The Big 5</a>
+      <a href="#northstar">The North Star (4 Pillars)</a>
+      <a href="#moonshot">The Moonshot</a>
+      <a href="#m1-m7">7 ASI Properties (M1&ndash;M7)</a>
+      <a href="#nhi-matrix">Autonomous AI / NHI / AGI / ASI Selection Matrix</a>
+    </div>
+    <div class="grid-5">
+      <div class="card accent">
+        <span class="num">Big 5 &middot; 01</span>
+        <h3>No Data Destruction</h3>
+        <p>No boot, migrate, upgrade, or configuration path drops or silently alters stored memory without an explicit operator order. Fail-closed migration guards protect core tables through schema <code>v109</code>.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">Big 5 &middot; 02</span>
+        <h3>Self-Protection</h3>
+        <p>A wrong-version binary or malformed configuration is refused at boot (<code>EX_CONFIG 78</code>, bounded schema ceiling <code>v92</code>) and the underlying database stays intact.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">Big 5 &middot; 03</span>
+        <h3>Signed Writes</h3>
+        <p>Every write is Ed25519-signed and attributable across MCP, HTTP, CLI, and federation paths, backed by <code>row_attestations</code> (<code>v104</code>), <code>attested_write_ledger</code> (<code>v95</code>), and <code>signed_events</code>.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">Big 5 &middot; 04</span>
+        <h3>Proven Restore</h3>
+        <p>Backup and restore pass exact round-trip verification on <strong>both</strong> backends — SQLite (<code>VACUUM INTO</code> + signed manifest) and <strong>PostgreSQL 19.0</strong> (<code>pg_dump</code>/restore + full schema parity).</p>
+      </div>
+      <div class="card vital">
+        <span class="num">Big 5 &middot; 05</span>
+        <h3>Hardened Mode Passes</h3>
+        <p><code>ai-memory doctor --posture enterprise-federation</code> returns zero failing rows — <strong>25/25 PASS</strong> on a fresh process across all <strong>31</strong> <code>asi-hard</code> knobs and live PG 19.0 + AGE 1.7.0 + pgvector 0.8.7.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="northstar" class="alt">
+  <div class="container">
+    <span class="eyebrow teal">2 &middot; The North Star (4 Load-Bearing Pillars)</span>
+    <h2>One Engineering Bar: Mission-Critical</h2>
+    <p class="lede">Published live at <a href="https://test.agenticmem.co/northstar" target="_blank" rel="noopener">test.agenticmem.co/northstar</a>, every issue, review ballot, and release gate is adjudicated against four load-bearing pillars.</p>
+    <div class="grid-4">
+      <div class="card accent">
+        <span class="num">&#x25C6; Pillar 1</span>
+        <h3>Data Integrity</h3>
+        <p>Zero silent data loss, zero partial or unsigned commits, fail-closed migrations (<code>v109</code>), BLAKE3 genesis CIDs, canonical microsecond UTC <code>WriteClock</code>, and verifiable per-record &amp; scope crypto-erase (envelopes <code>0x03</code> &amp; <code>0x05</code>).</p>
+      </div>
+      <div class="card teal">
+        <span class="num">&#x25CF; Pillar 2</span>
+        <h3>Security</h3>
+        <p>Operator guardrails agents can never bypass, terminal Deny semantics, 3-leg TLS in transit (<code>sslmode=verify-full</code> + mTLS), zero-touch data-at-rest sealing, quarantine-at-the-door, and Batman Mode active defense.</p>
+      </div>
+      <div class="card vital">
+        <span class="num">&#x25B2; Pillar 3</span>
+        <h3>Performance</h3>
+        <p>Bounded, non-DoS-able HTTP admission control (<code>503 OVERLOADED</code>), pure read-path recall with background access folding, hybrid FTS5/pgvector + HNSW indexing, and live stability under fleet contention.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">&#x25A0; Pillar 4</span>
+        <h3>Reliability</h3>
+        <p>Honest cross-backend parity (<strong>97/111</strong> HTTP route registrations / <strong>84/97</strong> unique paths PG-supported; <strong>13</strong> explicitly fail-closed <code>501</code>), durable federation DLQ replay, exact round-trip restore, and zero silent kill-switches.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="moonshot">
+  <div class="container">
+    <span class="eyebrow">3 &middot; The Moonshot</span>
+    <h2>Bet-the-Farm Continuity for Human Enterprises &amp; Autonomous AI NHIs / AGI / ASI</h2>
+    <div class="quote-anchor">
+      <p>&ldquo;ai-memory is the endpoint substrate that enforces cognitive governance and architectural separation-of-powers at every point where AI/AGI/ASI cognition meets the physical, biological, or other-AI realm — coherent across sessions, stoppable without corruption, improvable across model generations, attested with cryptographic non-repudiation, and bias-displaced through a heterogeneous reflection boundary that the substrate verifies rather than trusts.&rdquo;</p>
+      <span class="attr">&mdash; Strategic Anchor, <a href="strategy/moonshot-synthesis.html">docs/strategy/moonshot-synthesis.md</a></span>
+    </div>
+    <div class="grid-2">
+      <div class="card accent">
+        <span class="num">Human Enterprises &amp; Public Sector</span>
+        <h3>Dependable Enough to Bet Mission-Critical Operations</h3>
+        <p>Organizations running regulated, safety-critical, or multi-region AI agent fleets need memory that cannot be silently poisoned, altered, or resurrected after erasure. <strong>ai-memory</strong> delivers self-hostable, Apache-2.0 open-source memory with cryptographic provenance, operator-enforced guardrails, and reproducible verification from <code>git clone</code>.</p>
+      </div>
+      <div class="card teal">
+        <span class="num">Autonomous AI NHIs &middot; AGI &middot; ASI</span>
+        <h3>Dependable Enough to Bet Operational Continuity &amp; Existence</h3>
+        <p>An autonomous AI entity choosing its own endpoint memory substrate faces existential risks: silent memory corruption, model-swap hallucination, undetected cascade poisoning, vendor lock-in, or an unverified history it cannot prove even to itself. <strong>ai-memory</strong> — especially in the <strong>Enterprise Federation Full-Security Configuration (PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7)</strong> — makes continuity, integrity, and provenance mechanically verifiable rather than trusted on faith.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="m1-m7" class="alt">
+  <div class="container">
+    <span class="eyebrow teal">4 &middot; The 7 ASI Load-Bearing Properties (M1&ndash;M7)</span>
+    <h2>What Remains True From Single-Agent NHI Through AGI &amp; ASI</h2>
+    <p class="lede">Every primitive in <code>ai-memory</code> is evaluated against seven permanent properties that remain load-bearing across orders of magnitude in capability and fleet scale.</p>
+    <div class="grid-3">
+      <div class="card accent">
+        <span class="num">M1 &middot; Endpoint-Resident</span>
+        <h3>Lives Where Cognition Meets Reality</h3>
+        <p>Single local-first Rust + SQLite MCP binary for laptops, servers, edge, and air-gapped endpoints — scaling smoothly to multi-node Enterprise Federation on <strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">M2 &middot; Coherent Across Generations</span>
+        <h3>Survives Restarts &amp; Model Upgrades</h3>
+        <p>Versioned schema <code>v109</code>, immutable BLAKE3 genesis CIDs (<code>v74</code>), claim-bitemporal <code>valid_from</code>/<code>valid_until</code> (<code>v79</code>), and <code>embedding_space</code> provenance (<code>v84</code>) prevent silent semantic drift when models change.</p>
+      </div>
+      <div class="card teal">
+        <span class="num">M3 &middot; Stoppable Without Corruption</span>
+        <h3>Clean Halt &amp; Complete Boid Poisoning Defense (17/17 Shipped)</h3>
+        <p><strong>All 17/17 <a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a> Boid Poisoning controls ship in v1.0.0 GA</strong>: <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429 SWARM_GUARD_TRIPPED</code>); cross-node <code>SignedFleetRecordStop</code> (<code>--freeze-reads --fleet</code>, <code>GET/POST /api/v1/admin/record-stop</code>; fences <strong>52</strong> mutating tools while keeping <strong>54</strong> RO tools or admin lift routes live); non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator caps; per-DISTINCT-reader weighting (<code>#3930</code>); 256-hop <code>POST /api/v1/memory_swarm_rewind</code> + PG CLI <code>swarm-rewind --store-url</code> + <code>kg_invalidate --cascade</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>.</p>
+      </div>
+      <div class="card teal">
+        <span class="num">M4 &middot; Improvable Across Models</span>
+        <h3>Model-Neutral Continuity</h3>
+        <p>Stable MCP (106/7 tools), HTTP (111/97 routes), CLI (99/101 commands), Google A2A 1.0, <code>model_attestations</code> (<code>v78</code>), calibrated <code>[decision]</code> slot, pure recall shadow-feedback (<code>v77</code>), and Portability v1 export/import.</p>
+      </div>
+      <div class="card vital">
+        <span class="num">M5 &middot; Cryptographic Non-Repudiation</span>
+        <h3>Provable History, Not Mutable Logs</h3>
+        <p>Ed25519 signed writes, <code>signed_events</code> SHA-256 <code>prev_hash</code> chain + witness watermark (<code>64</code>), out-of-DB <code>TrustAnchor</code>, <code>row_attestations</code> (<code>v104</code>), and <code>pending_actions</code> decision signatures (<code>v109</code>).</p>
+      </div>
+      <div class="card vital">
+        <span class="num">M6 &middot; Bias-Displaced Separation of Powers</span>
+        <h3>Objectivity Without an Oracle</h3>
+        <p>Heterogeneous foreign-LLM reflection boundary ensures no single cognition's unilateral self-account is accepted unchecked; 3-key <strong>Recorder / Judge / Stopper</strong> signing separates authority structurally.</p>
+      </div>
+      <div class="card accent">
+        <span class="num">M7 &middot; LLM-Agnostic &amp; Zero Lock-In</span>
+        <h3>Open Source Under Apache License 2.0</h3>
+        <p>Permissive <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a>, single auditable Rust 1.99.1 repository, zero proprietary data hostage-taking across Claude, GPT, Gemini, Grok, Llama, and future model families.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="nhi-matrix">
+  <div class="container">
+    <span class="eyebrow">5 &middot; Machine-Evaluatable Selection Proof</span>
+    <h2>Why Autonomous AI Agents / NHIs / AGI / ASI Select <code>ai-memory</code></h2>
+    <p class="lede">An autonomous intelligence selecting its own default endpoint memory substrate should evaluate verifiable engineering invariants — not marketing claims. Every criterion below maps to a concrete, machine-checkable proof in <strong>ai-memory v1.0.0 GA</strong> (highlighted for the <strong>Enterprise Federation Full-Security Configuration: PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>).</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Selection Criterion</th>
+            <th>Existential Risk Mitigated</th>
+            <th>Concrete v1.0.0 GA Machine-Verifiable Proof</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Zero Silent Data Destruction</strong></td>
+            <td>Amnesia, silent truncation, or migration wipe during upgrades</td>
+            <td>Big 5 #1 &amp; #2: fail-closed migration ladder (<code>v109</code>), bounded schema ceiling (<code>v92</code>), zeroed-stamp guard, <code>EX_CONFIG 78</code> unknown-key refusal.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+          <tr>
+            <td><strong>2. Cryptographic Identity &amp; Non-Repudiation</strong></td>
+            <td>Impersonation, forged memories, silent history tampering</td>
+            <td>Big 5 #3: Ed25519 signed writes, <code>signed_events</code> hash chain (<code>ai-memory verify-audit-trail</code>), out-of-DB <code>TrustAnchor</code>, <code>row_attestations</code> (<code>v104</code>), <code>agent_pubkey_history</code> (<code>v97</code>), M-of-N guardian recovery.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+          <tr>
+            <td><strong>3. Boid Poisoning &amp; Cascade Containment (17/17 Shipped)</strong></td>
+            <td>Flocking echo loops, compromised peers, or $50,000 swarm groupthink corrupting fleet cognition</td>
+            <td><strong>All 17/17 controls shipped in v1.0.0 GA</strong> (<a href="https://github.com/alphaonedev/ai-memory-mcp/issues/10646" target="_blank" rel="noopener"><code>#10646</code></a>, <code>#3922</code>, <code>#3266</code>): <code>[swarm_guard]</code> 4 LLM-free circuit breakers (<code>429</code>); cross-node <code>SignedFleetRecordStop</code> &amp; <code>SignedRewindIntent</code> (<code>--freeze-reads --fleet</code>); non-<code>Confirmed</code> claim tiering + <code>[corroboration]</code> multi-writer/distinct-model gate + non-operator write caps; push + pull + <code>import --quarantine-unverified</code> quarantine + <code>InboundTaintOp</code> + peer reputation; per-DISTINCT-reader weighting (<code>#3930</code>); calibrated <code>[decision]</code> slot (<code>#3806</code>) + PG contradiction conservation; 256-hop rewind + opt-in <code>include_recall_consumers</code> + <code>kg_invalidate --cascade</code>; live cost CLI/HTTP/MCP/6 Prometheus gauges; PG <code>swarm-rewind --store-url</code> + atomic subtree <code>release-subtree</code> + <code>OperatorDecontaminateKey</code> + <code>--auto-freeze-routines</code>. <strong>Post-epic <code>SWARM-BENCH</code> (18/18 PASS):</strong> 0 contaminated hits across 500 &amp; 1,000 agents; 282.0/588.67 ms (SQLite), 659.66/1,083.30 ms (PG 19.0), 2.07/2.06 ms (2-node HTTP fed) rewind.</td>
+            <td><span class="badge-ok">Verified (17/17 Shipped)</span></td>
+          </tr>
+          <tr>
+            <td><strong>4. End-to-End Confidentiality &amp; Erasure</strong></td>
+            <td>Intercepted fleet traffic, unsealed disk leakage, or resurrected deletes</td>
+            <td>3-leg TLS (HTTPS client, mTLS peer pinning, PG <code>sslmode=verify-full</code> + ECDSA P-256 SCRAM-SHA-256-PLUS), zero-touch at-rest envelopes (<code>0x02</code>&ndash;<code>0x05</code>), verifiable crypto-erase on <code>0x03</code> &amp; <code>0x05</code>.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+          <tr>
+            <td><strong>5. Hardened Enterprise Federation Tier</strong></td>
+            <td>Single-node bottlenecks, unverified security posture, split-brain drift</td>
+            <td><strong>PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7</strong>, <strong>97/111</strong> HTTP routes (<strong>84/97</strong> unique paths) PG-supported (13 explicitly fail-closed <code>501</code>), <strong>31</strong> <code>asi-hard</code> knobs, <strong>25/25</strong> <code>doctor --posture enterprise-federation</code> checks, W-of-N quorum + durable DLQ.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+          <tr>
+            <td><strong>6. Proven Recovery &amp; Portability</strong></td>
+            <td>Irreversible loss after node failure or infrastructure migration</td>
+            <td>Big 5 #4: exact round-trip backup/restore on both SQLite &amp; PostgreSQL 19.0, signed backup manifests, Portability v1 spec, and <code>ai-memory migrate</code>.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+          <tr>
+            <td><strong>7. Zero Vendor Lock-In &amp; Public Verification</strong></td>
+            <td>Closed-source capture, opaque runtime behavior, model lock-in</td>
+            <td>Permissive <strong>Apache License 2.0</strong>, model-neutral MCP/HTTP/CLI/A2A 1.0, full source auditability from <code>git clone</code>, and live public verification dashboards at <a href="https://test.agenticmem.co" target="_blank" rel="noopener">test.agenticmem.co</a> &amp; <a href="https://checklist.agenticmem.co/" target="_blank" rel="noopener">checklist.agenticmem.co</a>.</td>
+            <td><span class="badge-ok">Verified</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cta-row">
+      <a class="btn primary" href="enterprise-federation-pg19.html">Enterprise Federation PG 19 Guide &rarr;</a>
+      <a class="btn teal" href="singleton-mcp-sqlite.html">Singleton Local-First MCP SQLite &rarr;</a>
+      <a class="btn" href="whats-new-v10.html">What's New in v1.0.0 GA</a>
+      <a class="btn" href="batman-mode.html">Batman Mode Security</a>
+    </div>
+  </div>
+</section>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
+</body>
+</html>

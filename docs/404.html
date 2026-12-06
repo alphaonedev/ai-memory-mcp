@@ -3,54 +3,122 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Redirecting… · ai-memory docs</title>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>Redirecting&hellip; &middot; ai-memory docs</title>
 <script>
-// The Markdown docs are rendered to .html by Jekyll. Any request for the
-// legacy .md URL (old links, bookmarks) is transparently sent to the
-// rendered .html page so nothing 404s.
+// Markdown sources render to .html via Jekyll. Legacy .../foo.md bookmarks
+// hit this 404 shell (raw .md is not published) and are sent to .../foo.html.
 (function () {
   var p = location.pathname;
-  if (/\.md$/i.test(p)) {
-    location.replace(p.replace(/\.md$/i, ".html") + location.search + location.hash);
-  }
+  if (!/\.md$/i.test(p)) return;
+  var target = p.replace(/\.md$/i, ".html") + location.search + location.hash;
+  var m = document.createElement("meta");
+  m.httpEquiv = "refresh";
+  m.content = "0;url=" + target;
+  document.head.appendChild(m);
+  location.replace(target);
 })();
 </script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="/ai-memory-mcp/assets/site-theme.css">
 <style>
-:root{--bg:#000;--text:#e9e9e9;--muted:#9a9a9a;--p3:#c8a2ff;--border:#262626;
---mono:"SF Mono","Cascadia Code",Consolas,monospace;
---sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
 display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center}
-.box{max-width:520px;padding:2rem 1.5rem}
-.code{font-family:var(--mono);font-size:3.4rem;color:var(--p3);letter-spacing:-.03em;margin:0}
-h1{font-size:1.4rem;margin:.6rem 0 .4rem;color:#fff}
-p{color:var(--muted);line-height:1.7}
-.actions{margin-top:1.6rem;display:flex;gap:.8rem;justify-content:center;flex-wrap:wrap}
-a.btn{font-size:.92rem;text-decoration:none;border:1px solid var(--border);border-radius:9px;
-padding:.55rem 1rem;color:var(--text)}
-a.btn.primary{background:var(--p3);color:#000;border-color:var(--p3);font-weight:600}
-a.btn:hover{border-color:var(--p3)}
-.note{margin-top:1.4rem;font-family:var(--mono);font-size:.78rem;color:#666}
+.box{max-width:560px;padding:2.2rem 1.5rem}
+.code{font-family:var(--mono);font-size:3.4rem;color:var(--accent);letter-spacing:-.03em;margin:0;font-weight:700}
+h1{font-family:var(--disp);font-size:1.5rem;margin:.6rem 0 .5rem;color:var(--ink)}
+p{color:var(--ink-mid);line-height:1.7}
+.actions{margin-top:1.6rem;display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap}
+a.btn{font-size:.9rem;font-weight:600;text-decoration:none;border:1px solid var(--line);border-radius:9px;
+padding:.55rem 1rem;color:var(--ink);background:var(--panel)}
+a.btn.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
+a.btn:hover{border-color:var(--accent)}
+.note{margin-top:1.5rem;font-family:var(--mono);font-size:.78rem;color:var(--ink-soft)}
 </style>
 </head>
 <body>
 <div class="box" id="fallback" style="display:none">
   <p class="code">404</p>
   <h1>Page not found</h1>
-  <p>That page doesn’t exist here. If you followed a <code>.md</code> link it should have redirected automatically — otherwise try the documentation home.</p>
+  <p>That page doesn&rsquo;t exist here. If you followed a <code>.md</code> link it should have redirected automatically &mdash; otherwise try the documentation home.</p>
   <div class="actions">
     <a class="btn primary" href="/ai-memory-mcp/">Documentation home</a>
     <a class="btn" href="/ai-memory-mcp/at-a-glance.html">Atlas</a>
+    <a class="btn" href="/ai-memory-mcp/configuration.html">config.toml Reference</a>
+    <a class="btn" href="/ai-memory-mcp/singleton-mcp-sqlite.html">Singleton SQLite</a>
+    <a class="btn" href="/ai-memory-mcp/enterprise-federation-pg19.html">Enterprise PG 19</a>
+    <a class="btn" href="/ai-memory-mcp/crypto-key-lifecycle.html">Crypto Lifecycle</a>
+    <a class="btn" href="/ai-memory-mcp/batman-mode.html">Batman Mode</a>
     <a class="btn" href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
   </div>
-  <div class="note">ai-memory · v1.0.0 · Apache-2.0</div>
+  <div class="note">ai-memory &middot; v1.0.0 GA &middot; Apache-2.0</div>
 </div>
 <script>
-// Only reveal the 404 UI when we are NOT mid-redirect (genuine miss).
+try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
 if (!/\.md$/i.test(location.pathname)) {
   document.getElementById("fallback").style.display = "block";
 }
+</script>
+
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
 </script>
 </body>
 </html>

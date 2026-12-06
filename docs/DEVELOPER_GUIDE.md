@@ -428,7 +428,7 @@ The `config.rs` module defines 4 feature tiers that gate functionality:
 | `smart` | Yes | Yes | Adds LLM-backed expansion / auto-tag / contradiction detection |
 | `autonomous` | Yes | Yes | Adds cross-encoder reranking + autonomous behaviors |
 
-The tier gates **capabilities** (embedder / LLM / reranker), not the advertised tool count — the tool surface is selected separately by `--profile` (8 advertised at `core` — 7 callable + the bootstrap — and 103 at `full`). Tier is set at startup via `ai-memory mcp --tier <tier>` and cannot be changed at runtime. Post-#1067 the LLM is provider-agnostic (`AI_MEMORY_LLM_BACKEND`), not Ollama-only. The `memory_capabilities` tool reports the active tier and which features are available, allowing AI clients to adapt their behavior.
+The tier gates **capabilities** (embedder / LLM / reranker), not the advertised tool count — the tool surface is selected separately by `--profile` (8 advertised at `core` — 7 callable + the bootstrap — and 106 advertised / 105 callable at `full`). Tier is set at startup via `ai-memory mcp --tier <tier>` and cannot be changed at runtime. Post-#1067 the LLM is provider-agnostic (`AI_MEMORY_LLM_BACKEND`), not Ollama-only. The `memory_capabilities` tool reports the active tier and which features are available, allowing AI clients to adapt their behavior.
 
 > **Note:** Configuration is loaded once at process startup. Changes to `config.toml` require restarting the ai-memory process (MCP server, HTTP daemon, or CLI) to take effect.
 
@@ -864,7 +864,7 @@ ai-memory serve --host 127.0.0.1 --port 9077
 
 ### `mcp`
 
-Run as an MCP tool server over stdio. This is the primary integration path for any MCP-compatible AI client. The `--profile full` surface advertises 104 entries (103 callable memory tools + the always-on `memory_capabilities` bootstrap); the default `--profile core` ships 7 + the bootstrap (8 advertised).
+Run as an MCP tool server over stdio. This is the primary integration path for any MCP-compatible AI client. The `--profile full` surface advertises 106 entries (105 callable memory tools + the always-on `memory_capabilities` bootstrap); the default `--profile core` ships 7 + the bootstrap (8 advertised).
 
 ```bash
 ai-memory mcp

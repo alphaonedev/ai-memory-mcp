@@ -50,24 +50,24 @@ This rule and its enforcement are part of #1389; see also #1388 (RCA) and policy
 
 Before proposing any change to this repository, load the following into context:
 
-- [`docs/AI_DEVELOPER_WORKFLOW.md`](docs/AI_DEVELOPER_WORKFLOW.md) — the eight-phase
+- [`docs/AI_DEVELOPER_WORKFLOW.md`](AI_DEVELOPER_WORKFLOW.md) — the eight-phase
   workflow every AI session must follow (recall → plan → branch → implement → gates →
   self-review → PR → handoff).
-- [`docs/AI_DEVELOPER_GOVERNANCE.md`](docs/AI_DEVELOPER_GOVERNANCE.md) — authority
+- [`docs/AI_DEVELOPER_GOVERNANCE.md`](AI_DEVELOPER_GOVERNANCE.md) — authority
   classes (Trivial / Standard / Sensitive / Restricted), attribution rules, security
   policy, memory governance, and the hard prohibitions you must never violate.
-- [`docs/ENGINEERING_STANDARDS.md`](docs/ENGINEERING_STANDARDS.md) — code, test,
+- [`docs/ENGINEERING_STANDARDS.md`](ENGINEERING_STANDARDS.md) — code, test,
   security, and release standards.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor procedures.
+- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — contributor procedures.
 
 ### Loading project memory at session start
 
 The mechanical guarantee is the SessionStart hook documented in
-[`docs/integrations/claude-code.md`](docs/integrations/claude-code.md).
+[`docs/integrations/claude-code.md`](integrations/claude-code.md).
 Install it once; every fresh Claude Code session boots with relevant
 memory context already in the system prompt — no model proactivity
 required. See the full agent matrix in
-[`docs/integrations/README.md`](docs/integrations/README.md).
+[`docs/integrations/README.md`](integrations/README.md).
 
 If the hook is not installed (cold-start fallback), call
 `memory_session_start` followed by `memory_recall <task topic>` before
@@ -86,7 +86,7 @@ It gives Claude symbol-precision navigation (`go-to-definition`,
 `find-all-references`, `incoming-calls`, `workspace-symbol`) rather
 than grep-and-read on ambiguous text matches.
 
-Configured in [`.claude/settings.json`](.claude/settings.json) at v0.7.0
+Configured in `.claude/settings.json` at v0.7.0
 ship.
 
 **One-time per-developer setup:**
@@ -189,7 +189,7 @@ Safeguards"); HARD-BLOCK on any violation.
 
 Every commit you author must end with a `Co-Authored-By:` trailer naming the model.
 Every PR you open must include the **AI involvement** section described in
-[`AI_DEVELOPER_WORKFLOW.md` §8.2](docs/AI_DEVELOPER_WORKFLOW.md).
+[`AI_DEVELOPER_WORKFLOW.md` §8.2](AI_DEVELOPER_WORKFLOW.md).
 
 ---
 
@@ -221,7 +221,7 @@ guard is load-bearing). An interrupted run once left a cross-tenant federated-wr
 authorization bypass in the tree and a `git add -A` pushed it to a PR branch (#3118,
 caught before merge). Stage explicitly, read the staged diff, and recover a mutated tree
 with `scripts/check-cert-removal-proof.sh --force-restore`. Full SOP:
-[`AI_DEVELOPER_WORKFLOW.md` §5.6](docs/AI_DEVELOPER_WORKFLOW.md).
+[`AI_DEVELOPER_WORKFLOW.md` §5.6](AI_DEVELOPER_WORKFLOW.md).
 
 ### Local coverage (matching CI's `coverage.yml`)
 

@@ -295,7 +295,7 @@ command: ai-memory
 args:    ["mcp"]
 # optionally:
 #   ["--db", "/path/to/ai-memory.db", "mcp", "--tier", "semantic"]
-#   ["mcp", "--profile", "full"]  # advertise all 106 entries (103 tools + bootstrap)
+#   ["mcp", "--profile", "full"]  # advertise all 106 entries (105 tools + bootstrap)
 ```
 
 That's it. ai-memory speaks MCP 2024-11-05 protocol (the full supported set is
@@ -303,7 +303,7 @@ That's it. ai-memory speaks MCP 2024-11-05 protocol (the full supported set is
 unsupported or missing `protocolVersion` is answered with the newest supported
 revision and a stderr downgrade diagnostic, #6157), advertises 8
 entries by default (7 tools + the always-on `memory_capabilities`
-bootstrap) and 104 with `--profile full` (105 callable tools + the
+bootstrap) and 106 with `--profile full` (105 callable tools + the
 bootstrap). Per-harness
 copy-paste recipes live in [`docs/integrations/`](integrations/):
 **aider**, **claude-agent-sdk**, **cline**, **codex-cli**, **cody**,

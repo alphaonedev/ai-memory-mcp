@@ -3,90 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ page.title | default: page.path | replace: ".md", "" | split: "/" | last | replace: "-", " " | replace: "_", " " }} · ai-memory docs</title>
-<meta name="description" content="ai-memory v1.0.0 documentation — {{ page.path | replace: '.md', '' | split: '/' | last | replace: '-', ' ' }}.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0c0b08">
+<title>{{ page.title | default: page.path | replace: ".md", "" | split: "/" | last | replace: "-", " " | replace: "_", " " }} &middot; ai-memory docs</title>
+<meta name="description" content="ai-memory v1.0.0 GA documentation — {{ page.path | replace: '.md', '' | split: '/' | last | replace: '-', ' ' }}.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="{{ '/assets/site-theme.css' | relative_url }}">
 <style>
-:root{
-  --bg:#000; --bg-raised:#0a0a0a; --bg-card:#111; --bg-code:#141414;
-  --border:#262626; --border-hl:#3d3d3d;
-  --text:#e9e9e9; --text-muted:#9a9a9a; --text-dim:#666;
-  --p1:#6ee7ff; --p2:#ffb86b; --p3:#c8a2ff;
-  --good:#3fb950; --warn:#ffb86b; --bad:#f85149;
-  --accent:#c8a2ff;
-  --font-mono:"SF Mono","Cascadia Code","Fira Code",Consolas,monospace;
-  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font-sans);font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-a{color:var(--accent);text-decoration:none}
-a:hover{text-decoration:underline}
-.topbar{position:sticky;top:0;z-index:20;background:rgba(0,0,0,.82);backdrop-filter:saturate(180%) blur(12px);-webkit-backdrop-filter:saturate(180%) blur(12px);border-bottom:1px solid var(--border);padding:.7rem 1.4rem;display:flex;align-items:center;gap:1.4rem}
-.topbar .brand{font-weight:700;letter-spacing:-.02em;color:#fff;font-size:1.02rem}
-.topbar .brand span{color:var(--p3)}
-.topbar .ver{font-family:var(--font-mono);font-size:.7rem;color:var(--p3);border:1px solid var(--border-hl);border-radius:999px;padding:.12rem .55rem;margin-left:.1rem}
-.topbar nav{display:flex;gap:1.25rem;margin-left:auto;font-size:.9rem}
-.topbar nav a{color:var(--text-muted)}
-.topbar nav a:hover{color:#fff;text-decoration:none}
-main{max-width:850px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.72;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--accent-ink);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+.topbar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:saturate(180%) blur(12px);-webkit-backdrop-filter:saturate(180%) blur(12px);border-bottom:1px solid var(--line);padding:.7rem 1.4rem;display:flex;align-items:center;gap:1.25rem}
+.topbar .brand{font-family:var(--disp);font-weight:800;letter-spacing:-.02em;color:var(--ink);font-size:1.05rem}
+.topbar .brand span{color:var(--accent)}
+.topbar .ver{font-family:var(--mono);font-size:.7rem;color:var(--accent-ink);background:var(--accent-soft);border:1px solid var(--line);border-radius:999px;padding:.12rem .55rem;margin-left:.1rem}
+.topbar nav{display:flex;gap:1.15rem;margin-left:auto;font-size:.88rem;flex-wrap:wrap}
+.topbar nav a{color:var(--ink-mid);font-weight:500}
+.topbar nav a:hover{color:var(--ink);text-decoration:none}
+main{max-width:860px;margin:0 auto;padding:3.2rem 1.5rem 6rem}
 main>h1:first-child{margin-top:0}
-main h1{font-size:2.15rem;line-height:1.18;letter-spacing:-.025em;margin:1.4em 0 .55em;color:#fff;font-weight:750}
-main h2{font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--border);color:#fff;letter-spacing:-.015em;font-weight:680}
-main h3{font-size:1.22rem;margin:1.9em 0 .55em;color:#fff;font-weight:640}
-main h4{font-size:1.02rem;margin:1.6em 0 .45em;color:var(--text)}
-main h5,main h6{font-size:.92rem;margin:1.4em 0 .4em;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em}
-main p{margin:.95em 0}
-main ul,main ol{padding-left:1.45em;margin:.95em 0}
+main h1{font-family:var(--disp);font-size:2.15rem;line-height:1.15;letter-spacing:-.025em;margin:1.4em 0 .55em;color:var(--ink);font-weight:800}
+main h2{font-family:var(--disp);font-size:1.5rem;margin:2.3em 0 .75em;padding-bottom:.32em;border-bottom:1px solid var(--line);color:var(--ink);letter-spacing:-.015em;font-weight:700}
+main h3{font-family:var(--disp);font-size:1.22rem;margin:1.9em 0 .55em;color:var(--ink);font-weight:700}
+main h4{font-family:var(--disp);font-size:1.02rem;margin:1.6em 0 .45em;color:var(--ink)}
+main h5,main h6{font-family:var(--mono);font-size:.86rem;margin:1.4em 0 .4em;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em}
+main p{margin:.95em 0;color:var(--ink-mid)}
+main ul,main ol{padding-left:1.45em;margin:.95em 0;color:var(--ink-mid)}
 main li{margin:.38em 0}
 main li>ul,main li>ol{margin:.38em 0}
-main strong{color:#fff;font-weight:640}
-main code{font-family:var(--font-mono);font-size:.85em;background:var(--bg-code);border:1px solid var(--border);border-radius:5px;padding:.12em .42em;color:#e9e9e9}
-main pre{background:var(--bg-code);border:1px solid var(--border);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
-main pre code{background:none;border:none;padding:0;font-size:.835rem;color:#e9e9e9}
-main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--p3);background:var(--bg-raised);border-radius:0 9px 9px 0;color:var(--text-muted)}
+main strong{color:var(--ink);font-weight:600}
+main code{font-family:var(--mono);font-size:.85em;background:var(--bg2);border:1px solid var(--line-soft);border-radius:5px;padding:.1em .4em;color:var(--ink)}
+main pre{background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:1.05rem 1.2rem;overflow:auto;margin:1.25em 0;line-height:1.55}
+main pre code{background:none;border:none;padding:0;font-size:.835rem;color:var(--ink)}
+main blockquote{margin:1.3em 0;padding:.7em 1.15em;border-left:3px solid var(--accent);background:var(--panel);border-radius:0 9px 9px 0;color:var(--ink-mid)}
 main blockquote p{margin:.35em 0}
-main blockquote strong{color:var(--p3)}
+main blockquote strong{color:var(--accent-ink)}
 main table{border-collapse:collapse;width:100%;margin:1.4em 0;font-size:.91rem;display:block;overflow-x:auto}
-main th,main td{border:1px solid var(--border);padding:.56em .85em;text-align:left;vertical-align:top}
-main th{background:var(--bg-card);color:#fff;font-weight:620;white-space:nowrap}
-main tbody tr:nth-child(2n) td{background:var(--bg-raised)}
+main th,main td{border:1px solid var(--line);padding:.56em .85em;text-align:left;vertical-align:top}
+main th{background:var(--raise);color:var(--ink);font-family:var(--mono);font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;font-weight:600;white-space:nowrap}
+main td{color:var(--ink-mid)}
+main tbody tr:nth-child(2n) td{background:var(--panel)}
 main td code{white-space:nowrap}
-main hr{border:none;border-top:1px solid var(--border);margin:2.4em 0}
+main hr{border:none;border-top:1px solid var(--line);margin:2.4em 0}
 main img{max-width:100%;border-radius:8px}
 main h1,main h2,main h3,main h4{scroll-margin-top:5rem}
-main kbd{font-family:var(--font-mono);font-size:.8em;background:var(--bg-elev,#161616);border:1px solid var(--border-hl);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--border-hl)}
-/* rouge syntax highlighting — dark */
+main kbd{font-family:var(--mono);font-size:.8em;background:var(--panel);border:1px solid var(--line-strong);border-radius:5px;padding:.1em .4em;box-shadow:0 1px 0 var(--line-strong)}
+/* rouge syntax highlighting — AgenticMem palette */
 .highlight{background:none}
-.highlight .c,.highlight .ch,.highlight .cm,.highlight .c1,.highlight .cs,.highlight .cd{color:#6a737d;font-style:italic}
-.highlight .k,.highlight .kc,.highlight .kd,.highlight .kn,.highlight .kp,.highlight .kr,.highlight .kt{color:#c8a2ff}
-.highlight .s,.highlight .sa,.highlight .sb,.highlight .sc,.highlight .sd,.highlight .s2,.highlight .se,.highlight .sh,.highlight .si,.highlight .sx,.highlight .sr,.highlight .s1,.highlight .ss{color:#7ee787}
-.highlight .nb,.highlight .bp{color:#6ee7ff}
-.highlight .nf,.highlight .fm{color:#6ee7ff}
-.highlight .nc,.highlight .nn{color:#ffb86b}
-.highlight .nt{color:#7ee787}
-.highlight .na{color:#ffb86b}
-.highlight .nv,.highlight .vc,.highlight .vg,.highlight .vi{color:#e9e9e9}
-.highlight .mi,.highlight .mf,.highlight .mh,.highlight .mo,.highlight .il,.highlight .m{color:#ffb86b}
-.highlight .o,.highlight .ow,.highlight .p{color:#9a9a9a}
-.highlight .gd{color:#f85149}.highlight .gi{color:#3fb950}.highlight .gh{color:#6ee7ff;font-weight:600}
-.highlight .err{color:#f85149}
-footer{border-top:1px solid var(--border);padding:2.2rem 1.5rem;text-align:center;color:var(--text-dim);font-size:.85rem;line-height:1.9}
-footer a{color:var(--text-muted)}
-@media(max-width:640px){.topbar nav a:not(:last-child){display:none}main{padding:2.2rem 1.15rem 4rem}main h1{font-size:1.72rem}}
+.highlight .c,.highlight .ch,.highlight .cm,.highlight .c1,.highlight .cs,.highlight .cd{color:var(--ink-soft);font-style:italic}
+.highlight .k,.highlight .kc,.highlight .kd,.highlight .kn,.highlight .kp,.highlight .kr,.highlight .kt{color:var(--accent-ink);font-weight:600}
+.highlight .s,.highlight .sa,.highlight .sb,.highlight .sc,.highlight .sd,.highlight .s2,.highlight .se,.highlight .sh,.highlight .si,.highlight .sx,.highlight .sr,.highlight .s1,.highlight .ss{color:var(--vital-ink)}
+.highlight .nb,.highlight .bp,.highlight .nf,.highlight .fm{color:var(--teal-ink)}
+.highlight .nc,.highlight .nn,.highlight .na,.highlight .mi,.highlight .mf,.highlight .mh,.highlight .mo,.highlight .il,.highlight .m{color:var(--degraded)}
+.highlight .nt{color:var(--vital-ink)}
+.highlight .nv,.highlight .vc,.highlight .vg,.highlight .vi{color:var(--ink)}
+.highlight .o,.highlight .ow,.highlight .p{color:var(--ink-soft)}
+.highlight .gd,.highlight .err{color:var(--critical)}
+.highlight .gi{color:var(--vital)}
+.highlight .gh{color:var(--accent-ink);font-weight:600}
+footer{border-top:1px solid var(--line);padding:2.2rem 1.5rem;text-align:center;color:var(--ink-soft);font-size:.85rem;font-family:var(--mono);line-height:1.9}
+footer a{color:var(--ink-mid)}
+@media(max-width:720px){.topbar nav a:not(:last-child){display:none}main{padding:2.2rem 1.15rem 4rem}main h1{font-size:1.72rem}}
 </style>
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="/ai-memory-mcp/">ai-<span>memory</span></a>
-  <span class="ver">v1.0.0</span>
+  <span class="ver">v1.0.0 GA</span>
+  <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
   <nav>
-    <a href="/ai-memory-mcp/learn/">Learn</a>
     <a href="/ai-memory-mcp/">Home</a>
+    <a href="/ai-memory-mcp/whats-new-v10.html">What's New</a>
     <a href="/ai-memory-mcp/at-a-glance.html">Atlas</a>
-    <a href="/ai-memory-mcp/feature-matrix.html">Features</a>
-    <a href="/ai-memory-mcp/coordination">Coordination</a>
-    <a href="/ai-memory-mcp/a2a-integration.html">Integrate an Agent</a>
-    <a href="/ai-memory-mcp/attestation.html">Attestation</a>
+    <a href="/ai-memory-mcp/configuration.html">Config</a>
+    <a href="/ai-memory-mcp/architectures.html">Architectures</a>
+    <a href="/ai-memory-mcp/crypto-key-lifecycle.html">Crypto</a>
+    <a href="/ai-memory-mcp/batman-mode.html">Batman Mode</a>
     <a href="https://github.com/alphaonedev/ai-memory-mcp">GitHub</a>
   </nav>
 </header>
@@ -94,8 +90,63 @@ footer a{color:var(--text-muted)}
 {{ content }}
 </main>
 <footer>
-  ai-memory &middot; Apache-2.0 &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a><br>
-  <a href="/ai-memory-mcp/">Documentation home</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a>
+  ai-memory v1.0.0 GA &middot; Open Source &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">Apache License 2.0</a> &middot; &copy; 2026 <a href="https://alphaonedev.com">AlphaOne LLC</a><br>
+  <a href="/ai-memory-mcp/">Documentation home</a> &middot; <a href="/ai-memory-mcp/configuration.html">config.toml Reference</a> &middot; <a href="/ai-memory-mcp/singleton-mcp-sqlite.html">Singleton SQLite</a> &middot; <a href="/ai-memory-mcp/enterprise-federation-pg19.html">Enterprise PG 19</a> &middot; <a href="/ai-memory-mcp/crypto-key-lifecycle.html">Crypto Lifecycle</a> &middot; <a href="/ai-memory-mcp/batman-mode.html">Batman Mode</a> &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp">Source</a>
 </footer>
+<section class="am-legal-compact" aria-label="Legal and Disclosures"><div class="am-legal-in">
+  <div class="am-legal-head">
+    <span class="am-legal-title">Legal &amp; Disclosures</span>
+    <a class="am-license-pill" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE"><span class="am-dot"></span>Open Source &middot; Apache License 2.0</a>
+  </div>
+  <div class="am-legal-grid">
+    <div class="am-legal-col">
+      <h5>1. Copyright, License &amp; "AS IS" Disclaimer (Apache-2.0 &sect;7)</h5>
+      <p>&copy; 2026 AlphaOne LLC. All rights reserved. ai-memory is open-source software maintained by AlphaOne LLC and licensed under the Apache License, Version 2.0 ("Apache-2.0"). Unless required by applicable law or agreed to in writing, the software, documentation, configuration examples, and this site are provided "AS IS" and "AS AVAILABLE", WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, express, implied, or statutory — including without limitation merchantability, fitness for a particular purpose, title, quiet enjoyment, accuracy, or non-infringement. Governing terms are <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a> and <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>2. Limitation of Liability &amp; Risk (Apache-2.0 &sect;8)</h5>
+      <p>To the maximum extent permitted by applicable law, under no legal theory (tort including negligence, contract, strict liability, or otherwise) shall AlphaOne LLC, its affiliates, contributors, officers, or maintainers be liable for any direct, indirect, incidental, special, exemplary, punitive, or consequential damages — including without limitation loss of profits, income, business, data, goodwill, business interruption, system failure, or security breach — arising out of use, inability to use, or reliance on the software or documentation. You assume sole responsibility for testing, validating, securing, backing up, and operating any deployment.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>3. Security, Cryptography &amp; Operator Compliance</h5>
+      <p>No software or security control is impenetrable or immune from vulnerabilities, compromise, misconfiguration, or misuse. Security and cryptographic controls (encryption at rest/in transit, attestation, quarantine, active-defense modes) operate only when properly deployed, configured, provisioned, monitored, and maintained by the operator. Assessments, test results, benchmarks, capacity/sizing figures, and control mappings are self-assessed engineering measurements — not a third-party audit, accreditation, or compliance guarantee. Operators are solely responsible for independent review, key management, backups, export-control (EAR/ITAR), and regulatory compliance (GDPR, HIPAA, PCI-DSS, NIST, AI governance).</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>4. No Endorsement &middot; Standards &amp; Public-Sector Refs</h5>
+      <p>References to standards, government agencies, frameworks, enterprises, or public-sector use (including NSA hardening guidance, NIST, CIS, or Fortune 500, federal, state, county, or municipal environments) describe engineering design goals, conformance targets, or test baselines only — never certification, accreditation, authorization, endorsement, sponsorship, affiliation, or an existing customer relationship unless separately confirmed in a signed writing.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>5. No Professional Advice &middot; Commercial Separation</h5>
+      <p>All materials are provided for general informational and technical documentation purposes only and do not constitute legal, regulatory, cybersecurity, tax, accounting, financial, or investment advice, nor an offer or solicitation. Commercial support, enterprise agreements, or separate commercial offerings (including AgenticMem) are governed solely by definitive written agreements and are not granted under Apache-2.0.</p>
+    </div>
+    <div class="am-legal-col">
+      <h5>6. Forward-Looking Statements &amp; Third-Party Names</h5>
+      <p>Statements regarding roadmaps, planned capabilities, performance targets, or release timing are forward-looking estimates subject to risks, uncertainties, and change without notice, and are not binding commitments. All third-party product names, trademarks, service marks, logos, and brands (including PostgreSQL, Apache, Apache AGE, SQLite, Rust, Linux, and others) belong to their respective owners and are used solely for identification; no endorsement or affiliation is implied.</p>
+    </div>
+  </div>
+  <div class="am-legal-foot">
+    <span><b>AlphaOne LLC</b> &middot; &copy; 2026. All rights reserved.</span>
+    <span class="am-legal-links">
+      <b>ai-memory &middot; Open Source &middot; Apache License 2.0</b>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/LICENSE">LICENSE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/NOTICE">NOTICE</a>
+      &middot; <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/SECURITY.md">SECURITY.md</a>
+    </span>
+  </div>
+</div></section>
+<button class="am-themetog" id="am-themetog" type="button" aria-label="Toggle color theme">&#x25D0; theme</button>
+<script>
+(function(){
+  try{var s=localStorage.getItem('aim-site-theme');if(s)document.documentElement.setAttribute('data-theme',s);}catch(e){}
+  var b=document.getElementById('am-themetog');
+  if(!b)return;
+  b.addEventListener('click',function(){
+    var c=document.documentElement.getAttribute('data-theme');
+    var n=c==='dark'?'light':c==='light'?'dark':(matchMedia('(prefers-color-scheme:dark)').matches?'light':'dark');
+    document.documentElement.setAttribute('data-theme',n);
+    try{localStorage.setItem('aim-site-theme',n);}catch(e){}
+  });
+})();
+</script>
 </body>
 </html>

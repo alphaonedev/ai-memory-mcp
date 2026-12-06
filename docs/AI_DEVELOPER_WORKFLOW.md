@@ -181,7 +181,7 @@ Use the trailer that matches the actual model/agent producing the commit.
 The rules in [`ENGINEERING_STANDARDS.md` §1.4](ENGINEERING_STANDARDS.html) are binding for
 this repo. Highlights:
 
-- Rust 1.87+ MSRV
+- Rust 1.98+ MSRV (project-standard toolchain `1.99.1`)
 - `cargo fmt` — mandatory
 - `cargo clippy -- -D warnings -D clippy::all -D clippy::pedantic` — zero warnings
 - SPDX header on all new source files (`// Copyright <YEAR> AlphaOne LLC` +

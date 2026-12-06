@@ -26,13 +26,13 @@ isolated namespace / DB so phases do not cross-contaminate. Every phase records
 its PASS/FAIL tally + evidence (row ids, SQL confirmations, error strings).
 
 **v1.0.0 SSOT values used below** (from `CLAUDE.md` / the canonical Rust consts):
-schema **v109**; MCP tools **103** at `--profile full` (102 callable + the
+schema **v109**; MCP tools **106** at `--profile full` (105 callable + the
 always-on `memory_capabilities` bootstrap), **7** at `--profile core`
 per `Profile::core().expected_tool_count()` — which `tools/list` renders as
 **8** entries, the same 7 callable tools plus that always-on bootstrap;
 capabilities envelope `schema_version` **"3"**; `Memory` **30 fields**;
 `MemoryLinkRelation::COUNT` **9**; HTTP **111** route registrations / **97**
-unique paths; CLI **90** default / **92** sal subcommands; `HookEvent`
+unique paths; CLI **99** default / **101** sal subcommands; `HookEvent`
 variants **22**. Because these are SSOT-derived, a phase asserts "matches the
 compiled SSOT" rather than a frozen literal — a mismatch is itself a finding.
 
@@ -49,7 +49,7 @@ protocol handshake succeeds, and the advertised surface matches the SSOT.
 - MCP `initialize` handshake succeeds; `serverInfo.version` = `1.0.0`.
 - `memory_capabilities.schema_version` = `"3"`; `memory_capabilities.version` = `1.0.0`.
 - All tool families load (`loaded:true`).
-- `tools/list` count = **103** at `--profile full` (matches
+- `tools/list` count = **106** at `--profile full` (matches
   `Profile::full().expected_tool_count()`); `--profile core` = **8** —
   the 7 `Family::Core` tools (`Profile::core().expected_tool_count()`)
   plus the always-on `memory_capabilities` bootstrap, which
@@ -178,7 +178,7 @@ optional-param discoverability.
 - Default response: `schema_version="3"`, all families `loaded:true`, top-level `summary` + `to_describe_to_user` + `tools[]`.
 - Optional params (`source_uri` / `expected_version` / `edit_source`) discoverable in the trimmed wire schemas (ties to P1 DF-1/DF-2).
 - `memory_smart_load` + `memory_load_family` exposed and callable.
-- Tool-count consistency: help-text / capabilities / `tools/list` all reconcile to the SSOT (103 at full).
+- Tool-count consistency: help-text / capabilities / `tools/list` all reconcile to the SSOT (106 at full).
 
 **Exercised by:** `src/mcp/tools/capabilities.rs`, the capabilities-envelope tests.
 

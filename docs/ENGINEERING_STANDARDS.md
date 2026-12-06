@@ -51,7 +51,7 @@ PRs to `develop` do not require owner approval but must pass all CI checks (fmt,
 
 ### 1.4 Code Style
 
-- **Rust 1.87+** minimum supported version (MSRV). Required for `is_multiple_of()` stabilization.
+- **Rust 1.98+** minimum supported version (MSRV, pinned in `Cargo.toml`; project-standard toolchain `1.99.1` in `rust-toolchain.toml`).
 - **`cargo fmt`** is mandatory. CI enforces via `cargo fmt --check`. Always run before committing.
 - **`cargo clippy`** with pedantic:
   ```

@@ -89,19 +89,19 @@ layout: doc
    For production deployments, pin to an exact version. The substrate
    honours semver discipline within a minor series; `0.8.0` (released
    2026-06-25) and `0.8.1` (released 2026-06-29) already shipped their
-   schema bumps and new tools, and the current release is `0.9.0`
-   (schema v96, 106 MCP tools at `--profile full`). The supported pin
+   schema bumps and new tools, and the current release is `1.0.0`
+   (schema v109, 106 MCP tools at `--profile full`). The supported pin
    syntax per channel:
 
    | Channel       | Pin syntax                                                          |
    |---------------|---------------------------------------------------------------------|
-   | Cargo         | `cargo install ai-memory --version =0.9.0 --locked`                 |
-   | cargo-binstall| `cargo binstall ai-memory --version 0.9.0`                          |
-   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@0.9.0` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
-   | COPR          | `sudo dnf install ai-memory-0.9.0-1.fc40`                           |
-   | .deb / .rpm   | Download the `0.9.0` artifact from the GH Release; pin by filename. |
-   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `0.9.0-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
-   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:0.9.0` (digest pin is even safer: `@sha256:…`). |
+   | Cargo         | `cargo install ai-memory --version =1.0.0 --locked`                 |
+   | cargo-binstall| `cargo binstall ai-memory --version 1.0.0`                          |
+   | Homebrew      | The tap publishes a single rolling `Formula/ai-memory.rb` (no versioned `@1.0.0` formula). Pin by installing the desired release, then `brew pin ai-memory` to block upgrades. |
+   | COPR          | `sudo dnf install ai-memory-1.0.0-1.fc40`                           |
+   | .deb / .rpm   | Download the `1.0.0` artifact from the GH Release; pin by filename. |
+   | AUR           | AUR helpers build the latest PKGBUILD; pin by checking out the package at the `1.0.0-1` revision and `makepkg -si`, or hold with `IgnorePkg = ai-memory` in `pacman.conf`. |
+   | Docker        | `docker pull ghcr.io/alphaonedev/ai-memory:1.0.0` (digest pin is even safer: `@sha256:…`). |
 
    In CI, prefer the cargo-binstall + `--version` form so the version
    appears in your build manifest and reproducibility is trivial.
@@ -196,7 +196,7 @@ layout: doc
 
    > **Verify the LLM backend wired through (smart/autonomous tier only).** After restart, check the ai-memory boot banner that prints on first MCP session-start (or the AI client's MCP server stderr log). You should see `LLM ready (backend=<vendor>, model=<name>, …)` matching what you put in the `env:` block, plus an `embedder loaded (…)` line reflecting the independently-resolved `[embeddings]` configuration (#1598 — the embedder can be local Ollama or any API backend; the historical `(#1143)` dedicated-Ollama embed-client banner was superseded at this boot site). If you see `llm=gemma3:4b` or another local Ollama tag when you intended a cloud backend, the `env:` block didn't land — re-check the MCP config path you edited matches the AI client's actual scope. Full troubleshooting: [`TROUBLESHOOTING.md` § LLM backend silently fell back](TROUBLESHOOTING.html#llm-backend-silently-fell-back-to-ollama).
 
-4. **Verify** — at the default `--profile core` (v0.7.0) you should see **7 new tools** registered plus the always-on `memory_capabilities` bootstrap (8 total): `memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`. To eagerly load the full surface (104 advertised entries — 103 callable memory tools + the always-on `memory_capabilities` bootstrap), launch with `ai-memory mcp --profile full`. The full-profile surface includes (highlights): `memory_update`, `memory_delete`, `memory_promote`, `memory_forget`, `memory_stats`, `memory_link`, `memory_get_links`, `memory_consolidate`, `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, the 4 archive tools, `memory_check_duplicate`, the 2 entity tools, the 3 KG tools (`memory_kg_query`/`memory_kg_timeline`/`memory_kg_invalidate`), `memory_get_taxonomy`, the 3 namespace-standard tools, the 3 pending-action tools, the 2 agent tools, `memory_notify`/`memory_inbox`, the 3 subscription tools, `memory_session_start`, `memory_gc`, and the v0.7 additions: `memory_reflect`, `memory_atomise`, `memory_ingest_multistep`, `memory_persona`, `memory_persona_generate`, `memory_offload`, `memory_deref`, `memory_calibrate_confidence`, the 7 L1-5 Agent Skills tools, `memory_check_agent_action`, `memory_rule_list`, `memory_export_reflection`, `memory_reflection_origin`, `memory_dependents_of_invalidated`, `memory_find_paths`, `memory_verify`, `memory_quota_status`, the archive-list metadata helpers (#860), and more. Full per-tool reference: [API_REFERENCE.md](API_REFERENCE.html). Run `memory_capabilities` from the agent loop to get the live family list.
+4. **Verify** — at the default `--profile core` (v0.7.0) you should see **7 new tools** registered plus the always-on `memory_capabilities` bootstrap (8 total): `memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`. To eagerly load the full surface (106 advertised entries — 105 callable memory tools + the always-on `memory_capabilities` bootstrap), launch with `ai-memory mcp --profile full`. The full-profile surface includes (highlights): `memory_update`, `memory_delete`, `memory_promote`, `memory_forget`, `memory_stats`, `memory_link`, `memory_get_links`, `memory_consolidate`, `memory_expand_query`, `memory_auto_tag`, `memory_detect_contradiction`, the 4 archive tools, `memory_check_duplicate`, the 2 entity tools, the 3 KG tools (`memory_kg_query`/`memory_kg_timeline`/`memory_kg_invalidate`), `memory_get_taxonomy`, the 3 namespace-standard tools, the 3 pending-action tools, the 2 agent tools, `memory_notify`/`memory_inbox`, the 3 subscription tools, `memory_session_start`, `memory_gc`, and the v0.7 additions: `memory_reflect`, `memory_atomise`, `memory_ingest_multistep`, `memory_persona`, `memory_persona_generate`, `memory_offload`, `memory_deref`, `memory_calibrate_confidence`, the 7 L1-5 Agent Skills tools, `memory_check_agent_action`, `memory_rule_list`, `memory_export_reflection`, `memory_reflection_origin`, `memory_dependents_of_invalidated`, `memory_find_paths`, `memory_verify`, `memory_quota_status`, the archive-list metadata helpers (#860), and more. Full per-tool reference: [API_REFERENCE.md](API_REFERENCE.html). Run `memory_capabilities` from the agent loop to get the live family list.
 
 5. **Test** -- ask your AI assistant to store a memory. It should use `memory_store` automatically.
 
@@ -672,7 +672,7 @@ If `ai-memory` is not in your PATH, use the full path to the binary in any of th
 
 ### Step 2: Verify
 
-Restart your AI client. With `--profile core` (default at v0.7.0) you should see 7 tools available (`memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap. With `--profile full` you get all 104 advertised entries (103 callable memory tools + `memory_capabilities`). Other profiles: `graph` (19 tools — Family::Core 7 + Family::Graph 12, the latter grew to 12 with the v0.9.0 addition of `memory_lineage`, #1859), `admin` (21 tools), `power` (56 tools). The full advertised inventory is pinned by the `family_tool_names_cover_registry_all` test in `src/profile.rs` against `mcp::registry::tool_names::ALL` (104 entries) — no literal count is asserted anywhere; the canonical surface list lives in `docs/USER_GUIDE.md`.
+Restart your AI client. With `--profile core` (default at v0.7.0) you should see 7 tools available (`memory_store`, `memory_recall`, `memory_search`, `memory_list`, `memory_get`, `memory_load_family`, `memory_smart_load`) plus the always-on `memory_capabilities` bootstrap. With `--profile full` you get all 106 advertised entries (105 callable memory tools + `memory_capabilities`). Other profiles: `graph` (19 tools — Family::Core 7 + Family::Graph 12, the latter grew to 12 with the v0.9.0 addition of `memory_lineage`, #1859), `admin` (21 tools), `power` (58 tools). The full advertised inventory is pinned by the `family_tool_names_cover_registry_all` test in `src/profile.rs` against `mcp::registry::tool_names::ALL` (106 entries) — no literal count is asserted anywhere; the canonical surface list lives in `docs/USER_GUIDE.md`.
 
 ### Step 3: Test
 
