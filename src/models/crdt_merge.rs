@@ -231,13 +231,13 @@ pub fn stamp_local_version_vector(
         .unwrap_or_default();
     let max_allowed =
         write_now + chrono::Duration::seconds(LOCAL_VERSION_VECTOR_MAX_FUTURE_SKEW_SECS);
-    let bounded_at: std::borrow::Cow<'_, str> = match chrono::DateTime::parse_from_rfc3339(at) {
+    let bounded_at: String = match chrono::DateTime::parse_from_rfc3339(at) {
         Ok(parsed) if parsed.with_timezone(&chrono::Utc) <= max_allowed => {
-            std::borrow::Cow::Borrowed(at)
+            crate::models::write_clock::canonical_instant(parsed.with_timezone(&chrono::Utc))
         }
-        _ => std::borrow::Cow::Owned(write_now.to_rfc3339()),
+        _ => crate::models::write_clock::canonical_instant(write_now),
     };
-    clock.observe(node_id, bounded_at.as_ref());
+    clock.observe(node_id, &bounded_at);
     if let Ok(vc_value) = serde_json::to_value(&clock) {
         obj.insert(field_names::VERSION_VECTOR.to_string(), vc_value);
     }
@@ -258,8 +258,14 @@ pub fn stamp_version_vector(metadata: &mut Value, node_id: &str, at: &str) {
     if node_id.is_empty() {
         return;
     }
+    let normalized: std::borrow::Cow<'_, str> = match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(parsed) => std::borrow::Cow::Owned(crate::models::write_clock::canonical_instant(
+            parsed.with_timezone(&chrono::Utc),
+        )),
+        Err(_) => std::borrow::Cow::Borrowed(at),
+    };
     let mut clock = parse_version_vector(metadata);
-    clock.observe(node_id, at);
+    clock.observe(node_id, normalized.as_ref());
     if let (Some(obj), Ok(vc_value)) = (metadata.as_object_mut(), serde_json::to_value(&clock)) {
         obj.insert(field_names::VERSION_VECTOR.to_string(), vc_value);
     }

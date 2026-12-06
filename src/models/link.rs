@@ -728,14 +728,39 @@ pub enum Causality {
     Concurrent,
 }
 
+/// #10399 — compare two vector-clock timestamp entries by parsed UTC instant
+/// rather than raw RFC 3339 bytes, so mixed suffixes (`Z` vs `+00:00`),
+/// non-UTC offsets (`+05:30` / `-05:00`), and varying fractional-second widths
+/// (`0/3/6/9` digits) always agree with chronological order.
+///
+/// Fail-closed fallback: any parseable instant sorts strictly above an absent
+/// (`""`) or unparseable value; two unparseable values fall back to lexical
+/// comparison so `""` stays minimal and identical values stay equal.
+#[must_use]
+fn cmp_vector_clock_ts(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa = chrono::DateTime::parse_from_rfc3339(a)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+    let pb = chrono::DateTime::parse_from_rfc3339(b)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc));
+    match (pa, pb) {
+        (Some(ta), Some(tb)) => ta.cmp(&tb),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => a.cmp(b),
+    }
+}
+
 impl VectorClock {
     /// Advance this clock to include `peer_id`'s latest seen timestamp.
-    /// Monotonic — an older timestamp never overwrites a newer one.
+    /// Monotonic by parsed UTC instant (#10399) — an older or equal instant
+    /// never overwrites a newer one, even across mixed RFC 3339 text forms.
     pub fn observe(&mut self, peer_id: &str, at: &str) {
         self.entries
             .entry(peer_id.to_string())
             .and_modify(|existing| {
-                if at > existing.as_str() {
+                if cmp_vector_clock_ts(at, existing.as_str()).is_gt() {
                     *existing = at.to_string();
                 }
             })
@@ -749,13 +774,9 @@ impl VectorClock {
     }
 
     /// The timestamp this clock carries for `peer_id`, treating a peer
-    /// ABSENT from `entries` as the minimal timestamp (`""` — the empty
-    /// string sorts before every RFC3339 value, i.e. "never seen").
-    ///
-    /// Comparison is lexical, mirroring [`VectorClock::observe`] exactly
-    /// (the existing string-`max` convention; timestamps are NOT parsed
-    /// to `DateTime`). Callers therefore rely on the same zero-padded,
-    /// same-offset RFC3339 encoding the rest of the substrate emits.
+    /// ABSENT from `entries` as the minimal timestamp (`""`, which fails
+    /// RFC 3339 parsing and sorts strictly below every valid instant under
+    /// [`cmp_vector_clock_ts`], #10399).
     #[must_use]
     fn at(&self, peer_id: &str) -> &str {
         self.entries.get(peer_id).map_or("", String::as_str)
@@ -764,11 +785,11 @@ impl VectorClock {
     /// v0.8.0 Pillar-3 (#1709) / #224 Task 3a.1 — pointwise-max merge.
     ///
     /// For every peer present in `other`, set
-    /// `self[peer] = max(self[peer], other[peer])` by lexical RFC3339
-    /// comparison (the [`VectorClock::observe`] rule). Peers only in
+    /// `self[peer] = max(self[peer], other[peer])` by parsed UTC instant
+    /// (the [`VectorClock::observe`] rule, #10399). Peers only in
     /// `self` are retained; the result is the union of both peer sets
-    /// with each entry advanced to the later timestamp. An older
-    /// `other` timestamp never regresses a newer `self` entry.
+    /// with each entry advanced to the later instant. An older
+    /// `other` instant never regresses a newer `self` entry.
     ///
     /// This is the load-bearing reconciliation primitive: it is
     /// idempotent (`merge(x, x) == x`), commutative (the merged clock is
@@ -783,8 +804,8 @@ impl VectorClock {
     /// causality comparator. Every other predicate on this type is
     /// derived from this one method so the logic cannot diverge.
     ///
-    /// Returns [`Causality::Equal`] when the two clocks carry identical
-    /// per-peer timestamps; [`Causality::HappensBefore`] when `other`
+    /// Returns [`Causality::Equal`] when the two clocks carry equivalent
+    /// per-peer instants; [`Causality::HappensBefore`] when `other`
     /// strictly dominates `self` (`self[p] <= other[p]` for every peer
     /// in either clock, and they are not equal);
     /// [`Causality::HappensAfter`] for the mirror; and
@@ -797,17 +818,16 @@ impl VectorClock {
             return Causality::Equal;
         }
         // `self` is dominated by `other` iff no peer (in either clock)
-        // has a strictly-greater timestamp in `self` than in `other`.
+        // has a strictly-greater instant in `self` than in `other` (#10399).
         let mut self_le_other = true; // self <= other pointwise
         let mut other_le_self = true; // other <= self pointwise
         for peer in self.entries.keys().chain(other.entries.keys()) {
             let s = self.at(peer);
             let o = other.at(peer);
-            if s > o {
-                self_le_other = false;
-            }
-            if o > s {
-                other_le_self = false;
+            match cmp_vector_clock_ts(s, o) {
+                std::cmp::Ordering::Greater => self_le_other = false,
+                std::cmp::Ordering::Less => other_le_self = false,
+                std::cmp::Ordering::Equal => {}
             }
         }
         match (self_le_other, other_le_self) {

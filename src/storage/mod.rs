@@ -3734,7 +3734,7 @@ pub fn resolve_id(conn: &Connection, id: &str) -> Result<Option<Memory>> {
 /// MAINTENANCE verb no longer auto-promotes or bumps priority.
 pub fn touch(conn: &Connection, id: &str, short_extend: i64, mid_extend: i64) -> Result<()> {
     let now = Utc::now();
-    let now_str = now.to_rfc3339();
+    let now_str = crate::models::write_clock::canonical_instant(now);
     // v1.0.0 #2418 (L-EXPIRY-CANON) — the extension floors are WRITES into
     // `expires_at`, so they must render the ONE canonical fixed-UTC form
     // (`validate::render_canonical_utc`) the #2332 create/update funnels and
@@ -3838,7 +3838,7 @@ pub fn touch_many(
         return Ok(0);
     }
     let now = Utc::now();
-    let now_str = now.to_rfc3339();
+    let now_str = crate::models::write_clock::canonical_instant(now);
     // v1.0.0 #2418 — canonical rendering on the write, as in `touch`.
     let short_expires =
         crate::validate::render_canonical_utc(now + chrono::Duration::seconds(short_extend));
@@ -4016,7 +4016,7 @@ pub fn fold_recall_accesses(
                 let t_max = chrono::DateTime::parse_from_rfc3339(t_max_raw)
                     .map(|dt| dt.with_timezone(&Utc))
                     .unwrap_or_else(|_| Utc::now());
-                let t_max_str = t_max.to_rfc3339();
+                let t_max_str = crate::models::write_clock::canonical_instant(t_max);
                 // v1.0.0 #2418 — the fold's `MAX(expires_at, ?N)` floors are
                 // WRITES into `expires_at`; render the canonical fixed-UTC
                 // form so a fold never re-injects a `+00:00` / AutoSi-fraction
@@ -4280,7 +4280,7 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
          WHERE id = ?3 AND lifecycle_state = ?4",
         params![
             crate::models::LifecycleState::Open.as_str(),
-            Utc::now().to_rfc3339(),
+            crate::models::write_clock::canonical_now(),
             id,
             crate::models::LifecycleState::Quarantined.as_str(),
         ],
@@ -4299,7 +4299,7 @@ pub fn operator_dequarantine(conn: &mut Connection, id: &str, agent_id: &str) ->
         ph,
         agent_id.to_string(),
         action_kind.to_string(),
-        Utc::now().to_rfc3339(),
+        crate::models::write_clock::canonical_now(),
         Some(&cause),
     );
     let anchor = crate::signed_events::append_signed_event_no_tx(&tx, &event)?;
@@ -4499,7 +4499,7 @@ pub fn update_with_archive_on_supersede(
         // OLD row. Mirrors the in-place `update` patch semantics:
         // unspecified fields inherit from the existing row.
         let new_id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::canonical_now();
         let new_title = title.unwrap_or(&existing.title).to_string();
         let new_content = content.unwrap_or(&existing.content).to_string();
         // Tier monotonicity preserved (long ≥ mid ≥ short).
@@ -5176,7 +5176,7 @@ pub fn archive_memory(conn: &Connection, id: &str, reason: Option<&str>) -> Resu
 ///
 /// Returns an error if the INSERT-SELECT fails.
 pub fn archive_links_for_memory(conn: &Connection, id: &str) -> Result<usize> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let snapshotted = conn.execute(
         "INSERT OR IGNORE INTO archived_memory_links
              (source_id, target_id, relation, created_at, valid_from, valid_until,
@@ -5230,7 +5230,7 @@ pub(crate) fn archive_memory_no_tx(
     id: &str,
     reason: Option<&str>,
 ) -> Result<bool> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let reason = reason.unwrap_or(crate::models::field_names::ARCHIVE_REASON_DEFAULT);
     let result = (|| -> Result<bool> {
         let exists: bool = conn
@@ -5374,7 +5374,7 @@ pub fn delete_archive_first(conn: &Connection, id: &str) -> Result<bool> {
 ///
 /// Returns an error if the INSERT-SELECT fails.
 pub(crate) fn archive_memory_insert_only(conn: &Connection, id: &str, reason: &str) -> Result<()> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     // Mirrors the INSERT-SELECT column carry in `archive_memory_no_tx`
     // (#1025 full v0.7.0 shape: embedding + original_tier/expires_at +
     // the Form-4/5/6 provenance columns) so an in_place_edit snapshot
@@ -5682,7 +5682,7 @@ pub fn undo_in_place_edit(
             .unwrap_or(crate::identity::sentinels::AI_OPERATOR)
             .to_string(),
         crate::signed_events::event_types::MEMORY_UNDO_IN_PLACE_EDIT.to_string(),
-        Utc::now().to_rfc3339(),
+        crate::models::write_clock::canonical_now(),
         // v73 (#1822, G5a): no triggering cause bound on this path yet.
         None,
     );
@@ -5766,7 +5766,7 @@ pub fn archive_memory_for_caller(
     caller: &str,
 ) -> Result<bool> {
     crate::storage::record_stop::gate_storage_conn(conn)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let reason = reason.unwrap_or(crate::models::field_names::ARCHIVE_REASON_DEFAULT);
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<bool> {
@@ -6869,7 +6869,7 @@ pub fn forget(
     let result = (|| -> Result<usize> {
         if archive {
             // Archive matching memories before deletion.
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::canonical_now();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -6948,7 +6948,7 @@ pub fn forget(
         // to the same row set. Runs only when `archive` so a hard
         // (non-recoverable) forget keeps its documented edge-loss.
         if archive {
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::canonical_now();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -7367,7 +7367,7 @@ pub fn forget_for_caller(
         }
         if archive {
             // Archive matching memories before deletion.
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::canonical_now();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -7443,7 +7443,7 @@ pub fn forget_for_caller(
         // carried into the victim-id subquery so the snapshot pins to the same
         // owner-scoped row set as the DELETE. Runs only when `archive`.
         if archive {
-            let now = Utc::now().to_rfc3339();
+            let now = crate::models::write_clock::canonical_now();
             if let Some(pat) = pattern {
                 let fts_query = forget_fts_query(pat)?;
                 let tier_str = tier.map(|t| t.as_str().to_string());
@@ -8778,7 +8778,7 @@ pub(crate) fn build_promotion_clone(
     to_namespace: &str,
     promoted_by: Option<&str>,
 ) -> Memory {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let clone_metadata = {
         let mut meta = source.metadata.clone();
         // #8513 — the clone is re-owned (to the acting caller when present):
@@ -12512,7 +12512,7 @@ pub fn entity_register_as(
             let now = if session_agent.is_some() {
                 crate::identity::attest::now_attestable_rfc3339()
             } else {
-                Utc::now().to_rfc3339()
+                crate::models::write_clock::canonical_now()
             };
             let mut mem = Memory {
                 cid: None, // v0.9.0 G8 (#1825) — stamped by db::insert / read via row_to_memory
@@ -12566,7 +12566,7 @@ pub fn entity_register_as(
             (id, true)
         };
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::canonical_now();
         {
             let mut stmt = conn.prepare(
                 "INSERT OR IGNORE INTO entity_aliases (entity_id, alias, created_at)
@@ -13819,7 +13819,7 @@ pub(crate) fn stamp_contaminated_descendants_as(
     // Bounded, cycle-safe downstream lineage set (the read-only suspect walk).
     let descendants = lineage_descendants(conn, root_id, max_depth)?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
 
     let mut report = ContaminationStampReport {
         root_id: root_id.to_string(),
@@ -14134,7 +14134,7 @@ pub fn swarm_rewind(
     // Real run: fail-closed record-plane fence, then ONE atomic transaction.
     crate::storage::record_stop::gate_storage_conn(conn)?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let now_epoch = Utc::now().timestamp();
     let contaminated = crate::models::LifecycleState::Contaminated.as_str();
 
@@ -16875,7 +16875,7 @@ pub fn size_gc(
                     )
                     .optional()?
                     .flatten();
-                let evict_now = Utc::now().to_rfc3339();
+                let evict_now = crate::models::write_clock::canonical_now();
                 evict_tombstone_and_erase(
                     conn,
                     &id,
@@ -20251,7 +20251,7 @@ pub fn reown(
 
     let write_txn = connection::WriteTxn::begin(conn)?;
     let result = (|| -> Result<usize> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::canonical_now();
         let update_sql = format!(
             "UPDATE memories \
              SET metadata = json_set(metadata, '$.agent_id', ?1), \
@@ -22572,7 +22572,7 @@ pub fn set_namespace_standard(
         // inheritance. Refuse the write rather than persist a wrong chain.
         None => auto_detect_parent(conn, namespace)?,
     };
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     // #4492 — the chain-depth admission and the row in ONE write transaction.
     connection::in_write_txn(conn, || {
         bind_chain_depth::admit_bind(conn, namespace, resolved_parent.as_deref())?;
@@ -25004,7 +25004,7 @@ pub(crate) fn prepare_pending_store_memory(mem: &mut Memory, requested_by: &str)
         crate::META_KEY_AGENT_ID.to_string(),
         serde_json::Value::String(requested_by.to_string()),
     );
-    let now = Utc::now().to_rfc3339();
+    let now = crate::models::write_clock::canonical_now();
     let has_signed_attestation = obj.get(field_names::ATTEST_LEVEL).and_then(|v| v.as_str())
         == Some(crate::identity::verify::AttestLevel::AgentAttested.as_str());
     if !has_signed_attestation {

@@ -238,7 +238,7 @@ pub(super) fn update_with_expected_version_gated(
 
         let tags_json = serde_json::to_string(tags)?;
         let metadata_json = serde_json::to_string(metadata)?;
-        let now = Utc::now().to_rfc3339();
+        let now = crate::models::write_clock::canonical_now();
 
         // #228 Commit B — at-rest content encryption on the in-place update
         // path. Seal the effective NEW content (post-merge) to the per-agent

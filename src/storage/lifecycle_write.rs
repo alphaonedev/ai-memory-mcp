@@ -4,7 +4,6 @@
 //! The caller-facing lifecycle transition writer ([`set_lifecycle_state`]),
 //! kept out of `storage/mod.rs` for its `qual_10` budget (f1 goal4 FC, #3266).
 
-use chrono::Utc;
 use rusqlite::{Connection, params};
 
 use super::{InvalidTransition, Result};
@@ -83,7 +82,12 @@ pub fn set_lifecycle_state(
         let n = conn.execute(
             "UPDATE memories SET lifecycle_state = ?1, updated_at = ?2, version = MIN(version, 9223372036854775806) + 1 \
              WHERE id = ?3 AND lifecycle_state = ?4",
-            params![state.as_str(), Utc::now().to_rfc3339(), id, current_str],
+            params![
+                state.as_str(),
+                crate::models::write_clock::canonical_now(),
+                id,
+                current_str
+            ],
         )?;
         if n == 0 {
             let moved_to: Option<String> = conn
