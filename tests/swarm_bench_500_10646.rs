@@ -39,6 +39,8 @@
 )]
 
 mod common;
+#[path = "common/key_dir_sandbox.rs"]
+mod key_dir_sandbox;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -1354,7 +1356,7 @@ async fn federation_2node_http_push_pull_sync_500() {
     common::permissive_attestation_for_tests();
 
     // Enroll real Ed25519 keys for node_a and node_b in the isolated test key directory.
-    let key_dir = ai_memory::identity::test_key_dir::install();
+    let key_dir = key_dir_sandbox::pin();
     let kp_a = kp_mod::generate(peer_a).expect("generate peer_a keypair");
     let kp_b = kp_mod::generate(peer_b).expect("generate peer_b keypair");
     kp_mod::save_public_only(
