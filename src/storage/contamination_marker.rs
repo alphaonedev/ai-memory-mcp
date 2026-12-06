@@ -98,3 +98,65 @@ pub(crate) fn warn_skipped_unauthorized(root_id: &str, skipped: usize) {
 pub(crate) fn rewind_root_not_found(root_id: &str) -> String {
     format!("swarm_rewind: root memory {root_id} not found")
 }
+
+/// Boids item 3 / #10646 (G-09a) — shared SQLite twin of
+/// `PostgresStore::stamp_on_reflection_supersedes_pg` (`#3324`, f1-review F1).
+///
+/// Fires only for a `supersedes` edge whose source AND target both have
+/// `memory_kind == Reflection`, stamping downstream descendants of `target_id`
+/// up to [`super::LINEAGE_MAX_DEPTH`] under `authority`. A non-admin caller
+/// that does not own the superseded target stamps nothing and logs
+/// [`warn_skipped_unauthorized`]. Best-effort after the link has committed:
+/// probe or stamp errors log a WARN and return `0` without rolling back the
+/// committed edge.
+pub(crate) fn stamp_on_reflection_supersedes_sqlite(
+    conn: &rusqlite::Connection,
+    source_id: &str,
+    target_id: &str,
+    relation: &str,
+    authority: StampAuthority<'_>,
+) -> usize {
+    if relation != crate::models::MemoryLinkRelation::Supersedes.as_str() {
+        return 0;
+    }
+    let is_reflection = |m: Option<&crate::models::Memory>| {
+        m.is_some_and(|m| m.memory_kind == crate::models::MemoryKind::Reflection)
+    };
+    let (src, tgt) = match (super::get(conn, source_id), super::get(conn, target_id)) {
+        (Ok(s), Ok(t)) => (s, t),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(
+                target: crate::notification::invalidation::TRACE_TARGET,
+                invalidated_id = %target_id,
+                invalidating_id = %source_id,
+                "contaminated auto-stamp skipped: kind probe failed: {e}"
+            );
+            return 0;
+        }
+    };
+    if !(is_reflection(src.as_ref()) && is_reflection(tgt.as_ref())) {
+        return 0;
+    }
+    let max_depth = super::LINEAGE_MAX_DEPTH;
+    let site = crate::identity::owner_stamp::MutationSite::sqlite(
+        crate::identity::owner_stamp::funnel::LINK,
+    );
+    if tgt.is_some_and(|t| !authority.admits(&t.metadata, &t.id, site)) {
+        let skipped = super::lineage_descendants(conn, target_id, max_depth).map_or(0, |d| d.len());
+        warn_skipped_unauthorized(target_id, skipped);
+        return 0;
+    }
+    match super::stamp_contaminated_descendants_as(conn, target_id, max_depth, authority) {
+        Ok(report) => report.stamped,
+        Err(e) => {
+            tracing::warn!(
+                target: crate::notification::invalidation::TRACE_TARGET,
+                invalidated_id = %target_id,
+                invalidating_id = %source_id,
+                error = %e,
+                "sqlite contaminated auto-stamp failed"
+            );
+            0
+        }
+    }
+}

@@ -93,6 +93,7 @@ mod pubkey_history;
 // it rolled the whole transaction back for, and must never grow a `23505`
 // arm. The two funnels answer different questions and stay separate.
 mod chain_append;
+use crate::federation::inbound_taint::InboundTaintOp;
 mod legacy_cutoff_10074; // #10074 pg cutoff resolver + mint (qual_10 budget)
 // v1.0.0 #3520 — the shared bounded-retry funnel for a transaction PostgreSQL
 // aborted as a concurrency victim (40P01 / 40001). Own module for the same
@@ -31326,8 +31327,7 @@ impl MemoryStore for PostgresStore {
         freeze_routine_ids: &[String],
         dry_run: bool,
     ) -> StoreResult<crate::storage::SwarmRewindReport> {
-        // Boids item 3 (#3266) — gate taken HERE and in the submodule, the
-        // `reown` shape (B8 parity scan reads this file, B7 the write site).
+        // Boids item 3 (#3266) — gate taken HERE and in the submodule (B7/B8).
         if !dry_run {
             self.gate_record_stop().await?;
         }
@@ -31365,6 +31365,10 @@ impl MemoryStore for PostgresStore {
             dry_run,
         )
         .await
+    }
+
+    async fn inbound_taint_op(&self, op: InboundTaintOp<'_>) -> StoreResult<Option<String>> {
+        self.inbound_taint_op_pg(op).await
     }
 
     async fn action_create(

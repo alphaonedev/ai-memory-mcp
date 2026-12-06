@@ -2057,6 +2057,19 @@ pub trait MemoryStore: Send + Sync {
         })
     }
 
+    /// #10646 G-05 — inbound federation ancestor taint lookup and post-apply /
+    /// post-link contamination propagation.
+    ///
+    /// # Errors
+    ///
+    /// Propagates substrate query or record-stop errors.
+    async fn inbound_taint_op(
+        &self,
+        _op: crate::federation::inbound_taint::InboundTaintOp<'_>,
+    ) -> StoreResult<Option<String>> {
+        Ok(None)
+    }
+
     /// #1393 sub-unit 2 — reclassify a memory's `memory_kind` (the curator
     /// transcript-classify pass: a recovered `Observation` → an
     /// LLM-classified kind). This is a DEDICATED, audited path, NOT a field

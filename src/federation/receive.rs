@@ -779,6 +779,37 @@ pub(super) async fn catchup_once_with_store(
                     );
                     continue;
                 }
+                // #10646 G-04 — route-IN quarantine parity on pull catch-up.
+                crate::handlers::federation_receive::maybe_quarantine_unattributed(
+                    &mut mem,
+                    crate::federation::receive_auth::quarantine_unattributed_enabled(),
+                );
+                // #10646 G-05 — pre-apply inbound ancestor taint guard (SAL/PG pull).
+                let inline_parents =
+                    crate::federation::inbound_taint::collect_inline_parent_ids(&mem, &[]);
+                let inbound_taint_root = match store
+                    .inbound_taint_op(
+                        crate::federation::inbound_taint::InboundTaintOp::FindContaminatedAncestor {
+                            memory_id: &mem.id,
+                            extra_parents: &inline_parents,
+                        },
+                    )
+                    .await
+                {
+                    Ok(root) => root,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: crate::federation::inbound_taint::TRACE_TARGET,
+                            memory_id = %mem.id,
+                            error = %e,
+                            "catchup (SAL): ancestor taint check failed"
+                        );
+                        None
+                    }
+                };
+                if let Some(root) = inbound_taint_root.as_deref() {
+                    crate::federation::inbound_taint::mark_memory_contaminated(&mut mem, root);
+                }
                 // #1687/#2714 — advance the catchup watermark ONLY for rows that
                 // durably applied, halting at the first failure, so sync_state
                 // never moves past an un-persisted row (which would silently
@@ -797,6 +828,24 @@ pub(super) async fn catchup_once_with_store(
                         tracker.barrier_dropped(&row_ts, &mem.id);
                     }
                     Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                        if let Some(root) = inbound_taint_root.as_deref()
+                            && let Err(e) = store
+                                .inbound_taint_op(
+                                    crate::federation::inbound_taint::InboundTaintOp::StampContaminated {
+                                        memory_id: &applied_id,
+                                        contaminated_from: root,
+                                    },
+                                )
+                                .await
+                        {
+                            tracing::warn!(
+                                target: crate::federation::inbound_taint::TRACE_TARGET,
+                                memory_id = %applied_id,
+                                contaminated_from = %root,
+                                error = %e,
+                                "catchup (SAL): post-apply ancestor taint stamp failed"
+                            );
+                        }
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
@@ -923,6 +972,34 @@ pub(super) async fn catchup_once_with_store(
                     );
                     continue;
                 }
+                // #10646 G-04 — route-IN quarantine parity on pull catch-up.
+                crate::handlers::federation_receive::maybe_quarantine_unattributed(
+                    &mut mem,
+                    crate::federation::receive_auth::quarantine_unattributed_enabled(),
+                );
+                // #10646 G-05 — pre-apply inbound ancestor taint guard (sqlite pull).
+                let inline_parents =
+                    crate::federation::inbound_taint::collect_inline_parent_ids(&mem, &[]);
+                let inbound_taint_root =
+                    match crate::federation::inbound_taint::find_contaminated_ancestor_sqlite(
+                        &lock.0,
+                        &mem.id,
+                        &inline_parents,
+                    ) {
+                        Ok(root) => root,
+                        Err(e) => {
+                            tracing::warn!(
+                                target: crate::federation::inbound_taint::TRACE_TARGET,
+                                memory_id = %mem.id,
+                                error = %e,
+                                "catchup (sqlite): ancestor taint check failed"
+                            );
+                            None
+                        }
+                    };
+                if let Some(root) = inbound_taint_root.as_deref() {
+                    crate::federation::inbound_taint::mark_memory_contaminated(&mut mem, root);
+                }
                 // #1687/#2714 — advance the catchup watermark only on a successful
                 // insert and halt at the first failure (see the SAL branch).
                 // #3631 — pre-apply inbox probe; see `applied_wake`.
@@ -937,6 +1014,22 @@ pub(super) async fn catchup_once_with_store(
                         tracker.barrier_dropped(&row_ts, &mem.id);
                     }
                     Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                        if let Some(root) = inbound_taint_root.as_deref()
+                            && let Err(e) =
+                                crate::federation::inbound_taint::stamp_inbound_contaminated_sqlite(
+                                    &lock.0,
+                                    &applied_id,
+                                    root,
+                                )
+                        {
+                            tracing::warn!(
+                                target: crate::federation::inbound_taint::TRACE_TARGET,
+                                memory_id = %applied_id,
+                                contaminated_from = %root,
+                                error = %e,
+                                "catchup (sqlite): post-apply ancestor taint stamp failed"
+                            );
+                        }
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
@@ -1189,6 +1282,34 @@ async fn catchup_once_legacy(
                     );
                     continue;
                 }
+                // #10646 G-04 — route-IN quarantine parity on pull catch-up.
+                crate::handlers::federation_receive::maybe_quarantine_unattributed(
+                    &mut mem,
+                    crate::federation::receive_auth::quarantine_unattributed_enabled(),
+                );
+                // #10646 G-05 — pre-apply inbound ancestor taint guard (sqlite pull).
+                let inline_parents =
+                    crate::federation::inbound_taint::collect_inline_parent_ids(&mem, &[]);
+                let inbound_taint_root =
+                    match crate::federation::inbound_taint::find_contaminated_ancestor_sqlite(
+                        &lock.0,
+                        &mem.id,
+                        &inline_parents,
+                    ) {
+                        Ok(root) => root,
+                        Err(e) => {
+                            tracing::warn!(
+                                target: crate::federation::inbound_taint::TRACE_TARGET,
+                                memory_id = %mem.id,
+                                error = %e,
+                                "catchup (sqlite): ancestor taint check failed"
+                            );
+                            None
+                        }
+                    };
+                if let Some(root) = inbound_taint_root.as_deref() {
+                    crate::federation::inbound_taint::mark_memory_contaminated(&mut mem, root);
+                }
                 // #1687/#2714 — advance the catchup watermark only on a successful
                 // insert and halt at the first failure (see the SAL branch).
                 // #3631 — pre-apply inbox probe; see `applied_wake`.
@@ -1203,6 +1324,22 @@ async fn catchup_once_legacy(
                         tracker.barrier_dropped(&row_ts, &mem.id);
                     }
                     Ok(crate::storage::InboundMergeOutcome::Applied(applied_id)) => {
+                        if let Some(root) = inbound_taint_root.as_deref()
+                            && let Err(e) =
+                                crate::federation::inbound_taint::stamp_inbound_contaminated_sqlite(
+                                    &lock.0,
+                                    &applied_id,
+                                    root,
+                                )
+                        {
+                            tracing::warn!(
+                                target: crate::federation::inbound_taint::TRACE_TARGET,
+                                memory_id = %applied_id,
+                                contaminated_from = %root,
+                                error = %e,
+                                "catchup (sqlite): post-apply ancestor taint stamp failed"
+                            );
+                        }
                         tracker.applied(&row_ts, &mem.id);
                         // #3631 — wake the local recipient of a delivered
                         // inbox message (the catch-up half of the hop).
