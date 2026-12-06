@@ -133,6 +133,7 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::MEMORIES,
         routes::MEMORIES_BULK,
         routes::MEMORIES_ID,
+        routes::MEMORIES_ID_CORROBORATE,
         routes::MEMORIES_ID_LINEAGE,
         routes::MEMORIES_ID_PROMOTE,
         routes::MEMORY_ATOMISE,
@@ -402,9 +403,14 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // `GET /api/v1/cost`. Dispatches to `crate::cost::postgres` against
 // `PostgresStore::pool()` on postgres daemons, never `app.db.lock()`.
 // Proof: `tests/cost_surfaces_3323.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 83;
+// 2026-12-06 (#10646 G-03b) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `POST /api/v1/memories/{id}/corroborate`. Authenticated-caller gated, dispatches
+// through `app.store.corroborate_memory` (`PostgresStore` impl in
+// `store::postgres::corroboration`), never `app.db.lock()`.
+// Proof: `tests/boid_w2b_corroboration_gate_10646.rs`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 84;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 96;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 97;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -509,6 +515,7 @@ const EXPECTED_ALLOWLIST_HELPERS: &[&str] = &[
     "archive_restore_path",
     "checkpoints_resolve_path",
     "links_id_path",
+    "memory_corroborate_path",
     "memory_id_path",
     "memory_lineage_path",
     "memory_promote_path",

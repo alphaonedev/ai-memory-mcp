@@ -342,6 +342,9 @@ mod tests {
              [llm]\nbackend = \"xai\"\nmodel = \"grok\"\n\n[llm.auto_tag]\nmodel = \"g\"\n\n\
              [storage]\ndefault_namespace = \"x\"\narchive_on_gc = true\n\n\
              [limits]\nmax_page_size = 10\n\n[encryption]\nat_rest = false\n\n\
+             [corroboration]\nrequire_corroboration = 2\ncap_non_operator_writes = true\n\
+             same_model_family_discount = 0.5\nnon_operator_max_confidence = 0.75\n\
+             non_operator_max_priority = 7\n\n\
              [curator.reflection_namespaces.\"team/eng\"]\nenabled = true\n\n\
              [curator.confidence_decay_half_life_days]\n\"team/eng\" = 14.0\n\n\
              [[permissions.rules]]\nnamespace_pattern = \"a\"\nop = \"store\"\nagent_pattern = \"*\"\ndecision = \"allow\"\n",
@@ -431,6 +434,12 @@ mod tests {
         // (their refusal already happens in serde; the schema agrees).
         assert!(leaves.iter().any(|l| l.starts_with("wake_hub.")));
         assert!(leaves.iter().any(|l| l.starts_with("monitoring.")));
+        // #10646 (G-03b) — `[corroboration]` policy leaves.
+        assert!(leaves.contains(&"corroboration.require_corroboration".to_string()));
+        assert!(leaves.contains(&"corroboration.cap_non_operator_writes".to_string()));
+        assert!(leaves.contains(&"corroboration.same_model_family_discount".to_string()));
+        assert!(leaves.contains(&"corroboration.non_operator_max_confidence".to_string()));
+        assert!(leaves.contains(&"corroboration.non_operator_max_priority".to_string()));
     }
 
     #[test]
@@ -443,8 +452,9 @@ mod tests {
         // dispatcher trusts under the encrypted-transit floor (175); #10646
         // G-01 added `[swarm_guard]` (9 leaves -> 184); #10646 G-07 / #3806
         // added `[decision]` (5 leaves: provider, abstain_threshold,
-        // timeout_ms, endpoint, model -> 189).
-        assert_eq!(accepted_leaf_count(), 189, "{:#?}", accepted_leaf_keys());
+        // timeout_ms, endpoint, model -> 189); #10646 G-03b added
+        // `[corroboration]` (5 leaves -> 194).
+        assert_eq!(accepted_leaf_count(), 194, "{:#?}", accepted_leaf_keys());
     }
 
     #[test]

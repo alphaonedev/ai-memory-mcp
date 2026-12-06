@@ -135,6 +135,8 @@ pub fn postgres_endpoint_supported(method: &axum::http::Method, path: &str) -> b
         // v0.9.0 G13-mem (#1859) — lineage walk rides the SAL
         // `lineage_ancestors`/`lineage_descendants` trait methods on postgres.
         ("GET", p) if memory_lineage_path(p) => true,
+        // #10646 G-03b — multi-writer corroboration rides `MemoryStore::corroborate_memory`.
+        ("POST", p) if memory_corroborate_path(p) => true,
         ("GET", super::routes::SEARCH) => true,
         ("POST", super::routes::LINKS) => true,
         ("GET", p) if links_id_path(p) => true,
@@ -447,6 +449,15 @@ fn memory_lineage_path(p: &str) -> bool {
     rest.ends_with("/lineage") && rest.split('/').count() == 2
 }
 
+/// `#10646` `G-03b` — path matcher for `/api/v1/memories/{id}/corroborate`.
+#[cfg(feature = "sal")]
+fn memory_corroborate_path(p: &str) -> bool {
+    let Some(rest) = p.strip_prefix(MEMORIES_ID_PREFIX) else {
+        return false;
+    };
+    rest.ends_with("/corroborate") && rest.split('/').count() == 2
+}
+
 /// v1.0.0 #3474 — the ONE spelling of the agents collection prefix every
 /// `/api/v1/agents/{id}/...` matcher below strips. Four matchers shared the
 /// literal; a fifth would have made a typo in one of them a silent
@@ -723,6 +734,8 @@ pub fn path_is_registered_route(method: &axum::http::Method, path: &str) -> bool
         ("POST", p) if memory_promote_path(p) => true,
         // /api/v1/memories/{id}/lineage (#1859)
         ("GET", p) if memory_lineage_path(p) => true,
+        // /api/v1/memories/{id}/corroborate (#10646 G-03b)
+        ("POST", p) if memory_corroborate_path(p) => true,
         // /api/v1/links/{id}
         ("GET", p) if links_id_path(p) => true,
         // /api/v1/namespaces/{ns}/standard (GET/POST/DELETE all registered)

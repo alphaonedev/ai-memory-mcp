@@ -92,6 +92,14 @@ fn install_subscription_ca_cert(app_config: &config::AppConfig) -> Result<()> {
     Ok(())
 }
 
+fn init_boot_policies(app_config: &config::AppConfig) {
+    config::set_active_permissions_mode(app_config.effective_permissions_mode());
+    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
+        ai_memory::swarm_guard::global_guard().reconfigure(sg_cfg);
+    }
+    ai_memory::corroboration::set_boot_corroboration_config(app_config.corroboration.as_ref());
+}
+
 fn main() -> Result<()> {
     // #10421 / #3516 — identify this process as the shipped CLI binary before
     // any config or witness resolution runs so the `test-support` feature
@@ -351,13 +359,9 @@ fn main() -> Result<()> {
         ai_memory::enterprise_federation_posture::enforce_at_boot_pre_runtime(&app_config)?;
     }
 
-    // v0.7.0 K3 — pin the process-wide governance gate posture before
-    // any subcommand has a chance to call `db::enforce_governance`.
-    // Idempotent (`OnceLock::set`); first writer wins.
-    config::set_active_permissions_mode(app_config.effective_permissions_mode());
-    if let Some(sg_cfg) = app_config.swarm_guard.clone() {
-        ai_memory::swarm_guard::global_guard().reconfigure(sg_cfg);
-    }
+    // v0.7.0 K3 / #10646 — pin process-wide governance, swarm-guard, and
+    // corroboration policy before any subcommand touches storage.
+    init_boot_policies(&app_config);
 
     // v0.7.0 K7 — pin the process-wide webhook HMAC override (if any)
     // before the daemon spawns any subscription-dispatch worker thread.

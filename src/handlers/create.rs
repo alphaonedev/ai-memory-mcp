@@ -10,6 +10,7 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::handlers::identity_binding::IdentityHeaders;
 use crate::models::field_names;
 use axum::{
     Json,
@@ -1102,6 +1103,7 @@ fn create_pg_store_err_to_response(
 #[cfg(feature = "sal")]
 async fn create_memory_postgres(
     app: &AppState,
+    headers: &IdentityHeaders,
     body: &CreateMemory,
     agent_id: &str,
     metadata: serde_json::Value,
@@ -1210,6 +1212,22 @@ async fn create_memory_postgres(
         resolved_title,
         body.tags.clone(),
         expires_at,
+        &now,
+    );
+    // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+    let mid_ttl_secs = app
+        .db
+        .lock()
+        .await
+        .2
+        .ttl_for_tier(&crate::models::Tier::Mid);
+    let is_operator = crate::handlers::admin_role::is_admin_caller_trusted(app, headers, agent_id);
+    let _ = crate::corroboration::apply_create_corroboration_policy(
+        &mut mem,
+        agent_id,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+        mid_ttl_secs,
         &now,
     );
     // #626 Layer-3 (C7) — agent-attestation gate (postgres SAL branch).
@@ -1624,7 +1642,7 @@ async fn create_memory_postgres(
 
 pub async fn create_memory(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     JsonOrBadRequest(body): JsonOrBadRequest<CreateMemory>,
 ) -> impl IntoResponse {
     let response = create_memory_write(State(app.clone()), headers, JsonOrBadRequest(body))
@@ -1641,7 +1659,7 @@ pub async fn create_memory(
 #[allow(clippy::too_many_lines)]
 async fn create_memory_write(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    headers: IdentityHeaders,
     JsonOrBadRequest(body): JsonOrBadRequest<CreateMemory>,
 ) -> impl IntoResponse {
     // Input validation (cheapest gate first).
@@ -1710,7 +1728,8 @@ async fn create_memory_write(
             }
         };
     let response =
-        create_memory_write_admitted(app.clone(), body, agent_id, metadata, capability).await;
+        create_memory_write_admitted(app.clone(), headers, body, agent_id, metadata, capability)
+            .await;
     if response.status().is_success() {
         guard_probe.disarm();
         if let Some(snap) =
@@ -1736,6 +1755,7 @@ async fn create_memory_write(
 #[allow(clippy::too_many_lines)]
 async fn create_memory_write_admitted(
     app: AppState,
+    headers: crate::handlers::identity_binding::IdentityHeaders,
     body: CreateMemory,
     agent_id: String,
     metadata: serde_json::Value,
@@ -1746,7 +1766,15 @@ async fn create_memory_write_admitted(
     // sqlite stages below stay focused.
     #[cfg(feature = "sal")]
     if matches!(app.storage_backend, StorageBackend::Postgres) {
-        return create_memory_postgres(&app, &body, &agent_id, metadata, capability.as_ref()).await;
+        return create_memory_postgres(
+            &app,
+            &headers,
+            &body,
+            &agent_id,
+            metadata,
+            capability.as_ref(),
+        )
+        .await;
     }
 
     // #2587 — `auto_tag` no longer fires here (see the comment at the
@@ -1836,6 +1864,17 @@ async fn create_memory_write_admitted(
         resolved_title,
         body.tags.clone(),
         expires_at,
+        &now,
+    );
+    // #10646 G-03b — non-operator write caps & initial `asserted` corroboration stamp.
+    let is_operator =
+        crate::handlers::admin_role::is_admin_caller_trusted(&app, &headers, &agent_id);
+    let _ = crate::corroboration::apply_create_corroboration_policy(
+        &mut mem,
+        &agent_id,
+        is_operator,
+        crate::corroboration::active_corroboration_config(),
+        lock.2.ttl_for_tier(&crate::models::Tier::Mid),
         &now,
     );
 

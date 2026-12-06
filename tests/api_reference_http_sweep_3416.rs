@@ -60,18 +60,20 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
     // `POST /api/v1/admin/quarantine/{id}/release-subtree`, documented in lockstep.
     // 2026-12-06 (#10646 G-02 / G-07) — 107/93 -> 109/95:
     // `GET/POST /api/v1/admin/record-stop` & `POST /api/v1/memories/detect-contradiction`.
-    // 2026-12-06 (#3323, G-12) — 109/95 -> 110/96:
-    // `GET /api/v1/cost`, documented in lockstep.
+    // 2026-12-06 (#3323, G-12) — 109/95/104 -> 110/96/105:
+    // `GET /api/v1/cost` & `memory_cost`, documented in lockstep.
+    // 2026-12-06 (#10646 G-03b) — 110/96/105 -> 111/97/106:
+    // `POST /api/v1/memories/{id}/corroborate` and `memory_corroborate`.
     assert_eq!(
-        routes, 110,
+        routes, 111,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        paths, 96,
+        paths, 97,
         "SSOT moved; update this pin and the doc together"
     );
     assert_eq!(
-        tools, 105,
+        tools, 106,
         "SSOT moved; update this pin and the doc together"
     );
 
@@ -92,8 +94,8 @@ fn api_reference_cites_ssot_route_and_tool_counts_3416() {
         "API_REFERENCE must pin ROUTES const to {routes}"
     );
     assert!(
-        doc.contains("105 advertised entries at `--profile full`"),
-        "API_REFERENCE must cite the full-profile advertised-entry SSOT (105)"
+        doc.contains("106 advertised entries at `--profile full`"),
+        "API_REFERENCE must cite the full-profile advertised-entry SSOT (106)"
     );
 
     // Denied: the three stale counts the sweep found.

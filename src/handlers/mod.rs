@@ -128,6 +128,7 @@ pub mod caller_identity;
 pub mod capture_turn;
 pub mod consolidate_federation;
 pub mod coordination;
+pub mod corroborate;
 /// v1.0.0 #3323 (G-12) — live cost observability (`GET /api/v1/cost`).
 pub mod cost;
 pub mod create;
@@ -197,6 +198,7 @@ pub use archive::*;
 pub use bulk::*;
 pub use capture_turn::*;
 pub use coordination::*;
+pub use corroborate::*;
 pub use cost::*;
 pub use create::*;
 pub use errors::*;

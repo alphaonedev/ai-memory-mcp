@@ -361,6 +361,11 @@ pub mod event_types {
     /// L3-boundary lexical gate (mirrors [`EPOCH_APPLIED`]).
     pub const SWARM_REWIND: &str = "swarm.rewind";
 
+    /// `#10646` `G-03b` — `signed_events.event_type` for a multi-writer
+    /// corroboration event recorded atomically alongside the
+    /// `metadata.corroboration` update on both SQLite and PostgreSQL.
+    pub const MEMORY_CORROBORATED: &str = "memory.corroborated";
+
     /// Boids item 3 R2.5 (#3266, ruling tmux-22 item 3) —
     /// `signed_events.event_type` for an operator DECONTAMINATE: the
     /// deliberate route OUT of `LifecycleState::Contaminated`, reached

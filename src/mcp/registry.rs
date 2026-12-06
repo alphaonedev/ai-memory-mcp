@@ -74,6 +74,8 @@ pub mod tool_names {
     /// v0.8.0 Pillar 1 (#1709) — verify a checkpoint's attested resolution.
     pub const MEMORY_CHECKPOINT_VERIFY: &str = "memory_checkpoint_verify";
     pub const MEMORY_CONSOLIDATE: &str = "memory_consolidate";
+    /// `#10646` `G-03b` — multi-writer / distinct-model corroboration gate.
+    pub const MEMORY_CORROBORATE: &str = "memory_corroborate";
     /// v1.0.0 #3323 (G-12) — live per-namespace / per-lineage token & LLM
     /// spend cost rollups (read-only).
     pub const MEMORY_COST: &str = "memory_cost";
@@ -210,6 +212,7 @@ pub mod tool_names {
         MEMORY_CHECKPOINT_RESOLVE,
         MEMORY_CHECKPOINT_VERIFY,
         MEMORY_CONSOLIDATE,
+        MEMORY_CORROBORATE,
         MEMORY_COST,
         MEMORY_DELETE,
         MEMORY_DEPENDENTS_OF_INVALIDATED,
@@ -750,6 +753,8 @@ pub fn registered_tools() -> Vec<RegisteredTool> {
         RegisteredTool::of::<crate::mcp::dependents_of_invalidated::DependentsOfInvalidatedTool>(),
         // v1.0.0 #3322 (#3266 MVG) — atomic, resumable cascade rewind.
         RegisteredTool::of::<crate::mcp::swarm_rewind::SwarmRewindTool>(),
+        // #10646 G-03b — multi-writer / distinct-model corroboration gate.
+        RegisteredTool::of::<crate::mcp::corroborate::CorroborateTool>(),
         // v1.0.0 #3323 (G-12) — read-only live cost observability.
         RegisteredTool::of::<crate::mcp::cost::CostTool>(),
         RegisteredTool::of::<crate::mcp::consolidate::ConsolidateTool>(),

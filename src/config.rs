@@ -3612,6 +3612,10 @@ pub struct AppConfig {
     /// `singleton`; an upgrade never promotes a node to a stricter shape.
     #[serde(default)]
     pub deployment: Option<DeploymentSection>,
+    /// `#10646` `G-03b` — `[corroboration]` multi-writer corroboration gate
+    /// and non-operator write caps (confidence/priority/tier).
+    #[serde(default)]
+    pub corroboration: Option<crate::corroboration::CorroborationConfig>,
 }
 
 // #1454 (SEC, LOW) — manual `Debug` so the `api_key` secret renders as
@@ -3690,6 +3694,10 @@ impl std::fmt::Debug for AppConfig {
             .field("limits", &self.limits)
             .field("encryption", &self.encryption)
             .field("deployment", &self.deployment)
+            .field(
+                crate::corroboration::CORROBORATION_METADATA_KEY,
+                &self.corroboration,
+            )
             .finish()
     }
 }
@@ -12621,6 +12629,7 @@ legacy_scoring = false
             limits: Some(LimitsSection::default()),
             encryption: Some(EncryptionSection::default()),
             deployment: Some(DeploymentSection::default()),
+            corroboration: Some(crate::corroboration::CorroborationConfig::default()),
         };
 
         let serialised = toml::to_string(&cfg).expect("serialise AppConfig to TOML");

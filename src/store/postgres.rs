@@ -59,23 +59,11 @@ mod coordination_create;
 // module: postgres.rs is at its qual_10 budget).
 mod transition_identity_4024;
 // #8487 notify sender idempotency key (own module: qual_10 budget)
-mod notify_dedup;
-// #3064 lane L-PGP — postgres SAL for the tools whose HTTP mirrors were
-// fail-closed 501 on this backend. Its own module because postgres.rs is at
-// its qual_10 module-size budget (the lane brief mandates a submodule over a
-// private ceiling bump).
-mod parity_3064;
-// #3075 lane L-PGP — postgres SAL for the federation `/sync/push`
-// subcollections that were bucketed `unsupported_on_postgres`. Own module for
-// the same qual_10 budget reason as `parity_3064` above.
-mod federation_3075;
-// #3529 — the transactional "revoke unless this is the last enrolled key"
-// seam. Own module for the same qual_10 budget reason as `parity_3064` above.
-mod api_key_revoke_3529;
-// #3535 — the transactional "bind unless this digest already belongs to
-// another agent" seam, sharing the #3529 registry advisory lock. Own module
-// for the same qual_10 budget reason as `parity_3064` above.
 mod api_key_bind_3535;
+mod api_key_revoke_3529; // #3529 transactional api-key revoke (qual_10 budget)
+mod federation_3075; // #3075 L-PGP federation sync/push subcollections (qual_10 budget)
+mod notify_dedup;
+mod parity_3064; // #3064 L-PGP postgres SAL parity (qual_10 budget) // #3535 transactional api-key bind (qual_10 budget)
 // #8444 - durable Agent2Agent Task rows (own module: qual_10 budget).
 mod a2a_tasks;
 // #8907 - compare-and-set vector re-embed after content updates (qual_10 budget).
@@ -148,18 +136,12 @@ mod governance_corrupt_4285;
 mod reown_3124;
 pub use governance_corrupt_4285::list_corrupt_governance_standards_pg;
 pub mod contradiction_10646;
-mod swarm_rewind;
-// v1.0.0 #4329 / #4330 — the ascending-id (COLLATE "C") row-lock step for the
-// forget and run_gc evict sets. Own module for the qual_10 budget.
-mod lock_order_4329;
-// v1.0.0 #3152 — the lifecycle transition applied on the update's OWN
-// transaction (one commit per logical update). Own module for the same
-// qual_10 budget reason as `parity_3064` above.
-mod lifecycle_tx_3152;
-// #4025 — federated approval committed only after its effect landed. Own
-// module for the same qual_10 budget reason as `reown_3124` above.
-mod pending_approve_execute_4025;
+mod corroboration;
+mod lifecycle_tx_3152; // #3152 single-tx lifecycle transition (qual_10 budget)
+mod lock_order_4329; // #4329/#4330 ascending-id row-lock step (qual_10 budget)
+mod pending_approve_execute_4025; // #4025 commit-after-effect approval (qual_10 budget)
 mod pending_replay_recheck_4419;
+mod swarm_rewind;
 // #4199 A1 — the postgres forensic-sink outage recorder (qual_10 budget).
 mod forensic_outage_4199;
 // #4370 — the apply_remote_signal override + the shared signal INSERT.
@@ -31307,6 +31289,16 @@ impl MemoryStore for PostgresStore {
             options,
         )
         .await
+    }
+
+    async fn corroborate_memory(
+        &self,
+        _ctx: &CallerContext,
+        input: &crate::corroboration::CorroborateInput,
+        policy: crate::corroboration::ResolvedCorroborationConfig,
+    ) -> Result<crate::corroboration::CorroborationOutcome, crate::corroboration::CorroborationError>
+    {
+        self.corroborate_memory_pg(input, policy).await
     }
 
     async fn action_create(

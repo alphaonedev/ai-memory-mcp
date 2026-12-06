@@ -94,6 +94,8 @@ pub const EDIT_SOURCE: &str = "edit_source";
 pub const ENTITY_ID: &str = crate::models::field_names::ENTITY_ID;
 pub const EVENT_TYPES: &str = "event_types";
 pub const EVENTS: &str = "events";
+/// `#10646` `G-03b` — optional verification rationale on `memory_corroborate`.
+pub const EVIDENCE: &str = "evidence";
 pub const EXPECTED_VERSION: &str = "expected_version";
 pub const EXPIRES_AT: &str = crate::models::field_names::EXPIRES_AT;
 pub const FAMILY: &str = "family";
@@ -135,6 +137,8 @@ pub const MAX_DEPTH: &str = "max_depth";
 pub const MAX_RESULTS: &str = "max_results";
 pub const MEMORY_ID: &str = "memory_id";
 pub const METADATA: &str = "metadata";
+/// `#10646` `G-03b` — optional model family label on `memory_corroborate`.
+pub const MODEL_FAMILY: &str = crate::corroboration::MODEL_FAMILY_METADATA_KEY;
 pub const NAME: &str = "name";
 pub const NAMESPACE: &str = "namespace";
 pub const NAMESPACE_FILTER: &str = crate::models::field_names::NAMESPACE_FILTER;
@@ -274,6 +278,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     ENTITY_ID,
     EVENT_TYPES,
     EVENTS,
+    EVIDENCE,
     EXPECTED_VERSION,
     EXPIRES_AT,
     FAMILY,
@@ -307,6 +312,7 @@ pub const ALL_PARAM_NAMES: &[&str] = &[
     MAX_RESULTS,
     MEMORY_ID,
     METADATA,
+    MODEL_FAMILY,
     NAME,
     NAMESPACE,
     NAMESPACE_FILTER,
@@ -413,9 +419,11 @@ mod tests {
         //   memory_swarm_rewind operator-supplied routine-freeze set).
         // v1.0.0 #3323 (2026-12-06, G-12) — 136 -> 138: ALL_NAMESPACES +
         //   LINEAGE_ID for the memory_cost live cost observability tool.
+        // v1.0.0 #10646 G-03b (2026-12-06) — 138 -> 140: EVIDENCE + MODEL_FAMILY
+        //   for `memory_corroborate`.
         assert_eq!(
             ALL_PARAM_NAMES.len(),
-            138,
+            140,
             "MCP param-name SSOT census drifted from v0.7.0 baseline"
         );
     }
