@@ -42,6 +42,7 @@ struct RewindArgs {
     max_depth: usize,
     dry_run: bool,
     freeze_routines: Vec<String>,
+    include_recall_consumers: bool,
 }
 
 fn bad_request(e: impl std::fmt::Display) -> Response {
@@ -60,15 +61,17 @@ fn parse(body: &Value) -> Result<RewindArgs, Response> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| bad_request("to is required"))?
         .to_string();
-    // Default + clamp to the server lineage ceiling (fail-closed): a crafted
-    // huge depth cannot widen the sweep past the bounded ceiling.
+    // Default to LINEAGE_MAX_DEPTH, clamp to LINEAGE_MAX_SUPPORTED_DEPTH (256) (#10646 G-08).
     let max_depth = body[param_names::MAX_DEPTH]
         .as_u64()
         .and_then(|d| usize::try_from(d).ok())
         .filter(|&d| d >= 1)
         .unwrap_or(crate::storage::LINEAGE_MAX_DEPTH)
-        .min(crate::storage::LINEAGE_MAX_DEPTH);
+        .min(crate::storage::LINEAGE_MAX_SUPPORTED_DEPTH);
     let dry_run = body[param_names::DRY_RUN].as_bool().unwrap_or(false);
+    let include_recall_consumers = body[param_names::INCLUDE_RECALL_CONSUMERS]
+        .as_bool()
+        .unwrap_or(false);
     let freeze_routines = body[param_names::FREEZE_ROUTINES]
         .as_array()
         .map(|a| {
@@ -83,6 +86,7 @@ fn parse(body: &Value) -> Result<RewindArgs, Response> {
         max_depth,
         dry_run,
         freeze_routines,
+        include_recall_consumers,
     })
 }
 
@@ -143,7 +147,11 @@ pub async fn handle_swarm_rewind_http(
     {
         return crate::handlers::errors::record_stopped_response(&e);
     }
-    match crate::storage::swarm_rewind(
+    let options = crate::storage::SwarmRewindOptions {
+        include_recall_consumers: args.include_recall_consumers,
+        ..crate::storage::SwarmRewindOptions::default()
+    };
+    match crate::storage::swarm_rewind_with_options(
         &lock.0,
         &root_id,
         args.max_depth,
@@ -151,6 +159,7 @@ pub async fn handle_swarm_rewind_http(
         kind,
         &args.freeze_routines,
         args.dry_run,
+        &options,
     ) {
         Ok(report) => Json(crate::mcp::render_swarm_rewind_report(&report)).into_response(),
         // Our own typed refusals (root not found / already contained / changed
@@ -214,15 +223,20 @@ async fn rewind_via_store(
     if let Err(e) = crate::validate::RequestValidator::validate_id(&root_id) {
         return bad_request(e);
     }
+    let options = crate::storage::SwarmRewindOptions {
+        include_recall_consumers: args.include_recall_consumers,
+        ..crate::storage::SwarmRewindOptions::default()
+    };
     match app
         .store
-        .swarm_rewind(
+        .swarm_rewind_with_options(
             &ctx,
             &root_id,
             args.max_depth,
             kind,
             &args.freeze_routines,
             args.dry_run,
+            &options,
         )
         .await
     {

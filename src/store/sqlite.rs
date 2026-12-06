@@ -3521,6 +3521,33 @@ impl MemoryStore for SqliteStore {
         .map_err(box_err)
     }
 
+    async fn swarm_rewind_with_options(
+        &self,
+        ctx: &CallerContext,
+        root_id: &str,
+        max_depth: usize,
+        target_kind: &str,
+        freeze_routine_ids: &[String],
+        dry_run: bool,
+        options: &crate::storage::SwarmRewindOptions,
+    ) -> StoreResult<crate::storage::SwarmRewindReport> {
+        if !dry_run {
+            self.gate_record_stop()?;
+        }
+        let conn = self.state.lock().await;
+        crate::storage::swarm_rewind_with_options(
+            &conn,
+            root_id,
+            max_depth,
+            &ctx.agent_id,
+            target_kind,
+            freeze_routine_ids,
+            dry_run,
+            options,
+        )
+        .map_err(box_err)
+    }
+
     async fn action_create(
         &self,
         _ctx: &CallerContext,
