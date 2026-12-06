@@ -10494,7 +10494,7 @@ impl PostgresStore {
                      END
                      + (priority * 0.5)
                      + (LEAST(access_count, {cap}) * 0.1)
-                     + (CASE WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 ELSE confidence END * 2.0)
+                     + ({EFFECTIVE_CONFIDENCE_PG_SQL} * 2.0)
                      + CASE tier
                            WHEN 'long' THEN 3.0
                            WHEN 'mid'  THEN 1.0
@@ -18691,6 +18691,22 @@ const READ_RETURNED_ID: &str = "read returned id";
 /// #1558 batch 5 wave 2 — JSON-column field names shared by the
 /// `serialize_err` encode sites and the `row.try_get` decode sites.
 const COL_SOURCE_SPAN: &str = "source_span";
+/// #10646 G-03a — SQL expression for effective recall confidence on Postgres.
+/// Discounts `confidence_source = 'default'` (or NULL) to `0.5`, AND caps
+/// uncorroborated `memory_kind = 'claim'` rows (`caller_provided` with no
+/// positive `prior_corroboration_count`) at `0.5` so bare claims never receive
+/// confirmed-fact ranking weight. Uses a regex check on `confidence_signals`
+/// (TEXT) to avoid JSON cast errors on corrupt/legacy text.
+const EFFECTIVE_CONFIDENCE_PG_SQL: &str = "CASE \
+    WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 \
+    WHEN memory_kind = 'claim' \
+         AND confidence_source = 'caller_provided' \
+         AND NOT (confidence_signals IS NOT NULL \
+                  AND confidence_signals ~ '\"prior_corroboration_count\"[[:space:]]*:[[:space:]]*[1-9]') \
+    THEN LEAST(confidence, 0.5) \
+    ELSE confidence \
+END";
+
 const COL_CONFIDENCE_SIGNALS: &str = "confidence_signals";
 
 /// #1558 batch 5 wave 2 — canonical `"serialize {field}: {e}"` detail
@@ -28213,7 +28229,7 @@ impl MemoryStore for PostgresStore {
                     ts_rank(tsv, to_tsquery('english', $1))
                     + (priority * 0.5)
                     + (LEAST(access_count, {cap}) * 0.1)
-                    + (CASE WHEN confidence_source = 'default' OR confidence_source IS NULL THEN 0.5 ELSE confidence END * 2.0)
+                    + ({EFFECTIVE_CONFIDENCE_PG_SQL} * 2.0)
                     + CASE tier
                           WHEN 'long' THEN 3.0
                           WHEN 'mid'  THEN 1.0

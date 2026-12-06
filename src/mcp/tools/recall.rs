@@ -766,18 +766,11 @@ pub fn decorate_memory_many(
                 "content_attestation".to_string(),
                 json!(content_attestation),
             );
-            // #3548 Part B (additive half, v1.0.0) — surface the confidence CLAIM
-            // beside its derived tier. `confidence_value` is the raw stored
-            // number; `confidence_source` is already serialized from the Memory
-            // struct. NB: `confidence_tier` is NUMERIC-ONLY in v1.0.0
-            // (`ConfidenceTier::from_confidence` thresholds the value; the source
-            // is NOT consulted), so a caller-asserted 1.0 and a measured 1.0 both
-            // read `confirmed`. Redefining `confirmed` to require engine/curator/
-            // calibrated/peer-signed provenance OR corroboration ≥ N is DEFERRED
-            // to v1.0.1 with the crossroads vote — a threshold chosen in the
-            // abstract would be exactly the unbacked-claim defect this family
-            // describes. The field stays honest because its contract says plainly
-            // what it measures.
+            // #3548 Part B + #10646 G-03a — surface the raw stored confidence
+            // (`confidence_value`) beside `confidence_source` and the honest
+            // `confidence_tier` (`Memory::confidence_tier`), which caps
+            // `ConfidenceSource::Default` and uncorroborated `MemoryKind::Claim`
+            // rows at `likely` so bare claims never present as `confirmed`.
             obj.insert("confidence_value".to_string(), json!(mem.confidence));
             // v0.8.0 #1709 §2.5 T4 (D1-anchor) — deterministic
             // scheduled-fact validity recomputed from the row's ANCHOR
