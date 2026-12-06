@@ -6,6 +6,9 @@
 
 use std::path::PathBuf;
 
+#[path = "common/pathpin.rs"]
+mod pathpin;
+
 /// Repository root of the crate under test.
 fn repo_path(rel: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)
@@ -337,5 +340,76 @@ fn legal_default_sentences_are_not_findings_and_scan_is_bounded_r2_l1() {
         start.elapsed() < SCAN_CEILING,
         "R2-L1: 1 MiB scan took {:?}",
         start.elapsed()
+    );
+}
+
+/// #4000 — `docs/security/audit-trail-coverage.md`,
+/// `docs/compliance/honest-limitations.md`, and
+/// `docs/compliance/nsa-csi-mcp-security-mapping.md` must not promise gapless
+/// `signed_events` logging on every memory write or guaranteed
+/// `recall_observations` persistence while link audit append and recall
+/// observation recording remain best-effort.
+#[test]
+fn audit_trail_docs_do_not_claim_gapless_best_effort_logging_4000() {
+    const ISSUE: &str = "#4000";
+    // Premise anchor: SQLite link creation logs a warning and keeps the link
+    // when its best-effort `signed_events` append fails.
+    let storage_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("storage");
+    let storage_files = pathpin::pin_files(&storage_root, pathpin::RS_GLOB, 1);
+    let link_audit_warn = flat_needle("failed to append memory_link.created audit row");
+    let has_anchor = storage_files.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&link_audit_warn)
+    });
+    assert!(
+        has_anchor,
+        "{ISSUE}: storage sources under {} must contain {link_audit_warn:?}",
+        storage_root.display()
+    );
+    assert_absent(
+        "docs/security/audit-trail-coverage.md",
+        "none for the success leg",
+        ISSUE,
+    );
+    assert_absent(
+        "docs/security/audit-trail-coverage.md",
+        "**All memory writes** via `signed_events.append`",
+        ISSUE,
+    );
+    assert_present(
+        "docs/security/audit-trail-coverage.md",
+        "SQLite link creation can succeed without an audit row when its best-effort append fails",
+        ISSUE,
+    );
+    assert_present(
+        "docs/security/audit-trail-coverage.md",
+        "does not guarantee a row for every successful state change",
+        ISSUE,
+    );
+    assert_absent(
+        "docs/compliance/honest-limitations.md",
+        "Every state-changing operation appends to `signed_events`",
+        ISSUE,
+    );
+    assert_present(
+        "docs/compliance/honest-limitations.md",
+        "does not guarantee a row for every successful state change: SQLite link creation retains the link and reports success if its best-effort audit append fails",
+        ISSUE,
+    );
+    assert_absent(
+        "docs/compliance/nsa-csi-mcp-security-mapping.md",
+        "every recall writes a `recall_observations` row",
+        ISSUE,
+    );
+    assert_present(
+        "docs/compliance/nsa-csi-mcp-security-mapping.md",
+        "recording is best-effort, and a failed append does not fail the recall",
+        ISSUE,
     );
 }
