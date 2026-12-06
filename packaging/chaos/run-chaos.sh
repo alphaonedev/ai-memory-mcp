@@ -183,7 +183,7 @@ cycle() {
     local ok=0 fail=0 quorum_not_met=0
     for ((i = 0; i < WRITES_PER_CYCLE; i++)); do
         local resp code
-        resp=$(curl -sS -o /tmp/chaos-body.$$ -w '%{http_code}' \
+        resp=$(curl -sS -o "${WORKDIR}/chaos-body.$$" -w '%{http_code}' \
             -H 'Content-Type: application/json' \
             -X POST "http://127.0.0.1:${N0_PORT}/api/v1/memories" \
             --data "{\"tier\":\"mid\",\"namespace\":\"${ns}\",\"title\":\"c$n-w$i\",\"content\":\"chaos test payload $n $i $(date -u +%s.%N)\",\"tags\":[],\"priority\":5,\"confidence\":1.0,\"source\":\"chaos\",\"metadata\":{}}" \
