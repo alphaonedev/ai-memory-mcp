@@ -117,6 +117,7 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
@@ -132,6 +133,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -145,11 +148,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -238,7 +243,7 @@ footer a{color:var(--text-muted)}
       <div class="status-card production">
         <span class="tag">Production-ready</span>
         <h3>MCP + HTTP + CLI surface</h3>
-        <p>104 MCP tools at <code>--profile full</code> (106 callable + always-on capabilities; 7 at <code>--profile core</code>), 106 HTTP routes (92 unique paths) at <code>/api/v1/</code>, 92 CLI subcommands (default build) / 94 with <code>--features sal</code> or <code>--features sal-postgres</code>. Stable contract. Used by Claude Code, Codex, Cursor, Windsurf, Continue.dev, Grok, OpenClaw, Hermes, and Llama integrations today.</p>
+        <p>104 MCP tools at <code>--profile full</code> (7 at <code>--profile core</code>), 106 HTTP routes (92 unique paths) at <code>/api/v1/</code>, 98 CLI subcommands (default build) / 100 with <code>--features sal</code> or <code>--features sal-postgres</code>. Stable contract. Used by Claude Code, Codex, Cursor, Windsurf, Continue.dev, Grok, OpenClaw, Hermes, and Llama integrations today.</p>
       </div>
 
       <div class="status-card production">
@@ -256,7 +261,7 @@ footer a{color:var(--text-muted)}
       <div class="status-card production">
         <span class="tag">Production-ready</span>
         <h3>Postgres + pgvector backend</h3>
-        <p><code>--features sal-postgres</code> build flag; <code>ai-memory serve --store-url postgres://…</code> selects the adapter. Schema parity at v70 with Apache AGE Cypher graph support. <strong>GA since v0.7.0</strong> — the #1182 final baseline ran the full SAL-parity suite (8,493+ tests) green against Postgres + AGE. <strong>Scope, stated honestly:</strong> "SAL-parity" means the shared trait behaves equally on the paths Postgres serves — it does <em>not</em> mean an identical API. <strong>PostgreSQL supports at least one registered method on 76 of the 89 unique production HTTP paths; 13 paths are wholly unsupported and fail closed with a uniform <code>501</code></strong> (pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>), and MCP stdio is structurally SQLite-only.</p>
+        <p><code>--features sal-postgres</code> build flag; <code>ai-memory serve --store-url postgres://…</code> selects the adapter. Schema parity at v109 with Apache AGE 1.7.0 Cypher graph support and pgvector 0.8.7 on PostgreSQL 19.0. <strong>GA since v0.7.0</strong> — the #1182 final baseline ran the full SAL-parity suite (8,493+ tests) green against Postgres + AGE. <strong>Scope, stated honestly:</strong> "SAL-parity" means the shared trait behaves equally on the paths Postgres serves — it does <em>not</em> mean an identical API. <strong>PostgreSQL supports at least one registered method on 79 of the 92 unique production HTTP paths; 13 paths are wholly unsupported and fail closed with a uniform <code>501</code></strong> (pinned by <code>tests/pg_supported_route_inventory_gate_2799.rs</code>), and MCP stdio is structurally SQLite-only.</p>
       </div>
 
       <div class="status-card experimental">

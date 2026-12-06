@@ -786,6 +786,7 @@ footer.site-foot a { color: var(--text-muted); }
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
@@ -801,6 +802,8 @@ footer.site-foot a { color: var(--text-muted); }
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -814,11 +817,13 @@ footer.site-foot a { color: var(--text-muted); }
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -1993,7 +1998,7 @@ footer.site-foot a { color: var(--text-muted); }
         <div class="card p2" style="height:100%;display:flex;flex-direction:column">
           <div class="card-eyebrow" style="color:var(--pillar-2)">▸ COMPLETE SURFACE AREA</div>
           <div class="card-title">Feature Matrix</div>
-          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 104 MCP tools + 106 HTTP routes (92 unique paths) + 92 CLI subcommands</strong>. The SME's full reference.</p>
+          <p class="card-body">Every MCP tool, every HTTP route, every CLI command — categorized, cross-referenced. <strong> 104 MCP tools + 106 HTTP routes (92 unique paths) + 98 CLI subcommands (100 with <code>sal</code>)</strong>. The SME's full reference.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">feature-matrix.html →</div>
         </div>
       </a>
@@ -2200,6 +2205,51 @@ footer.site-foot a { color: var(--text-muted); }
           <div class="card-title">Tracing</div>
           <p class="card-body">600+ tracing call sites across the codebase. Setup, level taxonomy, canonical phrases AI clients can grep for (incl. the #1562 <code>store::postgres</code> targets). Incident-review recipes.</p>
           <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">tracing.html →</div>
+        </div>
+      </a>
+
+      <a href="configuration.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ COMPLETE CONFIG REFERENCE</div>
+          <div class="card-title">Configuration (config.toml)</div>
+          <p class="card-body">Every <code>config.toml</code> section, key, Rust type, default value, environment variable override, validation rule, and <code>ai-memory config</code> CLI verb — verified 100% from <code>src/config.rs</code>.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">configuration.html →</div>
+        </div>
+      </a>
+
+      <a href="singleton-mcp-sqlite.html" style="text-decoration:none">
+        <div class="card p2" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-2)">▸ DEPLOYMENT GUIDE · T1</div>
+          <div class="card-title">Singleton MCP SQLite</div>
+          <p class="card-body">Zero-to-production single-node guide: install, <code>config.toml</code>, MCP client setup (<code>--profile core</code> vs <code>full</code>), SQLCipher at-rest encryption, signed writes, <code>VACUUM INTO</code> backup &amp; restore, and <code>ai-memory doctor</code>.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">singleton-mcp-sqlite.html →</div>
+        </div>
+      </a>
+
+      <a href="enterprise-federation-pg19.html" style="text-decoration:none">
+        <div class="card p3" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-3)">▸ DEPLOYMENT GUIDE · T3–T5</div>
+          <div class="card-title">Enterprise Federation PG 19</div>
+          <p class="card-body">Full-security guide for PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7: <code>sslmode=verify-full</code> + P-256 channel binding, mTLS allowlists, Ed25519 signing/nonces, quorum sync, and 25/25 <code>doctor --posture enterprise-federation</code> PASS.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-3)">enterprise-federation-pg19.html →</div>
+        </div>
+      </a>
+
+      <a href="crypto-key-lifecycle.html" style="text-decoration:none">
+        <div class="card p1" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-1)">▸ ZERO-TOUCH CRYPTO OPS</div>
+          <div class="card-title">Crypto Key Lifecycle</div>
+          <p class="card-body">Long-term cryptographic key management in two parts: Data-at-Rest (SQLCipher, <code>0x03</code>/<code>0x05</code> envelopes, escrow, sealed backup/restore, fail-closed absent key) and Data-in-Transit (TLS, mTLS, PG verify-full, Ed25519 subkey certs, dual-allowlist rotation).</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-1)">crypto-key-lifecycle.html →</div>
+        </div>
+      </a>
+
+      <a href="batman-mode.html" style="text-decoration:none">
+        <div class="card p2" style="height:100%;display:flex;flex-direction:column">
+          <div class="card-eyebrow" style="color:var(--pillar-2)">▸ SUBSTRATE SECURITY OPS</div>
+          <div class="card-title">Batman Mode Security Guide</div>
+          <p class="card-body">Complete security architecture &amp; operations guide: operator-signed governance rules, Form-7 invariants, enforcement boundaries, fail-closed denials, audit/forensic chain, exact CLI setup, runtime verification, and recovery.</p>
+          <div style="margin-top:.85rem;font-family:var(--font-mono);font-size:.78rem;color:var(--pillar-2)">batman-mode.html →</div>
         </div>
       </a>
     </div>

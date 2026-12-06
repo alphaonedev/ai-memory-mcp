@@ -243,6 +243,7 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
@@ -259,6 +260,8 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -272,11 +275,13 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -324,6 +329,7 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
@@ -336,6 +342,8 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -345,11 +353,13 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
@@ -378,7 +388,8 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
       <span>Model-neutral (MCP)</span>
       <span>104 MCP tools</span>
       <span>106 HTTP routes (92 unique paths)</span>
-      <span>91 CLI subcommands (default build; 93 with <code>sal</code> features)</span>
+      <span>98 CLI subcommands (default build; 100 with <code>sal</code> features)</span>
+      <span>Schema v109 &middot; 31 ASI-Hard knobs &middot; 25 EF checks</span>
       <span>Ed25519 attested audit chain</span>
       <span>SQLite&nbsp;+&nbsp;Postgres&#x202F;/&#x202F;AGE</span>
       <span><a href="compliance/nsa-csi-mcp.html" style="color:#6ee7ff">NSA CSI MCP 9/10 · 7/7</a></span>
@@ -386,7 +397,7 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
     </div>
     <div class="cta-row">
       <a class="cta primary" href="#install">Install in 60 seconds</a>
-      <a class="cta violet" href="whats-new-v09.html">What's new in v0.9.0</a>
+      <a class="cta violet" href="configuration.html">config.toml Reference</a>
       <a class="cta ghost" href="#why">Why ai-memory?</a>
     </div>
     <pre style="display:inline-block;text-align:left;margin-top:1.75rem;font-size:.82rem;padding:.7rem 1.1rem"><code>brew install alphaonedev/tap/ai-memory   <span style="color:#666"># or: cargo install ai-memory</span></code></pre>
@@ -439,7 +450,7 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
     <span class="eyebrow">Why ai-memory</span>
     <h2>One substrate. Five deployment scales. One contract.</h2>
     <p class="lede">
-      Most AI tooling forces a tier choice up front: a hobby SDK, a cloud SaaS, or a bespoke enterprise rollout. ai-memory is one substrate &mdash; <code>memory_store</code>, <code>memory_recall</code>, <code>memory_link</code>, <code>memory_reflect</code> &mdash; that scales from a single laptop with one AI assistant to a global hive of attesting NHI agents. Same tools. Same wire format. Same governance. One honest bound worth knowing up front: on a <strong>PostgreSQL</strong>-backed deployment at least one method is supported on 78 of the 91 unique HTTP paths and 13 paths fail closed with <code>501</code>, and MCP stdio is SQLite-only &mdash; see <a href="feature-matrix.html">the feature matrix</a>.
+      Most AI tooling forces a tier choice up front: a hobby SDK, a cloud SaaS, or a bespoke enterprise rollout. ai-memory is one substrate &mdash; <code>memory_store</code>, <code>memory_recall</code>, <code>memory_link</code>, <code>memory_reflect</code> &mdash; that scales from a single laptop with one AI assistant to a global hive of attesting NHI agents. Same tools. Same wire format. Same governance. One honest bound worth knowing up front: on a <strong>PostgreSQL</strong>-backed deployment at least one method is supported on 79 of the 92 unique HTTP paths and 13 paths fail closed with <code>501</code>, and MCP stdio is SQLite-only &mdash; see <a href="feature-matrix.html">the feature matrix</a>.
     </p>
     <div class="continuum">
       <a class="step" href="architectures-t1.html">
@@ -551,7 +562,7 @@ footer .legal{margin-top:.5rem;font-size:.78rem;color:var(--text-dim)}
       </div>
     </div>
 
-    <p style="margin-top:2rem"><a href="whats-new-v09.html">See what's new in v0.9.0 &rarr;</a> &middot; <a href="coordination.html">Distributed coordination &rarr;</a> &middot; <a href="at-a-glance.html">Atlas: everything on one page &rarr;</a> &middot; <a href="v0.7.0/heterogeneous-ai-nhi-assessment/">Heterogeneous AI NHI assessment &rarr;</a></p>
+    <p style="margin-top:2rem"><a href="configuration.html">Complete config.toml reference &rarr;</a> &middot; <a href="coordination.html">Distributed coordination &rarr;</a> &middot; <a href="at-a-glance.html">Atlas: everything on one page &rarr;</a> &middot; <a href="whats-new-v09.html">Prior v0.9.0 notes &rarr;</a></p>
   </div>
 </section>
 
@@ -585,7 +596,7 @@ sudo dnf install ai-memory</code></pre>
         <div class="platform">Container &middot; Plan C</div>
         <div class="name">Docker</div>
         <pre><code>docker run --rm -it \
-  ghcr.io/alphaonedev/ai-memory:0.9.0</code></pre>
+  ghcr.io/alphaonedev/ai-memory:1.0.0</code></pre>
       </div>
       <div class="install-card">
         <div class="platform">iOS &middot; Android</div>
@@ -657,7 +668,7 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
         <code>EnvironmentVariables</code> dict.
       </p>
       <div style="margin-top:1rem">
-        <a class="cta primary" href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/docs/CONFIG_SCHEMA.md">Canonical config schema &rarr;</a>
+        <a class="cta primary" href="configuration.html">Complete config.toml Reference &rarr;</a>
         &nbsp;
         <a class="cta primary" href="integrations/llm-backends.html">Per-vendor recipes &rarr;</a>
         &nbsp;
@@ -667,7 +678,7 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
   </div>
 </section>
 
-<!-- ============ MIGRATION → v0.9.0 ============ -->
+<!-- ============ MIGRATION → v1.0.0 ============ -->
 <section id="migrate">
   <div class="container-narrow">
     <span class="eyebrow">Migrating to v1.0.0</span>
@@ -688,7 +699,7 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
       </div>
       <div class="feat cyan">
         <span class="tag">Step 2 &middot; Upgrade</span>
-        <h3>Install v0.9.0 &amp; boot once</h3>
+        <h3>Install v1.0.0 &amp; boot once</h3>
         <p>Install the new binary, then run <code>ai-memory serve</code>. The schema ladder migrates automatically and you are back online when it finishes.</p>
       </div>
       <div class="feat cyan">
@@ -709,6 +720,7 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
 
 <!-- ============ INTEGRATION ============ -->
 <section id="integrate" class="dark">
+  <span id="claude-integration"></span>
   <div class="container">
     <span class="eyebrow">Integrate</span>
     <h2>Talk to your AI assistant of choice.</h2>
@@ -744,13 +756,13 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
       <a class="int-card" href="API_REFERENCE.html">
         <div class="label">HTTP</div>
         <h4>REST API</h4>
-        <p>105 routes (92 unique paths) at <code>/api/v1/</code>. Axum daemon on port 9077. mTLS optional.</p>
+        <p>106 routes (92 unique paths) at <code>/api/v1/</code>. Axum daemon on port 9077. mTLS optional.</p>
         <span class="arrow">API reference &rarr;</span>
       </a>
       <a class="int-card" href="CLI_REFERENCE.html">
         <div class="label">CLI</div>
         <h4>Command line</h4>
-        <p>91 subcommands (93 with <code>--features sal</code>), optional <code>--json</code>. For shell scripts, cron, and humans.</p>
+        <p>98 subcommands (100 with <code>--features sal</code>), optional <code>--json</code>. For shell scripts, cron, and humans.</p>
         <span class="arrow">CLI reference &rarr;</span>
       </a>
     </div>
@@ -851,6 +863,14 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
     <div style="margin-top:2rem">
       <h3 style="font-size:1.1rem;margin-bottom:.85rem">Deep dives</h3>
       <div class="links-grid">
+        <a class="lk" href="singleton-mcp-sqlite.html">
+          <strong>Singleton MCP SQLite guide</strong>
+          <span class="desc">Zero-to-production T1 setup: <code>config.toml</code>, <code>--profile core</code>/<code>full</code>, SQLCipher, witness writes, <code>VACUUM INTO</code> backup &amp; restore, <code>doctor</code>.</span>
+        </a>
+        <a class="lk" href="enterprise-federation-pg19.html">
+          <strong>Enterprise Federation PG 19.0 guide</strong>
+          <span class="desc">Full-security T3&ndash;T5 setup on PostgreSQL 19.0 + Apache AGE 1.7.0 + pgvector 0.8.7: <code>verify-full</code> + P-256, mTLS, Ed25519, quorum sync, 25/25 <code>doctor</code> PASS.</span>
+        </a>
         <a class="lk" href="reference-architectures.html">
           <strong>Topology diagrams</strong>
           <span class="desc">Architecture diagrams, capacity guidance, failure-mode notes for each tier.</span>
@@ -898,6 +918,18 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
     </p>
 
     <div class="links-grid">
+      <a class="lk" href="configuration.html">
+        <strong>Complete config.toml reference</strong>
+        <span class="desc">Every TOML section, key, Rust type, default, env override, and <code>ai-memory config</code> CLI verb.</span>
+      </a>
+      <a class="lk" href="crypto-key-lifecycle.html">
+        <strong>Zero-touch crypto key lifecycle</strong>
+        <span class="desc">Data-at-rest (SQLCipher, <code>0x03</code>/<code>0x05</code> envelopes, escrow, fail-closed) &amp; data-in-transit (TLS, mTLS, PG verify-full, Ed25519 dual-allowlist rotation).</span>
+      </a>
+      <a class="lk" href="batman-mode.html">
+        <strong>Batman Mode security &amp; ops</strong>
+        <span class="desc">Operator-signed governance rules, Form-7 invariants, fail-closed refusals, audit/forensic chain, exact setup &amp; recovery.</span>
+      </a>
       <a class="lk" href="production-deployment.html">
         <strong>Production deployment</strong>
         <span class="desc">Daemon, systemd unit, TLS, mTLS, hardening, observability, Plan C container.</span>
@@ -940,6 +972,7 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
 
 <!-- ============ DEEPER ============ -->
 <section id="deeper" class="tight dark">
+  <span id="campaigns"></span>
   <div class="container">
     <span class="eyebrow">Reference</span>
     <h2>Dig deeper.</h2>
@@ -949,8 +982,8 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
       <a class="lk" href="evidence.html"><strong>Evidence &mdash; frozen claims</strong><span class="desc">Every public number, pinned to a commit + test artifact. 15,951/0 (2026-05-31 final baseline, v0.7.0 tree &mdash; see evidence.html).</span></a>
       <a class="lk" href="USER_GUIDE.html"><strong>User guide</strong><span class="desc">End-to-end MCP tool reference</span></a>
       <a class="lk" href="DEVELOPER_GUIDE.html"><strong>Developer guide</strong><span class="desc">Build from source, extend, add tools</span></a>
-      <a class="lk" href="API_REFERENCE.html"><strong>HTTP API</strong><span class="desc">105 routes (92 unique paths)</span></a>
-      <a class="lk" href="CLI_REFERENCE.html"><strong>CLI reference</strong><span class="desc">91 subcommands</span></a>
+      <a class="lk" href="API_REFERENCE.html"><strong>HTTP API</strong><span class="desc">106 routes (92 unique paths)</span></a>
+      <a class="lk" href="CLI_REFERENCE.html"><strong>CLI reference</strong><span class="desc">98 subcommands (100 with sal)</span></a>
       <a class="lk" href="GLOSSARY.html"><strong>Glossary</strong><span class="desc">Every concept, one place</span></a>
       <a class="lk" href="knowledge-graph.html"><strong>Knowledge graph</strong><span class="desc">Typed links, temporal validity</span></a>
       <a class="lk" href="agent-identity.html"><strong>Agent identity (NHI)</strong><span class="desc">agent_id semantics</span></a>
@@ -973,6 +1006,9 @@ api_key_env = "XAI_API_KEY"            # env-var name (inline keys rejected at p
     <a href="https://github.com/alphaonedev/ai-memory-mcp/issues">Issues</a>
     <a href="https://github.com/alphaonedev/ai-memory-mcp/blob/main/CHANGELOG.md">Changelog</a>
     <a href="SECURITY.html">Security</a>
+    <a href="configuration.html">Config Reference</a>
+    <a href="crypto-key-lifecycle.html">Crypto Lifecycle</a>
+    <a href="batman-mode.html">Batman Mode</a>
     <a href="credits.html">Credits</a>
     <a href="whats-new-v09.html">What's new</a>
   </div>

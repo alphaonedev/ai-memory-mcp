@@ -98,8 +98,7 @@ footer a{color:var(--text-muted)}
     <a class="home-link" href="./">ai-memory <span style="opacity:.5">▸ Integrations</span></a>
     <div class="right">
       <a href="at-a-glance.html" style="color:#6ee7ff">Atlas</a>
-      <a href="whats-new-v09.html" style="color:#c8a2ff">v0.9.0</a>
-      <a href="whats-new-v09.html" style="color:#ffb86b">v0.9.0</a>
+      <a href="whats-new-v09.html" style="color:#ffb86b">What's new</a>
       <div class="menu">
         <button class="menu-btn active">Audiences<span class="caret">▾</span></button>
         <div class="menu-pane">
@@ -122,6 +121,7 @@ footer a{color:var(--text-muted)}
           <a href="ttl-controls.html">TTL Controls</a>
           <a href="archival.html">Archival</a>
           <a href="encryption.html">Encryption</a>
+          <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
           <a href="hierarchies.html">Hierarchies</a>
           <a href="knowledge-graph.html">Knowledge Graph</a>
           <a href="autonomous.html">Autonomous</a>
@@ -137,6 +137,8 @@ footer a{color:var(--text-muted)}
         <button class="menu-btn">Architectures<span class="caret">▾</span></button>
         <div class="menu-pane">
           <a href="architectures.html">Overview</a>
+          <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+          <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
           <a href="architectures-t1.html">T1 — Single Agent</a>
           <a href="architectures-t2.html">T2 — Many Agents</a>
           <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -150,11 +152,13 @@ footer a{color:var(--text-muted)}
       <div class="menu">
         <button class="menu-btn">Internals<span class="caret">▾</span></button>
         <div class="menu-pane">
+          <a href="configuration.html">Configuration (config.toml)</a>
           <a href="schema.html">Schema</a>
           <a href="types.html">Types</a>
           <a href="validators.html">Validators</a>
           <a href="governance.html">Governance</a>
           <a href="batman-active-mode.html">Batman Mode</a>
+          <a href="batman-mode.html">Batman Mode Security Guide</a>
           <a href="tracing.html">Tracing</a>
           <a href="spec/v1.html">Portability Spec v1</a>
         </div>
@@ -176,8 +180,7 @@ footer a{color:var(--text-muted)}
       <div class="mnav-pane">
         <a href="./">Home</a>
         <a href="at-a-glance.html">Atlas</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
-        <a href="whats-new-v09.html">v0.9.0</a>
+        <a href="whats-new-v09.html">What's new</a>
         <div class="mnav-group">Audiences</div>
         <a href="for-everyone.html">For Everyone</a>
         <a href="audience/decision-maker.html">Decision Maker</a>
@@ -194,6 +197,7 @@ footer a{color:var(--text-muted)}
         <a href="ttl-controls.html">TTL Controls</a>
         <a href="archival.html">Archival</a>
         <a href="encryption.html">Encryption</a>
+        <a href="crypto-key-lifecycle.html">Crypto Key Lifecycle</a>
         <a href="hierarchies.html">Hierarchies</a>
         <a href="knowledge-graph.html">Knowledge Graph</a>
         <a href="autonomous.html">Autonomous</a>
@@ -205,6 +209,8 @@ footer a{color:var(--text-muted)}
         <a href="zero-touch-trust.html">Zero-Touch Trust</a>
         <div class="mnav-group">Architectures</div>
         <a href="architectures.html">Overview</a>
+        <a href="singleton-mcp-sqlite.html">Guide — Singleton MCP SQLite</a>
+        <a href="enterprise-federation-pg19.html">Guide — Enterprise Federation PG 19</a>
         <a href="architectures-t1.html">T1 — Single Agent</a>
         <a href="architectures-t2.html">T2 — Many Agents</a>
         <a href="architectures-t3.html">T3 — Multi-Node Cluster</a>
@@ -214,11 +220,13 @@ footer a{color:var(--text-muted)}
         <a href="reference-architecture/enterprise-cpu-memory.html">Enterprise — CPU+Memory Nodes</a>
         <a href="reference-architecture/enterprise-cpu-memory-gpu.html">Enterprise — CPU+Memory+GPU Nodes</a>
         <div class="mnav-group">Internals</div>
+        <a href="configuration.html">Configuration (config.toml)</a>
         <a href="schema.html">Schema</a>
         <a href="types.html">Types</a>
         <a href="validators.html">Validators</a>
         <a href="governance.html">Governance</a>
         <a href="batman-active-mode.html">Batman Mode</a>
+        <a href="batman-mode.html">Batman Mode Security Guide</a>
         <a href="tracing.html">Tracing</a>
         <a href="spec/v1.html">Portability Spec v1</a>
         <div class="mnav-group">Evidence</div>
@@ -236,7 +244,7 @@ footer a{color:var(--text-muted)}
 
 <section class="hero">
   <h1>Every AI. Every IDE.</h1>
-  <p class="tagline">ai-memory speaks MCP — the open Model Context Protocol. Any compliant host autodiscovers all 103 tools at <code>--profile full</code> (7 at the default <code>--profile core</code>). <strong>Plug in once, share memory across every AI you use.</strong></p>
+  <p class="tagline">ai-memory speaks MCP — the open Model Context Protocol. Any compliant host autodiscovers all 104 tools at <code>--profile full</code> (7 at the default <code>--profile core</code>). <strong>Plug in once, share memory across every AI you use.</strong></p>
   <div class="pill-row">
     <span class="pill">14 clients tested</span>
     <span class="pill">3 tiers (first-class · supported · works-with-MCP)</span>
@@ -254,7 +262,7 @@ footer a{color:var(--text-muted)}
       <div class="summary-tile"><div class="num" style="color:var(--p1)">3</div><div class="lab">Tier 1 · first-class</div></div>
       <div class="summary-tile"><div class="num" style="color:var(--p2)">8</div><div class="lab">Tier 2 · supported</div></div>
       <div class="summary-tile"><div class="num" style="color:var(--p3)">3</div><div class="lab">Tier 3 · works-via-MCP</div></div>
-      <div class="summary-tile"><div class="num">103</div><div class="lab">Tools auto-discovered (--profile full)</div></div>
+      <div class="summary-tile"><div class="num">104</div><div class="lab">Tools auto-discovered (--profile full)</div></div>
     </div>
 
     <div class="client-grid">
@@ -280,7 +288,7 @@ footer a{color:var(--text-muted)}
           <span><span class="ok">✓</span> stdio</span>
           <span><span class="ok">✓</span> session_start hook</span>
           <span><span class="ok">✓</span> PreToolUse governance hook (blocks refused actions)</span>
-          <span><span class="ok">✓</span> all 103 tools (<code>--profile full</code>)</span>
+          <span><span class="ok">✓</span> all 104 tools (<code>--profile full</code>)</span>
         </div>
         <a class="client-link" href="integrations/claude-code.html">Setup guide →</a>
       </div>
@@ -504,7 +512,7 @@ ai-memory mcp [<span class="key">--tier</span> &lt;keyword|semantic|smart|autono
             <span class="client-tier t3">▸ TIER 3 · DIY</span>
           </div>
         </div>
-        <p class="client-desc">Roll-your-own agents talk to the HTTP daemon. 105 routes (92 unique paths). Or implement an MCP host shim using the official spec libraries.</p>
+        <p class="client-desc">Roll-your-own agents talk to the HTTP daemon. 106 routes (92 unique paths). Or implement an MCP host shim using the official spec libraries.</p>
         <pre class="client-config"><span class="cmt"># Python example</span>
 import requests
 r = requests.post(<span class="str">"http://localhost:9077/api/v1/recall"</span>,
@@ -528,7 +536,7 @@ r = requests.post(<span class="str">"http://localhost:9077/api/v1/recall"</span>
         <li>Host sends JSON-RPC <code>initialize</code> with protocolVersion + clientInfo</li>
         <li>ai-memory responds with capabilities + serverInfo</li>
         <li>Host sends <code>tools/list</code></li>
-        <li>ai-memory responds with all 103 tool definitions at <code>--profile full</code> (name, description, JSON Schema) — 7 at the default <code>--profile core</code></li>
+        <li>ai-memory responds with all 104 tool definitions at <code>--profile full</code> (name, description, JSON Schema) — 7 at the default <code>--profile core</code></li>
         <li>Host registers the tools with its model, presents to user as available actions</li>
         <li>User says "remember that I prefer..." → host calls <code>tools/call memory_store ...</code></li>
         <li>ai-memory does the work, returns the result</li>
@@ -540,7 +548,7 @@ r = requests.post(<span class="str">"http://localhost:9077/api/v1/recall"</span>
 
 <footer>
   <div class="container">
-    <p>ai-memory-mcp · Apache 2.0 · v0.9.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a></p>
+    <p>ai-memory-mcp · Apache 2.0 · v1.0.0 · <a href="./">main</a> · <a href="at-a-glance.html">At a Glance</a> · <a href="feature-matrix.html">Feature Matrix</a> · <a href="data-flow.html">Data Flow</a></p>
   </div>
 </footer>
 
