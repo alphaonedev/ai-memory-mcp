@@ -207,8 +207,9 @@ fn stamp_version_vector_normalizes_mixed_forms_to_canonical_utc_10399() {
     );
 }
 
-#[tokio::test]
-async fn sqlite_server_minted_write_clocks_are_microsecond_canonical_10416() {
+#[test]
+fn sqlite_server_minted_write_clocks_are_microsecond_canonical_10416() {
+    let _env_guard = common::MultiEnvVarGuard::apply(&[]);
     let _ = key_dir_sandbox::pin();
     let root = std::env::current_dir()
         .expect("cwd")
@@ -219,67 +220,73 @@ async fn sqlite_server_minted_write_clocks_are_microsecond_canonical_10416() {
     let store = SqliteStore::open(&db_path).expect("open sqlite store");
     let ctx = CallerContext::for_agent(TEST_AGENT_10399);
 
-    // Run multiple iterations so wall-clock sub-microsecond nanoseconds are guaranteed non-zero.
-    for i in 0..8 {
-        let mem = Memory {
-            id: uuid::Uuid::new_v4().to_string(),
-            tier: Tier::Long,
-            namespace: TEST_NS_10399.to_string(),
-            title: format!("sqlite-10416-row-{i}"),
-            content: format!("initial body {i}"),
-            created_at: BASE_STAMP_10399.to_string(),
-            updated_at: BASE_STAMP_10399.to_string(),
-            memory_kind: MemoryKind::Observation,
-            metadata: json!({"agent_id": TEST_AGENT_10399}),
-            ..Memory::default()
-        };
-        let id = store.store(&ctx, &mem).await.expect("store seed row");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+        .block_on(async {
+            // Run multiple iterations so wall-clock sub-microsecond nanoseconds are guaranteed non-zero.
+            for i in 0..8 {
+                let mem = Memory {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    tier: Tier::Long,
+                    namespace: TEST_NS_10399.to_string(),
+                    title: format!("sqlite-10416-row-{i}"),
+                    content: format!("initial body {i}"),
+                    created_at: BASE_STAMP_10399.to_string(),
+                    updated_at: BASE_STAMP_10399.to_string(),
+                    memory_kind: MemoryKind::Observation,
+                    metadata: json!({"agent_id": TEST_AGENT_10399}),
+                    ..Memory::default()
+                };
+                let id = store.store(&ctx, &mem).await.expect("store seed row");
 
-        // 1. versioned_update_txn (`SqliteStore::update`)
-        let patch = UpdatePatch {
-            content: Some(format!("updated body {i}")),
-            ..UpdatePatch::default()
-        };
-        store.update(&ctx, &id, patch).await.expect("update row");
-        let after_update = store.get(&ctx, &id).await.expect("get after update");
-        assert_canonical_micros("SqliteStore::update updated_at", &after_update.updated_at);
+                // 1. versioned_update_txn (`SqliteStore::update`)
+                let patch = UpdatePatch {
+                    content: Some(format!("updated body {i}")),
+                    ..UpdatePatch::default()
+                };
+                store.update(&ctx, &id, patch).await.expect("update row");
+                let after_update = store.get(&ctx, &id).await.expect("get after update");
+                assert_canonical_micros("SqliteStore::update updated_at", &after_update.updated_at);
 
-        // 2. lifecycle_write (`set_lifecycle_state`) + touch (`last_accessed_at`) + set_namespace_standard
-        {
-            let conn = ai_memory::db::open(&db_path).expect("open conn");
-            ai_memory::storage::set_lifecycle_state(&conn, &id, LifecycleState::Active)
-                .expect("set_lifecycle_state");
-            let lc_updated: String = conn
-                .query_row(
-                    "SELECT updated_at FROM memories WHERE id = ?1",
-                    [&id],
-                    |r| r.get(0),
-                )
-                .expect("read lifecycle updated_at");
-            assert_canonical_micros("set_lifecycle_state updated_at", &lc_updated);
+                // 2. lifecycle_write (`set_lifecycle_state`) + touch (`last_accessed_at`) + set_namespace_standard
+                {
+                    let conn = ai_memory::db::open(&db_path).expect("open conn");
+                    ai_memory::storage::set_lifecycle_state(&conn, &id, LifecycleState::Active)
+                        .expect("set_lifecycle_state");
+                    let lc_updated: String = conn
+                        .query_row(
+                            "SELECT updated_at FROM memories WHERE id = ?1",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .expect("read lifecycle updated_at");
+                    assert_canonical_micros("set_lifecycle_state updated_at", &lc_updated);
 
-            ai_memory::storage::touch(&conn, &id, 0, 0).expect("touch");
-            let touched_at: String = conn
-                .query_row(
-                    "SELECT last_accessed_at FROM memories WHERE id = ?1",
-                    [&id],
-                    |r| r.get(0),
-                )
-                .expect("read last_accessed_at");
-            assert_canonical_micros("touch last_accessed_at", &touched_at);
+                    ai_memory::storage::touch(&conn, &id, 0, 0).expect("touch");
+                    let touched_at: String = conn
+                        .query_row(
+                            "SELECT last_accessed_at FROM memories WHERE id = ?1",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .expect("read last_accessed_at");
+                    assert_canonical_micros("touch last_accessed_at", &touched_at);
 
-            ai_memory::storage::set_namespace_standard(&conn, TEST_NS_10399, &id, None)
-                .expect("set_namespace_standard");
-            let ns_updated: String = conn
-                .query_row(
-                    "SELECT updated_at FROM namespace_meta WHERE namespace = ?1",
-                    [TEST_NS_10399],
-                    |r| r.get(0),
-                )
-                .expect("read namespace_meta updated_at");
-            assert_canonical_micros("set_namespace_standard updated_at", &ns_updated);
-        }
-    }
+                    ai_memory::storage::set_namespace_standard(&conn, TEST_NS_10399, &id, None)
+                        .expect("set_namespace_standard");
+                    let ns_updated: String = conn
+                        .query_row(
+                            "SELECT updated_at FROM namespace_meta WHERE namespace = ?1",
+                            [TEST_NS_10399],
+                            |r| r.get(0),
+                        )
+                        .expect("read namespace_meta updated_at");
+                    assert_canonical_micros("set_namespace_standard updated_at", &ns_updated);
+                }
+            }
+        });
 }
 
 /// #10416 ratchet: the dedicated SQLite write-path modules must route wall-clock
@@ -366,45 +373,52 @@ mod pg {
         db
     }
 
-    #[tokio::test]
-    async fn pg_server_minted_update_clock_is_microsecond_canonical_10416() {
+    #[test]
+    fn pg_server_minted_update_clock_is_microsecond_canonical_10416() {
+        let _env_guard = crate::common::MultiEnvVarGuard::apply(&[]);
         let Some(admin) = admin_url() else { return };
-        let db = create_scratch_db(&admin).await;
-        let store = PostgresStore::connect_with_dim(&db.url(), EMBEDDING_DIM)
-            .await
-            .expect("connect pg store");
-        let ctx = CallerContext::for_agent(TEST_AGENT_10399);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+            .block_on(async move {
+                let db = create_scratch_db(&admin).await;
+                let store = PostgresStore::connect_with_dim(&db.url(), EMBEDDING_DIM)
+                    .await
+                    .expect("connect pg store");
+                let ctx = CallerContext::for_agent(TEST_AGENT_10399);
 
-        let mut timestamps = Vec::new();
-        for i in 0..4 {
-            let mem = Memory {
-                id: uuid::Uuid::new_v4().to_string(),
-                tier: Tier::Long,
-                namespace: TEST_NS_10399.to_string(),
-                title: format!("pg-10416-row-{i}"),
-                content: format!("initial body {i}"),
-                created_at: BASE_STAMP_10399.to_string(),
-                updated_at: BASE_STAMP_10399.to_string(),
-                memory_kind: MemoryKind::Observation,
-                metadata: json!({"agent_id": TEST_AGENT_10399}),
-                ..Memory::default()
-            };
-            let id = store.store(&ctx, &mem).await.expect("store pg row");
-            let patch = UpdatePatch {
-                content: Some(format!("updated pg body {i}")),
-                ..UpdatePatch::default()
-            };
-            store.update(&ctx, &id, patch).await.expect("update pg row");
-            let after = store.get(&ctx, &id).await.expect("get pg row");
-            timestamps.push(after.updated_at);
-        }
+                let mut timestamps = Vec::new();
+                for i in 0..4 {
+                    let mem = Memory {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        tier: Tier::Long,
+                        namespace: TEST_NS_10399.to_string(),
+                        title: format!("pg-10416-row-{i}"),
+                        content: format!("initial body {i}"),
+                        created_at: BASE_STAMP_10399.to_string(),
+                        updated_at: BASE_STAMP_10399.to_string(),
+                        memory_kind: MemoryKind::Observation,
+                        metadata: json!({"agent_id": TEST_AGENT_10399}),
+                        ..Memory::default()
+                    };
+                    let id = store.store(&ctx, &mem).await.expect("store pg row");
+                    let patch = UpdatePatch {
+                        content: Some(format!("updated pg body {i}")),
+                        ..UpdatePatch::default()
+                    };
+                    store.update(&ctx, &id, patch).await.expect("update pg row");
+                    let after = store.get(&ctx, &id).await.expect("get pg row");
+                    timestamps.push(after.updated_at);
+                }
 
-        store.pool().close().await;
-        drop(store);
-        drop(db);
+                store.pool().close().await;
+                drop(store);
+                drop(db);
 
-        for ts in &timestamps {
-            assert_canonical_micros("PostgresStore::update updated_at", ts);
-        }
+                for ts in &timestamps {
+                    assert_canonical_micros("PostgresStore::update updated_at", ts);
+                }
+            });
     }
 }
