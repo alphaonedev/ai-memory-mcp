@@ -316,11 +316,18 @@ pub mod event_types {
 
     /// #1955 [P1][R45] — `signed_events.event_type` for the substrate
     /// record-stop actuation (`ai-memory stop`). The append-only chain
-    /// IS the persisted stop flag: the latest of this event and
+    /// IS the persisted stop flag: the latest of this event,
+    /// [`SUBSTRATE_RECORD_STOP_FREEZE_READS`], and
     /// [`SUBSTRATE_RECORD_RESUME`] (by `sequence`) determines whether the
     /// record plane is stopped. `agent_id` = the issuer; `payload_hash`
     /// commits `{action, issued_by, timestamp, scope}`.
     pub const SUBSTRATE_RECORD_STOP: &str = "substrate.record_stop";
+
+    /// #10646 (`G-02` Wave 2A) — `signed_events.event_type` for a
+    /// record-stop engaged with `freeze_reads = true` (scope
+    /// `record-and-read-plane`). Persists read-freeze across restarts
+    /// without a schema version bump.
+    pub const SUBSTRATE_RECORD_STOP_FREEZE_READS: &str = "substrate.record_stop_freeze_reads";
 
     /// #1955 [P1][R45] — `signed_events.event_type` for releasing the
     /// substrate record-stop (`ai-memory stop --resume`). The un-stop

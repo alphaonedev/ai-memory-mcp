@@ -1830,7 +1830,7 @@ const MIN_REASON_CHARS: usize = 10;
 
 /// #10251: the number of rows of [`STATICS_TABLE`], pinned exactly, so a
 /// row cannot be swapped or added without a change to this file.
-const STATICS_TABLE_ROWS: usize = 740;
+const STATICS_TABLE_ROWS: usize = 742;
 
 /// #10251: the closed vocabulary a row's reason starts with, as
 /// `<category>: <reason>`.
@@ -6555,6 +6555,10 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("src/federation/pull_cursor.rs", "HOLD_STALLS"),
     ("src/federation/push_dlq.rs", "LOCK"),
     ("src/federation/push_dlq_cap.rs", "CAP_REFUSALS"),
+    (
+        concat!("src", "/federation/rewind_intent.rs"),
+        "FLEET_CONTROL_STATE",
+    ),
     ("src/federation/signing.rs", "M"),
     ("src/federation/sync_daemon_push.rs", "RESCAN"),
     ("src/governance/audit.rs", "CHAIN"),
@@ -6663,6 +6667,7 @@ const LOCK_ROWS: &[(&str, &str)] = &[
     ("tests/batman_atomise_wiring_2983.rs", "LOCK"),
     ("tests/bias_displacement_invariants_2_6.rs", "M"),
     ("tests/bind_chain_depth_4492.rs", "SERIAL"),
+    ("tests/boid_w2a_fleet_rewind_stop_10646.rs", "TEST_LOCK"),
     (
         "tests/bulk_post_commit_stages_2724.rs",
         "DISPATCH_CELL_LOCK",
@@ -6987,7 +6992,7 @@ fn lock_rows_are_the_hand_written_set_10251() {
         .map(|r| (r.path.as_str(), r.name.as_str()))
         .collect();
     let want: BTreeSet<(&str, &str)> = LOCK_ROWS.iter().copied().collect();
-    assert_eq!(want.len(), 365, "LOCK_ROWS holds a duplicate");
+    assert_eq!(want.len(), 367, "LOCK_ROWS holds a duplicate");
     let extra: Vec<_> = got.difference(&want).collect();
     let lost: Vec<_> = want.difference(&got).collect();
     assert_eq!((extra, lost), (Vec::new(), Vec::new()));

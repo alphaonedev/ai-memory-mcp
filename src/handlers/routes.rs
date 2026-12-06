@@ -130,6 +130,8 @@ pub const ADMIN_QUARANTINE_ID_RELEASE: &str = "/api/v1/admin/quarantine/{id}/rel
 /// Reverses a false-positive rewind in ONE transaction on both SQLite and
 /// PostgreSQL 19.0, appending one signed `swarm.decontaminate` audit event.
 pub const ADMIN_QUARANTINE_SUBTREE: &str = "/api/v1/admin/quarantine/{id}/release-subtree";
+/// #10646 (`G-02` Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet) surface.
+pub const ADMIN_RECORD_STOP: &str = "/api/v1/admin/record-stop";
 pub const STATS: &str = "/api/v1/stats";
 pub const SUBSCRIPTIONS: &str = "/api/v1/subscriptions";
 pub const SYNC_PUSH: &str = "/api/v1/sync/push";

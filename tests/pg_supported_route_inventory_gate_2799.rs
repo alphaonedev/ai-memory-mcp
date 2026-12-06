@@ -84,6 +84,8 @@ fn all_registered_paths() -> Vec<&'static str> {
         routes::ADMIN_QUARANTINE,
         routes::ADMIN_QUARANTINE_ID_RELEASE,
         routes::ADMIN_QUARANTINE_SUBTREE,
+        // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
+        routes::ADMIN_RECORD_STOP,
         routes::AGENTS,
         routes::AGENTS_ID_PUBKEY,
         // v1.0.0 #3464 — the proof-of-possession bind challenge.
@@ -386,9 +388,13 @@ fn expected_fully_501_paths() -> BTreeSet<&'static str> {
 // record-stop gated, dispatches through `app.store.decontaminate_subtree`
 // (`PostgresStore` impl in `store::postgres::swarm_rewind`), never `app.db.lock()`.
 // Proof: `tests/boid_s2_rewind_decontam_10646.rs`.
-const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 80;
+// 2026-12-06 (#10646 G-02) — +1 pg-supported / +1 total (501 count UNCHANGED):
+// `GET/POST /api/v1/admin/record-stop`. Admin-gated (`require_admin`), dispatches
+// through `app.store.record_stop` / `record_stop_status`, never `app.db.lock()`.
+// Proof: `tests/boid_w2a_fleet_rewind_stop_10646.rs`.
+const EXPECTED_PG_SUPPORTED_UNIQUE_PATHS: usize = 81;
 const EXPECTED_FULLY_501_PATHS: usize = 13;
-const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 93;
+const EXPECTED_TOTAL_UNIQUE_PATHS: usize = 94;
 
 /// Source-level membership freeze: the exact route-const + path-matcher
 /// names the allow-list body references. A silent match-arm add/remove
@@ -398,6 +404,8 @@ const EXPECTED_ALLOWLIST_CONSTS: &[&str] = &[
     // v1.0.0 #2402 — operator quarantine inspect (the release half is a
     // path-parameter route, frozen as a helper below).
     "ADMIN_QUARANTINE",
+    // #10646 (G-02 Wave 2A) — admin-gated HTTP record-stop (+ read-freeze + fleet).
+    "ADMIN_RECORD_STOP",
     // v1.0.0 #8444 - the Agent2Agent standard binding pair.
     "A2A",
     "AGENT_CARD",

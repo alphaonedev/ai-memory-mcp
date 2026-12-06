@@ -101,6 +101,9 @@ pub mod quorum;
 pub mod receive;
 pub mod receive_auth;
 pub mod reflection_bookkeeping;
+/// #10646 (`G-02` Wave 2A) — signed cross-node `RewindIntent` & fleet
+/// `record-stop` wire lane, replay dedup, and `/sync/since` catch-up ring.
+pub mod rewind_intent;
 // v0.7.0 #791 — per-message Ed25519 signing of federation POSTs.
 // Outbound POSTs (`broadcast_*_quorum`) attach an `X-Memory-Sig`
 // header; inbound `/sync/push` rejects missing / invalid sigs with

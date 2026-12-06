@@ -22223,52 +22223,59 @@ impl PostgresStore {
             .map_err(|e| to_store_err("pending_action audit commit", e))
     }
 
-    /// #1955 R45 — derive the record-stop state from the pg
-    /// `signed_events` chain and apply it to the cache. Best-effort — a
-    /// read error leaves the plane RUNNING (never wedges connect).
+    /// #1955 R45 / #10646 G-02 — derive record-stop (+ read-freeze) state from pg `signed_events`.
     async fn seed_record_stop(&self) {
+        use crate::store::record_stop::{SCOPE_RECORD_AND_READ_PLANE, SCOPE_RECORD_PLANE};
         match self.pg_read_record_stop_state().await {
-            Ok(Some(issued_by)) => self
-                .record_stop
-                .engage(&issued_by, crate::store::record_stop::SCOPE_RECORD_PLANE),
+            Ok(Some((who, freeze))) => {
+                let scope = if freeze {
+                    SCOPE_RECORD_AND_READ_PLANE
+                } else {
+                    SCOPE_RECORD_PLANE
+                };
+                self.record_stop.engage_with_freeze(&who, scope, freeze);
+            }
             Ok(None) => self.record_stop.release(),
-            Err(e) => tracing::warn!(
-                target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET,
-                "record-stop seed read failed: {e}"
-            ),
+            Err(e) => {
+                tracing::warn!(target: crate::signed_events::SIGNED_EVENTS_TRACE_TARGET, "record-stop seed read failed: {e}")
+            }
         }
     }
 
-    /// Latest stop/resume event from the chain → `Some(issued_by)` when
-    /// the record plane is currently stopped, else `None`.
-    async fn pg_read_record_stop_state(&self) -> Result<Option<String>, sqlx::Error> {
-        use crate::signed_events::event_types::{SUBSTRATE_RECORD_RESUME, SUBSTRATE_RECORD_STOP};
+    /// Latest stop/resume event → `Some((issued_by, freeze_reads))` when stopped, else `None`.
+    async fn pg_read_record_stop_state(&self) -> Result<Option<(String, bool)>, sqlx::Error> {
+        use crate::signed_events::event_types::{
+            SUBSTRATE_RECORD_RESUME, SUBSTRATE_RECORD_STOP, SUBSTRATE_RECORD_STOP_FREEZE_READS,
+        };
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT event_type, agent_id FROM signed_events \
-             WHERE event_type IN ($1, $2) \
+             WHERE event_type IN ($1, $2, $3) \
              ORDER BY COALESCE(sequence, 0) DESC, ctid DESC LIMIT 1",
         )
         .bind(SUBSTRATE_RECORD_STOP)
+        .bind(SUBSTRATE_RECORD_STOP_FREEZE_READS)
         .bind(SUBSTRATE_RECORD_RESUME)
         .fetch_optional(&self.pool)
         .await?;
         Ok(match row {
-            Some((et, issued_by)) if et == SUBSTRATE_RECORD_STOP => Some(issued_by),
+            Some((et, who)) if et == SUBSTRATE_RECORD_STOP_FREEZE_READS => Some((who, true)),
+            Some((et, who)) if et == SUBSTRATE_RECORD_STOP => Some((who, false)),
             _ => None,
         })
     }
 
-    /// #1955 R45 — persist + apply a record-stop actuation on postgres:
-    /// append the signed attestation to the chain, then flip the cache.
-    /// Returns `true` when the state changed.
+    /// #1955 R45 / #10646 G-02 — persist + apply record-stop actuation on postgres.
     async fn pg_actuate_record_stop(
         &self,
         engage: bool,
         issued_by: &str,
         scope: &str,
     ) -> StoreResult<bool> {
-        if self.record_stop.is_stopped() == engage {
-            return Ok(false); // already in the desired state — no duplicate event
+        let freeze_reads = engage && crate::store::record_stop::scope_freezes_reads(scope);
+        if self.record_stop.is_stopped() == engage
+            && (!engage || self.record_stop.is_reads_frozen() == freeze_reads)
+        {
+            return Ok(false);
         }
         let (event, now) = crate::store::record_stop::build_attestation(engage, issued_by, scope);
         let insert_row = PgSignedEventInsert {
@@ -22279,8 +22286,6 @@ impl PostgresStore {
             signature: event.signature.as_deref(),
             attest_level: event.attest_level.as_str(),
             timestamp: now,
-            // v73 (#1822) audit cause-binding — the actuation event has
-            // no distinct triggering cause; it stands on its own payload.
             cause_hash: None,
         };
         pg_append_signed_event_with_chain(&self.pool, insert_row)
@@ -22291,7 +22296,8 @@ impl PostgresStore {
                 detail: e.to_string(),
             })?;
         if engage {
-            self.record_stop.engage(issued_by, scope);
+            self.record_stop
+                .engage_with_freeze(issued_by, scope, freeze_reads);
         } else {
             self.record_stop.release();
         }

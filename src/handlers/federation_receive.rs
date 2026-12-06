@@ -2471,9 +2471,75 @@ pub struct SyncPushBody {
     /// NEVER re-signs (the v0.8.0 local-substrate rule).
     #[serde(default)]
     pub checkpoints: Vec<crate::models::Checkpoint>,
+    /// #10646 (`G-02` Wave 2A) — Ed25519-signed cross-node cascade rewind intents.
+    #[serde(default)]
+    pub rewind_intents: Vec<crate::federation::rewind_intent::SignedRewindIntent>,
+    /// #10646 (`G-02` Wave 2A) — Ed25519-signed fleet record-stop actuations.
+    #[serde(default)]
+    pub fleet_record_stops: Vec<crate::federation::rewind_intent::SignedFleetRecordStop>,
     /// Preview mode — classify and count, do not write.
     #[serde(default)]
     pub dry_run: bool,
+}
+
+/// #10646 (`G-02` Wave 2A) — `true` when `body` carries ONLY fleet control-plane
+/// items (`rewind_intents` / `fleet_record_stops`) and zero data-plane writes.
+#[must_use]
+pub(super) fn body_has_only_fleet_control(body: &SyncPushBody) -> bool {
+    (!body.rewind_intents.is_empty() || !body.fleet_record_stops.is_empty())
+        && body.memories.is_empty()
+        && body.embeddings.is_empty()
+        && body.deletions.is_empty()
+        && body.archives.is_empty()
+        && body.restores.is_empty()
+        && body.links.is_empty()
+        && body.pendings.is_empty()
+        && body.pending_decisions.is_empty()
+        && body.namespace_meta.is_empty()
+        && body.namespace_meta_clears.is_empty()
+        && body.signals.is_empty()
+        && body.action_transitions.is_empty()
+        && body.checkpoints.is_empty()
+}
+
+/// #10646 (`G-02` Wave 2A) — render the HTTP response for a control-only push
+/// (`403` when every control envelope failed verification, `200` otherwise).
+pub(super) fn fleet_control_only_response(
+    rewind_applied: usize,
+    rewind_rejected: usize,
+    rewind_noop: usize,
+    stops_applied: usize,
+    stops_rejected: usize,
+    stops_noop: usize,
+) -> Response {
+    let total_applied = rewind_applied + stops_applied;
+    let total_rejected = rewind_rejected + stops_rejected;
+    let total_noop = rewind_noop + stops_noop;
+    if total_rejected > 0 && total_applied == 0 && total_noop == 0 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "fleet_control_verification_failed",
+                "rewind_intents_applied": rewind_applied,
+                "rewind_intents_rejected": rewind_rejected,
+                "fleet_record_stops_applied": stops_applied,
+                "fleet_record_stops_rejected": stops_rejected,
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "applied": total_applied,
+        "noop": total_noop,
+        (super::SKIPPED_FIELD): 0usize,
+        (super::MERGE_BARRIER_DROPPED_FIELD): 0usize,
+        (super::UNSUPPORTED_ON_POSTGRES_FIELD): 0usize,
+        "rewind_intents_applied": rewind_applied,
+        "rewind_intents_rejected": rewind_rejected,
+        "fleet_record_stops_applied": stops_applied,
+        "fleet_record_stops_rejected": stops_rejected,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -2848,6 +2914,132 @@ async fn sync_push_write(
     check_sender_clock_skew(&body.sender_agent_id, &body);
 
     let lock = state.lock().await;
+
+    // #10646 (`G-02` Wave 2A) — process signed fleet control-plane lanes
+    // (`fleet_record_stops` & `rewind_intents`) BEFORE `refuse_if_record_stopped`
+    // so a signed `Lift` or emergency `RewindIntent` can execute on a stopped peer.
+    if !body.fleet_record_stops.is_empty() || !body.rewind_intents.is_empty() {
+        let dedup_scope = crate::storage::record_stop::conn_key(&lock.0)
+            .to_string_lossy()
+            .into_owned();
+        let mut stops_applied = 0usize;
+        let mut stops_rejected = 0usize;
+        let mut stops_noop = 0usize;
+        for stop in &body.fleet_record_stops {
+            if let Err(e) = crate::federation::rewind_intent::verify_fleet_record_stop(stop) {
+                tracing::warn!(
+                    stop_id = %stop.stop_id,
+                    origin = %stop.origin_node_id,
+                    "federation: rejected SignedFleetRecordStop: {e}"
+                );
+                stops_rejected += 1;
+                continue;
+            }
+            if body.dry_run {
+                stops_noop += 1;
+                continue;
+            }
+            if !crate::federation::rewind_intent::claim_fleet_stop_id(&dedup_scope, &stop.stop_id) {
+                stops_noop += 1;
+                continue;
+            }
+            let engage = matches!(
+                stop.action,
+                crate::federation::rewind_intent::FleetRecordStopAction::Engage
+            );
+            let scope = if engage && stop.freeze_reads {
+                crate::storage::record_stop::SCOPE_RECORD_AND_READ_PLANE
+            } else {
+                crate::storage::record_stop::SCOPE_RECORD_PLANE
+            };
+            let issued_by = format!("fleet:{}", stop.origin_node_id);
+            match crate::storage::record_stop::actuate_sqlite(&lock.0, engage, &issued_by, scope) {
+                Ok(_) => {
+                    crate::federation::rewind_intent::record_outbound_fleet_record_stop(
+                        stop.clone(),
+                    );
+                    stops_applied += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        stop_id = %stop.stop_id,
+                        "federation: failed to actuate SignedFleetRecordStop on sqlite: {e}"
+                    );
+                    stops_rejected += 1;
+                }
+            }
+        }
+
+        let mut rewind_applied = 0usize;
+        let mut rewind_rejected = 0usize;
+        let mut rewind_noop = 0usize;
+        for intent in &body.rewind_intents {
+            if let Err(e) = crate::federation::rewind_intent::verify_rewind_intent(intent) {
+                tracing::warn!(
+                    intent_id = %intent.intent_id,
+                    origin = %intent.origin_node_id,
+                    "federation: rejected SignedRewindIntent: {e}"
+                );
+                rewind_rejected += 1;
+                continue;
+            }
+            if body.dry_run {
+                rewind_noop += 1;
+                continue;
+            }
+            if !crate::federation::rewind_intent::claim_rewind_intent_id(
+                &dedup_scope,
+                &intent.intent_id,
+            ) {
+                rewind_noop += 1;
+                continue;
+            }
+            let depth = intent.max_depth.clamp(1, crate::storage::LINEAGE_MAX_DEPTH);
+            let issued_by = format!("fleet:{}", intent.origin_node_id);
+            let has_root = crate::storage::namespace_by_id(&lock.0, &intent.root_id)
+                .ok()
+                .flatten()
+                .is_some();
+            if !has_root {
+                rewind_noop += 1;
+                continue;
+            }
+            match crate::storage::swarm_rewind(
+                &lock.0,
+                &intent.root_id,
+                depth,
+                &issued_by,
+                crate::mcp::REWIND_TARGET_KIND_MEMORY,
+                &[],
+                false,
+            ) {
+                Ok(_) => {
+                    crate::federation::rewind_intent::record_outbound_rewind_intent(intent.clone());
+                    rewind_applied += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        intent_id = %intent.intent_id,
+                        root_id = %intent.root_id,
+                        "federation: SignedRewindIntent execution failed on sqlite: {e}"
+                    );
+                    rewind_noop += 1;
+                }
+            }
+        }
+
+        if body_has_only_fleet_control(&body) {
+            return fleet_control_only_response(
+                rewind_applied,
+                rewind_rejected,
+                rewind_noop,
+                stops_applied,
+                stops_rejected,
+                stops_noop,
+            );
+        }
+    }
+
     // Wave-2 B5 — ONE record-stop CHOKEPOINT at the sqlite `/sync/push`
     // write-dispatch entry. Every receive write below (memories, links,
     // actions, lifecycle, embeddings, namespace_meta, sync_state) is

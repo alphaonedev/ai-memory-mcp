@@ -47,6 +47,10 @@ struct RewindArgs {
     freeze_routines: Vec<String>,
     auto_freeze_routines: bool,
     include_recall_consumers: bool,
+    /// #10646 (`G-02` Wave 2A) — fan out a signed `SignedRewindIntent` to enrolled peers.
+    propagate: bool,
+    /// #10646 (`G-02` Wave 2A) — operator reason stamped into the signed intent.
+    reason: String,
 }
 
 fn bad_request(e: impl std::fmt::Display) -> Response {
@@ -86,6 +90,13 @@ fn parse(body: &Value) -> Result<RewindArgs, Response> {
         })
         .unwrap_or_default();
     let auto_freeze_routines = body[AUTO_FREEZE_ROUTINES_KEY].as_bool().unwrap_or(false);
+    let propagate = body["propagate"].as_bool().unwrap_or(false);
+    let reason = body["reason"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http swarm_rewind")
+        .to_string();
     Ok(RewindArgs {
         to,
         max_depth,
@@ -93,6 +104,8 @@ fn parse(body: &Value) -> Result<RewindArgs, Response> {
         freeze_routines,
         auto_freeze_routines,
         include_recall_consumers,
+        propagate,
+        reason,
     })
 }
 
@@ -140,43 +153,107 @@ pub async fn handle_swarm_rewind_http(
     #[cfg(not(feature = "sal"))]
     let _ = is_admin;
 
-    let lock = app.db.lock().await;
-    let (root_id, kind) = match resolve_target_sqlite(&lock.0, &args.to) {
-        Ok(t) => t,
-        Err(resp) => return resp,
+    let report = {
+        let lock = app.db.lock().await;
+        let (root_id, kind) = match resolve_target_sqlite(&lock.0, &args.to) {
+            Ok(t) => t,
+            Err(resp) => return resp,
+        };
+        if let Err(e) = crate::validate::RequestValidator::validate_id(&root_id) {
+            return bad_request(e);
+        }
+        if !args.dry_run
+            && let Err(e) = crate::storage::record_stop::gate_storage_conn(&lock.0)
+        {
+            return crate::handlers::errors::record_stopped_response(&e);
+        }
+        let options = crate::storage::SwarmRewindOptions {
+            include_recall_consumers: args.include_recall_consumers,
+            auto_freeze_routines: args.auto_freeze_routines || !args.freeze_routines.is_empty(),
+            ..crate::storage::SwarmRewindOptions::default()
+        };
+        match crate::storage::swarm_rewind_with_options(
+            &lock.0,
+            &root_id,
+            args.max_depth,
+            &caller,
+            kind,
+            &args.freeze_routines,
+            args.dry_run,
+            &options,
+        ) {
+            Ok(report) => (root_id, report),
+            // Our own typed refusals (root not found / already contained / changed
+            // under us) are safe to show; anything else is a substrate failure and
+            // goes through the sanitising funnel, never rendered to the caller.
+            Err(e) => {
+                return match e.downcast_ref::<crate::storage::StorageError>() {
+                    Some(crate::storage::StorageError::InvalidArgument { reason }) => {
+                        bad_request(reason)
+                    }
+                    _ => crate::handlers::errors::handler_error_500(&e),
+                };
+            }
+        }
     };
-    if let Err(e) = crate::validate::RequestValidator::validate_id(&root_id) {
-        return bad_request(e);
+    let (root_id, report) = report;
+    let mut receipt = crate::mcp::render_swarm_rewind_report(&report);
+    if args.propagate && !args.dry_run {
+        if let Err(resp) = propagate_rewind_intent(&app, &root_id, &args, &mut receipt).await {
+            return resp;
+        }
     }
-    if !args.dry_run
-        && let Err(e) = crate::storage::record_stop::gate_storage_conn(&lock.0)
-    {
-        return crate::handlers::errors::record_stopped_response(&e);
-    }
-    let options = crate::storage::SwarmRewindOptions {
-        include_recall_consumers: args.include_recall_consumers,
-        auto_freeze_routines: args.auto_freeze_routines || !args.freeze_routines.is_empty(),
-        ..crate::storage::SwarmRewindOptions::default()
+    Json(receipt).into_response()
+}
+
+/// #10646 (`G-02` Wave 2A) — sign, record in `/sync/since` catch-up ring, and
+/// fan out a `SignedRewindIntent` to all enrolled federation peers.
+async fn propagate_rewind_intent(
+    app: &AppState,
+    root_id: &str,
+    args: &RewindArgs,
+    receipt: &mut Value,
+) -> Result<(), Response> {
+    let origin_node_id = app.federation.as_ref().as_ref().map_or_else(
+        || crate::federation::identity::resolver::resolve_federation_identity(None),
+        |f| f.sender_agent_id.clone(),
+    );
+    let signing_key = app
+        .federation
+        .as_ref()
+        .as_ref()
+        .and_then(|f| f.signing_key.clone())
+        .or_else(|| {
+            crate::federation::rewind_intent::load_local_signing_key(&origin_node_id)
+                .map(std::sync::Arc::new)
+        });
+    let Some(sk) = signing_key else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "propagate rewind requires a signing key"})),
+        )
+            .into_response());
     };
-    match crate::storage::swarm_rewind_with_options(
-        &lock.0,
-        &root_id,
+    let intent = crate::federation::rewind_intent::SignedRewindIntent::sign(
+        &sk,
+        origin_node_id.clone(),
+        root_id.to_string(),
         args.max_depth,
-        &caller,
-        kind,
-        &args.freeze_routines,
-        args.dry_run,
-        &options,
-    ) {
-        Ok(report) => Json(crate::mcp::render_swarm_rewind_report(&report)).into_response(),
-        // Our own typed refusals (root not found / already contained / changed
-        // under us) are safe to show; anything else is a substrate failure and
-        // goes through the sanitising funnel, never rendered to the caller.
-        Err(e) => match e.downcast_ref::<crate::storage::StorageError>() {
-            Some(crate::storage::StorageError::InvalidArgument { reason }) => bad_request(reason),
-            _ => crate::handlers::errors::handler_error_500(&e),
-        },
+        args.include_recall_consumers,
+        args.reason.clone(),
+        origin_node_id,
+    );
+    crate::federation::rewind_intent::record_outbound_rewind_intent(intent.clone());
+    if let Some(obj) = receipt.as_object_mut() {
+        obj.insert("intent_id".to_string(), json!(intent.intent_id));
+        obj.insert("propagated".to_string(), json!(true));
     }
+    super::fed_fanout::fanout_into(
+        app,
+        super::fed_fanout::FanoutEffect::RewindIntent(&intent),
+        receipt,
+    )
+    .await
 }
 
 /// The SQLite target resolution, typed at every exit: our own refusals are
@@ -248,7 +325,16 @@ async fn rewind_via_store(
         )
         .await
     {
-        Ok(report) => Json(crate::mcp::render_swarm_rewind_report(&report)).into_response(),
+        Ok(report) => {
+            let mut receipt = crate::mcp::render_swarm_rewind_report(&report);
+            if args.propagate && !args.dry_run {
+                if let Err(resp) = propagate_rewind_intent(app, &root_id, args, &mut receipt).await
+                {
+                    return resp;
+                }
+            }
+            Json(receipt).into_response()
+        }
         Err(e @ crate::store::StoreError::InvalidInput { .. }) => bad_request(e),
         Err(e) => super::store_err_to_response(e),
     }
