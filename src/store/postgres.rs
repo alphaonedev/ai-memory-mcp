@@ -14388,7 +14388,9 @@ impl PostgresStore {
         // supply explicit values on the input record. Federation
         // replays (peer-attested links) carry their own stamps so we
         // honour them when present so signatures still verify.
-        let now_utc = Utc::now();
+        let now_utc = WriteClock::now()
+            .map_err(|e| write_clock_refused(&e))?
+            .instant();
 
         // #10414 N-1: a restored link with no `created_at` is refused with
         // the exact reason the SQLite write gives; it never lands "now". The
@@ -14404,41 +14406,23 @@ impl PostgresStore {
                 ));
             }
             (true, PgLinkWrite::Sign(_)) => now_utc,
-            (false, _) => parse_rfc3339_required(&link.created_at)?,
+            (false, _) => pg_write_clock(field_names::CREATED_AT, &link.created_at)?,
         };
         // #10388 — a restored link keeps an absent valid_from absent; a fresh
         // link stamps now, as before.
         let valid_from_dt = match (link.valid_from.as_deref(), write) {
-            (Some(s), _) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
+            (Some(s), _) if !s.is_empty() => Some(pg_write_clock(field_names::VALID_FROM, s)?),
             (_, PgLinkWrite::Sign(_)) => Some(now_utc),
             (_, PgLinkWrite::Restore(..)) => None,
         };
         let valid_until_dt = match link.valid_until.as_deref() {
-            Some(s) if !s.is_empty() => Some(parse_rfc3339_required(s)?),
+            Some(s) if !s.is_empty() => Some(pg_write_clock(field_names::VALID_UNTIL, s)?),
             _ => None,
         };
 
-        // v0.7.0.1 G3 — normalize the temporal-validity timestamps to
-        // microsecond precision BEFORE we both sign over them and
-        // commit them to PostgreSQL. PostgreSQL's `TIMESTAMPTZ` column
-        // stores microseconds since epoch — sub-microsecond digits are
-        // silently dropped at write time. If the canonical CBOR
-        // payload commits to a nanosecond-precision RFC3339 string,
-        // the verify path's `to_rfc3339()` of the read-back
-        // `DateTime<Utc>` produces a microsecond-precision string,
-        // changing the canonical CBOR bytes and invalidating the
-        // signature (HALT R1b S52). Truncating both ends to the same
-        // precision the column round-trips makes sign/verify byte-
-        // stable across the storage layer. SQLite stores TIMESTAMPTZ
-        // as RFC3339 TEXT and round-trips losslessly so the SQLite
-        // path is unaffected — the truncation is a no-op when the
-        // input is already microsecond-aligned.
-        // #3291 — `created_at` is now in the SignableLink pre-image, so
-        // it MUST be truncated before sign AND INSERT for the same
-        // round-trip reason as `valid_from`.
-        let created_at_dt = truncate_to_microseconds(created_at_dt);
-        let valid_from_dt = valid_from_dt.map(truncate_to_microseconds);
-        let valid_until_dt = valid_until_dt.map(truncate_to_microseconds);
+        // #10430 / #3291 / v0.7.0.1 G3 — `WriteClock` already floors to
+        // microsecond precision and folds leap seconds, so both the signed CBOR
+        // pre-image and the PostgreSQL `TIMESTAMPTZ` column round-trip cleanly.
         let created_at_str = created_at_dt.to_rfc3339();
         let valid_from_str = valid_from_dt.map(|t| t.to_rfc3339());
         let valid_until_str = valid_until_dt.map(|t| t.to_rfc3339());
