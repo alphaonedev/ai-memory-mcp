@@ -53,27 +53,37 @@ Every measurement in this report was captured on one local reference host in uno
 
 ### Exact Reproducible Commands
 
-```bash
-# 1. Fast deterministic SQLite + 2-node HTTP federation (500 agents, ~14 s)
-cargo test --locked --test swarm_bench_500_10646
+1. Fast deterministic SQLite + 2-node HTTP federation (500 agents, ~14 s):
 
-# 2. Full 500-agent run across SQLite, 2-node HTTP federation, and live PostgreSQL 19.0
+```bash
+cargo test --locked --test swarm_bench_500_10646
+```
+
+2. Full 500-agent run across SQLite, 2-node HTTP federation, and live PostgreSQL 19.0:
+
+```bash
 python3 benchmarks/swarm_bench/run_swarm_bench.py \
   --agents 500 \
   --backend all \
   --pg-url-file <path-to-pg-url-file> \
   --pg-ca-cert <path-to-ca-crt> \
   --output .local-runs/swarm-bench-500-all.json
+```
 
-# 3. Full 1,000-agent run across SQLite, 2-node HTTP federation, and live PostgreSQL 19.0
+3. Full 1,000-agent run across SQLite, 2-node HTTP federation, and live PostgreSQL 19.0:
+
+```bash
 python3 benchmarks/swarm_bench/run_swarm_bench.py \
   --agents 1000 \
   --backend all \
   --pg-url-file <path-to-pg-url-file> \
   --pg-ca-cert <path-to-ca-crt> \
   --output .local-runs/swarm-bench-1000-all.json
+```
 
-# 4. Validate committed JSON reports fail-closed
+4. Validate committed JSON reports fail-closed:
+
+```bash
 python3 benchmarks/swarm_bench/run_swarm_bench.py --validate-json benchmarks/swarm_bench/baseline_v1.0.0_500_results.json
 python3 benchmarks/swarm_bench/run_swarm_bench.py --validate-json benchmarks/swarm_bench/baseline_v1.0.0_1000_results.json
 ```

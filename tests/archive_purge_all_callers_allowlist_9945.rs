@@ -611,6 +611,12 @@ const ALLOWED_PURGE_SITES: &[(&str, &str, usize, &str)] = &[
         "CI documentation on scratch database drop",
     ),
     (
+        "benchmarks/swarm_bench/run_swarm_bench.py",
+        NO_SYMBOL,
+        1,
+        "SWARM-BENCH harness: drops the ephemeral per-run scratch database it minted (#10646 G-10)",
+    ),
+    (
         "infra/lan-parity-test/run-parity-tests.py",
         NO_SYMBOL,
         4,
